@@ -21,6 +21,8 @@ export interface SharedClientTarget {
   readonly admissions: readonly LocalSharedAdmission[];
   /** Local display metadata and raster blobs, never sent in server admissions. */
   readonly attachments?: Readonly<Record<string, readonly OutgoingAttachment[]>>;
+  /** Original filenames by stored upload path. They outlive delivery, since a Claude transcript carries no name (#784). */
+  readonly attachmentNames?: Readonly<Record<string, string>>;
   /** Recorded with the local intention, before any upload. Snapshots confer no ownership. */
   readonly localIntentIds?: readonly string[];
   /** Pre-ownership cached rows: preserve unresolved text without adopting new remote rows. */
@@ -32,6 +34,7 @@ export interface SharedClientTarget {
 }
 /** How long after a reply's first attempt a user turn may still be that reply (#181). */
 const REPLY_PROOF_WINDOW_MS = 10 * 60_000;
+const MAX_ATTACHMENT_NAMES = 64;
 const emptySnapshot: SharedOutboxSnapshot = { revision: 0, items: [], compose_holds: [] };
 function ownership(row: SharedClientTarget) {
   const localIntentIds = [...new Set([...(row.localIntentIds ?? []), ...row.admissions.map(item => item.id)])];
@@ -112,6 +115,11 @@ export class SharedOutboxClient {
   error(target: SharedOutboxTarget): string | undefined { return this.errors.get(this.key(target)); }
   targets(session: Session): readonly SharedClientTarget[] {
     return [...this.rows.values()].filter(row => row.target.machine === session.machine && row.target.id === session.id);
+  }
+  /** The original filename this browser sent for a stored upload path of the session, if any. */
+  attachmentName(session: Pick<Session, "machine" | "id">, path: string | undefined): string | undefined {
+    if (path === undefined) return undefined;
+    return [...this.rows.values()].filter(row => row.target.machine === session.machine && row.target.id === session.id).map(row => row.attachmentNames?.[path]).find(name => name !== undefined);
   }
   outgoingItems(row: SharedClientTarget): readonly SharedOutboxItem[] {
     const { localIntentIds, unattributedIntentIds } = ownership(row);
@@ -292,7 +300,9 @@ export class SharedOutboxClient {
     const attached = attachments.filter(file => paths.includes(file.path));
     const saved = await this.commit(target, row => {
       if (row.admissions.length >= 256) throw new Error("This device's reply queue is full. Your draft has been kept.");
-      return { ...row, attachments: { ...row.attachments, ...(attached.length ? { [id]: attached } : {}) }, localIntentIds: [...row.localIntentIds!, id],
+      const names = attached.flatMap(file => file.original_name ? [[file.path, file.original_name] as const] : []);
+      return { ...row, attachments: { ...row.attachments, ...(attached.length ? { [id]: attached } : {}) },
+        attachmentNames: Object.fromEntries([...Object.entries(row.attachmentNames ?? {}), ...names].slice(-MAX_ATTACHMENT_NAMES)), localIntentIds: [...row.localIntentIds!, id],
         admissions: [...row.admissions, { id, text, created_at: Date.now(), attempted: false }] };
     });
     // Once committed the intent is owned by the journal under this id. Rejecting
@@ -419,6 +429,12 @@ export function useSharedOutbox(session?: Session): SharedOutboxClient {
   const enabled = session && usesSharedOutbox(session);
   useEffect(() => enabled && machine && id && incarnation ? client.watch({ machine, id, incarnation }) : undefined, [client, enabled, machine, id, incarnation]);
   return client;
+}
+/** Subscribes a view to the filenames this browser sent, which the provider transcript may not carry (#784). */
+export function useSentAttachmentName(): SharedOutboxClient["attachmentName"] {
+  const client = sharedOutboxClient();
+  useSyncExternalStore(client.subscribe, client.snapshot, client.snapshot);
+  return client.attachmentName.bind(client);
 }
 export function useSharedOutboxSync(sessions: readonly Session[]) {
   const client = sharedOutboxClient(); client.observe(sessions);

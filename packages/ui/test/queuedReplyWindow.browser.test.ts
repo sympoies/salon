@@ -94,6 +94,7 @@ test("a reply consumed before the newest history page is retired, and an unread 
             submittedProof: (row, messages) => Object.fromEntries(row.items.filter(item => messages.some(message => message.role === "user" && message.text === item.text)).map(item => [item.id, "turn"])),
             unknownOutcome: () => "checking", resend: async () => {}, confirmSubmitted: async () => {}, canDismiss: () => false,
           };
+          export function useSentAttachmentName() { return () => undefined; }
           export function usesSharedOutbox() { return true; }
           export function useSharedOutbox() { useSyncExternalStore(subscribe, snapshot); return client; }
         `;

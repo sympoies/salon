@@ -15,6 +15,7 @@ export function sharedAdmissionFixture(persistExpression: string): string {
     };
     export const usesSharedOutbox=session=>Boolean(session.session_incarnation)&&['claude','codex'].includes(session.provider_resume?.provider??session.agent);
     export const useSharedOutbox=()=>client;
+    export const useSentAttachmentName=()=>()=>undefined;
     export const sharedOutboxClient=()=>client;
     export const useSharedOutboxSync=()=>{};
   `;
