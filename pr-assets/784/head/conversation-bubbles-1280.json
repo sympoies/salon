@@ -1,0 +1,336 @@
+{
+  "boxes": [
+    {
+      "article": {
+        "x": 16,
+        "y": 59,
+        "w": 1248,
+        "h": 320.875
+      },
+      "bubble": {
+        "x": 440.328125,
+        "y": 59,
+        "w": 823.671875,
+        "h": 320.875
+      },
+      "image": {
+        "x": 440.328125,
+        "y": 59,
+        "w": 823.671875,
+        "h": 308.875
+      },
+      "time": {
+        "x": 401.6875,
+        "y": 365.875,
+        "w": 32.640625,
+        "h": 14
+      },
+      "timeCount": 1,
+      "text": {
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 0
+      },
+      "textBackground": "rgba(0, 0, 0, 0)",
+      "background": "rgba(0, 0, 0, 0)",
+      "border": "0px",
+      "radius": "10px",
+      "imageRadius": "10px",
+      "caption": "",
+      "filename": "Review chart.png",
+      "metadataColor": "rgb(111, 135, 158)",
+      "metadataBackground": "rgba(0, 0, 0, 0)"
+    },
+    {
+      "article": {
+        "x": 16,
+        "y": 389.875,
+        "w": 1248,
+        "h": 412
+      },
+      "bubble": {
+        "x": 1024,
+        "y": 389.875,
+        "w": 240,
+        "h": 412
+      },
+      "image": {
+        "x": 1024,
+        "y": 389.875,
+        "w": 240,
+        "h": 400
+      },
+      "time": {
+        "x": 985.359375,
+        "y": 787.875,
+        "w": 32.640625,
+        "h": 14
+      },
+      "timeCount": 1,
+      "text": {
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 0
+      },
+      "textBackground": "rgba(0, 0, 0, 0)",
+      "background": "rgba(0, 0, 0, 0)",
+      "border": "0px",
+      "radius": "10px",
+      "imageRadius": "10px",
+      "caption": "",
+      "filename": "Image",
+      "metadataColor": "rgb(111, 135, 158)",
+      "metadataBackground": "rgba(0, 0, 0, 0)"
+    },
+    {
+      "article": {
+        "x": 16,
+        "y": 811.875,
+        "w": 1248,
+        "h": 320.875
+      },
+      "bubble": {
+        "x": 440.328125,
+        "y": 811.875,
+        "w": 823.671875,
+        "h": 320.875
+      },
+      "image": {
+        "x": 440.328125,
+        "y": 811.875,
+        "w": 823.671875,
+        "h": 308.875
+      },
+      "time": {
+        "x": 401.6875,
+        "y": 1118.75,
+        "w": 32.640625,
+        "h": 14
+      },
+      "timeCount": 1,
+      "text": {
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 0
+      },
+      "textBackground": "rgba(0, 0, 0, 0)",
+      "background": "rgba(0, 0, 0, 0)",
+      "border": "0px",
+      "radius": "10px",
+      "imageRadius": "10px",
+      "caption": "",
+      "filename": "Design draft.png",
+      "metadataColor": "rgb(111, 135, 158)",
+      "metadataBackground": "rgba(0, 0, 0, 0)"
+    },
+    {
+      "article": {
+        "x": 16,
+        "y": 1142.75,
+        "w": 1248,
+        "h": 412
+      },
+      "bubble": {
+        "x": 1024,
+        "y": 1142.75,
+        "w": 240,
+        "h": 412
+      },
+      "image": {
+        "x": 1024,
+        "y": 1142.75,
+        "w": 240,
+        "h": 400
+      },
+      "time": {
+        "x": 985.359375,
+        "y": 1540.75,
+        "w": 32.640625,
+        "h": 14
+      },
+      "timeCount": 1,
+      "text": {
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 0
+      },
+      "textBackground": "rgba(0, 0, 0, 0)",
+      "background": "rgba(0, 0, 0, 0)",
+      "border": "0px",
+      "radius": "10px",
+      "imageRadius": "10px",
+      "caption": "",
+      "filename": "Image",
+      "metadataColor": "rgb(111, 135, 158)",
+      "metadataBackground": "rgba(0, 0, 0, 0)"
+    },
+    {
+      "article": {
+        "x": 16,
+        "y": 1564.75,
+        "w": 1248,
+        "h": 366.0625
+      },
+      "bubble": {
+        "x": 440.328125,
+        "y": 1564.75,
+        "w": 823.671875,
+        "h": 366.0625
+      },
+      "image": {
+        "x": 440.328125,
+        "y": 1609.9375,
+        "w": 823.671875,
+        "h": 308.875
+      },
+      "time": {
+        "x": 401.6875,
+        "y": 1916.8125,
+        "w": 32.640625,
+        "h": 14
+      },
+      "timeCount": 1,
+      "text": {
+        "x": 1076.765625,
+        "y": 1564.75,
+        "w": 187.234375,
+        "h": 39.1875
+      },
+      "textBackground": "rgb(42, 84, 140)",
+      "background": "rgba(0, 0, 0, 0)",
+      "border": "0px",
+      "radius": "18px",
+      "imageRadius": "10px",
+      "caption": "Synthetic caption",
+      "filename": "Image",
+      "metadataColor": "rgb(111, 135, 158)",
+      "metadataBackground": "rgba(0, 0, 0, 0)"
+    },
+    {
+      "article": {
+        "x": 16,
+        "y": 1940.8125,
+        "w": 1248,
+        "h": 39.1875
+      },
+      "bubble": {
+        "x": 1143.984375,
+        "y": 1940.8125,
+        "w": 120.015625,
+        "h": 39.1875
+      },
+      "image": null,
+      "time": {
+        "x": 1105.34375,
+        "y": 1966,
+        "w": 32.640625,
+        "h": 14
+      },
+      "timeCount": 1,
+      "text": {
+        "x": 1155.984375,
+        "y": 1948.8125,
+        "w": 96.015625,
+        "h": 23.1875
+      },
+      "textBackground": "rgba(0, 0, 0, 0)",
+      "background": "rgb(42, 84, 140)",
+      "border": "0px",
+      "radius": "18px",
+      "imageRadius": null,
+      "caption": "[Image #1]",
+      "metadataColor": "rgb(111, 135, 158)",
+      "metadataBackground": "rgba(0, 0, 0, 0)"
+    },
+    {
+      "article": {
+        "x": 16,
+        "y": 1990,
+        "w": 1248,
+        "h": 457.1875
+      },
+      "bubble": {
+        "x": 1024,
+        "y": 1990,
+        "w": 240,
+        "h": 457.1875
+      },
+      "image": {
+        "x": 1024,
+        "y": 2035.1875,
+        "w": 240,
+        "h": 400
+      },
+      "time": {
+        "x": 985.359375,
+        "y": 2433.1875,
+        "w": 32.640625,
+        "h": 14
+      },
+      "timeCount": 1,
+      "text": {
+        "x": 1076.765625,
+        "y": 1990,
+        "w": 187.234375,
+        "h": 39.1875
+      },
+      "textBackground": "rgb(42, 84, 140)",
+      "background": "rgba(0, 0, 0, 0)",
+      "border": "0px",
+      "radius": "18px",
+      "imageRadius": "10px",
+      "caption": "Synthetic caption",
+      "filename": "Image",
+      "metadataColor": "rgb(111, 135, 158)",
+      "metadataBackground": "rgba(0, 0, 0, 0)"
+    },
+    {
+      "article": {
+        "x": 16,
+        "y": 2457.1875,
+        "w": 1248,
+        "h": 412
+      },
+      "bubble": {
+        "x": 1024,
+        "y": 2457.1875,
+        "w": 240,
+        "h": 412
+      },
+      "image": {
+        "x": 1024,
+        "y": 2457.1875,
+        "w": 240,
+        "h": 400
+      },
+      "time": {
+        "x": 985.359375,
+        "y": 2855.1875,
+        "w": 32.640625,
+        "h": 14
+      },
+      "timeCount": 1,
+      "text": {
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 0
+      },
+      "textBackground": "rgba(0, 0, 0, 0)",
+      "background": "rgba(0, 0, 0, 0)",
+      "border": "0px",
+      "radius": "10px",
+      "imageRadius": "10px",
+      "caption": "",
+      "filename": "Sent draft.png",
+      "metadataColor": "rgb(111, 135, 158)",
+      "metadataBackground": "rgba(0, 0, 0, 0)"
+    }
+  ],
+  "overflow": false,
+  "viewportWidth": 1280
+}
