@@ -34,6 +34,8 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
   let nextRead: (() => Promise<Response>) | undefined;
   let keepRows = false;
   let transcript: readonly HistoryMessage[] = [];
+  const historyPages = new Map<string, { messages: readonly HistoryMessage[]; older_cursor?: string }>();
+  const historyReads: string[] = [];
   let snapshot: SharedOutboxSnapshot = { revision: 0, items: [], compose_holds: [] };
   const fetch = async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input), "http://localhost"), method = init?.method ?? "GET";
@@ -52,6 +54,12 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
       } } });
     }
     const body = init?.body ? JSON.parse(String(init.body)) : {};
+    if (url.pathname.startsWith("/api/history/sessions/")) {
+      const cursor = url.searchParams.get("cursor") ?? "";
+      historyReads.push(cursor);
+      const page = historyPages.get(cursor);
+      return page ? Response.json({ ok: true, data: page }) : Response.json({ ok: false, error: { message: "no page" } }, { status: 404 });
+    }
     if (!url.pathname.includes("/outbox")) throw new Error("Unexpected transport");
     if (method === "PUT") {
       const id = url.pathname.split("/").at(-1)!;
@@ -110,7 +118,7 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
   const editor = () => container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply to session"]')!;
   const module = await ssr.loadModule<typeof import("../src/sharedOutboxClient.ts")>("/src/sharedOutboxClient.ts");
   const client = module.sharedOutboxClient(), target = module.sharedOutboxTarget(session);
-  return { admissions, patches, requests, principalHeaders, remotePrincipal(value: string) { remotePrincipal = value; }, ssr, container, editor, snapshot: () => snapshot, settle, client, target, module,
+  return { historyPages, historyReads, admissions, patches, requests, principalHeaders, remotePrincipal(value: string) { remotePrincipal = value; }, ssr, container, editor, snapshot: () => snapshot, settle, client, target, module,
     failRead() { nextRead = async () => { throw new TypeError("Synthetic read failure"); }; },
     blockRead() {
       let release = () => {}, started = () => {};
@@ -119,9 +127,9 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
       nextRead = async () => { const saved = snapshot; started(); await gate; return Response.json({ ok: true, data: saved }); };
       return { entered, release };
     },
-    async showReplies(shown = session, messages: readonly HistoryMessage[] = transcript) {
+    async showReplies(shown = session, messages: readonly HistoryMessage[] = transcript, older?: { machine: string; historyId: string; cursor: string | undefined }) {
       const { SharedOutgoingReplies } = await ssr.loadModule<typeof import("../src/SharedOutgoingReplies.tsx")>("/src/SharedOutgoingReplies.tsx");
-      await act(async () => root.render(createElement(SharedOutgoingReplies, { session: shown, messages }))); await settle();
+      await act(async () => root.render(createElement(SharedOutgoingReplies, { session: shown, messages, older }))); await settle();
     },
     async showFailedComposer() {
       await act(async () => root.render(createElement(ConversationComposer, {
@@ -1582,5 +1590,56 @@ for (const [label, changes] of [
     const proof = h.client.submittedProof(row, [{ id: "ineligible-turn", role: "user", text: "Provider projection",
       prompt_request: { request_id: "request-a", session_id: session.id, session_incarnation: "inc-1", outbox_intent_id: "local-intent" }, ...changes }]);
     assert.equal(proof["local-intent"], undefined, "only ordinary user turns can hand over an admission");
+  } finally { await h.close(); }
+});
+
+// #785: a reply Claude consumed mid-turn is recorded as a queued_command attachment
+// stamped with its input time. On a long conversation the newest history page can
+// start after it, so the first page holds no user row that could retire the echo.
+const claudeSession = { ...session, provider_resume: { provider: "claude" as const, session_id: "fixture-thread" } };
+const window785 = (createdAt: number) => Array.from({ length: 3 }, (_, index): HistoryMessage => ({
+  id: `recent-${index}`, role: "assistant", text: `Recent progress ${index}`, timestamp: new Date(createdAt + 180_000 + index).toISOString() }));
+const consumed785 = (createdAt: number, sent: string): HistoryMessage => ({ id: "consumed", role: "user", text: sent, timestamp: new Date(createdAt + 500).toISOString() });
+const older785 = { machine: "fixture", historyId: "history-fixture" };
+
+test("#785 a reply consumed before the loaded history page is retired from an older page", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const id = crypto.randomUUID(), createdAt = Date.now() - 1_800_000, sent = "reply consumed mid-turn";
+    await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, sent, "submitted", createdAt)] });
+    await h.client.sync(h.target);
+    h.historyPages.set("c1", { messages: [{ id: "earlier", role: "assistant", text: "Working", timestamp: new Date(createdAt - 5000).toISOString() }], older_cursor: "c2" });
+    h.historyPages.set("c2", { messages: [consumed785(createdAt, sent)] });
+    await h.showReplies(claudeSession, window785(createdAt), { ...older785, cursor: "c1" });
+    assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 0, "the consumed turn retires the echo");
+    assert.deepEqual(h.historyReads, ["c1", "c2"]);
+    assert.ok(h.requests.every(method => method === "GET"), "nothing is sent again");
+  } finally { await h.close(); }
+});
+
+test("#785 a reply no older page holds keeps its queued label and stops reading", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const id = crypto.randomUUID(), createdAt = Date.now() - 1_800_000;
+    await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, "not read yet", "submitted", createdAt)] });
+    await h.client.sync(h.target);
+    h.historyPages.set("c1", { messages: [{ id: "earlier", role: "assistant", text: "Working", timestamp: new Date(createdAt - 20_000).toISOString() }], older_cursor: "c2" });
+    await h.showReplies(claudeSession, window785(createdAt), { ...older785, cursor: "c1" });
+    assert.equal(h.container.querySelector('[role="status"]')?.textContent, "Queued for Claude; read after the current step.");
+    assert.deepEqual(h.historyReads, ["c1"], "paging stops once a page reaches before the reply");
+  } finally { await h.close(); }
+});
+
+test("#785 a consumed reply with an unknown receipt is never Not delivered", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const id = crypto.randomUUID(), createdAt = Date.now() - 1_800_000, sent = "reply consumed mid-turn";
+    await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, sent, "unknown", createdAt)] });
+    await h.client.sync(h.target);
+    h.historyPages.set("c1", { messages: [consumed785(createdAt, sent)] });
+    const idle = { ...claudeSession, turn_state: { ...claudeSession.turn_state!, phase: "idle" as const, phase_changed_at: new Date(createdAt + 60_000).toISOString() } };
+    await h.showReplies(idle, window785(createdAt), { ...older785, cursor: "c1" });
+    assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 0);
+    assert.ok(!h.container.textContent?.includes("Not delivered"));
   } finally { await h.close(); }
 });

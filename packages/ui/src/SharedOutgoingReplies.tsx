@@ -1,6 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { SharedOutboxItem, SharedOutboxState } from "@agent-console/shared/shared-outbox";
 import { AUTH_QUARANTINED_CODE } from "./authQuarantine.ts";
+import { listHistoryMessages } from "./api.ts";
+import { TRANSCRIPT_CLOCK_SKEW_MS } from "./conversationOutbox.ts";
 import { OutgoingBubble } from "./OutgoingBubble.tsx";
 import { STRUCTURED_PROMPT_UNAVAILABLE_MESSAGE } from "./promptDelivery.ts";
 import { useSharedOutbox, usesSharedOutbox } from "./sharedOutboxClient.ts";
@@ -37,10 +39,25 @@ function refusalReason(item: SharedOutboxItem): string {
 }
 
 /** Local echoes are immutable once sent. Provider receipts stay internal. */
-export function SharedOutgoingReplies({ session, messages = [] }: {
+/** The newest history page can start after a reply Claude consumed mid-turn; stop paging back after this many pages. */
+const OLDER_PROOF_PAGES = 10;
+
+/** Where older history pages start: the conversation's own older cursor. */
+export interface OlderHistory { readonly machine: string; readonly historyId: string; readonly cursor: string | undefined }
+
+export function SharedOutgoingReplies({ session, messages: loaded = [], older }: {
   readonly session: Session;
   readonly messages?: readonly HistoryMessage[];
+  readonly older?: OlderHistory;
 }) {
+  // Older pages read only to prove replies; the visible conversation is unchanged (#785).
+  const olderKey = older ? `${older.machine}/${older.historyId}/${older.cursor ?? ""}` : "";
+  const [extra, setExtra] = useState<{ key: string; messages: readonly HistoryMessage[]; cursor: string | undefined; pages: number }>({ key: "", messages: [], cursor: undefined, pages: 0 });
+  const paged = extra.key === olderKey ? extra : { key: olderKey, messages: [], cursor: older?.cursor, pages: 0 };
+  const messages = useMemo(() => {
+    const held = new Set(loaded.map(message => message.id));
+    return paged.messages.length ? [...paged.messages.filter(message => !held.has(message.id)), ...loaded] : loaded;
+  }, [loaded, paged.messages]);
   const provider = session.provider_resume?.provider ?? session.agent;
   const deliveryLabel = {
     queued: "Sending",
@@ -76,6 +93,22 @@ export function SharedOutgoingReplies({ session, messages = [] }: {
     const timer = setInterval(() => tick(value => value + 1), 1000);
     return () => clearInterval(timer);
   }, [checking]);
+  // A reply no loaded page can prove needs history back to its admission time.
+  const pendingSince = visibleRows.reduce((oldest, row) => row.current
+    ? row.items.reduce((at, item) => ["submitted", "unknown", "refused"].includes(item.state) ? Math.min(at, item.created_at) : at, oldest) : oldest, Infinity);
+  const earliest = messages.reduce((at, message) => Math.min(at, Date.parse(message.timestamp ?? "") || Infinity), Infinity);
+  const needsOlder = older !== undefined && paged.cursor !== undefined && paged.pages < OLDER_PROOF_PAGES
+    && pendingSince !== Infinity && earliest > pendingSince - TRANSCRIPT_CLOCK_SKEW_MS;
+  useEffect(() => {
+    if (!needsOlder || !older) return;
+    const controller = new AbortController();
+    void listHistoryMessages(older.machine, older.historyId, { direction: "older", cursor: paged.cursor }, controller.signal).then(result => {
+      if (controller.signal.aborted) return;
+      setExtra({ key: olderKey, messages: result.ok ? [...result.messages, ...paged.messages] : paged.messages,
+        cursor: result.ok ? result.olderCursor : undefined, pages: paged.pages + 1 });
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [needsOlder, olderKey, paged.cursor, paged.pages]);
   useEffect(() => {
     for (const row of rows) if (row.target.incarnation === session.session_incarnation && messages.length) {
       void client.confirmSubmitted(row.target, messages).catch(() => {});
