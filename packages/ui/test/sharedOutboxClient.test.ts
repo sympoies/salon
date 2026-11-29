@@ -458,7 +458,7 @@ test("an unknown server delivery remains visible with no retry or provider repla
     }] });
     await h.client.sync(h.target); await h.showReplies();
     assert.ok(h.container.textContent?.includes("uncertain server delivery"));
-    assert.equal(h.container.querySelector('[role="status"]')?.textContent, "Unknown outcome");
+    assert.equal(h.container.querySelector('[role="status"]')?.textContent, "Checking delivery");
     assertNoElement(h.container, '[role="menuitem"]');
     assert.ok(![...h.container.querySelectorAll("button")].some(button => button.textContent === "Retry"));
     await act(async () => { await h.client.sync(h.target); await h.client.sync(h.target); });
@@ -1103,6 +1103,71 @@ test("#181 a late unknown reply whose turn is in the transcript is reconciled wi
     await h.showReplies(session, [{ id: "late-turn", role: "user", text: sent, timestamp: new Date(createdAt + 1000).toISOString() }]);
     assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 0, "history confirms the uncertain reply");
     assert.ok(h.requests.every(method => method === "GET"), "nothing is sent again");
+  } finally { await h.close(); }
+});
+
+// #782: an unknown receipt resolves from the synced transcript and the session phase.
+const idleSession = { ...session, turn_state: { ...session.turn_state!, phase: "idle", revision: 2,
+  phase_changed_at: new Date().toISOString() } as typeof session.turn_state };
+const button = (h: { container: HTMLElement }, label: string) =>
+  [...h.container.querySelectorAll("button")].find(node => node.textContent === label);
+
+test("#782 an unknown reply on a working session says delivery is being checked and warns before Resend", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const id = crypto.randomUUID(), createdAt = Date.now() - 5000;
+    await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, "still being checked", "unknown", createdAt)] });
+    await h.client.sync(h.target); await h.showReplies(session, []);
+    const note = h.container.querySelector(".history-outgoing-note")?.textContent ?? "";
+    assert.match(note, /checking/i);
+    assert.match(note, /twice|duplicate/i, "Resend carries a duplicate warning while unresolved");
+    assert.ok(button(h, "Resend"));
+    assert.ok(!h.container.textContent?.includes("Not delivered") && !h.container.textContent?.includes("Unknown outcome"));
+    assert.deepEqual(h.requests.filter(method => method !== "GET"), [], "nothing is sent without a click");
+  } finally { await h.close(); }
+});
+
+test("#782 an idle session with no matching turn shows Not delivered, and Resend sends it exactly once", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const id = crypto.randomUUID(), createdAt = Date.now() - 5000, sent = "lost during compaction";
+    await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, sent, "unknown", createdAt)] });
+    await h.client.sync(h.target); await h.showReplies(idleSession, []);
+    assert.ok(h.container.textContent?.includes("Not delivered"));
+    assert.ok(button(h, "Resend"));
+    await act(async () => { button(h, "Resend")!.click(); button(h, "Resend")?.click(); }); await h.settle();
+    assert.equal(h.admissions.length, 1, "one new request");
+    assert.equal(h.admissions[0]!.text, sent);
+    assert.notEqual(h.admissions[0]!.id, id, "a new request, not the original");
+    assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 1, "the original echo is replaced, not duplicated");
+    assert.ok(!button(h, "Resend"), "no second Resend while the new request is outstanding");
+  } finally { await h.close(); }
+});
+
+test("#782 a later completed turn also resolves an unknown reply into Not delivered", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const id = crypto.randomUUID(), createdAt = Date.now() - 5000;
+    await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, "missed turn", "unknown", createdAt)] });
+    await h.client.sync(h.target);
+    const later = { ...session, turn_state: { ...session.turn_state!, last_turn: { completed_at: new Date().toISOString(), outcome: "completed" } } as typeof session.turn_state };
+    await h.showReplies(later, []);
+    assert.ok(h.container.textContent?.includes("Not delivered"));
+    assert.ok(button(h, "Resend"));
+  } finally { await h.close(); }
+});
+
+test("#782 an unknown reply that did arrive is never Not delivered and is not resendable", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const id = crypto.randomUUID(), createdAt = Date.now() - 5000, sent = "arrived after all";
+    await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, sent, "unknown", createdAt)] });
+    await h.client.sync(h.target); await h.showReplies(idleSession, []);
+    assert.ok(button(h, "Resend"));
+    await h.showReplies(idleSession, [{ id: "turn", role: "user", text: sent, timestamp: new Date(createdAt + 1000).toISOString() }]);
+    assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 0);
+    assert.ok(!h.container.textContent?.includes("Not delivered") && !button(h, "Resend"));
+    assert.deepEqual(h.requests.filter(method => method !== "GET"), []);
   } finally { await h.close(); }
 });
 

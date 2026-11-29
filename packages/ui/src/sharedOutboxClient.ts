@@ -183,6 +183,35 @@ export class SharedOutboxClient {
         attachments: Object.fromEntries(Object.entries(current.attachments ?? {}).filter(([id]) => !Object.hasOwn(submittedProofs, id))) };
     });
   }
+  /**
+   * An unknown reply with no transcript turn (the caller has already removed proven rows) is
+   * still being checked until the session is idle or a turn completed after it was
+   * admitted; then nothing can still be delivering it (#782).
+   */
+  unknownOutcome(session: Session, item: SharedOutboxItem): "checking" | "not_delivered" {
+    const completed = Date.parse(session.turn_state?.last_turn?.completed_at ?? "");
+    return session.turn_state?.phase === "idle" || completed >= item.created_at ? "not_delivered" : "checking";
+  }
+  private readonly resending = new Set<string>();
+  /**
+   * Submit an unknown reply's text and attachments as a new request, then retire its
+   * echo. The transcript, as of `messages`, is the duplicate guard (#782).
+   */
+  async resend(session: Session, target: SharedOutboxTarget, item: SharedOutboxItem, messages: readonly HistoryMessage[]): Promise<void> {
+    const row = this.state(target), key = `${row.key}:${item.id}`;
+    if (this.resending.has(key)) return;
+    this.resending.add(key);
+    try {
+      this.requireActive();
+      const current = row.snapshot.items.find(candidate => candidate.id === item.id);
+      if (!current || current.state !== "unknown" || target.incarnation !== session.session_incarnation
+        || this.isDismissed(row, current) || Object.hasOwn(this.submittedProof(row, messages), item.id)) return;
+      await this.enqueue(session, current.text, row.attachments?.[item.id]);
+      await this.dismiss(target, item.id);
+    } catch (error) {
+      if (this.active()) { this.errors.set(row.key, errorText(error)); this.changed(); }
+    } finally { this.resending.delete(key); }
+  }
   /** Read-only recovery of text left by the retired editor. Never replay it. */
   retainedEdits(session: Session): readonly { id: string; text: string }[] {
     return this.targets(session).flatMap(row => {

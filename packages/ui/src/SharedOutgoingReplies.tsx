@@ -112,7 +112,9 @@ export function SharedOutgoingReplies({ session, messages = [] }: {
       </article>)}
       {row.items.map(item => {
         // Earlier held replies need their existing pause note instead of an in-flight label.
-        const label = item.state === "queued" && (item.edit_hold || !row.current) ? null : deliveryLabel[item.state];
+        const unresolved = item.state === "unknown" && row.current ? client.unknownOutcome(session, item) : undefined;
+        const label = unresolved ? (unresolved === "not_delivered" ? "Not delivered" : "Checking delivery")
+          : item.state === "queued" && (item.edit_hold || !row.current) ? null : deliveryLabel[item.state];
         return <article key={item.id} className="history-message is-user history-outgoing-reply" data-status={item.state}>
           <div className="history-outgoing-body">
             <OutgoingBubble uploadSessionId={session.id} text={item.text} attachments={row.attachments?.[item.id]} onDismiss={client.canDismiss(row, item) ? () => { void client.dismiss(row.target, item.id).catch(() => {}); } : undefined} />
@@ -123,6 +125,14 @@ export function SharedOutgoingReplies({ session, messages = [] }: {
                 <button type="button" className="btn ghost" onClick={() => void client.actOnRefused(session, row.target, item, "discard_refused")}>Discard</button>
                 {row.current
                   ? <button type="button" className="btn ghost" onClick={() => void client.actOnRefused(session, row.target, item, "retry_refused")}>Retry</button> : null}
+              </div>
+            </> : null}
+            {unresolved ? <>
+              <p role="alert" className="history-outgoing-note">{unresolved === "not_delivered"
+                ? "This reply did not reach the session."
+                : "Salon is checking whether this reply arrived. Resending now may send it twice."}</p>
+              <div className="history-outgoing-actions">
+                <button type="button" className="btn ghost" onClick={() => void client.resend(session, row.target, item, messages)}>Resend</button>
               </div>
             </> : null}
             {item.edit_hold ? <p role="alert" className="history-outgoing-note">This older message was paused before the update and has not been sent.</p> : null}
