@@ -1,10 +1,10 @@
 import { uploadedFilePaths, type OutgoingAttachment } from "./attachmentPaths.ts";
 import { useEffect, useSyncExternalStore } from "react";
-import { validOutboxText, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot } from "@agent-console/shared/shared-outbox";
+import { SHARED_OUTBOX_MAX_TEXT_BYTES, validOutboxText, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot } from "@agent-console/shared/shared-outbox";
 import { actOnRefusedSharedOutbox, admitSharedOutbox, readSharedOutbox, SharedOutboxRequestError, type SharedOutboxTarget } from "./api.ts";
 import { apiBase, nativeConnectionConfigGeneration, nativePrincipalIsActive } from "./runtime.ts";
 import { getPrincipalStorageNamespace } from "./storage.ts";
-import { transcriptProof } from "./conversationOutbox.ts";
+import { TRANSCRIPT_CLOCK_SKEW_MS, transcriptProof, UNCERTAIN_IDLE_REPLY_MS } from "./conversationOutbox.ts";
 import type { HistoryMessage, Session } from "./types.ts";
 
 export interface LocalSharedAdmission {
@@ -125,12 +125,9 @@ export class SharedOutboxClient {
     return row.snapshot.items.filter(item => localIntentIds.includes(item.id)
       || (unattributedIntentIds.includes(item.id) && item.state !== "submitted"));
   }
-  /**
-   * A reply handed to the session, or that may have been, can have its echo
-   * dismissed here. Queued, sending and refused replies have other outcomes.
-   */
+  /** Allow local dismissal when the reply's delivery outcome is unknown. */
   canDismiss(row: SharedClientTarget, item: SharedOutboxItem): boolean {
-    return (item.state === "submitted" || item.state === "unknown") && !row.dismissedIds?.includes(item.id);
+    return item.state === "unknown" && !row.dismissedIds?.includes(item.id);
   }
   isDismissed(row: SharedClientTarget, item: SharedOutboxItem): boolean { return Boolean(row.dismissedIds?.includes(item.id)); }
   /** Hide this device's echo of a reply. Never sends, cancels or edits the server row. */
@@ -193,6 +190,46 @@ export class SharedOutboxClient {
         attachments: Object.fromEntries(Object.entries(current.attachments ?? {}).filter(([id]) => !Object.hasOwn(submittedProofs, id))) };
     });
   }
+  private readonly evidenceSeen = new Map<string, number>();
+  /**
+   * An unknown reply with no transcript turn (the caller has already removed proven rows) is
+   * still being checked until the session is idle, or a turn completed after it was admitted,
+   * and that evidence has been on screen for UNCERTAIN_IDLE_REPLY_MS. Turn state arrives before
+   * the transcript refresh, so a reply delivered mid-turn must get the time to appear first.
+   * The grace runs on this client's clock from first sight of the evidence, and a completion
+   * must follow the admission by more than the transcript clock skew (#782).
+   */
+  unknownOutcome(session: Session, item: SharedOutboxItem): "checking" | "not_delivered" {
+    const turn = session.turn_state;
+    const completed = turn?.last_turn?.completed_at;
+    const idle = turn?.phase === "idle";
+    const later = completed !== undefined && Date.parse(completed) > item.created_at + TRANSCRIPT_CLOCK_SKEW_MS;
+    if (!idle && !later) return "checking";
+    const key = JSON.stringify([item.id, idle ? turn.phase_changed_at : null, later ? completed : null]);
+    const now = Date.now(), seen = this.evidenceSeen.get(key) ?? now;
+    this.evidenceSeen.set(key, seen);
+    return now - seen >= UNCERTAIN_IDLE_REPLY_MS ? "not_delivered" : "checking";
+  }
+  private readonly resending = new Set<string>();
+  /**
+   * Submit an unknown reply's text and attachments as a new request, then retire its
+   * echo. The transcript, as of `messages`, is the duplicate guard (#782).
+   */
+  async resend(session: Session, target: SharedOutboxTarget, item: SharedOutboxItem, messages: readonly HistoryMessage[]): Promise<void> {
+    const row = this.state(target), key = `${row.key}:${item.id}`;
+    if (this.resending.has(key)) return;
+    this.resending.add(key);
+    try {
+      this.requireActive();
+      const current = row.snapshot.items.find(candidate => candidate.id === item.id);
+      if (!current || current.state !== "unknown" || target.incarnation !== session.session_incarnation
+        || this.isDismissed(row, current) || Object.hasOwn(this.submittedProof(row, messages), item.id)) return;
+      await this.enqueue(session, current.text, row.attachments?.[item.id]);
+      await this.dismiss(target, item.id);
+    } catch (error) {
+      if (this.active()) { this.errors.set(row.key, errorText(error)); this.changed(); }
+    } finally { this.resending.delete(key); }
+  }
   /** Read-only recovery of text left by the retired editor. Never replay it. */
   retainedEdits(session: Session): readonly { id: string; text: string }[] {
     return this.targets(session).flatMap(row => {
@@ -253,6 +290,9 @@ export class SharedOutboxClient {
   }
   async enqueue(session: Session, text: string, attachments: readonly OutgoingAttachment[] = []): Promise<string> {
     this.requireActive();
+    text = text.replace(/\r\n?/g, "\n").replace(/\t/g, "    ");
+    if (/[\u0000-\u0009\u000b-\u001f\u007f]/.test(text)) throw new Error("The reply contains unsupported control characters. Your draft has been kept.");
+    if (new TextEncoder().encode(text).length > SHARED_OUTBOX_MAX_TEXT_BYTES) throw new Error("The reply exceeds the 16 KiB limit. Your draft has been kept.");
     if (!usesSharedOutbox(session) || !validOutboxText(text)) throw new Error("This reply cannot be queued. Keep the draft and check the target and text.");
     const target = sharedOutboxTarget(session), id = crypto.randomUUID();
     const paths = uploadedFilePaths(text, session.id);
@@ -295,7 +335,11 @@ export class SharedOutboxClient {
     if (running) return running;
     if (!this.active() || (typeof navigator !== "undefined" && navigator.onLine === false)) return;
     const operation = this.synchronize(target).catch(error => {
-      if (this.active()) { this.errors.set(key, errorText(error)); this.changed(); }
+      if (this.active()) {
+        if (this.state(target).admissions.length) this.errors.set(key, errorText(error));
+        else this.errors.delete(key);
+        this.changed();
+      }
     }).finally(() => this.working.delete(key));
     this.working.set(key, operation); return operation;
   }
@@ -304,6 +348,7 @@ export class SharedOutboxClient {
     // before contacting the server; ready also resolves after a storage failure.
     await this.ready; await this.db; this.requireActive();
     let row = await this.acceptSnapshot(target, await readSharedOutbox(target)); this.requireActive();
+    if (!row.admissions.length && this.errors.delete(this.key(target))) this.changed();
     // The active host snapshot can disprove this target. Never upload an old
     // local intention to a replacement; historical server reads remain useful.
     const live = this.currentSessions?.find(session => session.machine === target.machine && session.id === target.id);
@@ -327,10 +372,13 @@ export class SharedOutboxClient {
     if (!this.active()) return;
     await this.ready;
     await this.reload().catch(() => {});
-    const targets = new Map([...this.watched].map(([key, value]) => [key, value.target]));
+    // Hidden panes retain their inputs. Their watched targets can wait until the
+    // document returns, while queued admissions still need reconciliation.
+    const watched = globalThis.document?.visibilityState === "hidden" ? [] : [...this.watched];
+    const targets = new Map(watched.map(([key, value]) => [key, value.target]));
     for (const row of this.rows.values()) {
       // A replacement view must learn when the server retires its cached echo.
-      const previous = [...this.watched.values()].some(({ target }) => target.machine === row.target.machine
+      const previous = watched.some(([, { target }]) => target.machine === row.target.machine
         && target.id === row.target.id && target.incarnation !== row.target.incarnation);
       if (row.admissions.length || (previous && this.outgoingItems(row).some(item =>
         !["submitted", "command_dispatched", "cancelled"].includes(item.state) && !this.isDismissed(row, item)))) targets.set(row.key, row.target);
@@ -343,6 +391,7 @@ export class SharedOutboxClient {
     if (!this.timer) {
       this.timer = setInterval(() => { void this.tick(); }, 3_000);
       window.addEventListener("online", this.wake); window.addEventListener("focus", this.wake);
+      document.addEventListener("visibilitychange", this.wake);
       void this.tick();
     }
     return () => {
@@ -350,6 +399,7 @@ export class SharedOutboxClient {
       if (this.users <= 0 && this.timer) {
         clearInterval(this.timer); this.timer = undefined;
         window.removeEventListener("online", this.wake); window.removeEventListener("focus", this.wake);
+        document.removeEventListener("visibilitychange", this.wake);
       }
     };
   }
@@ -357,11 +407,12 @@ export class SharedOutboxClient {
   watch(target: SharedOutboxTarget): () => void {
     const key = this.key(target), existing = this.watched.get(key);
     this.watched.set(key, { target, count: (existing?.count ?? 0) + 1 });
-    const stop = this.start(); void this.sync(target);
+    const stop = this.start();
+    if (globalThis.document?.visibilityState !== "hidden") void this.sync(target);
     return () => { const current = this.watched.get(key); if (current && current.count > 1) current.count--; else this.watched.delete(key); stop(); };
   }
   observe(sessions: readonly Session[]) { this.currentSessions = sessions; }
-  close() { this.stopped = true; if (this.timer) clearInterval(this.timer); window.removeEventListener("online", this.wake); window.removeEventListener("focus", this.wake); }
+  close() { this.stopped = true; if (this.timer) clearInterval(this.timer); window.removeEventListener("online", this.wake); window.removeEventListener("focus", this.wake); document.removeEventListener("visibilitychange", this.wake); }
 }
 const clients = new Map<string, SharedOutboxClient>();
 export function sharedOutboxClient(): SharedOutboxClient {

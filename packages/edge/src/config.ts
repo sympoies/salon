@@ -51,19 +51,22 @@ export interface CrossOwnerSessionAccessRule {
 }
 
 // Lets `service_id` at `service_generation`, submitted through the relay of
-// `relay_machine`, start root sessions and discover or message admitted owners'
-// sessions on admitted machines. The service has its own origin identity and
-// receives no session, delegation, or browser authority.
+// `relay_machine`, use its declared capabilities for admitted owners and
+// machines. The service has its own origin identity and receives no session,
+// delegation, or browser authority.
 // `console_role` is the only way a service root gets a role; a request never
 // carries one.
 export interface ConsoleStartServiceConfig {
   readonly relay_machine: string;
   readonly service_id: string;
   readonly service_generation: string;
+  readonly capabilities: readonly ServiceCapability[];
   readonly owners: readonly string[];
   readonly machines: readonly string[];
   readonly console_role?: "coordinator";
 }
+
+export type ServiceCapability = "message" | "console-start";
 
 export type SpeechSynthesisVoiceConfig = Pick<SpeechSynthesisCapabilities, "voices" | "default_voice">;
 
@@ -85,6 +88,8 @@ export interface PrincipalConfig {
   /** A read-only tester credential issued/revoked through the owner-local SQLite tool. */
   readonly managedCredential?: boolean;
   readonly machines: readonly string[];
+  /** Machines available only for extension owner dispatch. */
+  readonly dispatchMachines?: readonly string[];
   /** Core permissions (PrincipalPermission) and permissions declared by edge extensions. */
   readonly permissions: readonly string[];
   /** Secondary machines enabled by default on a browser/device with no saved choice. */
@@ -140,6 +145,17 @@ export interface EdgeConfig {
   readonly openAccess: boolean;
   readonly machines: readonly MachineConfig[];
   readonly coordinationRelays?: readonly CoordinationRelayConfig[];
+  readonly attestedCreateEnabled?: boolean;
+  readonly successionStopEnabled?: boolean;
+  // The coordinating service's bearer, scoped to the succession stop grant routes only.
+  readonly successionStopIssuerToken?: string;
+  // Machines whose operator asserts a v1 succession stop destination runtime; only these may receive a retransmit.
+  readonly successionStopDestinations?: readonly string[];
+  readonly attestedCreateGrants?: readonly { readonly machine: string; readonly session_id: string; readonly role: "steward" }[];
+  readonly attestedCreateCredentials?: Readonly<Record<string, string>>;
+  // Operator opt-in (AGENT_CONSOLE_RESUME_MOVE) for the resume-move start relay
+  // routes under /api/coordination/resume-move/v1. Off unless set.
+  readonly resumeMove?: boolean;
   readonly crossOwnerMessaging?: readonly CrossOwnerMessagingRule[];
   readonly crossOwnerSessionAccess?: readonly CrossOwnerSessionAccessRule[];
   readonly consoleStartServices?: readonly ConsoleStartServiceConfig[];
@@ -286,12 +302,16 @@ export function parseCoordinationRelays(raw: string | undefined, machines: reado
 }
 
 const SERVICE_SELECTOR = /^[A-Za-z0-9._-]{1,128}$/;
-const SERVICE_ADMISSION_KEYS = ["relay_machine", "service_id", "service_generation", "owners", "machines"];
+const SERVICE_ADMISSION_KEYS = ["relay_machine", "service_id", "service_generation", "capabilities", "owners", "machines"];
 const SERVICE_ADMISSION_OPTIONAL_KEYS = ["console_role"];
 
 export function parseConsoleStartServices(raw: string | undefined, machines: readonly MachineConfig[], principals: readonly PrincipalConfig[], relays: readonly CoordinationRelayConfig[]): ConsoleStartServiceConfig[] {
   if (!raw?.trim()) return [];
-  const invalid = (): never => { throw new Error("AGENT_CONSOLE_CONSOLE_START_SERVICES must contain unique service admissions for a configured relay machine, nonempty configured non-root owners, nonempty configured machines and an optional console_role of coordinator"); };
+  const invalid = (): never => {
+    throw new Error("AGENT_CONSOLE_CONSOLE_START_SERVICES must contain unique service admissions for a configured relay machine, "
+      + "a nonempty capabilities array containing only message or console-start, nonempty configured non-root owners, "
+      + "nonempty configured machines and an optional console_role of coordinator");
+  };
   let entries: unknown;
   try { entries = JSON.parse(raw); } catch { return invalid(); }
   if (!Array.isArray(entries)) return invalid();
@@ -305,6 +325,8 @@ export function parseConsoleStartServices(raw: string | undefined, machines: rea
       || !relays.some(relay => relay.machine === v.relay_machine)
       || typeof v.service_id !== "string" || !SERVICE_SELECTOR.test(v.service_id)
       || typeof v.service_generation !== "string" || !SERVICE_SELECTOR.test(v.service_generation)
+      || !Array.isArray(v.capabilities) || !v.capabilities.length
+      || !v.capabilities.every(capability => capability === "message" || capability === "console-start")
       || !Array.isArray(v.owners) || !v.owners.length
       || !v.owners.every(owner => principals.some(p => p.id === owner && !isRootPrincipal(p)))
       || !Array.isArray(v.machines) || !v.machines.length
@@ -475,6 +497,10 @@ export function parsePrincipals(
       throw new Error(`AGENT_CONSOLE_PRINCIPALS[${index}] must be an object`);
     }
     const value = entry as Record<string, unknown>;
+    const allowedKeys = ["id", "token", "managedCredential", "machines", "dispatchMachines", "permissions", "defaultVisibleMachines", "defaultCreateMachine"];
+    if (Object.keys(value).some(key => !allowedKeys.includes(key))) {
+      throw new Error(`AGENT_CONSOLE_PRINCIPALS[${index}] contains unknown fields`);
+    }
     if (typeof value.id !== "string" || !SAFE_PRINCIPAL_ID.test(value.id)) {
       throw new Error(`AGENT_CONSOLE_PRINCIPALS[${index}].id is invalid`);
     }
@@ -496,6 +522,17 @@ export function parsePrincipals(
     }
     if (!Array.isArray(value.permissions) || !value.permissions.every(isNonEmptyString)) {
       throw new Error(`AGENT_CONSOLE_PRINCIPALS[${index}].permissions must be a string array`);
+    }
+    if (value.dispatchMachines !== undefined && (!Array.isArray(value.dispatchMachines) || !value.dispatchMachines.every(isNonEmptyString))) {
+      throw new Error(`AGENT_CONSOLE_PRINCIPALS[${index}].dispatchMachines must be a string array`);
+    }
+    if (value.dispatchMachines !== undefined && (managed || value.id === "root")) {
+      throw new Error(`principal ${value.id} cannot configure dispatchMachines`);
+    }
+    const dispatchMachines = value.dispatchMachines as string[] | undefined;
+    if (dispatchMachines && (new Set(dispatchMachines).size !== dispatchMachines.length
+      || dispatchMachines.some(name => !configuredMachines.has(name) || (value.machines as string[]).includes(name)))) {
+      throw new Error(`AGENT_CONSOLE_PRINCIPALS[${index}].dispatchMachines must contain distinct configured machines outside machines`);
     }
     const allowedMachines = [...new Set(value.machines)];
     const permissions = [...new Set(value.permissions)];
@@ -549,6 +586,7 @@ export function parsePrincipals(
       token,
       ...(managed ? { managedCredential: true } : {}),
       machines: allowedMachines,
+      ...(dispatchMachines === undefined ? {} : { dispatchMachines }),
       permissions,
       ...(defaultVisibleMachines === undefined ? {} : { defaultVisibleMachines }),
       ...(defaultCreateMachine === undefined ? {} : { defaultCreateMachine }),
@@ -610,6 +648,37 @@ export function parseBoard(env: Env): BoardConfig | null {
   return { dbPath, retention };
 }
 
+function parseAttestedCreateConfig(env: Env, machines: readonly MachineConfig[], relays: readonly CoordinationRelayConfig[], principals: readonly PrincipalConfig[], clientToken: string): Pick<EdgeConfig, "attestedCreateGrants" | "attestedCreateCredentials"> {
+  let grants: unknown, credentials: unknown;
+  try {
+    grants = JSON.parse(env.AGENT_CONSOLE_ATTESTED_CREATE_GRANTS ?? "[]");
+    credentials = JSON.parse(env.AGENT_CONSOLE_ATTESTED_CREATE_CREDENTIALS ?? "{}");
+  } catch { throw new Error("attested create configuration must be valid JSON"); }
+  if (!Array.isArray(grants) || !grants.every(value => value && typeof value === "object" && !Array.isArray(value)
+    && Object.keys(value).sort().join(",") === "machine,role,session_id" && value.role === "steward"
+    && typeof value.session_id === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(value.session_id)
+    && relays.some(relay => relay.machine === value.machine))) throw new Error("invalid attested create grants");
+  if (!credentials || typeof credentials !== "object" || Array.isArray(credentials)) throw new Error("invalid attested create credentials");
+  const entries = Object.entries(credentials);
+  const reserved = new Set([...machines.map(machine => machine.token), ...relays.flatMap(relay => [relay.token, relay.ingress_token]), ...principals.map(principal => principal.token), clientToken]);
+  if (entries.some(([name, token]) => !machines.some(machine => machine.name === name)
+    || typeof token !== "string" || token.length === 0 || reserved.has(token))
+    || new Set(entries.map(([, token]) => token)).size !== entries.length) throw new Error("invalid attested create credentials");
+  return { attestedCreateGrants: grants, attestedCreateCredentials: credentials as Record<string, string> };
+}
+
+function parseSuccessionStop(env: Env, reserved: readonly string[], machines: readonly MachineConfig[]): Pick<EdgeConfig, "successionStopEnabled" | "successionStopIssuerToken" | "successionStopDestinations"> {
+  let destinations: unknown;
+  try { destinations = JSON.parse(env.AGENT_CONSOLE_SUCCESSION_STOP_DESTINATIONS ?? "[]"); } catch { throw new Error("succession stop destinations must be valid JSON"); }
+  if (!Array.isArray(destinations) || !destinations.every(name => typeof name === "string" && machines.some(machine => machine.name === name)) || new Set(destinations).size !== destinations.length) {
+    throw new Error("succession stop destinations must list distinct configured machines");
+  }
+  if (!truthy(env.AGENT_CONSOLE_SUCCESSION_STOP)) return { successionStopEnabled: false, successionStopDestinations: destinations };
+  const token = env.AGENT_CONSOLE_SUCCESSION_STOP_ISSUER_TOKEN;
+  if (!isNonEmptyString(token) || Buffer.byteLength(token) < 32 || reserved.includes(token)) throw new Error("succession stop needs a dedicated issuer credential");
+  return { successionStopEnabled: true, successionStopIssuerToken: token, successionStopDestinations: destinations };
+}
+
 export interface LoadConfigOptions {
   /** Permissions declared by the distribution's edge extensions. */
   readonly extraPermissions?: readonly string[];
@@ -665,6 +734,7 @@ export function loadConfig(env: Env, options: LoadConfigOptions = {}): EdgeConfi
     globalConcurrency: positive("AGENT_CONSOLE_REMOTE_IMAGE_GLOBAL_CONCURRENCY", remoteImageDefaults.globalConcurrency),
     principalConcurrency: positive("AGENT_CONSOLE_REMOTE_IMAGE_PRINCIPAL_CONCURRENCY", remoteImageDefaults.principalConcurrency),
   };
+  const attestedCreate = parseAttestedCreateConfig(env, machines, coordinationRelays, principals, clientToken);
   return {
     remoteImage,
     host: env.AGENT_CONSOLE_EDGE_HOST ?? "127.0.0.1",
@@ -680,6 +750,11 @@ export function loadConfig(env: Env, options: LoadConfigOptions = {}): EdgeConfi
     openAccess,
     machines,
     coordinationRelays,
+    resumeMove: truthy(env.AGENT_CONSOLE_RESUME_MOVE),
+    attestedCreateEnabled: truthy(env.AGENT_CONSOLE_ATTESTED_CREATE),
+    ...attestedCreate,
+    ...parseSuccessionStop(env, [...machines.map(machine => machine.token), ...coordinationRelays.flatMap(relay => [relay.token, relay.ingress_token]),
+      ...principals.map(principal => principal.token), clientToken, ...Object.values(attestedCreate.attestedCreateCredentials ?? {})], machines),
     consoleStartServices: parseConsoleStartServices(env.AGENT_CONSOLE_CONSOLE_START_SERVICES, machines, principals, coordinationRelays),
     crossOwnerMessaging: parseCrossOwnerMessaging(env.AGENT_CONSOLE_CROSS_OWNER_MESSAGING, principals),
     crossOwnerSessionAccess: parseCrossOwnerSessionAccess(env.AGENT_CONSOLE_CROSS_OWNER_SESSION_ACCESS, machines, principals),

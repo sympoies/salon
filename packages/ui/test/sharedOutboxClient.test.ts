@@ -1,5 +1,7 @@
 import { strict as assert } from "node:assert";
+import { spawnSync } from "node:child_process";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { IDBFactory, IDBObjectStore } from "fake-indexeddb";
 import { Window } from "happy-dom";
 import { act, createElement } from "react";
@@ -10,7 +12,7 @@ import type { HistoryMessage } from "../src/types.ts";
 import { makeSession } from "./support/fixtures.ts";
 import { createUiSsrHarness } from "./support/ssr.ts";
 import { assertNoElement } from "./support/domAssert.ts";
-import { openReplyMenu, replyMenuItem } from "./support/replyMenu.ts";
+import { closeReplyMenu, longPressReply, openReplyMenu, replyMenuItem, replyMenuItems } from "./support/replyMenu.ts";
 
 const session = makeSession({ machine: "fixture", id: "shared-reply", agent: "codex", session_incarnation: "inc-1",
   provider_resume: { provider: "codex", session_id: "fixture-thread" },
@@ -20,7 +22,7 @@ const session = makeSession({ machine: "fixture", id: "shared-reply", agent: "co
 
 // Only HTTP is simulated here. The production composer, runtime, API and IDB
 // admission journal run unchanged. Real edge/browser isolation is a separate test.
-async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComposer = true, activeSession = session) {
+async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComposer = true, activeSession = session, plugins: Plugin[] = []) {
   const window = new Window({ url: "http://localhost" });
   Object.defineProperty(window.navigator, "locks", { configurable: true, value: { request: async (_n: unknown, _o: unknown, cb: (v: object) => unknown) => cb({}) } });
   const admissions: { id: string; text: string }[] = [];
@@ -30,6 +32,7 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
   const principalHeaders: (string | null)[] = [];
   let remotePrincipal: string | undefined;
   let nextRead: (() => Promise<Response>) | undefined;
+  let keepRows = false;
   let transcript: readonly HistoryMessage[] = [];
   let snapshot: SharedOutboxSnapshot = { revision: 0, items: [], compose_holds: [] };
   const fetch = async (input: string | URL | Request, init?: RequestInit) => {
@@ -57,7 +60,7 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
         id, text: body.text, session_incarnation: body.expected_session_incarnation, state: "queued", revision: 1,
         created_at: Date.now(), updated_at: Date.now(), request_id: null, receipt: null, edit_hold: null, error_code: null,
       };
-      snapshot = { ...snapshot, revision: snapshot.revision + 1, items: [item] };
+      snapshot = { ...snapshot, revision: snapshot.revision + 1, items: keepRows ? [...snapshot.items.filter(other => other.id !== id), item] : [item] };
       if (mode === "lost-put") throw new TypeError("Synthetic lost acknowledgement");
       if (mode === "malformed-put") return Response.json({ ok: true, data: { item: { ...item, session_incarnation: "wrong-incarnation" } } }, { status: 201 });
       return Response.json({ ok: true, data: { item } }, { status: 201 });
@@ -94,9 +97,10 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
   for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
   const speech: Plugin = { name: "shared-outbox-speech", enforce: "pre", resolveId(id) { if (id === "./SpeechComposer.tsx") return "\0speech"; },
     load(id) { if (id === "\0speech") return "export function SpeechComposer(){return null;}"; } };
-  const ssr = createUiSsrHarness([speech]), container = window.document.createElement("div");
+  const ssr = createUiSsrHarness([speech, ...plugins]), container = window.document.createElement("div");
   window.document.body.append(container);
   const root = createRoot(container);
+  try {
   const storage = await ssr.loadModule<typeof import("../src/storage.ts")>("/src/storage.ts");
   storage.setPrincipalStorageNamespace("alice");
   const { ConversationComposer } = await ssr.loadModule<typeof import("../src/ConversationComposer.tsx")>("/src/ConversationComposer.tsx");
@@ -107,6 +111,7 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
   const module = await ssr.loadModule<typeof import("../src/sharedOutboxClient.ts")>("/src/sharedOutboxClient.ts");
   const client = module.sharedOutboxClient(), target = module.sharedOutboxTarget(session);
   return { admissions, patches, requests, principalHeaders, remotePrincipal(value: string) { remotePrincipal = value; }, ssr, container, editor, snapshot: () => snapshot, settle, client, target, module,
+    failRead() { nextRead = async () => { throw new TypeError("Synthetic read failure"); }; },
     blockRead() {
       let release = () => {}, started = () => {};
       const entered = new Promise<void>(resolve => { started = resolve; });
@@ -132,6 +137,8 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
       }))); await settle();
     },
     mode(value: typeof mode) { mode = value; },
+    /** The server keeps earlier rows when it admits another one. */
+    keepRows() { keepRows = true; },
     online(value: boolean) { Object.defineProperty(window.navigator, "onLine", { value, configurable: true }); },
     messages(value: readonly HistoryMessage[]) { transcript = value; },
     server(value: SharedOutboxSnapshot) { snapshot = value; },
@@ -167,9 +174,124 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
     },
     async close() { await act(async () => root.unmount()); client.close(); await ssr.close(); for (const [key, value] of saved) value ? Object.defineProperty(globalThis, key, value) : Reflect.deleteProperty(globalThis, key); await window.happyDOM.close(); },
   };
+  } catch (error) {
+    try {
+      await act(async () => root.unmount());
+    } finally {
+      try {
+        await ssr.close();
+      } finally {
+        for (const [key, value] of saved) value ? Object.defineProperty(globalThis, key, value) : Reflect.deleteProperty(globalThis, key);
+        await window.happyDOM.close();
+      }
+    }
+    throw error;
+  }
 }
 
-test("sent reply bubbles have no editing controls or permanent delivery badges", async () => {
+test("reply normalizes tabs and carriage returns before admission", async () => {
+  const h = await fixture();
+  try {
+    await h.send("first\tsecond\r\nthird\rfourth");
+    assert.equal(h.admissions[0]?.text, "first    second\nthird\nfourth");
+  } finally { await h.close(); }
+});
+
+test("reply with unsupported control characters explains the refusal", async () => {
+  const h = await fixture();
+  try {
+    await h.send("first\u0001second");
+    assert.match(h.container.textContent ?? "", /unsupported control characters/i);
+    assert.equal(h.admissions.length, 0);
+    assert.equal(h.editor().value, "first\u0001second");
+  } finally { await h.close(); }
+});
+
+test("over-limit reply explains the size refusal", async () => {
+  const h = await fixture();
+  try {
+    await h.send("é".repeat(8193));
+    assert.match(h.container.textContent ?? "", /16 KiB/i);
+    assert.equal(h.admissions.length, 0);
+    assert.equal(h.editor().value, "é".repeat(8193));
+  } finally { await h.close(); }
+});
+
+test("plain reply is admitted unchanged", async () => {
+  const h = await fixture();
+  try {
+    await h.send("first line\nsecond line");
+    assert.equal(h.admissions[0]?.text, "first line\nsecond line");
+  } finally { await h.close(); }
+});
+
+test("fixture setup failure releases resources", async () => {
+  if (process.env.OUTBOX_SETUP_FAILURE_CHILD === "1") {
+    const failure: Plugin = { name: "fixture-setup-failure", enforce: "pre", resolveId(id) {
+      if (id === "/src/ConversationComposer.tsx") throw new Error("fixture setup failure");
+    } };
+    await assert.rejects(fixture(new IDBFactory(), false, session, [failure]), /fixture setup failure/);
+    return;
+  }
+  const child = spawnSync(process.execPath, ["--conditions=source", "--test", "--test-name-pattern=^fixture setup failure releases resources$", fileURLToPath(import.meta.url)], {
+    env: { ...process.env, NODE_TEST_CONTEXT: undefined, OUTBOX_SETUP_FAILURE_CHILD: "1" }, encoding: "utf8", timeout: 5000,
+  });
+  assert.equal(child.error, undefined, `fixture subprocess did not exit: ${child.error?.message}`);
+  assert.equal(child.status, 0, child.stderr || child.stdout);
+  assert.match(child.stdout, /fixture setup failure releases resources/);
+});
+
+test("failed background reads without admissions do not claim text is kept", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    h.failRead(); await h.client.sync(h.target);
+    assert.equal(h.client.error(h.target), undefined);
+    await h.client.sync(h.target);
+    assert.equal(h.client.error(h.target), undefined);
+  } finally { await h.close(); }
+});
+
+test("retry reconciles a pending admission with its original intent", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    h.online(false);
+    const id = await h.client.enqueue(session, "pending reply");
+    await h.showReplies(); await h.settle();
+    h.online(true); h.failRead(); await act(async () => { await h.client.sync(h.target); });
+    assert.match(h.container.textContent ?? "", /text is kept/);
+    const retry = [...h.container.querySelectorAll("button")].find(button => button.textContent === "Retry now");
+    assert.ok(retry);
+    await act(async () => retry.click()); await h.settle();
+    assert.equal(h.admissions[0]?.id, id);
+    assert.equal(h.client.error(h.target), undefined);
+  } finally { await h.close(); }
+});
+
+for (const recovery of ["online", "focus", "visibilitychange"] as const) test(`${recovery} reconciles a pending warning`, async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    h.online(false);
+    const id = await h.client.enqueue(session, "pending reply");
+    await h.showReplies(); await h.settle();
+    h.online(true); h.failRead(); await act(async () => { await h.client.sync(h.target); });
+    assert.match(h.client.error(h.target) ?? "", /text is kept/);
+    h.server({ revision: 1, compose_holds: [], items: [{ id, text: "pending reply", state: "queued", revision: 1,
+      session_incarnation: "inc-1", created_at: 1, updated_at: 1, request_id: null, edit_hold: null, receipt: null, error_code: null }] });
+    const view = h.container.ownerDocument.defaultView!;
+    if (recovery === "online") h.online(false);
+    if (recovery === "visibilitychange") Object.defineProperty(view.document, "visibilityState", { configurable: true, value: "hidden" });
+    await h.settle();
+    if (recovery === "online") h.online(true);
+    if (recovery === "visibilitychange") Object.defineProperty(view.document, "visibilityState", { configurable: true, value: "visible" });
+    await act(async () => { (recovery === "visibilitychange" ? view.document : view).dispatchEvent(new view.Event(recovery)); });
+    await h.settle();
+    assert.equal(h.client.error(h.target), undefined);
+    assert.equal(h.client.state(h.target).admissions.length, 0);
+    assert.equal(h.admissions.length, 0);
+  } finally { await h.close(); }
+});
+
+test("an admitted reply shows Sending without editing controls", async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
     await h.client.enqueue(session, "immutable sent message");
@@ -178,10 +300,10 @@ test("sent reply bubbles have no editing controls or permanent delivery badges",
     const bubble = h.container.querySelector<HTMLElement>(".history-outgoing-bubble")!;
     assert.ok(bubble);
     await act(async () => bubble.click()); await h.settle();
-    assertNoElement(h.container, 'textarea, [role="menu"], [aria-haspopup="menu"]',
-      "sent messages must not open a post-send editor or action menu");
-    assertNoElement(h.container, ".history-outgoing-status",
-      "normal conversation has no persistent delivery badge");
+    assertNoElement(h.container, "textarea", "sent messages have no post-send editor");
+    assert.equal(replyMenuItems().length, 0, "a normal tap leaves the menu closed");
+    assert.equal(h.container.querySelector('[role="status"]')?.textContent, "Sending");
+    assertNoElement(h.container, "button", "an admitted reply has no Retry");
     assert.equal(h.patches.length, 0);
   } finally { await h.close(); }
 });
@@ -243,9 +365,13 @@ test("offline new intent survives local restart and uploads its original ID exac
     const id = await h.client.enqueue(session, "offline original");
     assert.equal(h.client.state(h.target).admissions[0]?.attempted, false);
     assert.equal(h.admissions.length, 0);
+    await h.showReplies();
+    assert.equal(h.container.querySelector('[role="status"]')?.textContent, "Uploading");
+    assertNoElement(h.container, "button", "a journaled reply has no Retry");
     const restored = new h.module.SharedOutboxClient(h.client.namespace, factory); clients.push(restored); await restored.ready;
     assert.equal(restored.state(h.target).admissions[0]?.id, id);
-    h.online(true); await restored.sync(h.target); await h.client.sync(h.target);
+    h.online(true);
+    await act(async () => { await restored.sync(h.target); await h.client.sync(h.target); });
     assert.deepEqual(h.admissions, [{ id, text: "offline original" }]);
     assert.equal(restored.state(h.target).admissions.length, 0);
   } finally { for (const client of clients) client.close(); await h.close(); }
@@ -315,6 +441,20 @@ test("enqueue during an in-flight refresh is retained and admitted without waiti
   } finally { gate.release(); await h.close(); }
 });
 
+test("a claimed reply still shows Sending and offers no Retry", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    await h.ownServer({ revision: 2, compose_holds: [], items: [{
+      id: "claimed-reply", text: "A reply in flight", state: "sending", revision: 2, session_incarnation: "inc-1",
+      created_at: 1, updated_at: 2, request_id: "claimed-attempt", edit_hold: null, error_code: null, receipt: null,
+    }] });
+    await h.client.sync(h.target);
+    await h.showReplies();
+    assert.equal(h.container.querySelector('[role="status"]')?.textContent, "Sending");
+    assertNoElement(h.container, "button", "a claimed reply has no Retry");
+  } finally { await h.close(); }
+});
+
 test("an unknown server delivery remains visible with no retry or provider replay", async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
@@ -326,7 +466,9 @@ test("an unknown server delivery remains visible with no retry or provider repla
     }] });
     await h.client.sync(h.target); await h.showReplies();
     assert.ok(h.container.textContent?.includes("uncertain server delivery"));
-    assertNoElement(h.container, '[role="menuitem"], .history-outgoing-status');
+    assert.equal(h.container.querySelector('[role="status"]')?.textContent, "Checking delivery");
+    assertNoElement(h.container, '[role="menuitem"]');
+    assert.ok(![...h.container.querySelectorAll("button")].some(button => button.textContent === "Retry"));
     await act(async () => { await h.client.sync(h.target); await h.client.sync(h.target); });
     assert.deepEqual(h.requests.filter(method => method !== "GET"), []);
     assert.equal(h.client.state(h.target).snapshot.items[0]?.request_id, requestId);
@@ -418,24 +560,31 @@ for (const provider of ["codex", "claude"] as const) test(`a submitted ${provide
       receipt: { request_id: requestId, session_id: session.id, session_incarnation: "inc-1", outcome: "submitted", code: null },
     }] });
     await h.client.sync(h.target);
-    await h.showReplies({ ...session, agent: provider, provider_resume: { provider, session_id: "fixture-thread" } });
+    const active = provider === "codex"
+      ? { ...session, provider_resume: undefined }
+      : { ...session, provider_resume: { provider, session_id: "fixture-thread" } };
+    await h.showReplies(active);
     assert.equal(h.client.state(h.target).snapshot.items[0]?.state, "submitted");
     assert.ok(h.container.textContent?.includes("already in the transcript"), "the server receipt must not erase the only visible copy before history arrives");
-    await h.showReplies({ ...session, agent: provider, provider_resume: { provider, session_id: "fixture-thread" } }, [
+    assert.equal(h.container.querySelector('[role="status"]')?.textContent, provider === "claude"
+      ? "Queued for Claude; read after the current step."
+      : "Sent into the current turn.");
+    assert.ok(![...h.container.querySelectorAll("button")].some(button => button.textContent === "Retry"));
+    await h.showReplies(active, [
       { id: "first-user-turn", role: "user", text: "already in the transcript", timestamp: new Date(3).toISOString() },
     ]);
     assert.ok(!h.container.textContent?.includes("already in the transcript"), "the transcript takes over the bubble once it proves this reply");
     const laterWindow: HistoryMessage[] = Array.from({ length: 50 }, (_, index) => ({
       id: `later-${index}`, role: "assistant", text: `Later progress ${index}`, timestamp: new Date(10 + index).toISOString(),
     }));
-    await h.showReplies({ ...session, agent: provider }, laterWindow);
+    await h.showReplies(active, laterWindow);
     assert.ok(!h.container.textContent?.includes("already in the transcript"), "a later history page must not resurrect the settled reply");
     await h.close();
     h = await fixture(factory, false);
     h.online(false);
     await h.client.ready;
     assert.equal(h.client.state(h.target).snapshot.items[0]?.id, id, "the retained server row still exists after client remount");
-    await h.showReplies({ ...session, agent: provider }, []);
+    await h.showReplies(active, []);
     assert.ok(!h.container.textContent?.includes("already in the transcript"), "remount with unloaded history must preserve the handover");
   } finally { await h.close(); }
 });
@@ -547,7 +696,7 @@ for (const [name, scenario] of Object.entries(contract)) test(`shared reply cont
       await scenario.run(h, shown); await h.showReplies(shown);
       seen[provider] = {
         bubbles: [...h.container.querySelectorAll(".history-outgoing-text")].map(node => node.textContent),
-        notes: [...h.container.querySelectorAll(".history-outgoing-note, .history-outgoing-status")].map(node => node.textContent),
+        notes: [...h.container.querySelectorAll(".history-outgoing-note")].map(node => node.textContent),
         controls: h.container.querySelectorAll('button, textarea, [role="menu"]').length,
         submissions: h.admissions.length, edits: h.patches.length,
       };
@@ -605,7 +754,9 @@ test("a replaced shared cookie cannot move a retained intention into another acc
 });
 
 for (const [code, expected] of [
-  ["composer-unobservable", /^Console cannot read the terminal input, so this reply was not sent\. Check the terminal, then Retry\.$/],
+  ["composer-unobservable", "Can't read the agent's input box. Check the terminal."],
+  ["agent-blocked", "The agent is waiting for permission or an answer."],
+  ["structured-prompt-unavailable", "Codex can't accept prompts from Salon right now. Use the terminal to send this prompt."],
 ] as const) test(`a shared refusal coded ${code} states why it was not sent`, async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
@@ -621,7 +772,8 @@ for (const [code, expected] of [
     await h.showReplies();
     const refused = h.container.querySelector('[data-status="refused"]');
     assert.ok(refused);
-    assert.match(refused.querySelector('[role="alert"]')?.textContent ?? "", expected);
+    assert.equal(refused.querySelector('[role="status"]')?.textContent, "Refused");
+    assert.equal(refused.querySelector('[role="alert"]')?.textContent, expected);
     assert.ok(refused.textContent?.includes("Discard") && refused.textContent.includes("Retry"));
   } finally { await h.close(); }
 });
@@ -641,8 +793,7 @@ test("a shared composer draft refusal explains safe recovery without automatic r
     await h.showReplies();
     const refused = h.container.querySelector('[data-status="refused"]');
     assert.ok(refused);
-    assert.match(refused.querySelector('[role="alert"]')?.textContent ?? "", /Terminal has a draft/);
-    assert.match(refused.querySelector('[role="alert"]')?.textContent ?? "", /Clear it in the terminal, then Retry/);
+    assert.equal(refused.querySelector('[role="alert"]')?.textContent, "Terminal has a draft. Clear it in the terminal, then Retry.");
     assert.match(refused.textContent ?? "", /preserved reply/);
     await act(async () => h.client.sync(h.target));
     assert.equal(h.admissions.length, 0, "a refusal never automatically resubmits the text");
@@ -651,9 +802,10 @@ test("a shared composer draft refusal explains safe recovery without automatic r
 });
 
 for (const [code, expected] of [
-  ["busy", 'Not sent: messages that start with "/" are sent as commands and need the session to be idle. Retry when it is idle.'],
-  ["auth-quarantined", "This session is under authentication quarantine, so this reply was not sent. Re-verify the account, then Retry."],
-  ["some-other-refusal", "Not sent (code: some-other-refusal). Retry when the session is idle."],
+  ["busy", "Slash commands need an idle session. Retry when the agent is idle."],
+  ["auth-quarantined", "Session is under authentication quarantine. Re-verify the account, then Retry."],
+  ["outbox-authorization-changed", "Your access to send this reply changed."],
+  ["some-other-refusal", "The reply could not be sent."],
 ] as const) test(`a shared reply refused as ${code} shows its own text and keeps Retry and Discard`, async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
@@ -845,10 +997,10 @@ test("a delayed equal-revision snapshot cannot hide the sender's acknowledged qu
   }
 });
 
-const sharedItem = (id: string, text: string, state: "queued" | "unknown" | "refused" | "submitted", createdAt: number): SharedOutboxItem => ({
+const sharedItem = (id: string, text: string, state: "queued" | "sending" | "unknown" | "refused" | "submitted", createdAt: number): SharedOutboxItem => ({
   id, text, state, revision: 3, session_incarnation: "inc-1", created_at: createdAt, updated_at: createdAt, edit_hold: null, error_code: null,
   request_id: state === "queued" ? null : id,
-  receipt: state === "queued" ? null : { request_id: id, session_id: session.id, session_incarnation: "inc-1", outcome: state,
+  receipt: state === "queued" || state === "sending" ? null : { request_id: id, session_id: session.id, session_incarnation: "inc-1", outcome: state,
     code: state === "submitted" ? null : state === "unknown" ? "structured-prompt-outcome-unknown" : "session-blocked" },
 });
 
@@ -962,6 +1114,140 @@ test("#181 a late unknown reply whose turn is in the transcript is reconciled wi
   } finally { await h.close(); }
 });
 
+// #782: an unknown receipt resolves from the synced transcript and the session phase.
+const idleSession = { ...session, turn_state: { ...session.turn_state!, phase: "idle", revision: 2,
+  phase_changed_at: new Date().toISOString() } as typeof session.turn_state };
+const button = (h: { container: HTMLElement }, label: string) =>
+  [...h.container.querySelectorAll("button")].find(node => node.textContent === label);
+
+test("#782 an unknown reply on a working session says delivery is being checked and warns before Resend", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const id = crypto.randomUUID(), createdAt = Date.now() - 5000;
+    await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, "still being checked", "unknown", createdAt)] });
+    await h.client.sync(h.target); await h.showReplies(session, []);
+    const note = h.container.querySelector(".history-outgoing-note")?.textContent ?? "";
+    assert.match(note, /checking/i);
+    assert.match(note, /twice|duplicate/i, "Resend carries a duplicate warning while unresolved");
+    assert.ok(button(h, "Resend"));
+    assert.ok(!h.container.textContent?.includes("Not delivered") && !h.container.textContent?.includes("Unknown outcome"));
+    assert.deepEqual(h.requests.filter(method => method !== "GET"), [], "nothing is sent without a click");
+  } finally { await h.close(); }
+});
+
+// The client waits for evidence to settle (a transcript refresh follows turn completion) before it
+// says Not delivered. Move this test's clock forward without waiting.
+function advanceClock(ms: number): () => void {
+  const real = Date.now;
+  Date.now = () => real() + ms;
+  return () => { Date.now = real; };
+}
+const AFTER_GRACE_MS = 31_000;
+
+test("#782 a reply is not called Not delivered the moment the session goes idle", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const id = crypto.randomUUID(), createdAt = Date.now() - 60_000, sent = "delivered mid-turn, transcript not refreshed yet";
+    await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, sent, "unknown", createdAt)] });
+    await h.client.sync(h.target); await h.showReplies(idleSession, []);
+    assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Checking delivery");
+    assert.ok(!h.container.textContent?.includes("Not delivered"), "idle alone is not proof of non-delivery");
+    // The refreshed transcript has the turn: it never turns into Not delivered.
+    const restore = advanceClock(AFTER_GRACE_MS);
+    try {
+      await h.showReplies(idleSession, [{ id: "turn", role: "user", text: sent, timestamp: new Date(createdAt + 1000).toISOString() }]);
+    } finally { restore(); }
+    assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 0);
+    assert.ok(!h.container.textContent?.includes("Not delivered"));
+  } finally { await h.close(); }
+});
+
+test("#782 an idle session with no matching turn shows Not delivered after the grace, and Resend sends it exactly once", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const id = crypto.randomUUID(), createdAt = Date.now() - 60_000, sent = "lost during compaction";
+    await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, sent, "unknown", createdAt)] });
+    await h.client.sync(h.target); await h.showReplies(idleSession, []);
+    assert.ok(!h.container.textContent?.includes("Not delivered"));
+    const restore = advanceClock(AFTER_GRACE_MS);
+    try {
+      await h.showReplies(idleSession, []);
+      assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Not delivered");
+      assert.ok(button(h, "Resend"));
+      await act(async () => { button(h, "Resend")!.click(); button(h, "Resend")?.click(); }); await h.settle();
+    } finally { restore(); }
+    assert.equal(h.admissions.length, 1, "one new request");
+    assert.equal(h.admissions[0]!.text, sent);
+    assert.notEqual(h.admissions[0]!.id, id, "a new request, not the original");
+    assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 1, "the original echo is replaced, not duplicated");
+    assert.ok(!button(h, "Resend"), "no second Resend while the new request is outstanding");
+  } finally { await h.close(); }
+});
+
+test("#782 Resend keeps the attachments, retires the old row and submits once while the server still holds it", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    h.keepRows();
+    const path = "/fixture/sessions/shared-reply/attachments/stored.png", text = `'${path}'\nResend with a file`;
+    const id = await h.client.enqueue(session, text, [{ path, original_name: "Known draft.png" }]); await h.settle();
+    const queued = h.client.state(h.target).snapshot.items.find(item => item.id === id)!;
+    await h.ownServer({ revision: 9, compose_holds: [], items: [{ ...queued, state: "unknown", revision: 9, request_id: id,
+      receipt: { request_id: id, session_id: session.id, session_incarnation: "inc-1", outcome: "unknown", code: "structured-prompt-outcome-unknown" } }] });
+    await h.client.sync(h.target);
+    const restore = advanceClock(AFTER_GRACE_MS);
+    try {
+      await h.showReplies(idleSession, []); await h.showReplies(idleSession, []);
+      await act(async () => { button(h, "Resend")!.click(); button(h, "Resend")?.click(); }); await h.settle();
+    } finally { restore(); }
+    assert.equal(h.admissions.length, 2, "the original admission and exactly one resend");
+    const resent = h.admissions[1]!;
+    assert.notEqual(resent.id, id);
+    assert.equal(resent.text, text);
+    assert.equal(h.client.state(h.target).snapshot.items.length, 2, "the server still holds the old row");
+    assert.equal(h.client.state(h.target).dismissedIds?.includes(id), true, "the old echo is retired locally");
+    assert.equal(h.client.state(h.target).attachments?.[resent.id]?.[0]?.original_name, "Known draft.png", "attachments move to the new request");
+    assert.equal(h.client.state(h.target).attachments?.[id], undefined, "the old echo keeps no attachment");
+    assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 1, "only the new request is shown");
+  } finally { await h.close(); }
+});
+
+test("#782 a later completed turn resolves an unknown reply after the grace, with clock skew allowed", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const id = crypto.randomUUID(), createdAt = Date.now() - 60_000;
+    await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, "missed turn", "unknown", createdAt)] });
+    await h.client.sync(h.target);
+    const completedBy = (at: number) => ({ ...session, turn_state: { ...session.turn_state!,
+      last_turn: { completed_at: new Date(at).toISOString(), outcome: "completed" } } as typeof session.turn_state });
+    // A turn that ended within the clock-skew allowance of the admission may predate the reply.
+    await h.showReplies(completedBy(createdAt + 5_000), []);
+    let restore = advanceClock(AFTER_GRACE_MS);
+    try { await h.showReplies(completedBy(createdAt + 5_000), []); } finally { restore(); }
+    assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Checking delivery");
+    // A clearly later turn resolves it, but only once it has been seen for the grace.
+    await h.showReplies(completedBy(createdAt + 20_000), []);
+    assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Checking delivery");
+    restore = advanceClock(AFTER_GRACE_MS);
+    try { await h.showReplies(completedBy(createdAt + 20_000), []); } finally { restore(); }
+    assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Not delivered");
+    assert.ok(button(h, "Resend"));
+  } finally { await h.close(); }
+});
+
+test("#782 an unknown reply that did arrive is never Not delivered and is not resendable", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const id = crypto.randomUUID(), createdAt = Date.now() - 5000, sent = "arrived after all";
+    await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, sent, "unknown", createdAt)] });
+    await h.client.sync(h.target); await h.showReplies(idleSession, []);
+    assert.ok(button(h, "Resend"));
+    await h.showReplies(idleSession, [{ id: "turn", role: "user", text: sent, timestamp: new Date(createdAt + 1000).toISOString() }]);
+    assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 0);
+    assert.ok(!h.container.textContent?.includes("Not delivered") && !button(h, "Resend"));
+    assert.deepEqual(h.requests.filter(method => method !== "GET"), []);
+  } finally { await h.close(); }
+});
+
 test("#110 a mid-turn reply's transcript turn stamped before its admission clears the pending bubble", async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
@@ -979,35 +1265,88 @@ test("#110 a mid-turn reply's transcript turn stamped before its admission clear
   } finally { await h.close(); }
 });
 
-test("#110 a pending bubble is dismissed from its context menu, only locally, and stays dismissed", async () => {
+test("every shared reply can be copied and only an unknown reply can be dismissed locally", async () => {
   const factory = new IDBFactory();
   let h = await fixture(factory, false);
   try {
-    const stuck = crypto.randomUUID(), uncertain = crypto.randomUUID(), refused = crypto.randomUUID(), queued = crypto.randomUUID();
-    await h.ownServer({ revision: 5, compose_holds: [], items: [
-      sharedItem(stuck, "stuck submitted reply", "submitted", Date.now()), sharedItem(uncertain, "stuck uncertain reply", "unknown", Date.now()),
-      sharedItem(refused, "refused reply", "refused", Date.now()), sharedItem(queued, "queued reply", "queued", Date.now())] });
+    const stuck = crypto.randomUUID(), uncertain = crypto.randomUUID();
+    const items = [
+      sharedItem(stuck, "submitted reply", "submitted", Date.now()),
+      sharedItem(uncertain, "uncertain reply", "unknown", Date.now()),
+      sharedItem(crypto.randomUUID(), "refused reply", "refused", Date.now()),
+      sharedItem(crypto.randomUUID(), "queued reply", "queued", Date.now()),
+      sharedItem(crypto.randomUUID(), "claimed reply", "sending", Date.now()),
+    ];
+    await h.ownServer({ revision: 5, compose_holds: [], items });
     await h.client.sync(h.target);
     await h.showReplies(session, []);
     const mutations = () => h.requests.filter(method => method !== "GET").length;
     const before = mutations();
-    await openReplyMenu(h.container, "refused reply"); assert.equal(replyMenuItem(), undefined, "a refused reply keeps Discard and Retry");
-    await openReplyMenu(h.container, "queued reply"); assert.equal(replyMenuItem(), undefined, "an unsent reply is not dismissible");
-    await openReplyMenu(h.container, "stuck submitted reply");
-    await act(async () => replyMenuItem()!.click()); await h.settle();
-    await openReplyMenu(h.container, "stuck uncertain reply");
-    await act(async () => replyMenuItem()!.click()); await h.settle();
-    assert.ok(!h.container.textContent?.includes("stuck submitted reply") && !h.container.textContent?.includes("stuck uncertain reply"));
+    for (const item of items) {
+      await openReplyMenu(h.container, item.text);
+      assert.deepEqual(replyMenuItems().map(action => action.textContent),
+        item.state === "unknown" ? ["Copy text", "Dismiss reply"] : ["Copy text"], item.state);
+      await closeReplyMenu(h.container);
+    }
+    await openReplyMenu(h.container, "submitted reply", "keyboard");
+    assert.equal(replyMenuItem("Copy text")?.textContent, "Copy text", "the menu key opens a submitted reply menu");
+    await closeReplyMenu(h.container);
+    await longPressReply(h.container, "submitted reply", 550, 40);
+    assert.equal(replyMenuItems().length, 0, "moving a touch leaves the menu closed");
+    await longPressReply(h.container, "submitted reply", 550);
+    assert.equal(replyMenuItem("Copy text")?.textContent, "Copy text", "a long press opens a submitted reply menu");
+    await closeReplyMenu(h.container);
+    await act(async () => {
+      assert.equal(await h.client.dismiss(h.target, stuck), false, "the client rejects dismissal of a submitted reply");
+    });
+    await openReplyMenu(h.container, "uncertain reply");
+    await act(async () => replyMenuItem("Dismiss reply")!.click()); await h.settle();
+    assert.ok(h.container.textContent?.includes("submitted reply") && !h.container.textContent?.includes("uncertain reply"));
     assert.ok(h.container.textContent?.includes("refused reply") && h.container.textContent?.includes("queued reply"));
     assert.equal(mutations(), before, "dismissing sends, cancels and edits nothing on the server");
-    assert.equal(h.snapshot().items.length, 4, "the server rows are untouched");
+    assert.equal(h.snapshot().items.length, items.length, "the server rows are untouched");
     await h.close(); h = await fixture(factory, false); h.online(false); await h.client.ready;
     await h.showReplies(session, []);
-    assert.ok(!h.container.textContent?.includes("stuck submitted reply"), "the dismissal survives a restart");
+    assert.ok(!h.container.textContent?.includes("uncertain reply"), "the dismissal survives a restart");
+    assert.ok(h.container.textContent?.includes("submitted reply"), "a submitted reply still awaits transcript proof after restart");
     assert.ok(h.container.textContent?.includes("queued reply"));
   } finally { await h.close(); }
 });
 
+
+test("Copy text preserves source markdown and reports clipboard success, refusal and unavailability", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const source = "  **Sample**  \n\n- [check](https://example.com)\n`literal`  ";
+    await h.ownServer({ revision: 2, compose_holds: [], items: [
+      sharedItem(crypto.randomUUID(), source, "submitted", Date.now()),
+    ] });
+    await h.client.sync(h.target);
+    await h.showReplies();
+    const writes: string[] = [];
+    const clipboard = (value: unknown) => Object.defineProperty(navigator, "clipboard", { configurable: true, value });
+    const copy = async () => {
+      await openReplyMenu(h.container, "Sample");
+      const action = replyMenuItem("Copy text");
+      assert.ok(action, "the bubble offers Copy text");
+      // A pointer activation can blur the focused action before the click arrives.
+      await act(async () => { action.focus(); action.blur(); });
+      assert.ok(replyMenuItem("Copy text"), "a blur without a next focus target keeps the action available");
+      await act(async () => action.click()); await h.settle();
+    };
+    clipboard({ async writeText(text: string) { writes.push(text); } });
+    await copy();
+    assert.deepEqual(writes, [source]);
+    assert.equal(replyMenuItems().length, 0);
+    assert.match(h.container.textContent ?? "", /Reply text copied/);
+    clipboard({ async writeText() { throw new DOMException("Denied", "NotAllowedError"); } });
+    await copy();
+    assert.match(h.container.querySelector('[role="alert"]')?.textContent ?? "", /clipboard access was refused/i);
+    clipboard(undefined);
+    await copy();
+    assert.match(h.container.querySelector('[role="alert"]')?.textContent ?? "", /clipboard is unavailable/i);
+  } finally { await h.close(); }
+});
 
 test("composer uploads retain original names and local previews through admission and refusal", async () => {
   const factory = new IDBFactory(), h = await fixture(factory);
@@ -1027,6 +1366,16 @@ test("composer uploads retain original names and local previews through admissio
     assert.match(h.container.querySelector(".outgoing-attachment-preview")?.getAttribute("src") ?? "", /^blob:/);
     assert.equal(h.admissions.length, 1);
     assert.equal(h.admissions[0]?.text, "'/fixture/sessions/shared-reply/attachments/stored.png'");
+    const writes: string[] = [];
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: {
+      async writeText(text: string) { writes.push(text); },
+    } });
+    await openReplyMenu(h.container, "Design draft.png");
+    const copy = replyMenuItem("Copy text");
+    assert.ok(copy);
+    await act(async () => copy.click()); await h.settle();
+    assert.deepEqual(writes, ["Design draft.png"], "copy uses the composer attachment name");
+
     const queued = h.snapshot();
     h.server({ ...queued, revision: queued.revision + 1, items: queued.items.map(item => ({ ...item, state: "refused", error_code: "busy" })) });
     await act(async () => { await h.client.sync(h.target); }); await h.showReplies();
@@ -1068,8 +1417,8 @@ for (const removal of ["dismiss", "evict"] as const) test(`local attachment meta
     await h.showReplies(); assert.ok(h.container.querySelector(".outgoing-attachment-preview"));
     const snapshot = h.snapshot();
     if (removal === "dismiss") {
-      h.server({ ...snapshot, revision: snapshot.revision + 1, items: snapshot.items.map(item => ({ ...item, state: "submitted", request_id: item.id,
-        receipt: { request_id: item.id, session_id: session.id, session_incarnation: "inc-1", outcome: "submitted", code: null } })) });
+      h.server({ ...snapshot, revision: snapshot.revision + 1,
+        items: snapshot.items.map(item => sharedItem(item.id, item.text, "unknown", item.created_at)) });
       await act(async () => { await h.client.sync(h.target); await h.client.sync(h.target); await h.client.dismiss(h.target, id); });
     } else {
       h.server({ ...snapshot, revision: snapshot.revision + 1, items: [] });
@@ -1121,7 +1470,7 @@ test("shared multi-row composer refusal names recovery", async () => {
         outcome: "refused", code: "composer-unobservable", observation: "region-not-single-row" },
     }] });
     await h.client.sync(h.target); await h.showReplies();
-    assert.equal(h.container.querySelector('[role="alert"]')?.textContent, "The terminal input holds a multi-row draft, so this reply was not sent. Send or clear it in the terminal, then Retry.");
+    assert.equal(h.container.querySelector('[role="alert"]')?.textContent, "Terminal has a multi-line draft. Send or clear it in the terminal, then Retry.");
   } finally { await h.close(); }
 });
 

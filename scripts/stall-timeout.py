@@ -26,6 +26,11 @@ def group_alive(pgid: int) -> bool:
         os.killpg(pgid, 0)
     except ProcessLookupError:
         return False
+    except PermissionError:
+        # macOS can report EPERM when the group contains only exited processes.
+        if sys.platform != "darwin":
+            raise
+        return False
     return True
 
 
@@ -36,6 +41,11 @@ def stop(process: subprocess.Popen) -> None:
         try:
             os.killpg(pgid, sig)
         except ProcessLookupError:
+            break
+        except PermissionError:
+            # macOS can report EPERM for an exited-only process group.
+            if sys.platform != "darwin":
+                raise
             break
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:

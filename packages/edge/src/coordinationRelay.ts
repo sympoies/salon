@@ -3,15 +3,22 @@ import { normalizeAccountNickname } from "@agent-console/shared/api";
 import {normalizeSessionRole} from "@agent-console/shared/lineage";
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { OUTSIDE_COORDINATOR_TREE, type AccessStore, type SessionStartMark } from "./accessStore.ts";
+import { OUTSIDE_COORDINATOR_TREE, type AccessStore, type SessionStartMark, type ResumeMoveReceiptKey } from "./accessStore.ts";
 import { bearerToken, timingSafeEqualStr } from "./auth.ts";
-import type { ConsoleStartServiceConfig, CrossOwnerMessagingRule, EdgeConfig, MachineConfig, MessagingSelector, PrincipalConfig } from "./config.ts";
-import { readJsonBody, sendJson } from "./http.ts";
+import type { ConsoleStartServiceConfig, CoordinationRelayConfig, CrossOwnerMessagingRule, EdgeConfig, MachineConfig, MessagingSelector, PrincipalConfig, ServiceCapability } from "./config.ts";
+import { readJsonBody, readRawBody, sendJson } from "./http.ts";
 import { handleInboxRequest, readInboxJson } from "./companionInbox.ts";
 import { InboxError, type CompanionInboxStore } from "./companionInboxStore.ts";
 import { BoardQueryError, type BoardView } from "./board/query.ts";
 import { boardViewForRequest } from "./board/routes.ts";
 import type { BoardService } from "./board/service.ts";
+import type { OutboxStore } from "./outboxStore.ts";
+import { handleSuccessionStop, handleSuccessionStopGrant, isSuccessionStopGrantPath, isSuccessionStopPath } from "./successionStop.ts";
+
+import {
+  moveRefusal, parseResumeMoveRead, parseResumeMoveRequest, projectResumeMoveReply, reconcileResumeMove, resumeMoveBindingHeader,
+  resumeMoveDigest, startDecision, uniqueKeys, type ResumeMoveReply, type ResumeMoveRequest, type ResumeMoveRoute,
+} from "./resumeMove.ts";
 
 const MESSAGE_SCHEMA_V1 = "agent-session.remote-message.v1";
 const MESSAGE_SCHEMA_V2 = "agent-session.remote-message.v2";
@@ -182,13 +189,14 @@ function fail(status: number, code: string, message: string, details?: Record<st
 // Dedicated bounded transport: neither request/response content nor raw upstream
 // errors enter the browser debug ring or the process logger. Redirects cannot
 // export the operator/ingress credential to an unconfigured destination.
-async function requestJson(machine: MachineConfig, path: string, body?: Envelope | Record<string, unknown>, ingressToken?: string, timeoutMs = 10_000): Promise<{ status: number; body: unknown }> {
+async function requestJson(machine: MachineConfig, path: string, body?: Envelope | Record<string, unknown>, ingressToken?: string, timeoutMs = 10_000, headers: Record<string, string> = {}): Promise<{ status: number; body: unknown }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(`${machine.url}${path}`, {
       method: body ? "POST" : "GET", redirect: "error", signal: controller.signal,
-      headers: { authorization: `Bearer ${machine.token}`, ...(body ? { "content-type": "application/json", ...(ingressToken ? { "x-agent-session-relay-token": ingressToken } : {}) } : {}) },
+      headers: { authorization: `Bearer ${machine.token}`, ...(ingressToken ? { "x-agent-session-relay-token": ingressToken } : {}),
+        ...(body ? { "content-type": "application/json" } : {}), ...headers },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
     const reader = response.body?.getReader();
@@ -374,7 +382,7 @@ function quotaDetails(value: unknown): Record<string, string | number> | undefin
 // members to forward in the daemon create body. The lookup never rejects.
 // `reserve`, called once the body is valid, supplies the session id, or answers
 // the request itself and returns null when no create may follow.
-export type OwnedSessionCreator = (principal: PrincipalConfig, machine: MachineConfig, session: Record<string, unknown>, startMark: () => Promise<SessionStartMark>, lineage: Record<string, unknown>, reserve?: () => string | null) => Promise<boolean>;
+export type OwnedSessionCreator = (principal: PrincipalConfig, machine: MachineConfig, session: Record<string, unknown>, startMark: () => Promise<SessionStartMark>, lineage: Record<string, unknown>, reserve?: () => string | null, recovery?: Identity & { operationId: string }) => Promise<boolean>;
 // Starter kinds whose lineage names a parent (session-lineage-work-v1).
 // Legacy starter values still require exact-parent authentication.
 const PARENTED_STARTERS = new Set(["session", "main-agent"]);
@@ -451,9 +459,10 @@ function serviceSelectors(serviceId: unknown, generation: unknown, owner: unknow
   return { serviceId, generation, owner, machine } as ServiceSelectors;
 }
 
-function findServiceAdmission(config: EdgeConfig, relayMachine: string, serviceId: string, generation: string): ConsoleStartServiceConfig | undefined {
+function findServiceAdmission(config: EdgeConfig, relayMachine: string, serviceId: string, generation: string, capability: ServiceCapability): ConsoleStartServiceConfig | undefined {
   return config.consoleStartServices?.find(entry => entry.relay_machine === relayMachine
-    && entry.service_id === serviceId && entry.service_generation === generation);
+    && entry.service_id === serviceId && entry.service_generation === generation
+    && entry.capabilities.includes(capability));
 }
 
 function serviceMachineAllowed(admission: ConsoleStartServiceConfig, principal: PrincipalConfig, machine: string): boolean {
@@ -463,7 +472,7 @@ function serviceMachineAllowed(admission: ConsoleStartServiceConfig, principal: 
 // Binds the selectors to an explicit admission for the authenticated relay
 // machine. Keep service refusals off 401, reserved for rejected relay credentials.
 function serviceAdmission(config: EdgeConfig, relayMachine: string, selectors: ServiceSelectors): { principal: PrincipalConfig; machine: MachineConfig; consoleRole?: "coordinator" } {
-  const admission = findServiceAdmission(config, relayMachine, selectors.serviceId, selectors.generation);
+  const admission = findServiceAdmission(config, relayMachine, selectors.serviceId, selectors.generation, "console-start");
   if (!admission) return fail(403, "console-start-service-unauthorized", "the service is not admitted");
   const principal = config.principals.find(p => p.id === selectors.owner);
   if (!principal || !admission.owners.includes(principal.id)) return fail(422, "console-start-service-owner-denied", "the owner is not admitted for this service");
@@ -473,7 +482,7 @@ function serviceAdmission(config: EdgeConfig, relayMachine: string, selectors: S
 }
 
 function relayServiceAdmission(config: EdgeConfig, origin: ServiceOrigin): ConsoleStartServiceConfig {
-  return findServiceAdmission(config, origin.machine, origin.service_id, origin.service_generation)
+  return findServiceAdmission(config, origin.machine, origin.service_id, origin.service_generation, "message")
     ?? fail(403, "coordination-unauthorized", "the service is not admitted");
 }
 
@@ -576,6 +585,11 @@ export function assertResumeOwnership(store: AccessStore, principal: PrincipalCo
 }
 
 function relayForRequest(config: EdgeConfig, req: IncomingMessage) {
+  let authorizationCount = 0;
+  for (let i = 0; i < req.rawHeaders.length; i += 2) {
+    if (req.rawHeaders[i]!.toLowerCase() === "authorization") authorizationCount++;
+  }
+  if (authorizationCount !== 1) return undefined;
   const token = bearerToken(req.headers.authorization);
   return token ? config.coordinationRelays?.find(relay => timingSafeEqualStr(relay.token, token)) : undefined;
 }
@@ -626,14 +640,304 @@ export function handleCompanionIngress(config: EdgeConfig, access: AccessStore |
   });
 }
 
-export function isCoordinationRoute(path: string): boolean { return path.startsWith("/api/coordination/"); }
-export async function handleCoordinationRelay(config: EdgeConfig, store: AccessStore | null, req: IncomingMessage, res: ServerResponse, url: URL, board: BoardService | null = null, createSession: OwnedSessionCreator | null = null, disabledMachines: (principal: PrincipalConfig) => ReadonlySet<string> = () => new Set(), decorateBoard: (principal: PrincipalConfig, view: import("./board/query.ts").BoardView) => import("./board/query.ts").BoardView = (_principal, view) => view): Promise<void> {
+const RESUME_MOVE_ROUTE = "/api/coordination/resume-move/v1";
+// Only this relay builds the destination credentials and binding; a caller never supplies them.
+const CALLER_FORBIDDEN_HEADERS = ["x-agent-session-relay-token", "x-agent-session-resume-move-binding"];
+
+interface ResumeMoveBinding {
+  readonly originMachine: string;
+  readonly callerId: string;
+  readonly callerIncarnation: string;
+  readonly owner: string;
+}
+
+/**
+ * Discover `resume-move-start/v1` on the pinned destination for this operation
+ * only, then expose its status read and start POST. Both carry the machine
+ * bearer, the relay ingress token and the relay-built binding. Nothing is
+ * cached, no redirect is followed and no other route is ever tried.
+ */
+async function connectResumeMoveDestination(machine: MachineConfig, ingressToken: string, binding: ResumeMoveBinding,
+  request: ResumeMoveRequest): Promise<ResumeMoveRoute | null> {
+  const { move_id } = request.session;
+  const read = resumeMoveBindingHeader(binding, machine.name, move_id, "read");
+  const start = resumeMoveBindingHeader(binding, machine.name, move_id, "start", request.operation_id);
+  if (!read || !start) return null;
   try {
+    const result = await requestJson(machine, "/sessions");
+    const root = object(result.body);
+    const data = object(root?.data);
+    if (result.status !== 200 || root?.ok !== true || data?.machine !== machine.name
+      || object(data.capabilities)?.resume_move_start_v1 !== true) return null;
+  } catch { return null; }
+  const headers = (binding: string) => ({ "x-agent-session-resume-move-binding": binding });
+  return {
+    // The relay's only pin of the destination is its configured machine.
+    signer: machine.name,
+    async inspect(moveId) {
+      try {
+        return parseResumeMoveRead(await requestJson(machine, `/sessions/resume-move/${moveId}/status/v1`, undefined, ingressToken, 10_000, headers(read)),
+          machine.name, moveId);
+      } catch { return null; }
+    },
+    forward: body => requestJson(machine, "/sessions/resume-move/v1", body as unknown as Record<string, unknown>, ingressToken, 10_000, headers(start)),
+  };
+}
+
+function resumeMoveRelay(config: EdgeConfig, store: AccessStore | null, req: IncomingMessage): { relay: CoordinationRelayConfig } | { refusal: ResumeMoveReply } {
+  const relay = relayForRequest(config, req);
+  if (!relay) return { refusal: moveRefusal(401, "resume-move-unavailable") };
+  if (!store || !config.multiUser || !config.machines.some(machine => machine.name === relay.machine)) {
+    return { refusal: moveRefusal(503, "resume-move-unavailable") };
+  }
+  if (CALLER_FORBIDDEN_HEADERS.some(name => req.headers[name] !== undefined)) return { refusal: moveRefusal(400, "resume-unsupported") };
+  return { relay };
+}
+
+/** Origin capability handshake: the relay authenticates the origin machine and confirms relay support. */
+async function handleResumeMoveCapability(config: EdgeConfig, store: AccessStore | null, req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+  const admitted = resumeMoveRelay(config, store, req);
+  if ("refusal" in admitted) return sendJson(res, admitted.refusal.status, admitted.refusal.body);
+  const bodyless = await readRawBody(req, 0).then(() => true, () => false);
+  if (url.search || !bodyless) return sendJson(res, 400, moveRefusal(400, "resume-unsupported").body);
+  sendJson(res, 200, { schema_version: "agent-session.console-resume-move-capability.v1", ok: true,
+    data: { machine: admitted.relay.machine, capability: "resume-move-start/v1" } });
+}
+
+async function handleResumeMoveStart(config: EdgeConfig, store: AccessStore | null, req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const send = ({ status, body }: ResumeMoveReply) => sendJson(res, status, body);
+  const admitted = resumeMoveRelay(config, store, req);
+  if ("refusal" in admitted) return send(admitted.refusal);
+  if (!store) return send(moveRefusal(503, "resume-move-unavailable"));
+  const { relay } = admitted;
+  const request = await readRawBody(req, 64 * 1024).then(parseResumeMoveRequest, () => null);
+  if (request === "resume-move-binding-mismatch") return send(moveRefusal(409, request));
+  if (!request) return send(moveRefusal(400, "resume-unsupported"));
+  const { move_id } = request.session;
+  const caller = identity({ machine: relay.machine, session_id: request.caller.session_id, session_incarnation: request.caller.session_incarnation });
+  if (!caller) return send(moveRefusal(400, "resume-unsupported"));
+  const principal = (() => {
+    try { return principalFor(config, store, caller); }
+    catch { return null; }
+  })();
+  if (!principal) return send(moveRefusal(403, "resume-move-unavailable"));
+  const machine = config.machines.find(machine => machine.name === request.machine && principal.machines.includes(machine.name));
+  if (!machine) return send(moveRefusal(403, "resume-move-unavailable", move_id));
+
+  // Without an intact receipt and destination evidence, unavailability
+  // cannot establish that an earlier submission did not create a session.
+  const unavailable = moveRefusal(503, "resume-move-unavailable", move_id, "unknown");
+  const unknown = moveRefusal(502, "resume-move-outcome-unknown", move_id, "unknown");
+  const binding = { originMachine: caller.machine, callerId: caller.session_id,
+    callerIncarnation: caller.session_incarnation, owner: principal.id };
+  const ingress = config.coordinationRelays?.find(entry => entry.machine === machine.name);
+  const route = ingress ? await connectResumeMoveDestination(machine, ingress.ingress_token, binding, request).catch(() => null) : null;
+  if (!route) return send(unavailable);
+  const key: ResumeMoveReceiptKey = {
+    ...binding, machine: machine.name, signer: route.signer, moveId: move_id,
+    operationId: request.operation_id, digest: resumeMoveDigest(request),
+  };
+  let possibleDispatch = false;
+  try {
+    const receipt = store.claimResumeMove(key);
+    if (receipt.kind === "repeat" && receipt.outcome) return send(receipt.outcome);
+    if (receipt.kind === "conflict") return send(moveRefusal(409, "resume-move-binding-mismatch", move_id, "unknown"));
+    if (receipt.kind !== "repeat" && receipt.kind !== "missing") return send(unavailable);
+    possibleDispatch = receipt.kind === "repeat";
+    const read = await route.inspect(move_id);
+    const reconcile = (): ResumeMoveReply => {
+      const reply = read && "status" in read ? reconcileResumeMove(read.status, request) : null;
+      return reply ? store.completeResumeMove(key, reply) ?? unknown : unknown;
+    };
+    if (receipt.kind === "repeat") return send(reconcile());
+
+    // Only a valid read of the pinned move can permit the first start. Every
+    // refusal here precedes any dispatch, so it reserves nothing.
+    if (!read) return send(unavailable);
+    if ("refusal" in read) return send(read.refusal);
+    const decision = startDecision(read.status, move_id);
+    if ("refuse" in decision) return send(decision.refuse);
+    const admission = store.claimResumeMove(key, decision.forward);
+    if (admission.kind === "repeat") {
+      possibleDispatch = true;
+      return send(admission.outcome ?? reconcile());
+    }
+    if (admission.kind === "conflict") return send(moveRefusal(409, "resume-move-binding-mismatch", move_id, "unknown"));
+    if (admission.kind === "expired") return send(moveRefusal(409, "resume-move-proof-expired", move_id));
+    if (admission.kind !== "claimed") return send(unavailable);
+
+    possibleDispatch = true;
+    const reply = projectResumeMoveReply(await route.forward(request), request);
+    return send(reply ? store.completeResumeMove(key, reply) ?? unknown : unknown);
+  } catch {
+    return send(possibleDispatch ? unknown : unavailable);
+  }
+}
+
+const ATTESTED_HEADERS = ["x-agent-session-attested-create-token", "x-agent-session-console-create-binding"];
+const ATTESTED_MEDIA = "application/vnd.agent-session.console-attested-create.v1";
+const attestedInFlight = new Set<string>();
+const LOWER_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+function attestedInvalid(): never { return fail(400, "console-create-invalid-body", "invalid attested create request"); }
+function attestedUnavailable(): never { return fail(503, "console-create-attestation-unavailable", "attested create is unavailable"); }
+function attestedForbidden(): never { return fail(403, "console-create-attestation-forbidden", "attested create is forbidden"); }
+function containsIntent(value: unknown, root = true): boolean {
+  if (Array.isArray(value)) return value.some(item => containsIntent(item, false));
+  const entry = object(value); if (!entry) return false;
+  return Object.entries(entry).some(([key, item]) => (key.toLowerCase() === "attest_role" && (!root || key !== "attest_role")) || containsIntent(item, false));
+}
+function identityKeys(value: unknown): boolean {
+  if (Array.isArray(value)) return value.some(identityKeys);
+  const entry = object(value); if (!entry) return false;
+  return Object.entries(entry).some(([key, item]) => ["role", "forge_context", "initiator", "attested_role"].includes(key) || identityKeys(item));
+}
+function secureDestination(machine: MachineConfig): boolean {
+  try { const url = new URL(machine.url); return !url.username && !url.password && (url.protocol === "https:" || (url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname))); }
+  catch { return false; }
+}
+function confirmedAttested(value: unknown, id: string): Record<string, unknown> | null {
+  const session = object(value), lineage = object(session?.lineage), context = object(lineage?.forge_context);
+  if (!session || session.id !== id || session.role !== "steward" || typeof session.session_incarnation !== "string" || !session.session_incarnation
+    || context?.initiator !== "console-relay" || context.role !== "steward" || context.attested_role !== "steward") return null;
+  return { id, session_incarnation: session.session_incarnation, role: "steward", lineage: { forge_context: { initiator: "console-relay", role: "steward", attested_role: "steward" } },
+    ...(typeof session.agent === "string" ? { agent: session.agent } : {}), ...(typeof session.status === "string" ? { status: session.status } : {}) };
+}
+async function attestedCreate(config: EdgeConfig, store: AccessStore, source: MachineConfig, relay: CoordinationRelayConfig,
+  request: Record<string, unknown>, req: IncomingMessage, res: ServerResponse, disabledMachines: (principal: PrincipalConfig) => ReadonlySet<string>,
+  project: ((body: unknown) => Record<string, unknown> | null) | undefined): Promise<void> {
+  if (!config.attestedCreateEnabled) return attestedUnavailable();
+  if (ATTESTED_HEADERS.some(name => req.headers[name] !== undefined)) return fail(400, "identity_session_binding_untrusted", "caller attestation is untrusted");
+  const session = object(request.session);
+  if (!session || typeof session.id !== "string" || !SAFE_ID.test(session.id) || !project) return attestedInvalid();
+  if (identityKeys(session) || ["role", "forge_context", "initiator", "attested_role"].some(key => Object.hasOwn(request, key))) return fail(400, "identity_session_binding_untrusted", "caller identity is untrusted");
+  if (Object.keys(request).some(key => ![...CREATE_REQUEST_KEYS, "attest_role", "no_parent"].includes(key))) return attestedInvalid();
+  if (request.no_parent !== true || (session.lineage != null && (!object(session.lineage) || Object.keys(object(session.lineage)!).length > 0))) return fail(400, "role-requires-root", "attested create requires a root");
+  if (["resume", "resume_id", "provider_resume_id", "resume_account_explicit"].some(key => Object.hasOwn(session, key))) return fail(400, "resume-unsupported", "attested create cannot resume");
+  if (accountConflict(session)) return fail(400, "account-conflict", "conflicting account fields");
+  const body = project(session); if (!body) return attestedInvalid();
+  if (session.work !== undefined && session.work !== null) { if (!object(session.work)) return attestedInvalid(); body.work = session.work; }
+  if (session.title_mode !== undefined) { if (session.title_mode !== "auto" && session.title_mode !== "pinned") return attestedInvalid(); body.title_mode = session.title_mode; }
+  const caller = identity({ machine: relay.machine, session_id: request.source_session_id, session_incarnation: request.source_incarnation });
+  if (!caller || !LOWER_UUID.test(caller.session_incarnation) || caller.session_incarnation === "00000000-0000-0000-0000-000000000000") return attestedInvalid();
+  const admitted = () => (config.attestedCreateGrants ?? []).some(grant => grant.machine === caller.machine && grant.session_id === caller.session_id && grant.role === "steward");
+  if (!admitted()) return attestedForbidden();
+  let state: Snapshot, principal: PrincipalConfig;
+  try { state = await snapshot(source); } catch { return attestedUnavailable(); }
+  try { principal = principalFor(config, store, caller, state); } catch { return attestedForbidden(); }
+  if (!state.sessions.some(item => item.id === caller.session_id && item.session_incarnation === caller.session_incarnation && item.status === "running")) return attestedForbidden();
+  const name = request.machine ?? relay.machine;
+  const machine = config.machines.find(item => item.name === name && item.active !== false && principal.machines.includes(item.name) && !disabledMachines(principal).has(item.name));
+  if (!machine) return attestedForbidden();
+  const token = config.attestedCreateCredentials?.[machine.name];
+  const allTokens = Object.values(config.attestedCreateCredentials ?? {});
+  if (!token || allTokens.filter(value => value === token).length !== 1 || config.machines.some(item => item.token === token)
+    || (config.coordinationRelays ?? []).some(item => item.token === token || item.ingress_token === token)
+    || config.clientToken === token || config.principals.some(item => item.token === token) || !secureDestination(machine) || !secureDestination(source)) return attestedUnavailable();
+  const op = req.headers["x-agent-session-operation-id"];
+  if (typeof op !== "string" || !UUID_V7.test(op) || req.rawHeaders.filter((_, index) => index % 2 === 0 && req.rawHeaders[index]!.toLowerCase() === "x-agent-session-operation-id").length !== 1) return attestedInvalid();
+  const timestamp = parseInt(op.replaceAll("-", "").slice(0, 12), 16);
+  const fresh = timestamp <= Date.now() + 60_000 && timestamp >= Date.now() - 7 * 86400_000;
+  await translateAccount(machine, body);
+  body.id = session.id;
+  const wire = JSON.stringify(body);
+  const binding = Buffer.from(JSON.stringify({ schema_version: "agent-session.console-create-binding.v1", scope: "create", origin_machine: caller.machine,
+    caller_session_id: caller.session_id, caller_session_incarnation: caller.session_incarnation, destination_machine: machine.name,
+    attested_role: "steward", body_sha256: createHash("sha256").update(wire).digest("hex") })).toString("base64url");
+  if (binding.length > 2048) return attestedUnavailable();
+  const liveCaller = async (): Promise<boolean> => {
+    let latest: Snapshot; try { latest = await snapshot(source); } catch { return attestedUnavailable(); }
+    return admitted() && store.ownsSession(principal.id, caller.machine, caller.session_id, caller.session_incarnation)
+      && latest.sessions.some(item => item.id === caller.session_id && item.session_incarnation === caller.session_incarnation && item.status === "running");
+  };
+  const key = { machine: machine.name, sessionId: session.id, operationId: op, originMachine: caller.machine, callerId: caller.session_id,
+    incarnation: caller.session_incarnation, owner: principal.id, digest: createHash("sha256").update(JSON.stringify(request)).digest("hex"), fresh,
+    operationEpoch: Math.floor(timestamp / 1000) };
+  try {
+    if (!await liveCaller()) return attestedForbidden();
+    const claim = store.claimAttestedCreate(key);
+    if (claim.kind === "conflict") return fail(409, "console-start-operation-conflict", "operation conflicts with a previous request");
+    if (claim.kind === "expired") return fail(409, "console-start-operation-expired", "operation receipt expired; inspect the destination");
+    if (claim.kind === "unproven") return attestedUnavailable();
+    if (claim.kind === "fenced") return fail(409, "console-start-operation-conflict", "session id belongs to a previous operation");
+    const dispatchKey = `${machine.url}\0${session.id}`;
+    if (claim.kind === "repeat") {
+      if (attestedInFlight.has(dispatchKey)) return attestedUnavailable();
+      if (claim.outcome) {
+        const recorded = object(JSON.parse(claim.outcome));
+        if (typeof recorded?.status !== "number" || !object(recorded.body)) return attestedUnavailable();
+        return sendJson(res, recorded.status, recorded.body);
+      }
+      // The durable destination-and-ID fence permits only this dispatch. The
+      // destination reserves this context for its attested admission path.
+      if (!claim.reconcilable) return attestedUnavailable();
+      let found: Record<string, unknown> | undefined;
+      try { found = (await snapshot(machine)).sessions.find(item => item.id === session.id); } catch { return attestedUnavailable(); }
+      const confirmed = confirmedAttested(found, session.id);
+      if (!confirmed) return attestedUnavailable();
+      if (!await liveCaller()) return attestedForbidden();
+      if (!store.completeAttestedCreate(key, confirmed)) return attestedUnavailable();
+      return sendJson(res, 201, { ok: true, data: { session: confirmed } });
+    }
+    attestedInFlight.add(dispatchKey);
+    try {
+    const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), 30_000);
+    let response: Response, result: unknown;
+    try {
+      response = await fetch(`${machine.url}/sessions`, { method: "POST", redirect: "error", signal: controller.signal,
+        headers: { authorization: `Bearer ${machine.token}`, "content-type": ATTESTED_MEDIA,
+          "x-agent-session-attested-create-token": token, "x-agent-session-console-create-binding": binding }, body: wire });
+      const reader = response.body?.getReader(); const chunks: Uint8Array[] = []; let size = 0;
+      if (reader) for (;;) {
+        const chunk = await reader.read(); if (chunk.done) break;
+        size += chunk.value.byteLength;
+        if (size > MAX_RESPONSE_BYTES) { await reader.cancel(); return attestedUnavailable(); }
+        chunks.push(chunk.value);
+      }
+      try { result = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { result = null; }
+    } finally { clearTimeout(timer); }
+    if (response.status === 415) {
+      if (!await liveCaller()) return attestedForbidden();
+      if (!store.refuseAttestedCreate(key, 503, "console-create-attestation-unavailable")) return attestedUnavailable();
+      return fail(503, "console-create-attestation-unavailable", "destination rejected attested create");
+    }
+    const root = object(result), data = object(root?.data), error = object(root?.error);
+    if (response.status >= 400 && response.status < 500 && ![408, 425, 429].includes(response.status) && root?.ok === false && typeof error?.code === "string"
+      && /^[a-z][a-z0-9_-]{0,127}$/.test(error.code)) {
+      if (!await liveCaller()) return attestedForbidden();
+      if (!store.refuseAttestedCreate(key, response.status, error.code)) return attestedUnavailable();
+      return fail(response.status, error.code, "destination rejected attested create");
+    }
+    const confirmed = response.status === 201 && root?.ok === true ? confirmedAttested(data?.session, session.id) : null;
+    if (!confirmed) return attestedUnavailable();
+    if (!await liveCaller()) return attestedForbidden();
+    if (!store.completeAttestedCreate(key, confirmed)) return attestedUnavailable();
+    sendJson(res, 201, { ok: true, data: { session: confirmed } });
+    } finally { attestedInFlight.delete(dispatchKey); }
+  } catch (error) { if (error instanceof RelayError) throw error; return attestedUnavailable(); }
+}
+
+export function isCoordinationRoute(path: string): boolean { return path.startsWith("/api/coordination/"); }
+export async function handleCoordinationRelay(config: EdgeConfig, store: AccessStore | null, req: IncomingMessage, res: ServerResponse, url: URL, board: BoardService | null = null, createSession: OwnedSessionCreator | null = null, disabledMachines: (principal: PrincipalConfig) => ReadonlySet<string> = () => new Set(), decorateBoard: (principal: PrincipalConfig, view: import("./board/query.ts").BoardView) => import("./board/query.ts").BoardView = (_principal, view) => view, projectCreate?: (body: unknown) => Record<string, unknown> | null, outbox: OutboxStore | null = null): Promise<void> {
+  try {
+    const successionStop = { config, store, outbox, disabledMachines };
+    // The grant routes authenticate their own service credential, never a relay or machine one.
+    if (config.successionStopEnabled && isSuccessionStopGrantPath(url.pathname)) return await handleSuccessionStopGrant(successionStop, req, res, url);
+    if (config.resumeMove && url.pathname === RESUME_MOVE_ROUTE) {
+      if (req.method === "POST") return await handleResumeMoveStart(config, store, req, res);
+      if (req.method === "GET") return await handleResumeMoveCapability(config, store, req, res, url);
+    }
     const relay = relayForRequest(config, req);
+    if (config.successionStopEnabled && isSuccessionStopPath(url.pathname)) return await handleSuccessionStop(successionStop, relay ?? null, req, res, url);
     if (!relay) return fail(401, "unauthorized", "daemon relay authentication required");
     if (!store || !config.multiUser) return fail(503, "federation-disabled", "remote messaging is disabled");
     const source = config.machines.find(m => m.name === relay.machine);
     if (!source) return fail(403, "machine-forbidden", "machine is not permitted");
+    if (config.attestedCreateEnabled && req.method === "GET" && url.pathname === "/api/coordination/attested-create/v1") {
+      if (ATTESTED_HEADERS.some(name => req.headers[name] !== undefined)) return fail(400, "identity_session_binding_untrusted", "caller attestation is untrusted");
+      if (url.search || !(await readRawBody(req, 0).then(() => true, () => false))) return attestedInvalid();
+      sendJson(res, 200, { schema_version: "agent-session.console-attested-create-capability.v1", ok: true,
+        data: { machine: relay.machine, capability: "console-attested-create/v1" } }); return;
+    }
     if (req.method === "GET" && url.pathname === "/api/coordination/peers/v1") {
       const params = url.searchParams;
       let sourceSnapshot: Snapshot | undefined;
@@ -664,6 +968,7 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
         const owners = ownersOnMachine(machine.name);
         return owners.length ? [{ machine, owners: sessionOwners ?? new Set(owners) }] : [];
       });
+      let unknownOwnershipCount = 0;
       const excluded: Array<{ machine: string; session_id: string; reason: "ownership-binding-stale" }> = [];
       const peers = (await Promise.all(candidates.map(async ({ machine, owners }) => {
         let state: Snapshot;
@@ -671,7 +976,10 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
         catch { return []; }
         return state.sessions.flatMap(session => {
           const target = identity({ machine: machine.name, session_id: session.id, session_incarnation: session.session_incarnation });
-          if (!target || !owners.has(store.sessionGrant(target.machine, target.session_id)?.principalId ?? "")) return [];
+          if (!target) return [];
+          const owner = store.sessionGrant(target.machine, target.session_id);
+          if (!owner && session.status === "running") unknownOwnershipCount++;
+          if (!owner || !owners.has(owner.principalId)) return [];
           try { grant(store, target, state); }
           catch (error) {
             if (!(error instanceof RelayError)) throw error;
@@ -694,6 +1002,7 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
           return [{ ...target, ...peerDiagnostics(state, session) }];
         });
       }))).flat();
+      if (unknownOwnershipCount) console.warn(JSON.stringify({ code: "ownership-unknown", count: unknownOwnershipCount }));
       sendJson(res, 200, { schema_version: "agent-session.remote-peers.v1", peers, excluded });
       return;
     }
@@ -760,7 +1069,21 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
       // a new managed id, including when the dedicated resume field selects
       // guarded provider history admission on the target daemon.
       if (!createSession) return fail(404, "route-not-found", "unknown coordination route");
-      const request = object(await readJsonBody(req).catch(() => null));
+      if (config.attestedCreateEnabled && ATTESTED_HEADERS.some(name => req.headers[name] !== undefined)) return fail(400, "identity_session_binding_untrusted", "caller attestation is untrusted");
+      let request: Record<string, unknown> | null = null; let text = ""; let raw: Buffer = Buffer.alloc(0);
+      if (config.attestedCreateEnabled) {
+        raw = await readRawBody(req, 64 * 1024).catch(() => Buffer.alloc(0));
+        try { text = raw.toString("utf8"); request = object(JSON.parse(text)); } catch { /* invalid JSON */ }
+      } else request = object(await readJsonBody(req).catch(() => null));
+      if (config.attestedCreateEnabled && request) {
+        const suspicious = containsIntent(request);
+        if (suspicious || (Object.hasOwn(request, "attest_role") && (typeof request.attest_role !== "boolean" || !uniqueKeys(text)))) return attestedInvalid();
+        if (request.attest_role === true) {
+          try { new TextDecoder("utf-8", { fatal: true }).decode(raw); } catch { return attestedInvalid(); }
+          return await attestedCreate(config, store, source, relay, request, req, res, disabledMachines, projectCreate);
+        }
+        if (request.attest_role === false) delete request.attest_role;
+      }
       if (request && Object.hasOwn(request, "source_service_id")) {
         return await serviceCreate(config, store, relay.machine, request, req.headers["x-agent-session-operation-id"], res, createSession);
       }
@@ -807,7 +1130,11 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
           ...(callerDepth !== null ? { treeDepth: callerDepth + 1 } : {}),
         };
       };
-      if (!await createSession(principal, machine, session, startMark, lineage)) return fail(400, "invalid-request", "invalid session create request");
+      const starter = object(object(lineage.lineage)?.starter);
+      const recoverable = !rootStart && starter?.via === "console" && object(object(lineage.lineage)?.parent);
+      const operationId = typeof req.headers["x-agent-session-operation-id"] === "string"
+        ? req.headers["x-agent-session-operation-id"] : randomUUID();
+      if (!await createSession(principal, machine, session, startMark, lineage, undefined, recoverable ? { ...caller, operationId } : undefined)) return fail(400, "invalid-request", "invalid session create request");
       return;
     }
     if (req.method !== "POST" || url.pathname !== "/api/coordination/relay/v1") return fail(404, "route-not-found", "unknown coordination route");

@@ -13,7 +13,7 @@ import { forwardHistoryImage } from "./historyImages.ts";
 import {isPromptRequestId,isPromptIncarnation,type PromptRequestBinding} from "@agent-console/shared/prompt-receipt";
 import {forwardPromptReceipt} from "./promptReceipts.ts";
 import { normalizeOutboxAdmission, normalizeRefusedOutboxAction } from "@agent-console/shared/shared-outbox";
-import { OutboxError, OutboxStore, type OutboxTarget } from "./outboxStore.ts";
+import { OutboxError, OutboxStore, type ExtensionOutboxGrant, type OutboxTarget } from "./outboxStore.ts";
 import { outboxCredentialGeneration, SharedOutboxDispatcher } from "./sharedOutbox.ts";
 import { TestCredentialStore, testCredentialHash } from "./testCredentials.ts";
 import { normalizeEmergencyShell } from "@agent-console/shared/shell";
@@ -89,7 +89,9 @@ import {
 } from "@agent-console/shared/maintenance";
 import { DebugEventBuffer, isDebugRoute, requestIdFromHeader } from "./debugEvents.ts";
 import { matchApiRoute, routeParam } from "./apiRoutes.ts";
-import { createEdgeExtensionRegistry, type EdgeExtension, type EdgeRouteMethod } from "./extensions.ts";
+import { createEdgeExtensionRegistry, type EdgeExtension, type EdgeOutboxError, type EdgeRouteMethod } from "./extensions.ts";
+import { createExtensionConversation } from "./extensionConversation.ts";
+import { createExtensionOutbox, type ExtensionOutboxOptions } from "./extensionOutbox.ts";
 import { createCsrfExempt, forbidCrossOrigin, sameOrigin, sameOriginOrNativeApp } from "./csrf.ts";
 import { MachinePreferenceInitializedError, MachinePreferencesStore, applyMachinePreferences, validPreferenceReason } from "./machinePreferences.ts";
 import {
@@ -132,7 +134,9 @@ import {
   publicCoordinatorTree,
   publicDispatchedBy,
   type SessionStartMark,
+  type PendingSessionClaim,
 } from "./accessStore.ts";
+import { startSuccessionStopReconciler } from "./successionStop.ts";
 import { handleCompanionIngress, handleCoordinationRelay, isCoordinationRoute, assertResumeOwnership, resumeFailure, resumeRefusal } from "./coordinationRelay.ts";
 import { COMPANION_INGRESS_PATH, handleDeviceInbox, handleInboxRequest, isDeviceInboxRoute } from "./companionInbox.ts";
 import { CompanionInboxStore } from "./companionInboxStore.ts";
@@ -256,10 +260,12 @@ export interface EdgeServerOptions {
   readonly authNow?: () => number;
   readonly remoteImageFetch?: typeof fetchRemoteImage;
   readonly outboxPollIntervalMs?: number;
+  readonly successionStopReconcileIntervalMs?: number;
   readonly attachmentUploadTimeoutMs?: number;
   readonly ordinaryRequestTimeoutMs?: number;
   readonly failedCreateLookupMs?: number;
   readonly failedCreateLookupIntervalMs?: number;
+  readonly pendingRecoveryIntervalMs?: number;
   readonly attachHealth?: MachineHealth;
   readonly board?: BoardServiceOptions;
   /** Edge extensions from the distribution entry; core passes none. */
@@ -377,6 +383,21 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
   // Attach has its own breaker: a slow session list must not refuse attaches
   // that would connect, and only a stalled attach connect opens this one.
   const attachHealth = options.attachHealth ?? new MachineHealth();
+  // Share only concurrent observations for the same reader and selection. Fresh
+  // requests bypass this map, and one watcher cannot abort another reader's work.
+  const sessionObservations = new Map<string, ReturnType<typeof aggregateSessions>>();
+  const observeSessions = (principal: PrincipalConfig, machines: EdgeConfig["machines"]) => {
+    const key = JSON.stringify([principal.id, machines.map(machine => [machine.name, machine.active])]);
+    const existing = sessionObservations.get(key);
+    if (existing) return existing;
+    const pending = aggregateSessions(machines, machineHealth);
+    sessionObservations.set(key, pending);
+    const clear = () => {
+      if (sessionObservations.get(key) === pending) sessionObservations.delete(key);
+    };
+    void pending.then(clear, clear);
+    return pending;
+  };
   const resourceWatches = new ResourceWatchRegistry();
   const activityStreams = new SharedActivityStreams();
   // A board read must never add latency to the frequently polled session list.
@@ -494,10 +515,29 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         && !principalMayUseSession(principal, target.machine, target.sessionId, target.incarnation))) return null;
     return { principal, machine };
   };
+  // `principal` is the target principal. An on-behalf grant needs the route capability, the caller still
+  // holding the route permission and machine access, and the owner exactly owning the incarnation (root owns nothing here).
+  const extensionGrantActive = (target: OutboxTarget, grant: ExtensionOutboxGrant, principal: PrincipalConfig): boolean => {
+    const route = extensions.routes.find(route => route.key === grant.routeKey && route.permission === grant.permission
+      && route.methods.some(method => method !== "GET"));
+    if (!route) return false;
+    if (grant.callerPrincipalId !== undefined) {
+      const caller = principalById(grant.callerPrincipalId);
+      return route.outboxOwnerDispatch === true && config.multiUser && caller !== undefined && !caller.managedCredential
+        && caller.permissions.includes(grant.permission)
+        && (principalCanAccessMachine(caller, target.machine) || caller.dispatchMachines?.includes(target.machine) === true)
+        && accessStore?.ownsSession(principal.id, target.machine, target.sessionId, target.incarnation) === true;
+    }
+    return !config.multiUser || (principal.permissions.includes(grant.permission)
+      && principalMayUseSession(principal, target.machine, target.sessionId, target.incarnation));
+  };
   const outboxDispatcher = outboxStore ? new SharedOutboxDispatcher({
     store: outboxStore, access: outboxAccess, intervalMs: options.outboxPollIntervalMs,
     deviceActive: (id, principal) => deviceCredentials.activeDevice(id, principal),
+    extensionGrantActive,
   }) : null;
+  const stopSuccessionStopReconciler = config.successionStopEnabled && outboxStore
+    ? startSuccessionStopReconciler(config, outboxStore, options.successionStopReconcileIntervalMs ?? 60_000) : undefined;
   const protectOutboxLifecycle = async (machine: MachineConfig, sessionId: string, incarnation: string | null,
     operation: "archive" | "delete" | "maintenance-delete", action: () => Promise<DaemonResult>) => {
     // Capture before observation: a replacement operation must never inherit
@@ -713,14 +753,71 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       }
     });
   }) as EdgeServer;
+  let recoveryStopped = false;
+  let recoveryRunning = false;
+  const recoverPendingSessions = async (): Promise<void> => {
+    if (!accessStore || recoveryStopped || recoveryRunning) return;
+    recoveryRunning = true;
+    try {
+      const snapshots = new Map<string, Promise<DaemonResult | null>>();
+      let failures = 0;
+      for (const pending of accessStore.pendingSessionClaims()) {
+        if (recoveryStopped) return;
+        try {
+          const owned = accessStore.sessionGrant(pending.machine, pending.sessionId);
+          if (owned && owned.principalId !== pending.principalId) {
+            accessStore.removeForeignOwnedPendingSessionClaim(pending);
+            continue;
+          }
+          const machine = byName.get(pending.machine);
+          const principal = config.principals.find(item => item.id === pending.principalId);
+          if (!machine || machine.active === false || !principal || !principal.machines.includes(machine.name)
+            || machinePreferences?.disabled(principal.id).has(machine.name)
+            || !accessStore.ownsSession(pending.principalId, pending.parentMachine, pending.parentId, pending.parentIncarnation)) continue;
+          let snapshot = snapshots.get(machine.name);
+          if (!snapshot) {
+            snapshot = daemonFetch(machine, "/sessions", { timeoutMs: FAILED_CREATE_LOOKUP_REQUEST_MS }).catch(() => null);
+            snapshots.set(machine.name, snapshot);
+          }
+          const result = await snapshot;
+          if (recoveryStopped) return;
+          const sessions = (result?.body as { data?: { sessions?: unknown } } | undefined)?.data?.sessions;
+          const session = result && daemonSucceeded(result) && Array.isArray(sessions)
+            ? sessions.map(objectProp).find(item => item?.id === pending.sessionId) : undefined;
+          if (owned) {
+            if (session && session.session_incarnation === owned.incarnation) accessStore.removeMatchingPendingSessionClaim(pending, owned.incarnation);
+            continue;
+          }
+          if (result && daemonSucceeded(result) && Array.isArray(sessions) && !session) {
+            accessStore.shortenPendingSessionClaim(pending, Date.now() + 5 * 60_000);
+            continue;
+          }
+          const lineage = objectProp(session?.lineage);
+          const parent = objectProp(lineage?.parent);
+          const starter = objectProp(lineage?.starter);
+          if (!session || session.status !== "running" || parent?.machine !== pending.parentMachine
+            || parent.session_id !== pending.parentId || parent.session_incarnation !== pending.parentIncarnation
+            || starter?.via !== "console") continue;
+          claimCreatedDaemonSession(accessStore, pending.principalId, pending.machine,
+            { status: 200, body: { ok: true, data: { session } } }, pending.sessionId, undefined, pending.startMark, pending);
+        } catch { failures++; }
+      }
+      if (failures) console.warn(JSON.stringify({ code: "pending-session-recovery-failed", count: failures }));
+    } catch { console.warn(JSON.stringify({ code: "pending-session-recovery-failed", count: 1 })); }
+    finally { recoveryRunning = false; }
+  };
+  const recoveryTimer = accessStore ? setInterval(() => { void recoverPendingSessions(); }, options.pendingRecoveryIntervalMs ?? 60_000) : undefined;
+  recoveryTimer?.unref();
+  server.once("listening", () => { void recoverPendingSessions(); });
+  server.once("close", () => { recoveryStopped = true; if (recoveryTimer) clearInterval(recoveryTimer); });
   server.once("close", () => {
-    outboxDispatcher?.stop(); outboxStore?.close();
+    stopSuccessionStopReconciler?.(); outboxDispatcher?.stop(); outboxStore?.close();
     if (credentialRevocationTimer) clearInterval(credentialRevocationTimer);
     store.close(); testCredentials?.close(); deviceCredentials.close(); companionInbox.close();
   });
   if (accessStore) server.once("close", () => accessStore.close());
   if (machinePreferences) server.once("close", () => machinePreferences.close());
-  const board = openBoardService(config, options.board);
+  const board = openBoardService(config, { ...options.board, removeExpiredLayoutKeys: keys => accessStore?.removeLayoutKeys(keys) });
   let boardClose: Promise<void> | undefined;
   const closeBoard = () => boardClose ??= board ? board.close() : Promise.resolve();
   server.once("close", () => { void closeBoard(); });
@@ -817,7 +914,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     // Daemon-only authentication is separate from browser/device auth, including
     // open-access mode. Relay traffic bypasses browser debug projections.
     if (isCoordinationRoute(path)) {
-      await handleCoordinationRelay(config, accessStore, req, res, url, board, async (principal, machine, body, startMark, lineage, reserve) => {
+      await handleCoordinationRelay(config, accessStore, req, res, url, board, async (principal, machine, body, startMark, lineage, reserve, recovery) => {
         if (accountConflict(body)) { sendJson(res, 400, { ok: false, error: { code: "account-conflict", message: "conflicting account fields" } }); return true; }
         const projectedBody = projectCreateSessionBody(body);
         if (!projectedBody) return false;
@@ -838,7 +935,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         // when the grant is recorded; it never rejects.
         const create = async () => {
           if (typeof projectedBody.resume === "string" && accessStore) assertResumeOwnership(accessStore, principal, machine, projectedBody);
-          await createClaimedSession(res, principal, machine, projectedBody, typeof projectedBody.resume === "string" ? projectedBody.resume : undefined, undefined, startMark(), sessionId);
+          await createClaimedSession(res, principal, machine, projectedBody, typeof projectedBody.resume === "string" ? projectedBody.resume : undefined, undefined, startMark(), sessionId, recovery);
         };
         if (typeof projectedBody.resume === "string") {
           await serializeSessionMutation(`${machine.name}\u0000provider\u0000${String(projectedBody.agent)}\u0000${projectedBody.resume}`, create);
@@ -846,7 +943,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           await create();
         }
         return true;
-      }, principal => machinePreferences?.disabled(principal.id) ?? new Set(), decorateBoard);
+      }, principal => machinePreferences?.disabled(principal.id) ?? new Set(), decorateBoard, projectCreateSessionBody, outboxStore);
       return;
     }
 
@@ -1015,13 +1112,13 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       sendJson(res, 403, { ok: false, error: { message: "forbidden" } });
       return;
     }
-    const machine = match.params.machine;
+    const params = Object.freeze({ ...match.params });
+    const { machine, id: sessionId } = params;
     if (machine !== undefined) {
       if (!byName.has(machine) || (config.multiUser && !principalCanAccessMachine(principal, machine))) {
         sendJson(res, 404, { ok: false, error: { message: `unknown machine: ${machine}` } });
         return;
       }
-      const sessionId = match.params.id;
       if (config.multiUser && sessionId !== undefined && !(isRootPrincipal(principal)
         ? await currentSessionIncarnation(principal, machine, sessionId, requestId)
         : await ownsCurrentSession(principal, machine, sessionId, requestId))) {
@@ -1035,22 +1132,74 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       if (!credentialStillActive(principal)) throw new RequestAuthorizationError();
     };
     assertAuthorized();
-    await route.handle({
-      req,
-      res,
-      method: method as EdgeRouteMethod,
-      url,
-      params: match.params,
-      principal: { id: principal.id, permissions: principal.permissions },
-      requestId,
-      sendJson: (status, body) => sendJson(res, status, body),
-      assertAuthorized,
-      readJsonBody: async (limitBytes) => {
-        const body = await readJsonBody(req, limitBytes);
-        assertAuthorized();
-        return body;
+    let active = true;
+    const authorizeRequest = (write: boolean): EdgeOutboxError | undefined => {
+      const current = principalForRequest(req);
+      if (config.openAccess || !current || current.id !== principal.id || current.token !== principal.token
+        || devicePrincipals.get(current)?.id !== devicePrincipals.get(principal)?.id) {
+        return { status: 401, code: "unauthenticated" };
+      }
+      if (!active || res.writableEnded || res.destroyed || current.managedCredential
+        || (config.multiUser && !current.permissions.includes(route.permission))
+        || (write && (method === "GET" || !csrfExempt(req)))) return { status: 403, code: "forbidden" };
+      return undefined;
+    };
+    const outboxOptions: ExtensionOutboxOptions = {
+      store: outboxStore, principalId: principal.id, extensionId: route.key.split(":")[0]!,
+      grant: { routeKey: route.key, permission: route.permission },
+      ownerDispatch: route.outboxOwnerDispatch === true,
+      authorizeRequest,
+      authorizeTarget(target, grant) {
+        const allowed = outboxAccess(target, "dispatch");
+        if (!allowed || !extensionGrantActive(target, grant, allowed.principal)
+          || (machine !== undefined && machine !== target.machine)
+          || (sessionId !== undefined && sessionId !== target.sessionId)) {
+          return { status: 403, code: "forbidden" } as const;
+        }
+        return { machine: allowed.machine, credentialGeneration: outboxCredentialGeneration(allowed.principal, allowed.machine),
+          // A device identity belongs to the caller, not to the owner the item is dispatched as.
+          deviceId: grant.callerPrincipalId === undefined ? devicePrincipals.get(principal)?.id ?? null : null };
+      },
+      dispatch: () => { void outboxDispatcher?.tick(); },
+    };
+    const outbox = createExtensionOutbox(outboxOptions);
+    const conversation = createExtensionConversation({
+      ...outboxOptions,
+      ownerReplyRead: route.outboxOwnerReplyRead === true,
+      canReadHistory(machineName, historyId, provider, providerSessionId, ownerPrincipalId) {
+        // An on-behalf read is judged as the owner, who is never root (the grant check refuses a root owner).
+        const subject = ownerPrincipalId === undefined ? principal : principalById(ownerPrincipalId);
+        if (!subject) return false;
+        if (!config.multiUser || isRootPrincipal(subject)) return true;
+        const grant = accessStore?.historyGrant(machineName, historyId);
+        // For an unlisted history, require the same provider claim that
+        // authorizes its discovery. The facade never creates a history grant.
+        return grant
+          ? grant.provider === provider && grant.providerSessionId === providerSessionId
+            && canReadHistory(subject, machineName, historyId)
+          : historyClaimant(subject, machineName, provider, providerSessionId) !== undefined;
       },
     });
+    try {
+      await route.handle({
+        req,
+        res,
+        method: method as EdgeRouteMethod,
+        url,
+        params,
+        principal: { id: principal.id, permissions: Object.freeze([...principal.permissions]) },
+        requestId,
+        outbox,
+        conversation,
+        sendJson: (status, body) => sendJson(res, status, body),
+        assertAuthorized,
+        readJsonBody: async (limitBytes) => {
+          const body = await readJsonBody(req, limitBytes);
+          assertAuthorized();
+          return body;
+        },
+      });
+    } finally { active = false; }
   }
 
   async function handleApi(
@@ -1087,6 +1236,12 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       && !principalCanUseTerminal(_principal)) {
       sendJson(res, 403, { ok: false, error: { message: "forbidden" } });
       return;
+    }
+
+    const scopedMachine = route.params.machine;
+    if (config.multiUser && scopedMachine && _principal.dispatchMachines?.includes(scopedMachine)
+      && !principalCanAccessMachine(_principal, scopedMachine)) {
+      sendJson(res, 403, { ok: false, error: { message: "machine is not granted" } }); return;
     }
 
     let rootSessionIncarnation: string | undefined;
@@ -1595,7 +1750,9 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           : config.machines;
         const only = selectMachines(permitted, url.searchParams.get("machines"));
         const readableMachines = sessionMachinesForReader(_principal, only);
-        const aggregate = await aggregateSessions(readableMachines, machineHealth, daemonDebug(requestId));
+        const aggregate = typeof req.headers[SESSION_LIST_REVISION_HEADER] === "string"
+          ? await observeSessions(_principal, readableMachines)
+          : await aggregateSessions(readableMachines, machineHealth, daemonDebug(requestId));
         const snapshots = new Map(readableMachines.filter(machine =>
           aggregate.machines.some(status => status.name === machine.name && status.ok)
           && aggregate.sessions.some(session => session.machine === machine.name && typeof session.created_at === "string"))
@@ -1625,6 +1782,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             last_prompt: true,
             last_message: true,
             history: true,
+            extension_first_reply: Boolean(outboxStore && !config.openAccess && !_principal.managedCredential),
             archive: true,
             session_retitle_v2: true,
             session_retitle_v3: true,
@@ -1881,7 +2039,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             const key = JSON.stringify([_principal.id, subscription]);
             const load = async (signal: AbortSignal): Promise<unknown> => {
               if (subscription.resource === "sessions") {
-                const aggregate = await aggregateSessions(sessionMachinesForReader(_principal, only), machineHealth, undefined, signal);
+                const aggregate = await observeSessions(_principal, sessionMachinesForReader(_principal, only));
                 const sessions = displaySessionsForReader(_principal, aggregate.sessions);
                 return { machines: aggregate.machines.map((machine) => ({ ...machine, observed_at: undefined })),
                   sessions: sessions.map((session) => ({ ...session, activity_observed_at: undefined })) };
@@ -2136,16 +2294,22 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       }
 
       case "layout":
+        {
+        const configured = new Set(config.machines.map(machine => machine.name));
+        const cleanOrder = (order: readonly string[]) => order.filter(key => configured.has(key.split("/", 1)[0]!));
         if (config.multiUser && accessStore) {
           if (method === "GET") {
-            sendJson(res, 200, { ok: true, data: { ...accessStore.readLayout(_principal.id), reachable: true } });
+            const current = accessStore.readLayout(_principal.id);
+            const order = cleanOrder(current.order);
+            const layout = order.length === current.order.length ? current : accessStore.writeLayout(_principal.id, order, current.revision);
+            sendJson(res, 200, { ok: true, data: { order: layout.order, revision: layout.revision, reachable: true } });
             return;
           }
           if (!csrfExempt(req)) return forbidCrossOrigin(res);
           const body = objectProp(await readJsonBody(req).catch(() => undefined));
-          const order = normalizeOrder(body?.order);
+          const order = normalizeOrder(cleanOrder(Array.isArray(body?.order) ? body.order.filter((key): key is string => typeof key === "string") : []));
           const baseRevision = normalizeRevision(body?.base_revision);
-          if (!order || baseRevision === null) {
+          if (!Array.isArray(body?.order) || baseRevision === null) {
             sendJson(res, 422, { ok: false, error: { message: "layout body must include order and base_revision" } });
             return;
           }
@@ -2161,6 +2325,11 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         if (method === "GET") {
           await sendReachableData(res, config.layout, { order: [] }, async (reader) => {
             const layout = await fetchLayoutOrder(reader);
+            const order = cleanOrder(layout.order);
+            if (order.length !== layout.order.length && layout.revision !== null) {
+              const result = await writeLayoutOrder(reader, { order, baseRevision: layout.revision });
+              return { data: { order: result.order, revision: result.revision } };
+            }
             return { data: { order: layout.order, revision: layout.revision } };
           });
           return;
@@ -2178,8 +2347,8 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             sendJson(res, 422, { ok: false, error: { message: "layout body must be { order: string[] }" } });
             return;
           }
-          const order = normalizeOrder(rawOrder);
-          if (order.length === 0 && rawOrder.length > 0) {
+          const order = normalizeOrder(cleanOrder(rawOrder.filter((key): key is string => typeof key === "string")));
+          if (normalizeOrder(rawOrder).length === 0 && rawOrder.length > 0) {
             sendJson(res, 422, { ok: false, error: { message: "layout order has no valid session keys" } });
             return;
           }
@@ -2206,6 +2375,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           return;
         }
         return;
+        }
 
       case "discard-saved-draft": {
         if (!csrfExempt(req)) return forbidCrossOrigin(res);
@@ -3293,6 +3463,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     requestId?: string,
     startMark?: Promise<SessionStartMark>,
     sessionId: string = randomUUID(),
+    recovery?: { machine: string; session_id: string; session_incarnation: string; operationId: string },
   ): Promise<void> {
     const debug = requestId ? daemonDebug(requestId) : undefined;
     const requestBody = projectedBody;
@@ -3336,6 +3507,19 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     const expectedProvider = providerResumeId
       ? { provider: String(requestBody.agent), sessionId: providerResumeId }
       : undefined;
+    let pending: PendingSessionClaim | undefined;
+    if (recovery && accessStore && typeof requestBody.resume !== "string") {
+      const mark = await startMark;
+      if (!accessStore.ownsSession(principal.id, recovery.machine, recovery.session_id, recovery.session_incarnation)) {
+        sendJson(res, 403, { ok: false, error: { code: "ownership-unknown" } }); return;
+      }
+      pending = { machine: machine.name, sessionId, principalId: principal.id, parentMachine: recovery.machine,
+        parentId: recovery.session_id, parentIncarnation: recovery.session_incarnation, operationId: recovery.operationId,
+        startMark: mark ?? {}, expiresAt: Date.now() + 24 * 60 * 60 * 1000 };
+      if (!accessStore.savePendingSessionClaim(pending)) {
+        sendJson(res, 503, { ok: false, error: { code: "pending-claim-capacity" } }); return;
+      }
+    }
     let daemonResult: DaemonResult;
     try {
       daemonResult = await daemonFetch(machine, typeof requestBody.resume === "string" ? "/sessions/resume/v1" : "/sessions", {
@@ -3349,7 +3533,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       // failure response lets shutdown close that database.
       await startMark;
       if (await claimFailedCreate(
-        res, principal, machine, requestBody.id, expectedProvider, true, startMark, debug,
+        res, principal, machine, requestBody.id, expectedProvider, true, startMark, debug, undefined, pending,
       )) return;
       throw error;
     }
@@ -3365,14 +3549,26 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     }
     if (!daemonSucceeded(daemonResult)
       && await claimFailedCreate(
-        res, principal, machine, requestBody.id, expectedProvider, false, startMark, debug, createDaemonRefusal(daemonResult),
+        res, principal, machine, requestBody.id, expectedProvider, false, startMark, debug, createDaemonRefusal(daemonResult), pending,
       )) return;
+    const refusal = objectProp(objectProp(daemonResult.body)?.error);
+    const refusalCode = refusal?.code;
+    const details = objectProp(refusal?.details);
+    const capacityRefusal = refusalCode === "session-capacity-exceeded"
+      && typeof details?.max_active_sessions === "number" && Number.isFinite(details.max_active_sessions)
+      && typeof details.active_sessions === "number" && Number.isFinite(details.active_sessions)
+      && details.active_sessions >= details.max_active_sessions
+      && details.retryable === true && objectProp(details.recovery)?.safe_to_retry === true;
+    if (pending && accessStore && !daemonSucceeded(daemonResult)
+      && (capacityRefusal || typeof refusalCode === "string" && DEFINITIVE_CREATE_REFUSALS.has(refusalCode))) {
+      accessStore.removePendingSessionClaim(pending);
+    }
     if (config.multiUser && accessStore && daemonSucceeded(daemonResult)) {
       const mark = await startMark;
       assertRequestAuthorized();
       if (!claimCreatedDaemonSession(
         accessStore, principal.id, machine.name, daemonResult, requestBody.id,
-        expectedProvider, mark,
+        expectedProvider, mark, pending,
       )) {
         sendJson(res, 502, { ok: false, error: { message: "session creation did not confirm ownership" } });
         return;
@@ -3399,6 +3595,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     startMark: Promise<SessionStartMark> | undefined,
     debug: DaemonDebugContext | undefined,
     refusal?: ReturnType<typeof createDaemonRefusal>,
+    pending?: PendingSessionClaim,
   ): Promise<boolean> {
     if (!config.multiUser || !accessStore || typeof sessionId !== "string") return false;
     const deadline = Date.now() + (poll ? failedCreateLookupMs : 0);
@@ -3412,7 +3609,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         if (!claimCreatedDaemonSession(
           accessStore, principal.id, machine.name,
           { status: 200, body: { ok: true, data: { session: created } } },
-          sessionId, expectedProvider, mark,
+          sessionId, expectedProvider, mark, pending,
         )) return false;
         sendJson(res, 502, {
           ok: false,
@@ -3512,6 +3709,9 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       if (ticket?.isAuthorized?.() === false || !principal || (principal.managedCredential && ticket
         && ticket.credentialFingerprint !== principal.token)) { reject("401 Unauthorized"); return; }
       if (config.multiUser && !principalCanUseTerminal(principal)) { reject("403 Forbidden"); return; }
+      if (machine && principal.dispatchMachines?.includes(machine.name) && !principalCanAccessMachine(principal, machine.name)) {
+        reject("403 Forbidden"); return;
+      }
       if (!machine || !principalCanAccessMachine(principal, machine.name)
         || ticket && (ticket.principalId !== principal.id || ticket.incarnation !== shellTarget.incarnation)) {
         reject("404 Not Found"); return;
@@ -3553,6 +3753,11 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       return;
     }
     const machine = byName.get(m.machine);
+    if (machine && requestPrincipal?.dispatchMachines?.includes(m.machine)
+      && !principalCanAccessMachine(requestPrincipal, m.machine)) {
+      socket.write("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+      socket.destroy(); return;
+    }
     let ticketIncarnationMatches = !ticket;
     let ownsCurrent = !config.multiUser;
     try {
@@ -3723,6 +3928,11 @@ function advanceResumedSessionOwnership(
     );
 }
 
+// These daemon refusals occur before a create is started.
+const DEFINITIVE_CREATE_REFUSALS = new Set(["cwd-unavailable", "invalid-agent", "unsupported-agent", "invalid-account",
+  "unknown-agent-profile", "agent-profile-agent-conflict", "agent-profile-unavailable", "provider-resume-cwd-conflict",
+  "provider-resume-prompt-conflict", "agent-profile-provider-root-unavailable"]);
+
 function claimCreatedDaemonSession(
   store: AccessStore,
   principalId: string,
@@ -3731,6 +3941,7 @@ function claimCreatedDaemonSession(
   expectedId?: unknown,
   expectedProvider?: { readonly provider: string; readonly sessionId: string },
   startMark?: SessionStartMark,
+  pending?: PendingSessionClaim,
 ): boolean {
   const created = (result.body as {
     ok?: unknown;
@@ -3747,7 +3958,7 @@ function claimCreatedDaemonSession(
   const resume = created.provider_resume as { provider?: unknown; session_id?: unknown } | undefined;
   if (expectedProvider && (resume?.provider !== expectedProvider.provider
     || resume.session_id !== expectedProvider.sessionId)) return false;
-  store.claimImport({
+  const input = {
     principalId,
     sessions: [{
       principalId,
@@ -3767,7 +3978,17 @@ function claimCreatedDaemonSession(
       ? [{ machine, provider: resume.provider, providerSessionId: resume.session_id }]
       : [],
     histories: [],
-  });
+  };
+  if (pending) {
+    const existing = store.sessionGrant(machine, created.id);
+    if (existing) {
+      const matches = existing.principalId === principalId && existing.incarnation === created.session_incarnation;
+      if (matches) store.removeMatchingPendingSessionClaim(pending, existing.incarnation);
+      return matches;
+    }
+    return store.settlePendingSessionClaim(pending, input);
+  }
+  store.claimImport(input);
   return true;
 }
 

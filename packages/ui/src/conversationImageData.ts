@@ -1,10 +1,14 @@
 import { CONVERSATION_IMAGE_MAX_BYTES, CONVERSATION_IMAGE_TYPES, conversationImageFilename, conversationImageSourceOrigin, isConversationImageId } from "@agent-console/shared/conversation-images";
 import { appFetch } from "./runtime.ts";
 
-export type ConversationImageData = { readonly state: "ready"; readonly url: string; readonly blob: Blob; readonly filename: string }
-  | { readonly state: "unavailable"; readonly reason?: "outside-allowed-roots" | "remote-url-not-fetched"; readonly sourceOrigin?: string; readonly remoteReason?: string }
+export type ConversationImageData = {
+  readonly state: "ready"; readonly url: string; readonly blob: Blob; readonly filename: string;
+  /** Present only when the response supplies a validated filename. */
+  readonly responseFilename?: string;
+}
+  | { readonly state: "unavailable"; readonly reason?: "outside-allowed-roots" | "remote-url-not-fetched" | "unsupported-type" | "too-large"; readonly sourceOrigin?: string; readonly remoteReason?: string }
   | { readonly state: "error"; readonly remoteReason?: string }
-  | { readonly state: "loading" | "deleted" };
+  | { readonly state: "loading" } | { readonly state: "deleted" };
 
 interface ImageRequest {
   readonly signal: AbortSignal;
@@ -54,7 +58,7 @@ async function readConversationImage(machine: string, history: string, image: st
     if (response.status === 422) {
       const error = await response.json().catch(() => null) as { error?: { code?: unknown; reason?: unknown; source_origin?: unknown } } | null;
       if (error?.error?.code === "history-image-unavailable") {
-        if (error.error.reason === "outside-allowed-roots") return {state:"unavailable",reason:"outside-allowed-roots"};
+        if (error.error.reason === "outside-allowed-roots" || error.error.reason === "unsupported-type" || error.error.reason === "too-large") return {state:"unavailable",reason:error.error.reason};
         if (error.error.reason === "remote-url-not-fetched") {
           const sourceOrigin = conversationImageSourceOrigin(error.error.source_origin);
           const fallback: ConversationImageData = {state:"unavailable",reason:"remote-url-not-fetched",...(sourceOrigin ? {sourceOrigin} : {})};
@@ -88,7 +92,8 @@ async function readConversationImage(machine: string, history: string, image: st
     const blob = original.slice(0, original.size, mime);
     if (signal.aborted || blob.size > CONVERSATION_IMAGE_MAX_BYTES || !blob.size) return {state:"unavailable"};
     const extension = mime === "image/jpeg" ? "jpg" : mime!.slice("image/".length);
-    const filename = conversationImageFilename(response.headers.get("content-disposition")) ?? `image-${image.slice(-32,-26)}.${extension}`;
-    return {state:"ready",url:URL.createObjectURL(blob),blob,filename};
+    const responseFilename = conversationImageFilename(response.headers.get("content-disposition"));
+    const filename = responseFilename ?? `image-${image.slice(-32,-26)}.${extension}`;
+    return {state:"ready",url:URL.createObjectURL(blob),blob,filename,responseFilename};
   } catch { return {state:"error"}; }
 }

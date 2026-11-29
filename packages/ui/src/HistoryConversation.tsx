@@ -12,7 +12,6 @@ import { SessionNotice } from "./SessionNotice.tsx";
 import { MailboxEventRow } from "./MailboxEventRow.tsx";
 import { boundHistoryMessages, mergeOlderHistoryMessages } from "./historyMessageWindow.ts";
 import { parseRuntimeCommand, parseSessionNotice } from "@agent-console/shared";
-import { useSentAttachmentName } from "./sharedOutboxClient.ts";
 import { hideUploadedImages, uploadedFilePaths } from "./attachmentPaths.ts";
 import { MessageMarkdown } from "./MessageMarkdown.tsx";
 import { stripPasteWrappers } from "./pastedContent.ts";
@@ -381,7 +380,6 @@ export function HistoryConversationView({
     loading,
   } = conversation;
   const showToolCalls = useShowToolCalls();
-  const sentName = useSentAttachmentName();
   const toolRows = conversationToolRows(messages);
   const rows = messages.map((message, index) => ({ message, tools: showToolCalls ? toolRows[index]! : [] }))
     .filter(({ message, tools }) => !message.tool_parts?.length || tools.length || message.text || message.images?.length);
@@ -455,7 +453,17 @@ export function HistoryConversationView({
                 {showAvatar ? <AgentBadge agent={session?.provider ?? "unknown"} decorative /> : null}
                 {user ? time : null}
                 {userPresentation ? <span className="history-source-label">{userPresentation.label}</span> : null}
-                {toolOnly ? null : <div className={`history-bubble${imageOnly ? " is-image-only" : ""}`} onCopy={userPresentation ? event => { event.clipboardData.setData("text/plain", message.text); event.preventDefault(); } : undefined}>{message.role === "goal" ? <span className="history-goal-label">Goal</span> : null}<MessageMarkdown text={user ? stripPasteWrappers(caption) : caption} suppressImages={Boolean(message.images?.length)} uploadSessionId={user ? uploadSessionId : undefined} neutralUploads={user} files={user ? message.files : undefined} />{bubbleImages.length && session ? <ConversationImages key={`${session.machine}/${session.id}`} machine={session.machine} history={session.id} images={bubbleImages} markdownSource={message} attachmentPaths={user && uploadSessionId ? uploadedFilePaths(stripPasteWrappers(originalCaption), uploadSessionId) : undefined} /> : null}{user && bubbleImages.length ? <span className="history-image-label">{bubbleImages.map((image, i) => image.original_name ?? (session && uploadSessionId ? sentName(session, uploadedFilePaths(stripPasteWrappers(originalCaption), uploadSessionId)[i] ?? "") : undefined) ?? "Image").join(" · ")}</span> : null}{imageOnly && !user ? time : null}</div>}
+                {toolOnly ? null : <div className={`history-bubble${imageOnly ? " is-image-only" : ""}`}
+                  onCopy={userPresentation ? event => { event.clipboardData.setData("text/plain", message.text); event.preventDefault(); } : undefined}>
+                  {message.role === "goal" ? <span className="history-goal-label">Goal</span> : null}
+                  <MessageMarkdown text={user ? stripPasteWrappers(caption) : caption} suppressImages={Boolean(message.images?.length)}
+                    uploadSessionId={user ? uploadSessionId : undefined} neutralUploads={user} files={user ? message.files : undefined} />
+                  {bubbleImages.length && session ? <ConversationImages key={`${session.machine}/${session.id}`}
+                    machine={session.machine} history={session.id} images={bubbleImages} markdownSource={message}
+                    filenameLabels={user ? (imageOnly ? "image-only" : "descriptors") : undefined}
+                    attachmentPaths={user && uploadSessionId ? uploadedFilePaths(stripPasteWrappers(originalCaption), uploadSessionId) : undefined} /> : null}
+                  {imageOnly && !user ? time : null}
+                </div>}
                 {!user && !imageOnly ? time : null}
                 {tools.length ? <ConversationTools rows={tools} /> : null}
                 {session && (reread || toolImages.length) ? <div className="history-tool-output">

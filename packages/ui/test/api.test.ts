@@ -3290,6 +3290,22 @@ test("submitSessionPrompt POSTs exact multiline text and incarnation through the
   }));
 });
 
+test("submitSessionPrompt explains a definite control-unavailable refusal", async () => {
+  setFetchMock(async () => jsonResponse({
+    ok: false,
+    error: { code: "structured-prompt-unavailable", message: "provider prompt submission failed" },
+  }, { status: 409 }));
+
+  assert.deepEqual(await submitSessionPrompt("maple", "s1", {
+    text: "first prompt",
+    expected_session_incarnation: "launch-s1",
+  }), {
+    ok: false,
+    code: "structured-prompt-unavailable",
+    error: "Codex can't accept prompts from Salon right now. Use the terminal to send this prompt.",
+  });
+});
+
 test("submitSessionPrompt reports a prompt queued behind the running turn as sent", async () => {
   setFetchMock(async () => jsonResponse({
     ok: true,
@@ -3957,7 +3973,7 @@ test("history HTTP decoding retains bounded optional assistant tool parts and te
   assert.equal(response.messages[3]?.tool_parts, undefined);
 });
 
-test("createSession exposes a startup refusal while preserving the unknown-outcome guard", async () => {
+test("createSession exposes a typed startup refusal as a definite failure", async () => {
   setFetchMock(async () => jsonResponse({ ok: false, error: {
     code: "start-failed", message: "session creation failed",
     details: { reason: "startup-trust-required", message: "Review folder trust for /work/example before retrying." },
@@ -3966,7 +3982,7 @@ test("createSession exposes a startup refusal while preserving the unknown-outco
   assert.equal(result.ok, false);
   assert.equal(result.errorCode, "start-failed");
   assert.equal(result.error, "start-failed / startup-trust-required: Review folder trust for /work/example before retrying.");
-  assert.equal(result.outcomeUnknown, true);
+  assert.equal(result.outcomeUnknown, undefined);
   assert.equal(result.runtimeRefusal, result.error);
 });
 

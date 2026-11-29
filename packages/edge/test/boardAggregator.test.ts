@@ -10,6 +10,7 @@ import { BOARD_STORE_VERSION, BoardStore } from "../src/board/store.ts";
 import { projectBoardRecord, parseBoardRetention } from "../src/board/record.ts";
 import { loadConfig } from "../src/config.ts";
 import { createEdgeServer } from "../src/server.ts";
+import { AccessStore } from "../src/accessStore.ts";
 import { listenOnLoopback, makeEdgeConfig } from "./support.ts";
 
 const tempRoot = mkdtempSync(join(tmpdir(), "agent-console-board-"));
@@ -193,7 +194,7 @@ test("ingests every configured machine with its operator bearer and projects the
     ]);
     const s1 = rows.find((row) => row.session_id === "s1")!;
     assert.deepEqual(Object.keys(s1).sort(), [
-      "agent_profile", "close_reason", "closed_at", "created_at", "cwd", "lineage", "machine", "messaging_supported", "model",
+      "agent_profile", "close_reason", "closed_at", "created_at", "cwd", "last_terminal_activity_at", "lineage", "machine", "messaging_supported", "model",
       "provider", "reasoning_effort", "repo_name", "role", "runtime_status", "session_id", "session_incarnation", "state", "summary",
       "title", "title_state", "turn_state", "updated_at", "work",
     ]);
@@ -209,6 +210,31 @@ test("ingests every configured machine with its operator bearer and projects the
     await closeAll(a.server, b.server);
   }
 });
+
+for (const kind of ["snapshot", "closed"] as const) {
+  test(`ingests ${kind} terminal activity timestamps and rejects invalid values`, async () => {
+    const daemon = await fakeDaemon("host-a");
+    const timestamp = "2030-01-09T11:30:00Z";
+    const make = (id: string, value: Record<string, unknown> = {}) => kind === "snapshot"
+      ? record("host-a", id, value)
+      : { ...closedRecord("host-a", id, "deleted", "2030-01-09T12:00:00Z"), ...value };
+    const records = [make("present", { last_terminal_activity_at: timestamp }), make("absent"),
+      make("invalid", { last_terminal_activity_at: "not-a-time" })];
+    if (kind === "snapshot") daemon.records = records;
+    else daemon.ledger = records.map((item, index) => ({ seq: index + 1, record: item }));
+    const store = new BoardStore(freshDb());
+    try {
+      await aggregator(store, [daemon], { now: T0 }).ingestAll();
+      const rows = new Map(store.rows().map((row) => [row.session_id, row]));
+      assert.equal(rows.get("present")?.last_terminal_activity_at, timestamp);
+      assert.equal(rows.get("absent")?.last_terminal_activity_at, null);
+      assert.equal(rows.has("invalid"), false);
+    } finally {
+      store.close();
+      await closeAll(daemon.server);
+    }
+  });
+}
 
 // session-board-v1 lineage.v1 and work.v1 (nils-cli#2071).
 const ref = (id: string, machine = "host-a") => ({ machine, session_id: id, session_created_at: "2030-01-01T00:00:00Z" });
@@ -278,7 +304,7 @@ test("a board store from before lineage migrates and serves its rows with null m
   const store = new BoardStore(path);
   try {
     const [row] = store.rows();
-    assert.deepEqual([row?.role, row?.lineage, row?.work], [null, null, null]);
+    assert.deepEqual([row?.role, row?.lineage, row?.work, row?.last_terminal_activity_at], [null, null, null, null]);
     const query = { states: ["live"], sinceMs: 0, repo: null, machine: null, availableMachines: ["host-a"], configuredMachines: ["host-a"], limit: 10 };
     assert.deepEqual(store.queryRows({ ...query, root: "boss" }), [], "a migrated row has no root until it is ingested again");
     store.applySnapshot("host-a", [{ ...row!, lineage: childLineage }], true, T0);
@@ -517,6 +543,51 @@ test("retention prunes old closed rows and unconfigured machines at startup and 
     store.close();
     await closeAll(a.server);
   }
+});
+
+test("retention removes expired closed session keys from every principal layout", () => {
+  const board = new BoardStore(freshDb());
+  const access = new AccessStore(freshDb());
+  const day = 24 * 3600_000;
+  board.applyClosed("host-a", [closedRecord("host-a", "old", "deleted", iso(T0 - 4 * day)),
+    closedRecord("host-a", "recent", "deleted", iso(T0 - day))] as never, "L1:2");
+  access.writeLayout("one", ["host-a/old", "host-a/recent", "host-a/unseen"], 0);
+  access.writeLayout("two", ["host-a/old"], 0);
+  access.writeLayout("three", ["host-a/unseen"], 0);
+  const agg = new BoardAggregator(board, [{ name: "host-a", url: "http://127.0.0.1:9", token: "test" }], {
+    retention: "3d", now: () => T0, removeExpiredLayoutKeys: keys => access.removeLayoutKeys(keys),
+  });
+  try {
+    agg.prune();
+    assert.deepEqual(access.readLayout("one"), { order: ["host-a/recent", "host-a/unseen"], revision: 2 });
+    assert.deepEqual(access.readLayout("two"), { order: [], revision: 2 });
+    assert.deepEqual(access.readLayout("three"), { order: ["host-a/unseen"], revision: 1 });
+    agg.prune();
+    assert.equal(access.readLayout("one").revision, 2);
+    const retained = Array.from({ length: 255 }, (_, i) => `host-a/live-${i}`);
+    let layout = access.readLayout("one");
+    access.writeLayout("one", retained, layout.revision);
+    for (let i = 0; i < 4; i += 1) {
+      const id = `closed-${i}`;
+      layout = access.readLayout("one");
+      access.writeLayout("one", [...layout.order, `host-a/${id}`], layout.revision);
+      board.applyClosed("host-a", [closedRecord("host-a", id, "deleted", iso(T0 - 4 * day))] as never, `L1:${i + 3}`);
+      agg.prune();
+      assert.deepEqual(access.readLayout("one").order, retained);
+    }
+  } finally { board.close(); access.close(); }
+});
+
+test("retention retains expired board evidence when layout cleanup fails", () => {
+  const board = new BoardStore(freshDb());
+  board.applyClosed("host-a", [closedRecord("host-a", "old", "deleted", iso(T0 - 4 * 24 * 3600_000))] as never, "L1:1");
+  const agg = new BoardAggregator(board, [{ name: "host-a", url: "http://127.0.0.1:9", token: "test" }], {
+    retention: "3d", now: () => T0, removeExpiredLayoutKeys: () => { throw new Error("unavailable"); },
+  });
+  try {
+    agg.prune();
+    assert.equal(board.rows().length, 1);
+  } finally { board.close(); }
 });
 
 test("retention drops open rows only of configured machines unseen for the whole window", () => {

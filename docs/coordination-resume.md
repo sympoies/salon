@@ -86,6 +86,41 @@ pre-create refusal codes and their no-create/no-retry details survive this hop. 
 unsupported endpoints refuse without falling back to legacy `/sessions` or provider-import
 creation.
 
+## Start a prepared move
+
+The edge relays a prepared cross-host move under the frozen [start contract][move-start]
+and its [transport supplement][move-transport]. The routes exist only when the operator
+sets `AGENT_CONSOLE_RESUME_MOVE=1`; without it they return 404. The destination machine
+also needs its own `AGENT_CONSOLE_COORDINATION_RELAYS` entry, whose ingress token the
+relay sends to it. The relay pins each move receipt to that configured machine name; the
+destination itself enforces its signer identity.
+
+- `GET /api/coordination/resume-move/v1` is the origin capability handshake. It takes no
+  query, body, relay-token header or binding header, and answers with the authenticated
+  origin machine and the capability `resume-move-start/v1`.
+- `POST /api/coordination/resume-move/v1` starts the move using the v1.1 request shape and
+  the same `agent-session.console-resume-move.v1` schema version. The `caller` object
+  contains exactly `session_id` and `session_incarnation`. The relay refuses
+  `caller.owner` with `resume-move-binding-mismatch` before contacting the destination.
+
+For each operation the relay asks the pinned destination's `GET /sessions` for the
+`resume_move_start_v1` capability and matching machine name. It never reuses a positive
+answer, follows a redirect or falls back to another route. The status read and the start
+POST then send the machine bearer, the ingress token and a relay-built binding header whose
+scope is `read` or `start`. The relay derives the owner in that header from the exact caller grant.
+
+The relay's SHA-256 receipt digest covers `machine`, `caller.session_id`,
+`caller.session_incarnation` and the five `session` members `move_id`, `agent`, `resume`,
+`account` and `cwd`. The relay correlates `operation_id` separately from the digest.
+
+Before the first start the relay reads the move status. Only a staged move with a fresh
+proof is forwarded, once, under the durable dispatch fence. Other observations refuse
+without reserving the move: an expired proof, a prepared move or a missing proof, an
+unverified proof, an admitted writer, an existing session and an aborted move each map to the
+frozen refusal code. After a start may have been dispatched, only a durable `created` or
+`aborted_no_writer` status resolves the outcome. Anything else stays unknown and the start
+is never forwarded again.
+
 ## Recover a stale mailbox ownership binding
 
 An authenticated running-session snapshot may include `provider_continuity` with
@@ -164,3 +199,107 @@ If the runtime changes or ownership conflicts, stop and inspect the new state be
 The narrower `--repair-session` command requires the same provider conversation (or an
 unbound session); it cannot repair the changed conversation produced by clear then restart.
 This procedure adds no relay endpoint or automatic re-bind.
+
+[move-start]: https://github.com/sympoies/nils-cli/blob/77a6e22bd3a524716f24d81b243f95b0f8bf11f0/crates/agent-session/docs/specs/console-resume-move-v1.md
+[move-transport]: https://github.com/sympoies/nils-cli/blob/77a6e22bd3a524716f24d81b243f95b0f8bf11f0/crates/agent-session/docs/specs/console-resume-move-transport-v1.md
+
+## Attested Console roots
+
+Attested creation is off by default. Enable `AGENT_CONSOLE_ATTESTED_CREATE=1` only after
+all target daemons support attested admission. Configure
+`AGENT_CONSOLE_ATTESTED_CREATE_GRANTS` as a JSON array of objects containing `machine`,
+`session_id`, and `role` (which must be `steward`). Each grant names an origin relay and
+caller session; every request also checks the caller's live incarnation. Removing a grant
+revokes it on the next request.
+
+Configure `AGENT_CONSOLE_ATTESTED_CREATE_CREDENTIALS` as a JSON object mapping each
+destination machine to its dedicated credential. Each destination needs a distinct
+credential, separate from machine, relay, ingress, and browser credentials. Configure the
+matching `AGENT_SESSION_CONSOLE_ATTESTED_CREATE_TOKEN` on the destination daemon and
+restart that daemon after rotation. Protect both hops with HTTPS; loopback HTTP is supported
+for local fixtures.
+
+The authenticated capability endpoint is `GET /api/coordination/attested-create/v1`.
+The relay sends an attested create once, verifies its returned identity and context before
+claiming ownership, and retains a durable destination-and-ID fence. Definitive typed 4xx
+refusals, and a 415 reported as `console-create-attestation-unavailable`, are recorded and
+replayed on an exact retry. A 5xx, a 408, 425 or 429, a transport failure, a timeout or a
+malformed reply stays unconfirmed.
+
+An exact retry then reads the pinned destination once the first request has
+settled, without sending another create. It claims ownership only for a record with the exact ID,
+role and attested context, and only when the fence row belongs to that operation. The relay never falls back
+to ordinary creation.
+
+If a 408, 425 or 429 arrives before the destination creates a record,
+the exact retry reads and returns unavailable; a new operation for the same managed ID
+returns 409. The operation remains unconfirmed. Making this case retryable requires
+destination-side idempotency, with operation-ID proof in a later contract revision.
+
+Reconciliation depends on one relay per destination credential, a durable fence store, and a
+destination that reserves the attested initiator. A compromised credential, a second relay or
+a lost fence store is outside this proof; operator repair is required.
+
+A fence store created more than 60 seconds after the operation was minted refuses both to
+reconcile and to dispatch again. Within that 60-second skew window, a replacement store
+can dispatch again because the operation ID timestamp is the only clock. A conforming
+destination rejects the duplicate managed ID.
+
+Removing a grant takes effect after the relay restarts. The grant and credential environment
+variables are validated at startup even when the capability is off.
+
+## Console succession stop
+
+Succession stop relays a fenced stop of a successor's predecessor under one Console owner.
+It follows the frozen [console succession stop contract][succession-stop]. The feature is off
+by default. Enable `AGENT_CONSOLE_SUCCESSION_STOP=1` only after every destination daemon
+supports the contract.
+
+Set `AGENT_CONSOLE_SUCCESSION_STOP_ISSUER_TOKEN` to a dedicated bearer of at least 32 bytes. It
+must differ from every machine, relay, ingress, browser and attested-create credential. It
+authorizes only the two grant routes, and every other caller is refused before the request is
+parsed.
+
+Set `AGENT_CONSOLE_SUCCESSION_STOP_DESTINATIONS` to a JSON array of configured machine names. It defaults to empty.
+Listing a machine is an operator assertion that it runs a v1 succession stop destination runtime. The relay does
+not probe it. An unlisted machine is only read and never receives a repeat copy. Startup fails for an unknown or
+duplicate name.
+
+The coordinating service registers a grant with
+`POST /api/coordination/succession-stop-delegations/v1` and withdraws it with
+`DELETE /api/coordination/succession-stop-delegations/v1/{delegation_id}`. Both use the
+contract's media type. The relay derives the owner from its ownership grants, records the
+grant durably and keeps it after revocation. `delegation_id` is the issue idempotency key,
+and one active grant may exist for a predecessor tuple.
+The relay reserves each stop `operation_id` globally when it issues a grant, including
+after revocation. Reuse with another tuple is a conflict; this keeps the outbox receipt
+and destination deduplication tied to one operation rather than allowing ambiguous IDs.
+
+A managed successor stops its predecessor through its source daemon at
+`POST /api/coordination/sessions/{machine}/{id}/stop/v1` and reads the receipt at
+`GET /api/coordination/sessions/{machine}/{id}/stop/v1/{operation_id}`. Each request is
+checked against the exact caller and predecessor tuples, one shared owner and the one active
+grant bound to that operation. The relay checks again before it returns a result.
+
+The relay claims the operation durably before it contacts the destination, using the
+operation store beside the outbox. A claim is refused while input could still reach the
+predecessor. A verified terminal receipt becomes an admission block for that incarnation and
+is kept indefinitely. A relay refusal before the claim leaves no operation entry.
+
+The relay
+forwards the exact body bytes once with the destination bearer, its ingress token and a
+binding, and never follows a redirect. Only an exact, typed reply bound to the operation is
+trusted, and any other reply leaves the operation unresolved.
+
+An exact retry before the deadline first reads the destination receipt. A recorded operation
+settles from that receipt and no second stop is sent. Only a verified absence of that exact ID,
+at a destination the operator has listed, permits one more copy of the request under the same
+fence, because the destination deduplicates on the operation ID. A failed or malformed read, a
+retry after the deadline and the internal reconcile never send a stop.
+
+At startup and every minute the relay also reads every unresolved operation with the internal
+`reconcile` scope, even after revocation. A receipt learned after revocation is stored, but never shown
+to the successor. Absence never settles an operation, and pending or unknown operations stay unresolved
+past the deadline. The deadline is 24 hours after issuance by the relay clock.
+
+[succession-stop]: https://github.com/sympoies/nils-cli/blob/f723809fe5df744caba335a060c113ceb6c88cbd/crates/agent-session/docs/specs/console-succession-stop-v1.md

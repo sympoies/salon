@@ -36,6 +36,7 @@ function fixtureSessions(count: number) {
   return Array.from({ length: count }, (_, index) => ({
     id: `session-${index}`, title: `Example session ${index}`, agent: "codex", status: "running",
     updated_at: stamp, cwd: "/workspace/sample", repo_name: "sample",
+    provider_resume: { provider: "codex", session_id: `provider-${index}` },
     last_message: { role: "assistant", text: "Example status line. ".repeat(24), submitted_at: stamp },
     last_prompt: { text: "Example work request. ".repeat(24), submitted_at: stamp },
     turn_state: { schema_version: "agent-session.turn-state.v1", phase: "idle", revision: 1, phase_changed_at: stamp,
@@ -43,8 +44,11 @@ function fixtureSessions(count: number) {
   }));
 }
 
-async function startFixture(count: number, terminalTraffic = false) {
-  const sessions = fixtureSessions(count);
+async function startFixture(count: number, terminalTraffic = false, withOutbox = false) {
+  const sessions = fixtureSessions(count).map(session => withOutbox
+    ? { ...session, session_incarnation: "fixture-incarnation" } : session);
+  let outboxReads = 0;
+  let historyReads = 0;
   const bytes = new Map<string, number>();
   const add = (key: string, chunk: string | Uint8Array) =>
     bytes.set(key, (bytes.get(key) ?? 0) + Buffer.byteLength(chunk));
@@ -61,11 +65,16 @@ async function startFixture(count: number, terminalTraffic = false) {
   };
   const daemon = createServer((req, res) => {
     const path = new URL(req.url!, "http://fixture").pathname;
+    if (req.method === "GET" && path.startsWith("/history/sessions")) historyReads++;
     const json = (data: unknown) => {
       res.setHeader("content-type", "application/json");
       return res.end(JSON.stringify({ ok: true, data }));
     };
-    if (path === "/sessions") return json({ sessions, capabilities: { last_prompt: true, last_message: true } });
+    if (path === "/sessions") return json({ sessions, capabilities: { history: true, last_prompt: true, last_message: true } });
+    if (path === "/history/sessions") return json({ sessions: [{ id: "history-0", provider: "codex",
+      provider_session_id: "provider-0", title: "Example session 0", cwd: "/workspace/sample",
+      created_at: stamp, updated_at: stamp, resumable: false }], capabilities: { latest_message_paging: true } });
+    if (path === "/history/sessions/history-0/messages") return json({ messages: [{ id: "message-0", role: "user", text: "Example history" }] });
     if (path === "/activity/events") {
       res.writeHead(200, { "content-type": "text/event-stream" });
       activity.add(res);
@@ -74,6 +83,16 @@ async function startFixture(count: number, terminalTraffic = false) {
       return;
     }
     if (path === "/usage") return json({ providers: [] });
+    if (req.method === "POST" && path === "/sessions/session-0/attachments") {
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        const file = Buffer.concat(chunks);
+        add("attachment upload", file);
+        json({ attachment: { path: "/fixture/attachment.txt", original_name: "attachment.txt", bytes: file.length } });
+      });
+      return;
+    }
     res.writeHead(404).end();
   });
   daemon.on("upgrade", (req, socket) => {
@@ -81,7 +100,7 @@ async function startFixture(count: number, terminalTraffic = false) {
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
     sockets.add(socket);
     socket.on("data", (frame: Buffer) => {
-      if ((frame[0]! & 0x0f) === 8) socket.end(Buffer.from([0x88, 0]));
+      if ((frame[0]! & 0x0f) === 8) { clearInterval(timer); socket.end(Buffer.from([0x88, 0])); }
     });
     const id = req.url!.split("/")[2]!;
     const timer = id !== "session-0" && terminalTraffic ? setInterval(() => {
@@ -99,6 +118,7 @@ async function startFixture(count: number, terminalTraffic = false) {
   edge.prependListener("request", (req, res) => {
     const path = new URL(req.url!, "http://fixture").pathname;
     if (!path.startsWith("/api/")) return;
+    if (req.method === "GET" && path.endsWith("/outbox")) outboxReads++;
     const observe = (chunk: unknown) => {
       if (typeof chunk !== "string" && !(chunk instanceof Uint8Array)) return;
       const heartbeat = typeof chunk === "string" && (/(?:^|\n)event: heartbeat\n/.test(chunk) || chunk.startsWith(":"));
@@ -113,6 +133,8 @@ async function startFixture(count: number, terminalTraffic = false) {
   const timer = setInterval(snapshot, 1_000);
   return {
     base, bytes, sessions, snapshot, sockets,
+    get outboxReads() { return outboxReads; },
+    get historyReads() { return historyReads; },
     async close() {
       clearInterval(timer);
       for (const socket of sockets) socket.destroy();
@@ -193,6 +215,107 @@ test("the signed-in session list loads and receives live updates on a throttled 
       && card.querySelector(".activity-working"))`,
       "the live activity update did not arrive on a slow link", 14_000);
     t.diagnostic("Throttled browser loaded the list and applied a live activity update");
+  } finally {
+    await page.close();
+    await fixture.close();
+  }
+});
+
+for (const view of ["conversation", "terminal"] as const) {
+  test(`a picked file reaches the original ${view} input after document visibility changes`, { timeout: 25_000 }, async () => {
+    const fixture = await startFixture(1, false, view === "conversation");
+    const page = await launchPage();
+    const selector = JSON.stringify(`.${view}-file-input`);
+    const fileText = "fixture attachment";
+    const setVisibility = (visibility: "hidden" | "visible") => page.evaluate(`(async () => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, value: "${visibility}" });
+      document.dispatchEvent(new Event("visibilitychange"));
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    })()`);
+    try {
+      await signIn(page, fixture.base);
+      await page.setViewport(390, 850, 1, true);
+      await page.navigate(fixture.base);
+      await until(page, 'document.querySelector(".mobile-session-card-open-action")', "the session card appears");
+      await page.evaluate('document.querySelector(".mobile-session-card-open-action").click()');
+      await until(page, 'document.querySelector(".conversation-file-input")', "the conversation opens");
+      if (view === "terminal") {
+        await page.evaluate(`[...document.querySelectorAll("button")].find(button => button.textContent === "Terminal")?.click()`);
+      }
+      await until(page, `document.querySelector(${selector})`, `the ${view} file input appears`);
+      if (view === "terminal") {
+        const deadline = Date.now() + 5_000;
+        while (!fixture.sockets.size && Date.now() < deadline) await sleep(50);
+        assert.equal(fixture.sockets.size, 1, "the visible terminal streams output");
+      }
+      if (view === "conversation") {
+        const deadline = Date.now() + 5_000;
+        while (!fixture.outboxReads && Date.now() < deadline) await sleep(50);
+        assert.ok(fixture.outboxReads > 0, "the visible composer reads its reply outbox");
+        await until(page, 'document.body.textContent.includes("Example history")', "the conversation history appears");
+      }
+      await page.evaluate(`void (window.originalFileInput = document.querySelector(${selector}))`);
+
+      await setVisibility("hidden");
+      const connectedWhileHidden = await page.evaluate("window.originalFileInput.isConnected");
+      if (view === "terminal") {
+        const deadline = Date.now() + 5_000;
+        while (fixture.sockets.size && Date.now() < deadline) await sleep(50);
+        assert.equal(fixture.sockets.size, 0, "the hidden terminal stops streaming output");
+      }
+      if (view === "conversation") {
+        const visibleReads = fixture.outboxReads;
+        const visibleHistoryReads = fixture.historyReads;
+        Object.assign(fixture.sessions[0]!.turn_state, { revision: 2, last_turn: { completed_at: "2026-01-01T00:01:00Z", outcome: "completed" } });
+        fixture.snapshot();
+        await sleep(3_300);
+        assert.equal(fixture.outboxReads, visibleReads, "the hidden composer stops polling its reply outbox");
+        assert.equal(fixture.historyReads, visibleHistoryReads, "the hidden conversation stops reading history");
+      }
+      await setVisibility("visible");
+      if (view === "conversation") {
+        const hiddenHistoryReads = fixture.historyReads;
+        const deadline = Date.now() + 5_000;
+        while (fixture.historyReads === hiddenHistoryReads && Date.now() < deadline) await sleep(50);
+        assert.ok(fixture.historyReads > hiddenHistoryReads, "history reads resume when visible");
+      }
+      await until(page, `document.querySelector(${selector})`, `the ${view} file input is visible again`);
+      assert.deepEqual({
+        connectedWhileHidden,
+        sameInputOnReturn: await page.evaluate(`window.originalFileInput === document.querySelector(${selector})`),
+      }, { connectedWhileHidden: true, sameInputOnReturn: true }, "the picker retains its original input");
+
+      await page.evaluate(`(() => {
+        const input = window.originalFileInput;
+        const picked = new DataTransfer();
+        picked.items.add(new File([${JSON.stringify(fileText)}], "attachment.txt", { type: "text/plain" }));
+        input.files = picked.files;
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      })()`);
+      const deadline = Date.now() + 5_000;
+      while (!fixture.bytes.has("attachment upload") && Date.now() < deadline) await sleep(50);
+      assert.equal(fixture.bytes.get("attachment upload"), Buffer.byteLength(fileText), "the original input starts the upload");
+    } finally {
+      await page.close();
+      await fixture.close();
+    }
+  });
+}
+
+test("Usage keeps occupied terminal panes mounted behind the overlay", { timeout: 25_000 }, async () => {
+  const fixture = await startFixture(2, true);
+  const page = await launchPage();
+  try {
+    await signIn(page, fixture.base);
+    await page.setViewport(1500, 1000, 1);
+    await page.navigate(fixture.base);
+    await until(page, 'document.querySelectorAll(".terminal-slot[data-slot-key]").length === 2', "two slots appear");
+    await until(page, 'document.querySelectorAll(".xterm").length === 2', "terminal panes mount");
+    await page.evaluate('document.querySelector(".header-menu-trigger").click()');
+    await page.evaluate('[...document.querySelectorAll("[role=menuitem]")].find(item => item.textContent.trim() === "Usage").click()');
+    await until(page, 'document.querySelector(".app-shell.has-overlay")', "Usage opens");
+    assert.equal(await page.evaluate('document.querySelectorAll(".terminal-slot[data-slot-key] .xterm").length'), 2);
+    assert.equal(await page.evaluate('document.querySelectorAll(".terminal-slot[data-slot-key] .slot-empty").length'), 0);
   } finally {
     await page.close();
     await fixture.close();

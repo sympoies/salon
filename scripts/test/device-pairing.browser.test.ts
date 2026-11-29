@@ -1,9 +1,9 @@
 import { strict as assert } from "node:assert";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
+import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { after, before, test } from "node:test";
+import { after, before, test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 const uiRequire = createRequire(new URL("../../packages/ui/package.json", import.meta.url));
@@ -39,6 +39,29 @@ before(async () => {
 });
 after(() => rmSync(dir, { recursive: true }));
 
+function resources(t: TestContext) {
+  const servers: Server[] = [];
+  const pages: Page[] = [];
+  t.after(async () => {
+    const closing = servers.map(server => new Promise<void>(resolve => {
+      server.closeAllConnections();
+      server.close(() => resolve());
+    }));
+    const results = await Promise.allSettled(pages.map(page => page.close()));
+    await Promise.all(closing);
+    for (const result of results) if (result.status === "rejected") throw result.reason;
+  });
+  return {
+    server<T extends Server>(server: T): T { servers.push(server); return server; },
+    async page(): Promise<Page> {
+      const page = await launchPage();
+      if (t.signal.aborted) { await page.close(); throw new Error("Test ended during browser startup"); }
+      pages.push(page);
+      return page;
+    },
+  };
+}
+
 async function until(page: Page, expression: string, description: string): Promise<void> {
   const deadline = Date.now() + 20_000;
   while (Date.now() < deadline) {
@@ -64,12 +87,13 @@ async function capture(page: Page, name: string, selector: string): Promise<void
   }
 }
 
-for (const native of [false, true]) for (const width of [390, 1280]) test(`${native ? "native adapter" : "two browsers"} pair, confirm, renew and revoke through the real edge at ${width}px`, async () => {
+for (const native of [false, true]) for (const width of [390, 1280]) test(`${native ? "native adapter" : "two browsers"} pair, confirm, ${native ? "" : "rename, "}renew and revoke through the real edge at ${width}px`, { timeout: 120_000 }, async t => {
+  const fixture = resources(t);
   let now = Date.now();
-  const edge = createEdgeServer(loadConfig({ AGENT_CONSOLE_INSECURE_COOKIE: "1", AGENT_CONSOLE_UI_DIR: dir,
+  const edge = fixture.server(createEdgeServer(loadConfig({ AGENT_CONSOLE_INSECURE_COOKIE: "1", AGENT_CONSOLE_UI_DIR: dir,
     AGENT_CONSOLE_STATE_DB: join(dir, `state-${native}-${width}.sqlite`), AGENT_CONSOLE_PRINCIPALS: JSON.stringify([
       { id: "example-principal", token: "main-fixture", machines: [], permissions: [] },
-    ]) }), { authNow: () => now });
+    ]) }), { authNow: () => now }));
   // Capture only the synthetic device cookie in memory so the same issued credential
   // can exercise the native bearer adapter without weakening HTTPS pairing rules.
   let deviceCredential = "";
@@ -84,11 +108,11 @@ for (const native of [false, true]) for (const width of [390, 1280]) test(`${nat
     };
   });
   const { base } = await listenOnLoopback(edge);
-  const sender = await launchPage();
-  const recipient = await launchPage();
-  try {
+  const sender = await fixture.page();
+  const recipient = await fixture.page();
+    const height = width === 390 ? 844 : 900;
     for (const page of [sender, recipient]) {
-      await page.setViewport(width, 1000, 1);
+      await page.setViewport(width, height, 1);
       await page.setEnvironment("UTC", "en-US");
       await page.addInitScript(`localStorage.setItem('ac.themeMode','paper');window.exchangeCount=0;window.authHashClean=true;
         const originalFetch=window.fetch;window.fetch=(input,init)=>{const route=String(input);if(route.includes('/api/auth/'))window.authHashClean&&=!location.hash;
@@ -149,10 +173,52 @@ for (const native of [false, true]) for (const width of [390, 1280]) test(`${nat
     assert.equal(await recipient.evaluate("document.cookie.includes('ac_session')"), false, "device secret is HttpOnly");
     await until(sender, "document.querySelectorAll('.device-list li').length === 1", "device list refresh");
     await capture(sender, `device-list-${width}`, ".device-pairing");
+    if (!native) {
+      // Reload so the Settings screenshot contains only device metadata and no pairing panel.
+      await sender.navigate(base);
+      await click(sender, "More"); await click(sender, "Settings");
+      await until(sender, "document.querySelector('.device-list strong')?.textContent === 'Example tablet'", "original device name");
+      await capture(sender, `device-rename-list-${width}x${height}`, ".device-list");
+      assert.equal(await sender.evaluate("Array.from(document.querySelectorAll('.device-list button')).some(button=>button.textContent.trim()==='Rename')"),
+        true, "owner has an inline Rename action");
+      await click(sender, "Rename");
+      const fillName = (name: string) => sender.evaluate(`(() => {
+        const input=document.querySelector('.device-list input');
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(name)});
+        input.dispatchEvent(new Event('input',{bubbles:true}));
+      })()`);
+      await fillName("   ");
+      await click(sender, "Save name");
+      await until(sender, "document.querySelector('.device-list [role=alert]')?.textContent.includes('64 characters')", "inline name validation");
+      assert.equal(await sender.evaluate(`(() => {
+        const row=document.querySelector('.device-list li');
+        const input=row.querySelector('input').getBoundingClientRect();
+        const overlay=row.closest('.page-overlay');
+        return input.width > 0 && input.left >= 0 && input.right <= innerWidth && overlay.scrollWidth <= overlay.clientWidth;
+      })()`), true, "the editor fits inside Settings");
+      await capture(sender, `device-rename-validation-${width}x${height}`, ".device-list");
+      await fillName("  Example reading tablet  ");
+      await click(sender, "Save name");
+      await until(sender, "document.querySelector('.device-list strong')?.textContent === 'Example reading tablet'", "updated device name");
+      await sender.navigate(base);
+      await click(sender, "More"); await click(sender, "Settings");
+      await until(sender, "document.querySelector('.device-list strong')?.textContent === 'Example reading tablet'", "saved device name after reload");
+      await capture(sender, `device-rename-saved-${width}x${height}`, ".device-list");
+
+      await click(recipient, "More"); await click(recipient, "Settings");
+      await until(recipient, "document.querySelector('.device-list strong')?.textContent === 'Example reading tablet'", "paired session sees the updated name");
+      assert.equal(await recipient.evaluate("Array.from(document.querySelectorAll('.device-list button')).some(button=>button.textContent.trim()==='Rename')"),
+        false, "paired session has no Rename action");
+    }
     const expiry = await sender.evaluate<number>("fetch('/api/auth/devices').then(response=>response.json()).then(value=>value.data.devices[0].expires_at)");
+    // Stop sender polling before advancing past the main session's expiry.
+    await sender.navigate("about:blank");
     now += 86_400_000;
-    // The main session expires after 12 hours; use the original login path to regain main authority.
-    await sender.evaluate("fetch('/api/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token:'main-fixture'})})");
+    await sender.navigate(base);
+    assert.equal(await sender.evaluate("fetch('/api/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token:'main-fixture'})}).then(response=>response.status)"), 200);
+    await sender.navigate(base);
+    await click(sender, "More"); await click(sender, "Settings");
+    await until(sender, "document.querySelector('.device-list li')", "device list after replacement login");
     await click(sender, "Renew");
     await until(sender, "document.body.textContent.includes('Device renewed for 30 days.')", "explicit renewal");
     assert.equal(await sender.evaluate("fetch('/api/auth/devices').then(response=>response.json()).then(value=>value.data.devices[0].expires_at)"), expiry + 86_400_000);
@@ -174,17 +240,12 @@ for (const native of [false, true]) for (const width of [390, 1280]) test(`${nat
       assert.equal(await recipient.evaluate("localStorage.getItem('ac:server-url')"), base, "server URL is retained");
     }
     if (process.env.SALON_UI_EVIDENCE_DIR) writeFileSync(join(process.env.SALON_UI_EVIDENCE_DIR, `signed-out-${native ? "native" : "browser"}-${width}.png`), await recipient.screenshot());
-  } finally {
-    const browsers = await Promise.allSettled([recipient.close(), sender.close()]);
-    edge.closeAllConnections();
-    await new Promise<void>(resolve => edge.close(() => resolve()));
-    for (const browser of browsers) if (browser.status === "rejected") throw browser.reason;
-  }
 });
 
-test("browser pairing refuses redirects before forwarding its claim body", async () => {
+test("browser pairing refuses redirects before forwarding its claim body", { timeout: 30_000 }, async t => {
+  const fixture = resources(t);
   const forwarded: string[] = [];
-  const server = createServer(async (req, res) => {
+  const server = fixture.server(createServer(async (req, res) => {
     if (req.url === "/api/auth/pairings/claim" || req.url === "/redirect-control") {
       res.writeHead(307, { location: "/redirected-claim" }); res.end(); return;
     }
@@ -202,10 +263,9 @@ test("browser pairing refuses redirects before forwarding its claim body", async
       res.setHeader("content-type", name.endsWith(".js") ? "application/javascript" : name.endsWith(".css") ? "text/css" : "text/html");
       res.end(readFileSync(join(dir, name)));
     } catch { res.writeHead(404); res.end(); }
-  });
+  }));
   const { base } = await listenOnLoopback(server);
-  const page = await launchPage();
-  try {
+  const page = await fixture.page();
     await page.navigate(base);
     assert.equal(await page.evaluate("fetch('/redirect-control',{method:'POST',body:'control'}).then(response=>response.status)"), 200);
     assert.deepEqual(forwarded, ["control"], "the fixture and browser can follow a 307 and forward a POST body");
@@ -217,25 +277,22 @@ test("browser pairing refuses redirects before forwarding its claim body", async
     assert.match(await page.evaluate<string>("document.querySelector('[role=alert]').textContent"), /Pairing unavailable/);
     assert.deepEqual(forwarded, [], "the pairing code and verifier challenge never reach the redirected endpoint");
     assert.equal(await page.evaluate("Array.from(document.querySelectorAll('button')).some(button=>button.textContent.includes('Sign in as'))"), false);
-  } finally {
-    await page.close(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve()));
-  }
 });
 
 
-for (const native of [false, true]) test(`upstream 401 keeps a valid ${native ? "native bearer" : "browser cookie"} signed in`, async () => {
-  const daemon = createServer((_req, res) => {
+for (const native of [false, true]) test(`upstream 401 keeps a valid ${native ? "native bearer" : "browser cookie"} signed in`, { timeout: 30_000 }, async t => {
+  const fixture = resources(t);
+  const daemon = fixture.server(createServer((_req, res) => {
     res.setHeader("content-type", "application/json");
     res.statusCode = _req.url?.startsWith("/workdirs") ? 401 : 200;
     res.end(JSON.stringify(res.statusCode === 401 ? { ok: false, error: { message: "upstream refused" } }
       : { ok: true, data: { sessions: [] } }));
-  });
+  }));
   const upstream = await listenOnLoopback(daemon);
-  const edge = createEdgeServer(loadConfig({ AGENT_CONSOLE_TOKEN: "main-fixture", AGENT_CONSOLE_UI_DIR: dir,
-    AGENT_CONSOLE_MACHINES: JSON.stringify([{ name: "fixture", url: upstream.base, token: "upstream-fixture" }]) }));
+  const edge = fixture.server(createEdgeServer(loadConfig({ AGENT_CONSOLE_TOKEN: "main-fixture", AGENT_CONSOLE_UI_DIR: dir,
+    AGENT_CONSOLE_MACHINES: JSON.stringify([{ name: "fixture", url: upstream.base, token: "upstream-fixture" }]) })));
   const { base } = await listenOnLoopback(edge);
-  const page = await launchPage();
-  try {
+  const page = await fixture.page();
     await page.setViewport(1280, 1000, 1);
     if (native) await page.addInitScript(`window.__TAURI_INTERNALS__={};localStorage.setItem('ac:server-url',location.origin);localStorage.setItem('ac:token','main-fixture');`);
     await page.navigate(base);
@@ -248,15 +305,12 @@ for (const native of [false, true]) test(`upstream 401 keeps a valid ${native ? 
     assert.equal(await page.evaluate("Boolean(document.querySelector('.login-card'))"), false, "upstream refusal does not end edge authentication");
     if (native) assert.equal(await page.evaluate("localStorage.getItem('ac:token')"), "main-fixture");
     assert.equal(await page.evaluate(`fetch('/api/auth/status',{headers:${native ? "{Authorization:'Bearer main-fixture'}" : "{}"}}).then(response=>response.json()).then(value=>value.authenticated)`), true);
-  } finally {
-    await page.close();
-    for (const server of [edge, daemon]) { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
-  }
 });
 
-test("delayed browser logout cannot overwrite a replacement login cookie", { timeout: 30_000 }, async () => {
+test("delayed browser logout cannot overwrite a replacement login cookie", { timeout: 30_000 }, async t => {
+  const fixture = resources(t);
   let now = Date.now();
-  const edge = createEdgeServer(loadConfig({ AGENT_CONSOLE_TOKEN: "main-fixture", AGENT_CONSOLE_UI_DIR: dir }), { authNow: () => now });
+  const edge = fixture.server(createEdgeServer(loadConfig({ AGENT_CONSOLE_TOKEN: "main-fixture", AGENT_CONSOLE_UI_DIR: dir }), { authNow: () => now }));
   let releaseLogout = () => {};
   let received!: () => void;
   const logoutReceived = new Promise<void>(resolve => { received = resolve; });
@@ -269,7 +323,7 @@ test("delayed browser logout cannot overwrite a replacement login cookie", { tim
     };
   });
   const { base } = await listenOnLoopback(edge);
-  const page = await launchPage();
+  const page = await fixture.page();
   try {
     await page.navigate(base);
     assert.equal(await page.evaluate(`fetch('/api/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token:'main-fixture'})}).then(response=>response.status)`), 200);
@@ -290,6 +344,6 @@ test("delayed browser logout cannot overwrite a replacement login cookie", { tim
     await until(page, "document.querySelector('header') && !document.querySelector('.login-card')", "replacement authenticated dashboard");
     assert.equal(await page.evaluate("fetch('/api/auth/status').then(response=>response.json()).then(value=>value.authenticated)"), true, "replacement cookie remains authorized");
   } finally {
-    releaseLogout(); await page.close(); edge.closeAllConnections(); await new Promise<void>(resolve => edge.close(() => resolve()));
+    releaseLogout();
   }
 });

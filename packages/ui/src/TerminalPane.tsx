@@ -1,6 +1,8 @@
 import {
+  useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -25,6 +27,7 @@ import {
   type TerminalTouchMenu,
 } from "./terminalInstance.ts";
 import { confirmTerminalLinkOpen, openExternalTerminalUrl } from "./terminalLinks.ts";
+import { useConfirmation } from "./useConfirmation.tsx";
 import type { TerminalLinkEntry } from "./terminalLinkRegistry.ts";
 import { hasCoarsePrimaryPointer } from "./terminalPointer.ts";
 import {
@@ -74,6 +77,7 @@ export interface TerminalPaneProps {
   readonly autoFocus?: boolean;
   readonly fontSize?: number;
   readonly interactive?: boolean;
+  readonly active?: boolean;
   readonly readableFit?: boolean;
   readonly realtimeOutput?: boolean;
   readonly renderMode?: TerminalRenderMode;
@@ -103,6 +107,7 @@ export function TerminalPane({
   autoFocus = false,
   fontSize = BASE_TERMINAL_FONT_SIZE,
   interactive = true,
+  active = true,
   readableFit = false,
   realtimeOutput,
   renderMode = "realtime",
@@ -243,6 +248,9 @@ export function TerminalPane({
   // open and must re-fit/re-focus the same terminal, not recreate it. Only a
   // session incarnation, reconnect, or scrollback rebuild swaps it.
   const terminalInstanceKey = `${machine}\u0000${id}\u0000${sessionIncarnation ?? ""}\u0000${localReconnect}\u0000${reconnectToken}\u0000${scrollback}`;
+  const { confirmation, requestConfirmation, dismissConfirmation } = useConfirmation();
+  const confirmLinkOpen = useCallback((url: string) => confirmTerminalLinkOpen(url, requestConfirmation), [requestConfirmation]);
+  useLayoutEffect(dismissConfirmation, [dismissConfirmation, active, terminalInstanceKey]);
 
   // Every path that drops terminal focus goes through here. xterm never resets
   // CompositionHelper._isComposing on blur, and Chrome on Android reports
@@ -516,6 +524,7 @@ export function TerminalPane({
   }, [showKeyBar]);
 
   useEffect(() => {
+    if (!active) return;
     const el = hostRef.current;
     if (!el) {
       return;
@@ -567,8 +576,9 @@ export function TerminalPane({
       setStatus,
       setTerminalTouchMenu,
       setSelectionHandles,
+      confirmLinkOpen,
     });
-  }, [agent, id, localReconnect, machine, reconnectToken, scrollback, terminalInstanceKey]);
+  }, [active, agent, confirmLinkOpen, id, localReconnect, machine, reconnectToken, scrollback, terminalInstanceKey]);
 
   useEffect(() => {
     if (
@@ -800,14 +810,12 @@ export function TerminalPane({
           }}
           onMouseDown={preventKeyBarMouseFocus}
         >
-          <button className="control-menu"
+          <button className="control-menu terminal-copy-selection"
             type="button"
-            title={canCopyTerminalSelection ? "Copy selection" : "Copy the last terminal selection"}
+            aria-label={canCopyTerminalSelection ? "Copy selection" : "Copy the last terminal selection"}
             onClick={handleTouchMenuCopy}
-          >
-            Copy
-          </button>
-          <button className="control-menu" type="button" style={{ flex: "2 1 0", whiteSpace: "normal", lineHeight: 1.1 }} title="Copy the selected command or URL as one line" onClick={handleTouchMenuCopyOneLine}>
+          >{canCopyTerminalSelection ? "Copy" : "Copy last"}</button>
+          <button className="control-menu" type="button" style={{ flex: "2 1 0", whiteSpace: "normal", lineHeight: 1.1 }} onClick={handleTouchMenuCopyOneLine}>
             Copy as one line
           </button>
           {visibleTouchMenu.linkUrl ? (
@@ -818,7 +826,6 @@ export function TerminalPane({
           {visibleTouchMenu.links.length > 0 ? (
             <button className="control-menu"
               type="button"
-              title="Open a link printed since this terminal attached"
               onClick={() => {
                 setTerminalLinkPicker(visibleTouchMenu.links);
                 setTerminalTouchMenu(null);
@@ -833,7 +840,7 @@ export function TerminalPane({
           {onRetitle ? (
             <button className="control-menu"
               type="button"
-              title="Regenerate this session's title with the LLM"
+              aria-label="Regenerate session title"
               onClick={() => {
                 onRetitle();
                 setTerminalTouchMenu(null);
@@ -853,6 +860,7 @@ export function TerminalPane({
           </button>
         </div>
       ) : null}
+      {confirmation}
       {terminalLinkPicker ? (
         <div
           className="terminal-link-picker"
@@ -876,9 +884,9 @@ export function TerminalPane({
                 <button className="control-menu"
                   type="button"
                   title={entry.url}
-                  onClick={() => {
+                  onClick={async () => {
                     setTerminalLinkPicker(null);
-                    if (confirmTerminalLinkOpen(entry.url)) {
+                    if (await confirmLinkOpen(entry.url)) {
                       void openExternalTerminalUrl(entry.url);
                     }
                   }}

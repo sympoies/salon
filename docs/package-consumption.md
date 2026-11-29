@@ -37,6 +37,25 @@ A fresh document with a later history window must retain the journaled handover.
 writes and browser errors fail the probe. No internal imports or source aliases replace the
 installed implementation.
 
+## Read the native connection configuration
+
+Use `nativeConnection()` from `@agent-console/ui/native-connection` in native shell code. It reads the
+current UI configuration synchronously and returns `{ serverUrl, token }` when both values are set,
+or `{ unavailable: true }` when either is missing. Reading the snapshot leaves storage untouched.
+
+A native host can call and await `registerNativeConnectionAdapter({ load, save })` from the same
+entrypoint before mounting the UI. Both functions return promises; `load` returns
+`{ serverUrl, token }` and `save` persists that complete value in host storage. Set the optional
+`platform: "ios"` field when the host runs on iOS, including desktop-class iPad user agents.
+
+An empty token clears the credential while retaining the origin. Storage errors reject with a fixed
+message and never fall back to WebView storage. On registration, legacy connection values migrate
+when the adapter is empty, then are removed from WebView storage. Hosts must provide secure storage
+and keep credentials out of error messages.
+
+Use the credential only in the authorization header of a request to the configured server's origin.
+Keep it out of URLs, logs, diagnostics and error messages.
+
 ## Run the installed owner commands
 
 The installed edge package exposes three owner-local commands:
@@ -89,7 +108,7 @@ The [source manifest](core-source-manifest.json) records baseline hashes and fin
 retained local adaptations across package metadata, owner command entrypoints, and existing
 license/comment/EOF adjustments. It records implementation input/final hashes for the image-toolbar
 files and preserves the original reviewed snapshot and completed downstream distribution-test
-transfer. The three package metadata adaptation hashes reflect the final 0.1.85 versions.
+transfer. The three package metadata adaptation hashes reflect the final 0.1.113 versions.
 The manifest also retains the upstream hashes and historical/input identities.
 
 No upstream Git history, private composition or environment files are imported.
@@ -180,10 +199,361 @@ mark must now pass its own `appIcon`.
 mountApp(root, { appName: "Example", appIcon: { dark: "/mark-dark.svg", light: "/mark-light.svg" } });
 ```
 
+### Retain last-good usage during backoff
+
+A usage producer can set `ProviderUsage.retained` to `true` on an entry whose
+quota windows came from the last successful fetch. Keep `updated_at` set to the
+time of that fetch. Set `backoff_until` to the expected next refresh time when
+known. Both timestamps use Unix epoch seconds.
+
+The Usage page, header strip, and session account details show retained values
+as stale, with their age and any refresh estimate. Retained windows expire at
+six hours or at their own reset, whichever comes first. Reset eligibility
+continues to expire after ten minutes, as do windows without the opt-in.
+
 ## Publish and consume the public SDK
 
 Publication is reserved for the authorized publisher after designated review and merge. The
-checked-in SDK version is `0.1.85`. The publisher creates a GitHub prerelease with `latest=false`.
+checked-in SDK version is `0.1.113`. The publisher creates a GitHub prerelease with `latest=false`.
+
+### Changes retained in SDK 0.1.113
+
+Principals can receive `dispatchMachines` for owner-dispatch extension input without
+session creation, terminal access, other machine-scoped access or machine listings.
+The grant also satisfies the opt-in `outboxOwnerReplyRead` check. Managed principals
+and the root principal cannot receive this grant; existing principals retain their
+previous behavior (#779).
+
+Unknown principal fields now fail startup. Check the configured principal list before
+upgrading and before rolling back to an older edge after adopting `dispatchMachines`.
+
+Wrapped session-filter chips have inner padding in the open filter panel (#780).
+Local validation platform prerequisites are clarified without a runtime change (#776).
+
+### Changes retained in SDK 0.1.112
+
+Native hosts can register a connection storage adapter before mount. Credentials load and save
+through the adapter without entering WebView storage, URLs or logs; legacy WebView tokens migrate
+into the adapter. Sign-out retains the origin, and changing the origin clears the previous
+credential.
+
+Storage errors are reported without falling back to WebView storage, including a retry for
+pairing saves. Rejected writes on authorization failure or self-revocation still sign
+out. Hosts can declare iOS to avoid Android and macOS routing. Existing browser, Android and
+macOS behavior remains unchanged without an adapter (#773). Native device and simulator
+acceptance is pending.
+
+### Changes retained in SDK 0.1.111
+
+Reply drafts normalize CRLF to LF and tabs to spaces before queueing. Other control characters
+and oversize text produce specific errors while preserving the draft (#761). The usage account
+popover stays within its panel (#763), and Codex rate-limit resets use the account switch key
+(#770).
+
+Pending session recovery claims expire sooner when the child is absent and settle when another
+principal owns the session (#767). On-behalf outbox limits document credential rotation and
+per-caller quotas (#765). Test coverage also adds on-behalf reply ordering boundaries (#766)
+and protects key row scrollbar styles (#764).
+
+### Changes retained in SDK 0.1.110
+
+A separate, default-off route capability allows `firstReplyAfter` to read the first reply after
+an on-behalf item's own receipt in its exact session incarnation (#751). It returns
+`history_order_unavailable` when another user message intervenes. A holder of both dispatch
+and read capabilities can read back the first reply, which may include earlier conversation;
+see [the capability boundary](package-boundary.md) before granting them.
+
+Startup recovery settles interrupted session ownership only under bounded pending-claim
+conditions, with a per-principal cap (#755). Stale shared-reply sync warnings clear when nothing
+is pending; a pending admission offers Retry (#694).
+
+### Changes retained in SDK 0.1.109
+
+The release rejects blank-looking attachment names (#739), protects outbox stop
+fences from text normalization (#744), and admits extension outbox items on
+behalf of a session owner with a per-route capability disabled by default (#747).
+It keeps pane content visible behind overlays (#756) and adds a copy action for
+managed attach commands (#754). It also stabilizes UI layout tests (#738, #741),
+expands attested create coverage (#745), and fixes package-consumer containment
+test paths (#748).
+
+### Changes retained in SDK 0.1.108
+
+The release sanitizes attachment display names (#692), fences outbox stops across
+principals (#693), preserves paired device names on rename (#701), and adds
+attested root and succession-stop relays (#703, #719). Both relays require an
+operator flag and remain disabled by default. It rejects duplicate authorization
+headers on coordination relay routes (#733), improves macOS validation cleanup
+(#721, #727), explains unavailable conversation images and offers their source
+(#731), and adds a disclosure cue for clipped status notices (#732).
+
+### Changes retained in SDK 0.1.107
+
+The release adds a regression guard for assistant text between tool calls (#675),
+an opt-in resume-move relay with the v1.1 request contract (#677, #678, #687),
+owner renaming of paired devices (#681), and original filenames on image-only
+history rows when available (#683). The relay remains disabled by default and
+its live rollout requires coordinated acceptance.
+
+### Changes retained in SDK 0.1.106
+
+Grouped tool-call summary rows remain clickable while pressed (#672, refs #671).
+Previously, pressed-state scaling could shrink the group toggle under a press near
+its left edge or chevron, causing the release to land outside the control. The
+button now uses the same non-moving pressed feedback as single tool rows. Grouping
+and row content are unchanged.
+
+SDK consumers can keep their current configuration. The container runtime remains
+pinned to nils-cli v1.42.6.
+
+### Changes retained in SDK 0.1.105
+
+Details that previously appeared only on hover are now reachable by touch and keyboard
+(#668, closes #639). The status notice has a details control and fits narrow phone
+screens. History paths and session IDs, attachment names, terminal links, and account
+identity are accessible through their existing detail views. Usage keeps the account
+identity hidden until you open its alias.
+
+The Usage card shows "Plan unavailable" in text, and terminal copy actions have distinct
+visible labels. A validation guard flags new hover-only title hints.
+
+SDK consumers can keep their current configuration. The container runtime remains
+pinned to nils-cli v1.42.6.
+
+### Changes retained in SDK 0.1.104
+
+Native shell code can import `nativeConnection()` from the new public subpath
+`@agent-console/ui/native-connection` (#666, closes #665). It returns a synchronous,
+read-only snapshot of the configured server URL and credential, or
+`{ unavailable: true }` if either is missing. Keep the credential out of URLs,
+logs, diagnostics and errors. SDK consumers can keep their current configuration
+and existing integrations behave as before.
+
+In the published container image, the system configuration at `/etc/codex/config.toml`
+turns off Codex's own command sandbox for managed runs (#667, closes #658). This clears
+the startup warning and lets Codex run tool commands. Host installs keep Codex's own sandbox.
+
+Run the image with the [supplied Compose settings][container-isolation]. They provide
+the isolation boundary through a non-root user, a read-only root filesystem with
+writable work and state volumes and temporary mounts, all capabilities dropped,
+privilege escalation disabled, and a loopback-only published port. A hand-written
+`docker run` without those settings removes that boundary and is unsupported.
+The image workflow smoke test checks a Codex tool command and zero startup warnings.
+The container runtime remains pinned to nils-cli v1.42.6.
+
+[container-isolation]: container-development.md#codex-command-isolation
+
+### Changes retained in SDK 0.1.103
+
+Every outgoing reply bubble menu offers **Copy text** (#663, closes #661).
+Open the menu with a long press, a right-click or the keyboard menu key.
+The action copies the reply as sent, with uploaded-file paths shortened to
+their file names. Salon briefly confirms a successful copy and shows a notice
+if the clipboard is unavailable or denies access.
+
+**Dismiss reply** is available only for replies with an **Unknown outcome**.
+Moving your finger during a long press cancels the gesture.
+
+SDK consumers can keep their existing configuration. The container runtime
+remains pinned to nils-cli v1.42.6.
+
+### Changes retained in SDK 0.1.102
+
+Once Salon hands a reply to the agent, the reply bubble shows the provider's
+delivery status (#660, closes #659). Claude shows **Queued for Claude; read after the current step.**
+Codex shows **Sent into the current turn.** Other providers show **Handed to the agent**.
+
+**Dismiss reply** is available only for **Unknown outcome**. Refused replies
+still offer **Discard** and **Retry**. The [README](../README.md#track-outgoing-replies-and-attachments)
+describes the updated reply statuses.
+
+SDK consumers can keep their existing configuration. The container runtime
+remains pinned to nils-cli v1.42.6.
+
+### Changes retained in SDK 0.1.101
+
+The container updates its pinned nils-cli runtime from 1.42.1 to 1.42.6.
+Managed Codex control stays ready when Codex uses an API key. This restores
+the initial prompt and Conversation replies for API-key Codex sessions in
+the container (#653, #656).
+
+SDK consumers can keep their existing configuration. For standalone container
+launches, mount `/run/salon` owned by UID 1000 with mode `0700`, as shown in
+the [container test procedure](container-development.md#check-codex-api-key-prompt-delivery-offline).
+A wholly unreachable provider endpoint can still prevent thread attachment.
+[nils-cli #3995][codex-unreachable] records that case.
+
+[codex-unreachable]: https://github.com/sympoies/nils-cli/issues/3995
+
+### Changes retained in SDK 0.1.100
+
+The read-only extension facade `conversation.firstReplyAfter` returns the
+first assistant reply after an extension's own delivered input in the exact
+session incarnation. The response carries a durable event ID and order, bounded
+text, and typed unavailability. Codex is supported. Claude returns
+`unavailable` because it lacks a receipt binding (#650, #652).
+
+The container adds a documented command to add or remove Claude's
+`apiKeyHelper` while preserving its activity hooks. The edge and UI explain
+`structured-prompt-unavailable` for a refused initial prompt or Conversation
+reply (#653, #654).
+
+You can upgrade with your existing SDK configuration.
+
+### Changes retained in SDK 0.1.99
+
+Usage providers can mark cached last-good quota windows with `retained: true` and
+optionally supply `backoff_until` in Unix seconds. The edge passes these fields
+through. The UI shows retained windows as stale with their age for up to six
+hours and drops them when they reset. Unmarked windows keep the ten-minute
+cutoff (#643, #645).
+
+The container installs `agent-hook` from the pinned nils-cli archive and
+configures warn-only Claude activity hooks so Salon can report session state.
+The edge stores its SQLite state database in the existing runtime volume,
+which enables shared replies in the Conversation view (#647, #649).
+
+You can upgrade with your existing SDK configuration.
+
+### Changes retained in SDK 0.1.98
+
+Conversation tool cards use **OK** and **Error** for results. Collapsed groups
+show **1 Error** or **N Errors**, with the same font weight and color as the
+single-card error label (#636, #637).
+
+Outgoing reply bubbles show **Uploading**, **Sending**, **Handed to the agent**,
+**Refused**, or **Unknown outcome**. A definite refusal shows a short reason and
+offers **Retry** for the current session. The labels reflect the existing delivery
+flow (#638, #640).
+
+You can upgrade with your existing SDK configuration.
+
+### Changes retained in SDK 0.1.97
+
+Container startup adds Codex trust for the default workspace while preserving
+existing trust decisions and other settings. The
+[container guide](container-development.md#set-workspace-trust) documents
+Claude's one-time setup. The session-start hint points to sign-in or first-run
+setup on the selected machine (#627, #628).
+
+The header keeps the provider badge visible at every usage display step on
+narrow screens. Intermediate steps show as much usage detail as fits
+(#630, #635).
+
+Themed confirmation dialogs cover ending a shell, restoring a saved draft,
+and revealing a terminal link. A regression guard checks for new native
+confirmation calls (#629, #634).
+
+Checkboxes, select pickers, disclosure markers, and focus rings follow the
+active theme. A regression guard checks native form controls for theme coverage.
+Escape dismisses an open select picker and leaves the enclosing dialog open
+(#631, #633).
+
+You can upgrade with your existing SDK configuration.
+
+### Changes retained in SDK 0.1.96
+
+When the runtime refuses to start a session and returns a typed reason, the UI
+shows the runtime's message. If provider sign-in is required, the UI tells you
+to sign in on the selected machine. New stays available, and a definite refusal
+leaves no stopped placeholder. The unknown-outcome banner still appears when the
+result is uncertain, such as after a lost response (#621, #624).
+
+The Compose smoke script accepts an optional project name after the Compose file.
+The argument takes precedence over an exported `COMPOSE_PROJECT_NAME`
+(#622, #625).
+
+You can upgrade with your existing SDK configuration.
+
+### Changes retained in SDK 0.1.95
+
+The publish workflow runs the Compose smoke check against the exact pushed
+image digest on a fresh runner before recording the digest in the release notes
+(#615, #617).
+
+The image pins agent-session 1.42.1 and installs `procps`. Default session
+creation now reaches provider setup, fixing session creation in the 0.1.94
+image (#614, #619).
+
+The image includes Claude Code alongside Codex. The
+[container guide](container-development.md#set-up-provider-authentication)
+covers API-key and subscription sign-in, logout, and credential removal for
+both providers (#616, #618). Add the named `claude-state` volume when upgrading
+an existing Compose file. The [pull-only example](../compose.image.yaml)
+already declares it.
+
+This release uses the existing SDK configuration.
+
+### Changes retained in SDK 0.1.94
+
+The one-line notice **Show more** and **Show less** control uses the theme's
+inline text-control styling. It has a transparent background, themed text, a
+visible keyboard focus ring, and a 44 px target on touch devices (#611, #612).
+This release uses the existing configuration.
+
+### Changes retained in SDK 0.1.93
+
+The phone header usage strip shows complete account entries without clipping
+or overlap. As space narrows, it shows fewer accounts, one full account, and
+then compact details or stacked percentages. Countdown text changes keep the
+same step at a given width (#608, #609). This release uses the existing
+configuration.
+
+### Changes retained in SDK 0.1.92
+
+Meta/Ctrl+Shift+S in an editable field is left to the field on every client,
+and Android Back closes the header layout menu instead of leaving the app
+(#594, #597, #602). System notices render on one line with the kind, time and first
+line, plus an expander; stored text is unchanged (#603, #604).
+
+The edge removes layout keys for unconfigured machines and for closed sessions
+beyond board retention before pruning, preventing stale keys from filling the
+256-key bound (#600, #605). The optional host-backed layout store only receives
+the unconfigured-machine cleanup. This lifts the 0.1.91 capacity limitation for
+the internal layout store. No configuration change is required.
+
+### Changes retained in SDK 0.1.91
+
+Idle clients no longer repeatedly write the shared layout order at the 256-entry
+bound (#598, #599). Clients preserve keys outside their local view. Stale keys can
+accumulate toward that bound until edge cleanup is available (#600). No configuration
+change is required.
+
+### Changes retained in SDK 0.1.90
+
+Concurrent session list reads for the same selection and projection share one upstream
+observation, reducing spoke reads (#593, #595). Explicit refresh still reads fresh, and
+per-reader projection and cancellation behavior remain unchanged. No configuration change
+is required.
+
+### Changes retained in SDK 0.1.89
+
+Snapshot and closed board records retain `last_terminal_activity_at` as a string or null
+(#590). Records stored before the upgrade serve null until re-ingested. No configuration
+change is required.
+
+### Changes retained in SDK 0.1.88
+
+**Breaking config change.** Every `AGENT_CONSOLE_CONSOLE_START_SERVICES` entry
+requires a nonempty `capabilities` array containing `message`, `console-start`, or
+both. A missing key or unknown value fails config loading at startup (#587).
+
+Before upgrading, add `capabilities` to every entry. Use
+`["message", "console-start"]` to retain both grants, or list only the capability
+the service needs. See [Service admission](service-console-starts.md#admission).
+
+### Changes retained in SDK 0.1.87
+
+Edge extensions can admit and read authorized session inputs through `ctx.outbox.admit` and
+`ctx.outbox.get`. The public types are available from `@agent-console/edge/extensions`.
+Caller-supplied input IDs make identical retries idempotent. Records include structured source
+metadata and delivery state, and the facade returns typed errors such as an input ID conflict
+(#584). See [Extension outbox](package-boundary.md#extension-outbox).
+
+### Changes retained in SDK 0.1.86
+
+The Conversation and Terminal file inputs keep their pending picker results across document
+visibility changes. Hidden panes pause live traffic and stay mounted (#580).
 
 ### Changes retained in SDK 0.1.85
 

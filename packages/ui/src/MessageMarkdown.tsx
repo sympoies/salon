@@ -40,7 +40,12 @@ export function AttachmentChip({ file }: { readonly file: UploadedFile }) {
 }
 
 // Unsupported sources remain explicit and never fetch an external image.
-function MessageImage() { return <span>Image unavailable</span>; }
+function MessageImage({src}: {readonly src?: string}) {
+  const url = src ? validateTerminalUrl(src) : null;
+  return <span className="conversation-external-image"><span>Image unavailable</span>{url ? <>
+    <span>{new URL(url).origin}</span><span className="conversation-image-source" title={url} aria-label={url}>{url}</span>
+    <MessageLink href={url}>Open in browser</MessageLink></> : null}</span>;
+}
 function HiddenMessageImage() { return null; }
 
 // Message text chooses some element attributes (heading and footnote ids,
@@ -62,6 +67,9 @@ function safeProps(tag: string, props: Record<string, unknown> | null): Record<s
     if (props[name] !== undefined) safe[name] = props[name];
   }
   if (safe.className !== undefined && typeof safe.className !== "string") delete safe.className;
+  if (tag === "input" && safe.type === "checkbox") {
+    safe.className = safe.className ? `control-checkbox ${safe.className}` : "control-checkbox";
+  }
   if (safe.style !== undefined) {
     const align = (safe.style as { textAlign?: unknown } | null)?.textAlign;
     if (typeof align === "string" && TABLE_ALIGNMENTS.has(align)) safe.style = { textAlign: align };

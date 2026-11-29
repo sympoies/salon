@@ -32,9 +32,8 @@ The reusable core libraries produce JavaScript, declarations and required assets
 An isolated package consumer exercises those artifacts without workspace source
 links. See [package consumption](docs/package-consumption.md) for that developer path.
 
-The first developer milestone will support one provider. The full MVP will
-support two providers. The intended user flow for those milestones runs from a
-published image, with no source build:
+The first self-host milestone covers Codex and Claude, each with an API key or
+subscription login. The intended user flow runs from a published image:
 
 1. Pull and start the workspace from the pinned image, then run the smoke check.
 2. Complete official provider login or API-key setup.
@@ -42,16 +41,16 @@ published image, with no source build:
 4. Receive an actual provider reply.
 5. Refresh the browser or reconnect to the same session.
 
-Only step 1 can be checked without a provider account. Steps 2 to 5 are
-accepted only after the scheduled tester run on a clean Linux host; do not read
-this section as a claim that they have passed. The local core package checks do
-not establish them either.
+The smoke check and the provider sign-in prompts can be checked without
+provider credentials. Signed-in use requires a scheduled tester run on a
+clean Linux host.
 
 ### Start from the published image
 
 Each SDK release publishes a linux/amd64 image to
-`ghcr.io/sympoies/salon` and appends its immutable reference to the release
-notes. The image is published only for release tags created after this
+`ghcr.io/sympoies/salon`. The publish workflow runs the smoke check against
+the pushed digest before adding its immutable reference to the release notes.
+The image is published only for release tags created after this
 workflow exists. Copy `compose.image.yaml` and `scripts/smoke-compose.sh` from
 the matching tag, then set the reference from those notes:
 
@@ -67,10 +66,29 @@ it pulls `SALON_IMAGE` instead of building the checkout. `--wait` returns once t
 health check passes, so the smoke check does not race the start period. Compose refuses to
 start while `SALON_IMAGE` is unset.
 
+If you started Compose with `-p example`, run
+`bash scripts/smoke-compose.sh compose.image.yaml example`. You can also export
+`COMPOSE_PROJECT_NAME` before running both commands. The script's project
+argument takes precedence over the environment variable.
+
 The smoke check needs no provider credentials. It prints one `PASS` or `FAIL`
 line per check: container running, container healthy, `/healthz` answering,
 the published port bound only to `127.0.0.1:3000`, and no root process. It
 exits 0 when all pass, 1 when a check fails and 2 for a missing tool or file.
+
+Open `http://127.0.0.1:3000` and enter the Salon browser token. Read it in a
+private terminal:
+
+```bash
+docker compose -f compose.image.yaml exec workspace cat /home/node/.local/state/salon/browser-token
+```
+
+Set up the provider you will select in **New**:
+
+| Provider | API key | Subscription |
+| --- | --- | --- |
+| Codex | [Codex API key](docs/container-development.md#codex-api-key) | [Codex device login](docs/container-development.md#codex-subscription-login) |
+| Claude | [Claude API key](docs/container-development.md#claude-api-key) | [Claude browser login](docs/container-development.md#claude-subscription-login) |
 
 To build from source instead, use `docker compose up --build`.
 
@@ -111,6 +129,30 @@ to hide tool calls and results in live and saved conversations immediately.
 The choice is saved on this device; text and attachments remain visible.
 
 ## Track outgoing replies and attachments
+
+Shared reply bubbles show **Uploading** while the reply is stored on this device
+and **Sending** once the workspace accepts it. After handoff, Salon shows
+**Queued for Claude; read after the current step.** for Claude and
+**Sent into the current turn.** for Codex. If Salon cannot identify the provider, it shows
+**Handed to the agent**. If Salon shows **Refused**, check the reason and use
+**Retry** after resolving it.
+
+**Checking delivery** means Salon could not yet confirm delivery and is comparing
+the reply with the session transcript. You can use **Resend**, but the reply may
+then arrive twice.
+
+Once the session is idle, or a later turn has completed, Salon waits about 30
+seconds for the transcript to catch up. If it still has no matching message, the
+bubble changes to **Not delivered**. **Resend** then submits the original text and
+attachments as a new request.
+
+If the matching message appears in the transcript, Salon treats the reply as
+delivered and removes the bubble and **Resend**. Use **Dismiss reply** to hide the
+bubble on this device.
+
+Right-click, long-press or use the keyboard menu key on any outgoing reply to
+open its actions. **Copy text** copies the reply's original text and includes
+attachments by their displayed names.
 
 When a session is replaced or removed, Salon automatically clears its
 unconfirmed outgoing replies across clients once the server confirms the

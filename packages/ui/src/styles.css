@@ -312,11 +312,9 @@
 
 .history-session-id {
   margin-top: 4px;
-  overflow: hidden;
   color: var(--muted);
   font-size: var(--text-xs);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .history-viewer > .history-outgoing {
@@ -400,6 +398,58 @@
   font-size: var(--text-sm);
 }
 
+.session-notice-preview {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-xs);
+  white-space: nowrap;
+}
+
+.session-notice-first-line {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: 1;
+}
+
+.session-notice-first-line .message-markdown {
+  white-space: nowrap;
+}
+
+.session-notice-first-line .message-markdown > * {
+  display: inline;
+  margin: 0;
+}
+
+.session-notice-toggle {
+  appearance: none;
+  flex: none;
+  padding: var(--space-3xs) var(--space-xs);
+  border: 0;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--conversation-agent-text);
+  font: inherit;
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.session-notice-toggle:hover {
+  text-decoration: underline;
+}
+
+.session-notice-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+@media (pointer: coarse) {
+  .session-notice-toggle {
+    min-width: var(--control-height);
+    min-height: var(--control-height);
+  }
+}
+
 .session-notice-title {
   display: flex;
   align-items: baseline;
@@ -445,16 +495,18 @@
   color: var(--conversation-meta);
 }
 
-/* The disclosure marker is a drawn triangle, not a text glyph, so it looks the
-   same on every platform font. It follows the native `open` state. */
+/* Draw the marker from the disclosure's themed text color and open state. */
+.session-filter-multi-select > summary,
 .mailbox-event-disclosure > summary {
   list-style: none;
 }
 
+.session-filter-multi-select > summary::-webkit-details-marker,
 .mailbox-event-disclosure > summary::-webkit-details-marker {
   display: none;
 }
 
+.session-filter-multi-select > summary::before,
 .mailbox-event-disclosure > summary::before {
   content: "";
   flex: none;
@@ -464,6 +516,7 @@
   border-color: transparent transparent transparent currentColor;
 }
 
+.session-filter-multi-select[open] > summary::before,
 .mailbox-event-disclosure[open] > summary::before {
   border-width: 0.45em 0.3em 0 0.3em;
   border-color: currentColor transparent transparent transparent;
@@ -1112,20 +1165,17 @@
   color: inherit;
   font: inherit;
   text-align: left;
+  -webkit-touch-callout: none;
 }
 
 button.history-outgoing-bubble {
   cursor: pointer;
 }
 
-/* #110: a sent reply opens a one-action menu (right-click, menu key, long press). */
-.history-outgoing-bubble.is-dismissable {
-  -webkit-touch-callout: none;
-}
-
 .history-outgoing-menu {
   position: fixed;
   z-index: 100;
+  width: max-content;
   min-width: 140px;
   padding: var(--space-xs);
   background: var(--surface-floating);
@@ -1153,14 +1203,30 @@ button.history-outgoing-bubble {
   overflow-wrap: anywhere;
 }
 
-.history-outgoing-note {
-  color: var(--err);
-}
-
-.history-outgoing-note {
+.history-outgoing-note,
+.history-outgoing-copy-status,
+.history-outgoing-status {
   margin: 4px 0 0;
   font-size: var(--text-xs);
   text-align: right;
+}
+
+.history-outgoing-copy-status,
+.history-outgoing-status {
+  color: var(--conversation-meta);
+}
+
+[data-status="submitted"] .history-outgoing-status {
+  color: var(--ok);
+}
+
+[data-status="unknown"] .history-outgoing-status {
+  color: var(--warn);
+}
+
+.history-outgoing-note,
+[data-status="refused"] .history-outgoing-status {
+  color: var(--err);
 }
 
 /* Refused replies stay actionable at narrow conversation widths. */
@@ -1938,9 +2004,50 @@ select,
   gap: var(--space-xs);
   text-align: left;
 }
-select option {
-  background: var(--panel-2);
-  color: var(--fg);
+@supports (appearance: base-select) {
+  select.app-select,
+  select.app-select::picker(select) {
+    appearance: base-select;
+  }
+  select.app-select::picker-icon {
+    display: none;
+  }
+  select.app-select::picker(select) {
+    background: var(--surface-floating);
+    color: var(--fg);
+    border: var(--control-border-width) solid var(--border-default);
+    border-radius: var(--control-radius);
+    box-shadow: var(--elev-3);
+    scrollbar-width: thin;
+    scrollbar-color: rgba(var(--edge-rgb), 0.5) transparent;
+  }
+  select.app-select option {
+    padding: var(--space-sm) var(--space-md);
+    min-height: var(--form-field-height);
+  }
+  select.app-select option:where(:checked, :hover, :focus-visible):not(:disabled) {
+    background: var(--state-selected);
+  }
+  select.app-select option:focus-visible {
+    outline: var(--control-focus-ring-width) solid var(--accent);
+    outline-offset: calc(-1 * var(--control-focus-ring-width));
+  }
+}
+.control-checkbox {
+  accent-color: var(--accent);
+}
+.control-checkbox:focus-visible,
+.settings-color-input:focus-visible,
+.session-filter-multi-select > summary:focus-visible {
+  outline: var(--control-focus-ring-width) solid var(--accent);
+  outline-offset: 2px;
+}
+@media (forced-colors: active) {
+  .control-checkbox:focus-visible,
+  .settings-color-input:focus-visible,
+  .session-filter-multi-select > summary:focus-visible {
+    outline-color: Highlight;
+  }
 }
 textarea {
   min-height: 4.5rem;
@@ -2081,6 +2188,21 @@ textarea {
   justify-self: start;
   min-width: 5.5rem;
 }
+.settings-color-swatch {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-3xs);
+}
+.settings-color-value {
+  color: var(--muted);
+  font-size: var(--text-xs);
+}
+.reorder-list:has(.settings-machine-color) {
+  column-gap: var(--space-xs);
+}
+.reorder-row:has(.settings-machine-color) .reorder-row-label {
+  overflow-wrap: anywhere;
+}
 .settings-color-input {
   appearance: none;
   -webkit-appearance: none;
@@ -2090,9 +2212,16 @@ textarea {
   height: 1.65rem;
   padding: 0;
   border: var(--control-border-width) solid var(--line);
-  border-radius: var(--r-sm);
-  background: var(--panel);
+  border-radius: var(--control-radius);
+  background: var(--surface-inset);
   cursor: pointer;
+}
+.settings-color-input:hover {
+  border-color: var(--accent);
+}
+.settings-color-input::-moz-color-swatch {
+  border: 0;
+  border-radius: var(--r-xs);
 }
 .settings-color-input::-webkit-color-swatch-wrapper {
   padding: 2px;
@@ -2220,9 +2349,7 @@ textarea {
   align-items: center;
   flex-wrap: wrap;
 }
-/* Machine filter — keep the platform-native menu while presenting its trigger
-   as a first-class member of the header toolbar. The wrapper owns the themed
-   shell and focus ring; the select remains the full-size interactive target. */
+/* The wrapper owns the themed shell and focus ring around the full-size trigger. */
 .machine-filter {
   position: relative;
   display: inline-grid;
@@ -2267,7 +2394,7 @@ textarea {
   white-space: nowrap;
   cursor: pointer;
 }
-/* The Android themed menu replaces the select in the same slot: same box, icon clearance and no second chevron. */
+/* Both trigger variants share the same slot, icon clearance and chevron. */
 .machine-filter > .select-menu.machine-filter-select { grid-column: 1 / -1; grid-row: 1; z-index: 1; width: 100%; min-width: 9rem; max-width: 11rem; }
 .machine-filter .select-menu-trigger { min-height: 36px; border: 0; border-radius: inherit; padding: 0 var(--space-md) 0 var(--space-2xl); background: transparent; box-shadow: none; font-size: var(--text-md); font-weight: var(--weight-medium); }
 .machine-filter-select:focus-visible {
@@ -2280,10 +2407,6 @@ textarea {
     outline-offset: 2px;
     box-shadow: none;
   }
-}
-.machine-filter-select option {
-  background: var(--panel-2);
-  color: var(--fg);
 }
 .machine-filter-icon,
 .machine-filter-chevron {
@@ -2707,6 +2830,7 @@ textarea {
 .debug-filters {
   padding: 0 12px 12px;
 }
+.debug-toolbar .select-menu,
 .debug-toolbar select {
   width: auto;
   min-width: 0;
@@ -2996,6 +3120,23 @@ textarea {
 .hu-state.warn {
   color: var(--warn);
 }
+.usage-retained-status {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--space-md);
+  color: var(--warn);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+:is(.header-usage, .session-quota) .usage-retained-status {
+  flex-direction: column;
+  flex: none;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.account-usage-section > .usage-retained-status {
+  margin-top: var(--space-sm);
+}
 .workspace-shell {
   max-width: none;
   height: 100dvh;
@@ -3113,8 +3254,8 @@ textarea {
 .connection-notice.is-host-offline { border-color: var(--warn); color: var(--warn); }
 /* The host-offline toast lives in the filter trigger row's free space only, after the search bar. The bar
    never shrinks or moves while a toast shows; the toast takes the remaining width as one ellipsized line, with
-   the dismiss button always visible. Below about 150px it shows a compact "! host" label; the full text stays
-   on the title attribute and, visually hidden, in the alert. */
+   the dismiss button always visible. Below about 150px it shows a compact "! host" label.
+   The label opens the full message. */
 /* The spacing after the bar lives on the toast, so an empty slot adds no width and the page never scrolls sideways. */
 .session-filter-trigger-row.has-row-notice { flex-wrap: nowrap; }
 .session-filters-summary.is-compact-header .session-filter-trigger-row.has-row-notice { gap: 0; }
@@ -3149,17 +3290,27 @@ textarea {
 }
 .session-filter-field-notice > .connection-notice-layer .connection-notice-message-compact, .session-filter-trigger-row > .connection-notice-layer .connection-notice-message-compact { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 @container (max-width: 150px) {
-  .session-filter-field-notice > .connection-notice-layer .connection-notice-message-full, .session-filter-trigger-row > .connection-notice-layer .connection-notice-message-full { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .session-filter-field-notice > .connection-notice-layer .connection-notice-message-compact, .session-filter-trigger-row > .connection-notice-layer .connection-notice-message-compact { display: block; }
+  .session-filter-field-notice > .connection-notice-layer.is-clipped .connection-notice-message-full, .session-filter-trigger-row > .connection-notice-layer.is-clipped .connection-notice-message-full { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .session-filter-field-notice > .connection-notice-layer.is-clipped .connection-notice-message-compact, .session-filter-trigger-row > .connection-notice-layer.is-clipped .connection-notice-message-compact { display: block; }
 }
 /* With no free space in the row (phone widths, where the search bar fills it) the toast is visually hidden, still
    announced, and a small red dot inside the search bar's right padding marks the offline host instead. The bar
-   keeps its full width, the dot ignores taps, and it leaves with the toast (auto-dismiss, startup grace). */
-.connection-notice-dot { display: none; }
+   keeps its full width and the dot opens the full message. */
+.connection-notice-dot {
+  display: none;
+  padding: 0;
+  border: 0;
+  cursor: pointer;
+}
+.connection-notice-dot::before {
+  content: "";
+  position: absolute;
+  inset: -8px;
+}
 @container (max-width: 24px) {
   .session-filter-trigger-row > .connection-notice-layer .connection-notice { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .session-filter-trigger-row > .connection-notice-layer .connection-notice-dismiss { visibility: hidden; display: none; }
-  .session-filter-trigger-row > .connection-notice-layer .connection-notice-dot { display: block; position: absolute; top: 50%; right: calc(100% + 3px); width: 8px; height: 8px; border-radius: 50%; background: var(--err); transform: translateY(-50%); pointer-events: none; }
+  .session-filter-trigger-row > .connection-notice-layer :is(.connection-notice-dismiss, .connection-notice-trigger) { visibility: hidden; }
+  .session-filter-trigger-row > .connection-notice-layer .connection-notice-dot { display: block; position: absolute; top: 50%; right: calc(100% + 3px); width: 8px; height: 8px; border-radius: 50%; background: var(--err); transform: translateY(-50%); pointer-events: auto; }
 }
 /* Desktop (#761): the filter field fills its row and the header stages leave no width beside it, so the notice takes
    the field's own free space after its chips. It gives way before they do (a huge flex-shrink), so the field's box,
@@ -3170,8 +3321,8 @@ textarea {
 .session-filter-field-notice { display: flex; align-items: center; flex: 0 1000 20rem; min-width: 0; margin-left: calc(-1 * var(--space-sm)); }
 @container (max-width: 89px) {
   .session-filter-field-notice > .connection-notice-layer .connection-notice { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; border: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .session-filter-field-notice > .connection-notice-layer .connection-notice-dismiss { visibility: hidden; display: none; }
-  .session-filter-field-notice > .connection-notice-layer .connection-notice-dot { display: block; position: absolute; top: 50%; left: 3px; width: 8px; height: 8px; border-radius: 50%; background: var(--err); transform: translateY(-50%); pointer-events: none; }
+  .session-filter-field-notice > .connection-notice-layer :is(.connection-notice-dismiss, .connection-notice-trigger) { visibility: hidden; }
+  .session-filter-field-notice > .connection-notice-layer .connection-notice-dot { display: block; position: absolute; top: 50%; left: 3px; width: 8px; height: 8px; border-radius: 50%; background: var(--err); transform: translateY(-50%); pointer-events: auto; }
 }
 /* Inline in a header row the notice is a tinted control that matches the header buttons, not a floating toast:
    a tinted 1px border and background, the control radius and no elevation. The icon and text keep the full state
@@ -3188,6 +3339,34 @@ textarea {
 .connection-notice-layer.is-inline .connection-notice.is-transient.is-tone-ok { --notice-tone: var(--ok); }
 .connection-notice-icon { font-weight: var(--weight-bold); }
 .connection-notice-message { min-width: 0; overflow-wrap: anywhere; }
+.connection-notice-message-full { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.connection-notice-trigger {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  appearance: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  text-decoration: none;
+  cursor: pointer;
+}
+.connection-notice-trigger > :is(.connection-notice-message-full, .connection-notice-message-compact) { min-width: 0; flex: 1 1 auto; }
+.connection-notice-cue { flex: none; width: 0.8em; height: 0.8em; margin-inline-start: 0.2em; }
+.connection-notice-trigger[aria-expanded="true"] .connection-notice-cue { transform: rotate(180deg); }
+.connection-notice-trigger:focus-visible,
+.connection-notice-dot:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.connection-notice-detail {
+  pointer-events: auto;
+  overflow-wrap: anywhere;
+}
 .connection-notice-retrying { color: var(--muted); font-size: var(--text-xs); white-space: nowrap; }
 .connection-notice-spinner {
   width: 0.8rem;
@@ -5002,14 +5181,46 @@ textarea {
     position: static; transform: none; max-width: 100%; min-width: 0; overflow: hidden; flex-wrap: nowrap;
     justify-self: end; gap: var(--space-sm); height: var(--icon-standard-size); padding-block: 0;
   }
-  /* Keep both window percentages in the narrowest quota cell. */
-  :where(:root[data-phone-header="true"]) .workspace-head[data-quota-detail="percent"] > .header-usage { padding-inline: 4px; }
-  :where(:root[data-phone-header="true"]) .workspace-head[data-quota-detail="percent"] > .header-usage .hu-provider { display: grid; grid-template-columns: auto; gap: 0; }
-  :where(:root[data-phone-header="true"]) .workspace-head[data-quota-detail="percent"] > .header-usage .agent-badge { display: none; }
-  :where(:root[data-phone-header="true"]) .workspace-head[data-quota-detail="percent"] > .header-usage .hu-win { gap: 3px; font-size: var(--text-xs); }
-  :where(:root[data-phone-header="true"]) .workspace-head[data-quota-detail="percent"] > .header-usage .hu-meter { display: none; }
+  :where(:root[data-phone-header="true"]:not([data-mac-titlebar="true"])) .workspace-head > .header-usage {
+    font-family: Arial, sans-serif;
+  }
+  :where(:root[data-phone-header="true"]:not([data-mac-titlebar="true"])) .workspace-head > .header-usage > .hu-provider {
+    flex: none;
+  }
+  :where(:root[data-phone-header="true"]:not([data-mac-titlebar="true"])) .workspace-head > .header-usage :is(.hu-name, .hu-state) {
+    max-width: none;
+    overflow: visible;
+  }
+  :where(:root[data-phone-header="true"]:not([data-mac-titlebar="true"])) .workspace-head > .header-usage .hu-reset {
+    font-family: ui-monospace, monospace;
+    min-inline-size: var(--hu-reset-width, 0);
+  }
+  /* Keep provider identity as narrower steps reduce window details. */
+  :where(:root[data-phone-header="true"]) .workspace-head[data-quota-detail]:not([data-quota-detail="full"]) > .header-usage :is(.hu-name, .hu-reset),
+  :where(:root[data-phone-header="true"]) .workspace-head:is([data-quota-detail="window-meter"], [data-quota-detail="window-percent"], [data-quota-detail="percent"]) > .header-usage .hu-win:not([data-most-constrained]),
+  :where(:root[data-phone-header="true"]) .workspace-head:is([data-quota-detail="window-percent"], [data-quota-detail="percent"]) > .header-usage .hu-meter,
+  :where(:root[data-phone-header="true"]) .workspace-head[data-quota-detail="percent"] > .header-usage .hu-win-label,
   :where(:root[data-phone-header="true"]) .workspace-head[data-quota-accounts="0"] > .header-usage { display: none; }
-  :where(:root[data-phone-header="true"]) .workspace-head:is([data-quota-detail="compact"], [data-quota-detail="percent"]) > .header-usage :is(.hu-name, .hu-reset) { display: none; }
+  :where(:root[data-phone-header="true"]) .workspace-head:is([data-quota-detail="window-percent"], [data-quota-detail="percent"]) > .header-usage { padding-inline: 4px; }
+  :where(:root[data-phone-header="true"]) .workspace-head:is([data-quota-detail="window-percent"], [data-quota-detail="percent"]) > .header-usage .hu-win { gap: 3px; font-size: var(--text-xs); }
+  :where(:root[data-phone-header="true"]) .workspace-head[data-quota-detail="percent"] > .header-usage .hu-pct { min-width: 0; }
+  :where(:root[data-phone-header="true"]) .workspace-head[data-quota-detail="percent"] .hu-provider:has(> .usage-retained-status) {
+    display: inline-grid;
+    grid-template-columns: auto auto;
+    row-gap: 0;
+    justify-items: center;
+  }
+  :where(:root[data-phone-header="true"]) .workspace-head[data-quota-detail="percent"] .hu-provider:has(> .usage-retained-status) > .agent-badge {
+    width: 15px;
+    height: 15px;
+    justify-self: end;
+  }
+  :where(:root[data-phone-header="true"]) .workspace-head[data-quota-detail="percent"] .usage-retained-status {
+    grid-column: 1 / -1;
+    align-items: center;
+    font-size: var(--text-2xs);
+    line-height: 1;
+  }
   :where(:root[data-phone-header="true"]) .workspace-head[data-quota-accounts="1"] > .header-usage > .hu-provider:nth-child(n+3),
   :where(:root[data-phone-header="true"]) .workspace-head[data-quota-accounts="2"] > .header-usage > .hu-provider:nth-child(n+4),
   :where(:root[data-phone-header="true"]) .workspace-head[data-quota-accounts="3"] > .header-usage > .hu-provider:nth-child(n+5) { display: none; }
@@ -5444,6 +5655,13 @@ textarea {
   max-height: 90dvh;
   overflow: auto;
 }
+.confirmation-backdrop {
+  z-index: 101;
+}
+.confirmation-message {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
 .modal h2 {
   margin: 0 0 var(--space-2xs);
   font-size: var(--text-lg);
@@ -5575,7 +5793,7 @@ textarea {
   border-color: var(--dialog-option-hover-border);
 }
 .close-session-delete-option:has(input:focus-visible) {
-  outline: 2px solid var(--focus);
+  outline: var(--control-focus-ring-width) solid var(--dialog-focus);
   outline-offset: 2px;
 }
 .close-session-delete-option.is-selected {
@@ -5621,7 +5839,7 @@ textarea {
   border-color: var(--dialog-option-hover-border);
 }
 .close-session-star-option:has(input:focus-visible) {
-  outline: 2px solid var(--focus);
+  outline: var(--control-focus-ring-width) solid var(--dialog-focus);
   outline-offset: 2px;
 }
 .close-session-star-option.is-selected {
@@ -6155,7 +6373,7 @@ textarea {
   justify-content: flex-end;
   gap: var(--space-xs);
 }
-/* On a phone-width card the account pill truncates first: badges stay whole. */
+/* Keep the badges whole while the account label can wrap. */
 .usage-provider-badges .badge {
   white-space: nowrap;
 }
@@ -6170,6 +6388,7 @@ textarea {
   line-height: 1.4;
 }
 .usage-provider-id {
+  flex: 1 1 auto;
   display: flex;
   align-items: center;
   gap: var(--space-sm);
@@ -6196,9 +6415,44 @@ textarea {
   border: 1px solid var(--line);
   border-radius: var(--r-full);
   padding: var(--space-3xs) var(--space-xs);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+}
+.usage-provider-account-disclosure {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  pointer-events: auto;
+}
+.usage-provider-account-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2xs);
+  min-height: var(--control-compact-height);
+  max-width: 100%;
+  background: var(--surface-card);
+  text-align: start;
+  cursor: pointer;
+}
+.usage-provider-account-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.usage-provider-account-trigger > span {
+  min-width: 0;
+}
+.usage-provider-account-trigger > svg {
+  flex: 0 0 12px;
+  width: 12px;
+  height: 12px;
+}
+.usage-provider-account-detail {
+  overflow-wrap: anywhere;
+}
+:root:not([data-phone-tier="true"]) .usage-provider-account-detail {
+  left: 0;
+  right: auto;
+  box-sizing: border-box;
+  width: min(340px, 100%);
 }
 /* Hosts whose login is unreadable. */
 .usage-provider-hosts {
@@ -6558,6 +6812,15 @@ textarea {
 .title-button {
   max-width: min(46vw, 26rem);
 }
+.term-connection-status {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: var(--space-xs);
+  color: var(--muted);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
 .term-meta {
   font-size: var(--text-sm);
   color: var(--muted);
@@ -6791,6 +7054,10 @@ textarea {
   font-family: inherit;
   white-space: nowrap;
 }
+.terminal-touch-menu .terminal-copy-selection {
+  white-space: normal;
+  line-height: 1.1;
+}
 .terminal-touch-menu button:disabled {
   opacity: 0.45;
 }
@@ -6873,16 +7140,21 @@ textarea {
   flex-direction: column;
   gap: var(--space-xs);
 }
+.speech-modal .select-menu-trigger,
 .speech-modal select,
 .speech-modal textarea {
   width: 100%;
   box-sizing: border-box;
   color: var(--fg);
-  background: var(--surface-control);
+  background-color: var(--surface-control);
   border: 1px solid var(--border-default);
   border-radius: var(--r-md);
-  padding: var(--space-sm);
+  padding-block: var(--space-sm);
+  padding-inline-start: var(--space-sm);
   font: inherit;
+}
+.speech-modal textarea {
+  padding-inline-end: var(--space-sm);
 }
 .speech-modal textarea {
   resize: vertical;
@@ -7306,6 +7578,16 @@ textarea {
 .session-filter-chips { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs); margin-top: var(--space-xs); }
 .session-filter-chip { display: inline-flex; max-width: 100%; min-width: 0; white-space: nowrap; text-align: left; }
 .session-filter-chip-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.session-filter-chips.are-expanded .session-filter-chip {
+  align-items: center;
+  padding: var(--space-xs) var(--space-sm);
+  height: auto;
+  max-width: 100%;
+}
+.session-filter-chips.are-expanded .session-filter-chip-label {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .session-filter-chip > span:last-child { flex: none; }
 .session-filter-coverage { font-size: var(--text-xs); color: var(--muted); margin-top: var(--space-xs); }
 .session-filters-summary.is-compact-header .session-filter-coverage { flex: none; margin: 0; white-space: nowrap; }
@@ -7330,8 +7612,8 @@ textarea {
 .session-filter-panel-fields select, .session-filter-panel-fields input[type="search"] { box-sizing: border-box; min-height: var(--control-compact-height); min-width: 0; width: 100%; padding: var(--space-xs) var(--space-sm); font-size: var(--text-sm); }
 .session-filter-panel-fields fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .session-filter-multi-select { min-width: 0; }
-.session-filter-multi-select > summary { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); min-height: var(--control-compact-height); cursor: pointer; list-style-position: inside; }
-.session-filter-multi-select > summary span { color: var(--muted); white-space: nowrap; }
+.session-filter-multi-select > summary { display: flex; align-items: center; gap: var(--space-sm); min-height: var(--control-compact-height); cursor: pointer; }
+.session-filter-multi-select > summary span { margin-inline-start: auto; color: var(--muted); white-space: nowrap; }
 .session-filter-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr)); gap: 2px var(--space-sm); }
 .session-filter-choice { display: flex; align-items: center; gap: var(--space-sm); min-width: 0; min-height: var(--control-compact-height); overflow-wrap: anywhere; }
 .session-filter-choice input { width: 20px; height: 20px; flex: none; }
@@ -7468,9 +7750,15 @@ textarea {
 .layout-picker-inline { display:inline-flex; }
 .layout-picker .layout-picker-trigger { display:none; align-items:center; gap:1px; }
 .layout-picker .layout-picker-trigger > svg:last-child { width:10px; }
-.layout-picker-menu { position:absolute; right:0; top:calc(100% + 4px); z-index:96; min-width:120px; padding:4px; border:1px solid var(--border-default); border-radius:var(--r-md); background:var(--surface-floating); box-shadow:0 8px 24px rgba(var(--shadow-rgb), calc(0.533 * var(--shadow-strength))); }
+.layout-picker-menu { position:absolute; right:0; top:calc(100% + 4px); z-index:96; min-width:154px; padding:4px; border:1px solid var(--border-default); border-radius:var(--r-md); background:var(--surface-floating); box-shadow:0 8px 24px rgba(var(--shadow-rgb), calc(0.533 * var(--shadow-strength))); }
 .layout-picker-option { display:flex; align-items:center; gap:8px; width:100%; border:0; background:transparent; color:var(--fg); text-align:left; cursor:pointer; }
-.layout-picker-option > svg { width:22px; height:22px; }
+.layout-picker-option > svg { width:22px; height:22px; flex:none; }
+.layout-picker-option-description {
+  display: block;
+  color: var(--muted);
+  font-size: var(--text-xs);
+  white-space: normal;
+}
 .layout-picker-option[aria-checked="true"],.layout-picker-option:hover,.layout-picker-option:focus-visible { background:var(--state-selected); outline:none; }
 /* Phone (#930): the pre-#915 header, except in the macOS shell. Brand, counts and actions share the first
    row; the pager and the filter take their own rows. Phones have no layout picker. The tier is
@@ -7504,6 +7792,9 @@ textarea {
   :where(:root[data-phone-header="true"]:not([data-mac-titlebar="true"])) .session-status-count .card-status-icon { width: var(--card-status-icon-size); height: var(--card-status-icon-size); }
   :where(:root[data-phone-header="true"]:not([data-mac-titlebar="true"])) .session-status-count > span { flex: none; }
   :where(:root[data-phone-header="true"]:not([data-mac-titlebar="true"])) .session-filters-summary.is-compact-header .session-status-count { min-width: var(--icon-standard-size); height: var(--icon-standard-size); }
+  :where(:root[data-phone-header="true"]:not([data-mac-titlebar="true"])) .workspace-head[data-quota-detail="percent"]:has(> .header-usage .usage-retained-status) .session-status-count {
+    min-width: var(--icon-compact-size);
+  }
   :where(:root[data-phone-header="true"]:not([data-mac-titlebar="true"])) .workspace-head:has(.session-list-navigator) .session-list-pagination { display: inline-flex; grid-area: pages; align-self: center; justify-self: start; }
   :where(:root[data-phone-header="true"]:not([data-mac-titlebar="true"])) .workspace-head:has(.session-list-navigator) > .header-usage { grid-area: usage; }
   :where(:root[data-phone-header="true"]:not([data-mac-titlebar="true"])) .workspace-head:has(.session-list-navigator) > .dash-actions { grid-area: actions; flex: none; flex-wrap: nowrap; justify-self: end; }
@@ -7807,9 +8098,7 @@ textarea {
 .file-card { display:grid; grid-template-columns:20px minmax(0,1fr) 16px; align-items:center; gap:8px; width:100%; max-width:320px; padding:8px 10px; border:0; border-radius:var(--r-md); background:color-mix(in srgb,var(--conversation-user-bubble) 88%,#fff); color:inherit; font:inherit; text-align:left; cursor:pointer; }
 .file-card-kind { width:20px; height:20px; }
 .file-card-content { min-width:0; }
-.file-card-name { display:flex; min-width:0; white-space:nowrap; font-size:var(--text-sm); }
-.file-card-stem { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.file-card-extension { flex:none; }
+.file-card-name { display:block; overflow-wrap:anywhere; white-space:normal; font-size:var(--text-sm); }
 .file-card-details { display:block; margin-top:2px; color:inherit; opacity:.85; font-size:var(--text-xs); }
 .file-card-copy { display:flex; color:inherit; opacity:.75; }
 .file-card-copy svg { width:16px; height:16px; }
@@ -7828,7 +8117,8 @@ textarea {
 .conversation-tool { margin-top: 4px; border: 1px solid var(--border-default); border-radius: var(--r-sm); overflow: hidden; }
 .conversation-tool-toggle { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; padding: 6px 8px; border: 0; background: var(--surface-overlay); color: var(--conversation-agent-text); text-align: left; cursor: pointer; font: inherit; }
 /* Keep the full-width hit area under an edge press; scaling can lose the click. */
-.conversation-tool-toggle:not(:disabled):active { transform: none; filter: brightness(1.2); }
+.conversation-tool-toggle:not(:disabled):active,
+.conversation-tool-group-toggle:not(:disabled):active { transform: none; filter: brightness(1.2); }
 .conversation-tool-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .conversation-tool-toggle strong { flex-shrink: 0; max-width: 45%; overflow: hidden; text-overflow: ellipsis; }
 .conversation-tool-input { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--conversation-meta); }
@@ -7860,6 +8150,7 @@ textarea {
 .device-list li { display: flex; flex-wrap: wrap; gap: .75rem; justify-content: space-between; padding: 1rem 0; border-bottom: 1px solid var(--border); }
 .device-list span { display: block; font-size: var(--text-md); margin-top: .3rem; }
 .device-actions { display: flex; align-items: center; flex-wrap: wrap; }
+.device-rename { flex: 0 0 100%; min-width: 0; }
 
 .conversation-tool-group { display: contents; }
 .conversation-tool-group-content { display: contents; }
@@ -7869,12 +8160,12 @@ textarea {
 .conversation-tool-group-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .conversation-tool-group-toggle[aria-expanded="true"] > .conversation-tool-chevron { transform: none; }
 .conversation-tool-group-summary { flex: 1 1 0; min-width: 0; }
-.conversation-tool-group-error { color: var(--danger); font-weight: var(--weight-medium); }
+.conversation-tool-group-error { color: var(--danger); }
 .conversation-tool-group-preview { flex-basis: 100%; margin-left: 20px; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--conversation-meta); }
 
 .composer-attachments { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:8px; }
 .composer-attachment { display:flex; align-items:center; gap:8px; min-width:0; max-width:100%; padding:6px 8px; border-radius:var(--r-md); background:var(--conversation-user-bubble); }
 .composer-attachment img { width:36px; height:36px; object-fit:cover; border-radius:var(--r-xs); }
-.composer-attachment-name { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.composer-attachment-name { min-width:0; overflow-wrap:anywhere; }
 .composer-attachment-name small { display:block; opacity:.8; }
 .composer-attachment button { flex:none; border:0; background:transparent; color:inherit; cursor:pointer; font:inherit; font-size:var(--text-xl); }

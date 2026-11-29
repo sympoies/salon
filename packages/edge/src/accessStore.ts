@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { SessionDispatchedBy } from "@agent-console/shared/api";
+import type { ResumeMoveReply } from "./resumeMove.ts";
 
 // The session that started another one through the coordination start route.
 // Display-only metadata; never an authorization input.
@@ -39,6 +40,18 @@ export interface SessionStartMark {
   readonly treeDepth?: number;
 }
 
+export interface PendingSessionClaim {
+  readonly machine: string;
+  readonly sessionId: string;
+  readonly principalId: string;
+  readonly parentMachine: string;
+  readonly parentId: string;
+  readonly parentIncarnation: string;
+  readonly operationId: string;
+  readonly startMark: SessionStartMark;
+  readonly expiresAt: number;
+}
+
 export interface ServiceStartOperation {
   readonly sessionId: string;
   readonly machine: string;
@@ -57,6 +70,30 @@ interface ServiceStartRow {
   readonly machine: string;
   readonly agent: string;
   readonly fingerprint: string;
+}
+
+export interface ResumeMoveReceiptKey {
+  readonly machine: string;
+  readonly signer: string;
+  readonly moveId: string;
+  readonly owner: string;
+  readonly digest: string;
+  readonly operationId: string;
+  readonly originMachine: string;
+  readonly callerId: string;
+  readonly callerIncarnation: string;
+}
+
+type ResumeMoveClaim =
+  | { readonly kind: "repeat"; readonly outcome: ResumeMoveReply | null }
+  | { readonly kind: "claimed" | "unavailable" | "conflict" | "missing" | "expired" };
+
+interface ResumeMoveRow {
+  readonly machine: string;
+  readonly signer: string;
+  readonly owner: string;
+  readonly digest: string;
+  readonly outcome: string | null;
 }
 
 export interface SessionOwnershipInput {
@@ -82,6 +119,48 @@ export interface ProviderOwnershipInput {
 
 export interface HistoryOwnershipInput extends ProviderOwnershipInput {
   readonly historyId: string;
+}
+
+export interface SuccessionStopIdentity {
+  readonly machine: string;
+  readonly session_id: string;
+  readonly session_incarnation: string;
+}
+export interface SuccessionStopRequest {
+  readonly delegation_id: string;
+  readonly operation_id: string;
+  readonly caller: SuccessionStopIdentity;
+  readonly predecessor: SuccessionStopIdentity;
+}
+export interface SuccessionStopGrant extends SuccessionStopRequest {
+  readonly scope: "succession_stop";
+  readonly owner: string;
+  readonly state: "active" | "revoked";
+  readonly issued_at_epoch: number;
+  readonly retry_until_epoch: number;
+  readonly revoked_at_epoch: number | null;
+}
+export type SuccessionStopIssue =
+  | { readonly kind: "issued" | "repeat"; readonly grant: SuccessionStopGrant }
+  | { readonly kind: "conflict" | "mismatch" | "owner-mismatch"; readonly grant?: undefined };
+
+interface SuccessionStopRow {
+  readonly delegation_id: string; readonly operation_id: string; readonly owner: string;
+  readonly caller_machine: string; readonly caller_session_id: string; readonly caller_incarnation: string;
+  readonly pred_machine: string; readonly pred_session_id: string; readonly pred_incarnation: string;
+  readonly state: "active" | "revoked"; readonly issued_at_epoch: number; readonly retry_until_epoch: number; readonly revoked_at_epoch: number | null;
+}
+
+const SUCCESSION_STOP_RETRY_SECONDS = 24 * 3600;
+
+function successionStopGrant(row: SuccessionStopRow): SuccessionStopGrant {
+  return {
+    delegation_id: row.delegation_id, operation_id: row.operation_id,
+    caller: { machine: row.caller_machine, session_id: row.caller_session_id, session_incarnation: row.caller_incarnation },
+    predecessor: { machine: row.pred_machine, session_id: row.pred_session_id, session_incarnation: row.pred_incarnation },
+    scope: "succession_stop", owner: row.owner, state: row.state,
+    issued_at_epoch: row.issued_at_epoch, retry_until_epoch: row.retry_until_epoch, revoked_at_epoch: row.revoked_at_epoch,
+  };
 }
 
 export interface OwnershipImportInput {
@@ -191,6 +270,12 @@ export class AccessStore {
         revision INTEGER NOT NULL CHECK (revision >= 0),
         updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS pending_session_claim (
+        machine TEXT NOT NULL, session_id TEXT NOT NULL, principal_id TEXT NOT NULL,
+        parent_machine TEXT NOT NULL, parent_id TEXT NOT NULL, parent_incarnation TEXT NOT NULL,
+        operation_id TEXT NOT NULL, start_mark TEXT NOT NULL, expires_at INTEGER NOT NULL,
+        PRIMARY KEY (machine, session_id)
+      ) STRICT;
       CREATE TABLE IF NOT EXISTS service_start_operation (
         relay_machine TEXT NOT NULL,
         service_id TEXT NOT NULL,
@@ -201,6 +286,42 @@ export class AccessStore {
         fingerprint TEXT NOT NULL,
         created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY (relay_machine, service_id, operation_id)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS attested_create_fence (
+        machine TEXT NOT NULL, session_id TEXT NOT NULL,
+        operation_id TEXT NOT NULL UNIQUE, origin_machine TEXT NOT NULL, caller_id TEXT NOT NULL,
+        caller_incarnation TEXT NOT NULL, owner TEXT NOT NULL, digest TEXT NOT NULL, outcome TEXT, created_epoch INTEGER NOT NULL,
+        PRIMARY KEY (machine, session_id)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS succession_stop_grant (
+        delegation_id TEXT PRIMARY KEY, operation_id TEXT NOT NULL UNIQUE, owner TEXT NOT NULL,
+        caller_machine TEXT NOT NULL, caller_session_id TEXT NOT NULL, caller_incarnation TEXT NOT NULL,
+        pred_machine TEXT NOT NULL, pred_session_id TEXT NOT NULL, pred_incarnation TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('active', 'revoked')),
+        issued_at_epoch INTEGER NOT NULL, retry_until_epoch INTEGER NOT NULL, revoked_at_epoch INTEGER
+      ) STRICT;
+      -- One active grant per predecessor tuple; revoked records stay for audit and replay.
+      CREATE UNIQUE INDEX IF NOT EXISTS succession_stop_grant_active
+        ON succession_stop_grant (pred_machine, pred_session_id, pred_incarnation) WHERE state = 'active';
+      CREATE TABLE IF NOT EXISTS attested_store_marker (initialized_epoch INTEGER NOT NULL) STRICT;
+      INSERT INTO attested_store_marker (initialized_epoch) SELECT CAST(strftime('%s', 'now') AS INTEGER) WHERE NOT EXISTS (SELECT 1 FROM attested_store_marker);
+      CREATE TABLE IF NOT EXISTS resume_move_receipt (
+        machine TEXT NOT NULL,
+        move_id TEXT NOT NULL UNIQUE,
+        signer TEXT NOT NULL,
+        owner TEXT NOT NULL,
+        digest TEXT NOT NULL,
+        proof_expires_at INTEGER,
+        outcome TEXT,
+        PRIMARY KEY (machine, move_id)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS resume_move_operation (
+        origin_machine TEXT NOT NULL,
+        caller_id TEXT NOT NULL,
+        caller_incarnation TEXT NOT NULL,
+        operation_id TEXT NOT NULL,
+        move_id TEXT NOT NULL REFERENCES resume_move_receipt(move_id),
+        PRIMARY KEY (origin_machine, caller_id, caller_incarnation, operation_id)
       ) STRICT;
       -- Retired per-principal header account choice.
       DROP TABLE IF EXISTS principal_claude_display;
@@ -303,6 +424,203 @@ export class AccessStore {
       WHERE relay_machine = ? AND service_id = ? AND operation_id = ?
     `).get(input.relayMachine, input.serviceId, input.operationId) as unknown as ServiceStartRow;
     return { sessionId: row.session_id, machine: row.machine, agent: row.agent, fingerprint: row.fingerprint };
+  }
+
+  claimAttestedCreate(key: { machine: string; sessionId: string; operationId: string; originMachine: string; callerId: string; incarnation: string; owner: string; digest: string; fresh: boolean; operationEpoch: number }): { kind: "new" | "repeat" | "conflict" | "fenced" | "expired" | "unproven"; outcome?: string; reconcilable?: boolean } {
+    return this.#resumeMoveWrite(() => {
+      const byOperation = this.#db.prepare("SELECT * FROM attested_create_fence WHERE operation_id = ?").get(key.operationId);
+      const byId = this.#db.prepare("SELECT * FROM attested_create_fence WHERE machine = ? AND session_id = ?").get(key.machine, key.sessionId);
+      if (byOperation) {
+        if (byOperation.machine !== key.machine || byOperation.session_id !== key.sessionId || byOperation.origin_machine !== key.originMachine
+          || byOperation.caller_id !== key.callerId || byOperation.caller_incarnation !== key.incarnation || byOperation.owner !== key.owner || byOperation.digest !== key.digest) return { kind: "conflict" };
+        if (typeof byOperation.created_epoch !== "number" || byOperation.created_epoch <= Math.floor(Date.now() / 1000) - 86400) {
+          this.#db.prepare("UPDATE attested_create_fence SET outcome = NULL WHERE operation_id = ?").run(key.operationId);
+          return { kind: "expired" };
+        }
+        // A store created after the operation began cannot prove it holds this operation's fence history.
+        const marker = this.#db.prepare("SELECT initialized_epoch FROM attested_store_marker").get() as { initialized_epoch: number } | undefined;
+        const reconcilable = typeof marker?.initialized_epoch === "number" && marker.initialized_epoch <= key.operationEpoch + 60;
+        return { kind: "repeat", reconcilable, ...(typeof byOperation.outcome === "string" ? { outcome: byOperation.outcome } : {}) };
+      }
+      if (byId) return { kind: "fenced" };
+      if (!key.fresh) return { kind: "expired" };
+      // A store created after the operation began cannot prove that no earlier dispatch happened.
+      const marker = this.#db.prepare("SELECT initialized_epoch FROM attested_store_marker").get() as { initialized_epoch: number } | undefined;
+      if (typeof marker?.initialized_epoch !== "number" || marker.initialized_epoch > key.operationEpoch + 60) return { kind: "unproven" };
+      this.#db.prepare("INSERT INTO attested_create_fence (machine, session_id, operation_id, origin_machine, caller_id, caller_incarnation, owner, digest, created_epoch) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(key.machine, key.sessionId, key.operationId, key.originMachine, key.callerId, key.incarnation, key.owner, key.digest, Math.floor(Date.now() / 1000));
+      return { kind: "new" };
+    });
+  }
+
+  completeAttestedCreate(key: { machine: string; sessionId: string; operationId: string; originMachine: string; callerId: string; incarnation: string; owner: string; digest: string }, session: Record<string, unknown>): boolean {
+    return this.#resumeMoveWrite(() => {
+      const row = this.#db.prepare("SELECT * FROM attested_create_fence WHERE operation_id = ?").get(key.operationId);
+      if (!row || row.machine !== key.machine || row.session_id !== key.sessionId || row.origin_machine !== key.originMachine
+        || row.caller_id !== key.callerId || row.caller_incarnation !== key.incarnation || row.owner !== key.owner || row.digest !== key.digest
+        || row.outcome !== null || !this.ownsSession(key.owner, key.originMachine, key.callerId, key.incarnation) || typeof session.session_incarnation !== "string") return false;
+      const existing = this.sessionGrant(key.machine, key.sessionId);
+      if (existing && (existing.principalId !== key.owner || existing.incarnation !== session.session_incarnation)) return false;
+      this.claimSession({ principalId: key.owner, machine: key.machine, sessionId: key.sessionId, incarnation: session.session_incarnation,
+        launcher: { machine: key.originMachine, sessionId: key.callerId }, treeDepth: OUTSIDE_COORDINATOR_TREE });
+      this.#db.prepare("UPDATE attested_create_fence SET outcome = ? WHERE operation_id = ?").run(JSON.stringify({ status: 201, body: { ok: true, data: { session } } }), key.operationId);
+      return true;
+    });
+  }
+
+  refuseAttestedCreate(key: { machine: string; sessionId: string; operationId: string; originMachine: string; callerId: string; incarnation: string; owner: string; digest: string }, status: number, code: string): boolean {
+    return this.#resumeMoveWrite(() => {
+      const row = this.#db.prepare("SELECT * FROM attested_create_fence WHERE operation_id = ?").get(key.operationId);
+      if (!row || row.machine !== key.machine || row.session_id !== key.sessionId || row.origin_machine !== key.originMachine
+        || row.caller_id !== key.callerId || row.caller_incarnation !== key.incarnation || row.owner !== key.owner || row.digest !== key.digest
+        || row.outcome !== null || !this.ownsSession(key.owner, key.originMachine, key.callerId, key.incarnation)) return false;
+      this.#db.prepare("UPDATE attested_create_fence SET outcome = ? WHERE operation_id = ?")
+        .run(JSON.stringify({ status, body: { ok: false, error: { code, message: "destination rejected attested create" } } }), key.operationId);
+      return true;
+    });
+  }
+
+  /**
+   * Registers a grant once. `resolveOwner` runs inside the write transaction so the
+   * ownership check and the one-active-grant check cannot be interleaved with another issue.
+   */
+  issueSuccessionStopGrant(request: SuccessionStopRequest, nowEpoch: number,
+    resolveOwner: () => string | "mismatch" | "owner-mismatch"): SuccessionStopIssue {
+    return this.#resumeMoveWrite(() => {
+      const byId = this.#db.prepare("SELECT * FROM succession_stop_grant WHERE delegation_id = ?").get(request.delegation_id) as unknown as SuccessionStopRow | undefined;
+      if (byId) {
+        const stored = successionStopGrant(byId);
+        const same = stored.operation_id === request.operation_id
+          && (["machine", "session_id", "session_incarnation"] as const).every(key => stored.caller[key] === request.caller[key] && stored.predecessor[key] === request.predecessor[key]);
+        return same ? { kind: "repeat", grant: stored } : { kind: "conflict" };
+      }
+      if (this.#db.prepare("SELECT 1 FROM succession_stop_grant WHERE operation_id = ?").get(request.operation_id)) return { kind: "conflict" };
+      const owner = resolveOwner();
+      if (owner === "mismatch" || owner === "owner-mismatch") return { kind: owner };
+      const active = this.#db.prepare(`SELECT 1 FROM succession_stop_grant WHERE state = 'active'
+        AND pred_machine = ? AND pred_session_id = ? AND pred_incarnation = ?`)
+        .get(request.predecessor.machine, request.predecessor.session_id, request.predecessor.session_incarnation);
+      if (active) return { kind: "mismatch" };
+      this.#db.prepare(`INSERT INTO succession_stop_grant (delegation_id, operation_id, owner, caller_machine, caller_session_id, caller_incarnation,
+        pred_machine, pred_session_id, pred_incarnation, state, issued_at_epoch, retry_until_epoch) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`)
+        .run(request.delegation_id, request.operation_id, owner, request.caller.machine, request.caller.session_id, request.caller.session_incarnation,
+          request.predecessor.machine, request.predecessor.session_id, request.predecessor.session_incarnation, nowEpoch, nowEpoch + SUCCESSION_STOP_RETRY_SECONDS);
+      return { kind: "issued", grant: this.successionStopGrant(request.delegation_id)! };
+    });
+  }
+
+  /** Revokes the exact grant once and keeps the record. */
+  revokeSuccessionStopGrant(delegationId: string, nowEpoch: number): SuccessionStopGrant | undefined {
+    return this.#resumeMoveWrite(() => {
+      this.#db.prepare("UPDATE succession_stop_grant SET state = 'revoked', revoked_at_epoch = ? WHERE delegation_id = ? AND state = 'active'").run(nowEpoch, delegationId);
+      return this.successionStopGrant(delegationId);
+    });
+  }
+
+  successionStopGrant(delegationId: string): SuccessionStopGrant | undefined {
+    const row = this.#db.prepare("SELECT * FROM succession_stop_grant WHERE delegation_id = ?").get(delegationId) as unknown as SuccessionStopRow | undefined;
+    return row ? successionStopGrant(row) : undefined;
+  }
+
+  /** Every grant, active or revoked, that binds exactly these two tuples under the owner. */
+  successionStopMatches(owner: string, caller: SuccessionStopIdentity, predecessor: SuccessionStopIdentity): readonly SuccessionStopGrant[] {
+    const rows = this.#db.prepare(`SELECT * FROM succession_stop_grant WHERE owner = ?
+      AND caller_machine = ? AND caller_session_id = ? AND caller_incarnation = ?
+      AND pred_machine = ? AND pred_session_id = ? AND pred_incarnation = ?`)
+      .all(owner, caller.machine, caller.session_id, caller.session_incarnation,
+        predecessor.machine, predecessor.session_id, predecessor.session_incarnation) as unknown as SuccessionStopRow[];
+    return rows.map(successionStopGrant);
+  }
+
+  #resumeMoveWrite<T>(write: () => T): T {
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = write();
+      this.#db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      if (this.#db.isTransaction) this.#db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  #resumeMoveRow(moveId: string): ResumeMoveRow | undefined {
+    return this.#db.prepare("SELECT machine, signer, owner, digest, outcome FROM resume_move_receipt WHERE move_id = ?")
+      .get(moveId) as unknown as ResumeMoveRow | undefined;
+  }
+
+  #resumeMoveAuthorized(key: ResumeMoveReceiptKey): boolean {
+    return this.ownsSession(key.owner, key.originMachine, key.callerId, key.callerIncarnation);
+  }
+
+  /**
+   * Bind an operation to an exact retained move, or reserve the one dispatch
+   * after verified proof freshness. Without expiry evidence no row is created.
+   * The global move constraint prevents retargeting even with a new operation.
+   */
+  claimResumeMove(key: ResumeMoveReceiptKey, proofExpiresAt?: number): ResumeMoveClaim {
+    return this.#resumeMoveWrite(() => {
+      if (!this.#resumeMoveAuthorized(key)) return { kind: "unavailable" };
+      const row = this.#resumeMoveRow(key.moveId);
+      if (row && row.owner !== key.owner) return { kind: "unavailable" };
+      const scope = [key.originMachine, key.callerId, key.callerIncarnation, key.operationId] as const;
+      const operation = this.#db.prepare(`
+        SELECT move_id FROM resume_move_operation
+        WHERE origin_machine = ? AND caller_id = ? AND caller_incarnation = ? AND operation_id = ?
+      `).get(...scope);
+      if (operation && operation.move_id !== key.moveId) return { kind: "conflict" };
+      if (row && (row.machine !== key.machine || row.digest !== key.digest)) return { kind: "conflict" };
+      if (row && row.signer !== key.signer) return { kind: "unavailable" };
+      if (!row) {
+        if (proofExpiresAt === undefined) return { kind: "missing" };
+        if (!Number.isSafeInteger(proofExpiresAt)) return { kind: "unavailable" };
+        if (proofExpiresAt <= Math.floor(Date.now() / 1000)) return { kind: "expired" };
+        this.#db.prepare(`
+          INSERT INTO resume_move_receipt (machine, move_id, signer, owner, digest, proof_expires_at)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `).run(key.machine, key.moveId, key.signer, key.owner, key.digest, proofExpiresAt);
+      }
+      if (!operation) this.#db.prepare(`
+        INSERT INTO resume_move_operation (origin_machine, caller_id, caller_incarnation, operation_id, move_id)
+        VALUES (?, ?, ?, ?, ?)
+      `).run(...scope, key.moveId);
+      return row ? { kind: "repeat", outcome: row.outcome === null ? null : JSON.parse(row.outcome) as ResumeMoveReply }
+        : { kind: "claimed" };
+    });
+  }
+
+  /** Commit the terminal reply and any Console grant together. */
+  completeResumeMove(key: ResumeMoveReceiptKey, reply: ResumeMoveReply): ResumeMoveReply | null {
+    return this.#resumeMoveWrite(() => {
+      if (!this.#resumeMoveAuthorized(key)) return null;
+      const row = this.#resumeMoveRow(key.moveId);
+      if (!row || row.owner !== key.owner || row.machine !== key.machine
+        || row.digest !== key.digest || row.signer !== key.signer) return null;
+      if (row.outcome !== null) return JSON.parse(row.outcome) as ResumeMoveReply;
+      const { body } = reply;
+      if (body.ok) {
+        const result = body.data;
+        if (result.move_id !== key.moveId || result.machine !== key.machine || result.session_id !== `move-${key.moveId}`) return null;
+        const grant = this.sessionGrant(key.machine, result.session_id);
+        if (grant && (grant.principalId !== key.owner || grant.incarnation !== result.session_incarnation)) return null;
+        if (!grant?.launcher) this.claimSession({
+          principalId: key.owner, machine: key.machine, sessionId: result.session_id, incarnation: result.session_incarnation,
+          launcher: { machine: key.originMachine, sessionId: key.callerId },
+          ...(grant?.runtimeStartedAt ? { runtimeStartedAt: grant.runtimeStartedAt } : {}),
+        });
+      } else if (body.error.details.session_created !== false || body.error.details.move_id !== key.moveId) {
+        return reply;
+      }
+      this.#db.prepare("UPDATE resume_move_receipt SET outcome = ? WHERE move_id = ?")
+        .run(JSON.stringify(reply), key.moveId);
+      return reply;
+    });
+  }
+
+  // The verified expiry is dispensable once elapsed. Do not remove the
+  // dispatch fence, its operation bindings or the outcome (including unknown).
+  compactResumeMoveReceipts(now: number): void {
+    this.#db.prepare("UPDATE resume_move_receipt SET proof_expires_at = NULL WHERE proof_expires_at <= ?").run(now);
   }
 
   // Sessions a service started on `machine`, across its generations.
@@ -601,6 +919,76 @@ export class AccessStore {
     return row?.principal_id === principalId;
   }
 
+  savePendingSessionClaim(claim: PendingSessionClaim): boolean {
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      this.#db.prepare("DELETE FROM pending_session_claim WHERE expires_at <= ?").run(Date.now());
+      const row = this.#db.prepare("SELECT count(*) AS count FROM pending_session_claim WHERE principal_id = ?").get(claim.principalId);
+      if (Number(row?.count) >= 128) { this.#db.exec("ROLLBACK"); return false; }
+      this.#db.prepare(`INSERT INTO pending_session_claim VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(claim.machine, claim.sessionId, claim.principalId, claim.parentMachine, claim.parentId,
+          claim.parentIncarnation, claim.operationId, JSON.stringify(claim.startMark), claim.expiresAt);
+      this.#db.exec("COMMIT"); return true;
+    } catch (error) { this.#db.exec("ROLLBACK"); throw error; }
+  }
+
+  pendingSessionClaims(): PendingSessionClaim[] {
+    this.#db.prepare("DELETE FROM pending_session_claim WHERE expires_at <= ?").run(Date.now());
+    const claims: PendingSessionClaim[] = [];
+    let invalid = 0;
+    for (const row of this.#db.prepare("SELECT * FROM pending_session_claim").all() as Array<Record<string, unknown>>) {
+      try {
+        claims.push({ machine: String(row.machine), sessionId: String(row.session_id), principalId: String(row.principal_id),
+          parentMachine: String(row.parent_machine), parentId: String(row.parent_id), parentIncarnation: String(row.parent_incarnation),
+          operationId: String(row.operation_id), startMark: JSON.parse(String(row.start_mark)) as SessionStartMark, expiresAt: Number(row.expires_at) });
+      } catch { invalid++; }
+    }
+    if (invalid) console.warn(JSON.stringify({ code: "pending-session-recovery-failed", count: invalid }));
+    return claims;
+  }
+
+  removePendingSessionClaim(claim: PendingSessionClaim): void {
+    this.#db.prepare("DELETE FROM pending_session_claim WHERE machine = ? AND session_id = ? AND operation_id = ?")
+      .run(claim.machine, claim.sessionId, claim.operationId);
+  }
+
+  shortenPendingSessionClaim(claim: PendingSessionClaim, expiresAt: number): void {
+    this.#db.prepare(`UPDATE pending_session_claim SET expires_at = MIN(expires_at, ?)
+      WHERE machine = ? AND session_id = ? AND operation_id = ?`)
+      .run(expiresAt, claim.machine, claim.sessionId, claim.operationId);
+  }
+
+  removeForeignOwnedPendingSessionClaim(claim: PendingSessionClaim): void {
+    this.#db.prepare(`DELETE FROM pending_session_claim WHERE machine = ? AND session_id = ? AND operation_id = ?
+      AND EXISTS (SELECT 1 FROM session_ownership WHERE machine = ? AND session_id = ? AND principal_id != ?)`)
+      .run(claim.machine, claim.sessionId, claim.operationId, claim.machine, claim.sessionId, claim.principalId);
+  }
+
+  removeMatchingPendingSessionClaim(claim: PendingSessionClaim, incarnation: string): void {
+    this.#db.prepare(`DELETE FROM pending_session_claim WHERE machine = ? AND session_id = ? AND operation_id = ?
+      AND EXISTS (SELECT 1 FROM session_ownership WHERE machine = ? AND session_id = ? AND principal_id = ? AND incarnation = ?)`)
+      .run(claim.machine, claim.sessionId, claim.operationId, claim.machine, claim.sessionId, claim.principalId, incarnation);
+  }
+
+  settlePendingSessionClaim(claim: PendingSessionClaim, input: OwnershipImportInput): boolean {
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      const pending = this.#db.prepare("SELECT operation_id FROM pending_session_claim WHERE machine = ? AND session_id = ? AND expires_at > ?")
+        .get(claim.machine, claim.sessionId, Date.now());
+      if (!pending || pending.operation_id !== claim.operationId
+        || !this.ownsSession(claim.principalId, claim.parentMachine, claim.parentId, claim.parentIncarnation)
+        || this.#db.prepare("SELECT 1 FROM machine_preferences WHERE principal_id = ? AND machine = ? AND enabled = 0").get(claim.principalId, claim.machine)
+        || this.sessionGrant(claim.machine, claim.sessionId)) {
+        this.#db.exec("ROLLBACK"); return false;
+      }
+      for (const session of input.sessions) this.claimSession(session);
+      for (const provider of input.providers) this.claimProvider(input.principalId, provider.machine, provider.provider, provider.providerSessionId);
+      this.#db.prepare("DELETE FROM pending_session_claim WHERE machine = ? AND session_id = ? AND operation_id = ?")
+        .run(claim.machine, claim.sessionId, claim.operationId);
+      this.#db.exec("COMMIT"); return true;
+    } catch (error) { this.#db.exec("ROLLBACK"); throw error; }
+  }
+
   claimImport(input: OwnershipImportInput, checkOnly = false): void {
     this.#db.exec("BEGIN IMMEDIATE");
     try {
@@ -639,6 +1027,24 @@ export class AccessStore {
       throw new Error("stored principal layout is invalid");
     }
     return { order, revision: Number(row.revision) };
+  }
+
+  removeLayoutKeys(keys: readonly string[]): void {
+    if (keys.length === 0) return;
+    const removed = new Set(keys);
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      const rows = this.#db.prepare("SELECT principal_id, order_json, revision FROM principal_layout").all() as Array<{ principal_id: string; order_json: string; revision: number }>;
+      for (const row of rows) {
+        const order = JSON.parse(row.order_json) as string[];
+        const kept = order.filter(key => !removed.has(key));
+        if (kept.length !== order.length) this.writeLayout(row.principal_id, kept, Number(row.revision));
+      }
+      this.#db.exec("COMMIT");
+    } catch (error) {
+      this.#db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   writeLayout(principalId: string, order: readonly string[], baseRevision: number): LayoutWriteResult {

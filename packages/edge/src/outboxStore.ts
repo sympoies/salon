@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { SHARED_OUTBOX_MAX_ITEMS,
   type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot } from "@agent-console/shared/shared-outbox";
+import type { EdgeOutboxInputKey, EdgeOutboxSource } from "./extensions.ts";
 import { normalizePromptReceipt, type PromptReceipt } from "@agent-console/shared/prompt-receipt";
 
 export interface OutboxTarget {
@@ -15,13 +16,55 @@ export interface OutboxLifecycle {
   readonly sessionId: string;
   readonly incarnation: string | null;
   readonly ownerToken: string;
-  readonly operation: "archive" | "maintenance-delete" | "delete" | null;
+  readonly operation: "archive" | "maintenance-delete" | "delete" | "stop" | null;
+}
+export type StopState = "pending" | "stopped" | "refused" | "unknown";
+export interface StopReceipt { readonly state: StopState }
+/** The delegated successor and the absolute retry deadline an operation is bound to. */
+export interface StopBinding {
+  readonly delegationId: string;
+  readonly callerMachine: string;
+  readonly callerSessionId: string;
+  readonly callerIncarnation: string;
+  readonly retryUntilEpoch: number;
+}
+export interface StopOutcome { readonly stopResult?: "exited" | "already_stopped"; readonly code?: string }
+export interface StopOperation extends StopBinding {
+  readonly state: StopState;
+  readonly stopResult: "exited" | "already_stopped" | null;
+  readonly code: string | null;
+}
+export interface UnresolvedStop { readonly target: OutboxTarget; readonly operationId: string; readonly binding: StopBinding }
+interface StopRow {
+  principal_id: string; machine: string; session_id: string; incarnation: string; state: StopState;
+  delegation_id: string; caller_machine: string; caller_session_id: string; caller_incarnation: string;
+  retry_until_epoch: number; stop_result: "exited" | "already_stopped" | null; code: string | null;
+}
+export interface ExtensionOutboxGrant {
+  readonly routeKey: string;
+  readonly permission: string;
+  /** Present only for an on-behalf admission, whose target principal is the owner. */
+  readonly callerPrincipalId?: string;
+}
+export interface ExtensionOutboxKey extends EdgeOutboxInputKey {
+  readonly principalId: string;
+  readonly extensionId: string;
+}
+export interface ExtensionOutboxInput {
+  readonly target: OutboxTarget;
+  readonly source: EdgeOutboxSource;
+  readonly grant: ExtensionOutboxGrant;
+}
+interface ExtensionOutboxEntry extends ExtensionOutboxInput {
+  readonly admissionHash: string;
+  readonly item: Omit<SharedOutboxItem, "text" | "edit_hold">;
 }
 export interface OutboxAttempt {
   readonly target: OutboxTarget;
   readonly item: SharedOutboxItem;
   readonly credentialGeneration: string;
   readonly deviceId: string | null;
+  readonly extensionGrant?: ExtensionOutboxGrant;
 }
 interface ItemRow {
   sequence: number;
@@ -36,6 +79,7 @@ interface ItemRow {
 }
 interface TargetRow { scope: string; target: string; revision: number; holds: string }
 const key = (target: OutboxTarget) => JSON.stringify([target.principalId, target.machine, target.sessionId, target.incarnation]);
+const sqliteText = (value: string) => Buffer.from(value, "utf8").toString("utf8");
 const fingerprint = (text: string) => createHash("sha256").update(text).digest("hex");
 const STORE_MAX_ITEMS = 10_000;
 const item = (row: ItemRow): SharedOutboxItem => JSON.parse(row.value) as SharedOutboxItem;
@@ -56,51 +100,80 @@ export class OutboxStore {
   readonly #db: DatabaseSync;
   constructor(path: string) {
     if (path === ":memory:") throw new OutboxError("outbox-durability-unavailable", 503);
-    this.#db = new DatabaseSync(path);
-    this.#db.exec(`PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL;
-      CREATE TABLE IF NOT EXISTS outbox_targets (
-        scope TEXT PRIMARY KEY, target TEXT NOT NULL, revision INTEGER NOT NULL, holds TEXT NOT NULL
-      ) STRICT;
-      CREATE TABLE IF NOT EXISTS outbox_items (
-        sequence INTEGER PRIMARY KEY, scope TEXT NOT NULL, id TEXT NOT NULL,
-        admission_hash TEXT NOT NULL, credential_generation TEXT NOT NULL,
-        next_attempt_at INTEGER NOT NULL, value TEXT NOT NULL, device_id TEXT, UNIQUE(scope,id)
-      ) STRICT;
-      CREATE INDEX IF NOT EXISTS outbox_items_scope ON outbox_items(scope,sequence);
-      CREATE TABLE IF NOT EXISTS outbox_attempts (
-        request_id TEXT PRIMARY KEY, scope TEXT NOT NULL, intent_id TEXT NOT NULL,
-        payload_hash TEXT NOT NULL, receipt TEXT
-      ) STRICT;
-      CREATE TABLE IF NOT EXISTS outbox_cancellations (
-        scope TEXT NOT NULL, id TEXT NOT NULL, admission_hash TEXT NOT NULL,
-        value TEXT NOT NULL, PRIMARY KEY(scope,id)
-      ) STRICT;
-      CREATE TABLE IF NOT EXISTS outbox_lifecycle (
-        machine TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY(machine,session_id)
-      ) STRICT;
-    `);
-    // Old pending/held intentions retain their original policy and contents.
-    // Only newly admitted intentions opt into immediate native handoff.
-    this.#transaction(() => {
-      const columns = this.#db.prepare("PRAGMA table_info(outbox_items)").all() as { name: string }[];
-      if (!columns.some(column => column.name === "native_handoff")) {
-        this.#db.exec("ALTER TABLE outbox_items ADD COLUMN native_handoff INTEGER NOT NULL DEFAULT 0");
-      }
-      if (!columns.some(column => column.name === "device_id")) {
-        this.#db.exec("ALTER TABLE outbox_items ADD COLUMN device_id TEXT");
-      }
-      const lifecycle = this.#db.prepare("PRAGMA table_info(outbox_lifecycle)").all() as { name: string }[];
-      if (!lifecycle.some(column => column.name === "incarnation")) {
-        this.#db.exec("ALTER TABLE outbox_lifecycle ADD COLUMN incarnation TEXT");
-        this.#db.exec("ALTER TABLE outbox_lifecycle ADD COLUMN owner_token TEXT");
-        this.#db.exec("ALTER TABLE outbox_lifecycle ADD COLUMN operation TEXT");
-      }
-      // Legacy rows gain identity, never guessed operation provenance.
-      for (const row of this.#db.prepare("SELECT machine,session_id FROM outbox_lifecycle WHERE owner_token IS NULL").all() as { machine: string; session_id: string }[]) {
-        this.#db.prepare("UPDATE outbox_lifecycle SET owner_token=? WHERE machine=? AND session_id=?")
-          .run(randomUUID(), row.machine, row.session_id);
-      }
-    });
+    let db: DatabaseSync | undefined;
+    try {
+      this.#db = db = new DatabaseSync(path);
+      this.#db.exec(`PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL;
+        CREATE TABLE IF NOT EXISTS outbox_targets (
+          scope TEXT PRIMARY KEY, target TEXT NOT NULL, revision INTEGER NOT NULL, holds TEXT NOT NULL
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS outbox_items (
+          sequence INTEGER PRIMARY KEY, scope TEXT NOT NULL, id TEXT NOT NULL,
+          admission_hash TEXT NOT NULL, credential_generation TEXT NOT NULL,
+          next_attempt_at INTEGER NOT NULL, value TEXT NOT NULL, device_id TEXT, UNIQUE(scope,id)
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS outbox_items_scope ON outbox_items(scope,sequence);
+        CREATE TABLE IF NOT EXISTS outbox_attempts (
+          request_id TEXT PRIMARY KEY, scope TEXT NOT NULL, intent_id TEXT NOT NULL,
+          payload_hash TEXT NOT NULL, receipt TEXT
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS outbox_cancellations (
+          scope TEXT NOT NULL, id TEXT NOT NULL, admission_hash TEXT NOT NULL,
+          value TEXT NOT NULL, PRIMARY KEY(scope,id)
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS outbox_extension_inputs (
+          principal_id TEXT NOT NULL, extension_id TEXT NOT NULL, channel TEXT NOT NULL, input_id TEXT NOT NULL,
+          scope TEXT NOT NULL, intent_id TEXT NOT NULL, admission_hash TEXT NOT NULL, admission TEXT NOT NULL,
+          retired_item TEXT, PRIMARY KEY(principal_id,extension_id,channel,input_id), UNIQUE(scope,intent_id)
+        ) STRICT;
+        CREATE INDEX IF NOT EXISTS outbox_extension_inputs_intent
+          ON outbox_extension_inputs(principal_id,extension_id,intent_id);
+        CREATE TABLE IF NOT EXISTS outbox_stop_operations (
+          operation_id TEXT PRIMARY KEY, principal_id TEXT NOT NULL, machine TEXT NOT NULL,
+          session_id TEXT NOT NULL, incarnation TEXT NOT NULL, state TEXT NOT NULL
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS outbox_stop_blocks (
+          machine TEXT NOT NULL, session_id TEXT NOT NULL, incarnation TEXT NOT NULL,
+          operation_id TEXT NOT NULL, PRIMARY KEY(machine,session_id,incarnation)
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS outbox_lifecycle (
+          machine TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY(machine,session_id)
+        ) STRICT;
+      `);
+      // Old pending/held intentions retain their original policy and contents.
+      // Only newly admitted intentions opt into immediate native handoff.
+      this.#transaction(() => {
+        const columns = this.#db.prepare("PRAGMA table_info(outbox_items)").all() as { name: string }[];
+        if (!columns.some(column => column.name === "native_handoff")) {
+          this.#db.exec("ALTER TABLE outbox_items ADD COLUMN native_handoff INTEGER NOT NULL DEFAULT 0");
+        }
+        if (!columns.some(column => column.name === "device_id")) {
+          this.#db.exec("ALTER TABLE outbox_items ADD COLUMN device_id TEXT");
+        }
+        const stops = this.#db.prepare("PRAGMA table_info(outbox_stop_operations)").all() as { name: string }[];
+        for (const column of ["delegation_id", "caller_machine", "caller_session_id", "caller_incarnation"]) {
+          if (!stops.some(existing => existing.name === column)) this.#db.exec(`ALTER TABLE outbox_stop_operations ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`);
+        }
+        if (!stops.some(column => column.name === "retry_until_epoch")) this.#db.exec("ALTER TABLE outbox_stop_operations ADD COLUMN retry_until_epoch INTEGER NOT NULL DEFAULT 0");
+        for (const column of ["stop_result", "code"]) {
+          if (!stops.some(existing => existing.name === column)) this.#db.exec(`ALTER TABLE outbox_stop_operations ADD COLUMN ${column} TEXT`);
+        }
+        const lifecycle = this.#db.prepare("PRAGMA table_info(outbox_lifecycle)").all() as { name: string }[];
+        if (!lifecycle.some(column => column.name === "incarnation")) {
+          this.#db.exec("ALTER TABLE outbox_lifecycle ADD COLUMN incarnation TEXT");
+          this.#db.exec("ALTER TABLE outbox_lifecycle ADD COLUMN owner_token TEXT");
+          this.#db.exec("ALTER TABLE outbox_lifecycle ADD COLUMN operation TEXT");
+        }
+        // Legacy rows gain identity, never guessed operation provenance.
+        for (const row of this.#db.prepare("SELECT machine,session_id FROM outbox_lifecycle WHERE owner_token IS NULL").all() as { machine: string; session_id: string }[]) {
+          this.#db.prepare("UPDATE outbox_lifecycle SET owner_token=? WHERE machine=? AND session_id=?")
+            .run(randomUUID(), row.machine, row.session_id);
+        }
+      });
+    } catch {
+      try { db?.close(); } catch { /* Preserve the fixed refusal. */ }
+      throw new OutboxError("outbox-durability-unavailable", 503);
+    }
   }
   close(): void { this.#db.close(); }
   /** Read the attempt recorded before dispatch, even while its receipt is pending. */
@@ -137,7 +210,11 @@ export class OutboxStore {
       SELECT scope,id,admission_hash,value FROM outbox_items
       WHERE ${where} json_extract(value,'$.state') = 'cancelled' AND ${older}`)
       .run(...args);
-    this.#db.prepare(`DELETE FROM outbox_items WHERE ${where} json_extract(value,'$.state') IN ('submitted','command_dispatched','cancelled') AND ${older}`)
+    const terminal = `${where} json_extract(value,'$.state') IN ('submitted','command_dispatched','cancelled') AND ${older}`;
+    this.#db.prepare(`UPDATE outbox_extension_inputs SET retired_item=json_remove(retired.value,'$.text','$.edit_hold')
+      FROM (SELECT scope,id,value FROM outbox_items WHERE ${terminal}) AS retired
+      WHERE outbox_extension_inputs.scope=retired.scope AND intent_id=retired.id`).run(...args);
+    this.#db.prepare(`DELETE FROM outbox_items WHERE ${terminal}`)
       .run(...args);
   }
   #row(target: OutboxTarget, id: string): ItemRow | undefined {
@@ -158,7 +235,9 @@ export class OutboxStore {
   }
   #lifecycleBlocked(target: OutboxTarget): boolean {
     return Boolean(this.#db.prepare("SELECT 1 FROM outbox_lifecycle WHERE machine=? AND session_id=?")
-      .get(target.machine, target.sessionId));
+      .get(target.machine, target.sessionId)) || Boolean(this.#db.prepare(
+        "SELECT 1 FROM outbox_stop_blocks WHERE machine=? AND session_id=? AND incarnation=?")
+        .get(target.machine, target.sessionId, target.incarnation));
   }
   snapshot(target: OutboxTarget): SharedOutboxSnapshot {
     return this.#transaction(() => {
@@ -173,40 +252,84 @@ export class OutboxStore {
       .get(key(target), id) as { value: string } | undefined;
     return cancelled ? JSON.parse(cancelled.value) as SharedOutboxItem : undefined;
   }
-  admit(target: OutboxTarget, id: string, text: string, credentialGeneration: string, deviceId: string | null = null): { created: boolean; item: SharedOutboxItem } {
+  extensionInput(input: ExtensionOutboxKey): ExtensionOutboxEntry | undefined {
+    return this.#extensionInput("principal_id=? AND extension_id=? AND channel=? AND input_id=?",
+      input.principalId, input.extensionId, input.channel, input.inputId);
+  }
+
+  /** Resolve only the admission owned by this principal and extension. */
+  extensionInputForDelivery(principalId: string, extensionId: string,
+    selector: { outboxIntentId: string } | { receiptRequestId: string }): ExtensionOutboxEntry | undefined {
+    return "outboxIntentId" in selector
+      ? this.#extensionInput("principal_id=? AND extension_id=? AND extension.intent_id=?",
+        principalId, extensionId, selector.outboxIntentId)
+      : this.#extensionInput(`principal_id=? AND extension_id=? AND (extension.scope,extension.intent_id)=
+        (SELECT scope,intent_id FROM outbox_attempts WHERE request_id=?)`,
+        principalId, extensionId, selector.receiptRequestId);
+  }
+
+  #extensionInput(where: string, ...parameters: string[]): ExtensionOutboxEntry | undefined {
+    const row = this.#db.prepare(`SELECT admission, extension.admission_hash, COALESCE(json_remove(items.value,'$.text','$.edit_hold'),retired_item) AS item
+      FROM outbox_extension_inputs AS extension LEFT JOIN outbox_items AS items
+        ON items.scope=extension.scope AND items.id=extension.intent_id
+      WHERE ${where}`).get(...parameters) as { admission: string; admission_hash: string; item: string } | undefined;
+    if (!row) return undefined;
+    return { ...JSON.parse(row.admission) as ExtensionOutboxInput,
+      admissionHash: row.admission_hash, item: JSON.parse(row.item) as ExtensionOutboxEntry["item"] };
+  }
+  admitExtensionInput(input: ExtensionOutboxKey, admission: ExtensionOutboxInput, originalText: string,
+    credentialGeneration: string, deviceId: string | null): { created: boolean; entry: ExtensionOutboxEntry } {
+    const { target, source } = admission;
+    const admissionHash = fingerprint(JSON.stringify([key(target), originalText, source.label, source.prefix]));
     return this.#transaction(() => {
-      const existing = this.#row(target, id);
+      const existing = this.extensionInput(input);
       if (existing) {
-        if (existing.admission_hash !== fingerprint(text)) throw new OutboxError("outbox-intent-conflict", 409);
-        return { created: false, item: item(existing) };
+        if (existing.admissionHash !== admissionHash) throw new OutboxError("outbox-intent-conflict", 409);
+        return { created: false, entry: existing };
       }
-      const cancelled = this.#db.prepare("SELECT admission_hash,value FROM outbox_cancellations WHERE scope=? AND id=?")
-        .get(key(target), id) as { admission_hash: string; value: string } | undefined;
-      if (cancelled) {
-        if (cancelled.admission_hash !== fingerprint(text)) throw new OutboxError("outbox-intent-conflict", 409);
-        return { created: false, item: JSON.parse(cancelled.value) as SharedOutboxItem };
-      }
-      const pruned = this.#db.prepare("SELECT request_id, payload_hash, receipt FROM outbox_attempts WHERE scope=? AND intent_id=? ORDER BY rowid DESC LIMIT 1")
-        .get(key(target), id) as { request_id: string; payload_hash: string; receipt: string | null } | undefined;
-      if (pruned) {
-        if (pruned.payload_hash !== fingerprint(JSON.stringify([text, false]))) throw new OutboxError("outbox-intent-conflict", 409);
-        const receipt = pruned.receipt ? JSON.parse(pruned.receipt) as PromptReceipt : null;
-        const now = Date.now();
-        return { created: false, item: { id, text, session_incarnation: target.incarnation, state: receipt?.outcome ?? "unknown",
-          revision: 1, created_at: now, updated_at: now, request_id: pruned.request_id, receipt, edit_hold: null, error_code: receipt?.code ?? null } };
-      }
-      if (this.#lifecycleBlocked(target)) throw new OutboxError("outbox-lifecycle-pending", 409);
-      if (this.#rows(target).length >= SHARED_OUTBOX_MAX_ITEMS) this.#prune(key(target), SHARED_OUTBOX_MAX_ITEMS / 2);
-      if (this.#count() >= STORE_MAX_ITEMS) this.#prune(null, STORE_MAX_ITEMS / 2);
-      if (this.#rows(target).length >= SHARED_OUTBOX_MAX_ITEMS || this.#count() >= STORE_MAX_ITEMS) throw new OutboxError("outbox-capacity", 507);
-      this.#ensure(target);
-      const now = Date.now();
-      const value: SharedOutboxItem = { id, text, session_incarnation: target.incarnation, state: "queued", revision: 1,
-        created_at: now, updated_at: now, request_id: null, receipt: null, edit_hold: null, error_code: null };
-      this.#db.prepare("INSERT INTO outbox_items(scope,id,admission_hash,credential_generation,next_attempt_at,value,native_handoff,device_id) VALUES(?,?,?,?,?,?,1,?)")
-        .run(key(target), id, fingerprint(text), credentialGeneration, 0, JSON.stringify(value), deviceId);
-      this.#bump(target); return { created: true, item: value };
+      const intentId = randomUUID();
+      const { item } = this.#admit(target, intentId, source.prefix + originalText, credentialGeneration, deviceId);
+      this.#db.prepare(`INSERT INTO outbox_extension_inputs
+        (principal_id,extension_id,channel,input_id,scope,intent_id,admission_hash,admission) VALUES(?,?,?,?,?,?,?,?)`)
+        .run(input.principalId, input.extensionId, input.channel, input.inputId, key(target), intentId, admissionHash, JSON.stringify(admission));
+      return { created: true, entry: { ...admission, admissionHash, item } };
     });
+  }
+  admit(target: OutboxTarget, id: string, text: string, credentialGeneration: string, deviceId: string | null = null): { created: boolean; item: SharedOutboxItem } {
+    return this.#transaction(() => this.#admit(target, id, text, credentialGeneration, deviceId));
+  }
+  #admit(target: OutboxTarget, id: string, text: string, credentialGeneration: string, deviceId: string | null): { created: boolean; item: SharedOutboxItem } {
+    const existing = this.#row(target, id);
+    if (existing) {
+      if (existing.admission_hash !== fingerprint(text)) throw new OutboxError("outbox-intent-conflict", 409);
+      return { created: false, item: item(existing) };
+    }
+    const cancelled = this.#db.prepare("SELECT admission_hash,value FROM outbox_cancellations WHERE scope=? AND id=?")
+      .get(key(target), id) as { admission_hash: string; value: string } | undefined;
+    if (cancelled) {
+      if (cancelled.admission_hash !== fingerprint(text)) throw new OutboxError("outbox-intent-conflict", 409);
+      return { created: false, item: JSON.parse(cancelled.value) as SharedOutboxItem };
+    }
+    const pruned = this.#db.prepare("SELECT request_id, payload_hash, receipt FROM outbox_attempts WHERE scope=? AND intent_id=? ORDER BY rowid DESC LIMIT 1")
+      .get(key(target), id) as { request_id: string; payload_hash: string; receipt: string | null } | undefined;
+    if (pruned) {
+      if (pruned.payload_hash !== fingerprint(JSON.stringify([text, false]))) throw new OutboxError("outbox-intent-conflict", 409);
+      const receipt = pruned.receipt ? JSON.parse(pruned.receipt) as PromptReceipt : null;
+      const now = Date.now();
+      return { created: false, item: { id, text, session_incarnation: target.incarnation, state: receipt?.outcome ?? "unknown",
+        revision: 1, created_at: now, updated_at: now, request_id: pruned.request_id, receipt, edit_hold: null, error_code: receipt?.code ?? null } };
+    }
+    if (this.#lifecycleBlocked(target)) throw new OutboxError("outbox-lifecycle-pending", 409);
+    if (this.#rows(target).length >= SHARED_OUTBOX_MAX_ITEMS) this.#prune(key(target), SHARED_OUTBOX_MAX_ITEMS / 2);
+    if (this.#count() >= STORE_MAX_ITEMS) this.#prune(null, STORE_MAX_ITEMS / 2);
+    if (this.#rows(target).length >= SHARED_OUTBOX_MAX_ITEMS || this.#count() >= STORE_MAX_ITEMS) throw new OutboxError("outbox-capacity", 507);
+    this.#ensure(target);
+    const now = Date.now();
+    const value: SharedOutboxItem = { id, text, session_incarnation: target.incarnation, state: "queued", revision: 1,
+      created_at: now, updated_at: now, request_id: null, receipt: null, edit_hold: null, error_code: null };
+    this.#db.prepare("INSERT INTO outbox_items(scope,id,admission_hash,credential_generation,next_attempt_at,value,native_handoff,device_id) VALUES(?,?,?,?,?,?,1,?)")
+      .run(key(target), id, fingerprint(text), credentialGeneration, 0, JSON.stringify(value), deviceId);
+    this.#bump(target); return { created: true, item: value };
   }
   actOnRefused(target: OutboxTarget, id: string, action: RefusedOutboxAction, credentialGeneration?: string, deviceId: string | null = null): SharedOutboxItem {
     return this.#transaction(() => {
@@ -236,7 +359,10 @@ export class OutboxStore {
     if (!row) return undefined;
     const value = item(row);
     if (this.#lifecycleBlocked(target)) return undefined;
-    return { target, item: value, credentialGeneration: row.credential_generation, deviceId: row.device_id };
+    const extension = this.#db.prepare("SELECT admission FROM outbox_extension_inputs WHERE scope=? AND intent_id=?")
+      .get(row.scope, row.id) as { admission: string } | undefined;
+    return { target, item: value, credentialGeneration: row.credential_generation, deviceId: row.device_id,
+      ...(extension && { extensionGrant: (JSON.parse(extension.admission) as ExtensionOutboxInput).grant }) };
   }
   claim(candidate: OutboxAttempt, now = Date.now()): OutboxAttempt | undefined {
     return this.#transaction(() => {
@@ -305,7 +431,7 @@ export class OutboxStore {
     return row ? { machine, sessionId, incarnation: row.incarnation, ownerToken: row.owner_token, operation: row.operation } : undefined;
   }
   /** Uncertain unguarded deletion cannot be retired by an incarnation change. */
-  beginLifecycle(machine: string, sessionId: string, incarnation: string | null, operation: NonNullable<OutboxLifecycle["operation"]>): OutboxLifecycle {
+  beginLifecycle(machine: string, sessionId: string, incarnation: string | null, operation: Exclude<OutboxLifecycle["operation"], null | "stop">): OutboxLifecycle {
     return this.#transaction(() => {
       for (const target of this.targets().filter(target => target.machine === machine && target.sessionId === sessionId)) {
         if (this.#rows(target).some(mayReachProvider)) throw new OutboxError("outbox-pending-replies", 409);
@@ -319,8 +445,88 @@ export class OutboxStore {
       return fence;
     });
   }
+  /** Bind an operation to its issuer, exact target, delegated successor and deadline while acquiring the shared lifecycle slot. */
+  beginStop(target: OutboxTarget, operationId: string, binding: StopBinding): StopReceipt {
+    return this.#transaction(() => {
+      if ([target.principalId, target.machine, target.sessionId, target.incarnation].some(value => sqliteText(value) !== value))
+        throw new OutboxError("outbox-lifecycle-pending", 409);
+      const existing = this.#stopRow(operationId);
+      if (existing) {
+        if (!this.#sameStop(existing, target, binding)) throw new OutboxError("operation-id-conflict", 409);
+        return { state: existing.state };
+      }
+      if (this.#db.prepare("SELECT 1 FROM outbox_stop_blocks WHERE machine=? AND session_id=? AND incarnation=?")
+        .get(target.machine, target.sessionId, target.incarnation))
+        throw new OutboxError("outbox-lifecycle-pending", 409);
+      // SQLite replaces lone surrogates when binding text; older JSON targets retain them.
+      for (const candidate of this.targets().filter(value => sqliteText(value.machine) === target.machine &&
+        sqliteText(value.sessionId) === target.sessionId && sqliteText(value.incarnation) === target.incarnation)) {
+        if (this.#rows(candidate).some(mayReachProvider)) throw new OutboxError("outbox-pending-replies", 409);
+      }
+      const acquired = this.#db.prepare("INSERT OR IGNORE INTO outbox_lifecycle(machine,session_id,incarnation,owner_token,operation) VALUES(?,?,?,?,'stop')")
+        .run(target.machine, target.sessionId, target.incarnation, operationId);
+      if (acquired.changes !== 1) {
+        const owner = this.lifecycle(target.machine, target.sessionId);
+        throw new OutboxError(owner?.operation === "stop" ? "session-stop-busy" : "outbox-lifecycle-pending", 409);
+      }
+      this.#db.prepare(`INSERT INTO outbox_stop_operations(operation_id,principal_id,machine,session_id,incarnation,state,
+        delegation_id,caller_machine,caller_session_id,caller_incarnation,retry_until_epoch) VALUES(?,?,?,?,?,'pending',?,?,?,?,?)`)
+        .run(operationId, target.principalId, target.machine, target.sessionId, target.incarnation,
+          binding.delegationId, binding.callerMachine, binding.callerSessionId, binding.callerIncarnation, binding.retryUntilEpoch);
+      return { state: "pending" };
+    });
+  }
+  #stopRow(operationId: string): StopRow | undefined {
+    return this.#db.prepare("SELECT * FROM outbox_stop_operations WHERE operation_id=?").get(operationId) as unknown as StopRow | undefined;
+  }
+  #sameStop(row: StopRow, target: OutboxTarget, binding: StopBinding): boolean {
+    return row.principal_id === target.principalId && row.machine === target.machine && row.session_id === target.sessionId
+      && row.incarnation === target.incarnation && row.delegation_id === binding.delegationId && row.caller_machine === binding.callerMachine
+      && row.caller_session_id === binding.callerSessionId && row.caller_incarnation === binding.callerIncarnation && row.retry_until_epoch === binding.retryUntilEpoch;
+  }
+  stopReceipt(target: OutboxTarget, operationId: string): StopReceipt {
+    return { state: this.stopOperation(target, operationId).state };
+  }
+  stopOperation(target: OutboxTarget, operationId: string): StopOperation {
+    if ([target.principalId, target.machine, target.sessionId, target.incarnation].some(value => sqliteText(value) !== value))
+      throw new OutboxError("stop-operation-not-found", 404);
+    const row = this.#db.prepare("SELECT * FROM outbox_stop_operations WHERE operation_id=? AND principal_id=? AND machine=? AND session_id=? AND incarnation=?")
+      .get(operationId, target.principalId, target.machine, target.sessionId, target.incarnation) as unknown as StopRow | undefined;
+    if (!row) throw new OutboxError("stop-operation-not-found", 404);
+    return { state: row.state, stopResult: row.stop_result, code: row.code, delegationId: row.delegation_id, callerMachine: row.caller_machine,
+      callerSessionId: row.caller_session_id, callerIncarnation: row.caller_incarnation, retryUntilEpoch: row.retry_until_epoch };
+  }
+  /** Operations whose outcome is not settled, for read-only reconciliation. */
+  unresolvedStops(): UnresolvedStop[] {
+    const rows = this.#db.prepare("SELECT * FROM outbox_stop_operations WHERE state IN ('pending','unknown')").all() as unknown as (StopRow & { operation_id: string })[];
+    return rows.map(row => ({ operationId: row.operation_id, target: { principalId: row.principal_id, machine: row.machine, sessionId: row.session_id, incarnation: row.incarnation },
+      binding: { delegationId: row.delegation_id, callerMachine: row.caller_machine, callerSessionId: row.caller_session_id, callerIncarnation: row.caller_incarnation, retryUntilEpoch: row.retry_until_epoch } }));
+  }
+  /** Invoke only after verified stop or a proven refusal before any effect. */
+  resolveStop(target: OutboxTarget, operationId: string, result: "stopped" | "refused" | "unknown", outcome: StopOutcome = {}): StopReceipt {
+    return this.#transaction(() => {
+      const receipt = this.stopOperation(target, operationId);
+      if (receipt.state !== "pending" && receipt.state !== "unknown") {
+        if (receipt.state !== result || (outcome.stopResult ?? null) !== receipt.stopResult || (outcome.code ?? null) !== receipt.code) throw new OutboxError("operation-id-conflict", 409);
+        return { state: receipt.state };
+      }
+      if (result === "unknown") {
+        this.#db.prepare("UPDATE outbox_stop_operations SET state='unknown' WHERE operation_id=?").run(operationId);
+        return { state: "unknown" };
+      }
+      if (result === "stopped" ? !outcome.stopResult || outcome.code !== undefined : !outcome.code || outcome.stopResult !== undefined) throw new Error("stop outcome does not match its state");
+      const fence = this.#db.prepare("DELETE FROM outbox_lifecycle WHERE machine=? AND session_id=? AND incarnation=? AND owner_token=? AND operation='stop'")
+        .run(target.machine, target.sessionId, target.incarnation, operationId);
+      if (fence.changes !== 1) throw new OutboxError("outbox-lifecycle-pending", 409);
+      if (result === "stopped") this.#db.prepare("INSERT OR IGNORE INTO outbox_stop_blocks VALUES(?,?,?,?)")
+        .run(target.machine, target.sessionId, target.incarnation, operationId);
+      this.#db.prepare("UPDATE outbox_stop_operations SET state=?,stop_result=?,code=? WHERE operation_id=?").run(result, outcome.stopResult ?? null, outcome.code ?? null, operationId);
+      return { state: result };
+    });
+  }
   /** The snapshot must be captured before the asynchronous proof or operation. */
   releaseLifecycle(fence: OutboxLifecycle): boolean {
+    if (fence.operation === "stop") return false;
     return this.#db.prepare("DELETE FROM outbox_lifecycle WHERE machine=? AND session_id=? AND owner_token=? AND incarnation IS ? AND operation IS ?")
       .run(fence.machine, fence.sessionId, fence.ownerToken, fence.incarnation, fence.operation).changes === 1;
   }

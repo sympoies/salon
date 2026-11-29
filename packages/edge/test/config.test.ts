@@ -330,6 +330,17 @@ test("loadConfig requires both dedicated relay credentials to contain at least 3
   }
 });
 
+test("the resume-move relay is off unless the operator enables it", () => {
+  const env = {
+    AGENT_CONSOLE_MACHINES: JSON.stringify([{ name: "cedar", url: "https://daemon.example.test", token: "operator" }]),
+    AGENT_CONSOLE_PRINCIPALS: JSON.stringify([{ id: "tess", token: "browser", machines: ["cedar"], permissions: [] }]),
+    AGENT_CONSOLE_STATE_DB: "/tmp/relay-config-test.sqlite",
+  };
+  assert.equal(loadConfig(env).resumeMove, false);
+  assert.equal(loadConfig({ ...env, AGENT_CONSOLE_RESUME_MOVE: "0" }).resumeMove, false);
+  assert.equal(loadConfig({ ...env, AGENT_CONSOLE_RESUME_MOVE: "1" }).resumeMove, true);
+});
+
 test("loadConfig wires agent-session serve usage and reset paths", () => {
   const cfg = loadConfig({
     AGENT_CONSOLE_TOKEN: "t",
@@ -395,4 +406,44 @@ test("root terminal permission is an explicit opt-in independent of its fleet vi
   ]), machines);
   assert.equal(principalCanAccessMachine(root!, "maple"), true);
   assert.equal(principalCanUseTerminal(root!), true);
+});
+
+test("attested create configuration is opt-in and credentials are destination-specific", () => {
+  const env = {
+    AGENT_CONSOLE_MACHINES: JSON.stringify([{ name: "source", url: "https://source.example.test", token: "machine-source" }, { name: "target", url: "https://target.example.test", token: "machine-target" }]),
+    AGENT_CONSOLE_PRINCIPALS: JSON.stringify([{ id: "owner", token: "browser", machines: ["source", "target"], permissions: [] }]),
+    AGENT_CONSOLE_STATE_DB: "/tmp/relay-config-test.sqlite",
+    AGENT_CONSOLE_COORDINATION_RELAYS: JSON.stringify([{ machine: "source", token: "r".repeat(32), ingress_token: "i".repeat(32) }]),
+  };
+  assert.equal(loadConfig(env).attestedCreateEnabled, false);
+  const grants = [{ machine: "source", session_id: "caller", role: "steward" }];
+  const valid = { ...env, AGENT_CONSOLE_ATTESTED_CREATE: "1", AGENT_CONSOLE_ATTESTED_CREATE_GRANTS: JSON.stringify(grants), AGENT_CONSOLE_ATTESTED_CREATE_CREDENTIALS: JSON.stringify({ target: "dedicated" }) };
+  assert.deepEqual(loadConfig(valid).attestedCreateGrants, grants);
+  assert.equal(loadConfig(valid).attestedCreateEnabled, true);
+  for (const credentials of [{ target: "machine-target" }, { target: "i".repeat(32) }, { target: "same", source: "same" }, { missing: "dedicated" }]) {
+    assert.throws(() => loadConfig({ ...valid, AGENT_CONSOLE_ATTESTED_CREATE_CREDENTIALS: JSON.stringify(credentials) }));
+  }
+  for (const grant of [{ ...grants[0], incarnation: "unexpected" }, { ...grants[0], role: "other" }, { ...grants[0], machine: "missing" }]) {
+    assert.throws(() => loadConfig({ ...valid, AGENT_CONSOLE_ATTESTED_CREATE_GRANTS: JSON.stringify([grant]) }));
+  }
+});
+
+
+test("dispatch machine grants validate configured distinct non-overlapping names and principal fields", () => {
+  const machines = [{ name: "maple", url: "http://127.0.0.1:8781", token: "upstream" }];
+  const principal = { id: "bridge", token: "fixture", machines: [], permissions: [], dispatchMachines: ["maple"] };
+  assert.deepEqual(parsePrincipals(JSON.stringify([principal]), machines)[0]?.dispatchMachines, ["maple"]);
+  for (const invalid of [
+    { ...principal, id: "root" },
+    { ...principal, unknown: true },
+    { ...principal, dispatchMachines: ["missing"] },
+    { ...principal, dispatchMachines: ["maple", "maple"] },
+    { ...principal, dispatchMachines: [""] },
+    { ...principal, dispatchMachines: "maple" },
+    { ...principal, dispatchMachines: 0 },
+    { ...principal, dispatchMachines: "" },
+    { ...principal, dispatchMachines: false },
+    { id: "tester-fixture", managedCredential: true, machines: [], permissions: [], dispatchMachines: ["maple"] },
+    { ...principal, machines: ["maple"] },
+  ]) assert.throws(() => parsePrincipals(JSON.stringify([invalid]), machines));
 });

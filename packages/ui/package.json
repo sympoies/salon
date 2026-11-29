@@ -1,6 +1,6 @@
 {
   "name": "@agent-console/ui",
-  "version": "0.1.85",
+  "version": "0.1.113",
   "private": true,
   "description": "agent-console UI: a terminal-first React 19 + @xterm/xterm client over the edge backend's WebSocket/HTTP API.",
   "type": "module",
@@ -9,6 +9,11 @@
       "source": "./src/pairingLink.ts",
       "types": "./dist-package/src/pairingLink.d.ts",
       "default": "./dist-package/src/pairingLink.js"
+    },
+    "./native-connection": {
+      "source": "./src/nativeConnection.ts",
+      "types": "./dist-package/src/nativeConnection.d.ts",
+      "default": "./dist-package/src/nativeConnection.js"
     },
     "./app": {
       "source": "./src/mountApp.tsx",
