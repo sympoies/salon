@@ -137,15 +137,18 @@ and **Sending** once the workspace accepts it. After handoff, Salon shows
 **Handed to the agent**. If Salon shows **Refused**, check the reason and use
 **Retry** after resolving it.
 
-**Checking delivery** means Salon could not yet
-confirm delivery and is comparing the reply with the session transcript. You can
-use **Resend**, but the reply may then arrive twice. Once the session is idle, or
-a later turn has completed, and the transcript has no matching message, the
-bubble changes to **Not delivered**. **Resend** then submits the original text
-and attachments as a new request. If the matching message appears in the
-transcript, Salon treats the reply as delivered and removes the bubble and
-**Resend**. Use **Dismiss reply** to hide the bubble on
-this device.
+**Checking delivery** means Salon could not yet confirm delivery and is comparing
+the reply with the session transcript. You can use **Resend**, but the reply may
+then arrive twice.
+
+Once the session is idle, or a later turn has completed, Salon waits about 30
+seconds for the transcript to catch up. If it still has no matching message, the
+bubble changes to **Not delivered**. **Resend** then submits the original text and
+attachments as a new request.
+
+If the matching message appears in the transcript, Salon treats the reply as
+delivered and removes the bubble and **Resend**. Use **Dismiss reply** to hide the
+bubble on this device.
 
 Right-click, long-press or use the keyboard menu key on any outgoing reply to
 open its actions. **Copy text** copies the reply's original text and includes

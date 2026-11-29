@@ -4,7 +4,7 @@ import { SHARED_OUTBOX_MAX_TEXT_BYTES, validOutboxText, type RefusedOutboxAction
 import { actOnRefusedSharedOutbox, admitSharedOutbox, readSharedOutbox, SharedOutboxRequestError, type SharedOutboxTarget } from "./api.ts";
 import { apiBase, nativeConnectionConfigGeneration, nativePrincipalIsActive } from "./runtime.ts";
 import { getPrincipalStorageNamespace } from "./storage.ts";
-import { transcriptProof } from "./conversationOutbox.ts";
+import { TRANSCRIPT_CLOCK_SKEW_MS, transcriptProof, UNCERTAIN_IDLE_REPLY_MS } from "./conversationOutbox.ts";
 import type { HistoryMessage, Session } from "./types.ts";
 
 export interface LocalSharedAdmission {
@@ -183,14 +183,25 @@ export class SharedOutboxClient {
         attachments: Object.fromEntries(Object.entries(current.attachments ?? {}).filter(([id]) => !Object.hasOwn(submittedProofs, id))) };
     });
   }
+  private readonly evidenceSeen = new Map<string, number>();
   /**
    * An unknown reply with no transcript turn (the caller has already removed proven rows) is
-   * still being checked until the session is idle or a turn completed after it was
-   * admitted; then nothing can still be delivering it (#782).
+   * still being checked until the session is idle, or a turn completed after it was admitted,
+   * and that evidence has been on screen for UNCERTAIN_IDLE_REPLY_MS. Turn state arrives before
+   * the transcript refresh, so a reply delivered mid-turn must get the time to appear first.
+   * The grace runs on this client's clock from first sight of the evidence, and a completion
+   * must follow the admission by more than the transcript clock skew (#782).
    */
   unknownOutcome(session: Session, item: SharedOutboxItem): "checking" | "not_delivered" {
-    const completed = Date.parse(session.turn_state?.last_turn?.completed_at ?? "");
-    return session.turn_state?.phase === "idle" || completed >= item.created_at ? "not_delivered" : "checking";
+    const turn = session.turn_state;
+    const completed = turn?.last_turn?.completed_at;
+    const idle = turn?.phase === "idle";
+    const later = completed !== undefined && Date.parse(completed) > item.created_at + TRANSCRIPT_CLOCK_SKEW_MS;
+    if (!idle && !later) return "checking";
+    const key = JSON.stringify([item.id, idle ? turn.phase_changed_at : null, later ? completed : null]);
+    const now = Date.now(), seen = this.evidenceSeen.get(key) ?? now;
+    this.evidenceSeen.set(key, seen);
+    return now - seen >= UNCERTAIN_IDLE_REPLY_MS ? "not_delivered" : "checking";
   }
   private readonly resending = new Set<string>();
   /**

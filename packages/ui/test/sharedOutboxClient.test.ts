@@ -32,6 +32,7 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
   const principalHeaders: (string | null)[] = [];
   let remotePrincipal: string | undefined;
   let nextRead: (() => Promise<Response>) | undefined;
+  let keepRows = false;
   let transcript: readonly HistoryMessage[] = [];
   let snapshot: SharedOutboxSnapshot = { revision: 0, items: [], compose_holds: [] };
   const fetch = async (input: string | URL | Request, init?: RequestInit) => {
@@ -59,7 +60,7 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
         id, text: body.text, session_incarnation: body.expected_session_incarnation, state: "queued", revision: 1,
         created_at: Date.now(), updated_at: Date.now(), request_id: null, receipt: null, edit_hold: null, error_code: null,
       };
-      snapshot = { ...snapshot, revision: snapshot.revision + 1, items: [item] };
+      snapshot = { ...snapshot, revision: snapshot.revision + 1, items: keepRows ? [...snapshot.items.filter(other => other.id !== id), item] : [item] };
       if (mode === "lost-put") throw new TypeError("Synthetic lost acknowledgement");
       if (mode === "malformed-put") return Response.json({ ok: true, data: { item: { ...item, session_incarnation: "wrong-incarnation" } } }, { status: 201 });
       return Response.json({ ok: true, data: { item } }, { status: 201 });
@@ -131,6 +132,8 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
       }))); await settle();
     },
     mode(value: typeof mode) { mode = value; },
+    /** The server keeps earlier rows when it admits another one. */
+    keepRows() { keepRows = true; },
     online(value: boolean) { Object.defineProperty(window.navigator, "onLine", { value, configurable: true }); },
     messages(value: readonly HistoryMessage[]) { transcript = value; },
     server(value: SharedOutboxSnapshot) { snapshot = value; },
@@ -1127,15 +1130,47 @@ test("#782 an unknown reply on a working session says delivery is being checked 
   } finally { await h.close(); }
 });
 
-test("#782 an idle session with no matching turn shows Not delivered, and Resend sends it exactly once", async () => {
+// The client waits for evidence to settle (a transcript refresh follows turn completion) before it
+// says Not delivered. Move this test's clock forward without waiting.
+function advanceClock(ms: number): () => void {
+  const real = Date.now;
+  Date.now = () => real() + ms;
+  return () => { Date.now = real; };
+}
+const AFTER_GRACE_MS = 31_000;
+
+test("#782 a reply is not called Not delivered the moment the session goes idle", async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
-    const id = crypto.randomUUID(), createdAt = Date.now() - 5000, sent = "lost during compaction";
+    const id = crypto.randomUUID(), createdAt = Date.now() - 60_000, sent = "delivered mid-turn, transcript not refreshed yet";
     await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, sent, "unknown", createdAt)] });
     await h.client.sync(h.target); await h.showReplies(idleSession, []);
-    assert.ok(h.container.textContent?.includes("Not delivered"));
-    assert.ok(button(h, "Resend"));
-    await act(async () => { button(h, "Resend")!.click(); button(h, "Resend")?.click(); }); await h.settle();
+    assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Checking delivery");
+    assert.ok(!h.container.textContent?.includes("Not delivered"), "idle alone is not proof of non-delivery");
+    // The refreshed transcript has the turn: it never turns into Not delivered.
+    const restore = advanceClock(AFTER_GRACE_MS);
+    try {
+      await h.showReplies(idleSession, [{ id: "turn", role: "user", text: sent, timestamp: new Date(createdAt + 1000).toISOString() }]);
+    } finally { restore(); }
+    assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 0);
+    assert.ok(!h.container.textContent?.includes("Not delivered"));
+  } finally { await h.close(); }
+});
+
+test("#782 an idle session with no matching turn shows Not delivered after the grace, and Resend sends it exactly once", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const id = crypto.randomUUID(), createdAt = Date.now() - 60_000, sent = "lost during compaction";
+    await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, sent, "unknown", createdAt)] });
+    await h.client.sync(h.target); await h.showReplies(idleSession, []);
+    assert.ok(!h.container.textContent?.includes("Not delivered"));
+    const restore = advanceClock(AFTER_GRACE_MS);
+    try {
+      await h.showReplies(idleSession, []);
+      assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Not delivered");
+      assert.ok(button(h, "Resend"));
+      await act(async () => { button(h, "Resend")!.click(); button(h, "Resend")?.click(); }); await h.settle();
+    } finally { restore(); }
     assert.equal(h.admissions.length, 1, "one new request");
     assert.equal(h.admissions[0]!.text, sent);
     assert.notEqual(h.admissions[0]!.id, id, "a new request, not the original");
@@ -1144,15 +1179,52 @@ test("#782 an idle session with no matching turn shows Not delivered, and Resend
   } finally { await h.close(); }
 });
 
-test("#782 a later completed turn also resolves an unknown reply into Not delivered", async () => {
+test("#782 Resend keeps the attachments, retires the old row and submits once while the server still holds it", async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
-    const id = crypto.randomUUID(), createdAt = Date.now() - 5000;
+    h.keepRows();
+    const path = "/fixture/sessions/shared-reply/attachments/stored.png", text = `'${path}'\nResend with a file`;
+    const id = await h.client.enqueue(session, text, [{ path, original_name: "Known draft.png" }]); await h.settle();
+    const queued = h.client.state(h.target).snapshot.items.find(item => item.id === id)!;
+    await h.ownServer({ revision: 9, compose_holds: [], items: [{ ...queued, state: "unknown", revision: 9, request_id: id,
+      receipt: { request_id: id, session_id: session.id, session_incarnation: "inc-1", outcome: "unknown", code: "structured-prompt-outcome-unknown" } }] });
+    await h.client.sync(h.target);
+    const restore = advanceClock(AFTER_GRACE_MS);
+    try {
+      await h.showReplies(idleSession, []); await h.showReplies(idleSession, []);
+      await act(async () => { button(h, "Resend")!.click(); button(h, "Resend")?.click(); }); await h.settle();
+    } finally { restore(); }
+    assert.equal(h.admissions.length, 2, "the original admission and exactly one resend");
+    const resent = h.admissions[1]!;
+    assert.notEqual(resent.id, id);
+    assert.equal(resent.text, text);
+    assert.equal(h.client.state(h.target).snapshot.items.length, 2, "the server still holds the old row");
+    assert.equal(h.client.state(h.target).dismissedIds?.includes(id), true, "the old echo is retired locally");
+    assert.equal(h.client.state(h.target).attachments?.[resent.id]?.[0]?.original_name, "Known draft.png", "attachments move to the new request");
+    assert.equal(h.client.state(h.target).attachments?.[id], undefined, "the old echo keeps no attachment");
+    assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 1, "only the new request is shown");
+  } finally { await h.close(); }
+});
+
+test("#782 a later completed turn resolves an unknown reply after the grace, with clock skew allowed", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const id = crypto.randomUUID(), createdAt = Date.now() - 60_000;
     await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, "missed turn", "unknown", createdAt)] });
     await h.client.sync(h.target);
-    const later = { ...session, turn_state: { ...session.turn_state!, last_turn: { completed_at: new Date().toISOString(), outcome: "completed" } } as typeof session.turn_state };
-    await h.showReplies(later, []);
-    assert.ok(h.container.textContent?.includes("Not delivered"));
+    const completedBy = (at: number) => ({ ...session, turn_state: { ...session.turn_state!,
+      last_turn: { completed_at: new Date(at).toISOString(), outcome: "completed" } } as typeof session.turn_state });
+    // A turn that ended within the clock-skew allowance of the admission may predate the reply.
+    await h.showReplies(completedBy(createdAt + 5_000), []);
+    let restore = advanceClock(AFTER_GRACE_MS);
+    try { await h.showReplies(completedBy(createdAt + 5_000), []); } finally { restore(); }
+    assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Checking delivery");
+    // A clearly later turn resolves it, but only once it has been seen for the grace.
+    await h.showReplies(completedBy(createdAt + 20_000), []);
+    assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Checking delivery");
+    restore = advanceClock(AFTER_GRACE_MS);
+    try { await h.showReplies(completedBy(createdAt + 20_000), []); } finally { restore(); }
+    assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Not delivered");
     assert.ok(button(h, "Resend"));
   } finally { await h.close(); }
 });

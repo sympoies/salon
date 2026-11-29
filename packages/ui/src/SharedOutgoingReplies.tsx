@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { SharedOutboxItem, SharedOutboxState } from "@agent-console/shared/shared-outbox";
 import { AUTH_QUARANTINED_CODE } from "./authQuarantine.ts";
 import { OutgoingBubble } from "./OutgoingBubble.tsx";
@@ -68,6 +68,14 @@ export function SharedOutgoingReplies({ session, messages = [] }: {
       // Transcript proof outranks an unsent or uncertain row, so no Retry can duplicate it (#181).
       && !Object.hasOwn(proven, item.id)) };
   });
+  // The grace for an unresolved reply ends with the clock, not with new data.
+  const [, tick] = useState(0);
+  const checking = visibleRows.some(row => row.current && row.items.some(item => item.state === "unknown" && client.unknownOutcome(session, item) === "checking"));
+  useEffect(() => {
+    if (!checking) return;
+    const timer = setInterval(() => tick(value => value + 1), 1000);
+    return () => clearInterval(timer);
+  }, [checking]);
   useEffect(() => {
     for (const row of rows) if (row.target.incarnation === session.session_incarnation && messages.length) {
       void client.confirmSubmitted(row.target, messages).catch(() => {});

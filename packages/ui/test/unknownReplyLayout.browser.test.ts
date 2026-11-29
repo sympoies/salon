@@ -48,7 +48,7 @@ test("unresolved and Not delivered replies keep Resend reachable in both themes"
         }),
       };
     };
-    window.runUnknownReplyFixture = async (view, theme) => {
+    window.openUnknownReplyFixture = async (view, theme) => {
       document.documentElement.setAttribute("data-theme", theme);
       syncPhoneTier();
       const tile = makeSessionSlotProps({ session, slot: "fixture/sample", options: [session] });
@@ -60,15 +60,12 @@ test("unresolved and Not delivered replies keep Resend reachable in both themes"
           refreshRef: { current: null }, onClose() {}, showComposer: true, docked: false });
       createRoot(document.querySelector("#root")).render(content);
       await waitFor(() => viewport()?.querySelector('[data-history-message-id="message-23"]'));
-      const reply = { id: "unsure", text: "Please summarize the open tasks", state: "unknown" };
-      const measured = {};
-      for (const outcome of ["checking", "not_delivered"]) {
-        setItems([reply], outcome);
+      window.showOutcome = async outcome => {
+        setItems([{ id: "unsure", text: "Please summarize the open tasks", state: "unknown" }], outcome);
         await waitFor(() => viewport().querySelector('[data-status="unknown"] .history-outgoing-actions') && measure().status.startsWith(outcome === "checking" ? "Checking" : "Not delivered"));
         await afterLayout();
-        measured[outcome] = measure();
-      }
-      return measured;
+        return measure();
+      };
     };
   `;
   const bundled = await build({
@@ -143,16 +140,19 @@ test("unresolved and Not delivered replies keep Resend reachable in both themes"
         await page.navigate("about:blank");
         await page.evaluate(`document.body.innerHTML = ${JSON.stringify(markup)}`);
         await page.evaluate(code);
-        const result = await page.evaluate<Record<"checking" | "not_delivered", Measurement>>(`window.runUnknownReplyFixture("${view}", "${theme}")`);
+        await page.evaluate(`window.openUnknownReplyFixture("${view}", "${theme}")`);
         for (const outcome of ["checking", "not_delivered"] as const) {
-          const measured = result[outcome];
+          const measured = await page.evaluate<Measurement>(`window.showOutcome("${outcome}")`);
           assert.deepEqual(measured.buttons.map(button => button.label), ["Resend"]);
           assert.ok(measured.buttons.every(button => button.bottom <= measured.composer && button.hit && button.wide),
-            `${outcome}: both actions are above the composer and hit-testable: ${JSON.stringify(measured)}`);
+            `${outcome}: the action is above the composer and hit-testable: ${JSON.stringify(measured)}`);
+          if (outcome === "checking") assert.match(measured.note, /twice/);
+          else assert.equal(measured.status, "Not delivered");
+          if (evidence) {
+            writeFileSync(join(evidence, `${outcome}-${view}-${width}-${theme}.png`), await page.screenshot());
+            console.log(`measured ${outcome} ${view} ${width} ${theme}: ${JSON.stringify({ composerTop: measured.composer, resendBottom: measured.buttons[0]!.bottom })}`);
+          }
         }
-        assert.match(result.checking.note, /twice/);
-        assert.equal(result.not_delivered.status, "Not delivered");
-        if (evidence) writeFileSync(join(evidence, `not-delivered-${view}-${width}-${theme}.png`), await page.screenshot());
       });
     }
   } finally {
