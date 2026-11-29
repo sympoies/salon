@@ -117,7 +117,8 @@ export class SharedOutboxClient {
     return [...this.rows.values()].filter(row => row.target.machine === session.machine && row.target.id === session.id);
   }
   /** The original filename this browser sent for a stored upload path of the session, if any. */
-  attachmentName(session: Pick<Session, "machine" | "id">, path: string): string | undefined {
+  attachmentName(session: Pick<Session, "machine" | "id">, path: string | undefined): string | undefined {
+    if (path === undefined) return undefined;
     return [...this.rows.values()].filter(row => row.target.machine === session.machine && row.target.id === session.id).map(row => row.attachmentNames?.[path]).find(name => name !== undefined);
   }
   outgoingItems(row: SharedClientTarget): readonly SharedOutboxItem[] {

@@ -49,12 +49,13 @@ test("image thumbnails retain their sizing and outgoing metadata stays beside th
             {id:'plain',role:'user',text:'[Image #1]',images:[]},
             {id:'mixed-portrait',role:'user',text:'Synthetic caption',images:[image(1)]},
             {id:'sent',role:'user',text:"'/state/sessions/sample/attachments/stored.png'",images:[{...image(1),origin:'user_attachment'}]},
+            {id:'sent-over-response',role:'user',text:"'/state/sessions/sample/attachments/second.png'",images:[{...image(0),origin:'user_attachment'}]},
           ].map(m=>({...m,timestamp:'2026-01-01T12:00:00'}));
           // A Claude transcript carries no filename; the sending browser's outbox row does (#784).
           // The journal's own reload replaces its rows, so seed again once it has finished.
           const outbox=sharedOutboxClient();
           const seed=()=>outbox.rows.set('sent',{key:'sent',target:{machine:'fixture',id:'sample',incarnation:'inc'},
-            attachmentNames:{'/state/sessions/sample/attachments/stored.png':'Sent draft.png'}});
+            attachmentNames:{'/state/sessions/sample/attachments/stored.png':'Sent draft.png','/state/sessions/sample/attachments/second.png':'Sent over response.png'}});
           seed();outbox.ready.then(()=>{seed();outbox.changed()});
           createRoot(document.querySelector('#root')).render(React.createElement(HistoryConversationView,{
             conversation:{session:{machine:'fixture',id:'sample'},messages,latestMessagePaging:true,
@@ -63,7 +64,7 @@ test("image thumbnails retain their sizing and outgoing metadata stays beside th
             else if(--attempts)setTimeout(check,10);else reject(Error(message));}check()});
           const rect=node=>{const r=node.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height}};
           void (async()=>{try {
-            await wait(()=>document.querySelectorAll('.conversation-image-thumbnail img').length===7 &&
+            await wait(()=>document.querySelectorAll('.conversation-image-thumbnail img').length===8 &&
               [...document.images].every(img=>img.complete && img.naturalWidth));
             await wait(()=>document.querySelector('article .history-image-label')?.textContent==='Review chart.png',
               'authenticated image filename did not appear');
@@ -103,14 +104,14 @@ test("image thumbnails retain their sizing and outgoing metadata stays beside th
         window.onerror=message=>window.publishFixtureResult({error:String(message)});${code.replaceAll("</script", "<\\/script")}</script>`;
       const file = join(temp,`fixture-${width}.html`);
       // An iframe gives narrow tests the exact width (Chrome clamps its window).
-      writeFileSync(file,`<!doctype html><style>body{margin:0}iframe{border:0}</style><iframe width="${width}" height="3000"></iframe>
+      writeFileSync(file,`<!doctype html><style>body{margin:0}iframe{border:0}</style><iframe width="${width}" height="3500"></iframe>
         <pre id="result" style="display:none"></pre><script>const frame=document.querySelector('iframe'),result=document.querySelector('#result');
         window.addEventListener('message',event=>{if(event.source===frame.contentWindow&&event.data?.type==='agent-console-fixture-result'&&typeof event.data.json==='string')result.textContent=event.data.json});
         frame.srcdoc=${JSON.stringify(frame).replaceAll("<","\\u003c")}</script>`);
       if (evidence) mkdirSync(evidence,{recursive:true});
       const browser = spawnSync(process.env.CHROME_BIN ?? "google-chrome",[
         "--headless","--disable-gpu","--no-sandbox","--hide-scrollbars","--allow-file-access-from-files",
-        `--window-size=${Math.max(width,800)},3100`,"--virtual-time-budget=5000",
+        `--window-size=${Math.max(width,800)},3600`,"--virtual-time-budget=5000",
         ...(evidence ? [`--screenshot=${join(evidence,`conversation-bubbles-${width}-${theme}.png`)}`] : []),
         "--dump-dom",`file://${file}`,
       ],{encoding:"utf8",timeout:20000,maxBuffer:16*1024*1024});
@@ -141,6 +142,7 @@ test("image thumbnails retain their sizing and outgoing metadata stays beside th
         assert.equal(measured.boxes[0].filename,"Review chart.png","an image-only row displays the authenticated response filename");
         assert.equal(measured.boxes[7].filename,"Sent draft.png","a delivered row keeps the name its sender attached");
         assert.equal(measured.boxes[7].caption,"");
+        assert.equal(measured.boxes[8].filename,"Sent over response.png","a sent name outranks the authenticated response name");
         assert.equal(measured.boxes[5].caption,"[Image #1]","text without images is unchanged");
         for (const mixed of [measured.boxes[4], measured.boxes[6]]) {
         assert.equal(mixed.timeCount,1);

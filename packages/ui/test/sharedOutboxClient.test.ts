@@ -1615,3 +1615,59 @@ test("#784 a delivered image-only Claude reply keeps its original filename after
     assert.equal(h.container.querySelector(".history-image-label")?.textContent, "Review chart.png", "the name survives a reload");
   } finally { await h.close(); }
 });
+
+// #784 repair: a sent name must label only the image it belongs to.
+const sentNames = async (attached: readonly { path: string; original_name: string }[], images: readonly object[]) => {
+  const claude = { ...session, agent: "claude" as const, provider_resume: { provider: "claude" as const, session_id: "fixture-thread" } };
+  const text = attached.map(file => `'${file.path}'`).join("\n");
+  const h = await fixture(new IDBFactory(), false, claude);
+  try {
+    await h.client.enqueue(claude, text, attached);
+    await h.showConversation([{ id: "turn", role: "user", text, images: images as never }]);
+    return h.container.querySelector(".history-image-label")?.textContent;
+  } finally { await h.close(); }
+};
+const stored = (name: string) => `/fixture/sessions/${session.id}/attachments/${name}`;
+const imageId = (n: number) => "a".repeat(16) + `.0.${n}.` + "b".repeat(32);
+const attachment = { origin: "user_attachment" as const };
+
+test("#784 a document upload before an image never names the image", async () => {
+  assert.equal(await sentNames([{ path: stored("plan.pdf"), original_name: "Plan.pdf" }, { path: stored("chart.png"), original_name: "Chart.png" }],
+    [{ id: imageId(0), ...attachment }]), "Chart.png");
+});
+
+test("#784 each image takes the sent name at its own position", async () => {
+  assert.equal(await sentNames([{ path: stored("a.png"), original_name: "First.png" }, { path: stored("b.png"), original_name: "Second.png" }],
+    [{ id: imageId(0), ...attachment }, { id: imageId(1), ...attachment }]), "First.png · Second.png");
+});
+
+test("#784 the image's own upload path outranks text order", async () => {
+  assert.equal(await sentNames([{ path: stored("a.png"), original_name: "First.png" }, { path: stored("b.png"), original_name: "Second.png" }],
+    [{ id: imageId(0), ...attachment, upload_path: stored("b.png") }]), "Second.png");
+});
+
+test("#784 a descriptor name outranks the sent name", async () => {
+  assert.equal(await sentNames([{ path: stored("a.png"), original_name: "Sent.png" }],
+    [{ id: imageId(0), ...attachment, original_name: "Descriptor.png" }]), "Descriptor.png");
+});
+
+test("#784 a sent name is found only for the same session and the same stored path", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    await h.client.enqueue(session, `'${stored("a.png")}'`, [{ path: stored("a.png"), original_name: "Sent.png" }]);
+    assert.equal(h.client.attachmentName(session, stored("a.png")), "Sent.png");
+    assert.equal(h.client.attachmentName({ ...session, id: "another-session" }, stored("a.png")), undefined, "another session");
+    assert.equal(h.client.attachmentName(session, `/elsewhere/sessions/${session.id}/attachments/a.png`), undefined, "same basename, different path");
+  } finally { await h.close(); }
+});
+
+test("#784 the sent-name map keeps the 64 newest names", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const files = Array.from({ length: 65 }, (_, i) => ({ path: stored(`n${i}.png`), original_name: `Name ${i}.png` }));
+    await h.client.enqueue(session, files.map(file => `'${file.path}'`).join("\n"), files);
+    assert.equal(h.client.attachmentName(session, files[0]!.path), undefined, "the oldest name is dropped");
+    assert.equal(h.client.attachmentName(session, files[1]!.path), "Name 1.png");
+    assert.equal(h.client.attachmentName(session, files[64]!.path), "Name 64.png");
+  } finally { await h.close(); }
+});

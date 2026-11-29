@@ -329,6 +329,48 @@
       "filename": "Sent draft.png",
       "metadataColor": "rgb(79, 97, 115)",
       "metadataBackground": "rgba(0, 0, 0, 0)"
+    },
+    {
+      "article": {
+        "x": 16,
+        "y": 2269.34375,
+        "w": 352,
+        "h": 117.59375
+      },
+      "bubble": {
+        "x": 86.40625,
+        "y": 2269.34375,
+        "w": 281.59375,
+        "h": 117.59375
+      },
+      "image": {
+        "x": 86.40625,
+        "y": 2269.34375,
+        "w": 281.59375,
+        "h": 105.59375
+      },
+      "time": {
+        "x": 47.765625,
+        "y": 2372.9375,
+        "w": 32.640625,
+        "h": 14
+      },
+      "timeCount": 1,
+      "text": {
+        "x": 0,
+        "y": 0,
+        "w": 0,
+        "h": 0
+      },
+      "textBackground": "rgba(0, 0, 0, 0)",
+      "background": "rgba(0, 0, 0, 0)",
+      "border": "0px",
+      "radius": "10px",
+      "imageRadius": "10px",
+      "caption": "",
+      "filename": "Sent over response.png",
+      "metadataColor": "rgb(79, 97, 115)",
+      "metadataBackground": "rgba(0, 0, 0, 0)"
     }
   ],
   "overflow": false,
