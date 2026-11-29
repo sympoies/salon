@@ -21,6 +21,7 @@ test("image thumbnails retain their sizing and outgoing metadata stays beside th
         return `import React from 'react';
           import {createRoot} from 'react-dom/client';
           import {HistoryConversationView} from '/src/HistoryConversation.tsx';
+          import {sharedOutboxClient} from '/src/sharedOutboxClient.ts';
           import '/src/styles.css';
           const sizes=[[1600,600],[240,400],[32,24]];
           const blobs=sizes.map(([w,h],i)=>{
@@ -47,15 +48,23 @@ test("image thumbnails retain their sizing and outgoing metadata stays beside th
             {id:'mixed',role:'user',text:'[Image #1] [Image: source: /fixtures/sample.png] Synthetic caption',images:[image(0)]},
             {id:'plain',role:'user',text:'[Image #1]',images:[]},
             {id:'mixed-portrait',role:'user',text:'Synthetic caption',images:[image(1)]},
+            {id:'sent',role:'user',text:"'/state/sessions/sample/attachments/stored.png'",images:[{...image(1),origin:'user_attachment'}]},
+            {id:'sent-over-response',role:'user',text:"'/state/sessions/sample/attachments/second.png'",images:[{...image(0),origin:'user_attachment'}]},
           ].map(m=>({...m,timestamp:'2026-01-01T12:00:00'}));
+          // A Claude transcript carries no filename; the sending browser's outbox row does (#784).
+          // The journal's own reload replaces its rows, so seed again once it has finished.
+          const outbox=sharedOutboxClient();
+          const seed=()=>outbox.rows.set('sent',{key:'sent',target:{machine:'fixture',id:'sample',incarnation:'inc'},
+            attachmentNames:{'/state/sessions/sample/attachments/stored.png':'Sent draft.png','/state/sessions/sample/attachments/second.png':'Sent over response.png'}});
+          seed();outbox.ready.then(()=>{seed();outbox.changed()});
           createRoot(document.querySelector('#root')).render(React.createElement(HistoryConversationView,{
             conversation:{session:{machine:'fixture',id:'sample'},messages,latestMessagePaging:true,
-              loading:false,viewportRef:{current:null}},onJumpToLatest(){}}));
+              loading:false,viewportRef:{current:null}},uploadSessionId:'sample',onJumpToLatest(){}}));
           const wait=(condition,message='fixture did not settle')=>new Promise((resolve,reject)=>{let attempts=200;function check(){if(condition())resolve();
             else if(--attempts)setTimeout(check,10);else reject(Error(message));}check()});
           const rect=node=>{const r=node.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height}};
           void (async()=>{try {
-            await wait(()=>document.querySelectorAll('.conversation-image-thumbnail img').length===6 &&
+            await wait(()=>document.querySelectorAll('.conversation-image-thumbnail img').length===8 &&
               [...document.images].every(img=>img.complete && img.naturalWidth));
             await wait(()=>document.querySelector('article .history-image-label')?.textContent==='Review chart.png',
               'authenticated image filename did not appear');
@@ -88,30 +97,30 @@ test("image thumbnails retain their sizing and outgoing metadata stays beside th
   const temp = mkdtempSync(join(tmpdir(),"conversation-image-sizing-"));
   const evidence = process.env.AGENT_CONSOLE_UI_SCREENSHOT_DIR;
   try {
-    for (const width of [1280,384]) {
-      const frame = `<!doctype html><style>${css}html,body{margin:0}#measurement{display:none}</style>
+    for (const [width,theme] of [[1440,"dark"],[1440,"paper"],[384,"dark"],[384,"paper"]] as const) {
+      const frame = `<!doctype html><html data-theme="${theme}"><style>${css}html,body{margin:0}#measurement{display:none}</style>
         <div id="root"></div><pre id="measurement"></pre><script>
         window.publishFixtureResult=value=>{const json=JSON.stringify(value);document.querySelector('#measurement').textContent=json;parent.postMessage({type:'agent-console-fixture-result',json},'*')};
         window.onerror=message=>window.publishFixtureResult({error:String(message)});${code.replaceAll("</script", "<\\/script")}</script>`;
       const file = join(temp,`fixture-${width}.html`);
       // An iframe gives narrow tests the exact width (Chrome clamps its window).
-      writeFileSync(file,`<!doctype html><style>body{margin:0}iframe{border:0}</style><iframe width="${width}" height="1500"></iframe>
+      writeFileSync(file,`<!doctype html><style>body{margin:0}iframe{border:0}</style><iframe width="${width}" height="3500"></iframe>
         <pre id="result" style="display:none"></pre><script>const frame=document.querySelector('iframe'),result=document.querySelector('#result');
         window.addEventListener('message',event=>{if(event.source===frame.contentWindow&&event.data?.type==='agent-console-fixture-result'&&typeof event.data.json==='string')result.textContent=event.data.json});
         frame.srcdoc=${JSON.stringify(frame).replaceAll("<","\\u003c")}</script>`);
       if (evidence) mkdirSync(evidence,{recursive:true});
       const browser = spawnSync(process.env.CHROME_BIN ?? "google-chrome",[
         "--headless","--disable-gpu","--no-sandbox","--hide-scrollbars","--allow-file-access-from-files",
-        `--window-size=${Math.max(width,800)},1600`,"--virtual-time-budget=5000",
-        ...(evidence ? [`--screenshot=${join(evidence,`conversation-bubbles-${width}.png`)}`] : []),
+        `--window-size=${Math.max(width,800)},3600`,"--virtual-time-budget=5000",
+        ...(evidence ? [`--screenshot=${join(evidence,`conversation-bubbles-${width}-${theme}.png`)}`] : []),
         "--dump-dom",`file://${file}`,
       ],{encoding:"utf8",timeout:20000,maxBuffer:16*1024*1024});
       assert.equal(browser.status,0,`Chrome did not finish the image fixture: ${browser.error?.message ?? browser.stderr}`);
       const json=browser.stdout.match(/<pre id="result"[^>]*>(.+?)<\/pre>/s)?.[1];
       assert.ok(json,"Chrome dumped the DOM before the image fixture published its result marker");
       const measured=JSON.parse(json.replaceAll("&quot;",'"').replaceAll("&amp;","&").replaceAll("&lt;","<").replaceAll("&gt;",">"));
-      if (evidence) writeFileSync(join(evidence,`conversation-bubbles-${width}.json`),JSON.stringify(measured,null,2));
-      await t.test(`${width}px column`,()=>{
+      if (evidence) writeFileSync(join(evidence,`conversation-bubbles-${width}-${theme}.json`),JSON.stringify(measured,null,2));
+      await t.test(`${width}px ${theme} column`,()=>{
         assert.equal(measured.error,undefined);
         assert.equal(measured.viewportWidth,width);
         assert.equal(measured.overflow,false,"attachments never overflow the column");
@@ -131,6 +140,9 @@ test("image thumbnails retain their sizing and outgoing metadata stays beside th
         assert.equal(measured.boxes[1].filename,"Image","a response without name metadata keeps the neutral caption");
         assert.equal(measured.boxes[2].filename,"Design draft.png","the history descriptor name takes precedence");
         assert.equal(measured.boxes[0].filename,"Review chart.png","an image-only row displays the authenticated response filename");
+        assert.equal(measured.boxes[7].filename,"Sent draft.png","a delivered row keeps the name its sender attached");
+        assert.equal(measured.boxes[7].caption,"");
+        assert.equal(measured.boxes[8].filename,"Sent over response.png","a sent name outranks the authenticated response name");
         assert.equal(measured.boxes[5].caption,"[Image #1]","text without images is unchanged");
         for (const mixed of [measured.boxes[4], measured.boxes[6]]) {
         assert.equal(mixed.timeCount,1);
@@ -140,7 +152,7 @@ test("image thumbnails retain their sizing and outgoing metadata stays beside th
         assert.equal(mixed.caption,"Synthetic caption","only user words remain in the caption");
         assert.equal(mixed.background,"rgba(0, 0, 0, 0)","mixed image has no colored surrounding frame");
         assert.equal(mixed.border,"0px");
-        assert.equal(mixed.textBackground,"rgb(42, 84, 140)","caption keeps its normal user bubble color");
+        assert.equal(mixed.textBackground,theme==="dark"?"rgb(42, 84, 140)":"rgb(207, 226, 255)","caption keeps its normal user bubble color");
         assert.ok(mixed.text.w<mixed.image.w,"caption bubble fits text independently of wider image");
         assert.ok(mixed.text.y+mixed.text.h<=mixed.image.y,"image is below the colored text bubble");
         }

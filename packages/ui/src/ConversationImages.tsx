@@ -11,6 +11,8 @@ import { isMacTauri } from "./runtime.ts";
 import { writeTerminalClipboardText } from "./terminalClipboard.ts";
 import { IconButton } from "./IconButton.tsx";
 import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, DownloadIcon, FitImageIcon, ZoomInIcon, ZoomOutIcon } from "./icons.tsx";
+import { imageUploadPaths } from "./attachmentPaths.ts";
+import { useSentAttachmentName } from "./sharedOutboxClient.ts";
 import "./ConversationImages.css";
 
 function useImage(target: ImageTarget, visible: boolean) {
@@ -266,6 +268,8 @@ export function ConversationImages({machine,history,images,attachmentPaths = [],
   /** Outgoing captions may also use the authenticated image response when the row is image-only. */
   readonly filenameLabels?: "descriptors" | "image-only";
 }) {
+  const sentName = useSentAttachmentName();
+  const imagePaths = imageUploadPaths(attachmentPaths);
   // Match the daemon's inline Markdown source order. Mixed structured sources
   // cannot be paired from visible text alone, so do not guess their names.
   const targets = [...(markdownSource?.text ?? "").matchAll(/!\[[\s\S]*?\]\(([^)]*)\)/g)].map(match => {
@@ -300,7 +304,7 @@ export function ConversationImages({machine,history,images,attachmentPaths = [],
       {notice ? <div className="conversation-image-menu-error" role="status">{notice}</div> : null}
       {open !== null ? <ImageViewer key={`${machine}/${history}`} machine={machine} history={history} images={images} sourceNames={sourceNames} sourceUrls={sourceUrls} initial={open} onClose={() => setOpen(null)} /> : null}
     </div>
-    {filenameLabels ? <span className="history-image-label">{images.map(image =>
-      image.original_name ?? (filenameLabels === "image-only" ? responseFilenames[image.id] : undefined) ?? "Image").join(" · ")}</span> : null}
+    {filenameLabels ? <span className="history-image-label">{images.map((image, i) =>
+      image.original_name ?? sentName({machine, id: history}, image.upload_path ?? imagePaths[i]) ?? (filenameLabels === "image-only" ? responseFilenames[image.id] : undefined) ?? "Image").join(" · ")}</span> : null}
   </>;
 }

@@ -134,6 +134,7 @@ test("the newest refused reply stays above the composer while following the conv
             isDismissed: () => false, error: () => undefined, confirmSubmitted: async () => {}, canDismiss: () => false,
           };
           export function usesSharedOutbox() { return true; }
+          export function useSentAttachmentName() { return () => undefined; }
           export function useSharedOutbox() { useSyncExternalStore(subscribe, snapshot); return client; }
         `;
         if (id === "\0fixture-history") return `

@@ -139,6 +139,11 @@ export function isUploadedPathLine(line: string): boolean {
   return quoted !== undefined && uploadedFile(quoted, undefined) !== null;
 }
 
+/** The upload paths that a history image selector can represent, in message order; documents never pair with an image. */
+export function imageUploadPaths(paths: readonly string[]): readonly string[] {
+  return paths.filter(path => IMAGE_NAME.test(path));
+}
+
 /** Remove upload image tokens represented by history image selectors. */
 export function hideUploadedImages(text: string, owner: string | undefined, count: number): string {
   return editOutsideCode(text, (quoted, whole) => {
