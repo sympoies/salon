@@ -96,8 +96,8 @@ test("image thumbnails retain their sizing and outgoing metadata stays beside th
   const temp = mkdtempSync(join(tmpdir(),"conversation-image-sizing-"));
   const evidence = process.env.AGENT_CONSOLE_UI_SCREENSHOT_DIR;
   try {
-    for (const width of [1280,384]) {
-      const frame = `<!doctype html><style>${css}html,body{margin:0}#measurement{display:none}</style>
+    for (const [width,theme] of [[1440,"dark"],[1440,"paper"],[384,"dark"],[384,"paper"]] as const) {
+      const frame = `<!doctype html><html data-theme="${theme}"><style>${css}html,body{margin:0}#measurement{display:none}</style>
         <div id="root"></div><pre id="measurement"></pre><script>
         window.publishFixtureResult=value=>{const json=JSON.stringify(value);document.querySelector('#measurement').textContent=json;parent.postMessage({type:'agent-console-fixture-result',json},'*')};
         window.onerror=message=>window.publishFixtureResult({error:String(message)});${code.replaceAll("</script", "<\\/script")}</script>`;
@@ -111,15 +111,15 @@ test("image thumbnails retain their sizing and outgoing metadata stays beside th
       const browser = spawnSync(process.env.CHROME_BIN ?? "google-chrome",[
         "--headless","--disable-gpu","--no-sandbox","--hide-scrollbars","--allow-file-access-from-files",
         `--window-size=${Math.max(width,800)},3100`,"--virtual-time-budget=5000",
-        ...(evidence ? [`--screenshot=${join(evidence,`conversation-bubbles-${width}.png`)}`] : []),
+        ...(evidence ? [`--screenshot=${join(evidence,`conversation-bubbles-${width}-${theme}.png`)}`] : []),
         "--dump-dom",`file://${file}`,
       ],{encoding:"utf8",timeout:20000,maxBuffer:16*1024*1024});
       assert.equal(browser.status,0,`Chrome did not finish the image fixture: ${browser.error?.message ?? browser.stderr}`);
       const json=browser.stdout.match(/<pre id="result"[^>]*>(.+?)<\/pre>/s)?.[1];
       assert.ok(json,"Chrome dumped the DOM before the image fixture published its result marker");
       const measured=JSON.parse(json.replaceAll("&quot;",'"').replaceAll("&amp;","&").replaceAll("&lt;","<").replaceAll("&gt;",">"));
-      if (evidence) writeFileSync(join(evidence,`conversation-bubbles-${width}.json`),JSON.stringify(measured,null,2));
-      await t.test(`${width}px column`,()=>{
+      if (evidence) writeFileSync(join(evidence,`conversation-bubbles-${width}-${theme}.json`),JSON.stringify(measured,null,2));
+      await t.test(`${width}px ${theme} column`,()=>{
         assert.equal(measured.error,undefined);
         assert.equal(measured.viewportWidth,width);
         assert.equal(measured.overflow,false,"attachments never overflow the column");
@@ -150,7 +150,7 @@ test("image thumbnails retain their sizing and outgoing metadata stays beside th
         assert.equal(mixed.caption,"Synthetic caption","only user words remain in the caption");
         assert.equal(mixed.background,"rgba(0, 0, 0, 0)","mixed image has no colored surrounding frame");
         assert.equal(mixed.border,"0px");
-        assert.equal(mixed.textBackground,"rgb(42, 84, 140)","caption keeps its normal user bubble color");
+        assert.equal(mixed.textBackground,theme==="dark"?"rgb(42, 84, 140)":"rgb(207, 226, 255)","caption keeps its normal user bubble color");
         assert.ok(mixed.text.w<mixed.image.w,"caption bubble fits text independently of wider image");
         assert.ok(mixed.text.y+mixed.text.h<=mixed.image.y,"image is below the colored text bubble");
         }
