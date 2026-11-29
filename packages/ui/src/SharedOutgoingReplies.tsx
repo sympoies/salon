@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { SharedOutboxItem, SharedOutboxState } from "@agent-console/shared/shared-outbox";
 import { AUTH_QUARANTINED_CODE } from "./authQuarantine.ts";
 import { OutgoingBubble } from "./OutgoingBubble.tsx";
@@ -68,6 +68,14 @@ export function SharedOutgoingReplies({ session, messages = [] }: {
       // Transcript proof outranks an unsent or uncertain row, so no Retry can duplicate it (#181).
       && !Object.hasOwn(proven, item.id)) };
   });
+  // The grace for an unresolved reply ends with the clock, not with new data.
+  const [, tick] = useState(0);
+  const checking = visibleRows.some(row => row.current && row.items.some(item => item.state === "unknown" && client.unknownOutcome(session, item) === "checking"));
+  useEffect(() => {
+    if (!checking) return;
+    const timer = setInterval(() => tick(value => value + 1), 1000);
+    return () => clearInterval(timer);
+  }, [checking]);
   useEffect(() => {
     for (const row of rows) if (row.target.incarnation === session.session_incarnation && messages.length) {
       void client.confirmSubmitted(row.target, messages).catch(() => {});
@@ -112,7 +120,9 @@ export function SharedOutgoingReplies({ session, messages = [] }: {
       </article>)}
       {row.items.map(item => {
         // Earlier held replies need their existing pause note instead of an in-flight label.
-        const label = item.state === "queued" && (item.edit_hold || !row.current) ? null : deliveryLabel[item.state];
+        const unresolved = item.state === "unknown" && row.current ? client.unknownOutcome(session, item) : undefined;
+        const label = unresolved ? (unresolved === "not_delivered" ? "Not delivered" : "Checking delivery")
+          : item.state === "queued" && (item.edit_hold || !row.current) ? null : deliveryLabel[item.state];
         return <article key={item.id} className="history-message is-user history-outgoing-reply" data-status={item.state}>
           <div className="history-outgoing-body">
             <OutgoingBubble uploadSessionId={session.id} text={item.text} attachments={row.attachments?.[item.id]} onDismiss={client.canDismiss(row, item) ? () => { void client.dismiss(row.target, item.id).catch(() => {}); } : undefined} />
@@ -123,6 +133,14 @@ export function SharedOutgoingReplies({ session, messages = [] }: {
                 <button type="button" className="btn ghost" onClick={() => void client.actOnRefused(session, row.target, item, "discard_refused")}>Discard</button>
                 {row.current
                   ? <button type="button" className="btn ghost" onClick={() => void client.actOnRefused(session, row.target, item, "retry_refused")}>Retry</button> : null}
+              </div>
+            </> : null}
+            {unresolved ? <>
+              <p role="alert" className="history-outgoing-note">{unresolved === "not_delivered"
+                ? "This reply did not reach the session."
+                : "Salon is checking whether this reply arrived. Resending now may send it twice."}</p>
+              <div className="history-outgoing-actions">
+                <button type="button" className="btn ghost" onClick={() => void client.resend(session, row.target, item, messages)}>Resend</button>
               </div>
             </> : null}
             {item.edit_hold ? <p role="alert" className="history-outgoing-note">This older message was paused before the update and has not been sent.</p> : null}
