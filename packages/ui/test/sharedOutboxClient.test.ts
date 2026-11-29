@@ -118,6 +118,11 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
       const { SharedOutgoingReplies } = await ssr.loadModule<typeof import("../src/SharedOutgoingReplies.tsx")>("/src/SharedOutgoingReplies.tsx");
       await act(async () => root.render(createElement(SharedOutgoingReplies, { session: shown, messages }))); await settle();
     },
+    async showConversation(messages: readonly HistoryMessage[]) {
+      const { HistoryConversationView } = await ssr.loadModule<typeof import("../src/HistoryConversation.tsx")>("/src/HistoryConversation.tsx");
+      const conversation = { session: { machine: session.machine, id: session.id }, messages, latestMessagePaging: true, loading: false, viewportRef: { current: null } };
+      await act(async () => root.render(createElement(HistoryConversationView, { conversation: conversation as never, uploadSessionId: session.id, onJumpToLatest() {} }))); await settle();
+    },
     async showFailedComposer() {
       await act(async () => root.render(createElement(ConversationComposer, {
         session: { ...session, turn_state: { ...session.turn_state!, phase: "idle", revision: 2,
@@ -1233,5 +1238,31 @@ for (const [label, changes] of [
     const proof = h.client.submittedProof(row, [{ id: "ineligible-turn", role: "user", text: "Provider projection",
       prompt_request: { request_id: "request-a", session_id: session.id, session_incarnation: "inc-1", outbox_intent_id: "local-intent" }, ...changes }]);
     assert.equal(proof["local-intent"], undefined, "only ordinary user turns can hand over an admission");
+  } finally { await h.close(); }
+});
+
+test("#784 a delivered image-only Claude reply keeps its original filename after delivery and reload", async () => {
+  const factory = new IDBFactory();
+  const claude = { ...session, agent: "claude" as const, provider_resume: { provider: "claude" as const, session_id: "fixture-thread" } };
+  const path = `/fixture/sessions/${session.id}/attachments/stored.png`;
+  let h = await fixture(factory, false, claude);
+  try {
+    const id = await h.client.enqueue(claude, `'${path}'`, [{ path, original_name: "Review chart.png" }]);
+    await h.client.sync(h.target); await h.client.sync(h.target);
+    const requestId = crypto.randomUUID(), queued = h.snapshot();
+    h.server({ ...queued, revision: queued.revision + 1, items: queued.items.map(item => ({ ...item, state: "submitted", request_id: requestId,
+      receipt: { request_id: requestId, session_id: session.id, session_incarnation: "inc-1", outcome: "submitted", code: null } })) });
+    await act(async () => { await h.client.sync(h.target); });
+    // Claude's transcript carries the image but not its name.
+    const turn = { id: "delivered-turn", role: "user" as const, text: `'${path}'`,
+      images: [{ id: "a".repeat(16) + ".0.0." + "b".repeat(32), origin: "user_attachment" as const }],
+      prompt_request: { request_id: requestId, session_id: session.id, session_incarnation: "inc-1", outbox_intent_id: id } };
+    await h.showReplies(claude, [turn]);
+    assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 0, "the transcript turn replaces the pending row");
+    await h.showConversation([turn]);
+    assert.equal(h.container.querySelector(".history-image-label")?.textContent, "Review chart.png");
+    await h.close(); h = await fixture(factory, false, claude); h.online(false); await h.client.ready;
+    await h.showConversation([turn]);
+    assert.equal(h.container.querySelector(".history-image-label")?.textContent, "Review chart.png", "the name survives a reload");
   } finally { await h.close(); }
 });

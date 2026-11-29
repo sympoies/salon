@@ -46,7 +46,7 @@ test("composer attachments preserve the delivered text and restore as chips", as
     name: "saved-draft-api", enforce: "pre",
     resolveId(id, importer) { if (importer?.includes("/src/ConversationComposer.tsx") && id === "./api.ts") return "\0saved-api"; if (importer?.includes("/src/ConversationComposer.tsx") && id === "./sharedOutboxClient.ts") return "\0composer-shared"; },
     load(id) {
-      if (id === "\0composer-shared") return `const client={targets:()=>[],outgoingItems:()=>[],enqueue:async(_session,text,attachments)=>{window.calls.push({text,attachments})}};export const useSharedOutbox=()=>client;export const usesSharedOutbox=()=>true;`;
+      if (id === "\0composer-shared") return `const client={targets:()=>[],outgoingItems:()=>[],enqueue:async(_session,text,attachments)=>{window.calls.push({text,attachments})}};export const useSharedOutbox=()=>client;export const usesSharedOutbox=()=>true;export const useSentAttachmentName=()=>()=>undefined;`;
       if (id === "\0saved-api") return `export * from "/src/api.ts?saved-original";
         export const uploadAttachment=async(_machine,id,file)=>{return {ok:true,path:'/state/sessions/'+id+'/attachments/'+file.name,original_name:file.name,bytes:file.size}};
         export const fetchSavedDrafts=async()=>[{draft_id:'draft-1',saved_at:'2026-11-01T12:00:00Z',bytes:12}];
