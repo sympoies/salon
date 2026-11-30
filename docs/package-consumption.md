@@ -108,7 +108,7 @@ The [source manifest](core-source-manifest.json) records baseline hashes and fin
 retained local adaptations across package metadata, owner command entrypoints, and existing
 license/comment/EOF adjustments. It records implementation input/final hashes for the image-toolbar
 files and preserves the original reviewed snapshot and completed downstream distribution-test
-transfer. The three package metadata adaptation hashes reflect the final 0.1.113 versions.
+transfer. The three package metadata adaptation hashes reflect the final 0.1.114 versions.
 The manifest also retains the upstream hashes and historical/input identities.
 
 No upstream Git history, private composition or environment files are imported.
@@ -214,7 +214,23 @@ continues to expire after ten minutes, as do windows without the opt-in.
 ## Publish and consume the public SDK
 
 Publication is reserved for the authorized publisher after designated review and merge. The
-checked-in SDK version is `0.1.113`. The publisher creates a GitHub prerelease with `latest=false`.
+checked-in SDK version is `0.1.114`. The publisher creates a GitHub prerelease with `latest=false`.
+
+### Changes retained in SDK 0.1.114
+
+Shared replies with an unknown delivery outcome show Checking delivery first. If a
+session remains idle for about 30 seconds without a matching reply, the reply shows
+Not delivered and offers a single Resend. A delivered reply is never marked Not
+delivered (#783).
+
+Delivered image-only replies retain their original filename, including after restart
+and when a document precedes the image (#786).
+
+Replies queued mid-turn can be reconciled against older history pages. The client
+searches pages sequentially within a per-search budget and keeps unknown replies on
+Checking delivery without Resend while the search is incomplete. If the page limit
+or three failed reads end the search, the reply remains in that state until the pane
+is reopened (#790).
 
 ### Changes retained in SDK 0.1.113
 
