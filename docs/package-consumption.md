@@ -108,7 +108,7 @@ The [source manifest](core-source-manifest.json) records baseline hashes and fin
 retained local adaptations across package metadata, owner command entrypoints, and existing
 license/comment/EOF adjustments. It records implementation input/final hashes for the image-toolbar
 files and preserves the original reviewed snapshot and completed downstream distribution-test
-transfer. The three package metadata adaptation hashes reflect the final 0.1.114 versions.
+transfer. The three package metadata adaptation hashes reflect the final 0.1.115 versions.
 The manifest also retains the upstream hashes and historical/input identities.
 
 No upstream Git history, private composition or environment files are imported.
@@ -214,7 +214,23 @@ continues to expire after ten minutes, as do windows without the opt-in.
 ## Publish and consume the public SDK
 
 Publication is reserved for the authorized publisher after designated review and merge. The
-checked-in SDK version is `0.1.114`. The publisher creates a GitHub prerelease with `latest=false`.
+checked-in SDK version is `0.1.115`. The publisher creates a GitHub prerelease with `latest=false`.
+
+### Changes retained in SDK 0.1.115
+
+Refreshing a conversation rebuilds this device's cached history pages and repeats
+its delivery proof. Confirmed submitted or delivered echoes are retired, while
+unconfirmed replies remain. Previous history stays visible while fresh history
+loads or after it fails; unknown replies stay on Checking delivery without Resend
+until fresh history is available. Other devices, the server outbox, the session,
+the keyboard shortcut and terminal reconnect are unchanged (#793).
+
+The read-only `GET /api/coordination/board/service/v1` route is available to
+explicitly granted services. The optional `boardServiceGrants` principal field
+specifies a service id, exact generation, source machines, owners and machines.
+Grants are refused by default and on root and managed principals. Lineage
+references outside the grant are null. Existing routes are unchanged. Older edges
+reject the new field at startup; remove it before rolling back (#795).
 
 ### Changes retained in SDK 0.1.114
 
