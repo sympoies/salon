@@ -1850,3 +1850,62 @@ test("Refresh leaves another session's loaded history alone", async () => {
   assert.match(b.textContent ?? "", /second older/);
   assert.equal(reads.filter(read => read.startsWith("second:")).length, before);
 });
+
+test("Refresh keeps an unknown reply checking while history is pending or failed", async () => {
+  const mounted = installDom(); cleanups.push(mounted.cleanup);
+  const pending = deferred<HistoryMessagesResponse>();
+  const neverOlder = deferred<HistoryMessagesResponse>();
+  const fixture: Plugin = {
+    name: "refresh-unknown-outbox", enforce: "pre",
+    resolveId(source) { return source.endsWith("sharedOutboxClient.ts") ? "\0refresh-unknown-outbox" : null; },
+    load(id) { if (id === "\0refresh-unknown-outbox") return `
+      const item = { id: "unknown", state: "unknown", text: "Unconfirmed reply", created_at: Date.now() - 600000 };
+      const row = { key: "row", target: { incarnation: "inc-1" }, admissions: [], items: [item] };
+      const client = { targets: () => [row], retainedEdits: () => [], outgoingItems: row => row.items,
+        isDismissed: () => false, submittedProof: () => ({}), unknownOutcome: () => "not_delivered",
+        confirmSubmitted: async () => {}, error: () => undefined, canDismiss: () => false,
+        refreshConversation: async () => {}, resend: async () => { globalThis.__refreshResends++; } };
+      export const sharedOutboxClient = () => client;
+      export const useSharedOutbox = () => client;
+      export const usesSharedOutbox = () => true;
+      export const useSentAttachmentName = () => () => undefined;
+    `; },
+  };
+  const ssr = createUiSsrHarness([fixture, conversationApiMockPlugin()]); cleanups.push(ssr.close);
+  Reflect.set(globalThis, "__refreshResends", 0);
+  cleanups.push(() => { Reflect.deleteProperty(globalThis, "__refreshResends"); });
+  let latestReads = 0;
+  globalThis.__agentConsoleConversationApiMock = {
+    listHistorySessions: async () => ({ ok: true, truncated: false, latestMessagePaging: true, sessions: [historyEntry()] }),
+    listHistoryMessages: async (_machine, _id, options) => options?.direction === "older" ? neverOlder.promise
+      : ++latestReads === 1 ? { ok: true, messages: [{ id: "latest", role: "assistant", text: "Recent", timestamp: new Date().toISOString() }], olderCursor: "older" }
+        : pending.promise,
+  };
+  const { LiveConversationPanel } = await loadPanel(ssr);
+  await act(async () => { mounted.root.render(createElement(LiveConversationPanel, { session: liveSession({ session_incarnation: "inc-1" }), onClose() {} })); await flush(); });
+  const resends = () => [...mounted.container.querySelectorAll("button")].filter(button => button.textContent === "Resend");
+  assert.equal(resends().length, 0, "older history is being checked");
+  await act(async () => { findButton(mounted.container, "Refresh conversation").click(); await flush(); });
+  assert.equal(resends().length, 0, "a pending refresh cannot offer Resend");
+  await act(async () => { pending.resolve({ ok: false, messages: [], error: "History unavailable" }); await flush(); });
+  assert.equal(resends().length, 0, "a failed refresh cannot offer Resend");
+  assert.equal(Reflect.get(globalThis, "__refreshResends"), 0, "no second admission was made");
+});
+
+test("a failed manual Refresh keeps the previous conversation visible", async () => {
+  const mounted = installDom(); cleanups.push(mounted.cleanup);
+  const ssr = createUiSsrHarness([conversationApiMockPlugin()]); cleanups.push(ssr.close);
+  let reads = 0;
+  globalThis.__agentConsoleConversationApiMock = {
+    listHistorySessions: async () => ({ ok: true, truncated: false, latestMessagePaging: true, sessions: [historyEntry()] }),
+    listHistoryMessages: async () => ++reads === 1
+      ? { ok: true, messages: [{ id: "previous", role: "assistant", text: "Previous conversation" }] }
+      : { ok: false, messages: [], error: "History unavailable" },
+  };
+  const { LiveConversationPanel } = await loadPanel(ssr);
+  await act(async () => { mounted.root.render(createElement(LiveConversationPanel, { session: liveSession(), onClose() {} })); await flush(); });
+  assert.match(mounted.container.textContent ?? "", /Previous conversation/);
+  await act(async () => { findButton(mounted.container, "Refresh conversation").click(); await flush(); });
+  assert.match(mounted.container.textContent ?? "", /History unavailable/);
+  assert.match(mounted.container.textContent ?? "", /Previous conversation/);
+});

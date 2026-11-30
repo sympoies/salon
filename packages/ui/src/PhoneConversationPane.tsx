@@ -61,7 +61,7 @@ export function PhoneConversationPane({ session, machineReachable, active = true
   useEffect(() => {
     refreshRef.current = historySession ? () => {
       setProofGeneration(value => value + 1);
-      void openConversation(historySession, latestMessagePaging);
+      void openConversation(historySession, latestMessagePaging, true);
       void sharedOutboxClient().refreshConversation(session);
     } : null;
     return () => { refreshRef.current = null; };
@@ -82,7 +82,7 @@ export function PhoneConversationPane({ session, machineReachable, active = true
     },
   } : {};
 
-  const outgoing = <><OutgoingReplies session={session} messages={conversation.messages} /><SharedOutgoingReplies key={proofGeneration} session={session} messages={conversation.messages} older={conversation.session ? { machine: conversation.session.machine, historyId: conversation.session.id, cursor: conversation.olderCursor } : undefined} /></>;
+  const outgoing = <><OutgoingReplies session={session} messages={conversation.messages} /><SharedOutgoingReplies key={proofGeneration} historyPending={proofGeneration > 0 && !conversation.messagesLoaded} session={session} messages={conversation.messages} older={conversation.session ? { machine: conversation.session.machine, historyId: conversation.session.id, cursor: conversation.olderCursor } : undefined} /></>;
   return (
     // A double-click selects history text; it never toggles the focused session.
     <div className="phone-conversation-pane" onDoubleClick={(event) => event.stopPropagation()}>

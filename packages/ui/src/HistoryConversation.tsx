@@ -72,7 +72,7 @@ export interface HistoryConversation {
   readonly messagePageCursors: readonly (string | undefined)[];
   readonly loading: boolean;
   readonly viewportRef: RefObject<HTMLDivElement | null>;
-  readonly open: (session: HistorySession, latestMessagePaging: boolean) => Promise<void>;
+  readonly open: (session: HistorySession, latestMessagePaging: boolean, preserveUntilLoaded?: boolean) => Promise<void>;
   readonly reset: () => void;
   readonly loadOlder: () => Promise<void>;
   readonly loadPage: (
@@ -163,10 +163,11 @@ export function useHistoryConversation(onError: (message: string | undefined) =>
     setMessagePageCursors([undefined]);
   }, []);
 
-  const open = useCallback(async (target: HistorySession, latestPaging: boolean) => {
+  const open = useCallback(async (target: HistorySession, latestPaging: boolean, preserveUntilLoaded = false) => {
     setSession(target);
     setLatestMessagePaging(latestPaging);
-    clear();
+    if (preserveUntilLoaded) setMessagesLoaded(false);
+    else clear();
     onError(undefined);
     const result = await fetchMessages(target, latestPaging ? { direction: "latest" } : {});
     if (!result) return;
@@ -175,6 +176,7 @@ export function useHistoryConversation(onError: (message: string | undefined) =>
       onError(result.error ?? "Conversation could not be loaded");
       return;
     }
+    if (preserveUntilLoaded) clear();
     if (latestPaging) scrollAdjustmentRef.current = { kind: "bottom" };
     setMessagesLoaded(true);
     setMessages(boundHistoryMessages(result.messages, HISTORY_PAGE_SIZE));

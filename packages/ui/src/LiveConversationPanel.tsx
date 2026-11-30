@@ -84,7 +84,7 @@ export function LiveConversationPanel({ session, onClose, machineReachable = tru
       const current = refreshRef.current;
       if (current.session) {
         setProofGeneration(value => value + 1);
-        await Promise.all([current.open(current.session, current.latestMessagePaging), sharedOutboxClient().refreshConversation(session)]);
+        await Promise.all([current.open(current.session, current.latestMessagePaging, true), sharedOutboxClient().refreshConversation(session)]);
       }
     } finally {
       refreshingRef.current = false;
@@ -99,7 +99,7 @@ export function LiveConversationPanel({ session, onClose, machineReachable = tru
 
   useShortcutClose("conversation", close);
 
-  const outgoing = <><OutgoingReplies session={session} messages={conversation.messages} /><SharedOutgoingReplies key={proofGeneration} session={session} messages={conversation.messages} older={conversation.session ? { machine: conversation.session.machine, historyId: conversation.session.id, cursor: conversation.olderCursor } : undefined} /></>;
+  const outgoing = <><OutgoingReplies session={session} messages={conversation.messages} /><SharedOutgoingReplies key={proofGeneration} historyPending={proofGeneration > 0 && !conversation.messagesLoaded} session={session} messages={conversation.messages} older={conversation.session ? { machine: conversation.session.machine, historyId: conversation.session.id, cursor: conversation.olderCursor } : undefined} /></>;
   return (
     <div ref={panelRef} hidden={voiceOpen}>
     <Modal
