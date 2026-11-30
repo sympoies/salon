@@ -1643,9 +1643,85 @@ test("#785 a consumed reply with an unknown receipt is never Not delivered", asy
     await h.client.sync(h.target);
     h.historyPages.set("c1", { messages: [consumed785(createdAt, sent)] });
     const idle = { ...claudeSession, turn_state: { ...claudeSession.turn_state!, phase: "idle" as const, phase_changed_at: new Date(createdAt + 60_000).toISOString() } };
-    await h.showReplies(idle, window785(createdAt), { ...older785, cursor: "c1" });
+    const restore = advanceClock(AFTER_GRACE_MS);
+    try {
+      await h.showReplies(idle, window785(createdAt), { ...older785, cursor: "c1" });
+      await h.showReplies(idle, window785(createdAt), { ...older785, cursor: "c1" });
+    } finally { restore(); }
     assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 0);
     assert.ok(!h.container.textContent?.includes("Not delivered"));
+  } finally { await h.close(); }
+});
+
+const idle785 = (createdAt: number) => ({ ...claudeSession, turn_state: { ...claudeSession.turn_state!, phase: "idle" as const, phase_changed_at: new Date(createdAt + 60_000).toISOString() } });
+const earlier785 = (createdAt: number): HistoryMessage => ({ id: "earlier", role: "assistant", text: "Working", timestamp: new Date(createdAt - 20_000).toISOString() });
+const buttonLabels785 = (h: Awaited<ReturnType<typeof fixture>>) => [...h.container.querySelectorAll("button")].map(node => node.textContent);
+
+test("#785 an unknown reply stays on Checking delivery without Resend while the older search has not ended", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const id = crypto.randomUUID(), createdAt = Date.now() - 1_800_000;
+    await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, "consumed in the gap", "unknown", createdAt)] });
+    await h.client.sync(h.target);
+    // No page is registered for the cursor, so every older read fails.
+    await h.showReplies(idle785(createdAt), window785(createdAt), { ...older785, cursor: "missing" });
+    const restore = advanceClock(AFTER_GRACE_MS);
+    try {
+      await h.showReplies(idle785(createdAt), window785(createdAt), { ...older785, cursor: "missing" });
+    } finally { restore(); }
+    assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Checking delivery");
+    assert.ok(!h.container.textContent?.includes("Not delivered"));
+    assert.ok(!buttonLabels785(h).includes("Resend"), "no Resend while the search is incomplete");
+    assert.equal(h.admissions.length, 0);
+  } finally { await h.close(); }
+});
+
+test("#785 once the older search reaches before an unknown reply with no match, Not delivered and one Resend follow", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const id = crypto.randomUUID(), createdAt = Date.now() - 1_800_000, sent = "lost during compaction";
+    await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, sent, "unknown", createdAt)] });
+    await h.client.sync(h.target);
+    h.historyPages.set("c1", { messages: [earlier785(createdAt)] });
+    await h.showReplies(idle785(createdAt), window785(createdAt), { ...older785, cursor: "c1" });
+    const restore = advanceClock(AFTER_GRACE_MS);
+    try {
+      await h.showReplies(idle785(createdAt), window785(createdAt), { ...older785, cursor: "c1" });
+      assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Not delivered");
+      await act(async () => { buttonLabels785(h); [...h.container.querySelectorAll("button")].find(node => node.textContent === "Resend")!.click(); }); await h.settle();
+    } finally { restore(); }
+    assert.equal(h.admissions.length, 1, "one new request after the search ended");
+    assert.equal(h.admissions[0]!.text, sent);
+  } finally { await h.close(); }
+});
+
+test("#785 the page budget is per search, not per cursor value", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const id = crypto.randomUUID(), createdAt = Date.now() - 1_800_000;
+    await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, "never read", "submitted", createdAt)] });
+    await h.client.sync(h.target);
+    // Every page is later than the reply and points at another page, so the search never ends.
+    for (const root of ["a", "b"]) for (let index = 0; index < 30; index++) h.historyPages.set(`${root}${index}`, {
+      messages: [{ id: `${root}-${index}`, role: "assistant", text: "Working", timestamp: new Date(createdAt + 60_000 - index).toISOString() }], older_cursor: `${root}${index + 1}` });
+    await h.showReplies(claudeSession, window785(createdAt), { ...older785, cursor: "a0" });
+    await h.showReplies(claudeSession, window785(createdAt), { ...older785, cursor: "b0" });
+    assert.ok(h.historyReads.length <= 10, `at most ten reads while the search is unfinished, saw ${h.historyReads.length}`);
+  } finally { await h.close(); }
+});
+
+test("#785 identical replies keep transcript order: the older turn proves the earlier reply only", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const first = crypto.randomUUID(), second = crypto.randomUUID(), createdAt = Date.now() - 1_800_000, sent = "same words";
+    await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(first, sent, "submitted", createdAt), sharedItem(second, sent, "submitted", createdAt + 120_000)] });
+    await h.client.sync(h.target);
+    h.historyPages.set("c1", { messages: [consumed785(createdAt, sent)] });
+    await h.showReplies(claudeSession, window785(createdAt + 100_000), { ...older785, cursor: "c1" });
+    const bubbles = [...h.container.querySelectorAll(".history-outgoing-reply")];
+    assert.equal(bubbles.length, 1, "the later identical reply is not proven by the earlier turn");
+    assert.ok(h.client.state(h.target).submittedProofs?.[first]?.startsWith("consumed"), "the older turn proves the earlier reply");
+    assert.equal(h.client.state(h.target).submittedProofs?.[second], undefined);
   } finally { await h.close(); }
 });
 

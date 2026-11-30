@@ -39,21 +39,29 @@ function refusalReason(item: SharedOutboxItem): string {
 }
 
 /** Local echoes are immutable once sent. Provider receipts stay internal. */
-/** The newest history page can start after a reply Claude consumed mid-turn; stop paging back after this many pages. */
+/** One search for a consumed reply reads at most this many older pages, however often the conversation's cursor moves. */
 const OLDER_PROOF_PAGES = 10;
+/** A failed older read is retried after a growing pause, this many times. */
+const OLDER_READ_ATTEMPTS = 3;
 
 /** Where older history pages start: the conversation's own older cursor. */
 export interface OlderHistory { readonly machine: string; readonly historyId: string; readonly cursor: string | undefined }
+
+interface OlderSearch { readonly key: string; readonly root: string | undefined; readonly messages: readonly HistoryMessage[]; readonly cursor: string | undefined; readonly pages: number; readonly failures: number }
 
 export function SharedOutgoingReplies({ session, messages: loaded = [], older }: {
   readonly session: Session;
   readonly messages?: readonly HistoryMessage[];
   readonly older?: OlderHistory;
 }) {
-  // Older pages read only to prove replies; the visible conversation is unchanged (#785).
-  const olderKey = older ? `${older.machine}/${older.historyId}/${older.cursor ?? ""}` : "";
-  const [extra, setExtra] = useState<{ key: string; messages: readonly HistoryMessage[]; cursor: string | undefined; pages: number }>({ key: "", messages: [], cursor: undefined, pages: 0 });
-  const paged = extra.key === olderKey ? extra : { key: olderKey, messages: [], cursor: older?.cursor, pages: 0 };
+  // Older pages are read only to prove replies; the visible conversation is unchanged (#785).
+  // The cursor is a boundary in the transcript and moves as the newest page moves, so a new
+  // cursor restarts the search from it (the rows read so far no longer touch the loaded page)
+  // while the page budget carries on until a search ends.
+  const conversationKey = older ? `${older.machine}/${older.historyId}` : "";
+  const [extra, setExtra] = useState<OlderSearch>({ key: "", root: undefined, messages: [], cursor: undefined, pages: 0, failures: 0 });
+  const paged: OlderSearch = extra.key !== conversationKey ? { key: conversationKey, root: older?.cursor, messages: [], cursor: older?.cursor, pages: 0, failures: 0 }
+    : extra.root !== older?.cursor ? { ...extra, root: older?.cursor, messages: [], cursor: older?.cursor, failures: 0 } : extra;
   const messages = useMemo(() => {
     const held = new Set(loaded.map(message => message.id));
     return paged.messages.length ? [...paged.messages.filter(message => !held.has(message.id)), ...loaded] : loaded;
@@ -85,30 +93,36 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older }:
       // Transcript proof outranks an unsent or uncertain row, so no Retry can duplicate it (#181).
       && !Object.hasOwn(proven, item.id)) };
   });
+  // A reply no loaded page can prove needs history back to its admission time. Until that search
+  // ends (a page reaches before the reply, or no older page remains), nothing is known about it.
+  const pendingSince = visibleRows.reduce((oldest, row) => row.current
+    ? row.items.reduce((at, item) => ["submitted", "unknown", "refused"].includes(item.state) ? Math.min(at, item.created_at) : at, oldest) : oldest, Infinity);
+  const earliestOf = (rows: readonly HistoryMessage[]) => rows.reduce((at, message) => Math.min(at, Date.parse(message.timestamp ?? "") || Infinity), Infinity);
+  const searching = older !== undefined && paged.cursor !== undefined && pendingSince !== Infinity
+    && earliestOf(messages) > pendingSince - TRANSCRIPT_CLOCK_SKEW_MS;
+  const canRead = searching && paged.pages < OLDER_PROOF_PAGES && paged.failures < OLDER_READ_ATTEMPTS;
+  useEffect(() => {
+    if (!canRead || !older) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      void listHistoryMessages(older.machine, older.historyId, { direction: "older", cursor: paged.cursor }, controller.signal).then(result => {
+        if (controller.signal.aborted) return;
+        if (!result.ok) { setExtra({ ...paged, failures: paged.failures + 1 }); return; }
+        const rows = [...result.messages, ...paged.messages];
+        const reached = earliestOf([...rows, ...loaded]) <= pendingSince - TRANSCRIPT_CLOCK_SKEW_MS;
+        setExtra({ ...paged, messages: rows, cursor: result.olderCursor, pages: reached ? 0 : paged.pages + 1, failures: 0 });
+      }).catch(() => {});
+    }, paged.failures * 3000);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [canRead, conversationKey, paged.root, paged.cursor, paged.pages, paged.failures]);
   // The grace for an unresolved reply ends with the clock, not with new data.
   const [, tick] = useState(0);
-  const checking = visibleRows.some(row => row.current && row.items.some(item => item.state === "unknown" && client.unknownOutcome(session, item) === "checking"));
+  const checking = visibleRows.some(row => row.current && row.items.some(item => item.state === "unknown")) && (searching || visibleRows.some(row => row.current && row.items.some(item => item.state === "unknown" && client.unknownOutcome(session, item) === "checking")));
   useEffect(() => {
     if (!checking) return;
     const timer = setInterval(() => tick(value => value + 1), 1000);
     return () => clearInterval(timer);
   }, [checking]);
-  // A reply no loaded page can prove needs history back to its admission time.
-  const pendingSince = visibleRows.reduce((oldest, row) => row.current
-    ? row.items.reduce((at, item) => ["submitted", "unknown", "refused"].includes(item.state) ? Math.min(at, item.created_at) : at, oldest) : oldest, Infinity);
-  const earliest = messages.reduce((at, message) => Math.min(at, Date.parse(message.timestamp ?? "") || Infinity), Infinity);
-  const needsOlder = older !== undefined && paged.cursor !== undefined && paged.pages < OLDER_PROOF_PAGES
-    && pendingSince !== Infinity && earliest > pendingSince - TRANSCRIPT_CLOCK_SKEW_MS;
-  useEffect(() => {
-    if (!needsOlder || !older) return;
-    const controller = new AbortController();
-    void listHistoryMessages(older.machine, older.historyId, { direction: "older", cursor: paged.cursor }, controller.signal).then(result => {
-      if (controller.signal.aborted) return;
-      setExtra({ key: olderKey, messages: result.ok ? [...result.messages, ...paged.messages] : paged.messages,
-        cursor: result.ok ? result.olderCursor : undefined, pages: paged.pages + 1 });
-    }).catch(() => {});
-    return () => controller.abort();
-  }, [needsOlder, olderKey, paged.cursor, paged.pages]);
   useEffect(() => {
     for (const row of rows) if (row.target.incarnation === session.session_incarnation && messages.length) {
       void client.confirmSubmitted(row.target, messages).catch(() => {});
@@ -153,7 +167,8 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older }:
       </article>)}
       {row.items.map(item => {
         // Earlier held replies need their existing pause note instead of an in-flight label.
-        const unresolved = item.state === "unknown" && row.current ? client.unknownOutcome(session, item) : undefined;
+        // While the older search is unfinished the transcript has not been fully read, so an unknown reply is never Not delivered.
+        const unresolved = item.state === "unknown" && row.current ? (searching ? "checking" as const : client.unknownOutcome(session, item)) : undefined;
         const label = unresolved ? (unresolved === "not_delivered" ? "Not delivered" : "Checking delivery")
           : item.state === "queued" && (item.edit_hold || !row.current) ? null : deliveryLabel[item.state];
         return <article key={item.id} className="history-message is-user history-outgoing-reply" data-status={item.state}>
@@ -172,9 +187,9 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older }:
               <p role="alert" className="history-outgoing-note">{unresolved === "not_delivered"
                 ? "This reply did not reach the session."
                 : "Salon is checking whether this reply arrived. Resending now may send it twice."}</p>
-              <div className="history-outgoing-actions">
+              {searching ? null : <div className="history-outgoing-actions">
                 <button type="button" className="btn ghost" onClick={() => void client.resend(session, row.target, item, messages)}>Resend</button>
-              </div>
+              </div>}
             </> : null}
             {item.edit_hold ? <p role="alert" className="history-outgoing-note">This older message was paused before the update and has not been sent.</p> : null}
             {!row.current ? <p role="alert" className="history-outgoing-note">This message belongs to the previous session.</p> : null}
