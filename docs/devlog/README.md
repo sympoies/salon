@@ -6,5 +6,6 @@ Why / context and Evidence, with optional Links and Follow-ups.
 
 ## Months
 
+- [2026-12](2026-12.md)
 - [2026-11](2026-11.md)
 - [2026-10](2026-10.md)

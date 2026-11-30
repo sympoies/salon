@@ -27,6 +27,8 @@ export interface OutboxAdmission {
 }
 export const SHARED_OUTBOX_MAX_TEXT_BYTES = 16 * 1024;
 export const SHARED_OUTBOX_MAX_ITEMS = 256;
+export const CLAUDE_COMPACTION_IN_PROGRESS = "claude-compaction-in-progress";
+export const OUTBOX_COMPACTION_RETRY_EXHAUSTED = "outbox-compaction-retry-exhausted";
 export const SHARED_OUTBOX_MAX_HOLDS = 16;
 
 function record(value: unknown): Record<string, unknown> | null {

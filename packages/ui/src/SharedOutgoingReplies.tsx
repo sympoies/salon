@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { SharedOutboxItem, SharedOutboxState } from "@agent-console/shared/shared-outbox";
+import { CLAUDE_COMPACTION_IN_PROGRESS, OUTBOX_COMPACTION_RETRY_EXHAUSTED,
+  type SharedOutboxItem, type SharedOutboxState } from "@agent-console/shared/shared-outbox";
 import { AUTH_QUARANTINED_CODE } from "./authQuarantine.ts";
 import { listHistoryMessages } from "./api.ts";
 import { TRANSCRIPT_CLOCK_SKEW_MS } from "./conversationOutbox.ts";
@@ -10,6 +11,8 @@ import type { HistoryMessage, Session } from "./types.ts";
 
 function refusalReason(item: SharedOutboxItem): string {
   switch (item.error_code ?? item.receipt?.code) {
+    case OUTBOX_COMPACTION_RETRY_EXHAUSTED:
+      return "Claude was still compacting when Salon last tried. Use Resend to try again.";
     case "composer-not-empty":
       return "Terminal has a draft. Clear it in the terminal, then Retry.";
     case "composer-unobservable":
@@ -174,7 +177,12 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
         // Earlier held replies need their existing pause note instead of an in-flight label.
         // While the older search is unfinished the transcript has not been fully read, so an unknown reply is never Not delivered.
         const unresolved = item.state === "unknown" && row.current ? (searching ? "checking" as const : client.unknownOutcome(session, item)) : undefined;
-        const label = unresolved ? (unresolved === "not_delivered" ? "Not delivered" : "Checking delivery")
+        const waitingForCompaction = row.current && (item.state === "queued" || item.state === "sending")
+          && item.error_code === CLAUDE_COMPACTION_IN_PROGRESS;
+        const compactionRetryExhausted = item.state === "refused" && item.error_code === OUTBOX_COMPACTION_RETRY_EXHAUSTED;
+        const label = waitingForCompaction ? "Waiting for Claude to finish compacting"
+          : compactionRetryExhausted ? "Not delivered"
+          : unresolved ? (unresolved === "not_delivered" ? "Not delivered" : "Checking delivery")
           : item.state === "queued" && (item.edit_hold || !row.current) ? null : deliveryLabel[item.state];
         return <article key={item.id} className="history-message is-user history-outgoing-reply" data-status={item.state}>
           <div className="history-outgoing-body">
@@ -185,7 +193,7 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
               <div className="history-outgoing-actions">
                 <button type="button" className="btn ghost" onClick={() => void client.actOnRefused(session, row.target, item, "discard_refused")}>Discard</button>
                 {row.current
-                  ? <button type="button" className="btn ghost" onClick={() => void client.actOnRefused(session, row.target, item, "retry_refused")}>Retry</button> : null}
+                  ? <button type="button" className="btn ghost" onClick={() => void client.actOnRefused(session, row.target, item, "retry_refused")}>{compactionRetryExhausted ? "Resend" : "Retry"}</button> : null}
               </div>
             </> : null}
             {unresolved ? <>

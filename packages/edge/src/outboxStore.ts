@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { SHARED_OUTBOX_MAX_ITEMS,
+import { CLAUDE_COMPACTION_IN_PROGRESS, OUTBOX_COMPACTION_RETRY_EXHAUSTED, SHARED_OUTBOX_MAX_ITEMS,
   type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot } from "@agent-console/shared/shared-outbox";
 import type { EdgeOutboxInputKey, EdgeOutboxSource } from "./extensions.ts";
 import { normalizePromptReceipt, type PromptReceipt } from "@agent-console/shared/prompt-receipt";
@@ -74,6 +74,7 @@ interface ItemRow {
   credential_generation: string;
   device_id: string | null;
   next_attempt_at: number;
+  compaction_retry_until: number;
   native_handoff: number;
   value: string;
 }
@@ -82,6 +83,11 @@ const key = (target: OutboxTarget) => JSON.stringify([target.principalId, target
 const sqliteText = (value: string) => Buffer.from(value, "utf8").toString("utf8");
 const fingerprint = (text: string) => createHash("sha256").update(text).digest("hex");
 const STORE_MAX_ITEMS = 10_000;
+// agent-session v1.46.1 serve-prompt-v1 allows 60 s for compaction and
+// requires a client deadline greater than 65 s including acknowledgement.
+export const SHARED_PROMPT_SUBMIT_TIMEOUT_MS = 70_000;
+const COMPACTION_RETRY_DELAY_MS = 2_000;
+const COMPACTION_RETRY_WINDOW_MS = 150_000;
 const item = (row: ItemRow): SharedOutboxItem => JSON.parse(row.value) as SharedOutboxItem;
 // A reply may still reach the provider while it waits for native handoff or its
 // receipt is uncertain. Refused and migrated held rows are never dispatched.
@@ -149,6 +155,9 @@ export class OutboxStore {
         }
         if (!columns.some(column => column.name === "device_id")) {
           this.#db.exec("ALTER TABLE outbox_items ADD COLUMN device_id TEXT");
+        }
+        if (!columns.some(column => column.name === "compaction_retry_until")) {
+          this.#db.exec("ALTER TABLE outbox_items ADD COLUMN compaction_retry_until INTEGER NOT NULL DEFAULT 0");
         }
         const stops = this.#db.prepare("PRAGMA table_info(outbox_stop_operations)").all() as { name: string }[];
         for (const column of ["delegation_id", "caller_machine", "caller_session_id", "caller_incarnation"]) {
@@ -227,10 +236,10 @@ export class OutboxStore {
   #bump(target: OutboxTarget): void {
     this.#db.prepare("UPDATE outbox_targets SET revision=revision+1 WHERE scope=?").run(key(target));
   }
-  #write(target: OutboxTarget, value: SharedOutboxItem, nextAttemptAt = 0): SharedOutboxItem {
+  #write(target: OutboxTarget, value: SharedOutboxItem, nextAttemptAt = 0, compactionRetryUntil: number | null = null): SharedOutboxItem {
     const updated = { ...value, revision: value.revision + 1, updated_at: Date.now() };
-    this.#db.prepare("UPDATE outbox_items SET value=?,next_attempt_at=? WHERE scope=? AND id=?")
-      .run(JSON.stringify(updated), nextAttemptAt, key(target), value.id);
+    this.#db.prepare("UPDATE outbox_items SET value=?,next_attempt_at=?,compaction_retry_until=COALESCE(?,compaction_retry_until) WHERE scope=? AND id=?")
+      .run(JSON.stringify(updated), nextAttemptAt, compactionRetryUntil, key(target), value.id);
     this.#bump(target); return updated;
   }
   #lifecycleBlocked(target: OutboxTarget): boolean {
@@ -343,19 +352,35 @@ export class OutboxStore {
       }
       if (!credentialGeneration) throw new OutboxError("outbox-authorization-changed", 403);
       if (this.#lifecycleBlocked(target)) throw new OutboxError("outbox-lifecycle-pending", 409);
-      this.#db.prepare("UPDATE outbox_items SET credential_generation=?,device_id=?,native_handoff=1 WHERE scope=? AND id=?")
+      this.#db.prepare("UPDATE outbox_items SET credential_generation=?,device_id=?,native_handoff=1,compaction_retry_until=0 WHERE scope=? AND id=?")
         .run(credentialGeneration, deviceId, key(target), id);
       // Prior attempt receipts remain in outbox_attempts. Claim allocates a new
       // request ID; replaying this action with its old revision cannot resend.
       return this.#write(target, { ...current, state: "queued", request_id: null, receipt: null, error_code: null, edit_hold: null });
     });
   }
+  /** Expire waiting rows even when the daemon is unavailable to observe. */
+  expireCompactionRetries(now = Date.now()): void {
+    this.#transaction(() => {
+      const expired = this.#db.prepare(`SELECT items.value, targets.target
+        FROM outbox_items AS items JOIN outbox_targets AS targets USING (scope)
+        WHERE compaction_retry_until > 0 AND compaction_retry_until < ? AND json_extract(items.value,'$.state')='queued'`)
+        .all(now + SHARED_PROMPT_SUBMIT_TIMEOUT_MS) as { value: string; target: string }[];
+      for (const row of expired) {
+        const target = JSON.parse(row.target) as OutboxTarget;
+        const current = JSON.parse(row.value) as SharedOutboxItem;
+        this.#write(target, { ...current, state: "refused", error_code: OUTBOX_COMPACTION_RETRY_EXHAUSTED }, 0, 0);
+      }
+    });
+  }
   /** Caller authorizes this exact candidate after asynchronous daemon reads. Claim rechecks the transaction winner. */
-  candidate(target: OutboxTarget, _now = Date.now()): OutboxAttempt | undefined {
+  candidate(target: OutboxTarget, now = Date.now()): OutboxAttempt | undefined {
     const rows = this.#rows(target);
     // A distinct new intent never resolves or replays an earlier unknown.
     // Native admission owns processing order; old holds cannot pause new input.
-    const row = rows.find(row => row.native_handoff === 1 && item(row).state === "queued");
+    const row = rows.find(row => row.native_handoff === 1 && item(row).state === "queued"
+      && row.next_attempt_at <= now
+      && (!row.compaction_retry_until || now + SHARED_PROMPT_SUBMIT_TIMEOUT_MS <= row.compaction_retry_until));
     if (!row) return undefined;
     const value = item(row);
     if (this.#lifecycleBlocked(target)) return undefined;
@@ -368,24 +393,40 @@ export class OutboxStore {
     return this.#transaction(() => {
       const current = this.candidate(candidate.target, now);
       if (!current || current.item.id !== candidate.item.id || current.item.revision !== candidate.item.revision) return undefined;
+      // agent-session v1.46.1 replays a refused receipt for its original request
+      // ID. A confirmed no-paste refusal can retry the same intent with a new ID.
       const requestId = randomUUID();
       this.#db.prepare("INSERT INTO outbox_attempts(request_id,scope,intent_id,payload_hash) VALUES(?,?,?,?)")
         .run(requestId, key(current.target), current.item.id, fingerprint(JSON.stringify([current.item.text, false])));
-      return { ...current, item: this.#write(current.target, { ...current.item, state: "sending", request_id: requestId, receipt: null, error_code: null }) };
+      return { ...current, item: this.#write(current.target, { ...current.item, state: "sending", request_id: requestId, receipt: null }) };
     });
   }
-  settle(attempt: OutboxAttempt, value: unknown): void {
+  settle(attempt: OutboxAttempt, value: unknown, retryCompaction = false): void {
     this.#transaction(() => {
-      const current = this.get(attempt.target, attempt.item.id);
-      if (!current || !["sending", "unknown"].includes(current.state) || current.request_id !== attempt.item.request_id) return;
+      const row = this.#row(attempt.target, attempt.item.id);
+      if (!row) return;
+      const current = item(row);
+      if (!["sending", "unknown"].includes(current.state) || current.request_id !== attempt.item.request_id) return;
       const identity = { request_id: current.request_id!, session_id: attempt.target.sessionId, session_incarnation: attempt.target.incarnation };
       const receipt: PromptReceipt = normalizePromptReceipt(value, identity)
         ?? { ...identity, outcome: "unknown", code: "structured-prompt-outcome-unknown" };
       if (current.state === "unknown" && JSON.stringify(current.receipt) === JSON.stringify(receipt)) return;
       this.#db.prepare("UPDATE outbox_attempts SET receipt=? WHERE request_id=?").run(JSON.stringify(receipt), identity.request_id);
+      if (retryCompaction && receipt.outcome === "refused" && receipt.code === CLAUDE_COMPACTION_IN_PROGRESS) {
+        const now = Date.now();
+        // Keep a single budget from the first definite refusal, including across restarts.
+        const retryUntil = row.compaction_retry_until || now + COMPACTION_RETRY_WINDOW_MS;
+        const nextAttemptAt = now + COMPACTION_RETRY_DELAY_MS;
+        if (nextAttemptAt + SHARED_PROMPT_SUBMIT_TIMEOUT_MS <= retryUntil) {
+          this.#write(attempt.target, { ...current, state: "queued", receipt, error_code: receipt.code }, nextAttemptAt, retryUntil);
+        } else {
+          this.#write(attempt.target, { ...current, state: "refused", receipt, error_code: OUTBOX_COMPACTION_RETRY_EXHAUSTED }, 0, 0);
+        }
+        return;
+      }
       // Lookup can upgrade an unknown claim, never downgrade a terminal receipt.
-      this.#write(attempt.target, { ...current, state: receipt.outcome,
-        request_id: current.request_id, receipt, error_code: receipt.code });
+      const retryUntil = receipt.outcome === "unknown" ? null : 0;
+      this.#write(attempt.target, { ...current, state: receipt.outcome, receipt, error_code: receipt.code }, 0, retryUntil);
     });
   }
   refuse(attempt: OutboxAttempt, code: string): void {
