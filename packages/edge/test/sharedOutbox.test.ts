@@ -84,6 +84,7 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
   const statePath = join(directory, "state.sqlite");
   const state = { incarnation, sessionPresent: true, sessionsAvailable: true, provider: "codex", phase: "working", revision: 1, mode: "busy", posts: [] as Record<string, unknown>[],
     lookups: [] as string[], receipts: new Map<string, unknown>(), submitted: 0, lookup: "normal", observation: undefined as string | undefined, lookupWait: undefined as Promise<void> | undefined, postWait: undefined as Promise<void> | undefined };
+  const compactionKeys = new Set<string>();
   const daemon = createServer(async (req, res) => {
     res.setHeader("content-type", "application/json");
     if (req.url === "/sessions" && !state.sessionsAvailable) {
@@ -101,13 +102,18 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
       let text = ""; for await (const chunk of req) text += String(chunk);
       const body = JSON.parse(text) as Record<string, unknown>; state.posts.push(body);
       await state.postWait;
+      if (res.destroyed) return;
+      const requestId = String(body.request_id);
+      const compacting = state.mode === "compaction" || compactionKeys.has(requestId);
+      const code = compacting ? "claude-compaction-in-progress" : state.mode === "busy"
+        ? (state.observation ? "composer-unobservable" : "busy") : null;
       const receipt = { request_id: body.request_id, session_id: "session-a", session_incarnation: body.expected_session_incarnation,
-        outcome: state.mode === "busy" ? "refused" : state.mode.startsWith("command") ? "command_dispatched" : "submitted",
-        code: state.mode === "busy" ? (state.observation ? "composer-unobservable" : "busy") : null,
-        ...(state.observation ? { observation: state.observation } : {}) };
-      if (state.mode === "busy") {
-        state.receipts.set(String(body.request_id), receipt);
-        res.writeHead(409); return void res.end(JSON.stringify({ ok: false, error: { code: "busy", details: { receipt } } }));
+        outcome: code ? "refused" : state.mode.startsWith("command") ? "command_dispatched" : "submitted",
+        code, ...(state.observation ? { observation: state.observation } : {}) };
+      if (code) {
+        if (compacting) compactionKeys.add(requestId);
+        state.receipts.set(requestId, receipt);
+        res.writeHead(409); return void res.end(JSON.stringify({ ok: false, error: { code, details: { receipt } } }));
       }
       if (state.mode === "conflict") {
         res.writeHead(409); return void res.end(JSON.stringify({ ok: false, error: { code: "request-id-conflict" } }));
@@ -169,7 +175,7 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
     lifecycle: (suffix: string, method: string, body?: unknown) => fetch(`${base}/api/sessions/fixture/session-a${suffix}`,
       { method, headers: { cookie, origin: base, "content-type": "application/json" },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }) }),
-    advance: () => t.mock.timers.tick(6_000),
+    advance: (ms = 6_000) => t.mock.timers.tick(ms),
     otherCookie: () => loginCookie(base, "bob-secret"),
     restart: async (duringStop?: () => void) => {
       await stop(edge); duringStop?.(); edge = createEdgeServer(config, { outboxPollIntervalMs: 20 });
@@ -197,6 +203,85 @@ test("immediate native handoff forwards both working providers without an idle c
     await f.list();
     assert.equal(f.state.posts.length, 1, "restart must not repeat native handoff");
   });
+});
+
+test("compaction reply delivers when the daemon answers after 30 seconds", { timeout: 40_000 }, async t => {
+  const f = await fixture(t);
+  f.state.provider = "claude";
+  f.state.mode = "submitted";
+  let release!: () => void;
+  f.state.postWait = new Promise<void>(resolve => { release = resolve; });
+  try {
+    await f.admit();
+    await f.until(() => f.state.posts.length === 1);
+    await new Promise(resolve => setTimeout(resolve, 30_000));
+  } finally { release(); }
+  await f.until(async () => (await f.list()).items[0]?.state !== "sending");
+  assert.equal((await f.list()).items[0]?.state, "submitted");
+  assert.equal(f.state.posts.length, 1);
+  assert.equal(f.state.submitted, 1);
+  assert.deepEqual(f.state.lookups, [], "the delayed POST supplies the delivery receipt");
+});
+
+test("compaction reply survives two definite refusals and restart under one outbox key", async t => {
+  const f = await fixture(t);
+  f.state.provider = "claude";
+  f.state.mode = "compaction";
+  await f.admit();
+  const refusedAttempts: string[] = [];
+  for (let n = 0; n < 2; n++) {
+    await f.until(async () => (await f.list()).items[0]?.receipt?.code === "claude-compaction-in-progress"
+      && f.state.posts.length === n + 1);
+    const waiting = (await f.list()).items[0]!;
+    assert.equal(waiting.state, "queued");
+    assert.equal(waiting.error_code, "claude-compaction-in-progress");
+    assert.equal(waiting.id, "intent-a");
+    refusedAttempts.push(waiting.receipt!.request_id);
+    if (n === 0) {
+      await f.restart();
+      assert.equal((await f.request("/intent-a", "PUT", admission)).status, 200);
+      await f.list();
+      assert.equal(f.state.posts.length, 1, "restart and PUT replay must respect the retry delay");
+    } else {
+      f.state.mode = "submitted";
+    }
+    f.advance();
+  }
+  await f.until(async () => (await f.list()).items[0]?.state === "submitted");
+  assert.deepEqual((await f.list()).items.map(item => item.id), ["intent-a"]);
+  assert.equal(f.state.posts.length, 3);
+  assert.equal(new Set([...refusedAttempts, f.state.posts[2]?.request_id]).size, 3, "each daemon attempt has a fresh key");
+  assert.ok(f.state.posts.every(post => post.text === admission.text && post.expected_session_incarnation === incarnation));
+  assert.equal(f.state.submitted, 1);
+});
+
+test("compaction reply expires as definitely refused when retried and still waiting past the bound", async t => {
+  const f = await fixture(t);
+  f.state.provider = "claude";
+  f.state.mode = "compaction";
+  await f.admit();
+  await f.until(async () => (await f.list()).items[0]?.receipt?.code === "claude-compaction-in-progress");
+  assert.equal((await f.list()).items[0]?.state, "queued");
+  f.advance();
+  await f.until(async () => f.state.posts.length === 2 && (await f.list()).items[0]?.state === "queued");
+  f.state.sessionsAvailable = false;
+  f.advance(170_000);
+  await f.until(async () => (await f.list()).items[0]?.state === "refused");
+  const exhausted = (await f.list()).items[0]!;
+  assert.equal(exhausted.error_code, "outbox-compaction-retry-exhausted");
+  assert.equal(exhausted.receipt?.code, "claude-compaction-in-progress");
+  f.state.sessionsAvailable = true;
+  await f.restart();
+  assert.equal((await f.list()).items[0]?.state, "refused");
+  assert.equal(f.state.posts.length, 2);
+  assert.equal(f.state.submitted, 0);
+
+  f.state.mode = "submitted";
+  const action = { operation: "retry_refused", base_revision: exhausted.revision, expected_session_incarnation: incarnation };
+  assert.equal((await f.request("/intent-a", "PATCH", action)).status, 200);
+  await f.until(async () => (await f.list()).items[0]?.state === "submitted");
+  assert.equal(f.state.posts.length, 3);
+  assert.equal(f.state.submitted, 1);
 });
 
 test("immediate native handoff sends a distinct follow-up without resolving or replaying an earlier unknown", async t => {
@@ -328,7 +413,12 @@ test("a durable claim before POST survives restart as unknown and is never sent"
     const candidate = db.candidate(scope, Date.now() + 6_000)!;
     assert.ok(db.claim(candidate, Date.now() + 6_000)); db.close();
   });
-  f.advance(); await f.until(async () => (await f.list()).items[0]?.state === "unknown");
+  f.advance();
+  assert.equal((await f.list()).items[0]?.state, "sending");
+  f.advance(79_999);
+  assert.equal((await f.list()).items[0]?.state, "sending");
+  f.advance(1);
+  await f.until(async () => (await f.list()).items[0]?.state === "unknown");
   assert.equal(f.state.posts.length, 0); assert.ok(f.state.lookups.length > 0);
 });
 
@@ -364,6 +454,52 @@ test("a second edge process sharing the DB cannot POST an already claimed intent
   await f.admit(); f.advance();
   await f.until(async () => (await f.list()).items[0]?.state === "submitted");
   assert.equal(f.state.posts.length, 1); assert.equal(f.state.submitted, 1);
+});
+
+test("a second edge leaves a live compaction retry in flight", async t => {
+  const f = await fixture(t);
+  f.state.provider = "claude";
+  f.state.mode = "compaction";
+  await f.admit();
+  await f.until(async () => (await f.list()).items[0]?.state === "queued"
+    && (await f.list()).items[0]?.error_code === "claude-compaction-in-progress");
+
+  f.state.mode = "submitted";
+  let release!: () => void;
+  f.state.postWait = new Promise<void>(resolve => { release = resolve; });
+  try {
+    f.advance();
+    await f.until(() => f.state.posts.length === 2);
+    const activeRequestId = f.state.posts[1]!.request_id;
+    const scope = { principalId: "legacy", machine: "fixture", sessionId: "session-a", incarnation };
+    const generation = outboxCredentialGeneration(
+      { id: "legacy", token: f.config.clientToken, machines: ["fixture"], permissions: [] }, f.config.machines[0]!);
+    const store = new OutboxStore(f.statePath);
+    let probeRequestId: string;
+    try {
+      // Reconciliation visits the active retry before this known-unknown row.
+      // Its lookup proves the peer ran reconciliation without a timing sleep.
+      store.admit(scope, "recovery-probe", "Earlier uncertain reply", generation);
+      const probe = store.claim(store.candidate(scope)!)!;
+      store.settle(probe, null);
+      probeRequestId = probe.item.request_id!;
+    } finally { store.close(); }
+
+    const other = createEdgeServer(f.config, { outboxPollIntervalMs: 20 });
+    await listenOnLoopback(other);
+    try {
+      f.advance(30_000);
+      await f.until(() => f.state.lookups.includes(probeRequestId));
+      const retry = (await f.list()).items[0]!;
+      assert.equal(retry.state, "sending", "a peer cannot expose an unknown outcome while the POST is live");
+      assert.equal(retry.request_id, activeRequestId);
+      assert.ok(!f.state.lookups.includes(String(activeRequestId)), "the peer cannot reconcile the live attempt");
+    } finally { await stop(other); }
+  } finally { release(); }
+
+  await f.until(async () => (await f.list()).items[0]?.state === "submitted");
+  assert.equal(f.state.posts.length, 2);
+  assert.equal(f.state.submitted, 1);
 });
 
 test("changed machine credentials do not inherit queued submission", async t => {

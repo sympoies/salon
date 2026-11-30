@@ -830,6 +830,36 @@ for (const [code, expected] of [
   } finally { await h.close(); }
 });
 
+for (const state of ["queued", "sending", "refused"] as const) test(`compaction reply shows its ${state} delivery status`, async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const requestId = crypto.randomUUID();
+    const exhausted = state === "refused";
+    const item: SharedOutboxItem = {
+      id: "compacting-reply", text: "Wait for the context to compact", session_incarnation: "inc-1",
+      state, revision: 2, created_at: 1, updated_at: 2, request_id: requestId, edit_hold: null,
+      error_code: exhausted ? "outbox-compaction-retry-exhausted" : "claude-compaction-in-progress",
+      receipt: state === "sending" ? null : {
+        request_id: requestId, session_id: session.id, session_incarnation: "inc-1",
+        outcome: "refused", code: "claude-compaction-in-progress",
+      },
+    };
+    await h.ownServer({ revision: 2, items: [item], compose_holds: [] });
+    await h.client.sync(h.target);
+    await h.showReplies();
+    const reply = h.container.querySelector(`[data-status="${state}"]`)!;
+    assert.equal(reply.querySelector('[role="status"]')?.textContent, exhausted ? "Not delivered" : "Waiting for Claude to finish compacting");
+    const actions = [...reply.querySelectorAll("button")];
+    assert.deepEqual(actions.map(button => button.textContent), exhausted ? ["Discard", "Resend"] : []);
+    if (exhausted) {
+      await act(async () => actions[1]!.click());
+      await h.settle();
+      assert.deepEqual(h.patches, [{ operation: "retry_refused", base_revision: item.revision, expected_session_incarnation: "inc-1" }]);
+      assert.equal(h.admissions.length, 0, "Resend reuses the existing outbox key");
+    }
+  } finally { await h.close(); }
+});
+
 for (const current of [true, false]) test(`refused shared reply offers global Discard and ${current ? "Retry" : "no Retry for a prior incarnation"}`, async () => {
   const h = await fixture(new IDBFactory(), false);
   try {

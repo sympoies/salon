@@ -137,6 +137,11 @@ and **Sending** once the workspace accepts it. After handoff, Salon shows
 **Handed to the agent**. If Salon shows **Refused**, check the reason and use
 **Retry** after resolving it.
 
+**Waiting for Claude to finish compacting** means Claude was compacting during
+the last delivery attempt. Salon waits briefly and retries automatically for up
+to 170 seconds after the first refusal. If another attempt cannot fit in that
+window, the reply shows **Not delivered** and you can use **Resend** to try again.
+
 **Checking delivery** means Salon could not yet confirm delivery and is comparing
 the reply with the session transcript. You can use **Resend**, but the reply may
 then arrive twice.

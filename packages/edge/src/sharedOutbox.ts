@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { normalizePromptReceipt, type PromptReceipt } from "@agent-console/shared/prompt-receipt";
+import { CLAUDE_COMPACTION_IN_PROGRESS } from "@agent-console/shared/shared-outbox";
 import type { MachineConfig, PrincipalConfig } from "./config.ts";
 import { aggregateSessions, daemonFetch, type DaemonResult } from "./upstream.ts";
 import { OutboxStore, type ExtensionOutboxGrant, type OutboxAttempt, type OutboxTarget } from "./outboxStore.ts";
@@ -65,6 +66,7 @@ export class SharedOutboxDispatcher {
     this.#running = true;
     const { store, access } = this.#options;
     try {
+      store.expireCompactionRetries();
       // One observation per machine per round; every target still checks its
       // current ownership/generation again after each asynchronous boundary.
       const observations = new Map<string, Awaited<ReturnType<typeof aggregateSessions>>>();
@@ -111,15 +113,20 @@ export class SharedOutboxDispatcher {
         if (!attempt) continue;
         this.#active.add(attempt.item.request_id!);
         try {
+          const timeoutMs = attempt.submitDeadlineAt - Date.now();
+          if (timeoutMs <= 0) { store.settle(attempt, null); continue; }
           const result = await daemonFetch(current.machine, `/sessions/${encodeURIComponent(target.sessionId)}/prompt/v2`, {
-            method: "POST", body: { text: attempt.item.text, expected_session_incarnation: target.incarnation,
+            method: "POST", timeoutMs,
+            body: { text: attempt.item.text, expected_session_incarnation: target.incarnation,
               request_id: attempt.item.request_id, require_idle: false },
           });
           if (this.#stopped) return;
-          const errorCode = (result.body as { error?: { code?: unknown } } | undefined)?.error?.code;
+          const envelope = result.body as { ok?: unknown; error?: { code?: unknown } } | undefined;
+          const errorCode = envelope?.error?.code;
           if (result.status === 409 && errorCode === "request-id-conflict") store.refuse(attempt, "request-id-conflict");
           else if (result.status === 400 && errorCode === "invalid-json-body") store.refuse(attempt, "keyed-prompt-unsupported");
-          else store.settle(attempt, outboxReceipt(result, attempt, false));
+          else store.settle(attempt, outboxReceipt(result, attempt, false),
+            result.status === 409 && envelope?.ok === false && errorCode === CLAUDE_COMPACTION_IN_PROGRESS);
         } catch {
           if (!this.#stopped) store.settle(attempt, null);
         } finally { this.#active.delete(attempt.item.request_id!); }
@@ -184,7 +191,9 @@ export class SharedOutboxDispatcher {
           } catch { /* Missing/unavailable claims stay unknown, never replay. */ }
           if (this.#stopped) return;
           const current = access(target, "dispatch");
-          if (current && outboxCredentialGeneration(current.principal, current.machine) === generation && this.#credentialActive(attempt)) store.settle(attempt, receipt);
+          if (current && outboxCredentialGeneration(current.principal, current.machine) === generation && this.#credentialActive(attempt)) {
+            store.settle(attempt, receipt, true);
+          }
         }
       }
     } catch {
