@@ -171,7 +171,18 @@ export function providerReasonMessage(
   return provider.reason_code ? messages[provider.reason_code] ?? null : null;
 }
 
-export function providerUsageStatus(provider: ProviderUsage): string | null {
+const RATE_LIMIT_FRESH_USAGE_SECONDS = 15 * 60;
+
+export function isFreshRateLimitedUsage(provider: ProviderUsage, now: number): boolean {
+  return provider.ok && provider.stale && provider.retained === true && provider.windows.length > 0
+    && provider.reason_code === "rate_limited" && provider.updated_at !== null
+    && Number.isFinite(provider.updated_at) && Number.isFinite(now)
+    && now / 1000 - provider.updated_at >= 0
+    && now / 1000 - provider.updated_at <= RATE_LIMIT_FRESH_USAGE_SECONDS;
+}
+
+export function providerUsageStatus(provider: ProviderUsage, now: number): string | null {
+  if (isFreshRateLimitedUsage(provider, now)) return null;
   const reasonMessage = providerReasonMessage(provider);
   if (!provider.ok) {
     return reasonMessage ?? provider.error ?? "Unknown error. Usage unavailable for this provider";
@@ -304,9 +315,10 @@ export function providerUsagePresentation(provider: ProviderUsage, now: number):
   return {
     kind,
     compactStatus,
-    status: providerUsageStatus(provider),
+    status: providerUsageStatus(provider, now),
     freshness,
-    warn: kind === "expired" || kind === "unavailable" || provider.stale || retained || provider.reason_code !== null,
+    warn: !isFreshRateLimitedUsage(provider, now)
+      && (kind === "expired" || kind === "unavailable" || provider.stale || retained || provider.reason_code !== null),
     ...(retainedStatus ? { retainedStatus } : {}),
   };
 }
@@ -357,7 +369,10 @@ export function providerUsageAccessibleSummary(provider: ProviderUsage, now: num
       const label = compactAccessibleFragment(window.label, COMPACT_WINDOW_LABEL_LIMIT) || "Window";
       return `${label} ${value}`;
     }));
-    const state = compactReasonStatus(provider) ?? (provider.stale && !presentation.retainedStatus ? "Stale" : null);
+    const reason = isFreshRateLimitedUsage(provider, now)
+      ? null
+      : compactReasonStatus(provider);
+    const state = reason ?? (provider.stale && !presentation.retainedStatus ? "Stale" : null);
     if (state) {
       parts.push(state);
     }
