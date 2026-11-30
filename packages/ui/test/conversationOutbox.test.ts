@@ -2065,3 +2065,27 @@ test("per-browser multi-row composer refusal names recovery", async () => {
     assert.ok(h.container.textContent?.includes("The terminal input holds a multi-row draft, so this reply was not sent. Send or clear it in the terminal, then Retry."));
   } finally { await h.close(); }
 });
+
+test("Refresh proves a delivered echo and keeps an unconfirmed reply and another session's queue", async () => {
+  const h = await mount();
+  const at = Date.now() - 10_000;
+  try {
+    await h.render("working");
+    await seedLegacyEchoes(h, [
+      { id: "sent", requestId: "sent", text: "Delivered example", incarnation: "inc-1", state: "delivered", attemptedAt: at },
+      { id: "pending", requestId: "pending", text: "Pending example", incarnation: "inc-1", state: "queued", queuedAt: at },
+    ]);
+    const other = { ...h.session(), id: "other" };
+    const outbox = h.queueModule.conversationOutbox();
+    await outbox.enqueue(other, "Other session reply");
+    const otherBefore = JSON.stringify(outbox.items(other));
+    globalThis.__outboxTranscript = [];
+    await h.renderLivePanel();
+    assert.match(h.container.textContent ?? "", /Delivered example/);
+    globalThis.__outboxTranscript = [userTurn("sent-turn", "Delivered example", at + 1000)];
+    await h.click("Refresh conversation");
+    assert.equal(outbox.items(h.session()).some(item => item.id === "sent"), false);
+    assert.equal(outbox.items(h.session()).some(item => item.id === "pending"), true);
+    assert.equal(JSON.stringify(outbox.items(other)), otherBefore);
+  } finally { delete globalThis.__outboxTranscript; await h.close(); }
+});

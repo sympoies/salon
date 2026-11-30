@@ -104,6 +104,7 @@ test("unresolved and Not delivered replies keep Resend reachable in both themes"
           };
           export function usesSharedOutbox() { return true; }
           export function useSharedOutbox() { useSyncExternalStore(subscribe, snapshot); return client; }
+          export function sharedOutboxClient() { return client; }
           export function useSentAttachmentName() { return () => undefined; }
         `;
         if (id === "\0fixture-history") return `

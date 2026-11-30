@@ -58,6 +58,7 @@ const modules: Record<string, string> = {
       canDismiss: (_row, item) => item.state === 'unknown', confirmSubmitted: async () => {},
     };
     export const useSharedOutbox = () => client;
+    export const sharedOutboxClient = () => client;
     export const useSentAttachmentName = () => () => undefined;
     export const usesSharedOutbox = () => true;
   `,

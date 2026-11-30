@@ -1795,3 +1795,58 @@ test("a stopped conversation discovers its history when first shown", async () =
   assert.match(mounted.container.textContent ?? "", /Retained stopped transcript/);
   assert.equal(historyReads, 1, "the first visible render discovers the stopped session");
 });
+
+for (const view of ["panel", "phone"] as const) test(`${view} Refresh rebuilds the conversation after browsing older messages`, async () => {
+  const mounted = installDom(); cleanups.push(mounted.cleanup);
+  const ssr = createUiSsrHarness([conversationApiMockPlugin()]); cleanups.push(ssr.close);
+  let latestReads = 0;
+  globalThis.__agentConsoleConversationApiMock = {
+    listHistorySessions: async () => ({ ok: true, truncated: false, latestMessagePaging: true, sessions: [historyEntry()] }),
+    listHistoryMessages: async (_machine, _id, options) => options?.direction === "older"
+      ? { ok: true, messages: [{ id: "old", role: "assistant", text: "Older page" }] }
+      : { ok: true, messages: [{ id: "latest", role: "assistant", text: ++latestReads === 1 ? "Initial page" : "Fresh page" }], olderCursor: "older" },
+  };
+  const component = view === "panel" ? "LiveConversationPanel" : "PhoneConversationPane";
+  const module = await ssr.loadModule<Record<string, import("react").ComponentType<any>>>(`/src/${component}.tsx`);
+  const refreshRef: { current: (() => void) | null } = { current: null };
+  await act(async () => { mounted.root.render(createElement(module[component]!, { session: liveSession(), machineReachable: true, onClose() {}, swipeEnabled: false, onSwipe() {}, refreshRef })); await flush(); });
+  await act(async () => { findButton(mounted.container, "Load older").click(); await flush(); });
+  assert.match(mounted.container.textContent ?? "", /Older page/);
+  await act(async () => {
+    if (view === "panel") findButton(mounted.container, "Refresh conversation").click();
+    else { assert.ok(refreshRef.current); refreshRef.current(); }
+    await flush();
+  });
+  assert.match(mounted.container.textContent ?? "", /Fresh page/);
+  assert.doesNotMatch(mounted.container.textContent ?? "", /Older page/);
+});
+
+test("Refresh leaves another session's loaded history alone", async () => {
+  const mounted = installDom(); cleanups.push(mounted.cleanup);
+  const ssr = createUiSsrHarness([conversationApiMockPlugin()]); cleanups.push(ssr.close);
+  const reads: string[] = [];
+  globalThis.__agentConsoleConversationApiMock = {
+    listHistorySessions: async (_machine, options) => ({ ok: true, truncated: false, latestMessagePaging: true,
+      sessions: [{ ...historyEntry(), id: options.q === "provider-7" ? "first" : "second", provider_session_id: options.q! }] }),
+    listHistoryMessages: async (_machine, id, options) => {
+      reads.push(`${id}:${options?.direction}`);
+      return options?.direction === "older"
+        ? { ok: true, messages: [{ id: `${id}-old`, role: "assistant", text: `${id} older` }] }
+        : { ok: true, messages: [{ id: `${id}-latest`, role: "assistant", text: `${id} latest` }], olderCursor: "older" };
+    },
+  };
+  const { LiveConversationPanel } = await loadPanel(ssr);
+  const first = liveSession();
+  const second = liveSession({ id: "hs-8", provider_resume: { provider: "codex", session_id: "provider-8" } });
+  await act(async () => { mounted.root.render(createElement("div", null,
+    createElement("div", { id: "first" }, createElement(LiveConversationPanel, { session: first, onClose() {} })),
+    createElement("div", { id: "second" }, createElement(LiveConversationPanel, { session: second, onClose() {} })))); await flush(); });
+  const a = mounted.container.querySelector<HTMLElement>("#first")!;
+  const b = mounted.container.querySelector<HTMLElement>("#second")!;
+  await act(async () => { findButton(b, "Load older").click(); await flush(); });
+  assert.match(b.textContent ?? "", /second older/);
+  const before = reads.filter(read => read.startsWith("second:")).length;
+  await act(async () => { findButton(a, "Refresh conversation").click(); await flush(); });
+  assert.match(b.textContent ?? "", /second older/);
+  assert.equal(reads.filter(read => read.startsWith("second:")).length, before);
+});

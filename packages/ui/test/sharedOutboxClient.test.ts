@@ -1837,3 +1837,27 @@ test("#785 the page budget renews after each search ends, so many replies in one
     assert.equal(h.historyReads.length, 13, "one read proves each reply");
   } finally { await h.close(); }
 });
+
+test("manual refresh retires server-submitted local echoes without changing unconfirmed replies", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const submitted = crypto.randomUUID(), pending = crypto.randomUUID();
+    const item = (id: string, state: "submitted" | "unknown"): SharedOutboxItem => ({
+      id, text: "Same example", state, revision: 1,
+      session_incarnation: "inc-1", created_at: 1, updated_at: 2, request_id: id, edit_hold: null, error_code: null,
+      receipt: { request_id: id, session_id: session.id, session_incarnation: "inc-1", outcome: state, code: state === "unknown" ? "structured-prompt-outcome-unknown" : null },
+    });
+    await h.ownServer({ revision: 1, compose_holds: [], items: [item(submitted, "submitted"), item(pending, "unknown")] });
+    await h.client.sync(h.target);
+    await h.showReplies();
+    assert.match(h.container.textContent ?? "", /Same example/);
+    const requests = h.requests.length;
+    await act(async () => { await h.client.refreshConversation(session); });
+    await h.showReplies();
+    assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 1);
+    await h.showReplies(session, [{ id: "turn", role: "user", text: "Same example", timestamp: new Date(3).toISOString() }]);
+    assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 1, "the submitted reply reserves its turn from an identical unknown reply");
+    assert.ok(h.requests.slice(requests).every(method => method === "GET"));
+    assert.equal(h.snapshot().items.length, 2);
+  } finally { await h.close(); }
+});

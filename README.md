@@ -153,6 +153,10 @@ removed even when it is not on the newest page. Until that search ends, an unkno
 reply stays on **Checking delivery** without **Resend**. Use **Dismiss reply** to hide the
 bubble on this device.
 
+**Refresh conversation** reloads this session’s history on this device and
+clears local echoes confirmed by the server or transcript. Unconfirmed replies
+remain available with their existing actions. Other sessions are unaffected.
+
 Right-click, long-press or use the keyboard menu key on any outgoing reply to
 open its actions. **Copy text** copies the reply's original text and includes
 attachments by their displayed names.
