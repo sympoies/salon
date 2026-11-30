@@ -447,3 +447,36 @@ test("dispatch machine grants validate configured distinct non-overlapping names
     { ...principal, machines: ["maple"] },
   ]) assert.throws(() => parsePrincipals(JSON.stringify([invalid]), machines));
 });
+
+
+test("board service grants require explicit valid scope and cannot attach to root or managed credentials", () => {
+  const machines = [{ name: "summit", url: "http://127.0.0.1:8781", token: "upstream" }];
+  const grant = { service_id: "reader", service_generation: "1", source_machines: ["summit"], owners: ["owner"], machines: ["summit"] };
+  const principal = { id: "owner", token: "fixture", machines: ["summit"], permissions: [], boardServiceGrants: [grant] };
+  assert.deepEqual(parsePrincipals(JSON.stringify([principal]), machines)[0]?.boardServiceGrants, [grant]);
+  for (const invalid of [
+    { ...principal, id: "root" },
+    { ...principal, id: "tester-fixture", token: undefined, managedCredential: true },
+    { ...principal, boardServiceGrants: [{ ...grant, owners: [] }] },
+    { ...principal, boardServiceGrants: [{ ...grant, source_machines: ["missing"] }] },
+    { ...principal, boardServiceGrants: [{ ...grant, machines: [] }] },
+    { ...principal, boardServiceGrants: [{ ...grant, unknown: true }] },
+  ]) assert.throws(() => parsePrincipals(JSON.stringify([invalid]), machines));
+});
+
+
+test("board service grants bind configured owners and relay sources uniquely", () => {
+  const grant = { service_id: "reader", service_generation: "1", source_machines: ["summit"], owners: ["owner"], machines: ["summit"] };
+  const principal = { id: "owner", token: "fixture", machines: ["summit"], permissions: [], boardServiceGrants: [grant] };
+  const env = {
+    AGENT_CONSOLE_MACHINES: JSON.stringify([{ name: "summit", url: "http://127.0.0.1:8781", token: "upstream" }]),
+    AGENT_CONSOLE_STATE_DB: "/state/access.sqlite",
+    AGENT_CONSOLE_COORDINATION_RELAYS: JSON.stringify([{ machine: "summit", token: "r".repeat(32), ingress_token: "i".repeat(32) }]),
+    AGENT_CONSOLE_PRINCIPALS: JSON.stringify([principal]),
+  };
+  assert.deepEqual(loadConfig(env).principals[0]?.boardServiceGrants, [grant]);
+  for (const grants of [[{ ...grant, owners: ["missing"] }], [grant, grant]]) {
+    assert.throws(() => loadConfig({ ...env, AGENT_CONSOLE_PRINCIPALS: JSON.stringify([{ ...principal, boardServiceGrants: grants }]) }));
+  }
+  assert.throws(() => loadConfig({ ...env, AGENT_CONSOLE_COORDINATION_RELAYS: undefined }));
+});

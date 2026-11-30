@@ -95,6 +95,10 @@ async function fixture(options: {
   ownerSessions?: ReadonlyArray<[string, string]>;
   seedLayouts?: boolean;
   autoStart?: boolean;
+  serviceGrant?: boolean;
+  serviceOwners?: string[];
+  secondRelay?: boolean;
+  consoleAdmission?: boolean;
 } = {}): Promise<Fixture> {
   const dir = join(tempRoot, `case-${++counter}`);
   const accessDb = join(dir, "access.sqlite");
@@ -136,14 +140,15 @@ async function fixture(options: {
     multiUser: true,
     accessDbPath: accessDb,
     principals: [
-      { id: "tess", token: "browser-tess", machines: ["host-a", "host-b"], permissions: ["debug"] },
+      { id: "tess", token: "browser-tess", machines: ["host-a", "host-b"], permissions: ["debug"], ...(options.serviceGrant ? { boardServiceGrants: [{ service_id: "reader", service_generation: "1", source_machines: ["host-a"], owners: options.serviceOwners ?? ["tess", "dana"], machines: ["host-a", "host-b"] }] } : {}) },
       { id: "dana", token: "browser-dana", machines: ["host-b"], permissions: [] },
     ],
     machines: [
       { name: "host-b", url: "http://127.0.0.1:9", token: "b-operator" },
       { name: "host-a", url: "http://127.0.0.1:9", token: "a-operator" },
     ],
-    coordinationRelays: [{ machine: "host-a", token: "host-a-relay-token", ingress_token: "host-a-ingress-token" }],
+    ...(options.consoleAdmission ? { consoleStartServices: [{ relay_machine: "host-a", service_id: "reader", service_generation: "1", capabilities: ["console-start"], owners: ["tess"], machines: ["host-a"] }] } : {}),
+    coordinationRelays: [{ machine: "host-a", token: "host-a-relay-token", ingress_token: "host-a-ingress-token" }, ...(options.secondRelay ? [{ machine: "host-b", token: "host-b-relay-token", ingress_token: "host-b-ingress-token" }] : [])],
     ...(options.board === false ? {} : { board: { dbPath: boardDb, retention: options.retention ?? "3d" } }),
   });
   const edge = createEdgeServer(config, { board: { autoStart: options.autoStart ?? false, now: () => NOW } });
@@ -516,4 +521,74 @@ test("redesign host selection scopes Board matches before its cap and never broa
     assert.equal(otherPrincipal.status, 200);
     assert.deepEqual(otherPrincipal.body.data.board.records, []);
   } finally { await f.cleanup(); }
+});
+
+
+test("service board requires a distinct grant and preserves federated freshness", async () => {
+  for (const granted of [false, true]) {
+    const f = await fixture({ serviceGrant: granted });
+    try {
+      const read = async (query: string) => {
+        const response = await fetch(`${f.base}/api/coordination/board/service/v1?${query}`, { headers: { authorization: "Bearer host-a-relay-token" } });
+        return { status: response.status, body: await response.json() as any };
+      };
+      const query = "source_service_id=reader&source_service_generation=1";
+      const result = await read(query);
+      if (!granted) {
+        assert.equal(result.status, 403);
+        assert.equal(result.body.error.code, "board-service-denied");
+      } else {
+        assert.equal(result.status, 200);
+        assert.deepEqual(result.body.machines, [
+          { machine: "host-a", available: true, last_seen_at: iso(NOW - 10_000) },
+          { machine: "host-b", available: false, last_seen_at: iso(NOW - 2 * DAY) },
+        ]);
+        assert.deepEqual(keys(result.body), ["host-a/a-newer", "host-a/a-live", "host-a/a-stopped", "host-a/a-closed", "host-b/b-closed"]);
+        assert.ok(result.body.records.every((record: object) => !("console_owner" in record)));
+        const denied = await read("source_service_id=reader&source_service_generation=2");
+        assert.equal(denied.status, 403);
+        assert.equal(denied.body.error.code, "board-service-denied");
+      }
+    } finally { await f.cleanup(); }
+  }
+});
+
+
+test("service board refuses out-of-scope selectors and filters records by owner", async () => {
+  const f = await fixture({ serviceGrant: true, serviceOwners: ["dana"], secondRelay: true });
+  try {
+    const request = async (query: string, token = "host-a-relay-token") => {
+      const response = await fetch(`${f.base}/api/coordination/board/service/v1?${query}`, { headers: { authorization: `Bearer ${token}` } });
+      return { status: response.status, body: await response.json() as any };
+    };
+    const query = "source_service_id=reader&source_service_generation=1";
+    const view = await request(query);
+    assert.equal(view.status, 200);
+    assert.deepEqual(view.body.records, []);
+    for (const [suffix, token] of [["&machine=unknown", "host-a-relay-token"], ["", "host-b-relay-token"], ["&machines=%5B%22unknown%22%5D", "host-a-relay-token"]]) {
+      const denied = await request(query + suffix, token);
+      assert.equal(denied.status, 403);
+      assert.equal(denied.body.error.code, "board-service-denied");
+    }
+    assert.equal((await request(`${query}&unknown=1`)).status, 400);
+    assert.equal((await request("source_service_id=reader")).status, 403);
+  } finally { await f.cleanup(); }
+});
+
+
+test("board grants and console-start admissions do not authorize each other", async () => {
+  const selector = "source_service_id=reader&source_service_generation=1";
+  const admitted = await fixture({ consoleAdmission: true });
+  const boardGranted = await fixture({ serviceGrant: true });
+  try {
+    const read = async (base: string, path: string) => fetch(`${base}${path}`, { headers: { authorization: "Bearer host-a-relay-token" } });
+    const denied = await read(admitted.base, `/api/coordination/board/service/v1?${selector}`);
+    assert.equal(denied.status, 403);
+    assert.equal((await denied.json() as any).error.code, "board-service-denied");
+    const start = await read(boardGranted.base, `/api/coordination/board/v1?${selector}&owner=tess&machine=host-a`);
+    assert.equal(start.status, 403);
+    assert.equal((await start.json() as any).error.code, "console-start-service-unauthorized");
+    const browser = await fetch(`${boardGranted.base}/api/coordination/board/service/v1?${selector}`, { headers: { authorization: "Bearer browser-tess" } });
+    assert.equal(browser.status, 401);
+  } finally { await admitted.cleanup(); await boardGranted.cleanup(); }
 });

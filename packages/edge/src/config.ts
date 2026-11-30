@@ -82,7 +82,16 @@ export interface SpeechProviderConfig {
 export const PRINCIPAL_PERMISSIONS = AGENT_CONSOLE_PERMISSIONS;
 export type PrincipalPermission = AgentConsolePermission;
 
+export interface BoardServiceGrant {
+  readonly service_id: string;
+  readonly service_generation: string;
+  readonly source_machines: readonly string[];
+  readonly owners: readonly string[];
+  readonly machines: readonly string[];
+}
+
 export interface PrincipalConfig {
+  readonly boardServiceGrants?: readonly BoardServiceGrant[];
   readonly id: string;
   readonly token: string;
   /** A read-only tester credential issued/revoked through the owner-local SQLite tool. */
@@ -497,7 +506,7 @@ export function parsePrincipals(
       throw new Error(`AGENT_CONSOLE_PRINCIPALS[${index}] must be an object`);
     }
     const value = entry as Record<string, unknown>;
-    const allowedKeys = ["id", "token", "managedCredential", "machines", "dispatchMachines", "permissions", "defaultVisibleMachines", "defaultCreateMachine"];
+    const allowedKeys = ["id", "token", "managedCredential", "machines", "dispatchMachines", "permissions", "defaultVisibleMachines", "defaultCreateMachine", "boardServiceGrants"];
     if (Object.keys(value).some(key => !allowedKeys.includes(key))) {
       throw new Error(`AGENT_CONSOLE_PRINCIPALS[${index}] contains unknown fields`);
     }
@@ -508,6 +517,19 @@ export function parsePrincipals(
       throw new Error("managedCredential must be boolean");
     }
     const managed = value.managedCredential === true;
+    if (value.boardServiceGrants !== undefined) {
+      if (managed || value.id === "root" || !Array.isArray(value.boardServiceGrants)) throw new Error("invalid boardServiceGrants");
+      for (const entry of value.boardServiceGrants) {
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new Error("invalid boardServiceGrants");
+        const grant = entry as Record<string, unknown>;
+        if (Object.keys(grant).length !== 5 || !["service_id", "service_generation", "source_machines", "owners", "machines"].every(key => Object.hasOwn(grant, key))
+          || typeof grant.service_id !== "string" || !SERVICE_SELECTOR.test(grant.service_id)
+          || typeof grant.service_generation !== "string" || !SERVICE_SELECTOR.test(grant.service_generation)
+          || ![grant.source_machines, grant.owners, grant.machines].every(list => Array.isArray(list) && list.length > 0 && list.every(isNonEmptyString) && new Set(list).size === list.length)
+          || !(grant.source_machines as string[]).every(name => configuredMachines.has(name))
+          || !(grant.machines as string[]).every(name => configuredMachines.has(name))) throw new Error("invalid boardServiceGrants");
+      }
+    }
     if (managed && (!/^tester-[a-z0-9][a-z0-9._-]{0,56}$/.test(value.id) || value.token !== undefined)) {
       throw new Error("managed credentials require a tester- principal and no configured token");
     }
@@ -584,6 +606,7 @@ export function parsePrincipals(
     return {
       id: value.id,
       token,
+      ...(value.boardServiceGrants === undefined ? {} : { boardServiceGrants: value.boardServiceGrants as BoardServiceGrant[] }),
       ...(managed ? { managedCredential: true } : {}),
       machines: allowedMachines,
       ...(dispatchMachines === undefined ? {} : { dispatchMachines }),
@@ -716,6 +739,16 @@ export function loadConfig(env: Env, options: LoadConfigOptions = {}): EdgeConfi
   }
   const defaultUiDir = resolve(import.meta.dirname, "../../ui/dist");
   const coordinationRelays = parseCoordinationRelays(env.AGENT_CONSOLE_COORDINATION_RELAYS, machines, principals);
+  const boardGrantKeys = new Set<string>();
+  for (const principal of principals) for (const grant of principal.boardServiceGrants ?? []) {
+    if (!grant.owners.every(owner => principals.some(p => p.id === owner && !isRootPrincipal(p)))
+      || !grant.source_machines.every(machine => coordinationRelays.some(relay => relay.machine === machine))) throw new Error("invalid boardServiceGrants scope");
+    for (const machine of grant.source_machines) {
+      const key = JSON.stringify([machine, grant.service_id, grant.service_generation]);
+      if (boardGrantKeys.has(key)) throw new Error("duplicate boardServiceGrants identity");
+      boardGrantKeys.add(key);
+    }
+  }
   const positive = (key: string, fallback: number): number => {
     const raw = env[key];
     if (raw === undefined) return fallback;

@@ -9,7 +9,7 @@ import type { ConsoleStartServiceConfig, CoordinationRelayConfig, CrossOwnerMess
 import { readJsonBody, readRawBody, sendJson } from "./http.ts";
 import { handleInboxRequest, readInboxJson } from "./companionInbox.ts";
 import { InboxError, type CompanionInboxStore } from "./companionInboxStore.ts";
-import { BoardQueryError, type BoardView } from "./board/query.ts";
+import { BoardQueryError, buildBoardView, parseBoardQuery, type BoardView } from "./board/query.ts";
 import { boardViewForRequest } from "./board/routes.ts";
 import type { BoardService } from "./board/service.ts";
 import type { OutboxStore } from "./outboxStore.ts";
@@ -1004,6 +1004,26 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
       }))).flat();
       if (unknownOwnershipCount) console.warn(JSON.stringify({ code: "ownership-unknown", count: unknownOwnershipCount }));
       sendJson(res, 200, { schema_version: "agent-session.remote-peers.v1", peers, excluded });
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/api/coordination/board/service/v1") {
+      if (!board) return fail(404, "board-disabled", "the session board is not enabled");
+      const id = url.searchParams.get("source_service_id");
+      const generation = url.searchParams.get("source_service_generation");
+      const grant = config.principals.flatMap(principal => principal.boardServiceGrants ?? []).find(entry =>
+        entry.service_id === id && entry.service_generation === generation && entry.source_machines.includes(relay.machine));
+      if (!grant) return fail(403, "board-service-denied", "the service board is not permitted");
+      let query;
+      try { query = parseBoardQuery(url.searchParams, ["source_service_id", "source_service_generation"]); }
+      catch (error) { if (error instanceof BoardQueryError) return fail(error.status, error.code, error.message); throw error; }
+      if ((query.machine && !grant.machines.includes(query.machine)) || query.machines?.some(machine => !grant.machines.includes(machine))) {
+        return fail(403, "board-service-denied", "the service board is not permitted");
+      }
+      const view = buildBoardView({ store: board.store, retention: board.retention, machines: grant.machines,
+        include: row => { const owner = store.sessionGrant(row.machine, row.session_id)?.principalId; return owner !== undefined && grant.owners.includes(owner); },
+        messagingMachines: new Set((config.coordinationRelays ?? []).map(entry => entry.machine)), nowMs: board.now(),
+      }, query);
+      sendJson(res, 200, view);
       return;
     }
     if (req.method === "GET" && url.pathname === "/api/coordination/board/v1") {
