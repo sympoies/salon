@@ -147,7 +147,10 @@ bubble changes to **Not delivered**. **Resend** then submits the original text a
 attachments as a new request.
 
 If the matching message appears in the transcript, Salon treats the reply as
-delivered and removes the bubble and **Resend**. Use **Dismiss reply** to hide the
+delivered and removes the bubble and **Resend**. On a long conversation Salon
+reads older transcript pages for this, so a reply Claude read mid-turn is
+removed even when it is not on the newest page. Until that search ends, an unknown
+reply stays on **Checking delivery** without **Resend**. Use **Dismiss reply** to hide the
 bubble on this device.
 
 Right-click, long-press or use the keyboard menu key on any outgoing reply to
