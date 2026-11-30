@@ -1,3 +1,4 @@
+import { sharedOutboxClient } from "./sharedOutboxClient.ts";
 import { SharedOutgoingReplies } from "./SharedOutgoingReplies.tsx";
 import { useCallback, useEffect, useState, type MutableRefObject, type TouchEvent as ReactTouchEvent } from "react";
 import { ConversationComposer, type ConversationRecovery, type ConversationReplyDrafts } from "./ConversationComposer.tsx";
@@ -55,11 +56,16 @@ export function PhoneConversationPane({ session, machineReachable, active = true
   const { conversation, providerSessionId, error, resolving } = useLiveConversation(session, {
     machineReachable, paused: !active || voiceOpen,
   });
-  const { session: historySession, latestMessagePaging, open: openConversation, refreshLatest } = conversation;
+  const { session: historySession, latestMessagePaging, open: openConversation } = conversation;
+  const [proofGeneration, setProofGeneration] = useState(0);
   useEffect(() => {
-    refreshRef.current = historySession ? () => void refreshLatest() : null;
+    refreshRef.current = historySession ? () => {
+      setProofGeneration(value => value + 1);
+      void openConversation(historySession, latestMessagePaging, true);
+      void sharedOutboxClient().refreshConversation(session);
+    } : null;
     return () => { refreshRef.current = null; };
-  }, [historySession, refreshLatest, refreshRef]);
+  }, [historySession, latestMessagePaging, openConversation, refreshRef, session]);
   const jumpToLatest = useCallback(() => {
     if (historySession) void openConversation(historySession, latestMessagePaging);
   }, [historySession, latestMessagePaging, openConversation]);
@@ -76,7 +82,7 @@ export function PhoneConversationPane({ session, machineReachable, active = true
     },
   } : {};
 
-  const outgoing = <><OutgoingReplies session={session} messages={conversation.messages} /><SharedOutgoingReplies session={session} messages={conversation.messages} older={conversation.session ? { machine: conversation.session.machine, historyId: conversation.session.id, cursor: conversation.olderCursor } : undefined} /></>;
+  const outgoing = <><OutgoingReplies session={session} messages={conversation.messages} /><SharedOutgoingReplies key={proofGeneration} historyPending={proofGeneration !== 0 && !conversation.messagesLoaded} session={session} messages={conversation.messages} older={conversation.session ? { machine: conversation.session.machine, historyId: conversation.session.id, cursor: conversation.olderCursor } : undefined} /></>;
   return (
     // A double-click selects history text; it never toggles the focused session.
     <div className="phone-conversation-pane" onDoubleClick={(event) => event.stopPropagation()}>

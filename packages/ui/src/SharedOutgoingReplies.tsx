@@ -49,10 +49,11 @@ export interface OlderHistory { readonly machine: string; readonly historyId: st
 
 interface OlderSearch { readonly key: string; readonly root: string | undefined; readonly messages: readonly HistoryMessage[]; readonly cursor: string | undefined; readonly pages: number; readonly failures: number }
 
-export function SharedOutgoingReplies({ session, messages: loaded = [], older }: {
+export function SharedOutgoingReplies({ session, messages: loaded = [], older, historyPending = false }: {
   readonly session: Session;
   readonly messages?: readonly HistoryMessage[];
   readonly older?: OlderHistory;
+  readonly historyPending?: boolean;
 }) {
   // Older pages are read only to prove replies; the visible conversation is unchanged (#785).
   // The cursor is a boundary in the transcript and moves as the newest page moves, so a new
@@ -98,13 +99,13 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older }:
   const pendingSince = visibleRows.reduce((oldest, row) => row.current
     ? row.items.reduce((at, item) => ["submitted", "unknown", "refused"].includes(item.state) ? Math.min(at, item.created_at) : at, oldest) : oldest, Infinity);
   const earliestOf = (rows: readonly HistoryMessage[]) => rows.reduce((at, message) => Math.min(at, Date.parse(message.timestamp ?? "") || Infinity), Infinity);
-  const searching = older !== undefined && paged.cursor !== undefined && pendingSince !== Infinity
-    && earliestOf(messages) > pendingSince - TRANSCRIPT_CLOCK_SKEW_MS;
+  const searching = historyPending || (older !== undefined && paged.cursor !== undefined && pendingSince !== Infinity
+    && earliestOf(messages) > pendingSince - TRANSCRIPT_CLOCK_SKEW_MS);
   // A search ends when its replies are proven, dismissed or resolved; the budget renews with the next one.
   useEffect(() => {
     if (pendingSince === Infinity && paged.pages !== 0) setExtra({ ...paged, pages: 0 });
   }, [pendingSince, paged.pages]);
-  const canRead = searching && paged.pages < OLDER_PROOF_PAGES && paged.failures < OLDER_READ_ATTEMPTS;
+  const canRead = !historyPending && searching && paged.pages < OLDER_PROOF_PAGES && paged.failures < OLDER_READ_ATTEMPTS;
   useEffect(() => {
     if (!canRead || !older) return;
     const controller = new AbortController();

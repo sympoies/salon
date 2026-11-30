@@ -1,3 +1,4 @@
+import { sharedOutboxClient } from "./sharedOutboxClient.ts";
 import { SharedOutgoingReplies } from "./SharedOutgoingReplies.tsx";
 import { IconButton } from "./IconButton.tsx";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -66,8 +67,9 @@ export function LiveConversationPanel({ session, onClose, machineReachable = tru
     machineReachable, paused: !active || voiceOpen,
   });
   const openConversation = conversation.open;
-  const refreshRef = useRef(conversation.refreshLatest);
-  refreshRef.current = conversation.refreshLatest;
+  const refreshRef = useRef(conversation);
+  refreshRef.current = conversation;
+  const [proofGeneration, setProofGeneration] = useState(0);
 
   // Refresh reads the newest messages now instead of waiting for the poll.
   // While one runs the button is aria-disabled rather than disabled, so a
@@ -79,12 +81,16 @@ export function LiveConversationPanel({ session, onClose, machineReachable = tru
     refreshingRef.current = true;
     setRefreshing(true);
     try {
-      await refreshRef.current();
+      const current = refreshRef.current;
+      if (current.session) {
+        setProofGeneration(value => value + 1);
+        await Promise.all([current.open(current.session, current.latestMessagePaging, true), sharedOutboxClient().refreshConversation(session)]);
+      }
     } finally {
       refreshingRef.current = false;
       setRefreshing(false);
     }
-  }, []);
+  }, [session]);
 
   const { session: historySession, latestMessagePaging } = conversation;
   const jumpToLatest = useCallback(() => {
@@ -93,7 +99,7 @@ export function LiveConversationPanel({ session, onClose, machineReachable = tru
 
   useShortcutClose("conversation", close);
 
-  const outgoing = <><OutgoingReplies session={session} messages={conversation.messages} /><SharedOutgoingReplies session={session} messages={conversation.messages} older={conversation.session ? { machine: conversation.session.machine, historyId: conversation.session.id, cursor: conversation.olderCursor } : undefined} /></>;
+  const outgoing = <><OutgoingReplies session={session} messages={conversation.messages} /><SharedOutgoingReplies key={proofGeneration} historyPending={proofGeneration !== 0 && !conversation.messagesLoaded} session={session} messages={conversation.messages} older={conversation.session ? { machine: conversation.session.machine, historyId: conversation.session.id, cursor: conversation.olderCursor } : undefined} /></>;
   return (
     <div ref={panelRef} hidden={voiceOpen}>
     <Modal

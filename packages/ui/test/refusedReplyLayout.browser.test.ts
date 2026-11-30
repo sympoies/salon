@@ -136,6 +136,7 @@ test("the newest refused reply stays above the composer while following the conv
           export function usesSharedOutbox() { return true; }
           export function useSentAttachmentName() { return () => undefined; }
           export function useSharedOutbox() { useSyncExternalStore(subscribe, snapshot); return client; }
+          export function sharedOutboxClient() { return client; }
         `;
         if (id === "\0fixture-history") return `
           export * from "/src/api.ts?original";

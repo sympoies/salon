@@ -330,6 +330,21 @@ export class SharedOutboxClient {
       if (this.active()) { this.errors.set(key, errorText(error)); this.changed(); }
     }
   }
+  /** Refresh only this device's confirmed echoes; never admit or mutate server replies. */
+  async refreshConversation(session: Session): Promise<void> {
+    if (!usesSharedOutbox(session)) return;
+    const target = sharedOutboxTarget(session);
+    try {
+      await this.ready;
+      const snapshot = await readSharedOutbox(target);
+      const row = await this.acceptSnapshot(target, snapshot);
+      await this.update(target, current => {
+        const submitted = new Set(row.snapshot.items.filter(item => item.state === "submitted").map(item => item.id));
+        return { ...current, dismissedIds: [...new Set([...(current.dismissedIds ?? []), ...submitted])],
+          attachments: Object.fromEntries(Object.entries(current.attachments ?? {}).filter(([id]) => !submitted.has(id))) };
+      });
+    } catch { /* A failed read keeps all local replies. */ }
+  }
   async sync(target: SharedOutboxTarget): Promise<void> {
     const key = this.key(target);
     const running = this.working.get(key);

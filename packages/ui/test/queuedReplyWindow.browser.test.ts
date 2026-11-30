@@ -18,6 +18,7 @@ test("a reply consumed before the newest history page is retired, and an unread 
     import React from "react";
     import { createRoot } from "react-dom/client";
     import { PhoneConversationPane } from "/src/PhoneConversationPane.tsx";
+    import { LiveConversationPanel } from "/src/LiveConversationPanel.tsx";
     import { SessionSlot } from "/src/SessionSlot.tsx";
     import { makeSession, makeSessionSlotProps } from "/test/support/fixtures.ts";
     import { syncPhoneTier } from "/src/phoneTier.ts";
@@ -47,6 +48,27 @@ test("a reply consumed before the newest history page is retired, and an unread 
           refreshRef: { current: null }, onClose() {}, showComposer: true, docked: false });
       createRoot(document.querySelector("#root")).render(content);
       await waitFor(() => viewport()?.querySelector('[data-history-message-id="recent-2"]'));
+    };
+    window.openRefreshFixture = async view => {
+      syncPhoneTier();
+      window.freshHistory = false;
+      setItems([
+        { id: "sent", text: "Delivered example", state: "submitted", created_at: Date.now() - 10000 },
+        { id: "pending", text: "Pending example", state: "queued", created_at: Date.now() - 10000 },
+      ]);
+      const props = makeSessionSlotProps({ session, slot: "fixture/sample", options: [session], focused: true, viewport: { mobile: true }, phoneConversation: true });
+      const content = view === "phone"
+        ? React.createElement(SessionSlot, { ...props, view: { ...props.view, phoneConversation: true, sessionListDisplay: "conversation" } })
+        : React.createElement(LiveConversationPanel, { session, docked: true, onClose() {} });
+      createRoot(document.querySelector("#root")).render(content);
+      await waitFor(() => viewport()?.querySelector('[data-history-message-id="recent-2"]'));
+      window.freshHistory = true;
+      const button = document.querySelector(view === "phone" ? ".slot-refresh" : ".conversation-refresh");
+      if (!button || button.getAttribute("aria-label") !== "Refresh conversation") throw Error("Refresh button missing");
+      button.click();
+      await waitFor(() => viewport()?.querySelector('[data-history-message-id="fresh"]'));
+      await afterLayout();
+      return [...viewport().querySelectorAll(".history-outgoing-reply")].map(node => node.textContent);
     };
     window.showReply = async text => {
       setItems([{ id: "reply", text, state: "submitted", created_at: Date.now() - 1_800_000 }]);
@@ -89,6 +111,7 @@ test("a reply consumed before the newest history page is retired, and an unread 
           const subscribe = listener => { listeners.add(listener); return () => listeners.delete(listener); };
           const snapshot = () => items;
           const client = {
+            refreshConversation: async () => {},
             targets: session => [{ key: "sample", target: { incarnation: session.session_incarnation }, admissions: [], items }],
             retainedEdits: () => [], outgoingItems: row => row.items, isDismissed: () => false, error: () => undefined,
             submittedProof: (row, messages) => Object.fromEntries(row.items.filter(item => messages.some(message => message.role === "user" && message.text === item.text)).map(item => [item.id, "turn"])),
@@ -97,6 +120,7 @@ test("a reply consumed before the newest history page is retired, and an unread 
           export function useSentAttachmentName() { return () => undefined; }
           export function usesSharedOutbox() { return true; }
           export function useSharedOutbox() { useSyncExternalStore(subscribe, snapshot); return client; }
+          export function sharedOutboxClient() { return client; }
         `;
         if (id === "\0fixture-history") return `
           export * from "/src/api.ts?original";
@@ -108,6 +132,9 @@ test("a reply consumed before the newest history page is retired, and an unread 
           const now = Date.now();
           const at = offset => new Date(now + offset).toISOString();
           export const listHistoryMessages = async (machine, id, options) => {
+            if (window.freshHistory && options?.direction !== "older") return { ok: true, messages: [
+              { id: "fresh", role: "user", text: "Delivered example", timestamp: new Date().toISOString() },
+            ] };
             if (options?.direction === "older") {
               window.olderReads.push(options.cursor);
               return { ok: true, messages: [
@@ -136,6 +163,17 @@ test("a reply consumed before the newest history page is retired, and an unread 
   const evidence = process.env.AGENT_CONSOLE_UI_SCREENSHOT_DIR;
   const page = await launchPage();
   try {
+    for (const [view, width, height] of [["phone", 384, 832], ["desktop", 1440, 900]] as const) {
+      await t.test(`${view} refresh proves a reply and retains an unconfirmed reply`, async () => {
+        await page.setViewport(width, height, 1);
+        await page.navigate("about:blank");
+        await page.evaluate(`document.body.innerHTML = ${JSON.stringify(markup)}`);
+        await page.evaluate(code);
+        const rows = await page.evaluate<string[]>(`window.openRefreshFixture("${view}")`);
+        assert.equal(rows.some(row => row.includes("Delivered example")), false);
+        assert.equal(rows.some(row => row.includes("Pending example")), true);
+      });
+    }
     for (const [view, width, height] of [["phone", 384, 832], ["tile", 1440, 900]] as const) for (const consumed of [true, false]) {
       await t.test(`${view} at ${width}×${height}, reply ${consumed ? "consumed" : "not yet read"}`, async () => {
         await page.setViewport(width, height, 1);
