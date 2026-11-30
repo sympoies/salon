@@ -1656,8 +1656,13 @@ test("#785 a consumed reply with an unknown receipt is never Not delivered", asy
 const idle785 = (createdAt: number) => ({ ...claudeSession, turn_state: { ...claudeSession.turn_state!, phase: "idle" as const, phase_changed_at: new Date(createdAt + 60_000).toISOString() } });
 const earlier785 = (createdAt: number): HistoryMessage => ({ id: "earlier", role: "assistant", text: "Working", timestamp: new Date(createdAt - 20_000).toISOString() });
 const settleReads785 = async (h: Awaited<ReturnType<typeof fixture>>) => {
-  // Older pages are read one after another; wait until no further read follows.
-  for (let quiet = 0, seen = -1; quiet < 3;) { await h.settle(); quiet = h.historyReads.length === seen ? quiet + 1 : 0; seen = h.historyReads.length; }
+  // Older pages are read one after another; wait on real time until no read has followed for a while.
+  let seen = -1, since = performance.now();
+  for (;;) {
+    await h.settle(); await new Promise(resolve => setTimeout(resolve, 20));
+    if (h.historyReads.length !== seen) { seen = h.historyReads.length; since = performance.now(); }
+    else if (performance.now() - since >= 400) return;
+  }
 };
 const buttonLabels785 = (h: Awaited<ReturnType<typeof fixture>>) => [...h.container.querySelectorAll("button")].map(node => node.textContent);
 
