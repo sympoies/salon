@@ -1720,6 +1720,8 @@ test("#785 identical replies keep transcript order: the older turn proves the ea
     await h.showReplies(claudeSession, window785(createdAt + 100_000), { ...older785, cursor: "c1" });
     const bubbles = [...h.container.querySelectorAll(".history-outgoing-reply")];
     assert.equal(bubbles.length, 1, "the later identical reply is not proven by the earlier turn");
+    // The proof is stored under the journal transaction, shortly after the render.
+    for (let attempt = 0; attempt < 20 && !h.client.state(h.target).submittedProofs?.[first]; attempt++) await h.settle();
     assert.ok(h.client.state(h.target).submittedProofs?.[first]?.startsWith("consumed"), "the older turn proves the earlier reply");
     assert.equal(h.client.state(h.target).submittedProofs?.[second], undefined);
   } finally { await h.close(); }
