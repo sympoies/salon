@@ -7,6 +7,7 @@ import { test } from "node:test";
 for (const pane of ["LiveConversationPanel", "SessionConversationPane", "PhoneConversationPane"]) {
   test(`${pane} gives shared replies the older history cursor`, () => {
     const source = readFileSync(new URL(`../src/${pane}.tsx`, import.meta.url), "utf8");
-    assert.match(source, /<SharedOutgoingReplies[^>]*older=\{[^}]*cursor: conversation\.olderCursor/);
+    const prop = /<SharedOutgoingReplies[^>]*older=\{([^}]*)\}/.exec(source)?.[1] ?? "";
+    for (const field of ["machine: conversation.session.machine", "historyId: conversation.session.id", "cursor: conversation.olderCursor"]) assert.ok(prop.includes(field), `${pane} passes ${field}`);
   });
 }

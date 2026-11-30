@@ -1615,7 +1615,7 @@ test("#785 a reply consumed before the loaded history page is retired from an ol
     await h.client.sync(h.target);
     h.historyPages.set("c1", { messages: [{ id: "earlier", role: "assistant", text: "Working", timestamp: new Date(createdAt - 5000).toISOString() }], older_cursor: "c2" });
     h.historyPages.set("c2", { messages: [consumed785(createdAt, sent)] });
-    await h.showReplies(claudeSession, window785(createdAt), { ...older785, cursor: "c1" });
+    await h.showReplies(claudeSession, window785(createdAt), { ...older785, cursor: "c1" }); await settleReads785(h);
     assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 0, "the consumed turn retires the echo");
     assert.deepEqual(h.historyReads, ["c1", "c2"]);
     assert.ok(h.requests.every(method => method === "GET"), "nothing is sent again");
@@ -1629,7 +1629,7 @@ test("#785 a reply no older page holds keeps its queued label and stops reading"
     await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, "not read yet", "submitted", createdAt)] });
     await h.client.sync(h.target);
     h.historyPages.set("c1", { messages: [{ id: "earlier", role: "assistant", text: "Working", timestamp: new Date(createdAt - 20_000).toISOString() }], older_cursor: "c2" });
-    await h.showReplies(claudeSession, window785(createdAt), { ...older785, cursor: "c1" });
+    await h.showReplies(claudeSession, window785(createdAt), { ...older785, cursor: "c1" }); await settleReads785(h);
     assert.equal(h.container.querySelector('[role="status"]')?.textContent, "Queued for Claude; read after the current step.");
     assert.deepEqual(h.historyReads, ["c1"], "paging stops once a page reaches before the reply");
   } finally { await h.close(); }
@@ -1645,8 +1645,8 @@ test("#785 a consumed reply with an unknown receipt is never Not delivered", asy
     const idle = { ...claudeSession, turn_state: { ...claudeSession.turn_state!, phase: "idle" as const, phase_changed_at: new Date(createdAt + 60_000).toISOString() } };
     const restore = advanceClock(AFTER_GRACE_MS);
     try {
-      await h.showReplies(idle, window785(createdAt), { ...older785, cursor: "c1" });
-      await h.showReplies(idle, window785(createdAt), { ...older785, cursor: "c1" });
+      await h.showReplies(idle, window785(createdAt), { ...older785, cursor: "c1" }); await settleReads785(h);
+      await h.showReplies(idle, window785(createdAt), { ...older785, cursor: "c1" }); await settleReads785(h);
     } finally { restore(); }
     assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 0);
     assert.ok(!h.container.textContent?.includes("Not delivered"));
@@ -1655,6 +1655,10 @@ test("#785 a consumed reply with an unknown receipt is never Not delivered", asy
 
 const idle785 = (createdAt: number) => ({ ...claudeSession, turn_state: { ...claudeSession.turn_state!, phase: "idle" as const, phase_changed_at: new Date(createdAt + 60_000).toISOString() } });
 const earlier785 = (createdAt: number): HistoryMessage => ({ id: "earlier", role: "assistant", text: "Working", timestamp: new Date(createdAt - 20_000).toISOString() });
+const settleReads785 = async (h: Awaited<ReturnType<typeof fixture>>) => {
+  // Older pages are read one after another; wait until no further read follows.
+  for (let quiet = 0, seen = -1; quiet < 3;) { await h.settle(); quiet = h.historyReads.length === seen ? quiet + 1 : 0; seen = h.historyReads.length; }
+};
 const buttonLabels785 = (h: Awaited<ReturnType<typeof fixture>>) => [...h.container.querySelectorAll("button")].map(node => node.textContent);
 
 test("#785 an unknown reply stays on Checking delivery without Resend while the older search has not ended", async () => {
@@ -1664,10 +1668,10 @@ test("#785 an unknown reply stays on Checking delivery without Resend while the 
     await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, "consumed in the gap", "unknown", createdAt)] });
     await h.client.sync(h.target);
     // No page is registered for the cursor, so every older read fails.
-    await h.showReplies(idle785(createdAt), window785(createdAt), { ...older785, cursor: "missing" });
+    await h.showReplies(idle785(createdAt), window785(createdAt), { ...older785, cursor: "missing" }); await settleReads785(h);
     const restore = advanceClock(AFTER_GRACE_MS);
     try {
-      await h.showReplies(idle785(createdAt), window785(createdAt), { ...older785, cursor: "missing" });
+      await h.showReplies(idle785(createdAt), window785(createdAt), { ...older785, cursor: "missing" }); await settleReads785(h);
     } finally { restore(); }
     assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Checking delivery");
     assert.ok(!h.container.textContent?.includes("Not delivered"));
@@ -1683,10 +1687,10 @@ test("#785 once the older search reaches before an unknown reply with no match, 
     await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, sent, "unknown", createdAt)] });
     await h.client.sync(h.target);
     h.historyPages.set("c1", { messages: [earlier785(createdAt)] });
-    await h.showReplies(idle785(createdAt), window785(createdAt), { ...older785, cursor: "c1" });
+    await h.showReplies(idle785(createdAt), window785(createdAt), { ...older785, cursor: "c1" }); await settleReads785(h);
     const restore = advanceClock(AFTER_GRACE_MS);
     try {
-      await h.showReplies(idle785(createdAt), window785(createdAt), { ...older785, cursor: "c1" });
+      await h.showReplies(idle785(createdAt), window785(createdAt), { ...older785, cursor: "c1" }); await settleReads785(h);
       assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Not delivered");
       await act(async () => { buttonLabels785(h); [...h.container.querySelectorAll("button")].find(node => node.textContent === "Resend")!.click(); }); await h.settle();
     } finally { restore(); }
@@ -1704,9 +1708,11 @@ test("#785 the page budget is per search, not per cursor value", async () => {
     // Every page is later than the reply and points at another page, so the search never ends.
     for (const root of ["a", "b"]) for (let index = 0; index < 30; index++) h.historyPages.set(`${root}${index}`, {
       messages: [{ id: `${root}-${index}`, role: "assistant", text: "Working", timestamp: new Date(createdAt + 60_000 - index).toISOString() }], older_cursor: `${root}${index + 1}` });
-    await h.showReplies(claudeSession, window785(createdAt), { ...older785, cursor: "a0" });
-    await h.showReplies(claudeSession, window785(createdAt), { ...older785, cursor: "b0" });
-    assert.ok(h.historyReads.length <= 10, `at most ten reads while the search is unfinished, saw ${h.historyReads.length}`);
+    await h.showReplies(claudeSession, window785(createdAt), { ...older785, cursor: "a0" }); await settleReads785(h);
+    assert.equal(h.historyReads.length, 10, "the first cursor spends the whole budget");
+    await h.showReplies(claudeSession, window785(createdAt), { ...older785, cursor: "b0" }); await settleReads785(h);
+    assert.equal(h.historyReads.length, 10, "a moved cursor does not renew the budget of an unfinished search");
+    assert.ok(h.historyReads.every(cursor => cursor.startsWith("a")));
   } finally { await h.close(); }
 });
 
@@ -1717,7 +1723,7 @@ test("#785 identical replies keep transcript order: the older turn proves the ea
     await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(first, sent, "submitted", createdAt), sharedItem(second, sent, "submitted", createdAt + 120_000)] });
     await h.client.sync(h.target);
     h.historyPages.set("c1", { messages: [consumed785(createdAt, sent)] });
-    await h.showReplies(claudeSession, window785(createdAt + 100_000), { ...older785, cursor: "c1" });
+    await h.showReplies(claudeSession, window785(createdAt + 100_000), { ...older785, cursor: "c1" }); await settleReads785(h);
     const bubbles = [...h.container.querySelectorAll(".history-outgoing-reply")];
     assert.equal(bubbles.length, 1, "the later identical reply is not proven by the earlier turn");
     // The proof is stored under the journal transaction, shortly after the render.
@@ -1806,5 +1812,23 @@ test("#784 the sent-name map keeps the 64 newest names", async () => {
     assert.equal(h.client.attachmentName(session, files[0]!.path), undefined, "the oldest name is dropped");
     assert.equal(h.client.attachmentName(session, files[1]!.path), "Name 1.png");
     assert.equal(h.client.attachmentName(session, files[64]!.path), "Name 64.png");
+  } finally { await h.close(); }
+});
+
+test("#785 the page budget renews after each search ends, so many replies in one pane are all retired", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const base = Date.now() - 3_600_000, replies = Array.from({ length: 13 }, (_, index) => ({ id: crypto.randomUUID(), text: `consumed reply ${index}`, at: base + index * 60_000 }));
+    const items = replies.map(reply => sharedItem(reply.id, reply.text, "submitted", reply.at));
+    // Each proving page holds only its own turn, so no page reaches before the reply it proves.
+    replies.forEach((reply, index) => h.historyPages.set(`p${index}`, { messages: [consumed785(reply.at, reply.text)] }));
+    const window = window785(base + 13 * 60_000);
+    for (const [index] of replies.entries()) {
+      await h.ownServer({ revision: 3 + index, compose_holds: [], items: items.slice(0, index + 1) });
+      await h.client.sync(h.target);
+      await h.showReplies(claudeSession, window, { ...older785, cursor: `p${index}` }); await settleReads785(h);
+      assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 0, `reply ${index} is retired`);
+    }
+    assert.equal(h.historyReads.length, 13, "one read proves each reply");
   } finally { await h.close(); }
 });

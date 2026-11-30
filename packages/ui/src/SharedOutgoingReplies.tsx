@@ -100,6 +100,10 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older }:
   const earliestOf = (rows: readonly HistoryMessage[]) => rows.reduce((at, message) => Math.min(at, Date.parse(message.timestamp ?? "") || Infinity), Infinity);
   const searching = older !== undefined && paged.cursor !== undefined && pendingSince !== Infinity
     && earliestOf(messages) > pendingSince - TRANSCRIPT_CLOCK_SKEW_MS;
+  // A search ends when its replies are proven, dismissed or resolved; the budget renews with the next one.
+  useEffect(() => {
+    if (pendingSince === Infinity && paged.pages !== 0) setExtra({ ...paged, pages: 0 });
+  }, [pendingSince, paged.pages]);
   const canRead = searching && paged.pages < OLDER_PROOF_PAGES && paged.failures < OLDER_READ_ATTEMPTS;
   useEffect(() => {
     if (!canRead || !older) return;
