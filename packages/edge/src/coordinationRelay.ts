@@ -9,9 +9,10 @@ import type { ConsoleStartServiceConfig, CoordinationRelayConfig, CrossOwnerMess
 import { readJsonBody, readRawBody, sendJson } from "./http.ts";
 import { handleInboxRequest, readInboxJson } from "./companionInbox.ts";
 import { InboxError, type CompanionInboxStore } from "./companionInboxStore.ts";
-import { BoardQueryError, type BoardView } from "./board/query.ts";
+import { BoardQueryError, buildBoardView, parseBoardQuery, type BoardView } from "./board/query.ts";
 import { boardViewForRequest } from "./board/routes.ts";
 import type { BoardService } from "./board/service.ts";
+import type { BoardSessionRef } from "./board/record.ts";
 import type { OutboxStore } from "./outboxStore.ts";
 import { handleSuccessionStop, handleSuccessionStopGrant, isSuccessionStopGrantPath, isSuccessionStopPath } from "./successionStop.ts";
 
@@ -1004,6 +1005,35 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
       }))).flat();
       if (unknownOwnershipCount) console.warn(JSON.stringify({ code: "ownership-unknown", count: unknownOwnershipCount }));
       sendJson(res, 200, { schema_version: "agent-session.remote-peers.v1", peers, excluded });
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/api/coordination/board/service/v1") {
+      if (!board) return fail(404, "board-disabled", "the session board is not enabled");
+      const id = url.searchParams.get("source_service_id");
+      const generation = url.searchParams.get("source_service_generation");
+      const grant = config.principals.flatMap(principal => principal.boardServiceGrants ?? []).find(entry =>
+        entry.service_id === id && entry.service_generation === generation && entry.source_machines.includes(relay.machine));
+      if (!grant) return fail(403, "board-service-denied", "the service board is not permitted");
+      let query;
+      try { query = parseBoardQuery(url.searchParams, ["source_service_id", "source_service_generation"]); }
+      catch (error) { if (error instanceof BoardQueryError) return fail(error.status, error.code, error.message); throw error; }
+      if ((query.machine && !grant.machines.includes(query.machine)) || query.machines?.some(machine => !grant.machines.includes(machine))) {
+        return fail(403, "board-service-denied", "the service board is not permitted");
+      }
+      const machines = grant.machines.filter(name => config.machines.some(machine => machine.name === name && machine.active !== false));
+      const permitted = (row: Pick<BoardSessionRef, "machine" | "session_id">): boolean => {
+        const owner = store.sessionGrant(row.machine, row.session_id)?.principalId;
+        return machines.includes(row.machine) && owner !== undefined && grant.owners.includes(owner);
+      };
+      const view = buildBoardView({ store: board.store, retention: board.retention, machines,
+        include: permitted,
+        messagingMachines: new Set((config.coordinationRelays ?? []).map(entry => entry.machine)), nowMs: board.now(),
+      }, query);
+      const visibleRef = (ref: BoardSessionRef | null): BoardSessionRef | null => ref && permitted(ref) ? ref : null;
+      sendJson(res, 200, { ...view, records: view.records.map(record => ({ ...record,
+        lineage: record.lineage && { ...record.lineage, parent: visibleRef(record.lineage.parent),
+          effective_parent: visibleRef(record.lineage.effective_parent), root: visibleRef(record.lineage.root) },
+      })) });
       return;
     }
     if (req.method === "GET" && url.pathname === "/api/coordination/board/v1") {

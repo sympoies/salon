@@ -123,3 +123,47 @@ Sending to an existing recipient outside the admitted owner and machine scope
 returns HTTP 403 with `principal-forbidden`.
 
 [daemon-spec]: https://github.com/sympoies/nils-cli/blob/main/crates/agent-session/docs/specs/session-coordination-v1.md
+
+## Read-only service board
+
+The federated service board has a separate grant from console-start admission.
+Add `boardServiceGrants` to an ordinary entry in `AGENT_CONSOLE_PRINCIPALS`:
+
+```json
+{
+  "service_id": "board-reader",
+  "service_generation": "1",
+  "source_machines": ["source"],
+  "owners": ["owner-a", "owner-b"],
+  "machines": ["source", "target"]
+}
+```
+
+The field is an array of such entries. Grants apply deployment-wide; the principal
+entry holding a grant does not become the service identity.
+
+Every list must be nonempty and explicit; source machines must have configured relays, and target machines and owners
+must be configured. Owners can include managed tester principals, and their
+principal machine allowlists do not further restrict this grant. Root and managed
+credentials cannot carry grants.
+
+Remove an entry to revoke it. A service may read only when the relay bearer identifies a
+listed source machine and both service selectors match the grant exactly.
+Console-start admission does not confer board access, and a board grant does
+not allow a service to start sessions.
+
+The daemon sends `GET /api/coordination/board/service/v1` with
+`source_service_id` and `source_service_generation` and the existing board
+filters. A missing or mismatched grant, or a machine filter outside the grant,
+returns `403 board-service-denied`. Unknown query keys are rejected.
+
+The response
+is the `agent-session.board-view.v1` object, scoped to the listed owners and
+machines, without interactive viewer decorations. Each granted machine appears
+with `available` and `last_seen_at`; an unavailable machine indicates a partial
+view. Inactive machines are excluded.
+
+Lineage parent, effective parent and root
+references outside the grant are null. Records include fields such as title,
+summary and working directory. The endpoint exposes no message bodies or write
+operations. The existing console-start reconciliation route retains its separate, single-machine scope.
