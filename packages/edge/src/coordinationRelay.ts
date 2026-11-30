@@ -12,6 +12,7 @@ import { InboxError, type CompanionInboxStore } from "./companionInboxStore.ts";
 import { BoardQueryError, buildBoardView, parseBoardQuery, type BoardView } from "./board/query.ts";
 import { boardViewForRequest } from "./board/routes.ts";
 import type { BoardService } from "./board/service.ts";
+import type { BoardSessionRef } from "./board/record.ts";
 import type { OutboxStore } from "./outboxStore.ts";
 import { handleSuccessionStop, handleSuccessionStopGrant, isSuccessionStopGrantPath, isSuccessionStopPath } from "./successionStop.ts";
 
@@ -1019,11 +1020,20 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
       if ((query.machine && !grant.machines.includes(query.machine)) || query.machines?.some(machine => !grant.machines.includes(machine))) {
         return fail(403, "board-service-denied", "the service board is not permitted");
       }
-      const view = buildBoardView({ store: board.store, retention: board.retention, machines: grant.machines,
-        include: row => { const owner = store.sessionGrant(row.machine, row.session_id)?.principalId; return owner !== undefined && grant.owners.includes(owner); },
+      const machines = grant.machines.filter(name => config.machines.some(machine => machine.name === name && machine.active !== false));
+      const permitted = (row: Pick<BoardSessionRef, "machine" | "session_id">): boolean => {
+        const owner = store.sessionGrant(row.machine, row.session_id)?.principalId;
+        return machines.includes(row.machine) && owner !== undefined && grant.owners.includes(owner);
+      };
+      const view = buildBoardView({ store: board.store, retention: board.retention, machines,
+        include: permitted,
         messagingMachines: new Set((config.coordinationRelays ?? []).map(entry => entry.machine)), nowMs: board.now(),
       }, query);
-      sendJson(res, 200, view);
+      const visibleRef = (ref: BoardSessionRef | null): BoardSessionRef | null => ref && permitted(ref) ? ref : null;
+      sendJson(res, 200, { ...view, records: view.records.map(record => ({ ...record,
+        lineage: record.lineage && { ...record.lineage, parent: visibleRef(record.lineage.parent),
+          effective_parent: visibleRef(record.lineage.effective_parent), root: visibleRef(record.lineage.root) },
+      })) });
       return;
     }
     if (req.method === "GET" && url.pathname === "/api/coordination/board/v1") {

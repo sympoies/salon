@@ -460,6 +460,7 @@ test("board service grants require explicit valid scope and cannot attach to roo
     { ...principal, boardServiceGrants: [{ ...grant, owners: [] }] },
     { ...principal, boardServiceGrants: [{ ...grant, source_machines: ["missing"] }] },
     { ...principal, boardServiceGrants: [{ ...grant, machines: [] }] },
+    { ...principal, boardServiceGrants: [{ ...grant, machines: ["missing"] }] },
     { ...principal, boardServiceGrants: [{ ...grant, unknown: true }] },
   ]) assert.throws(() => parsePrincipals(JSON.stringify([invalid]), machines));
 });

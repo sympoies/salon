@@ -97,6 +97,8 @@ async function fixture(options: {
   autoStart?: boolean;
   serviceGrant?: boolean;
   serviceOwners?: string[];
+  serviceMachines?: string[];
+  inactiveMachine?: string;
   secondRelay?: boolean;
   consoleAdmission?: boolean;
 } = {}): Promise<Fixture> {
@@ -140,11 +142,11 @@ async function fixture(options: {
     multiUser: true,
     accessDbPath: accessDb,
     principals: [
-      { id: "tess", token: "browser-tess", machines: ["host-a", "host-b"], permissions: ["debug"], ...(options.serviceGrant ? { boardServiceGrants: [{ service_id: "reader", service_generation: "1", source_machines: ["host-a"], owners: options.serviceOwners ?? ["tess", "dana"], machines: ["host-a", "host-b"] }] } : {}) },
+      { id: "tess", token: "browser-tess", machines: ["host-a", "host-b"], permissions: ["debug"], ...(options.serviceGrant ? { boardServiceGrants: [{ service_id: "reader", service_generation: "1", source_machines: ["host-a"], owners: options.serviceOwners ?? ["tess", "dana"], machines: options.serviceMachines ?? ["host-a", "host-b"] }] } : {}) },
       { id: "dana", token: "browser-dana", machines: ["host-b"], permissions: [] },
     ],
     machines: [
-      { name: "host-b", url: "http://127.0.0.1:9", token: "b-operator" },
+      { name: "host-b", url: "http://127.0.0.1:9", token: "b-operator", ...(options.inactiveMachine === "host-b" ? { active: false } : {}) },
       { name: "host-a", url: "http://127.0.0.1:9", token: "a-operator" },
     ],
     ...(options.consoleAdmission ? { consoleStartServices: [{ relay_machine: "host-a", service_id: "reader", service_generation: "1", capabilities: ["console-start"], owners: ["tess"], machines: ["host-a"] }] } : {}),
@@ -545,6 +547,9 @@ test("service board requires a distinct grant and preserves federated freshness"
         ]);
         assert.deepEqual(keys(result.body), ["host-a/a-newer", "host-a/a-live", "host-a/a-stopped", "host-a/a-closed", "host-b/b-closed"]);
         assert.ok(result.body.records.every((record: object) => !("console_owner" in record)));
+        const wrongId = await read("source_service_id=other&source_service_generation=1");
+        assert.equal(wrongId.status, 403);
+        assert.equal(wrongId.body.error.code, "board-service-denied");
         const denied = await read("source_service_id=reader&source_service_generation=2");
         assert.equal(denied.status, 403);
         assert.equal(denied.body.error.code, "board-service-denied");
@@ -591,4 +596,45 @@ test("board grants and console-start admissions do not authorize each other", as
     const browser = await fetch(`${boardGranted.base}/api/coordination/board/service/v1?${selector}`, { headers: { authorization: "Bearer browser-tess" } });
     assert.equal(browser.status, 401);
   } finally { await admitted.cleanup(); await boardGranted.cleanup(); }
+});
+
+
+test("service board excludes inactive and ungranted machines and unowned records", async () => {
+  const seed = (store: BoardStore) => store.applySnapshot("host-a", [row("host-a", "a-live"), row("host-a", "unowned")], true, NOW - 1000);
+  for (const options of [{ serviceMachines: ["host-a"] }, { inactiveMachine: "host-b" }]) {
+    const f = await fixture({ serviceGrant: true, seed, ...options });
+    try {
+      const response = await fetch(`${f.base}/api/coordination/board/service/v1?source_service_id=reader&source_service_generation=1`, { headers: { authorization: "Bearer host-a-relay-token" } });
+      const body = await response.json() as View;
+      assert.equal(response.status, 200);
+      assert.deepEqual(body.machines.map(item => item.machine), ["host-a"]);
+      assert.ok(keys(body).includes("host-a/a-live"));
+      assert.ok(keys(body).every(key => key.startsWith("host-a/") && key !== "host-a/unowned"));
+    } finally { await f.cleanup(); }
+  }
+});
+
+test("service board redacts lineage references outside the grant", async () => {
+  const seed = (store: BoardStore) => store.applySnapshot("host-a", [
+    row("host-a", "a-live", { lineage: { ...treeLineage("a-live", "a-newer", "a-newer", 1), effective_parent: ref("b-live", "host-b") } }),
+    row("host-a", "a-newer", { lineage: { ...treeLineage("a-newer", "unowned", "unowned", 1), effective_parent: ref("unowned") } }),
+    row("host-a", "unowned"),
+  ], true, NOW - 1000);
+  for (const scope of [{ serviceMachines: ["host-a"] }, { serviceOwners: ["tess"] }]) {
+  const f = await fixture({ serviceGrant: true, ...scope, seed });
+  try {
+    const response = await fetch(`${f.base}/api/coordination/board/service/v1?source_service_id=reader&source_service_generation=1`, { headers: { authorization: "Bearer host-a-relay-token" } });
+    const body = await response.json() as View;
+    const records = new Map(body.records.map(record => [record.session_id, record]));
+    const allowed = records.get("a-live")!.lineage!;
+    assert.deepEqual(allowed.parent, ref("a-newer"));
+    assert.deepEqual(allowed.root, ref("a-newer"));
+    assert.equal(allowed.effective_parent, null);
+    const hidden = records.get("a-newer")!.lineage!;
+    assert.equal(hidden.parent, null);
+    assert.equal(hidden.effective_parent, null);
+    assert.equal(hidden.root, null);
+    assert.equal(records.has("unowned"), false);
+  } finally { await f.cleanup(); }
+  }
 });
