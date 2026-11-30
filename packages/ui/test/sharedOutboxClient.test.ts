@@ -131,10 +131,10 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
       const { SharedOutgoingReplies } = await ssr.loadModule<typeof import("../src/SharedOutgoingReplies.tsx")>("/src/SharedOutgoingReplies.tsx");
       await act(async () => root.render(createElement(SharedOutgoingReplies, { session: shown, messages, older }))); await settle();
     },
-    async showConversation(messages: readonly HistoryMessage[], historyId = session.id) {
+    async showConversation(messages: readonly HistoryMessage[], historyId = session.id, surface: "live" | "history" = "live") {
       const { HistoryConversationView } = await ssr.loadModule<typeof import("../src/HistoryConversation.tsx")>("/src/HistoryConversation.tsx");
       const conversation = { session: { machine: session.machine, id: historyId }, messages, latestMessagePaging: true, loading: false, viewportRef: { current: null } };
-      await act(async () => root.render(createElement(HistoryConversationView, { conversation: conversation as never, uploadSessionId: session.id, onJumpToLatest() {} }))); await settle();
+      await act(async () => root.render(createElement(HistoryConversationView, { conversation: conversation as never, uploadSessionId: surface === "live" ? session.id : undefined, onJumpToLatest() {} }))); await settle();
     },
     async showFailedComposer() {
       await act(async () => root.render(createElement(ConversationComposer, {
@@ -1887,6 +1887,22 @@ test("#784 a sent name is found only for the same session and the same stored pa
     assert.equal(h.client.attachmentName(session, stored("a.png")), "Sent.png");
     assert.equal(h.client.attachmentName({ ...session, id: "another-session" }, stored("a.png")), undefined, "another session");
     assert.equal(h.client.attachmentName(session, `/elsewhere/sessions/${session.id}/attachments/a.png`), undefined, "same basename, different path");
+  } finally { await h.close(); }
+});
+
+test("#802 standalone History resolves the sent image name from its stored upload path", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  const path = stored("chart.png"), originalName = "Review chart.png";
+  try {
+    await h.client.enqueue(session, `'${path}'`, [{ path, original_name: originalName }]);
+    const turn: HistoryMessage = { id: "stored-turn", role: "user", text: "Review the uploaded chart.",
+      images: [{ id: imageId(0), ...attachment, upload_path: path }] };
+    const captions = [];
+    for (const historyId of [session.id, "fixture-history"]) {
+      await h.showConversation([turn], historyId, "history");
+      captions.push(h.container.querySelector(".history-image-label")?.textContent);
+    }
+    assert.deepEqual(captions, [originalName, originalName]);
   } finally { await h.close(); }
 });
 

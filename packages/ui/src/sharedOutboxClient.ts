@@ -131,11 +131,11 @@ export class SharedOutboxClient {
   targets(session: Session): readonly SharedClientTarget[] {
     return [...this.rows.values()].filter(row => row.target.machine === session.machine && row.target.id === session.id);
   }
-  /** The original filename this browser sent, from its upload path or a proven single-image turn. */
-  attachmentName(session: Pick<Session, "machine" | "id">, path: string | undefined, turnId?: string): string | undefined {
-    if (path === undefined && turnId === undefined) return undefined;
+  /** A managed upload path identifies the sending row even when standalone History has no live session. */
+  attachmentName(session: { readonly machine: string; readonly id?: string }, path: string | undefined, turnId?: string): string | undefined {
+    if (path === undefined && (session.id === undefined || turnId === undefined)) return undefined;
     for (const row of this.rows.values()) {
-      if (row.target.machine !== session.machine || row.target.id !== session.id || !row.attachmentNames) continue;
+      if (row.target.machine !== session.machine || (session.id !== undefined && row.target.id !== session.id) || !row.attachmentNames) continue;
       if (path !== undefined) {
         const name = row.attachmentNames[path];
         if (name !== undefined) return name;
@@ -144,7 +144,7 @@ export class SharedOutboxClient {
       if (!row.submittedProofs) continue;
       const replies = row.snapshot.items.filter(item => row.submittedProofs![item.id] === turnId);
       if (replies.length !== 1) continue;
-      const paths = imageUploadPaths(uploadedFilePaths(replies[0]!.text, session.id));
+      const paths = imageUploadPaths(uploadedFilePaths(replies[0]!.text, row.target.id));
       const name = paths.length === 1 ? row.attachmentNames[paths[0]!] : undefined;
       if (name !== undefined) return name;
     }

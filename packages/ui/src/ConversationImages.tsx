@@ -272,7 +272,7 @@ export function ConversationImages({machine,history,images,attachmentPaths = [],
 }) {
   const sentName = useSentAttachmentName();
   const imagePaths = imageUploadPaths(attachmentPaths);
-  const sentTarget = sentReply ? {machine, id: sentReply.sessionId} : undefined;
+  const sentTarget = {machine, id: sentReply?.sessionId};
   const opaqueTurnId = images.length === 1 && images[0]?.origin === "user_attachment" && attachmentPaths.length > 0
     ? sentReply?.turnId : undefined;
   // Match the daemon's inline Markdown source order. Mixed structured sources
@@ -310,6 +310,6 @@ export function ConversationImages({machine,history,images,attachmentPaths = [],
       {open !== null ? <ImageViewer key={`${machine}/${history}`} machine={machine} history={history} images={images} sourceNames={sourceNames} sourceUrls={sourceUrls} initial={open} onClose={() => setOpen(null)} /> : null}
     </div>
     {filenameLabels ? <span className="history-image-label">{images.map((image, i) =>
-      image.original_name ?? (sentTarget ? sentName(sentTarget, image.upload_path ?? imagePaths[i], opaqueTurnId) : undefined) ?? (filenameLabels === "image-only" ? responseFilenames[image.id] : undefined) ?? "Image").join(" · ")}</span> : null}
+      image.original_name ?? sentName(sentTarget, image.upload_path ?? imagePaths[i], opaqueTurnId) ?? (filenameLabels === "image-only" ? responseFilenames[image.id] : undefined) ?? "Image").join(" · ")}</span> : null}
   </>;
 }
