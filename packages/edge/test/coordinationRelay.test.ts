@@ -1001,7 +1001,7 @@ test("destination nonquota errors never forward details and unknown codes stay a
   const f = await fixture();
   try {
     f.state.destinationErrorDetails = { quota: "recipient-messages", count: 256, limit: 256, host: "fixture-destination", side: "destination" };
-    for (const code of ["session-incarnation-conflict", "rate-limited"]) {
+    for (const code of ["session-incarnation-conflict", "rate-limited", "send-label-mismatch"]) {
       f.state.destinationError = code;
       const result = await send(f.base, f.envelope);
       assert.equal(result.status, 409);

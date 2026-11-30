@@ -359,7 +359,7 @@ function mayMessage(config: EdgeConfig, store: AccessStore, sender: PrincipalCon
   return rulesForSender(config, store, sender, from, sourceSession).some(rule => rule.to === recipient.id
     && matchesMessagingSelectors(rule.recipients, ownership.consoleRole, session));
 }
-const DESTINATION_ERRORS = new Set(["session-incarnation-conflict", "message-not-found", "remote-messaging-unsupported", "message-expired", "idempotency-key-conflict", "quota-exceeded", "rate-limited", "remote-message-invalid", "invalid-request", "unauthorized", "coordination-unauthorized", "remote-messaging-unavailable", "delivery-unknown"]);
+const DESTINATION_ERRORS = new Set(["send-label-mismatch", "session-incarnation-conflict", "message-not-found", "remote-messaging-unsupported", "message-expired", "idempotency-key-conflict", "quota-exceeded", "rate-limited", "remote-message-invalid", "invalid-request", "unauthorized", "coordination-unauthorized", "remote-messaging-unavailable", "delivery-unknown"]);
 
 // Match the daemon CLI's content-free quota projection. Raw destination error
 // messages, bodies and additional diagnostics never cross the relay boundary.
