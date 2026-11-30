@@ -3,7 +3,7 @@ import { normalizePromptReceipt, type PromptReceipt } from "@agent-console/share
 import { CLAUDE_COMPACTION_IN_PROGRESS } from "@agent-console/shared/shared-outbox";
 import type { MachineConfig, PrincipalConfig } from "./config.ts";
 import { aggregateSessions, daemonFetch, type DaemonResult } from "./upstream.ts";
-import { OutboxStore, SHARED_PROMPT_SUBMIT_TIMEOUT_MS, type ExtensionOutboxGrant, type OutboxAttempt, type OutboxTarget } from "./outboxStore.ts";
+import { OutboxStore, type ExtensionOutboxGrant, type OutboxAttempt, type OutboxTarget } from "./outboxStore.ts";
 
 export function outboxCredentialGeneration(principal: PrincipalConfig, machine: MachineConfig): string {
   // Never persist credentials. A reissued credential or repointed machine must
@@ -113,8 +113,10 @@ export class SharedOutboxDispatcher {
         if (!attempt) continue;
         this.#active.add(attempt.item.request_id!);
         try {
+          const timeoutMs = attempt.submitDeadlineAt - Date.now();
+          if (timeoutMs <= 0) { store.settle(attempt, null); continue; }
           const result = await daemonFetch(current.machine, `/sessions/${encodeURIComponent(target.sessionId)}/prompt/v2`, {
-            method: "POST", timeoutMs: SHARED_PROMPT_SUBMIT_TIMEOUT_MS,
+            method: "POST", timeoutMs,
             body: { text: attempt.item.text, expected_session_incarnation: target.incarnation,
               request_id: attempt.item.request_id, require_idle: false },
           });

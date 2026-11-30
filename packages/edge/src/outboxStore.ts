@@ -73,6 +73,7 @@ interface ItemRow {
   admission_hash: string;
   credential_generation: string;
   device_id: string | null;
+  // The earliest POST for a queued item or the earliest receipt lookup for a sending item.
   next_attempt_at: number;
   compaction_retry_until: number;
   native_handoff: number;
@@ -83,11 +84,11 @@ const key = (target: OutboxTarget) => JSON.stringify([target.principalId, target
 const sqliteText = (value: string) => Buffer.from(value, "utf8").toString("utf8");
 const fingerprint = (text: string) => createHash("sha256").update(text).digest("hex");
 const STORE_MAX_ITEMS = 10_000;
-// agent-session v1.46.1 serve-prompt-v1 allows 60 s for compaction and
-// requires a client deadline greater than 65 s including acknowledgement.
-export const SHARED_PROMPT_SUBMIT_TIMEOUT_MS = 70_000;
+// agent-session v1.46.1 serve-prompt-v1 allows 60 s for compaction.
+// Leave time for the pane to become ready and for acknowledgement after paste.
+const SHARED_PROMPT_SUBMIT_TIMEOUT_MS = 80_000;
 const COMPACTION_RETRY_DELAY_MS = 2_000;
-const COMPACTION_RETRY_WINDOW_MS = 150_000;
+const COMPACTION_RETRY_WINDOW_MS = 170_000;
 const item = (row: ItemRow): SharedOutboxItem => JSON.parse(row.value) as SharedOutboxItem;
 // A reply may still reach the provider while it waits for native handoff or its
 // receipt is uncertain. Refused and migrated held rows are never dispatched.
@@ -389,16 +390,20 @@ export class OutboxStore {
     return { target, item: value, credentialGeneration: row.credential_generation, deviceId: row.device_id,
       ...(extension && { extensionGrant: (JSON.parse(extension.admission) as ExtensionOutboxInput).grant }) };
   }
-  claim(candidate: OutboxAttempt, now = Date.now()): OutboxAttempt | undefined {
+  claim(candidate: OutboxAttempt, now?: number): (OutboxAttempt & { readonly submitDeadlineAt: number }) | undefined {
     return this.#transaction(() => {
-      const current = this.candidate(candidate.target, now);
+      const claimedAt = now ?? Date.now();
+      const current = this.candidate(candidate.target, claimedAt);
       if (!current || current.item.id !== candidate.item.id || current.item.revision !== candidate.item.revision) return undefined;
       // agent-session v1.46.1 replays a refused receipt for its original request
       // ID. A confirmed no-paste refusal can retry the same intent with a new ID.
       const requestId = randomUUID();
       this.#db.prepare("INSERT INTO outbox_attempts(request_id,scope,intent_id,payload_hash) VALUES(?,?,?,?)")
         .run(requestId, key(current.target), current.item.id, fingerprint(JSON.stringify([current.item.text, false])));
-      return { ...current, item: this.#write(current.target, { ...current.item, state: "sending", request_id: requestId, receipt: null }) };
+      const submitDeadlineAt = claimedAt + SHARED_PROMPT_SUBMIT_TIMEOUT_MS;
+      const sending = this.#write(current.target, { ...current.item, state: "sending", request_id: requestId, receipt: null },
+        submitDeadlineAt);
+      return { ...current, item: sending, submitDeadlineAt };
     });
   }
   settle(attempt: OutboxAttempt, value: unknown, retryCompaction = false): void {
@@ -458,8 +463,8 @@ export class OutboxStore {
       }
     });
   }
-  uncertain(target: OutboxTarget): OutboxAttempt[] {
-    return this.#rows(target).filter(row => ["sending", "unknown"].includes(item(row).state))
+  uncertain(target: OutboxTarget, now = Date.now()): OutboxAttempt[] {
+    return this.#rows(target).filter(row => row.next_attempt_at <= now && ["sending", "unknown"].includes(item(row).state))
       .map(row => ({ target, item: item(row), credentialGeneration: row.credential_generation, deviceId: row.device_id }));
   }
   targets(): OutboxTarget[] {

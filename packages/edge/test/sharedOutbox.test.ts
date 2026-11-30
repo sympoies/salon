@@ -265,7 +265,7 @@ test("compaction reply expires as definitely refused when retried and still wait
   f.advance();
   await f.until(async () => f.state.posts.length === 2 && (await f.list()).items[0]?.state === "queued");
   f.state.sessionsAvailable = false;
-  f.advance(150_000);
+  f.advance(170_000);
   await f.until(async () => (await f.list()).items[0]?.state === "refused");
   const exhausted = (await f.list()).items[0]!;
   assert.equal(exhausted.error_code, "outbox-compaction-retry-exhausted");
@@ -413,7 +413,12 @@ test("a durable claim before POST survives restart as unknown and is never sent"
     const candidate = db.candidate(scope, Date.now() + 6_000)!;
     assert.ok(db.claim(candidate, Date.now() + 6_000)); db.close();
   });
-  f.advance(); await f.until(async () => (await f.list()).items[0]?.state === "unknown");
+  f.advance();
+  assert.equal((await f.list()).items[0]?.state, "sending");
+  f.advance(79_999);
+  assert.equal((await f.list()).items[0]?.state, "sending");
+  f.advance(1);
+  await f.until(async () => (await f.list()).items[0]?.state === "unknown");
   assert.equal(f.state.posts.length, 0); assert.ok(f.state.lookups.length > 0);
 });
 
@@ -449,6 +454,52 @@ test("a second edge process sharing the DB cannot POST an already claimed intent
   await f.admit(); f.advance();
   await f.until(async () => (await f.list()).items[0]?.state === "submitted");
   assert.equal(f.state.posts.length, 1); assert.equal(f.state.submitted, 1);
+});
+
+test("a second edge leaves a live compaction retry in flight", async t => {
+  const f = await fixture(t);
+  f.state.provider = "claude";
+  f.state.mode = "compaction";
+  await f.admit();
+  await f.until(async () => (await f.list()).items[0]?.state === "queued"
+    && (await f.list()).items[0]?.error_code === "claude-compaction-in-progress");
+
+  f.state.mode = "submitted";
+  let release!: () => void;
+  f.state.postWait = new Promise<void>(resolve => { release = resolve; });
+  try {
+    f.advance();
+    await f.until(() => f.state.posts.length === 2);
+    const activeRequestId = f.state.posts[1]!.request_id;
+    const scope = { principalId: "legacy", machine: "fixture", sessionId: "session-a", incarnation };
+    const generation = outboxCredentialGeneration(
+      { id: "legacy", token: f.config.clientToken, machines: ["fixture"], permissions: [] }, f.config.machines[0]!);
+    const store = new OutboxStore(f.statePath);
+    let probeRequestId: string;
+    try {
+      // Reconciliation visits the active retry before this known-unknown row.
+      // Its lookup proves the peer ran reconciliation without a timing sleep.
+      store.admit(scope, "recovery-probe", "Earlier uncertain reply", generation);
+      const probe = store.claim(store.candidate(scope)!)!;
+      store.settle(probe, null);
+      probeRequestId = probe.item.request_id!;
+    } finally { store.close(); }
+
+    const other = createEdgeServer(f.config, { outboxPollIntervalMs: 20 });
+    await listenOnLoopback(other);
+    try {
+      f.advance(30_000);
+      await f.until(() => f.state.lookups.includes(probeRequestId));
+      const retry = (await f.list()).items[0]!;
+      assert.equal(retry.state, "sending", "a peer cannot expose an unknown outcome while the POST is live");
+      assert.equal(retry.request_id, activeRequestId);
+      assert.ok(!f.state.lookups.includes(String(activeRequestId)), "the peer cannot reconcile the live attempt");
+    } finally { await stop(other); }
+  } finally { release(); }
+
+  await f.until(async () => (await f.list()).items[0]?.state === "submitted");
+  assert.equal(f.state.posts.length, 2);
+  assert.equal(f.state.submitted, 1);
 });
 
 test("changed machine credentials do not inherit queued submission", async t => {
