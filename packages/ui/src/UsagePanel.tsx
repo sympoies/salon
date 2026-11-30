@@ -615,7 +615,8 @@ export function ProviderCard({
         </div>
       )}
 
-      {presentation.kind === "windows" && (p.note || p.reason_code || (p.stale && !presentation.retainedStatus)) ? (
+      {presentation.kind === "windows" && (p.note || p.reason_code || (p.stale && !presentation.retainedStatus))
+        && !(p.ok && p.stale && p.retained && p.reason_code === "rate_limited" && presentation.status === null) ? (
         <p className={`usage-note ${presentation.warn ? "warn" : ""}`}>
           {presentation.status ?? "Usage may be stale."}
         </p>

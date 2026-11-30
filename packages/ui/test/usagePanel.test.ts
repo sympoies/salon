@@ -433,6 +433,19 @@ test("ProviderCard turns a normalized reason into an actionable fallback message
   assert.match(html, /company admin/);
 });
 
+test("ProviderCard shows retained age and refresh without a fresh rate-limit warning", async () => {
+  const html = await cardHtmlAt({
+    ok: true, stale: true, retained: true,
+    windows: [win({ used_percent: 42 })],
+    updated_at: NOW / 1000 - 9 * 60,
+    backoff_until: NOW / 1000 + 35,
+    reason_code: "rate_limited",
+  }, NOW);
+  assert.match(html, /9m ago/);
+  assert.match(html, /Refresh in 35s/);
+  assert.doesNotMatch(html, /temporarily rate limited|Usage may be stale/);
+});
+
 test("ProviderCard labels expired empty-window state and last success without rendering a percentage", async () => {
   const html = await cardHtml({
     provider: "claude",

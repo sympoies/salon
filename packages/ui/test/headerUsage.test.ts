@@ -5,6 +5,7 @@ import { act, createElement, type ComponentType, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import {
   providerUsagePresentation,
+  providerUsageAccessibleSummary,
   projectProviderUsageForDisplay,
   orderUsageProviders,
   usageCardSelection,
@@ -144,15 +145,15 @@ test("pickHeaderUsage tolerates missing providers and null timestamps", () => {
 
 test("providerUsageStatus exposes safe error and stale-note context", () => {
   assert.equal(
-    providerUsageStatus(provider({ ok: false, error: "token expired" })),
+    providerUsageStatus(provider({ ok: false, error: "token expired" }), 0),
     "token expired",
   );
   assert.equal(
-    providerUsageStatus(provider({ stale: true, note: "Claude refresh timed out" })),
+    providerUsageStatus(provider({ stale: true, note: "Claude refresh timed out" }), 0),
     "Claude refresh timed out",
   );
   assert.equal(
-    providerUsageStatus(provider({ windows: [usageWindow({ used_percent: 10 })] })),
+    providerUsageStatus(provider({ windows: [usageWindow({ used_percent: 10 })] }), 0),
     null,
   );
   assert.equal(
@@ -162,9 +163,32 @@ test("providerUsageStatus exposes safe error and stale-note context", () => {
       ok: false,
       error: null,
       reason_code: "auth_expired",
-    })),
+    }), 0),
     "Your Codex sign-in has expired. Sign in again.",
   );
+});
+
+test("fresh retained rate-limited usage hides the warning through fifteen minutes", () => {
+  const now = 1_784_025_200_000;
+  const entry = provider({
+    ok: true, stale: true, retained: true,
+    windows: [usageWindow({ used_percent: 42 })],
+    reason_code: "rate_limited", backoff_until: now / 1000 + 35,
+  });
+  const statusAt = (ageSeconds: number, overrides: Partial<ProviderUsage> = {}) =>
+    providerUsagePresentation({ ...entry, updated_at: now / 1000 - ageSeconds, ...overrides }, now);
+  const warning = "Codex usage is temporarily rate limited. Try again later.";
+
+  assert.equal(statusAt(9 * 60).status, null);
+  assert.doesNotMatch(providerUsageAccessibleSummary({ ...entry, updated_at: now / 1000 - 9 * 60 }, now), /Rate limited/);
+  assert.match(providerUsageAccessibleSummary({ ...entry, updated_at: now / 1000 - 16 * 60 }, now), /Rate limited/);
+  assert.deepEqual(statusAt(9 * 60).retainedStatus, { age: "9m ago", refresh: "Refresh in 35s" });
+  assert.equal(statusAt(15 * 60).status, null);
+  assert.equal(statusAt(15 * 60 + 1).status, warning);
+  assert.equal(statusAt(16 * 60).status, warning);
+  assert.equal(statusAt(9 * 60, { windows: [] }).status, warning);
+  assert.equal(statusAt(9 * 60, { reason_code: "auth_expired" }).status,
+    "Your Codex sign-in has expired. Sign in again.");
 });
 
 test("expired empty-window usage exposes current state and last-success context without a percentage", () => {
