@@ -180,12 +180,15 @@ test("fresh retained rate-limited usage hides the warning through fifteen minute
   const warning = "Codex usage is temporarily rate limited. Try again later.";
 
   assert.equal(statusAt(9 * 60).status, null);
+  assert.equal(statusAt(9 * 60).warn, false);
+  assert.equal(statusAt(9 * 60).compactStatus, null);
   assert.doesNotMatch(providerUsageAccessibleSummary({ ...entry, updated_at: now / 1000 - 9 * 60 }, now), /Rate limited/);
   assert.match(providerUsageAccessibleSummary({ ...entry, updated_at: now / 1000 - 16 * 60 }, now), /Rate limited/);
   assert.deepEqual(statusAt(9 * 60).retainedStatus, { age: "9m ago", refresh: "Refresh in 35s" });
   assert.equal(statusAt(15 * 60).status, null);
   assert.equal(statusAt(15 * 60 + 1).status, warning);
   assert.equal(statusAt(16 * 60).status, warning);
+  assert.equal(statusAt(16 * 60).warn, true);
   assert.equal(statusAt(9 * 60, { windows: [] }).status, warning);
   assert.equal(statusAt(9 * 60, { reason_code: "auth_expired" }).status,
     "Your Codex sign-in has expired. Sign in again.");

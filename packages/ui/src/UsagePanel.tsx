@@ -20,6 +20,7 @@ import { AgentBadge } from "./AgentBadge.tsx";
 import { AsyncButton } from "./AsyncButton.tsx";
 import { RetainedUsageStatus } from "./HeaderUsage.tsx";
 import {
+  isFreshRateLimitedUsage,
   orderUsageProviders,
   projectProviderUsageForDisplay,
   providerUsagePresentation,
@@ -616,7 +617,7 @@ export function ProviderCard({
       )}
 
       {presentation.kind === "windows" && (p.note || p.reason_code || (p.stale && !presentation.retainedStatus))
-        && !(p.ok && p.stale && p.retained && p.reason_code === "rate_limited" && presentation.status === null) ? (
+        && !isFreshRateLimitedUsage(p, now) ? (
         <p className={`usage-note ${presentation.warn ? "warn" : ""}`}>
           {presentation.status ?? "Usage may be stale."}
         </p>
