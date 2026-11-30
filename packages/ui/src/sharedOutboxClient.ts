@@ -1,4 +1,4 @@
-import { uploadedFilePaths, type OutgoingAttachment } from "./attachmentPaths.ts";
+import { extractUploadedFiles, imageUploadPaths, uploadedFilePaths, type OutgoingAttachment } from "./attachmentPaths.ts";
 import { useEffect, useSyncExternalStore } from "react";
 import { SHARED_OUTBOX_MAX_TEXT_BYTES, validOutboxText, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot } from "@agent-console/shared/shared-outbox";
 import { actOnRefusedSharedOutbox, admitSharedOutbox, readSharedOutbox, SharedOutboxRequestError, type SharedOutboxTarget } from "./api.ts";
@@ -6,6 +6,7 @@ import { apiBase, nativeConnectionConfigGeneration, nativePrincipalIsActive } fr
 import { getPrincipalStorageNamespace } from "./storage.ts";
 import { TRANSCRIPT_CLOCK_SKEW_MS, transcriptProof, UNCERTAIN_IDLE_REPLY_MS } from "./conversationOutbox.ts";
 import type { HistoryMessage, Session } from "./types.ts";
+import { stripPasteWrappers } from "./pastedContent.ts";
 
 export interface LocalSharedAdmission {
   readonly id: string;
@@ -36,6 +37,20 @@ export interface SharedClientTarget {
 const REPLY_PROOF_WINDOW_MS = 10 * 60_000;
 const MAX_ATTACHMENT_NAMES = 64;
 const emptySnapshot: SharedOutboxSnapshot = { revision: 0, items: [], compose_holds: [] };
+/** Attachment-only input is identified by its exact owned document paths and image count. */
+function attachmentReplyKey(text: string, owner: string, opaqueImages = 0): string | undefined {
+  const { text: remainder, files } = extractUploadedFiles(text, owner);
+  const paths = files.map(file => file.path);
+  const images = imageUploadPaths(paths);
+  const documentPaths = [...new Set(paths.filter(path => !images.includes(path)))].sort();
+  const imageCount = opaqueImages || images.length;
+  if (!documentPaths.length || !imageCount) return undefined;
+  if (opaqueImages) {
+    const labels = /\[Image #\d+\]/g;
+    if (images.length || remainder.match(labels)?.length !== opaqueImages || remainder.replace(labels, "").trim()) return undefined;
+  } else if (remainder.trim()) return undefined;
+  return JSON.stringify([documentPaths, imageCount]);
+}
 function ownership(row: SharedClientTarget) {
   const localIntentIds = [...new Set([...(row.localIntentIds ?? []), ...row.admissions.map(item => item.id)])];
   const unattributedIntentIds = row.unattributedIntentIds ?? (row.localIntentIds === undefined
@@ -116,10 +131,24 @@ export class SharedOutboxClient {
   targets(session: Session): readonly SharedClientTarget[] {
     return [...this.rows.values()].filter(row => row.target.machine === session.machine && row.target.id === session.id);
   }
-  /** The original filename this browser sent for a stored upload path of the session, if any. */
-  attachmentName(session: Pick<Session, "machine" | "id">, path: string | undefined): string | undefined {
-    if (path === undefined) return undefined;
-    return [...this.rows.values()].filter(row => row.target.machine === session.machine && row.target.id === session.id).map(row => row.attachmentNames?.[path]).find(name => name !== undefined);
+  /** A managed upload path identifies the sending row even when standalone History has no live session. */
+  attachmentName(session: { readonly machine: string; readonly id?: string }, path: string | undefined, turnId?: string): string | undefined {
+    if (path === undefined && (session.id === undefined || turnId === undefined)) return undefined;
+    for (const row of this.rows.values()) {
+      if (row.target.machine !== session.machine || (session.id !== undefined && row.target.id !== session.id) || !row.attachmentNames) continue;
+      if (path !== undefined) {
+        const name = row.attachmentNames[path];
+        if (name !== undefined) return name;
+        continue;
+      }
+      if (!row.submittedProofs) continue;
+      const replies = row.snapshot.items.filter(item => row.submittedProofs![item.id] === turnId);
+      if (replies.length !== 1) continue;
+      const paths = imageUploadPaths(uploadedFilePaths(replies[0]!.text, row.target.id));
+      const name = paths.length === 1 ? row.attachmentNames[paths[0]!] : undefined;
+      if (name !== undefined) return name;
+    }
+    return undefined;
   }
   outgoingItems(row: SharedClientTarget): readonly SharedOutboxItem[] {
     const { localIntentIds, unattributedIntentIds } = ownership(row);
@@ -166,8 +195,37 @@ export class SharedOutboxClient {
       const id = item?.id ?? (admission ? admission.id : undefined);
       if (id && !Object.hasOwn(settled, id)) matches.set(id, message.id);
     }
+    const attachmentReplies = new Map<string, SharedOutboxItem[]>();
+    for (const item of outgoing) {
+      if (matches.has(item.id) || (item.state !== "submitted" && item.state !== "unknown")) continue;
+      const key = attachmentReplyKey(item.text, row.target.id);
+      if (key !== undefined) {
+        const replies = attachmentReplies.get(key) ?? [];
+        replies.push(item);
+        attachmentReplies.set(key, replies);
+      }
+    }
+    const usedTurns = new Set(Object.values(settled).map(proof => proof.split("\u0000", 1)[0]));
     // A bound row cannot prove a different request by equal text or image count.
-    const unbound = messages.filter(message => !message.prompt_request);
+    const unbound = messages.filter(message => {
+      if (message.prompt_request) return false;
+      const images = message.images;
+      if (!attachmentReplies.size || message.role !== "user" || message.row_class || !images?.length
+        || images.some(image => image.origin !== "user_attachment")) return true;
+      // Claude can regroup opaque image markers around the quoted documents.
+      const key = attachmentReplyKey(stripPasteWrappers(message.text), row.target.id, images.length);
+      const at = Date.parse(message.timestamp ?? "");
+      const candidates = key === undefined ? [] : (attachmentReplies.get(key) ?? []).filter(item =>
+        !matches.has(item.id) && item.created_at <= at
+        && (item.state === "submitted" || at <= item.created_at + REPLY_PROOF_WINDOW_MS));
+      if (!candidates.length) return true;
+      if (candidates.length === 1 && !usedTurns.has(message.id)) {
+        matches.set(candidates[0]!.id, message.id);
+        usedTurns.add(message.id);
+      }
+      // Keep the positional matcher from claiming a turn that is ambiguous.
+      return false;
+    });
     const unmatched = outgoing.filter(item => !matches.has(item.id));
     const echo = (item: SharedOutboxItem) => ({ id: item.id, text: item.text, incarnation: item.session_incarnation,
       requestId: item.request_id ?? item.id, state: item.state === "submitted" ? "delivered" as const : "unknown" as const, attemptedAt: item.created_at });
