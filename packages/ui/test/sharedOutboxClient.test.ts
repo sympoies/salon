@@ -131,9 +131,9 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
       const { SharedOutgoingReplies } = await ssr.loadModule<typeof import("../src/SharedOutgoingReplies.tsx")>("/src/SharedOutgoingReplies.tsx");
       await act(async () => root.render(createElement(SharedOutgoingReplies, { session: shown, messages, older }))); await settle();
     },
-    async showConversation(messages: readonly HistoryMessage[]) {
+    async showConversation(messages: readonly HistoryMessage[], historyId = session.id) {
       const { HistoryConversationView } = await ssr.loadModule<typeof import("../src/HistoryConversation.tsx")>("/src/HistoryConversation.tsx");
-      const conversation = { session: { machine: session.machine, id: session.id }, messages, latestMessagePaging: true, loading: false, viewportRef: { current: null } };
+      const conversation = { session: { machine: session.machine, id: historyId }, messages, latestMessagePaging: true, loading: false, viewportRef: { current: null } };
       await act(async () => root.render(createElement(HistoryConversationView, { conversation: conversation as never, uploadSessionId: session.id, onJumpToLatest() {} }))); await settle();
     },
     async showFailedComposer() {
@@ -1778,6 +1778,87 @@ const sentNames = async (attached: readonly { path: string; original_name: strin
 const stored = (name: string) => `/fixture/sessions/${session.id}/attachments/${name}`;
 const imageId = (n: number) => "a".repeat(16) + `.0.${n}.` + "b".repeat(32);
 const attachment = { origin: "user_attachment" as const };
+
+for (const [receipt, order] of [["submitted", "reversed"], ["unknown", "reversed"],
+  ["submitted", "in order"], ["submitted", "interleaved"]] as const) {
+  test(`#784 a consumed Claude document-then-image reply with receipt ${receipt} and transcript ${order}`, async t => {
+    const factory = new IDBFactory();
+    const claude = { ...session, agent: "claude" as const, provider_resume: { provider: "claude" as const, session_id: "fixture-thread" } };
+    const document = { path: stored("notes.txt"), original_name: "Review notes.txt" };
+    const image = { path: stored("chart.png"), original_name: "Review chart.png" };
+    const extraDocument = { path: stored("plan.txt"), original_name: "Review plan.txt" };
+    const attachments = order === "interleaved" ? [document, extraDocument, image] : [document, image];
+    const text = attachments.map(file => `'${file.path}'`).join("\n");
+    const transcriptText = order === "in order" ? `'${document.path}' [Image #1]`
+      : order === "interleaved" ? `'${extraDocument.path}' [Image #1] '${document.path}'`
+      : `[Image #1]'${document.path}'`;
+    const historyId = "fixture-history";
+    let h = await fixture(factory, false, claude);
+    try {
+      await h.client.enqueue(claude, text, attachments);
+      await h.client.sync(h.target);
+      await h.showReplies(claude, []);
+      assert.match(h.container.textContent ?? "", /Review chart\.png/, "the image is named before delivery");
+
+      const queued = h.snapshot();
+      h.server({ ...queued, revision: queued.revision + 1, items: queued.items.map(item => ({
+        ...item, state: receipt, request_id: "attachment-request",
+        receipt: { request_id: "attachment-request", session_id: session.id, session_incarnation: "inc-1", outcome: receipt, code: receipt === "unknown" ? "structured-prompt-outcome-unknown" : null },
+      })) });
+      await act(async () => { await h.client.sync(h.target); });
+      const turn: HistoryMessage = { id: "attachment-turn", role: "user",
+        text: transcriptText, images: [{ id: imageId(0), ...attachment }],
+        timestamp: new Date().toISOString() };
+      await h.showReplies(claude, [turn]);
+      const echoCount = () => h.container.querySelectorAll(".history-outgoing-reply").length;
+      const caption = () => h.container.querySelector(".history-image-label")?.textContent;
+      const deliveredEcho = echoCount();
+      await h.showConversation([turn], historyId);
+      const deliveredCaption = caption();
+
+      await h.close();
+      h = await fixture(factory, false, claude);
+      h.online(false);
+      await h.showReplies(claude, []);
+      const unloadedEcho = echoCount();
+      await h.showReplies(claude, [turn]);
+      const reloadedEcho = echoCount();
+      await h.showConversation([turn], historyId);
+      await t.test("keeps the original image caption after delivery and reload", () => {
+        assert.deepEqual([deliveredCaption, caption()], [image.original_name, image.original_name]);
+      });
+      await t.test("keeps the consumed echo retired through reload", () => {
+        assert.deepEqual([deliveredEcho, unloadedEcho, reloadedEcho], [0, 0, 0]);
+      });
+    } finally { await h.close(); }
+  });
+}
+
+test("#784 an opaque Claude attachment turn leaves both plausible replies pending", async () => {
+  const claude = { ...session, agent: "claude" as const, provider_resume: { provider: "claude" as const, session_id: "fixture-thread" } };
+  const document = { path: stored("notes.txt"), original_name: "Review notes.txt" };
+  const images = [{ path: stored("first.png"), original_name: "First chart.png" },
+    { path: stored("second.png"), original_name: "Second chart.png" }];
+  const h = await fixture(new IDBFactory(), false, claude);
+  try {
+    h.keepRows();
+    for (const image of images) {
+      await h.client.enqueue(claude, `'${document.path}'\n'${image.path}'`, [document, image]);
+      await h.client.sync(h.target);
+    }
+    const queued = h.snapshot();
+    assert.equal(queued.items.length, 2);
+    h.server({ ...queued, revision: queued.revision + 1, items: queued.items.map((item, index) =>
+      sharedItem(item.id, item.text, index === 0 ? "submitted" : "unknown", item.created_at)) });
+    await h.client.sync(h.target);
+    const turn: HistoryMessage = { id: "ambiguous-turn", role: "user", text: `[Image #1]'${document.path}'`,
+      images: [{ id: imageId(0), ...attachment }], timestamp: new Date().toISOString() };
+    await h.showReplies(claude, [turn]);
+    assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 2, "the turn cannot identify either pending image");
+    await h.showConversation([turn], "fixture-history");
+    assert.equal(h.container.querySelector(".history-image-label")?.textContent, "Image");
+  } finally { await h.close(); }
+});
 
 test("#784 a document upload before an image never names the image", async () => {
   assert.equal(await sentNames([{ path: stored("plan.pdf"), original_name: "Plan.pdf" }, { path: stored("chart.png"), original_name: "Chart.png" }],

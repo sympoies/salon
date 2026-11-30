@@ -259,7 +259,7 @@ function ImageViewer({machine,history,images,initial,onClose,sourceNames,sourceU
 }
 
 /** Shared by History, the full Conversation pane, phone and desktop tiles. */
-export function ConversationImages({machine,history,images,attachmentPaths = [],markdownSource,filenameLabels}: {
+export function ConversationImages({machine,history,images,attachmentPaths = [],markdownSource,filenameLabels,sentReply}: {
   /** Visible message Markdown; never used as a read target. */
   readonly markdownSource?: {readonly text: string; readonly images?: readonly ConversationImage[]};
   readonly machine: string; readonly history: string; readonly images: readonly ConversationImage[];
@@ -267,9 +267,14 @@ export function ConversationImages({machine,history,images,attachmentPaths = [],
   readonly attachmentPaths?: readonly string[];
   /** Outgoing captions may also use the authenticated image response when the row is image-only. */
   readonly filenameLabels?: "descriptors" | "image-only";
+  /** A live conversation's outbox uses the session ID instead of the history ID. */
+  readonly sentReply?: { readonly sessionId: string; readonly turnId: string };
 }) {
   const sentName = useSentAttachmentName();
   const imagePaths = imageUploadPaths(attachmentPaths);
+  const sentTarget = sentReply ? {machine, id: sentReply.sessionId} : undefined;
+  const opaqueTurnId = images.length === 1 && images[0]?.origin === "user_attachment" && attachmentPaths.length > 0
+    ? sentReply?.turnId : undefined;
   // Match the daemon's inline Markdown source order. Mixed structured sources
   // cannot be paired from visible text alone, so do not guess their names.
   const targets = [...(markdownSource?.text ?? "").matchAll(/!\[[\s\S]*?\]\(([^)]*)\)/g)].map(match => {
@@ -305,6 +310,6 @@ export function ConversationImages({machine,history,images,attachmentPaths = [],
       {open !== null ? <ImageViewer key={`${machine}/${history}`} machine={machine} history={history} images={images} sourceNames={sourceNames} sourceUrls={sourceUrls} initial={open} onClose={() => setOpen(null)} /> : null}
     </div>
     {filenameLabels ? <span className="history-image-label">{images.map((image, i) =>
-      image.original_name ?? sentName({machine, id: history}, image.upload_path ?? imagePaths[i]) ?? (filenameLabels === "image-only" ? responseFilenames[image.id] : undefined) ?? "Image").join(" · ")}</span> : null}
+      image.original_name ?? (sentTarget ? sentName(sentTarget, image.upload_path ?? imagePaths[i], opaqueTurnId) : undefined) ?? (filenameLabels === "image-only" ? responseFilenames[image.id] : undefined) ?? "Image").join(" · ")}</span> : null}
   </>;
 }

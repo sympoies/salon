@@ -463,6 +463,7 @@ export function HistoryConversationView({
                   {bubbleImages.length && session ? <ConversationImages key={`${session.machine}/${session.id}`}
                     machine={session.machine} history={session.id} images={bubbleImages} markdownSource={message}
                     filenameLabels={user ? (imageOnly ? "image-only" : "descriptors") : undefined}
+                    sentReply={user && uploadSessionId ? {sessionId: uploadSessionId, turnId: message.id} : undefined}
                     attachmentPaths={user && uploadSessionId ? uploadedFilePaths(stripPasteWrappers(originalCaption), uploadSessionId) : undefined} /> : null}
                   {imageOnly && !user ? time : null}
                 </div>}

@@ -50,21 +50,26 @@ test("image thumbnails retain their sizing and outgoing metadata stays beside th
             {id:'mixed-portrait',role:'user',text:'Synthetic caption',images:[image(1)]},
             {id:'sent',role:'user',text:"'/state/sessions/sample/attachments/stored.png'",images:[{...image(1),origin:'user_attachment'}]},
             {id:'sent-over-response',role:'user',text:"'/state/sessions/sample/attachments/second.png'",images:[{...image(0),origin:'user_attachment'}]},
+            {id:'sent-document-image',role:'user',text:"[Image #1]'/state/sessions/sample/attachments/notes.txt'",
+              images:[{...image(1),origin:'user_attachment'}]},
           ].map(m=>({...m,timestamp:'2026-01-01T12:00:00'}));
           // A Claude transcript carries no filename; the sending browser's outbox row does (#784).
           // The journal's own reload replaces its rows, so seed again once it has finished.
           const outbox=sharedOutboxClient();
           const seed=()=>outbox.rows.set('sent',{key:'sent',target:{machine:'fixture',id:'sample',incarnation:'inc'},
-            attachmentNames:{'/state/sessions/sample/attachments/stored.png':'Sent draft.png','/state/sessions/sample/attachments/second.png':'Sent over response.png'}});
+            attachmentNames:{'/state/sessions/sample/attachments/stored.png':'Sent draft.png',
+              '/state/sessions/sample/attachments/second.png':'Sent over response.png','/state/sessions/sample/attachments/chart.png':'Review figure.png'},
+            snapshot:{items:[{id:'document-image',text:"'/state/sessions/sample/attachments/notes.txt'\\n'/state/sessions/sample/attachments/chart.png'"}]},
+            submittedProofs:{'document-image':'sent-document-image'}});
           seed();outbox.ready.then(()=>{seed();outbox.changed()});
           createRoot(document.querySelector('#root')).render(React.createElement(HistoryConversationView,{
-            conversation:{session:{machine:'fixture',id:'sample'},messages,latestMessagePaging:true,
+            conversation:{session:{machine:'fixture',id:'sample-history'},messages,latestMessagePaging:true,
               loading:false,viewportRef:{current:null}},uploadSessionId:'sample',onJumpToLatest(){}}));
           const wait=(condition,message='fixture did not settle')=>new Promise((resolve,reject)=>{let attempts=200;function check(){if(condition())resolve();
             else if(--attempts)setTimeout(check,10);else reject(Error(message));}check()});
           const rect=node=>{const r=node.getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height}};
           void (async()=>{try {
-            await wait(()=>document.querySelectorAll('.conversation-image-thumbnail img').length===8 &&
+            await wait(()=>document.querySelectorAll('.conversation-image-thumbnail img').length===9 &&
               [...document.images].every(img=>img.complete && img.naturalWidth));
             await wait(()=>document.querySelector('article .history-image-label')?.textContent==='Review chart.png',
               'authenticated image filename did not appear');
@@ -140,6 +145,7 @@ test("image thumbnails retain their sizing and outgoing metadata stays beside th
         assert.equal(measured.boxes[1].filename,"Image","a response without name metadata keeps the neutral caption");
         assert.equal(measured.boxes[2].filename,"Design draft.png","the history descriptor name takes precedence");
         assert.equal(measured.boxes[0].filename,"Review chart.png","an image-only row displays the authenticated response filename");
+        assert.equal(measured.boxes[9].filename,"Review figure.png","the delivered opaque image keeps its sent filename beside a document");
         assert.equal(measured.boxes[7].filename,"Sent draft.png","a delivered row keeps the name its sender attached");
         assert.equal(measured.boxes[7].caption,"");
         assert.equal(measured.boxes[8].filename,"Sent over response.png","a sent name outranks the authenticated response name");
