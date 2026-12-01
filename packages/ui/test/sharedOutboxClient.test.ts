@@ -1864,6 +1864,65 @@ for (const [receipt, order] of [["submitted", "reversed"], ["unknown", "reversed
   });
 }
 
+test("#807 a busy attachment reply waits without Resend", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const path = stored("busy.png"), id = crypto.randomUUID();
+    await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, `'${path}'`, "unknown", Date.now() - 5000)] });
+    await h.client.sync(h.target); await h.showReplies(session, []);
+    assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Checking delivery");
+    assert.ok(!button(h, "Resend"), "a busy turn may still deliver the attachment");
+  } finally { await h.close(); }
+});
+
+for (const turnState of [undefined, null] as const) test(`#807 an attachment with ${turnState} turn state retains Resend`, async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const path = stored("unknown-state.png"), id = crypto.randomUUID();
+    await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, `'${path}'`, "unknown", Date.now() - 5000)] });
+    await h.client.sync(h.target); await h.showReplies({ ...session, turn_state: turnState }, []);
+    assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Checking delivery");
+    assert.ok(button(h, "Resend"), "missing turn state retains the warning-backed action");
+  } finally { await h.close(); }
+});
+
+test("#807 a waiting session offers Resend after an unproven attachment and completed turn", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const path = stored("waiting.png"), id = crypto.randomUUID(), createdAt = Date.now() - 60_000;
+    const waiting = { ...session, turn_state: { ...session.turn_state!, phase: "waiting",
+      last_turn: { completed_at: new Date(createdAt + 20_000).toISOString(), outcome: "completed" } } as typeof session.turn_state };
+    await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, `'${path}'`, "unknown", createdAt)] });
+    await h.client.sync(h.target); await h.showReplies(waiting, []);
+    const restore = advanceClock(AFTER_GRACE_MS);
+    try { await h.showReplies(waiting, []); } finally { restore(); }
+    assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Not delivered");
+    assert.ok(button(h, "Resend"), "a finished turn with no delivery proof can be retried");
+  } finally { await h.close(); }
+});
+
+test("#807 ambiguous attachment candidates remain waiting past grace", async () => {
+  const claude = { ...idleSession, agent: "claude" as const, provider_resume: { provider: "claude" as const, session_id: "fixture-thread" } };
+  const document = { path: stored("notes.txt"), original_name: "Notes.txt" };
+  const images = ["first.png", "second.png"].map(name => ({ path: stored(name), original_name: name }));
+  const h = await fixture(new IDBFactory(), false, claude);
+  try {
+    h.keepRows();
+    for (const image of images) { await h.client.enqueue(claude, `'${document.path}'\n'${image.path}'`, [document, image]); await h.client.sync(h.target); }
+    const queued = h.snapshot();
+    h.server({ ...queued, revision: queued.revision + 1, items: queued.items.map((item, index) =>
+      sharedItem(item.id, item.text, index === 0 ? "submitted" : "unknown", item.created_at)) });
+    await h.client.sync(h.target);
+    const turn: HistoryMessage = { id: "ambiguous-turn", role: "user", text: `[Image #1]'${document.path}'`, images: [{ id: imageId(0), ...attachment }], timestamp: new Date(Date.now() + 1000).toISOString() };
+    await h.showReplies(claude, [turn]);
+    const restore = advanceClock(AFTER_GRACE_MS);
+    try { await h.showReplies(claude, [turn]); } finally { restore(); }
+    assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 2);
+    assert.ok(!h.container.textContent?.includes("Not delivered"));
+    assert.ok(!button(h, "Resend"), "neither candidate can safely be resent");
+  } finally { await h.close(); }
+});
+
 test("#784 an opaque Claude attachment turn leaves both plausible replies pending", async () => {
   const claude = { ...session, agent: "claude" as const, provider_resume: { provider: "claude" as const, session_id: "fixture-thread" } };
   const document = { path: stored("notes.txt"), original_name: "Review notes.txt" };
