@@ -240,7 +240,9 @@ test("Android Desktop Auto keeps six conversation tiles usable through width cha
     });
 
     await t.test("each manual pane count persists after reload at phone width", async () => {
+      await browser.evaluate("(window.viewportResized = new Promise(resolve => addEventListener('resize', resolve, { once: true })), true)");
       await browser.setViewport(384, viewportHeight, 1, true);
+      await browser.evaluate("window.viewportResized");
       for (const count of [1, 2, 3, 4, 5, 6]) {
         const option = `.layout-picker-option:nth-child(${count + 1})`;
         const current = `document.querySelector('${picker}')?.getAttribute('aria-label') === "Choose layout, currently ${count} pane${count === 1 ? "" : "s"}"`;
