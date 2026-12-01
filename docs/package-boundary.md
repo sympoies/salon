@@ -51,6 +51,17 @@ closed disclosure. Return nothing to keep the default presentation. The original
 remains available for copy and resend. Errors fall back to the default presentation.
 Extensions are consulted in registration order until one returns a result.
 
+## Usage provider selection
+
+An edge extension may implement `usageProviders(ctx, refresh)` to select the
+primary usage reader's providers before the read starts. The hook is synchronous:
+base the decision on data already held by the extension, and return `undefined`
+when no selection is available. Core intersects selections from all extensions;
+an empty intersection uses the ordinary unfiltered read. Existing `decorateUsage`
+hooks still receive the in-flight promise and can compose the response as before.
+Readers that reject the provider filter with `invalid-query` are retried without
+it, and subsequent reads use the unfiltered request for that reader.
+
 ## Extension outbox
 
 An authenticated edge route can enqueue input in Salon's durable outbox through

@@ -177,6 +177,8 @@ export interface EdgeExtension {
   /** Scoped display metadata. Core response fields win over returned metadata. */
   decorateSessions?(ctx: EdgeDecorationContext, sessions: Array<Record<string, unknown>>): Readonly<Record<string, unknown>> | undefined;
   decorateBoard?(ctx: EdgeDecorationContext, view: BoardView): Readonly<Record<string, unknown>> | undefined;
+  /** Select the primary usage providers synchronously from already-held data. */
+  usageProviders?(ctx: EdgeDecorationContext, refresh: boolean): readonly ("codex" | "claude")[] | undefined;
   /** Compose the in-flight usage read, then core applies host visibility scoping. */
   decorateUsage?(ctx: EdgeDecorationContext, providers: Promise<ProviderUsage[]>, refresh: boolean): Promise<ProviderUsage[]>;
   /** Principal permissions this extension introduces; principals may then be configured with them. */

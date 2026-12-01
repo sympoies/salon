@@ -374,3 +374,57 @@ test("usage: an agent-session serve reader is read at its configured path and it
     closeServers(edge, serve);
   }
 });
+
+test("usage: extension selects primary providers before the read", async () => {
+  const paths: string[] = [];
+  const reader = createServer((req, res) => {
+    paths.push(req.url ?? "");
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end('{"providers":[{"provider":"codex"}]}');
+  });
+  const { base: readerBase } = await listenOnLoopback(reader);
+  const extension = { id: "selection", usageProviders: () => ["codex"] as const,
+    decorateUsage: async (_ctx: unknown, providers: Promise<unknown[]>) => providers };
+  const edge = createEdgeServer({ ...makeEdgeConfig(), usage: { url: readerBase, token: null, path: "/usage/v1" } }, { extensions: [extension] });
+  const { base } = await listenOnLoopback(edge);
+  try {
+    const response = await fetch(`${base}/api/usage?refresh=1`);
+    assert.equal(response.status, 200);
+    assert.deepEqual(paths, ["/usage/v1?refresh=1&providers=codex"]);
+  } finally { closeServers(edge, reader); }
+});
+
+test("usage: unsupported provider filter retries once and is remembered", async () => {
+  const paths: string[] = [];
+  const reader = createServer((req, res) => {
+    paths.push(req.url ?? "");
+    res.writeHead(req.url?.includes("providers=") ? 400 : 200, { "content-type": "application/json" });
+    res.end(req.url?.includes("providers=") ? '{"ok":false,"error":{"code":"invalid-query"}}' : '{"providers":[]}');
+  });
+  const { base: readerBase } = await listenOnLoopback(reader);
+  const edge = createEdgeServer({ ...makeEdgeConfig(), usage: { url: readerBase, token: null, path: "/usage/v1" } },
+    { extensions: [{ id: "selection", usageProviders: () => ["codex"] as const }] });
+  const { base } = await listenOnLoopback(edge);
+  try {
+    assert.equal((await (await fetch(`${base}/api/usage`)).json()).data.reachable, true);
+    assert.equal((await (await fetch(`${base}/api/usage`)).json()).data.reachable, true);
+    assert.deepEqual(paths, ["/usage/v1?providers=codex", "/usage/v1", "/usage/v1"]);
+  } finally { closeServers(edge, reader); }
+});
+
+test("usage: an empty provider intersection uses the plain read", async () => {
+  const paths: string[] = [];
+  const reader = createServer((req, res) => {
+    paths.push(req.url ?? "");
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end('{"providers":[]}');
+  });
+  const { base: readerBase } = await listenOnLoopback(reader);
+  const edge = createEdgeServer({ ...makeEdgeConfig(), usage: { url: readerBase, token: null } },
+    { extensions: [{ id: "one", usageProviders: () => ["codex"] as const }, { id: "two", usageProviders: () => ["claude"] as const }] });
+  const { base } = await listenOnLoopback(edge);
+  try {
+    await fetch(`${base}/api/usage`);
+    assert.deepEqual(paths, ["/usage"]);
+  } finally { closeServers(edge, reader); }
+});

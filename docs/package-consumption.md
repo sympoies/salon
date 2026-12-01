@@ -595,6 +595,10 @@ the service needs. See [Service admission](service-console-starts.md#admission).
 
 ### Changes retained in SDK 0.1.87
 
+Edge extensions can select the primary usage reader's providers synchronously
+before a read, while retaining the existing usage decoration contract. See
+[Usage provider selection](package-boundary.md#usage-provider-selection).
+
 Edge extensions can admit and read authorized session inputs through `ctx.outbox.admit` and
 `ctx.outbox.get`. The public types are available from `@agent-console/edge/extensions`.
 Caller-supplied input IDs make identical retries idempotent. Records include structured source

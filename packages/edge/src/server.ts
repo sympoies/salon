@@ -2215,9 +2215,16 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       case "usage": {
         const forceUsageRefresh = url.searchParams.get("refresh") === "1";
         await sendReachableData(res, config.usage, { providers: [] }, async (reader) => {
-          let pending = fetchUsage(reader, forceUsageRefresh);
+          const ctx = decorationContext(_principal);
+          let selected: readonly ("codex" | "claude")[] = ["codex", "claude"];
           for (const extension of extensions.extensions) {
-            if (extension.decorateUsage) pending = extension.decorateUsage(decorationContext(_principal), pending, forceUsageRefresh);
+            const requested = extension.usageProviders?.(ctx, forceUsageRefresh);
+            if (requested) selected = selected.filter(provider => requested.includes(provider));
+          }
+          const subset = selected.length === 1 ? selected : undefined;
+          let pending = fetchUsage(reader, forceUsageRefresh, subset);
+          for (const extension of extensions.extensions) {
+            if (extension.decorateUsage) pending = extension.decorateUsage(ctx, pending, forceUsageRefresh);
           }
           const providers = await pending;
           return {
