@@ -180,7 +180,8 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
         // Earlier held replies need their existing pause note instead of an in-flight label.
         // While the older search is unfinished the transcript has not been fully read, so an unknown reply is never Not delivered.
         const uploaded = extractUploadedFiles(item.text, row.target.id);
-        const busyAttachment = uploaded.files.length > 0 && !uploaded.text.trim() && !isActivityTurnWaitingPhase(session.turn_state?.phase);
+        const phase = session.turn_state?.phase;
+        const busyAttachment = uploaded.files.length > 0 && !uploaded.text.trim() && phase != null && !isActivityTurnWaitingPhase(phase);
         const waiting = searching || row.ambiguous.has(item.id) || busyAttachment;
         const unresolved = item.state === "unknown" && row.current ? (waiting ? "checking" as const : client.unknownOutcome(session, item)) : undefined;
         const waitingForCompaction = row.current && (item.state === "queued" || item.state === "sending")

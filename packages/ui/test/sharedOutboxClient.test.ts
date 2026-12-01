@@ -1875,6 +1875,17 @@ test("#807 a busy attachment reply waits without Resend", async () => {
   } finally { await h.close(); }
 });
 
+for (const turnState of [undefined, null] as const) test(`#807 an attachment with ${turnState} turn state retains Resend`, async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const path = stored("unknown-state.png"), id = crypto.randomUUID();
+    await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, `'${path}'`, "unknown", Date.now() - 5000)] });
+    await h.client.sync(h.target); await h.showReplies({ ...session, turn_state: turnState }, []);
+    assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Checking delivery");
+    assert.ok(button(h, "Resend"), "missing turn state retains the warning-backed action");
+  } finally { await h.close(); }
+});
+
 test("#807 a waiting session offers Resend after an unproven attachment and completed turn", async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
