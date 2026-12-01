@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { once } from "node:events";
 import { mkdtempSync, readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { hasBrowserExited, stopBrowser } from "./browserProfile.ts";
@@ -22,6 +23,7 @@ export interface Page {
   throttleNetwork(urlPattern: string, latency: number, bytesPerSecond: number): Promise<void>;
   screenshot(): Promise<Buffer>;
   close(): Promise<void>;
+  closeWithStatus(): Promise<number | null>;
 }
 
 export interface LaunchOptions {
@@ -171,6 +173,12 @@ export async function launchPage(options: LaunchOptions = {}): Promise<Page> {
       async close() {
         connection.onclose = null; connection.close();
         await stopBrowser(child, profile);
+      },
+      async closeWithStatus() {
+        const exited = once(child, "exit", { signal: AbortSignal.timeout(options.protocolWaitMs ?? 10_000) });
+        connection.send(JSON.stringify({ id: nextId++, method: "Browser.close" }));
+        try { await exited; return child.exitCode; }
+        finally { connection.onclose = null; connection.close(); await stopBrowser(child, profile); }
       },
     };
   } catch (error) {

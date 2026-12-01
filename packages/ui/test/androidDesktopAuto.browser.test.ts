@@ -240,7 +240,9 @@ test("Android Desktop Auto keeps six conversation tiles usable through width cha
     });
 
     await t.test("each manual pane count persists after reload at phone width", async () => {
+      await browser.evaluate("(window.viewportResized = new Promise(resolve => addEventListener('resize', resolve, { once: true })), true)");
       await browser.setViewport(384, viewportHeight, 1, true);
+      await browser.evaluate("window.viewportResized");
       for (const count of [1, 2, 3, 4, 5, 6]) {
         const option = `.layout-picker-option:nth-child(${count + 1})`;
         const current = `document.querySelector('${picker}')?.getAttribute('aria-label') === "Choose layout, currently ${count} pane${count === 1 ? "" : "s"}"`;
@@ -248,6 +250,7 @@ test("Android Desktop Auto keeps six conversation tiles usable through width cha
         const persisted = `localStorage.getItem('agent-console.layout.mode') === '${count}'
           && localStorage.getItem('agent-console.layout.auto') === '0'`;
         await click(browser, picker);
+        await waitFor(browser, `document.querySelector('${option}')`);
         await click(browser, option);
         // Reload only after the selection effects have written both settings.
         await waitFor(browser, `${current} && ${countMatches} && ${persisted}`);
@@ -255,6 +258,7 @@ test("Android Desktop Auto keeps six conversation tiles usable through width cha
         await browser.navigate(fixture);
         await waitFor(browser, `performance.timeOrigin !== ${previousDocument} && ${current} && ${countMatches}`);
         await click(browser, picker);
+        await waitFor(browser, `document.querySelector('${option}')`);
         assert.equal(await browser.evaluate(`document.querySelector('${option}')?.getAttribute('aria-checked')`), "true");
         await click(browser, picker);
       }
@@ -262,6 +266,7 @@ test("Android Desktop Auto keeps six conversation tiles usable through width cha
 
     await t.test("Android Back returns from full-screen Conversation with Auto selected", async () => {
       await click(browser, picker);
+      await waitFor(browser, `document.querySelector('${auto}')`);
       await click(browser, auto);
       await waitFor(browser, autoGrid);
       await click(browser, 'button[aria-label="Open Session 1"]');
