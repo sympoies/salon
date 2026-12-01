@@ -5,7 +5,7 @@ import {sendJson} from "./http.ts";
 
 /** Project only public receipt metadata; daemon messages/details stay private. */
 export function forwardPromptReceipt(res:ServerResponse,result:DaemonResult,identity:PromptReceiptIdentity,lookup=false):void {
-  const body=result.body as {ok?:unknown;data?:{receipt?:unknown;submitted?:unknown;command_dispatched?:unknown;session_incarnation?:unknown;queued?:unknown};error?:{code?:unknown;details?:{receipt?:unknown}}}|undefined;
+  const body=result.body as {ok?:unknown;data?:{receipt?:unknown;submitted?:unknown;command_dispatched?:unknown;pending?:unknown;session_incarnation?:unknown;queued?:unknown};error?:{code?:unknown;details?:{receipt?:unknown}}}|undefined;
   const success=result.status>=200&&result.status<300&&body?.ok===true;
   // The edge validated the keyed body, so a daemon that rejects it as unknown
   // fields predates keyed prompts; it rejects before dispatch, so nothing was sent.
@@ -22,6 +22,10 @@ export function forwardPromptReceipt(res:ServerResponse,result:DaemonResult,iden
       sendJson(res,404,{ok:false,error:{code:"prompt-receipt-not-found",message:"No delivery receipt is available for this request."}});return;
     }
   }else if(receipt){
+    // agent-session v1.46.5 uses 202 for a same-key attempt still waiting.
+    if(success&&result.status===202&&receipt.outcome==="pending"&&body?.data?.pending===true){
+      sendJson(res,202,{ok:true,data:{pending:true,receipt}});return;
+    }
     if(success&&receipt.outcome==="submitted"&&body?.data?.submitted===true&&body.data.session_incarnation===identity.session_incarnation){
       sendJson(res,result.status,{ok:true,data:{submitted:true,session_incarnation:identity.session_incarnation,receipt,...(body.data.queued===true?{queued:true}:{})}});return;
     }

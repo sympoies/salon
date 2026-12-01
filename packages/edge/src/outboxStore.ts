@@ -326,7 +326,7 @@ export class OutboxStore {
       if (pruned.payload_hash !== fingerprint(JSON.stringify([text, false]))) throw new OutboxError("outbox-intent-conflict", 409);
       const receipt = pruned.receipt ? JSON.parse(pruned.receipt) as PromptReceipt : null;
       const now = Date.now();
-      return { created: false, item: { id, text, session_incarnation: target.incarnation, state: receipt?.outcome ?? "unknown",
+      return { created: false, item: { id, text, session_incarnation: target.incarnation, state: receipt?.outcome === "pending" ? "sending" : receipt?.outcome ?? "unknown",
         revision: 1, created_at: now, updated_at: now, request_id: pruned.request_id, receipt, edit_hold: null, error_code: receipt?.code ?? null } };
     }
     if (this.#lifecycleBlocked(target)) throw new OutboxError("outbox-lifecycle-pending", 409);
@@ -427,6 +427,11 @@ export class OutboxStore {
         } else {
           this.#write(attempt.target, { ...current, state: "refused", receipt, error_code: OUTBOX_COMPACTION_RETRY_EXHAUSTED }, 0, 0);
         }
+        return;
+      }
+      // A v1.46.5 pending receipt remains eligible for same-key lookup.
+      if (receipt.outcome === "pending") {
+        this.#write(attempt.target, { ...current, state: "sending", receipt, error_code: null });
         return;
       }
       // Lookup can upgrade an unknown claim, never downgrade a terminal receipt.

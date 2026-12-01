@@ -12,7 +12,7 @@ export function outboxCredentialGeneration(principal: PrincipalConfig, machine: 
 }
 
 export function outboxReceipt(result: DaemonResult, attempt: OutboxAttempt, lookup: boolean): PromptReceipt | null {
-  const body = result.body as { ok?: unknown; data?: { receipt?: unknown; submitted?: unknown; command_dispatched?: unknown; session_incarnation?: unknown };
+  const body = result.body as { ok?: unknown; data?: { receipt?: unknown; submitted?: unknown; command_dispatched?: unknown; pending?: unknown; session_incarnation?: unknown };
     error?: { details?: { receipt?: unknown } } } | undefined;
   const expected = { request_id: attempt.item.request_id!, session_id: attempt.target.sessionId,
     session_incarnation: attempt.target.incarnation };
@@ -20,6 +20,8 @@ export function outboxReceipt(result: DaemonResult, attempt: OutboxAttempt, look
   const success = result.status >= 200 && result.status < 300 && body?.ok === true;
   if (!receipt) return null;
   if (lookup) return success ? receipt : null;
+  // agent-session v1.46.5 returns 202 for a same-key attempt still waiting.
+  if (receipt.outcome === "pending") return result.status === 202 && success && body?.data?.pending === true ? receipt : null;
   if (receipt.outcome === "unknown") return receipt;
   if (receipt.outcome === "refused") return !success && result.status >= 400 ? receipt : null;
   if (receipt.outcome === "command_dispatched") {
