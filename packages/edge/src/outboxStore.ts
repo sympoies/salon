@@ -413,6 +413,8 @@ export class OutboxStore {
       const current = item(row);
       if (!["sending", "unknown"].includes(current.state) || current.request_id !== attempt.item.request_id) return;
       const identity = { request_id: current.request_id!, session_id: attempt.target.sessionId, session_incarnation: attempt.target.incarnation };
+      // A failed lookup cannot invalidate pending; a valid unknown receipt can.
+      if (value == null && current.receipt?.outcome === "pending") return;
       const receipt: PromptReceipt = normalizePromptReceipt(value, identity)
         ?? { ...identity, outcome: "unknown", code: "structured-prompt-outcome-unknown" };
       if (current.state === "unknown" && JSON.stringify(current.receipt) === JSON.stringify(receipt)) return;

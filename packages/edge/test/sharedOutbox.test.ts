@@ -130,6 +130,7 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
     if (req.url?.startsWith("/sessions/session-a/prompt/v2/receipts/")) {
       const id = req.url.split("/receipts/")[1]!.split("?")[0]!; state.lookups.push(id);
       await state.lookupWait;
+      if (state.lookup === "unavailable") { res.writeHead(503); return void res.end(JSON.stringify({ ok: false, error: { code: "unavailable" } })); }
       const receipt = state.lookup === "missing" ? undefined : state.receipts.get(id);
       if (receipt) return void res.end(JSON.stringify({ ok: true, data: { receipt } }));
       res.writeHead(404); return void res.end(JSON.stringify({ ok: false, error: { code: "prompt-receipt-not-found" } }));
@@ -843,4 +844,23 @@ for (const code of ["prompt-attempt-abandoned", "prompt-attempts-saturated"]) te
   assert.equal((await f.request("/intent-a", "PATCH", { operation: "retry_refused", base_revision: item.revision, expected_session_incarnation: incarnation })).status, 200);
   await f.until(async () => (await f.list()).items[0]?.state === "submitted");
   assert.notEqual(f.state.posts[0]?.request_id, f.state.posts[1]?.request_id);
+});
+
+for (const failure of ["missing", "unavailable"]) test(`a confirmed pending receipt survives ${failure} lookup and restart until submission`, async t => {
+  const f = await fixture(t); f.state.mode = "pending-post"; await f.admit();
+  await f.until(async () => (await f.list()).items[0]?.receipt?.outcome === "pending" && f.state.lookups.length > 0);
+  const key = String(f.state.posts[0]!.request_id);
+  await f.restart();
+  f.state.lookup = failure;
+  const previous = f.state.lookups.length;
+  f.advance(); await f.until(() => f.state.lookups.length > previous);
+  await new Promise(resolve => setTimeout(resolve, 50));
+  const waiting = (await f.list()).items[0]!;
+  assert.equal(waiting.state, "sending");
+  assert.equal(waiting.receipt?.outcome, "pending");
+  assert.equal(f.state.posts.length, 1);
+  f.state.lookup = "normal";
+  f.state.receipts.set(key, { request_id: key, session_id: "session-a", session_incarnation: incarnation, outcome: "submitted", code: null });
+  f.advance(); await f.until(async () => (await f.list()).items[0]?.state === "submitted");
+  assert.ok(f.state.lookups.every(id => id === key));
 });
