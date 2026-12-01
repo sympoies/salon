@@ -326,7 +326,7 @@ export class OutboxStore {
       if (pruned.payload_hash !== fingerprint(JSON.stringify([text, false]))) throw new OutboxError("outbox-intent-conflict", 409);
       const receipt = pruned.receipt ? JSON.parse(pruned.receipt) as PromptReceipt : null;
       const now = Date.now();
-      return { created: false, item: { id, text, session_incarnation: target.incarnation, state: receipt?.outcome ?? "unknown",
+      return { created: false, item: { id, text, session_incarnation: target.incarnation, state: receipt?.outcome === "pending" ? "sending" : receipt?.outcome ?? "unknown",
         revision: 1, created_at: now, updated_at: now, request_id: pruned.request_id, receipt, edit_hold: null, error_code: receipt?.code ?? null } };
     }
     if (this.#lifecycleBlocked(target)) throw new OutboxError("outbox-lifecycle-pending", 409);
@@ -413,6 +413,8 @@ export class OutboxStore {
       const current = item(row);
       if (!["sending", "unknown"].includes(current.state) || current.request_id !== attempt.item.request_id) return;
       const identity = { request_id: current.request_id!, session_id: attempt.target.sessionId, session_incarnation: attempt.target.incarnation };
+      // A failed lookup cannot invalidate pending; a valid unknown receipt can.
+      if (value == null && current.receipt?.outcome === "pending") return;
       const receipt: PromptReceipt = normalizePromptReceipt(value, identity)
         ?? { ...identity, outcome: "unknown", code: "structured-prompt-outcome-unknown" };
       if (current.state === "unknown" && JSON.stringify(current.receipt) === JSON.stringify(receipt)) return;
@@ -427,6 +429,11 @@ export class OutboxStore {
         } else {
           this.#write(attempt.target, { ...current, state: "refused", receipt, error_code: OUTBOX_COMPACTION_RETRY_EXHAUSTED }, 0, 0);
         }
+        return;
+      }
+      // A v1.46.5 pending receipt remains eligible for same-key lookup.
+      if (receipt.outcome === "pending") {
+        this.#write(attempt.target, { ...current, state: "sending", receipt, error_code: null });
         return;
       }
       // Lookup can upgrade an unknown claim, never downgrade a terminal receipt.

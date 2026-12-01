@@ -122,3 +122,11 @@ test("edge projects the control-unavailable refusal from an unkeyed initial prom
     error: { code: "structured-prompt-unavailable", message: "provider prompt submission failed" },
   });
 });
+
+test("edge forwards pending lookup and same-key POST receipts",async()=>{
+  const pending=receipt("pending");
+  status=200;payload={ok:true,data:{receipt:pending}};
+  let response=await lookup();assert.equal(response.status,200);assert.deepEqual(await response.json(),{ok:true,data:{receipt:pending}});
+  status=202;payload={ok:true,data:{pending:true,receipt:pending}};
+  response=await submit(keyed);assert.equal(response.status,202);assert.deepEqual(await response.json(),{ok:true,data:{pending:true,receipt:pending}});
+});

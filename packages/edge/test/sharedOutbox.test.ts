@@ -105,7 +105,7 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
       if (res.destroyed) return;
       const requestId = String(body.request_id);
       const compacting = state.mode === "compaction" || compactionKeys.has(requestId);
-      const code = compacting ? "claude-compaction-in-progress" : state.mode === "busy"
+      const code = compacting ? "claude-compaction-in-progress" : state.mode.startsWith("prompt-attempt") ? state.mode : state.mode === "busy"
         ? (state.observation ? "composer-unobservable" : "busy") : null;
       const receipt = { request_id: body.request_id, session_id: "session-a", session_incarnation: body.expected_session_incarnation,
         outcome: code ? "refused" : state.mode.startsWith("command") ? "command_dispatched" : "submitted",
@@ -113,13 +113,15 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
       if (code) {
         if (compacting) compactionKeys.add(requestId);
         state.receipts.set(requestId, receipt);
-        res.writeHead(409); return void res.end(JSON.stringify({ ok: false, error: { code, details: { receipt } } }));
+        res.writeHead(code === "prompt-attempts-saturated" ? 429 : 409); return void res.end(JSON.stringify({ ok: false, error: { code, details: { receipt } } }));
       }
       if (state.mode === "conflict") {
         res.writeHead(409); return void res.end(JSON.stringify({ ok: false, error: { code: "request-id-conflict" } }));
       }
       if (!state.receipts.has(String(body.request_id))) state.submitted++;
       state.receipts.set(String(body.request_id), receipt);
+      if (state.mode === "pending-lost") { state.receipts.set(requestId, { ...receipt, outcome: "pending", code: null }); return void req.socket.destroy(); }
+      if (state.mode === "pending-post") { state.receipts.set(requestId, { ...receipt, outcome: "pending", code: null }); res.writeHead(202); return void res.end(JSON.stringify({ ok: true, data: { pending: true, receipt: { ...receipt, outcome: "pending", code: null } } })); }
       if (state.mode === "lost" || state.mode === "command-lost") return void req.socket.destroy();
       if (state.mode === "command") return void res.end(JSON.stringify({ ok: true, data: { receipt, submitted: false, command_dispatched: true, session_incarnation: state.incarnation } }));
       if (state.mode === "malformed") return void res.end(JSON.stringify({ ok: true, data: { receipt } }));
@@ -128,6 +130,7 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
     if (req.url?.startsWith("/sessions/session-a/prompt/v2/receipts/")) {
       const id = req.url.split("/receipts/")[1]!.split("?")[0]!; state.lookups.push(id);
       await state.lookupWait;
+      if (state.lookup === "unavailable") { res.writeHead(503); return void res.end(JSON.stringify({ ok: false, error: { code: "unavailable" } })); }
       const receipt = state.lookup === "missing" ? undefined : state.receipts.get(id);
       if (receipt) return void res.end(JSON.stringify({ ok: true, data: { receipt } }));
       res.writeHead(404); return void res.end(JSON.stringify({ ok: false, error: { code: "prompt-receipt-not-found" } }));
@@ -817,4 +820,47 @@ test("shared refused receipt retains a safe observation across restart", async t
   assert.equal((await f.list()).items[0]?.receipt?.observation, "region-not-single-row");
   await f.restart(() => {});
   assert.equal((await f.list()).items[0]?.receipt?.observation, "region-not-single-row");
+});
+
+for (const mode of ["pending-lost", "pending-post"]) test(`${mode} stays waiting and reconciles the original attempt`, async t => {
+  const f = await fixture(t); f.state.mode = mode; await f.admit();
+  await f.until(async () => f.state.lookups.length > 0);
+  const key = String(f.state.posts[0]!.request_id);
+  f.state.receipts.set(key, { request_id: key, session_id: "session-a", session_incarnation: incarnation, outcome: "pending", code: null });
+  f.advance();
+  await f.until(async () => f.state.lookups.length >= 2);
+  assert.equal((await f.list()).items[0]?.state, "sending");
+  assert.equal(f.state.posts.length, 1);
+  f.state.receipts.set(key, { request_id: key, session_id: "session-a", session_incarnation: incarnation, outcome: "submitted", code: null });
+  f.advance(); await f.until(async () => (await f.list()).items[0]?.state === "submitted");
+  assert.ok(f.state.lookups.every(id => id === key));
+});
+
+for (const code of ["prompt-attempt-abandoned", "prompt-attempts-saturated"]) test(`${code} is refused and can be resent`, async t => {
+  const f = await fixture(t); f.state.mode = code; await f.admit();
+  await f.until(async () => (await f.list()).items[0]?.state === "refused");
+  const item = (await f.list()).items[0]!; assert.equal(item.error_code, code);
+  f.state.mode = "submitted";
+  assert.equal((await f.request("/intent-a", "PATCH", { operation: "retry_refused", base_revision: item.revision, expected_session_incarnation: incarnation })).status, 200);
+  await f.until(async () => (await f.list()).items[0]?.state === "submitted");
+  assert.notEqual(f.state.posts[0]?.request_id, f.state.posts[1]?.request_id);
+});
+
+for (const failure of ["missing", "unavailable"]) test(`a confirmed pending receipt survives ${failure} lookup and restart until submission`, async t => {
+  const f = await fixture(t); f.state.mode = "pending-post"; await f.admit();
+  await f.until(async () => (await f.list()).items[0]?.receipt?.outcome === "pending" && f.state.lookups.length > 0);
+  const key = String(f.state.posts[0]!.request_id);
+  await f.restart();
+  f.state.lookup = failure;
+  const previous = f.state.lookups.length;
+  f.advance(); await f.until(() => f.state.lookups.length > previous);
+  await new Promise(resolve => setTimeout(resolve, 50));
+  const waiting = (await f.list()).items[0]!;
+  assert.equal(waiting.state, "sending");
+  assert.equal(waiting.receipt?.outcome, "pending");
+  assert.equal(f.state.posts.length, 1);
+  f.state.lookup = "normal";
+  f.state.receipts.set(key, { request_id: key, session_id: "session-a", session_incarnation: incarnation, outcome: "submitted", code: null });
+  f.advance(); await f.until(async () => (await f.list()).items[0]?.state === "submitted");
+  assert.ok(f.state.lookups.every(id => id === key));
 });
