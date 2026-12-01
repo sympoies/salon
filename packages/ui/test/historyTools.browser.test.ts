@@ -1,5 +1,4 @@
 import { strict as assert } from "node:assert";
-import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "vite";
 import react from "@vitejs/plugin-react";
 import { hasHeadlessChrome } from "./support/browserLayout.ts";
+import { launchPage } from "./support/browserPage.ts";
 
 test("shared conversation tools align with text and disclose results in live and saved views, themes and tiers", async t => {
   assert.equal(hasHeadlessChrome(), true, "headless Chrome is required for this acceptance fixture");
@@ -31,10 +31,16 @@ test("shared conversation tools align with text and disclose results in live and
             {id:'reply',role:'assistant',text:'The example is ready.'}].map(message=>({...message,timestamp:'2026-01-01T12:00:00Z'}));
           const conversation={session:{id:'history',machine:'fixture',provider:'codex'},latestMessagePaging:window.liveConversation,loading:false,viewportRef:{current:null},messages};
           createRoot(document.querySelector('#root')).render(React.createElement(HistoryConversationView,{conversation,onJumpToLatest(){}}));
-          setTimeout(()=>{const buttons=[...document.querySelectorAll('.conversation-tool-toggle')];
+          const waitFor=condition=>new Promise(resolve=>{
+            const check=()=>{if(condition()){observer.disconnect();resolve();}};
+            const observer=new MutationObserver(check);observer.observe(document.querySelector('#root'),{subtree:true,childList:true,attributes:true});check();
+          });
+          (async()=>{await waitFor(()=>document.querySelector('[data-history-message-id=\"reply\"]'));
+            const buttons=[...document.querySelectorAll('.conversation-tool-toggle')];
             const collapsed=buttons.every(button=>button.getAttribute('aria-expanded')==='false');
             if(window.expandTools) buttons.forEach(button=>button.click());
-            setTimeout(()=>{const pre=document.querySelector('.conversation-tool-diff'); const add=pre?.querySelector('.is-added'); const remove=pre?.querySelector('.is-removed');
+            if(window.expandTools) await waitFor(()=>buttons.every(button=>button.getAttribute('aria-expanded')==='true'));
+            const pre=document.querySelector('.conversation-tool-diff'); const add=pre?.querySelector('.is-added'); const remove=pre?.querySelector('.is-removed');
               const bounds=node=>{const box=node.getBoundingClientRect();return {left:box.left,right:box.right,top:box.top,bottom:box.bottom}};
               const timestamps=[...document.querySelectorAll('.conversation-tools')].map(node=>{
                 const row=node.closest('article'),time=row.querySelector('time');
@@ -61,8 +67,7 @@ test("shared conversation tools align with text and disclose results in live and
                 within:[...document.querySelectorAll('.conversation-tools')].every(node=>node.getBoundingClientRect().right<=innerWidth),
                 focusable:buttons.every(button=>button.tagName==='BUTTON'&&button.tabIndex===0),
                 emptyBubbles:[...document.querySelectorAll('.history-bubble')].filter(node=>!node.textContent.trim()).length});
-            },100);
-          },150);`;
+          })();`;
       },
     }],
     build: { write: false, minify: false, target: "esnext", lib: { entry: "history-tools-fixture", name: "Fixture", formats: ["iife"] } },
@@ -83,11 +88,19 @@ test("shared conversation tools align with text and disclose results in live and
         window.ownerTools=${theme === "dark"};window.liveConversation=${live};window.expandTools=${expanded};window.publish=value=>parent.document.querySelector('#result').textContent=JSON.stringify(value);
         window.onerror=error=>window.publish({error:String(error)});${code.replaceAll("</script", "<\\/script")}</script>`;
       writeFileSync(file, `<!doctype html><style>html,body{margin:0}iframe{border:0;display:block}</style><iframe width="${width}" height="${height}"></iframe><pre id="result" hidden></pre><script>document.querySelector('iframe').srcdoc=${JSON.stringify(frame).replaceAll("<", "\\u003c")}</script>`);
-      const browser = spawnSync(process.env.CHROME_BIN ?? "google-chrome", [
-        "--headless", "--disable-gpu", "--no-sandbox", "--hide-scrollbars", "--allow-file-access-from-files",
-        `--window-size=${Math.max(width, 800)},${height}`, "--virtual-time-budget=5000",
-        ...(evidence ? [`--screenshot=${join(evidence, `${name}.png`)}`] : []), "--dump-dom", `file://${file}`,
-      ], { encoding: "utf8", timeout: 20000, maxBuffer: 16 * 1024 * 1024 });
+      const page = await launchPage();
+      let browser: { status: number | null; stdout: string; stderr: string; error?: Error };
+      try {
+        await page.setViewport(Math.max(width, 800), height, 1);
+        await page.navigate(`file://${file}`);
+        const stdout = await page.evaluate<string>(`new Promise(resolve => {
+          const target=document.querySelector('#result');
+          const finish=()=>{if(!target.textContent)return;observer.disconnect();resolve(document.documentElement.outerHTML);};
+          const observer=new MutationObserver(finish);observer.observe(target,{childList:true,characterData:true,subtree:true});finish();
+        })`);
+        if (evidence) writeFileSync(join(evidence, `${name}.png`), await page.screenshot());
+        browser = { status: await page.closeWithStatus(), stdout, stderr: "" };
+      } catch (error) { await page.close(); throw error; }
       assert.equal(browser.status, 0, browser.error?.message ?? browser.stderr);
       const json = browser.stdout.match(/<pre id="result"[^>]*>(.+?)<\/pre>/s)?.[1];
       assert.ok(json, "browser publishes the rendered fixture result");

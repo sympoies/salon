@@ -248,6 +248,7 @@ test("Android Desktop Auto keeps six conversation tiles usable through width cha
         const persisted = `localStorage.getItem('agent-console.layout.mode') === '${count}'
           && localStorage.getItem('agent-console.layout.auto') === '0'`;
         await click(browser, picker);
+        await waitFor(browser, `document.querySelector('${option}')`);
         await click(browser, option);
         // Reload only after the selection effects have written both settings.
         await waitFor(browser, `${current} && ${countMatches} && ${persisted}`);
@@ -255,6 +256,7 @@ test("Android Desktop Auto keeps six conversation tiles usable through width cha
         await browser.navigate(fixture);
         await waitFor(browser, `performance.timeOrigin !== ${previousDocument} && ${current} && ${countMatches}`);
         await click(browser, picker);
+        await waitFor(browser, `document.querySelector('${option}')`);
         assert.equal(await browser.evaluate(`document.querySelector('${option}')?.getAttribute('aria-checked')`), "true");
         await click(browser, picker);
       }
@@ -262,6 +264,7 @@ test("Android Desktop Auto keeps six conversation tiles usable through width cha
 
     await t.test("Android Back returns from full-screen Conversation with Auto selected", async () => {
       await click(browser, picker);
+      await waitFor(browser, `document.querySelector('${auto}')`);
       await click(browser, auto);
       await waitFor(browser, autoGrid);
       await click(browser, 'button[aria-label="Open Session 1"]');
