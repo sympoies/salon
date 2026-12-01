@@ -1,3 +1,4 @@
+import { isActivityTurnWaitingPhase } from "@agent-console/shared/activity";
 import { extractUploadedFiles } from "./attachmentPaths.ts";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CLAUDE_COMPACTION_IN_PROGRESS, OUTBOX_COMPACTION_RETRY_EXHAUSTED,
@@ -179,7 +180,7 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
         // Earlier held replies need their existing pause note instead of an in-flight label.
         // While the older search is unfinished the transcript has not been fully read, so an unknown reply is never Not delivered.
         const uploaded = extractUploadedFiles(item.text, row.target.id);
-        const busyAttachment = uploaded.files.length > 0 && !uploaded.text.trim() && session.turn_state?.phase !== "idle";
+        const busyAttachment = uploaded.files.length > 0 && !uploaded.text.trim() && !isActivityTurnWaitingPhase(session.turn_state?.phase);
         const waiting = searching || row.ambiguous.has(item.id) || busyAttachment;
         const unresolved = item.state === "unknown" && row.current ? (waiting ? "checking" as const : client.unknownOutcome(session, item)) : undefined;
         const waitingForCompaction = row.current && (item.state === "queued" || item.state === "sending")

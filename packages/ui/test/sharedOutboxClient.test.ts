@@ -1875,6 +1875,21 @@ test("#807 a busy attachment reply waits without Resend", async () => {
   } finally { await h.close(); }
 });
 
+test("#807 a waiting session offers Resend after an unproven attachment and completed turn", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const path = stored("waiting.png"), id = crypto.randomUUID(), createdAt = Date.now() - 60_000;
+    const waiting = { ...session, turn_state: { ...session.turn_state!, phase: "waiting",
+      last_turn: { completed_at: new Date(createdAt + 20_000).toISOString(), outcome: "completed" } } as typeof session.turn_state };
+    await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, `'${path}'`, "unknown", createdAt)] });
+    await h.client.sync(h.target); await h.showReplies(waiting, []);
+    const restore = advanceClock(AFTER_GRACE_MS);
+    try { await h.showReplies(waiting, []); } finally { restore(); }
+    assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Not delivered");
+    assert.ok(button(h, "Resend"), "a finished turn with no delivery proof can be retried");
+  } finally { await h.close(); }
+});
+
 test("#807 ambiguous attachment candidates remain waiting past grace", async () => {
   const claude = { ...idleSession, agent: "claude" as const, provider_resume: { provider: "claude" as const, session_id: "fixture-thread" } };
   const document = { path: stored("notes.txt"), original_name: "Notes.txt" };
