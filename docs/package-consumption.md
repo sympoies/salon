@@ -216,6 +216,13 @@ continues to expire after ten minutes, as do windows without the opt-in.
 Publication is reserved for the authorized publisher after designated review and merge. The
 checked-in SDK version is `0.1.117`. The publisher creates a GitHub prerelease with `latest=false`.
 
+### Changes retained in SDK 0.1.118
+
+Edge extensions can select the primary usage reader's providers synchronously
+before a read, while retaining the existing usage decoration contract (#816). See
+[Usage provider selection](package-boundary.md#usage-provider-selection).
+No configuration field or database column.
+
 ### Changes retained in SDK 0.1.117
 
 The shared outbox keeps pending keyed prompt receipts waiting and retries lookup with
@@ -594,10 +601,6 @@ Before upgrading, add `capabilities` to every entry. Use
 the service needs. See [Service admission](service-console-starts.md#admission).
 
 ### Changes retained in SDK 0.1.87
-
-Edge extensions can select the primary usage reader's providers synchronously
-before a read, while retaining the existing usage decoration contract. See
-[Usage provider selection](package-boundary.md#usage-provider-selection).
 
 Edge extensions can admit and read authorized session inputs through `ctx.outbox.admit` and
 `ctx.outbox.get`. The public types are available from `@agent-console/edge/extensions`.
