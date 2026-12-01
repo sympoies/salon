@@ -179,7 +179,7 @@ export class SharedOutboxClient {
    * or uncertain row also needs a turn within REPLY_PROOF_WINDOW_MS of its first attempt.
    * Classified commands only take over echoes with a submitted receipt.
    */
-  submittedProof(row: SharedClientTarget, messages: readonly HistoryMessage[]): Readonly<Record<string, string>> {
+  submittedProof(row: SharedClientTarget, messages: readonly HistoryMessage[], ambiguous?: Set<string>): Readonly<Record<string, string>> {
     const settled = row.submittedProofs ?? {};
     const outgoing = this.outgoingItems(row).filter(item => !Object.hasOwn(settled, item.id));
     const matches = new Map<string, string>();
@@ -219,6 +219,7 @@ export class SharedOutboxClient {
         !matches.has(item.id) && item.created_at <= at
         && (item.state === "submitted" || at <= item.created_at + REPLY_PROOF_WINDOW_MS));
       if (!candidates.length) return true;
+      if (candidates.length > 1) for (const candidate of candidates) ambiguous?.add(candidate.id);
       if (candidates.length === 1 && !usedTurns.has(message.id)) {
         matches.set(candidates[0]!.id, message.id);
         usedTurns.add(message.id);

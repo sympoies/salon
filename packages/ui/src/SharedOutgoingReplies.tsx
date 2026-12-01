@@ -1,3 +1,4 @@
+import { extractUploadedFiles } from "./attachmentPaths.ts";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CLAUDE_COMPACTION_IN_PROGRESS, OUTBOX_COMPACTION_RETRY_EXHAUSTED,
   type SharedOutboxItem, type SharedOutboxState } from "@agent-console/shared/shared-outbox";
@@ -91,8 +92,9 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
   // echo until this view actually has the matching user turn (#1094).
   const visibleRows = rows.map(row => {
     const current = row.target.incarnation === session.session_incarnation;
-    const proven = current ? client.submittedProof(row, messages) : {};
-    return { ...row, current, admissions: row.admissions.filter(item => !Object.hasOwn(proven, item.id)), items: client.outgoingItems(row).filter(item => item.state !== "cancelled" && item.state !== "command_dispatched" && !client.isDismissed(row, item)
+    const ambiguous = new Set<string>();
+    const proven = current ? client.submittedProof(row, messages, ambiguous) : {};
+    return { ...row, current, ambiguous, admissions: row.admissions.filter(item => !Object.hasOwn(proven, item.id)), items: client.outgoingItems(row).filter(item => item.state !== "cancelled" && item.state !== "command_dispatched" && !client.isDismissed(row, item)
       && (item.state !== "submitted" || current)
       // Transcript proof outranks an unsent or uncertain row, so no Retry can duplicate it (#181).
       && !Object.hasOwn(proven, item.id)) };
@@ -176,7 +178,10 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
       {row.items.map(item => {
         // Earlier held replies need their existing pause note instead of an in-flight label.
         // While the older search is unfinished the transcript has not been fully read, so an unknown reply is never Not delivered.
-        const unresolved = item.state === "unknown" && row.current ? (searching ? "checking" as const : client.unknownOutcome(session, item)) : undefined;
+        const uploaded = extractUploadedFiles(item.text, row.target.id);
+        const busyAttachment = uploaded.files.length > 0 && !uploaded.text.trim() && session.turn_state?.phase !== "idle";
+        const waiting = searching || row.ambiguous.has(item.id) || busyAttachment;
+        const unresolved = item.state === "unknown" && row.current ? (waiting ? "checking" as const : client.unknownOutcome(session, item)) : undefined;
         const waitingForCompaction = row.current && (item.state === "queued" || item.state === "sending")
           && item.error_code === CLAUDE_COMPACTION_IN_PROGRESS;
         const compactionRetryExhausted = item.state === "refused" && item.error_code === OUTBOX_COMPACTION_RETRY_EXHAUSTED;
@@ -200,7 +205,7 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
               <p role="alert" className="history-outgoing-note">{unresolved === "not_delivered"
                 ? "This reply did not reach the session."
                 : "Salon is checking whether this reply arrived. Resending now may send it twice."}</p>
-              {searching ? null : <div className="history-outgoing-actions">
+              {waiting ? null : <div className="history-outgoing-actions">
                 <button type="button" className="btn ghost" onClick={() => void client.resend(session, row.target, item, messages)}>Resend</button>
               </div>}
             </> : null}
