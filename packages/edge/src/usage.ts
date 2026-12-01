@@ -285,19 +285,40 @@ export function normalizeProviders(body: unknown): ProviderUsage[] {
 // too — a reader that sends headers then stalls the body must not hang the edge
 // — the body is size-capped, and redirects are refused so a misbehaving loopback
 // reader cannot pivot the edge's bearer-authenticated request to another host.
-export async function fetchUsage(reader: HostReader, forceRefresh = false): Promise<ProviderUsage[]> {
+const readersWithoutProviderFilter = new WeakSet<HostReader>();
+
+export async function fetchUsage(
+  reader: HostReader,
+  forceRefresh = false,
+  providers?: readonly ("codex" | "claude")[],
+): Promise<ProviderUsage[]> {
   const path = reader.path ?? DEFAULT_USAGE_PATH;
-  return withHostReaderJson(
+  const query = new URLSearchParams();
+  if (forceRefresh) query.set("refresh", "1");
+  const filtered = providers && providers.length > 0 && !readersWithoutProviderFilter.has(reader);
+  if (filtered) query.set("providers", providers.join(","));
+  const suffix = query.size ? `?${query}` : "";
+  const result = await withHostReaderJson(
     reader,
-    forceRefresh ? `${path}?refresh=1` : path,
-    (body) => normalizeProviders(body),
+    `${path}${suffix}`,
+    (body, res) => {
+      if (res.status === 400 && objectProp(objectProp(body)?.error)?.code === "invalid-query") return null;
+      if (!res.ok) throw new Error(`usage reader status ${res.status}`);
+      return normalizeProviders(body);
+    },
     {
       maxBytes: MAX_RESPONSE_BYTES,
       statusLabel: "usage reader status",
       sizeErrorMessage: "usage reader response too large",
       redirect: "error",
+      ok: res => res.ok || (filtered === true && res.status === 400),
     },
   );
+  if (result === null) {
+    readersWithoutProviderFilter.add(reader);
+    return fetchUsage(reader, forceRefresh);
+  }
+  return result;
 }
 
 // Multi-user scoping for per-host entries: a principal sees only the hosts it
