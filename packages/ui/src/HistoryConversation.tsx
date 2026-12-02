@@ -15,7 +15,17 @@ import { parseRuntimeCommand, parseSessionNotice } from "@agent-console/shared";
 import { hideUploadedImages, uploadedFilePaths } from "./attachmentPaths.ts";
 import { MessageMarkdown } from "./MessageMarkdown.tsx";
 import { stripPasteWrappers } from "./pastedContent.ts";
-import type { HistoryMessage, HistoryMessagesResponse, HistorySession } from "./types.ts";
+import type { HistoryMessage, HistoryMessagesResponse, HistorySession, Session } from "./types.ts";
+import type { SessionRoleResolver } from "./sessionFilters.ts";
+
+export function createSenderLabelResolver(sessions: readonly Session[], roleOf?: SessionRoleResolver) {
+  return (machine: string, id: string): string | undefined => {
+    const session = sessions.find(candidate => candidate.machine === machine && candidate.id === id);
+    if (!session) return undefined;
+    const role = roleOf?.({ ...session, session_id: session.id, created_at: session.created_at ?? "", provider: session.agent });
+    return role?.trim() || session.title?.trim() || undefined;
+  };
+}
 
 export const SenderTitleContext = createContext<(machine: string, id: string) => string | undefined>(() => undefined);
 

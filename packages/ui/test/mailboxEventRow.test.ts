@@ -163,3 +163,18 @@ test("categories have compact tags and attention categories are distinct", async
   assert.notEqual(classes.get("blocker"), classes.get("decision"));
   assert.notEqual(classes.get("blocker"), classes.get("progress"));
 });
+
+test("sender role from the extension takes precedence over title for the matching machine", async () => {
+  const ssr = createUiSsrHarness();
+  cleanups.push(() => ssr.close());
+  const { createSenderLabelResolver } = await ssr.loadModule<typeof import("../src/HistoryConversation.tsx")>("/src/HistoryConversation.tsx");
+  const sessions = [
+    { id: "sender-123456", machine: "machine-a", agent: "sample", title: "Session title" },
+    { id: "sender-123456", machine: "machine-b", agent: "sample", title: "Other title" },
+  ];
+  const resolve = createSenderLabelResolver(sessions, row => row.machine === "machine-a" ? "Reviewer" : null);
+  assert.equal(resolve("machine-a", "sender-123456"), "Reviewer");
+  assert.equal(resolve("machine-b", "sender-123456"), "Other title");
+  assert.equal(resolve("machine-c", "sender-123456"), undefined);
+  assert.equal(createSenderLabelResolver(sessions)("machine-a", "sender-123456"), "Session title");
+});
