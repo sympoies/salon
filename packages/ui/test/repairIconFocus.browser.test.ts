@@ -153,7 +153,15 @@ test("repair icon or compact More action restores keyboard focus after delayed p
         } else if (dismissal === "Escape") {
           await key("Escape","Escape",27);
         } else {
-          await evaluate("document.querySelector('[aria-labelledby=repair-session-title]').parentElement.click()");
+          const point = await evaluate(`(() => {
+            const backdrop = document.querySelector('[aria-labelledby=repair-session-title]').parentElement;
+            for (let y = 5; y < innerHeight; y += 10) for (let x = 5; x < innerWidth; x += 10) {
+              if (document.elementFromPoint(x, y) === backdrop) return {x, y};
+            }
+            throw new Error('No exposed backdrop point');
+          })()`);
+          await send("Input.dispatchMouseEvent", {type:"mousePressed",...point,button:"left",buttons:1,clickCount:1});
+          await send("Input.dispatchMouseEvent", {type:"mouseReleased",...point,button:"left",buttons:0,clickCount:1});
           await evaluate("new Promise(resolve => setTimeout(resolve, 100))");
           assert.equal(await evaluate("document.querySelector('[aria-labelledby=repair-session-title]') === null"), true, "backdrop cancels confirmation");
         }
