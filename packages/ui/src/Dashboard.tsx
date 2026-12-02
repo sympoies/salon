@@ -1,3 +1,4 @@
+import { createSenderLabelResolver, SenderTitleContext } from "./HistoryConversation.tsx";
 import { useSharedOutboxSync } from "./sharedOutboxClient.ts";
 import { IconButton } from "./IconButton.tsx";
 import { loadWorkspacePreferences, saveWorkspacePreferences } from "./workspacePreferences.ts";
@@ -2957,6 +2958,7 @@ export function Dashboard({
   }, []);
 
   return (
+    <SenderTitleContext.Provider value={createSenderLabelResolver(sessions, roleOf)}>
     <TransientNoticeContext.Provider value={transientNoticeControl}>
     <SessionRefreshContext.Provider value={sessionRefreshControl}>
     <DashboardUsageProvider enabled={operatorCapabilities.usage}>
@@ -3494,5 +3496,6 @@ export function Dashboard({
     </DashboardUsageProvider>
     </SessionRefreshContext.Provider>
     </TransientNoticeContext.Provider>
+    </SenderTitleContext.Provider>
   );
 }

@@ -522,9 +522,34 @@
   border-color: currentColor transparent transparent transparent;
 }
 
+.mailbox-event > .mailbox-event-disclosure > summary {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+
 .mailbox-event-from {
   min-width: 0;
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mailbox-event-category {
+  flex: none;
+  border: 1px solid currentColor;
+  border-radius: var(--r-sm);
+  padding: 0 0.3em;
+  line-height: 1.3;
+}
+
+.mailbox-event-category.is-blocker { color: var(--danger-fg); }
+.mailbox-event-category.is-decision { color: var(--accent); }
+.mailbox-event-state, .mailbox-event time, .mailbox-event .session-notice-label { flex: none; }
+
+.mailbox-event-metadata {
+  color: var(--conversation-meta);
+  font-size: var(--text-2xs);
+  margin-bottom: var(--space-xs);
 }
 
 .mailbox-event-plain {
