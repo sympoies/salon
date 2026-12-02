@@ -7,10 +7,16 @@ export const hasBrowserExited = (child: ChildProcess) => child.exitCode !== null
 
 /**
  * Kill a browser, wait until it is gone, then remove its profile directory.
+ * When spawned detached, kill its process group too so Chrome's subprocesses
+ * cannot recreate the profile after removal.
  * Safe to call more than once and for a child that has already exited, whose
  * exit event will not fire again.
  */
-export async function stopBrowser(child: ChildProcess, profile: string): Promise<void> {
+export async function stopBrowser(child: ChildProcess, profile: string, processGroup = false): Promise<void> {
+  if (processGroup && child.pid !== undefined && process.platform !== "win32") {
+    try { process.kill(-child.pid, "SIGKILL"); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+  }
   if (child.pid !== undefined && !hasBrowserExited(child)) {
     const gone = once(child, "exit", { signal: AbortSignal.timeout(5_000) });
     child.kill("SIGKILL");

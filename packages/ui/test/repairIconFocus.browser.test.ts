@@ -1,12 +1,13 @@
 import { strict as assert } from "node:assert";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { build } from "vite";
 import react from "@vitejs/plugin-react";
 import { hasHeadlessChrome } from "./support/browserLayout.ts";
+import { stopBrowser } from "./support/browserProfile.ts";
 
 test("repair icon or compact More action restores keyboard focus after delayed preview cancellation", async (t) => {
   if (!hasHeadlessChrome()) { t.skip("headless Chrome unavailable"); return; }
@@ -73,7 +74,7 @@ test("repair icon or compact More action restores keyboard focus after delayed p
   const temp = mkdtempSync(join(tmpdir(), "agent-console-repair-focus-"));
   const browser = spawn(process.env.CHROME_BIN ?? "google-chrome", [
     "--headless", "--disable-gpu", "--no-sandbox", "--remote-debugging-port=0", `--user-data-dir=${temp}`, "about:blank",
-  ], { stdio: ["ignore", "ignore", "pipe"] });
+  ], { stdio: ["ignore", "ignore", "pipe"], detached: process.platform !== "win32" });
   let socket: WebSocket | undefined;
   try {
     const endpoint = await new Promise<string>((resolve, reject) => {
@@ -160,9 +161,6 @@ test("repair icon or compact More action restores keyboard focus after delayed p
     }
   } finally {
     socket?.close();
-    const exited = new Promise<void>(resolve => browser.once("exit",()=>resolve()));
-    browser.kill();
-    await exited;
-    rmSync(temp,{recursive:true,force:true});
+    await stopBrowser(browser, temp, true);
   }
 });
