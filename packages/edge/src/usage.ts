@@ -5,9 +5,9 @@ import { withHostReaderJson, type HostReader } from "./hostReader.ts";
 import { arrayProp, asFiniteNumber, asPercent, asString, objectProp } from "./normalize.ts";
 import { normalizeClaudeLimitResets } from "./claudeReset.ts";
 import {
-  isAccountProvider,
+  isUsageProvider,
   usageSwitchKey,
-  type AccountProvider,
+  type UsageProvider,
   type ProviderUsage,
   type ProviderUsageReason,
   type UsageWindow,
@@ -216,7 +216,7 @@ export function normalizeProviders(body: unknown): ProviderUsage[] {
     }
     const p = raw as Record<string, unknown>;
     const provider = asString(p.provider) ?? asString(p.id);
-    if (!isAccountProvider(provider)) {
+    if (!isUsageProvider(provider)) {
       continue;
     }
     // Dedupe on the (provider, account, hosts) triple, not provider alone: codex
@@ -292,7 +292,7 @@ const readersWithoutProviderFilter = new WeakSet<HostReader>();
 export async function fetchUsage(
   reader: HostReader,
   forceRefresh = false,
-  providers?: readonly AccountProvider[],
+  providers?: readonly UsageProvider[],
 ): Promise<ProviderUsage[]> {
   const path = reader.path ?? DEFAULT_USAGE_PATH;
   const query = new URLSearchParams();

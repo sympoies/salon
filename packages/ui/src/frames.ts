@@ -13,7 +13,7 @@ export type SpecialKey =
   | "right"
   | "tab";
 
-import { ACCOUNT_PROVIDERS, isAccountProvider, type AgentProvider, type AccountProvider } from "@agent-console/shared/api";
+import { ACCOUNT_PROVIDERS, isOutboxProvider, type AgentProvider, type OutboxProvider } from "@agent-console/shared/api";
 
 export type AgentKind = AgentProvider;
 export const AGENT_KINDS: readonly AgentKind[] = ACCOUNT_PROVIDERS;
@@ -23,7 +23,7 @@ const PROVIDER_PROMPT_CAPABILITY_SCHEMA = "agent-session.attach.v1";
 const PROVIDER_PROMPT_EVENT_SCHEMA = "agent-session.attach.event.v1";
 const MAX_PROVIDER_PROMPT_TEXT_BYTES = 16_384;
 
-export type ProviderPromptProvider = AccountProvider;
+export type ProviderPromptProvider = OutboxProvider;
 
 export interface ProviderPromptCapabilityFrame {
   readonly kind: "capability";
@@ -74,7 +74,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function provider(value: unknown): ProviderPromptProvider | null {
-  return isAccountProvider(value) ? value : null;
+  return isOutboxProvider(value) ? value : null;
 }
 
 function nonEmptyBoundedString(value: unknown, maxLength: number): value is string {

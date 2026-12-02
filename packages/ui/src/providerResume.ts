@@ -1,10 +1,10 @@
-import { isAccountProvider, type AccountProvider } from "@agent-console/shared/api";
+import { isResumeProvider, type ResumeProvider } from "@agent-console/shared/api";
 import type { AgentKind } from "./frames.ts";
 
-export type ProviderResumeAgent = AccountProvider;
+export type ProviderResumeAgent = ResumeProvider;
 
 export function isProviderResumeAgent(agent: AgentKind): agent is ProviderResumeAgent {
-  return isAccountProvider(agent);
+  return isResumeProvider(agent);
 }
 
 export interface ParsedProviderResume {

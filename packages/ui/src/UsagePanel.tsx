@@ -37,6 +37,7 @@ import {
   ACCOUNT_PROVIDER_LABELS,
   ACCOUNT_PROVIDERS,
   isAccountProvider,
+  isUsageProvider,
 } from "@agent-console/shared/api";
 import { Modal } from "./Modal.tsx";
 import { SelectChevronIcon } from "./icons.tsx";
@@ -707,7 +708,7 @@ export function UsagePanel({ onExit, canResetRateLimits = false }: UsagePanelPro
   });
   // Present Claude before Codex (see orderUsageProviders); the reader payload's
   // order isn't guaranteed, so the page imposes its own.
-  const providers = orderUsageProviders(usageState.data).filter(entry => isAccountProvider(entry.provider));
+  const providers = orderUsageProviders(usageState.data).filter(entry => isUsageProvider(entry.provider));
   const selections = {
     codex: usageCardSelection("codex", defaults.codex),
     claude: usageCardSelection("claude", defaults.claude),

@@ -1,3 +1,4 @@
+import { isOutboxProvider } from "@agent-console/shared/api";
 import { createHash } from "node:crypto";
 import { normalizePromptReceipt, type PromptReceipt } from "@agent-console/shared/prompt-receipt";
 import { CLAUDE_COMPACTION_IN_PROGRESS } from "@agent-console/shared/shared-outbox";
@@ -107,7 +108,7 @@ export class SharedOutboxDispatcher {
           store.refuse(candidate, "outbox-authorization-changed"); continue;
         }
         const provider = (session.provider_resume as { provider?: unknown } | undefined)?.provider ?? session.agent;
-        if (provider !== "codex" && provider !== "claude") { store.refuse(candidate, "outbox-provider-changed"); continue; }
+        if (!isOutboxProvider(provider)) { store.refuse(candidate, "outbox-provider-changed"); continue; }
         if (session.status !== "running") continue;
         // The daemon owns native input admission and real-composer protection.
         // Console must not wait for an idle observation or provider completion.

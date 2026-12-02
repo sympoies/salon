@@ -1,3 +1,4 @@
+import { isOutboxProvider } from "@agent-console/shared/api";
 import { normalizePromptReceipt, type PromptReceipt } from "@agent-console/shared/prompt-receipt";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { lookupSessionPromptReceipt, submitSessionPrompt } from "./api.ts";
@@ -255,7 +256,7 @@ export function queuedReplyTargetAllowed(session: Session, reachable: boolean): 
   const provider = session.provider_resume?.provider ?? session.agent;
   const state = parseTurnStateV1(session.turn_state);
   return reachable && session.status === "running" && Boolean(session.session_incarnation)
-    && (provider === "codex" || provider === "claude") && Boolean(state)
+    && isOutboxProvider(provider) && Boolean(state)
     && (state?.phase === "unresponsive" || !state?.current_turn?.attention) && state?.phase !== "needs_input";
 }
 
@@ -271,7 +272,7 @@ export function queuedReplyDeliverablePhase(session: Session): boolean {
   const phase = parseTurnStateV1(session.turn_state)?.phase;
   const provider = session.provider_resume?.provider ?? session.agent;
   return isActivityTurnWaitingPhase(phase) || phase === "unresponsive"
-    || ((provider === "claude" || provider === "codex") && (phase === "working" || phase === "starting"));
+    || (isOutboxProvider(provider) && (phase === "working" || phase === "starting"));
 }
 
 export class ConversationOutbox {

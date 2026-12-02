@@ -176,6 +176,22 @@ export function isAgentProvider(value: unknown): value is AgentProvider {
   return (AGENT_PROVIDERS as readonly unknown[]).includes(value);
 }
 
+export const OUTBOX_PROVIDERS = ["codex", "claude"] as const satisfies readonly AgentProvider[];
+export type OutboxProvider = (typeof OUTBOX_PROVIDERS)[number];
+export function isOutboxProvider(value: unknown): value is OutboxProvider {
+  return (OUTBOX_PROVIDERS as readonly unknown[]).includes(value);
+}
+export const USAGE_PROVIDERS = ["codex", "claude"] as const satisfies readonly AgentProvider[];
+export type UsageProvider = (typeof USAGE_PROVIDERS)[number];
+export function isUsageProvider(value: unknown): value is UsageProvider {
+  return (USAGE_PROVIDERS as readonly unknown[]).includes(value);
+}
+export const RESUME_PROVIDERS = ["codex", "claude"] as const satisfies readonly AgentProvider[];
+export type ResumeProvider = (typeof RESUME_PROVIDERS)[number];
+export function isResumeProvider(value: unknown): value is ResumeProvider {
+  return (RESUME_PROVIDERS as readonly unknown[]).includes(value);
+}
+
 export const ACCOUNT_PROVIDERS = ["codex", "claude"] as const satisfies readonly AgentProvider[];
 export type AccountProvider = (typeof ACCOUNT_PROVIDERS)[number];
 
@@ -478,7 +494,7 @@ function normalizeResumeMoveLineage(value: unknown): Record<string, unknown> | u
     || typeof source_incarnation !== "string" || !MOVE_LINEAGE_UUID.test(source_incarnation)
     || typeof provider_session_id !== "string" || !MOVE_LINEAGE_UUID.test(provider_session_id)
     || typeof source_generation !== "number" || !Number.isSafeInteger(source_generation) || source_generation < 0
-    || !isAccountProvider(provider)) return undefined;
+    || !isResumeProvider(provider)) return undefined;
   return { schema_version: RESUME_MOVE_LINEAGE_SCHEMA, move_id, source_host, source_session_id,
     source_incarnation, source_generation, provider, provider_session_id };
 }

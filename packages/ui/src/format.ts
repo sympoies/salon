@@ -1,7 +1,7 @@
 // Pure presentation helpers for the dashboard. DOM-free so they run under
 // `node --test`.
 
-import { isAccountProvider } from "@agent-console/shared/api";
+import { isResumeProvider } from "@agent-console/shared/api";
 import { shellQuoteForTerminalArg } from "./shellQuote.ts";
 import type { ProviderResume } from "./types.ts";
 
@@ -160,7 +160,7 @@ export function resumeCommand(s: SessionLike): string | null {
     return null;
   }
   const provider = trimmedString(providerResume.provider);
-  if (isAccountProvider(provider)) {
+  if (isResumeProvider(provider)) {
     const resumeArgs = providerResume.resume_args;
     if (Array.isArray(resumeArgs) && resumeArgs.length > 0 && resumeArgs.every((arg) => typeof arg === "string")) {
       return [provider, ...resumeArgs].map(shellQuoteForTerminalArg).join(" ");
@@ -185,7 +185,7 @@ export type SessionCopyAction =
   | { readonly kind: "provider-session-id"; readonly value: string };
 
 export function sessionCopyAction(s: SessionLike): SessionCopyAction | null {
-  if (s.agent !== undefined && !isAccountProvider(s.agent)) return null;
+  if (s.agent !== undefined && !isResumeProvider(s.agent)) return null;
   const providerResume = providerResumeObject(s);
   if (providerResume && (s.agent_profile || s.resume_blocked_reason)) {
     if (s.agent_profile && s.managed_resume_command_available === true && !s.resume_blocked_reason) {
@@ -264,7 +264,7 @@ function normalizedSessionStatus(s: SessionLike): "running" | "stopped" | "unkno
 
 export function isSessionResumeAvailable(s: SessionLike): boolean {
   const status = normalizedSessionStatus(s);
-  return (s.agent === undefined || isAccountProvider(s.agent)) && status !== "running" && s.status === status && s.resumable === true;
+  return (s.agent === undefined || isResumeProvider(s.agent)) && status !== "running" && s.status === status && s.resumable === true;
 }
 
 export function sessionStatusLabel(s: SessionLike): string {

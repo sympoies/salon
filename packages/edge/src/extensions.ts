@@ -7,7 +7,7 @@
 import type { BoardView } from "./board/query.ts";
 import type { PromptReceipt } from "@agent-console/shared/prompt-receipt";
 import type { SharedOutboxState } from "@agent-console/shared/shared-outbox";
-import type { AccountProvider, ProviderUsage } from "@agent-console/shared/api";
+import type { UsageProvider, ProviderUsage } from "@agent-console/shared/api";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { AGENT_CONSOLE_PERMISSIONS } from "@agent-console/shared/api";
 import { matchApiRoute } from "./apiRoutes.ts";
@@ -178,7 +178,7 @@ export interface EdgeExtension {
   decorateSessions?(ctx: EdgeDecorationContext, sessions: Array<Record<string, unknown>>): Readonly<Record<string, unknown>> | undefined;
   decorateBoard?(ctx: EdgeDecorationContext, view: BoardView): Readonly<Record<string, unknown>> | undefined;
   /** Select the primary usage providers synchronously from already-held data. */
-  usageProviders?(ctx: EdgeDecorationContext, refresh: boolean): readonly AccountProvider[] | undefined;
+  usageProviders?(ctx: EdgeDecorationContext, refresh: boolean): readonly UsageProvider[] | undefined;
   /** Compose the in-flight usage read, then core applies host visibility scoping. */
   decorateUsage?(ctx: EdgeDecorationContext, providers: Promise<ProviderUsage[]>, refresh: boolean): Promise<ProviderUsage[]>;
   /** Principal permissions this extension introduces; principals may then be configured with them. */

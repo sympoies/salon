@@ -1,4 +1,4 @@
-import { ACCOUNT_PROVIDERS, type AccountProvider } from "@agent-console/shared/api";
+import { USAGE_PROVIDERS, type AccountProvider, type UsageProvider } from "@agent-console/shared/api";
 import type { ProviderUsage, ProviderUsageReason, UsageWindow } from "./api.ts";
 import { formatResetCountdown, relativeEpochSeconds } from "./format.ts";
 
@@ -112,7 +112,7 @@ type HeaderFallback = (entries: readonly ProviderUsage[], defaultKey: string | n
 // unavailable, so the most recently updated account stands in; a reported
 // default without usage shows nothing. The Claude reader lists the configured
 // default first, so the first labelled entry stands in.
-const HEADER_FALLBACK: Readonly<Record<AccountProvider, HeaderFallback>> = {
+const HEADER_FALLBACK: Readonly<Record<UsageProvider, HeaderFallback>> = {
   codex: (entries, defaultKey) => defaultKey
     ? null
     : entries.reduce<ProviderUsage | null>(
@@ -126,7 +126,7 @@ const HEADER_FALLBACK: Readonly<Record<AccountProvider, HeaderFallback>> = {
 
 export function headerProviderEntry(
   providers: readonly ProviderUsage[],
-  provider: AccountProvider,
+  provider: UsageProvider,
   defaultKey: string | null = null,
 ): ProviderUsage | null {
   const entries = providers.filter((entry) => entry.provider === provider);
@@ -139,9 +139,9 @@ export function headerProviderEntry(
 // simply omitted.
 export function pickHeaderUsage(
   providers: readonly ProviderUsage[],
-  defaults: Partial<Readonly<Record<AccountProvider, string | null>>> = {},
+  defaults: Partial<Readonly<Record<UsageProvider, string | null>>> = {},
 ): ProviderUsage[] {
-  return [...ACCOUNT_PROVIDERS].reverse().flatMap((provider) => {
+  return [...USAGE_PROVIDERS].reverse().flatMap((provider) => {
     const entry = headerProviderEntry(providers, provider, defaults[provider] ?? null);
     return entry ? [entry] : [];
   });

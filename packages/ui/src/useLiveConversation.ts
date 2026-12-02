@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { isAccountProvider } from "@agent-console/shared/api";
+import { isResumeProvider } from "@agent-console/shared/api";
 import { listHistorySessions } from "./api.ts";
 import { findHistoryEntry, type HistoryEntryResolution } from "./historyResumeById.ts";
 import { useHistoryConversation } from "./HistoryConversation.tsx";
@@ -33,7 +33,7 @@ export function useLiveConversation(session: Session, {
   const openConversation = conversation.open;
   const resetConversation = conversation.reset;
   const provider = session.provider_resume?.provider ?? session.agent;
-  const providerSessionId = isAccountProvider(provider) ? session.provider_resume?.session_id : undefined;
+  const providerSessionId = isResumeProvider(provider) ? session.provider_resume?.session_id : undefined;
   const label = providerLabel(session);
   const latestRef = useRef(conversation.refreshLatest);
   latestRef.current = conversation.refreshLatest;

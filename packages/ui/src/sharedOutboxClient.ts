@@ -1,3 +1,4 @@
+import { isOutboxProvider } from "@agent-console/shared/api";
 import { extractUploadedFiles, imageUploadPaths, uploadedFilePaths, type OutgoingAttachment } from "./attachmentPaths.ts";
 import { useEffect, useSyncExternalStore } from "react";
 import { SHARED_OUTBOX_MAX_TEXT_BYTES, validOutboxText, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot } from "@agent-console/shared/shared-outbox";
@@ -80,7 +81,7 @@ export function sharedOutboxTarget(session: Session): SharedOutboxTarget {
 }
 export function usesSharedOutbox(session: Session): boolean {
   const provider = session.provider_resume?.provider ?? session.agent;
-  return (provider === "codex" || provider === "claude") && Boolean(session.session_incarnation);
+  return isOutboxProvider(provider) && Boolean(session.session_incarnation);
 }
 function errorText(error: unknown): string {
   if (error instanceof SharedOutboxRequestError) {
