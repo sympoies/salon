@@ -616,7 +616,7 @@ for (const multiUser of [false, true]) test(`#333 sweeps stored obsolete rows wi
     store.close();
     // Represent a stored intention held by the retired editor: no candidate.
     const db = new DatabaseSync(f.statePath);
-    db.prepare("UPDATE outbox_items SET native_handoff=0,value=json_set(value,'$.edit_hold','earlier-hold') WHERE id='held'").run(); db.close();
+    db.prepare("UPDATE outbox_items SET native_handoff=0,intent_json=json_set(intent_json,'$.edit_hold','earlier-hold') WHERE id='held'").run(); db.close();
     if (multiUser) {
       const ownership = new AccessStore(f.statePath);
       ownership.claimSession({ principalId: scope.principalId, machine: scope.machine, sessionId: scope.sessionId, incarnation: "replacement" });

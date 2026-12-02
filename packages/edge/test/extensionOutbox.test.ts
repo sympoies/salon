@@ -266,8 +266,8 @@ function stored(path: string) {
   const db = new DatabaseSync(path);
   try {
     const admission = db.prepare("SELECT admission FROM outbox_extension_inputs").all() as Array<{ admission: string }>;
-    const items = db.prepare("SELECT scope, value, device_id FROM outbox_items").all() as Array<{ scope: string; value: string; device_id: string | null }>;
-    return { admissions: admission.map(row => JSON.parse(row.admission)), items: items.map(row => ({ scope: row.scope, deviceId: row.device_id, ...JSON.parse(row.value) })) };
+    const items = db.prepare("SELECT scope, intent_json, device_id FROM outbox_items").all() as Array<{ scope: string; intent_json: string; device_id: string | null }>;
+    return { admissions: admission.map(row => JSON.parse(row.admission)), items: items.map(row => ({ scope: row.scope, deviceId: row.device_id, ...JSON.parse(row.intent_json) })) };
   } finally { db.close(); }
 }
 async function until(condition: () => boolean, message: string) {

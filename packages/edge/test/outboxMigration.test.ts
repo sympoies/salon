@@ -80,3 +80,72 @@ test("archive and delete wait only for replies that may still be handed to the p
     assert.equal(lifecycle(), "outbox-pending-replies", "an uncertain reply may still reach the provider");
   } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
 });
+
+test("queue metadata migration preserves every row state and is idempotent", () => {
+  const directory = mkdtempSync(join(tmpdir(), "outbox-queue-migration-"));
+  const path = join(directory, "state.sqlite");
+  const target = { principalId: "owner", machine: "fixture", sessionId: "session-c", incarnation: "inc-c" };
+  const scope = JSON.stringify([target.principalId, target.machine, target.sessionId, target.incarnation]);
+  const states = ["queued", "held", "sending", "unknown", "submitted", "command_dispatched", "refused", "cancelled"];
+  const values = states.map((state, index) => ({ id: state, text: `Reply ${index}`, session_incarnation: target.incarnation,
+    state: state === "held" ? "queued" : state, revision: index + 1, created_at: index, updated_at: index,
+    request_id: ["sending", "unknown", "submitted", "command_dispatched", "refused"].includes(state) ? `request-${index}` : null,
+    receipt: ["sending", "unknown", "submitted", "command_dispatched", "refused"].includes(state)
+      ? { request_id: `request-${index}`, session_id: target.sessionId, session_incarnation: target.incarnation,
+        outcome: state === "sending" ? "pending" : state, code: state === "refused" ? "session-blocked" : null } : null,
+    edit_hold: state === "held" ? "hold-a" : null, error_code: null }));
+  const db = new DatabaseSync(path);
+  db.exec(`CREATE TABLE outbox_targets (scope TEXT PRIMARY KEY, target TEXT NOT NULL, revision INTEGER NOT NULL, holds TEXT NOT NULL) STRICT;
+    CREATE TABLE outbox_items (sequence INTEGER PRIMARY KEY, scope TEXT NOT NULL, id TEXT NOT NULL,
+      admission_hash TEXT NOT NULL, credential_generation TEXT NOT NULL, next_attempt_at INTEGER NOT NULL,
+      value TEXT NOT NULL, native_handoff INTEGER NOT NULL DEFAULT 0, device_id TEXT,
+      compaction_retry_until INTEGER NOT NULL DEFAULT 0, UNIQUE(scope,id)) STRICT;
+    CREATE TABLE outbox_attempts (request_id TEXT PRIMARY KEY, scope TEXT NOT NULL, intent_id TEXT NOT NULL,
+      payload_hash TEXT NOT NULL, receipt TEXT) STRICT;`);
+  db.prepare("INSERT INTO outbox_targets VALUES(?,?,12,'[]')").run(scope, JSON.stringify(target));
+  for (const value of values) {
+    db.prepare("INSERT INTO outbox_items(scope,id,admission_hash,credential_generation,next_attempt_at,value,native_handoff) VALUES(?,?,?,?,?,?,?)")
+      .run(scope, value.id, `hash-${value.id}`, "generation", 0, JSON.stringify(value), value.id === "held" ? 0 : 1);
+    if (value.request_id) db.prepare("INSERT INTO outbox_attempts VALUES(?,?,?,?,?)")
+      .run(value.request_id, scope, value.id, `payload-${value.id}`, JSON.stringify(value.receipt));
+  }
+  db.close();
+  let store = new OutboxStore(path);
+  try {
+    assert.deepEqual(store.queueSnapshot(target).items, values);
+    assert.equal(store.intentForRequest(target, "request-3"), "unknown");
+    assert.equal(store.candidate(target)?.item.id, "queued", "migration retains current sender behavior");
+    const migrated = new DatabaseSync(path);
+    const columns = (migrated.prepare("PRAGMA table_info(outbox_items)").all() as { name: string }[]).map(column => column.name);
+    assert.ok(columns.includes("intent_json"));
+    assert.ok(!columns.includes("value"), "the retired store format must not remain readable");
+    const attempts = migrated.prepare("SELECT request_id,receipt FROM outbox_attempts ORDER BY request_id").all() as { request_id: string; receipt: string }[];
+    assert.deepEqual(attempts.map(row => [row.request_id, JSON.parse(row.receipt)]),
+      values.filter(value => value.request_id).map(value => [value.request_id, value.receipt]));
+    migrated.close();
+    store.close(); store = new OutboxStore(path);
+    assert.deepEqual(store.queueSnapshot(target).items, values, "reopening repeats no migration changes");
+    assert.equal(store.intentForRequest(target, "request-3"), "unknown");
+  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("failed queue migration rolls back its new table and column", () => {
+  const directory = mkdtempSync(join(tmpdir(), "outbox-queue-migration-failure-"));
+  const path = join(directory, "state.sqlite");
+  let db = new DatabaseSync(path);
+  db.exec(`CREATE TABLE outbox_items (sequence INTEGER PRIMARY KEY, scope TEXT NOT NULL, id TEXT NOT NULL,
+    admission_hash TEXT NOT NULL, credential_generation TEXT NOT NULL, next_attempt_at INTEGER NOT NULL,
+    value TEXT NOT NULL, UNIQUE(scope,id)) STRICT;
+    CREATE TABLE outbox_lifecycle (machine TEXT NOT NULL, session_id TEXT NOT NULL, incarnation TEXT,
+      PRIMARY KEY(machine,session_id)) STRICT;`);
+  db.close();
+  try {
+    assert.throws(() => new OutboxStore(path), /outbox-durability-unavailable/);
+    db = new DatabaseSync(path);
+    assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='outbox_terminal_admissions'").get(), undefined);
+    const columns = (db.prepare("PRAGMA table_info(outbox_items)").all() as { name: string }[]).map(column => column.name);
+    assert.ok(columns.includes("value"), "a failed migration retains the old format");
+    assert.ok(!columns.includes("intent_json") && !columns.includes("queue_position"));
+    db.close();
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
