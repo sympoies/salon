@@ -35,6 +35,8 @@ export interface QueuedReply {
   readonly unconfirmed?: boolean;
   /** When the latest attempt was claimed; only a later transcript turn proves it (#969). */
   readonly attemptedAt?: number;
+  /** Latest transcript timestamp eligible to prove this attempt, when bounded. */
+  readonly proofBefore?: number;
   /** Stored before attempt/enqueue timestamps; preserve that provenance after observation. */
   readonly legacyUntimed?: boolean;
   /** The idle phase (phase_changed_at) the attempt was made in; its paste may sit in the input while it lasts (#994). */
@@ -137,7 +139,7 @@ export function transcriptProof(items: readonly QueuedReply[], messages: readonl
       continue;
     }
     if (message.row_class || message.role !== "user" || !Number.isFinite(at) || parts.includes("")) continue;
-    const candidates = pending.filter(item => !matched.has(item.id) && (untimedImage(item)
+    const candidates = pending.filter(item => !matched.has(item.id) && (item.proofBefore === undefined || at <= item.proofBefore) && (untimedImage(item)
       ? Boolean(message.images?.length) : attemptTime(item) > 0
         && attemptTime(item) <= at + (imagePaths(item.text).length === 0 ? TRANSCRIPT_CLOCK_SKEW_MS : 0)));
     const text = transcriptText(stripPasteWrappers(message.text));

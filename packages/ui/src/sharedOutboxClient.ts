@@ -232,11 +232,13 @@ export class SharedOutboxClient {
       requestId: item.request_id ?? item.id, state: item.state === "submitted" ? "delivered" as const : "unknown" as const, attemptedAt: item.created_at });
     for (const [id, proof] of transcriptProof(unmatched.filter(item => item.state === "submitted").map(echo), unbound,
       [...Object.values(settled), ...matches.values()])) matches.set(id, proof);
-    for (const state of ["unknown", "refused"]) for (const item of unmatched.filter(candidate => candidate.state === state)) {
-      const window = unbound.filter(message => Date.parse(message.timestamp ?? "") <= item.created_at + REPLY_PROOF_WINDOW_MS);
-      const proof = transcriptProof([echo(item)], window, [...Object.values(settled), ...matches.values()]).get(item.id);
-      if (proof !== undefined) matches.set(item.id, proof);
-    }
+    // A turn may join several attempts; cover it using all eligible pieces at
+    // once, while retaining the individual time bound for uncertain outcomes.
+    const remaining = ["submitted", "unknown", "refused"].flatMap(state =>
+      unmatched.filter(item => !matches.has(item.id) && item.state === state));
+    for (const [id, proof] of transcriptProof(remaining.map(item => ({ ...echo(item),
+      proofBefore: item.state === "submitted" ? undefined : item.created_at + REPLY_PROOF_WINDOW_MS })), unbound,
+      [...Object.values(settled), ...matches.values()])) matches.set(id, proof);
     return matches.size ? { ...settled, ...Object.fromEntries(matches) } : settled;
   }
   async confirmSubmitted(target: SharedOutboxTarget, messages: readonly HistoryMessage[]): Promise<void> {
