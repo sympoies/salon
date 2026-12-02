@@ -68,6 +68,12 @@ test("light-dismiss requires a backdrop press and release and respects busy stat
       await mouse("mouseMoved", width / 2, 400, 1);
       await mouse("mouseReleased", width / 2, 400, 0);
       assert.equal(await evaluate("!!document.querySelector('.modal')"), true, "drag from backdrop into dialog keeps modal open");
+      await send("Emulation.setTouchEmulationEnabled", {enabled:true});
+      await send("Input.dispatchTouchEvent", {type:"touchStart",touchPoints:[{x:10,y:10}]});
+      await send("Input.dispatchTouchEvent", {type:"touchMove",touchPoints:[{x:width / 2,y:400}]});
+      await send("Input.dispatchTouchEvent", {type:"touchEnd",touchPoints:[]});
+      await send("Emulation.setTouchEmulationEnabled", {enabled:false});
+      assert.equal(await evaluate("!!document.querySelector('.modal')"), true, "touch drag from backdrop into dialog keeps modal open");
       await evaluate("window.setBusy(true)");
       await waitFor("document.querySelector('.modal').getAttribute('aria-busy') === 'true'");
       await mouse("mousePressed", 10, 10, 1); await mouse("mouseReleased", 10, 10, 0);
