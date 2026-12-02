@@ -503,10 +503,7 @@ export class OutboxStore {
       FROM outbox_items AS items JOIN outbox_targets AS targets USING(scope)
       WHERE json_extract(targets.target,'$.principalId')=? AND json_extract(targets.target,'$.machine')=?
         AND json_extract(targets.target,'$.sessionId')=?
-        AND json_extract(items.intent_json,'$.state') IN ('queued','sending','unknown','refused')
-        AND NOT EXISTS (SELECT 1 FROM outbox_attempts AS attempt
-          WHERE attempt.request_id=json_extract(items.intent_json,'$.request_id')
-            AND (attempt.obsolete=1 OR EXISTS (SELECT 1 FROM outbox_queue_acknowledgements AS ack WHERE ack.request_id=attempt.request_id)))`)
+        AND json_extract(items.intent_json,'$.state') IN ('queued','sending','unknown','refused')`)
       .get(target.principalId, target.machine, target.sessionId) as { count: number; bytes: number };
   }
   #admit(target: OutboxTarget, id: string, text: string, credentialGeneration: string, deviceId: string | null, transfer = false): { created: boolean; item: SharedOutboxItem } {

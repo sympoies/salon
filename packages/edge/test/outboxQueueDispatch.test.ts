@@ -277,7 +277,7 @@ test("a subset of a 300-row first transfer is an idempotent retry", () => {
   } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
 });
 
-for (const disposition of ["released", "obsolete"] as const) test(`${disposition} old attempts do not consume the successor share`, () => {
+for (const disposition of ["released", "obsolete"] as const) test(`${disposition} attempts remain bounded across imports and incarnations`, () => {
   const directory = mkdtempSync(join(tmpdir(), "outbox-old-share-"));
   const store = new OutboxStore(join(directory, "state.sqlite"));
   const successor = { ...target, incarnation: "successor" };
@@ -287,7 +287,8 @@ for (const disposition of ["released", "obsolete"] as const) test(`${disposition
     assert.throws(() => store.admit(successor, "new", "New reply", "generation"), /outbox-capacity/);
     if (disposition === "obsolete") store.cancelUnconfirmed(target, true);
     else for (const blocker of store.queueBlockers(target)) store.releaseBlocker(target, blocker.id, blocker.item.revision, false);
-    assert.equal(store.admit(successor, "new", "New reply", "generation").created, true);
+    assert.throws(() => store.transfer(target, [{ id: "more", text: "More", request_id: "more-request" }], "generation"), /outbox-capacity/);
+    assert.throws(() => store.admit(successor, "new", "New reply", "generation"), /outbox-capacity/);
   } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
 });
 
@@ -540,7 +541,7 @@ test("a late unattempted transfer is held for explicit send or discard", () => {
 import { createEdgeServer } from "../src/server.ts";
 import { loginCookie, makeEdgeConfig } from "./support.ts";
 
-for (const disposition of ["released", "obsolete"] as const) test(`${disposition} old attempts allow a successor PUT`, async () => {
+for (const disposition of ["released", "obsolete"] as const) test(`${disposition} old attempts can exhaust the successor share`, async () => {
   const directory = mkdtempSync(join(tmpdir(), "outbox-share-http-")), path = join(directory, "state.sqlite");
   const old = { ...target, principalId: "legacy" }, successor = { ...old, incarnation: "successor" };
   const store = new OutboxStore(path);
@@ -562,7 +563,7 @@ for (const disposition of ["released", "obsolete"] as const) test(`${disposition
     const response = await fetch(`${base}/api/sessions/${target.machine}/${target.sessionId}/outbox/new`, { method: "PUT",
       headers: { cookie, origin: base, "x-console-expected-principal": "legacy", "content-type": "application/json" },
       body: JSON.stringify({ text: "New reply", expected_session_incarnation: successor.incarnation }) });
-    assert.equal(response.status, 201);
+    assert.equal(response.status, 507);
   } finally {
     edge.closeIdleConnections(); await new Promise<void>(resolve => edge.close(() => resolve()));
     daemon.closeIdleConnections(); await new Promise<void>(resolve => daemon.close(() => resolve()));
