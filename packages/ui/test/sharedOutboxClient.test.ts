@@ -2028,6 +2028,31 @@ test("#788 sent names expire and cannot cross a session incarnation", async () =
   } finally { await h.close(); }
 });
 
+test("#788 migrates stored names and retains standalone history without a live incarnation", async () => {
+  const factory = new IDBFactory(), h = await fixture(factory, false);
+  let restored: InstanceType<typeof h.module.SharedOutboxClient> | undefined;
+  try {
+    const path = stored("old.png");
+    await h.cacheJournal({ ...h.client.state(h.target), attachmentNames: { [path]: "Older.png" } } as never);
+    restored = new h.module.SharedOutboxClient(h.client.namespace, factory);
+    await restored.ready;
+    assert.equal(restored.attachmentName({ machine: session.machine }, path), "Older.png");
+    assert.equal(restored.attachmentName({ ...session, session_incarnation: "inc-2" }, path), undefined);
+    assert.equal(typeof restored.state(h.target).attachmentNames?.[path], "object", "stored names migrate to the current format");
+  } finally { restored?.close(); await h.close(); }
+});
+
+test("#788 standalone history retains a name when no live incarnation is known", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const path = stored("history.png");
+    await h.client.enqueue(session, `'${path}'`, [{ path, original_name: "History.png" }]);
+    h.client.observe([]);
+    await h.showConversation([{ id: "turn", role: "user", text: "", images: [{ id: imageId(0), upload_path: path, ...attachment }] }], "history", "history");
+    assert.equal(h.container.querySelector(".history-image-label")?.textContent, "History.png");
+  } finally { await h.close(); }
+});
+
 test("#788 dismissing an unknown reply clears its sent name", async () => {
   const h = await fixture(new IDBFactory(), false);
   try {

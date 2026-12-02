@@ -52,6 +52,17 @@ function attachmentReplyKey(text: string, owner: string, opaqueImages = 0): stri
   } else if (remainder.trim()) return undefined;
   return JSON.stringify([documentPaths, imageCount]);
 }
+function migrateAttachmentNames(row: SharedClientTarget): SharedClientTarget {
+  const names = row.attachmentNames as Readonly<Record<string, unknown>> | undefined;
+  if (!names || !Object.values(names).some(value => typeof value === "string")) return row;
+  const now = Date.now();
+  return { ...row, attachmentNames: Object.fromEntries(Object.entries(names).map(([path, value]) => {
+    if (typeof value !== "string") return [path, value];
+    const intentId = Object.entries(row.attachments ?? {}).find(([, files]) => files.some(file => file.path === path))?.[0]
+      ?? row.snapshot.items.find(item => uploadedFilePaths(item.text, row.target.id).includes(path))?.id ?? "";
+    return [path, { name: value, createdAt: now, intentId }];
+  })) as SharedClientTarget["attachmentNames"] };
+}
 function ownership(row: SharedClientTarget) {
   const localIntentIds = [...new Set([...(row.localIntentIds ?? []), ...row.admissions.map(item => item.id)])];
   const unattributedIntentIds = row.unattributedIntentIds ?? (row.localIntentIds === undefined
@@ -139,7 +150,7 @@ export class SharedOutboxClient {
       const incarnation = session.session_incarnation ?? this.currentSessions?.find(candidate =>
         candidate.machine === row.target.machine && candidate.id === row.target.id)?.session_incarnation;
       if (row.target.machine !== session.machine || (session.id !== undefined && row.target.id !== session.id)
-        || !incarnation || row.target.incarnation !== incarnation || !row.attachmentNames) continue;
+        || (incarnation && row.target.incarnation && row.target.incarnation !== incarnation) || !row.attachmentNames) continue;
       const nameFor = (key: string) => {
         const entry = row.attachmentNames?.[key];
         return entry && typeof entry === "object" && Date.now() - entry.createdAt < ATTACHMENT_NAME_MAX_AGE_MS ? entry.name : undefined;
@@ -312,8 +323,16 @@ export class SharedOutboxClient {
   private async reload(): Promise<void> {
     const db = await this.db;
     const rows = await new Promise<SharedClientTarget[]>((resolve, reject) => {
-      const request = db.transaction("targets").objectStore("targets").index("namespace").getAll(this.namespace);
-      request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
+      const tx = db.transaction("targets", "readwrite"), store = tx.objectStore("targets");
+      const request = store.index("namespace").getAll(this.namespace);
+      let migrated: SharedClientTarget[] = [];
+      request.onsuccess = () => { migrated = request.result.map((row: SharedClientTarget) => {
+        const next = migrateAttachmentNames(row);
+        if (next !== row) store.put(next);
+        return next;
+      }); };
+      tx.oncomplete = () => resolve(migrated);
+      tx.onerror = tx.onabort = () => reject(tx.error);
     });
     if (!this.active()) return;
     this.rows = new Map(rows.map(row => [row.key, row])); this.changed();
@@ -332,7 +351,7 @@ export class SharedOutboxClient {
       request.onsuccess = () => {
         try {
           this.requireActive();
-          const current = request.result ?? this.initial(target);
+          const current = migrateAttachmentNames(request.result ?? this.initial(target));
           next = change({ ...current, ...ownership(current) }); store.put(next);
         }
         catch (error) { tx.abort(); reject(error); }
