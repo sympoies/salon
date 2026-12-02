@@ -1,0 +1,31 @@
+import { strict as assert } from "node:assert";
+import { test } from "node:test";
+import { normalizeOutboxAdmission, normalizeOutboxTransfer, normalizeQueueOutboxAction } from "../src/sharedOutbox.ts";
+
+const incarnation = "inc-a";
+test("queue mutations require the intended revision and bounded operation fields", () => {
+  assert.deepEqual(normalizeQueueOutboxAction({ operation: "edit", expected_session_incarnation: incarnation,
+    base_revision: 2, hold: "hold-a", text: "Revised reply" }),
+  { operation: "edit", expected_session_incarnation: incarnation, base_revision: 2, hold: "hold-a", text: "Revised reply" });
+  assert.equal(normalizeQueueOutboxAction({ operation: "edit", expected_session_incarnation: incarnation, base_revision: 2, hold: "hold-a", text: "" }), null);
+  assert.deepEqual(normalizeQueueOutboxAction({ operation: "move_before", expected_session_incarnation: incarnation, base_revision: 2,
+    queue_revision: 5, before_id: null }), { operation: "move_before", expected_session_incarnation: incarnation,
+    base_revision: 2, queue_revision: 5, before_id: null });
+  assert.equal(normalizeQueueOutboxAction({ operation: "acknowledge_unknown", expected_session_incarnation: incarnation, base_revision: 0 }), null);
+  assert.equal(normalizeQueueOutboxAction({ operation: "acknowledge_unknown", expected_session_incarnation: incarnation, base_revision: 1, text: "extra" }), null);
+});
+
+test("historical transfers reject duplicate identities and invalid payloads", () => {
+  const item = { id: "intent-a", text: "A reply", request_id: "request-a" };
+  assert.deepEqual(normalizeOutboxTransfer({ expected_session_incarnation: incarnation, items: [item] }),
+    { expected_session_incarnation: incarnation, items: [item] });
+  assert.equal(normalizeOutboxTransfer({ expected_session_incarnation: incarnation, items: [item, item] }), null);
+  assert.equal(normalizeOutboxTransfer({ expected_session_incarnation: incarnation, items: [{ ...item, text: "" }] }), null);
+});
+
+test("legacy transfer accepts over-limit rows while new text admissions stay bounded", () => {
+  const items = Array.from({ length: 257 }, (_, index) => ({ id: `legacy-${index}`, text: index ? "Reply" : "x".repeat(16_385), request_id: null }));
+  assert.deepEqual(normalizeOutboxTransfer({ expected_session_incarnation: incarnation, items })?.items, items);
+  assert.equal(normalizeOutboxAdmission({ expected_session_incarnation: incarnation, text: items[0]!.text }), null);
+  assert.equal(normalizeOutboxTransfer({ expected_session_incarnation: incarnation, items: [{ ...items[0], text: "bad\u0000text" }] }), null);
+});

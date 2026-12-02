@@ -15,9 +15,12 @@ test("#452 real history HTTP and resource events carry only the reader's durable
   const claim = (principalId: string, id: string) => {
     const scoped = { ...target, principalId };
     store.admit(scoped, id, "Synthetic input", "credential-generation");
-    return store.claim(store.candidate(scoped)!)!.item.request_id!;
+    return store.claim(store.candidate(scoped)!, crypto.randomUUID())!;
   };
-  const requestId = claim("open-access", "intent-a"), foreignId = claim("another-reader", "foreign-intent");
+  const foreign = claim("another-reader", "foreign-intent");
+  store.settle(foreign, { request_id: foreign.item.request_id, session_id: target.sessionId, session_incarnation: target.incarnation,
+    outcome: "submitted", code: null, delivery_kind: "idle_boundary" });
+  const foreignId = foreign.item.request_id!, requestId = claim("open-access", "intent-a").item.request_id!;
   const binding = { request_id: requestId, session_id: target.sessionId, session_incarnation: target.incarnation };
   const upstreamRows = [
     { id: "own", role: "user", text: "Provider projected text", prompt_request: { ...binding, private_proof: "not-public", outbox_intent_id: "untrusted-intent" } },

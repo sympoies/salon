@@ -1,12 +1,71 @@
 import { strict as assert } from "node:assert";
+import { createServer } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { OutboxStore } from "../src/outboxStore.ts";
+import { outboxCredentialGeneration, SharedOutboxDispatcher } from "../src/sharedOutbox.ts";
+import { listenOnLoopback } from "./support.ts";
 
-test("old schema held and unknown rows survive direct-mode migration without becoming dispatch candidates", () => {
+function releaseUnknown(store: OutboxStore, target: Parameters<OutboxStore["queueBlockers"]>[0], id: string, revision: number) {
+  const blocker = store.queueBlockers(target).find(value => value.item.id === id)!;
+  store.releaseBlocker(target, blocker.id, revision, false);
+  return store.get(target, id)!;
+}
+
+test("migration refuses legacy paused replies while native handoff stays eligible", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "outbox-paused-migration-"));
+  const path = join(directory, "state.sqlite");
+  const target = { principalId: "owner", machine: "fixture", sessionId: "session", incarnation: "inc" };
+  const posts: string[] = [];
+  const daemon = createServer(async (request, response) => {
+    response.setHeader("content-type", "application/json");
+    if (request.url === "/sessions") return void response.end(JSON.stringify({ ok: true, data: { sessions: [{
+      id: target.sessionId, status: "running", agent: "codex", session_incarnation: target.incarnation,
+      capabilities: ["agent-session.reply-delivery.idle-boundary.v1"], idle_ready_boundary: { token: crypto.randomUUID(), generation: "1" },
+    }] } }));
+    let text = ""; for await (const chunk of request) text += String(chunk);
+    const body = JSON.parse(text) as { text: string; request_id: string }; posts.push(body.text);
+    response.end(JSON.stringify({ ok: true, data: { submitted: true, session_incarnation: target.incarnation,
+      receipt: { request_id: body.request_id, session_id: target.sessionId, session_incarnation: target.incarnation,
+        outcome: "submitted", code: null, delivery_kind: "idle_boundary" } } }));
+  });
+  const machine = { name: target.machine, url: (await listenOnLoopback(daemon)).base, token: "synthetic" };
+  const principal = { id: target.principalId, token: "synthetic", machines: [target.machine], permissions: [] };
+  const generation = outboxCredentialGeneration(principal, machine);
+  const scope = JSON.stringify([target.principalId, target.machine, target.sessionId, target.incarnation]);
+  const db = new DatabaseSync(path);
+  db.exec(`CREATE TABLE outbox_targets (scope TEXT PRIMARY KEY, target TEXT NOT NULL, revision INTEGER NOT NULL, holds TEXT NOT NULL) STRICT;
+    CREATE TABLE outbox_items (sequence INTEGER PRIMARY KEY, scope TEXT NOT NULL, id TEXT NOT NULL,
+      admission_hash TEXT NOT NULL, credential_generation TEXT NOT NULL, next_attempt_at INTEGER NOT NULL,
+      value TEXT NOT NULL, native_handoff INTEGER NOT NULL DEFAULT 0, UNIQUE(scope,id)) STRICT;`);
+  db.prepare("INSERT INTO outbox_targets VALUES(?,?,1,'[]')").run(scope, JSON.stringify(target));
+  for (const [id, native, hold] of [["plain", 0, null], ["held", 0, "edit"], ["native", 1, null]] as const) {
+    const value = { id, text: id, session_incarnation: target.incarnation, state: "queued", revision: 1,
+      created_at: 1, updated_at: 1, request_id: null, receipt: null, edit_hold: hold, error_code: null };
+    db.prepare("INSERT INTO outbox_items(scope,id,admission_hash,credential_generation,next_attempt_at,value,native_handoff) VALUES(?,?,?,?,?,?,?)")
+      .run(scope, id, id, generation, 0, JSON.stringify(value), native);
+  }
+  db.close();
+  let store = new OutboxStore(path);
+  let dispatcher = new SharedOutboxDispatcher({ store, access: () => ({ principal, machine }) });
+  try {
+    assert.equal(store.get(target, "plain")?.state, "refused");
+    assert.equal(store.get(target, "held")?.state, "refused");
+    assert.equal(store.candidate(target)?.item.id, "native");
+    dispatcher.stop(); store.close(); store = new OutboxStore(path);
+    assert.equal(store.get(target, "plain")?.state, "refused");
+    assert.equal(store.candidate(target)?.item.id, "native");
+    dispatcher = new SharedOutboxDispatcher({ store, access: () => ({ principal, machine }) });
+    await dispatcher.tick();
+    assert.deepEqual(posts, ["native"], "only the previously enabled handoff is POSTed");
+  } finally { dispatcher.stop(); daemon.closeAllConnections(); await new Promise<void>(resolve => daemon.close(() => resolve()));
+    store.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("old held and unknown rows pause the migrated FIFO until explicitly released", () => {
   const directory = mkdtempSync(join(tmpdir(), "console-outbox-migration-"));
   const path = join(directory, "state.sqlite");
   const target = { principalId: "owner", machine: "fixture", sessionId: "session-a", incarnation: "inc-a" };
@@ -20,7 +79,7 @@ test("old schema held and unknown rows survive direct-mode migration without bec
   old.exec(`CREATE TABLE outbox_targets (scope TEXT PRIMARY KEY, target TEXT NOT NULL, revision INTEGER NOT NULL, holds TEXT NOT NULL) STRICT;
     CREATE TABLE outbox_items (sequence INTEGER PRIMARY KEY, scope TEXT NOT NULL, id TEXT NOT NULL,
       admission_hash TEXT NOT NULL, credential_generation TEXT NOT NULL, next_attempt_at INTEGER NOT NULL,
-      value TEXT NOT NULL, UNIQUE(scope,id)) STRICT;`);
+      value TEXT NOT NULL, native_handoff INTEGER NOT NULL DEFAULT 1, UNIQUE(scope,id)) STRICT;`);
   old.prepare("INSERT INTO outbox_targets VALUES(?,?,7,?)").run(scope, JSON.stringify(target), JSON.stringify(["old-compose"]));
   for (const value of values) old.prepare("INSERT INTO outbox_items(scope,id,admission_hash,credential_generation,next_attempt_at,value) VALUES(?,?,?,?,?,?)")
     .run(scope, value.id, "original-hash", "credentials", 0, JSON.stringify(value));
@@ -28,17 +87,27 @@ test("old schema held and unknown rows survive direct-mode migration without bec
   let store = new OutboxStore(path);
   try {
     assert.deepEqual(store.snapshot(target), { revision: 7, items: values, compose_holds: ["old-compose"] });
+    const heldBlocker = store.queueBlockers(target).find(blocker => blocker.item.id === "held")!;
+    assert.equal(heldBlocker.kind, "hold");
+    store.close(); store = new OutboxStore(path);
+    assert.equal(store.queueBlockers(target).find(blocker => blocker.item.id === "held")?.id, heldBlocker.id);
     assert.equal(store.candidate(target), undefined, "migration must not release or submit historical intentions");
     store.admit(target, "new-intent", "A new deliberate follow-up", "credentials");
+    assert.equal(store.candidate(target), undefined, "the held head pauses later input");
+    store.cancelQueueItem(target, "held", 7, "old-edit");
+    assert.equal(store.candidate(target), undefined, "the unknown attempt also pauses later input");
+    releaseUnknown(store, target, "uncertain", 7);
     const candidate = store.candidate(target)!;
-    assert.equal(candidate.item.id, "new-intent", "old unknown and holds cannot pause new input");
-    const attempt = store.claim(candidate)!;
+    assert.equal(candidate.item.id, "new-intent");
+    const attempt = store.claim(candidate, crypto.randomUUID())!;
     assert.ok(attempt.item.request_id);
-    assert.equal(store.claim(candidate), undefined, "a stale competing candidate cannot repeat the claim");
+    assert.equal(store.claim(candidate, crypto.randomUUID()), undefined, "a stale competing candidate cannot repeat the claim");
     store.settle(attempt, { request_id: attempt.item.request_id, session_id: target.sessionId,
       session_incarnation: target.incarnation, outcome: "submitted", code: null });
     store.close(); store = new OutboxStore(path);
-    assert.deepEqual(store.snapshot(target).items.slice(0, 2), values, "original content, state, holds and request identity survive restart");
+    assert.equal(store.get(target, "held")?.state, "cancelled");
+    assert.equal(store.get(target, "uncertain")?.request_id, "old-request");
+    assert.equal(store.queueBlockers(target).length, 0);
     assert.deepEqual(store.snapshot(target).compose_holds, ["old-compose"]);
     assert.equal(store.candidate(target), undefined, "neither historical intentions nor submitted input may replay");
   } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
@@ -54,7 +123,7 @@ test("archive and delete wait only for replies that may still be handed to the p
   old.exec(`CREATE TABLE outbox_targets (scope TEXT PRIMARY KEY, target TEXT NOT NULL, revision INTEGER NOT NULL, holds TEXT NOT NULL) STRICT;
     CREATE TABLE outbox_items (sequence INTEGER PRIMARY KEY, scope TEXT NOT NULL, id TEXT NOT NULL,
       admission_hash TEXT NOT NULL, credential_generation TEXT NOT NULL, next_attempt_at INTEGER NOT NULL,
-      value TEXT NOT NULL, UNIQUE(scope,id)) STRICT;`);
+      value TEXT NOT NULL, native_handoff INTEGER NOT NULL DEFAULT 1, UNIQUE(scope,id)) STRICT;`);
   old.prepare("INSERT INTO outbox_targets VALUES(?,?,1,'[]')").run(scope, JSON.stringify(target));
   old.prepare("INSERT INTO outbox_items(scope,id,admission_hash,credential_generation,next_attempt_at,value) VALUES(?,?,?,?,?,?)")
     .run(scope, "held", "original-hash", "credentials", 0, JSON.stringify({ id: "held", text: "Old held text", state: "queued",
@@ -65,16 +134,18 @@ test("archive and delete wait only for replies that may still be handed to the p
   const lifecycle = () => { try { const fence = store.beginLifecycle(target.machine, target.sessionId, target.incarnation, "archive"); store.releaseLifecycle(fence); return "open"; }
     catch (error) { return (error as { code?: string }).code; } };
   try {
-    assert.equal(lifecycle(), "open", "a migrated held row is never dispatched, so it cannot hold archive or delete");
+    assert.equal(lifecycle(), "outbox-pending-replies", "a held waiting row still protects archive or delete");
+    store.cancelQueueItem(target, "held", 1, "old-edit");
+    assert.equal(lifecycle(), "open");
     store.admit(target, "refused", "Refused by the provider", "credentials");
     assert.equal(lifecycle(), "outbox-pending-replies", "a reply waiting for handoff still holds the session");
-    const attempt = store.claim(store.candidate(target)!)!;
+    const attempt = store.claim(store.candidate(target)!, crypto.randomUUID())!;
     store.settle(attempt, { request_id: attempt.item.request_id, session_id: target.sessionId,
       session_incarnation: target.incarnation, outcome: "refused", code: "session-blocked" });
     assert.equal(store.get(target, "refused")?.state, "refused");
     assert.equal(lifecycle(), "open", "a definitely refused reply never reaches the provider, so archive and delete proceed");
     store.admit(target, "uncertain", "Outcome unknown", "credentials");
-    const sent = store.claim(store.candidate(target)!)!;
+    const sent = store.claim(store.candidate(target)!, crypto.randomUUID())!;
     store.settle(sent, { request_id: sent.item.request_id, session_id: target.sessionId,
       session_incarnation: target.incarnation, outcome: "unknown", code: "structured-prompt-outcome-unknown" });
     assert.equal(lifecycle(), "outbox-pending-replies", "an uncertain reply may still reach the provider");
@@ -105,7 +176,7 @@ test("queue metadata migration preserves every row state and is idempotent", () 
   db.prepare("INSERT INTO outbox_targets VALUES(?,?,12,'[]')").run(scope, JSON.stringify(target));
   for (const value of values) {
     db.prepare("INSERT INTO outbox_items(scope,id,admission_hash,credential_generation,next_attempt_at,value,native_handoff) VALUES(?,?,?,?,?,?,?)")
-      .run(scope, value.id, `hash-${value.id}`, "generation", 0, JSON.stringify(value), value.id === "held" ? 0 : 1);
+      .run(scope, value.id, `hash-${value.id}`, "generation", 0, JSON.stringify(value), 1);
     if (value.request_id) db.prepare("INSERT INTO outbox_attempts VALUES(?,?,?,?,?)")
       .run(value.request_id, scope, value.id, `payload-${value.id}`, JSON.stringify(value.receipt));
   }
@@ -114,11 +185,12 @@ test("queue metadata migration preserves every row state and is idempotent", () 
   try {
     assert.deepEqual(store.queueSnapshot(target).items, values);
     assert.equal(store.intentForRequest(target, "request-3"), "unknown");
-    assert.equal(store.candidate(target)?.item.id, "queued", "migration retains current sender behavior");
+    assert.equal(store.candidate(target), undefined, "a migrated uncertain attempt blocks all waiting rows");
     const migrated = new DatabaseSync(path);
     const columns = (migrated.prepare("PRAGMA table_info(outbox_items)").all() as { name: string }[]).map(column => column.name);
     assert.ok(columns.includes("intent_json"));
     assert.ok(!columns.includes("value"), "the retired store format must not remain readable");
+    assert.ok(columns.includes("queue_eligible") && !columns.includes("native_handoff"));
     const attempts = migrated.prepare("SELECT request_id,receipt FROM outbox_attempts ORDER BY request_id").all() as { request_id: string; receipt: string }[];
     assert.deepEqual(attempts.map(row => [row.request_id, JSON.parse(row.receipt)]),
       values.filter(value => value.request_id).map(value => [value.request_id, value.receipt]));

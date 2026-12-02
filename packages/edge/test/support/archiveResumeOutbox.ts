@@ -19,7 +19,8 @@ export async function archiveResumeOutbox(options: { deleteFailure?: { status: n
   let archiveResult: unknown;
   let deleteCalls = 0, status = "running";
   const session = () => ({ id: "shared-reply", agent: "codex", status, session_incarnation: incarnation,
-    provider_resume: { provider: "codex", session_id: "fixture-thread" } });
+    provider_resume: { provider: "codex", session_id: "fixture-thread" },
+    capabilities: ["agent-session.reply-delivery.idle-boundary.v1"], idle_ready_boundary: { token: crypto.randomUUID(), generation: "1" } });
   const daemon = createServer(async (req, res) => {
     res.setHeader("content-type", "application/json");
     if (req.url === "/sessions") return void res.end(JSON.stringify({ ok: true, data: { sessions: present ? [session()] : [] } }));

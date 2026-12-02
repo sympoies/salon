@@ -1,4 +1,4 @@
-import { isPromptIncarnation, type PromptReceipt } from "./promptReceipt.ts";
+import { isPromptIncarnation, isPromptRequestId, type PromptReceipt } from "./promptReceipt.ts";
 
 /** Server admission is distinct from the daemon's provider submission receipt. */
 export type SharedOutboxState = "queued" | "sending" | "submitted" | "command_dispatched" | "refused" | "unknown" | "cancelled";
@@ -34,10 +34,12 @@ export const SHARED_OUTBOX_MAX_HOLDS = 16;
 function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
-export function validOutboxText(value: unknown): value is string {
+export function validStoredOutboxText(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0
-    && new TextEncoder().encode(value).length <= SHARED_OUTBOX_MAX_TEXT_BYTES
     && !/[\u0000-\u0009\u000b-\u001f\u007f]/.test(value);
+}
+export function validOutboxText(value: unknown): value is string {
+  return validStoredOutboxText(value) && new TextEncoder().encode(value).length <= SHARED_OUTBOX_MAX_TEXT_BYTES;
 }
 function only(value: Record<string, unknown>, keys: readonly string[]): boolean {
   return Object.keys(value).every(key => keys.includes(key));
@@ -62,4 +64,56 @@ export function normalizeRefusedOutboxAction(value: unknown): RefusedOutboxActio
     && isPromptIncarnation(raw.expected_session_incarnation)
     && Number.isSafeInteger(raw.base_revision) && Number(raw.base_revision) > 0
     ? { operation: raw.operation, expected_session_incarnation: raw.expected_session_incarnation, base_revision: Number(raw.base_revision) } : null;
+}
+
+export type QueueOutboxAction =
+  | { readonly operation: "hold" | "release_hold"; readonly expected_session_incarnation: string; readonly base_revision: number; readonly hold: string }
+  | { readonly operation: "edit"; readonly expected_session_incarnation: string; readonly base_revision: number; readonly hold: string; readonly text: string }
+  | { readonly operation: "cancel"; readonly expected_session_incarnation: string; readonly base_revision: number; readonly hold: string | null }
+  | { readonly operation: "move_before"; readonly expected_session_incarnation: string; readonly base_revision: number; readonly queue_revision: number; readonly before_id: string | null };
+
+export function normalizeQueueOutboxAction(value: unknown): QueueOutboxAction | null {
+  const raw = record(value);
+  if (!raw || !isPromptIncarnation(raw.expected_session_incarnation) || !Number.isSafeInteger(raw.base_revision) || Number(raw.base_revision) < 1) return null;
+  const base = { expected_session_incarnation: raw.expected_session_incarnation, base_revision: Number(raw.base_revision) };
+  const validHold = (input: unknown): input is string => typeof input === "string" && /^[A-Za-z0-9._-]{1,128}$/.test(input);
+  if ((raw.operation === "hold" || raw.operation === "release_hold") && only(raw, ["operation", "expected_session_incarnation", "base_revision", "hold"]) && validHold(raw.hold))
+    return { ...base, operation: raw.operation, hold: raw.hold };
+  if (raw.operation === "edit" && only(raw, ["operation", "expected_session_incarnation", "base_revision", "hold", "text"]) && validHold(raw.hold) && validOutboxText(raw.text))
+    return { ...base, operation: "edit", hold: raw.hold, text: raw.text };
+  if (raw.operation === "cancel" && only(raw, ["operation", "expected_session_incarnation", "base_revision", "hold"]) && (raw.hold === null || validHold(raw.hold)))
+    return { ...base, operation: "cancel", hold: raw.hold };
+  if (raw.operation === "move_before" && only(raw, ["operation", "expected_session_incarnation", "base_revision", "queue_revision", "before_id"])
+    && Number.isSafeInteger(raw.queue_revision) && Number(raw.queue_revision) >= 0 && (raw.before_id === null || validHold(raw.before_id)))
+    return { ...base, operation: "move_before", queue_revision: Number(raw.queue_revision), before_id: raw.before_id };
+  return null;
+}
+
+export interface OutboxTransfer {
+  readonly expected_session_incarnation: string;
+  readonly items: readonly { readonly id: string; readonly text: string; readonly request_id: string | null }[];
+}
+export function normalizeOutboxTransfer(value: unknown): OutboxTransfer | null {
+  const raw = record(value);
+  if (!raw || !only(raw, ["expected_session_incarnation", "items"]) || !isPromptIncarnation(raw.expected_session_incarnation)
+    || !Array.isArray(raw.items) || raw.items.length < 1) return null;
+  const items: { id: string; text: string; request_id: string | null }[] = [];
+  for (const value of raw.items) {
+    const item = record(value);
+    if (!item || !only(item, ["id", "text", "request_id"]) || !isPromptRequestId(item.id) || !validStoredOutboxText(item.text)
+      || (item.request_id !== null && !isPromptRequestId(item.request_id))) return null;
+    items.push({ id: item.id, text: item.text, request_id: item.request_id as string | null });
+  }
+  if (new Set(items.map(item => item.id)).size !== items.length
+    || new Set(items.flatMap(item => item.request_id === null ? [] : [item.request_id])).size !== items.filter(item => item.request_id !== null).length) return null;
+  return { expected_session_incarnation: raw.expected_session_incarnation, items };
+}
+
+export interface SharedQueueBlocker {
+  readonly id: string;
+  readonly kind: "hold" | "unconfirmed";
+  readonly since: number;
+  readonly revision: number;
+  readonly own: boolean;
+  readonly can_release: boolean;
 }

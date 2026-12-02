@@ -1,17 +1,13 @@
-import { isOutboxProvider } from "@agent-console/shared/api";
 import { normalizePromptReceipt, type PromptReceipt } from "@agent-console/shared/prompt-receipt";
 import { useEffect, useRef, useSyncExternalStore } from "react";
-import { lookupSessionPromptReceipt, submitSessionPrompt } from "./api.ts";
+import { lookupSessionPromptReceipt } from "./api.ts";
 import { apiBase, nativeConnectionConfigGeneration, nativePrincipalIsActive } from "./runtime.ts";
 import { getPrincipalStorageNamespace } from "./storage.ts";
 import { parseTurnStateV1 } from "./sessionActivity.ts";
-import { sessionKey } from "./layout.ts";
 import { AUTH_QUARANTINED_CODE, AUTH_QUARANTINE_REPLY_TEXT } from "./authQuarantine.ts";
 import { providerImageLabelPattern } from "./providerImageLabels.ts";
 import { stripPasteWrappers } from "./pastedContent.ts";
-import { isActivityTurnWaitingPhase } from "@agent-console/shared/activity";
 import type { HistoryMessage, Session } from "./types.ts";
-import type { ConversationReplyDrafts } from "./ConversationComposer.tsx";
 
 export interface QueuedReply {
   readonly id: string;
@@ -19,7 +15,7 @@ export interface QueuedReply {
   readonly incarnation: string;
   readonly requestId: string;
   /** "delivered" keeps a submitted reply on screen until the transcript shows it (#969). */
-  readonly state: "queued" | "dispatching" | "refused" | "unknown" | "delivered";
+  readonly state: "queued" | "transferring" | "dispatching" | "refused" | "unknown" | "delivered";
   readonly error?: string;
   readonly newAttempt?: boolean;
   /** Earliest retry after a definite pre-delivery idle-guarded busy refusal (#976). */
@@ -42,6 +38,7 @@ export interface QueuedReply {
   readonly legacyUntimed?: boolean;
   /** The idle phase (phase_changed_at) the attempt was made in; its paste may sit in the input while it lasts (#994). */
   readonly idlePhaseAt?: string;
+  readonly transferRequestId?: string | null;
 }
 interface Queue {
   readonly key: string;
@@ -57,17 +54,6 @@ interface Queue {
 }
 const EMPTY: readonly QueuedReply[] = [];
 /**
- * A reply observed while working stays cancellable this long before daemon
- * admission (#953, #976). Reported-idle attempts are not delayed.
- */
-export const QUEUED_REPLY_HANDOFF_GRACE_MS = 5000;
-const QUEUED_REPLY_BUSY_RETRY_MS = 5000;
-/**
- * An uncertain reply to an idle session that stays in that idle phase this
- * long did not start a turn, so it is shown as not confirmed (#994).
- */
-export const UNCERTAIN_IDLE_REPLY_MS = 30_000;
-/**
  * How far before a text reply's recorded attempt a transcript turn may be
  * stamped and still be that reply. The provider stamps turns with its own
  * clock, and Claude Code stamps input sent during a turn when it queues it, so
@@ -81,7 +67,6 @@ const transcriptText = (text: string) => text.replace(/\s+/g, " ").trim();
 
 /** When a reply was attempted. Rows stored before #971 fall back to their queue time (#973). */
 const attemptTime = (item: QueuedReply) => item.attemptedAt ?? item.queuedAt ?? 0;
-const NOT_CONFIRMED = "Not confirmed in the conversation. Retry sends it again.";
 // A reply is never merged into an owner draft; the daemon refuses it before
 // dispatch (#995, nils-cli#2622). Console sends no keys to clear the draft:
 // the daemon's key route has no idle or incarnation fence (#1000 review F1).
@@ -254,47 +239,16 @@ function database(): Promise<IDBDatabase> {
   return opening;
 }
 
-export function queuedReplyTargetAllowed(session: Session, reachable: boolean): boolean {
-  const provider = session.provider_resume?.provider ?? session.agent;
-  const state = parseTurnStateV1(session.turn_state);
-  return reachable && session.status === "running" && Boolean(session.session_incarnation)
-    && isOutboxProvider(provider) && Boolean(state)
-    && (state?.phase === "unresponsive" || !state?.current_turn?.attention) && state?.phase !== "needs_input";
-}
-
-/**
- * Whether a queued reply may ask the daemon for admission. Codex always keeps
- * require_idle: its native idle check can replace stale hook progress (#976).
- * Claude also takes a busy-time reply into its own queue:
- * boundary-time prompts such as mailbox reminders can start the next turn
- * before a remote client sees the idle moment, so idle alone may never come
- * (#943).
- */
-export function queuedReplyDeliverablePhase(session: Session): boolean {
-  const phase = parseTurnStateV1(session.turn_state)?.phase;
-  const provider = session.provider_resume?.provider ?? session.agent;
-  return isActivityTurnWaitingPhase(phase) || phase === "unresponsive"
-    || (isOutboxProvider(provider) && (phase === "working" || phase === "starting"));
-}
-
 export class ConversationOutbox {
   private readonly queues = new Map<string, Queue>();
   private readonly listeners = new Set<() => void>();
   private version = 0;
   private readonly sending = new Set<string>();
-  private readonly delivering = new Set<string>();
   private readonly checking = new Set<string>();
+  private readonly transferRetries = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly checked = new Set<string>();
   private readonly acknowledged = new Map<string, string>();
-  /**
-   * Open editors per reply in this window; it and those behind it wait (#969 C).
-   * A count, since the tile and the full panel can both edit one reply.
-   */
-  private readonly deliveryObservations = new Map<string, {
-    session: Session; reachable: boolean; draftEmpty: () => boolean; generation: number;
-  }>();
   private readonly channel: BroadcastChannel | undefined;
-  private graceWake: { readonly at: number; readonly timer: ReturnType<typeof setTimeout> } | undefined;
   readonly ready: Promise<void>;
   readonly namespace: string;
   constructor(namespace: string) {
@@ -378,21 +332,10 @@ export class ConversationOutbox {
       return action();
     });
   }
-  async enqueue(session: Session, text: string, { direct = false }: { readonly direct?: boolean } = {}) {
-    this.locks();
-    const id = crypto.randomUUID();
-    await this.change(session, queue => { queue.items.push({ id, requestId: id, text, incarnation: session.session_incarnation!,
-      state: "queued", queuedAt: Date.now(), ...(direct ? { direct: true } : {}) }); });
-  }
   async retry(session: Session, id: string) {
     await this.change(session, queue => {
-      // While its idle phase lasts, the uncertain paste may still sit in the
-      // input, so the Retry keeps the idle guard (#994).
-      queue.items = queue.items.map(item => item.id === id && item.state === "refused"
-        ? { ...item, requestId: crypto.randomUUID(), state: "queued", error: undefined, unconfirmed: undefined,
-          legacyUntimed: undefined, attemptedAt: Date.now(),
-          ...(mayHoldIdlePaste(item, session) ? { direct: undefined } : {}) } : item);
-      queue.consumedIdle = undefined;
+      queue.items = queue.items.map(item => item.id === id && item.state === "refused" && item.unconfirmed !== true
+        ? { ...item, state: "transferring", transferRequestId: null, error: undefined } : item);
     });
   }
   /** Remove one uniquely identified definite refusal from this local queue. */
@@ -411,9 +354,10 @@ export class ConversationOutbox {
    * that the transcript has not shown. An unsent reply and a definite refusal
    * have their own actions. Dismissal never proves or refuses delivery.
    */
-  canDismiss(item: QueuedReply): boolean {
-    return item.state !== "queued" && (item.state !== "refused" || item.unconfirmed === true)
-      && !this.sending.has(item.id) && !this.checking.has(item.id);
+  canDismiss(item: QueuedReply, session: Session): boolean {
+    const prior = item.incarnation !== session.session_incarnation;
+    return (item.state === "delivered" || (item.state === "transferring" && Boolean(item.error)) || (prior && item.state !== "queued" && item.state !== "transferring"
+      && (item.state !== "refused" || item.unconfirmed === true))) && !this.sending.has(item.id) && !this.checking.has(item.id);
   }
   /** Remove only this local echo, under the same cross-window lock as delivery. */
   async dismiss(session: Session, id: string, incarnation: string, messages: readonly HistoryMessage[]): Promise<boolean> {
@@ -421,121 +365,56 @@ export class ConversationOutbox {
       const matches = queue.items.filter(item => item.id === id);
       if (matches.length !== 1) return false;
       const item = matches[0]!;
-      if (item.incarnation !== incarnation || !this.canDismiss(item)
+      if (item.incarnation !== incarnation || !this.canDismiss(item, session)
         || transcriptProof(queue.items, messages, queue.provenTurns).has(id)) return false;
       queue.items = queue.items.filter(candidate => candidate !== item);
       return true;
     })) ?? false;
   }
-  async deliver(session: Session, reachable: boolean, draftEmpty: () => boolean) {
-    const target = this.key(session);
-    this.deliveryObservations.set(target, { session, reachable, draftEmpty, generation: nativeConnectionConfigGeneration() });
-    const attempted = await this.exclusively(session, async () => {
-      // Lock acquisition and IDB refresh can span a whole working/idle cycle.
-      // Claim the latest observed epoch, and verify it again after IDB waits.
-      const observed = this.deliveryObservations.get(target)!;
-      const epoch = parseTurnStateV1(observed.session.turn_state)?.phase_changed_at;
-      const current = () => {
-        const latest = this.deliveryObservations.get(target)!;
-        const state = parseTurnStateV1(latest.session.turn_state);
-        return latest.session.session_incarnation === observed.session.session_incarnation
-          && state?.phase_changed_at === epoch && queuedReplyDeliverablePhase(latest.session)
-          && queuedReplyTargetAllowed(latest.session, latest.reachable)
-          && observed.generation === nativeConnectionConfigGeneration()
-          && nativePrincipalIsActive() && latest.draftEmpty();
-      };
-      const sent = await this.deliverClaim(observed.session, observed.reachable, current);
-      const latest = this.deliveryObservations.get(target)!;
-      return sent || latest.session.session_incarnation !== observed.session.session_incarnation
-        || parseTurnStateV1(latest.session.turn_state)?.phase_changed_at !== epoch;
-    });
-    if (attempted) this.wake();
+  private needsTransfer(session: Session): boolean {
+    return this.items(session).some(item => item.incarnation === session.session_incarnation
+      && (["queued", "transferring", "unknown", "dispatching"].includes(item.state)
+        || (item.state === "refused" && item.unconfirmed === true)));
   }
-  // One timer serves every queue's cancellation grace and definite-busy retry.
-  private wakeAfter(ms: number) {
-    const at = Date.now() + ms;
-    if (this.graceWake && this.graceWake.at <= at) return;
-    if (this.graceWake) clearTimeout(this.graceWake.timer);
-    this.graceWake = { at, timer: setTimeout(() => { this.graceWake = undefined; this.wake(); }, ms) };
-  }
-  private async deliverClaim(session: Session, reachable: boolean, draftEmpty: () => boolean) {
-    const state = parseTurnStateV1(session.turn_state);
-    if (!state || !nativePrincipalIsActive()) return;
-    const waiting = isActivityTurnWaitingPhase(state?.phase);
-    const codex = (session.provider_resume?.provider ?? session.agent) === "codex";
-    const idleGuard = codex || waiting || state.phase === "unresponsive";
-    if (outboxNamespace() !== this.namespace) return;
-    const target = this.key(session);
-    if (this.delivering.has(target)) return;
-    this.delivering.add(target);
-    try {
-      const idle = `${session.session_incarnation}:${state.phase_changed_at}`;
-      let graceLeft = 0;
-      const item = await this.change(session, queue => {
-        // An uncertain reply is never sent again and never holds back the
-        // replies behind it (#957, #973): a later idle-guarded attempt still
-        // finds any leftover input and is refused as busy. A delivered reply
-        // only waits to be seen in the transcript, and an unconfirmed one for
-        // the owner's Retry or Cancel, or a late transcript turn (#969).
-        const index = queue.items.findIndex(candidate => candidate.state !== "delivered" && candidate.state !== "unknown"
-          && !(candidate.state === "refused" && candidate.unconfirmed));
-        const head = queue.items[index];
-        // A reply being edited holds the ones behind it, which keeps their order (#969 C).
-        if (!head || head.incarnation !== session.session_incarnation) return null;
-        // Turn-state revisions increase within an incarnation. Record even a
-        // blocked phase (such as attention), so an older window cannot send
-        // or move the shared retry fence backward after observing it.
-        const observed = queue.observedActivity;
-        if (observed?.incarnation === head.incarnation && state.revision < observed.revision) return null;
-        queue.observedActivity = { incarnation: head.incarnation, revision: state.revision };
-        // One successful guarded attempt per reported idle transition. A definite
-        // busy refusal may retry; Codex's native idle guard owns admission even
-        // when the hook snapshot stays Working (#976). Hand-offs go to
-        // Claude's own queue, which keeps their order, so later replies follow
-        // in the same turn instead of racing its turn boundary (#957).
-        if (!queuedReplyTargetAllowed(session, reachable) || !queuedReplyDeliverablePhase(session) || !draftEmpty() || head.state !== "queued"
-          // A direct reply goes at once, like the old direct send (#969, #993).
-          || (waiting && queue.consumedIdle === idle && !head.newAttempt && !head.direct)) return null;
-        if (idleGuard && head.newAttempt && head.busyRetryAt !== undefined
-          && (!waiting || head.busyRetryPhaseAt === state.phase_changed_at)) {
-          graceLeft = head.busyRetryAt - Date.now();
-          if (graceLeft > 0) return null;
-        }
-        if (!waiting && head.queuedAt !== undefined) {
-          graceLeft = head.queuedAt + QUEUED_REPLY_HANDOFF_GRACE_MS - Date.now();
-          if (graceLeft > 0) return null;
-        }
-        const claimed: QueuedReply = { ...head, state: "dispatching", handoff: idleGuard ? undefined : true, attemptedAt: Date.now(), legacyUntimed: undefined,
-          idlePhaseAt: waiting ? state.phase_changed_at : undefined, busyRetryAt: undefined, busyRetryPhaseAt: undefined,
-          ...(head.newAttempt ? {requestId:crypto.randomUUID(),newAttempt:false} : {}) };
-        queue.items[index] = claimed; queue.consumedIdle = idle;
-        return claimed;
+  /** Transfer a whole durable local batch; ambiguous attempts stay lookup-only. */
+  async transfer(session: Session, admit: (items: readonly { id: string; text: string; request_id: string | null }[]) => Promise<void>) {
+    if (!this.needsTransfer(session)) return;
+    await this.exclusively(session, async () => {
+      const selected = await this.change(session, queue => {
+        const batch = queue.items.filter(item => item.incarnation === session.session_incarnation
+          && (["queued", "transferring", "unknown", "dispatching"].includes(item.state)
+            || (item.state === "refused" && item.unconfirmed === true)));
+        queue.items = queue.items.map(item => {
+          if (!batch.includes(item) || item.state === "transferring") return item;
+          const provenWaiting = item.state === "queued" && item.queuedAt !== undefined && item.attemptedAt === undefined
+            && !item.legacyUntimed && !item.newAttempt && !item.handoff && item.busyRetryAt === undefined;
+          return { ...item, state: "transferring" as const, transferRequestId: provenWaiting ? null : item.requestId };
+        });
+        return queue.items.filter(item => item.state === "transferring" && item.incarnation === session.session_incarnation)
+          .map(item => ({ id: item.id, text: item.text, request_id: item.transferRequestId! }));
       });
-      if (!item) {
-        if (graceLeft > 0) this.wakeAfter(graceLeft);
-        return;
-      }
-      if (!draftEmpty() || outboxNamespace() !== this.namespace) {
+      if (!selected.length) return;
+      try { await admit(selected); }
+      catch (error) {
         await this.change(session, queue => {
-          queue.items = queue.items.map(current => current.id === item.id ? { ...current, state: "queued" } : current);
-          queue.consumedIdle = undefined;
+          queue.items = queue.items.map(item => item.state === "transferring" && item.incarnation === session.session_incarnation && selected.some(entry => entry.id === item.id)
+            ? { ...item, error: "Could not transfer this reply. Its text is kept on this device. Copy and dismiss individual replies to reduce the batch; a previous attempt may already have been sent." } : item);
         });
-        return true;
+        const key = this.key(session);
+        if (!this.transferRetries.has(key)) {
+          const timer = setTimeout(() => { this.transferRetries.delete(key); this.wake(); }, 5_000);
+          (timer as unknown as { unref?: () => void }).unref?.(); this.transferRetries.set(key, timer);
+        }
+        throw error;
       }
-      this.sending.add(item.id); this.wake();
-      try {
-        const result = await submitSessionPrompt(session.machine, session.id, {
-          text: item.text, expected_session_incarnation: item.incarnation,
-          // A direct reply skips the idle guard only while the session is idle;
-          // a Retry once Codex works keeps its native guard (#969, #976).
-          request_id: item.requestId, ...(idleGuard && !(item.direct && waiting) ? { require_idle: true } : {}),
-        });
-        await this.settle(session, item, result.receipt, result.error, result.refusalCode);
-      } catch {
-        await this.settle(session, item, undefined, "Delivery may have happened. Check its receipt; this item will not be sent again.");
-      } finally { this.sending.delete(item.id); this.wake(); }
-      return true;
-    } finally { this.delivering.delete(target); }
+      const retry = this.transferRetries.get(this.key(session));
+      if (retry !== undefined) { clearTimeout(retry); this.transferRetries.delete(this.key(session)); }
+      await this.change(session, queue => {
+        queue.items = queue.items.filter(item => !selected.some(entry => entry.id === item.id
+          && item.incarnation === session.session_incarnation && item.state === "transferring"
+          && item.transferRequestId === entry.request_id && item.text === entry.text));
+      });
+    });
   }
   private async settle(session: Session, item: QueuedReply, value: PromptReceipt | undefined, error?: string, refusalCode?: string) {
     const receipt = normalizePromptReceipt(value, {session_id:session.id,session_incarnation:item.incarnation,request_id:item.requestId});
@@ -554,43 +433,21 @@ export class ConversationOutbox {
         return true;
       }
       const refused = receipt?.outcome === "refused" || refusalCode === "request-id-conflict" || refusalCode === "keyed-prompt-unsupported";
-      const busy = receipt?.outcome === "refused" && receipt.code === "busy";
       const terminalDraft = receipt?.outcome === "refused" && receipt.code && Object.hasOwn(TERMINAL_DRAFT_ERRORS, receipt.code)
         ? refusalReason(receipt.code, receipt.observation) : undefined;
-      if (refused && !busy) queue.consumedIdle = undefined;
-      // An uncertain idle attempt does not use up the idle period: the next
-      // idle-guarded attempt may go, and the daemon refuses it as busy if a
-      // paste was left in the input (#973 G2).
-      if (!refused && !item.handoff) queue.consumedIdle = undefined;
       queue.items = queue.items.map(candidate => candidate.id !== item.id ? candidate : {
-        ...candidate, state: busy ? "queued" : refused ? "refused" : "unknown",
-        newAttempt: busy, handoff: busy ? undefined : candidate.handoff,
-        busyRetryAt: busy && !candidate.handoff ? Date.now() + QUEUED_REPLY_BUSY_RETRY_MS : undefined,
-        busyRetryPhaseAt: busy && !candidate.handoff ? parseTurnStateV1(session.turn_state)?.phase_changed_at : undefined,
-        error: busy ? "The session is busy or terminal input is in use. This reply remains queued."
-          : terminalDraft ?? error ?? (receipt?.outcome === "refused" ? "The queued reply was refused."
+        ...candidate, state: refused ? "refused" : "unknown",
+        error: terminalDraft ?? error ?? (refused ? "The queued reply was refused."
           : "Delivery may have happened. Check its receipt; this item will not be sent again."),
       });
       return false;
     });
     if (completed) { this.acknowledged.set(this.key(session), item.id); this.wake(); }
   }
-  /**
-   * Settle replies the transcript proves delivered (see transcriptProof),
-   * including one already shown as not confirmed. An uncertain reply the
-   * transcript still lacks once a later turn has completed is shown as not
-   * confirmed, with Retry and Cancel; it is never sent again on its own and
-   * never removed silently (#969, #973).
-   */
+  /** Retire local echoes only when the transcript proves their delivery. */
   async confirmFromTranscript(session: Session, messages: readonly HistoryMessage[]) {
     const attempted = (item: QueuedReply) => provable(item) && !this.sending.has(item.id);
     if (!this.items(session).some(attempted)) return;
-    // A turn that began after an uncertain reply has completed, and this
-    // transcript covers it: a reply still missing from it did not arrive.
-    const last = parseTurnStateV1(session.turn_state)?.last_turn;
-    const started = Date.parse(last?.started_at ?? ""), completed = Date.parse(last?.completed_at ?? "");
-    const covered = Number.isFinite(started) && Number.isFinite(completed)
-      && messages.some(message => Date.parse(message.timestamp ?? "") >= started);
     // Match inside the transaction, against the turns this queue already spent,
     // so a reload or another window never lets one turn prove two replies.
     const settled = await this.change(session, queue => {
@@ -602,35 +459,19 @@ export class ConversationOutbox {
       queue.items = queue.items.map(item => attempted(item) && item.attemptedAt === undefined && item.queuedAt === undefined
         ? { ...item, attemptedAt: now, legacyUntimed: true } : item);
       const delivered = transcriptProof(queue.items.filter(attempted), messages, proven);
-      queue.items = queue.items.filter(item => !delivered.has(item.id)).map(item => covered && item.state === "unknown"
-        && !this.sending.has(item.id) && attemptTime(item) <= started
-        ? { ...item, state: "refused" as const, unconfirmed: true, error: NOT_CONFIRMED } : item);
-      if (delivered.size === 0) return [];
-      queue.provenTurns = [...proven, ...delivered.values()].slice(-PROVEN_TURNS_KEPT);
-      return [...delivered.keys()];
+      // Uncertain local claims must reach the edge before their echoes can be retired.
+      const retired = queue.items.filter(item => delivered.has(item.id) && (item.incarnation !== session.session_incarnation
+        || (item.state !== "unknown" && item.state !== "dispatching")));
+      queue.items = queue.items.filter(item => !retired.includes(item));
+      if (!retired.length) return [];
+      queue.provenTurns = [...proven, ...retired.map(item => delivered.get(item.id)!)].slice(-PROVEN_TURNS_KEPT);
+      return retired.map(item => item.id);
     });
     if (settled.length === 0) return;
     this.acknowledged.set(this.key(session), settled.at(-1)!); this.wake();
   }
-  /**
-   * A delivered reply the transcript never matched leaves the conversation
-   * once a turn that began after it has completed (#969). An uncertain one
-   * stays until the transcript proves or disproves it (#973), or, attempted
-   * while the session was idle, until that idle phase has lasted
-   * UNCERTAIN_IDLE_REPLY_MS: no turn started, so it is shown as not confirmed,
-   * with Retry and Cancel, and never sent again on its own (#994).
-   */
+  /** Retire delivered echoes once a later turn is complete. */
   async expire(session: Session) {
-    const stillIdle = (item: QueuedReply) => item.state === "unknown" && !this.sending.has(item.id)
-      && item.incarnation === session.session_incarnation && mayHoldIdlePaste(item, session);
-    const left = this.items(session).filter(stillIdle).map(item => attemptTime(item) + UNCERTAIN_IDLE_REPLY_MS - Date.now());
-    if (left.some(ms => ms > 0)) this.wakeAfter(Math.min(...left.filter(ms => ms > 0)));
-    if (left.some(ms => ms <= 0) && outboxNamespace() === this.namespace) {
-      await this.change(session, queue => {
-        queue.items = queue.items.map(item => stillIdle(item) && attemptTime(item) + UNCERTAIN_IDLE_REPLY_MS <= Date.now()
-          ? { ...item, state: "refused" as const, unconfirmed: true, error: NOT_CONFIRMED } : item);
-      });
-    }
     const last = parseTurnStateV1(session.turn_state)?.last_turn;
     const started = Date.parse(last?.started_at ?? ""), completed = Date.parse(last?.completed_at ?? "");
     if (!Number.isFinite(started) || !Number.isFinite(completed)) return;
@@ -645,7 +486,7 @@ export class ConversationOutbox {
       }
       return;
     }
-    if (!nativePrincipalIsActive() || outboxNamespace() !== this.namespace || this.delivering.has(this.key(session))) return;
+    if (!nativePrincipalIsActive() || outboxNamespace() !== this.namespace) return;
     // A receipt already checked in this phase needs no lock; holding it would
     // keep delivery of the replies behind it from running (#957).
     if (!this.pendingReceipt(session)) return;
@@ -676,11 +517,6 @@ export class ConversationOutbox {
 
 }
 
-/** Whether the session is still in the idle phase the reply was attempted in (#994). */
-export function mayHoldIdlePaste(item: QueuedReply, session: Session): boolean {
-  const state = parseTurnStateV1(session.turn_state);
-  return item.idlePhaseAt !== undefined && isActivityTurnWaitingPhase(state?.phase) && state?.phase_changed_at === item.idlePhaseAt;
-}
 function receiptObservation(session: Session, item: QueuedReply): string {
   return `${item.requestId}:${parseTurnStateV1(session.turn_state)?.phase_changed_at ?? "unavailable"}`;
 }
@@ -698,25 +534,19 @@ export function useConversationOutbox(): ConversationOutbox {
   useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
   return store;
 }
-export function useConversationOutboxDelivery(sessions: readonly Session[], reachable: ReadonlySet<string>, drafts: ConversationReplyDrafts) {
+export function useConversationOutboxDelivery(sessions: readonly Session[], reachable: ReadonlySet<string>,
+  admit: (session: Session, items: readonly { id: string; text: string; request_id: string | null }[]) => Promise<void>) {
   const store = useConversationOutbox();
   const version = store.snapshot();
-  const latest = useRef({sessions, reachable, drafts});
-  latest.current = {sessions, reachable, drafts};
+  const latestAdmit = useRef(admit); latestAdmit.current = admit;
   useEffect(() => {
     for (const session of sessions) {
       void store.reconcile(session, reachable.has(session.machine)).catch(() => {});
       void store.expire(session).catch(() => {});
-      if (!store.items(session).some(item => item.state === "queued")) continue;
-      void store.deliver(session, reachable.has(session.machine), () => {
-        const current = latest.current;
-        const target = current.sessions.find(candidate => sessionKey(candidate) === sessionKey(session));
-        if (!target || target.session_incarnation !== session.session_incarnation
-          || !queuedReplyTargetAllowed(target, current.reachable.has(target.machine))
-          || !queuedReplyDeliverablePhase(target)) return false;
-        const draft = current.drafts.get(sessionKey(session));
-        return !draft?.text && !draft?.attachments?.length && !draft?.sending && !draft?.outcomeUnknown;
-      }).catch(() => {});
+      const provider = session.provider_resume?.provider ?? session.agent;
+      if ((provider === "codex" || provider === "claude") && session.session_incarnation) {
+        void store.transfer(session, items => latestAdmit.current(session, items)).catch(() => {});
+      }
     }
-  }, [store, version, sessions, reachable, drafts]);
+  }, [store, version, sessions, reachable]);
 }

@@ -6,10 +6,16 @@ import { test } from "node:test";
 import { SHARED_OUTBOX_MAX_ITEMS } from "@agent-console/shared/shared-outbox";
 import { OutboxStore } from "../src/outboxStore.ts";
 
+function releaseUnknown(store: OutboxStore, target: Parameters<OutboxStore["queueBlockers"]>[0], id: string, revision: number) {
+  const blocker = store.queueBlockers(target).find(value => value.item.id === id)!;
+  store.releaseBlocker(target, blocker.id, revision, false);
+  return store.get(target, id)!;
+}
+
 const target = { principalId: "owner", machine: "fixture", sessionId: "long-session", incarnation: "inc-a" };
 
 function settle(store: OutboxStore, outcome: "submitted" | "refused" | "unknown") {
-  const attempt = store.claim(store.candidate(target)!)!;
+  const attempt = store.claim(store.candidate(target)!, crypto.randomUUID())!;
   store.settle(attempt, { request_id: attempt.item.request_id, session_id: target.sessionId, session_incarnation: target.incarnation,
     outcome, code: outcome === "submitted" ? null : outcome === "unknown" ? "structured-prompt-outcome-unknown" : "session-blocked" });
 }
@@ -20,6 +26,8 @@ test("a long session keeps accepting replies once old submitted replies fill the
   try {
     store.admit(target, "refused", "Never sent", "credentials"); settle(store, "refused");
     store.admit(target, "uncertain", "Outcome unknown", "credentials"); settle(store, "unknown");
+    const unknown = store.get(target, "uncertain")!;
+    releaseUnknown(store, target, unknown.id, unknown.revision);
     for (let index = 0; store.snapshot(target).items.length < SHARED_OUTBOX_MAX_ITEMS; index++) {
       store.admit(target, `sent-${index}`, `Message ${index}`, "credentials"); settle(store, "submitted");
     }

@@ -24,24 +24,28 @@ async function stop(server: Server) {
 
 // Real edge HTTP, durable server outbox, UI API, independent client journals
 // and rendered outgoing rows. Only the provider endpoint is synthetic.
-test("two clients reconcile delivered replies across history windows, reconnect and restart", async t => {
+test("two clients reconcile delivered replies across history windows, reconnect and restart", { timeout: 60_000 }, async t => {
   const directory = mkdtempSync(join(tmpdir(), "salon-two-clients-"));
   const session = makeSession({ machine: "fixture", id: "session-a", agent: "codex", session_incarnation: "inc-a",
     provider_resume: { provider: "codex", session_id: "provider-a" } });
   const history: HistoryMessage[] = [];
+  let idleBoundary = crypto.randomUUID(), generation = 1;
   let releaseDelivery!: () => void, enteredDelivery!: () => void;
   const deliveryReady = new Promise<void>(resolve => { enteredDelivery = resolve; });
   const deliveryAllowed = new Promise<void>(resolve => { releaseDelivery = resolve; });
   const daemon = createServer(async (request, response) => {
     response.setHeader("content-type", "application/json");
-    if (request.url === "/sessions") return void response.end(JSON.stringify({ ok: true, data: { sessions: [session] } }));
+    if (request.url === "/sessions") return void response.end(JSON.stringify({ ok: true, data: { sessions: [{ ...session,
+      capabilities: ["agent-session.reply-delivery.idle-boundary.v1"], idle_ready_boundary: { token: idleBoundary, generation: String(generation) } }] } }));
     if (request.url === "/sessions/session-a/prompt/v2" && request.method === "POST") {
       let raw = ""; for await (const chunk of request) raw += String(chunk);
       const body = JSON.parse(raw);
+      assert.equal(body.expected_idle_ready_boundary, idleBoundary);
       if (history.length === 0) { enteredDelivery(); await deliveryAllowed; }
       history.push({ id: `user-${history.length}`, role: "user", text: body.text, timestamp: new Date().toISOString() });
+      idleBoundary = crypto.randomUUID(); generation++;
       const receipt = { request_id: body.request_id, session_id: session.id, session_incarnation: session.session_incarnation,
-        outcome: "submitted", code: null };
+        outcome: "submitted", code: null, delivery_kind: "idle_boundary" };
       return void response.end(JSON.stringify({ ok: true, data: { receipt, submitted: true, session_incarnation: session.session_incarnation } }));
     }
     response.writeHead(404); response.end(JSON.stringify({ ok: false, error: { code: "not-found" } }));

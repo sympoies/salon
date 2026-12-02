@@ -104,7 +104,8 @@ async function fixture() {
       res.end(JSON.stringify({ ok: true, data: { sessions: ids.map(id => ({
         id, repo_name: "project", agent: "codex", status: "running",
         session_incarnation: live.get(id) ?? (id === "stale" ? "stale-moved" : `${id}-inc`),
-        runtime_started_at: "2030-01-01T00:00:00Z",
+        runtime_started_at: "2030-01-01T00:00:00Z", capabilities: ["agent-session.reply-delivery.idle-boundary.v1"],
+        idle_ready_boundary: { token: crypto.randomUUID(), generation: "1" },
         // The viewer's own session reports no provider so its normal binding stays out of the snapshot.
         ...(id === "own" ? {} : { provider_resume: { provider: "codex", session_id: `provider-${id}` } }),
       })) } }));
@@ -114,8 +115,8 @@ async function fixture() {
     let text = ""; for await (const chunk of req) text += String(chunk);
     if (req.url?.endsWith("/prompt/v2")) {
       const body = JSON.parse(text) as Row; prompts.push(body);
-      const receipt = { request_id: body.request_id, session_id: "resident", session_incarnation: body.expected_session_incarnation, outcome: "submitted", code: null };
-      res.end(JSON.stringify({ ok: true, data: { receipt } }));
+      const receipt = { request_id: body.request_id, session_id: "resident", session_incarnation: body.expected_session_incarnation, outcome: "submitted", code: null, delivery_kind: "idle_boundary" };
+      res.end(JSON.stringify({ ok: true, data: { receipt, submitted: true, session_incarnation: body.expected_session_incarnation } }));
       return;
     }
     const sessionId = req.url?.split("?")[0]?.split("/")[2] ?? "";

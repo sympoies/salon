@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { normalizePromptReceipt, type PromptReceipt } from "@agent-console/shared/prompt-receipt";
 import { CLAUDE_COMPACTION_IN_PROGRESS } from "@agent-console/shared/shared-outbox";
 import type { MachineConfig, PrincipalConfig } from "./config.ts";
-import { aggregateSessions, daemonFetch, type DaemonResult } from "./upstream.ts";
+import { daemonFetch, type DaemonResult } from "./upstream.ts";
 import { OutboxStore, type ExtensionOutboxGrant, type OutboxAttempt, type OutboxTarget } from "./outboxStore.ts";
 
 export function outboxCredentialGeneration(principal: PrincipalConfig, machine: MachineConfig): string {
@@ -19,7 +19,7 @@ export function outboxReceipt(result: DaemonResult, attempt: OutboxAttempt, look
     session_incarnation: attempt.target.incarnation };
   const receipt = normalizePromptReceipt(lookup ? body?.data?.receipt : body?.data?.receipt ?? body?.error?.details?.receipt, expected);
   const success = result.status >= 200 && result.status < 300 && body?.ok === true;
-  if (!receipt) return null;
+  if (!receipt || (receipt.outcome === "submitted" && attempt.idleBoundary !== null && receipt.delivery_kind !== "idle_boundary")) return null;
   if (lookup) return success ? receipt : null;
   // agent-session v1.46.5 returns 202 for a same-key attempt still waiting.
   if (receipt.outcome === "pending") return result.status === 202 && success && body?.data?.pending === true ? receipt : null;
@@ -30,6 +30,26 @@ export function outboxReceipt(result: DaemonResult, attempt: OutboxAttempt, look
       && body.data.session_incarnation === expected.session_incarnation ? receipt : null;
   }
   return success && body?.data?.submitted === true && body.data.session_incarnation === expected.session_incarnation ? receipt : null;
+}
+
+const IDLE_BOUNDARY_CAPABILITY = "agent-session.reply-delivery.idle-boundary.v1";
+const IDLE_BOUNDARY_TOKEN = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+async function queueSessions(machine: MachineConfig): Promise<Array<Record<string, unknown>> | null> {
+  const response = await daemonFetch(machine, "/sessions", { timeoutMs: 3_000 });
+  const body = response.body as { ok?: unknown; data?: { sessions?: unknown } } | undefined;
+  if (response.status !== 200 || body?.ok !== true || !Array.isArray(body.data?.sessions)) return null;
+  const sessions = body.data.sessions;
+  if (!sessions.every((value): value is Record<string, unknown> => value !== null && typeof value === "object"
+    && !Array.isArray(value) && typeof (value as Record<string, unknown>).id === "string")) return null;
+  if (new Set(sessions.map(session => session.id)).size !== sessions.length) return null;
+  return sessions;
+}
+function idleBoundary(session: Record<string, unknown>): string | null {
+  const boundary = session.idle_ready_boundary as { token?: unknown; generation?: unknown } | null | undefined;
+  return Array.isArray(session.capabilities) && session.capabilities.includes(IDLE_BOUNDARY_CAPABILITY)
+    && typeof boundary?.token === "string" && IDLE_BOUNDARY_TOKEN.test(boundary.token)
+    && typeof boundary.generation === "string" && /^(0|[1-9][0-9]*)$/.test(boundary.generation)
+    ? boundary.token : null;
 }
 
 interface DispatchAccess { readonly machine: MachineConfig; readonly principal: PrincipalConfig }
@@ -64,6 +84,14 @@ export class SharedOutboxDispatcher {
     this.#timer.unref();
   }
   stop(): void { this.#stopped = true; clearInterval(this.#timer); }
+  sweepHolds(target: OutboxTarget): void {
+    const { store, access } = this.#options;
+    const holder = access(target, "dispatch");
+    for (const held of store.held(target)) {
+      if (!holder || held.credentialGeneration !== outboxCredentialGeneration(holder.principal, holder.machine)
+        || !this.#credentialActive(held) || !this.#extensionGrantActive(held, holder.principal)) store.orphanHold(held);
+    }
+  }
   async tick(): Promise<void> {
     if (this.#running || this.#stopped) return;
     this.#running = true;
@@ -72,9 +100,10 @@ export class SharedOutboxDispatcher {
       store.expireCompactionRetries();
       // One observation per machine per round; every target still checks its
       // current ownership/generation again after each asynchronous boundary.
-      const observations = new Map<string, Awaited<ReturnType<typeof aggregateSessions>>>();
+      const observations = new Map<string, Array<Record<string, unknown>> | null>();
       for (const target of store.targets()) {
         if (this.#stopped) return;
+        this.sweepHolds(target);
         if (store.snapshot(target).items.every(item => ["submitted", "command_dispatched", "cancelled"].includes(item.state))) continue;
         const allowed = access(target, "observe");
         if (!allowed) {
@@ -91,28 +120,28 @@ export class SharedOutboxDispatcher {
           || !this.#extensionGrantActive(candidate, allowed.principal)) {
           store.refuse(candidate, "outbox-authorization-changed"); continue;
         }
-        let observed = observations.get(target.machine);
-        if (!observed) {
-          observed = await aggregateSessions([allowed.machine]);
-          observations.set(target.machine, observed);
-        }
+        if (!observations.has(target.machine)) observations.set(target.machine, await queueSessions(allowed.machine));
+        const observed = observations.get(target.machine);
         if (this.#stopped) return;
         const observer = access(target, "observe");
         if (!observer || outboxCredentialGeneration(observer.principal, observer.machine) !== generation) continue;
-        if (!observed.machines.some(machine => machine.name === target.machine && machine.ok)) continue;
-        const session = observed.sessions.find(session => session.id === target.sessionId);
-        if (!session || session.session_incarnation !== target.incarnation) { store.cancelUnconfirmed(target); continue; }
+        if (!observed) continue;
+        const session = observed.find(session => session.id === target.sessionId);
+        if (!session) { store.cancelUnconfirmed(target); continue; }
+        if (typeof session.session_incarnation !== "string" || !session.session_incarnation) continue;
+        if (session.session_incarnation !== target.incarnation) { store.cancelUnconfirmed(target, true); continue; }
         const current = access(target, "dispatch");
         if (!current || outboxCredentialGeneration(current.principal, current.machine) !== generation
           || !this.#credentialActive(candidate) || !this.#extensionGrantActive(candidate, current.principal)) {
           store.refuse(candidate, "outbox-authorization-changed"); continue;
         }
         const provider = (session.provider_resume as { provider?: unknown } | undefined)?.provider ?? session.agent;
+        if (typeof provider !== "string" || !provider) continue;
         if (!isOutboxProvider(provider)) { store.refuse(candidate, "outbox-provider-changed"); continue; }
         if (session.status !== "running") continue;
-        // The daemon owns native input admission and real-composer protection.
-        // Console must not wait for an idle observation or provider completion.
-        const attempt = store.claim(candidate);
+        const boundary = idleBoundary(session);
+        if (!boundary) continue;
+        const attempt = store.claim(candidate, boundary);
         if (!attempt) continue;
         this.#active.add(attempt.item.request_id!);
         try {
@@ -121,9 +150,14 @@ export class SharedOutboxDispatcher {
           const result = await daemonFetch(current.machine, `/sessions/${encodeURIComponent(target.sessionId)}/prompt/v2`, {
             method: "POST", timeoutMs,
             body: { text: attempt.item.text, expected_session_incarnation: target.incarnation,
-              request_id: attempt.item.request_id, require_idle: false },
+              request_id: attempt.item.request_id, require_idle: true, expected_idle_ready_boundary: boundary },
           });
           if (this.#stopped) return;
+          const after = access(target, "dispatch");
+          if (!after || outboxCredentialGeneration(after.principal, after.machine) !== generation
+            || !this.#credentialActive(attempt) || !this.#extensionGrantActive(attempt, after.principal)) {
+            store.settle(attempt, null); continue;
+          }
           const envelope = result.body as { ok?: unknown; error?: { code?: unknown } } | undefined;
           const errorCode = envelope?.error?.code;
           if (result.status === 409 && errorCode === "request-id-conflict") store.refuse(attempt, "request-id-conflict");
@@ -150,24 +184,23 @@ export class SharedOutboxDispatcher {
     this.#sweeping = true;
     const { store, access } = this.#options;
     try {
-      const observations = new Map<string, Awaited<ReturnType<typeof aggregateSessions>>>();
+      const observations = new Map<string, Array<Record<string, unknown>> | null>();
       for (const target of store.targets()) {
         if (this.#stopped) return;
         if (store.candidate(target) || store.snapshot(target).items.every(item => ["submitted", "command_dispatched", "cancelled"].includes(item.state))) continue;
         const allowed = access(target, "observe");
         if (!allowed) continue;
         const generation = outboxCredentialGeneration(allowed.principal, allowed.machine);
-        let observed = observations.get(target.machine);
-        if (!observed) {
-          observed = await aggregateSessions([allowed.machine]);
-          observations.set(target.machine, observed);
-        }
+        if (!observations.has(target.machine)) observations.set(target.machine, await queueSessions(allowed.machine));
+        const observed = observations.get(target.machine);
         if (this.#stopped) return;
         const current = access(target, "observe");
         if (!current || outboxCredentialGeneration(current.principal, current.machine) !== generation) continue;
-        if (!observed.machines.some(machine => machine.name === target.machine && machine.ok)) continue;
-        const session = observed.sessions.find(session => session.id === target.sessionId);
-        if (!session || session.session_incarnation !== target.incarnation) store.cancelUnconfirmed(target);
+        if (!observed) continue;
+        const session = observed.find(session => session.id === target.sessionId);
+        if (!session) store.cancelUnconfirmed(target);
+        else if (typeof session.session_incarnation === "string" && session.session_incarnation
+          && session.session_incarnation !== target.incarnation) store.cancelUnconfirmed(target, true);
       }
     } catch {
       // Failed cleanup leaves durable rows for a later successful observation.

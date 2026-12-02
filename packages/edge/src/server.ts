@@ -12,7 +12,7 @@ import { normalizeSavedDraft } from "@agent-console/shared";
 import { forwardHistoryImage } from "./historyImages.ts";
 import {isPromptRequestId,isPromptIncarnation,type PromptRequestBinding} from "@agent-console/shared/prompt-receipt";
 import {forwardPromptReceipt} from "./promptReceipts.ts";
-import { normalizeOutboxAdmission, normalizeRefusedOutboxAction } from "@agent-console/shared/shared-outbox";
+import { SHARED_OUTBOX_MAX_ITEMS, SHARED_OUTBOX_MAX_TEXT_BYTES, normalizeOutboxAdmission, normalizeOutboxTransfer, normalizeQueueOutboxAction, normalizeRefusedOutboxAction } from "@agent-console/shared/shared-outbox";
 import { OutboxError, OutboxStore, type ExtensionOutboxGrant, type OutboxTarget } from "./outboxStore.ts";
 import { outboxCredentialGeneration, SharedOutboxDispatcher } from "./sharedOutbox.ts";
 import { TestCredentialStore, testCredentialHash } from "./testCredentials.ts";
@@ -555,6 +555,19 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       }
     }
     assertRequestAuthorized();
+    const outboxTargets = (outboxStore?.targets() ?? []).filter(target => target.machine === machine.name && target.sessionId === sessionId);
+    if (incarnation === null && outboxTargets.some(target => outboxStore?.snapshot(target).items.some(item => item.state === "sending" || item.state === "unknown"))) {
+      const observed = await aggregateSessions([machine]);
+      assertRequestAuthorized();
+      const sessions = observed.sessions.filter(session => session.id === sessionId);
+      const current = sessions.length === 1 ? sessions[0]?.session_incarnation : undefined;
+      if (observed.machines.some(entry => entry.ok) && isPromptIncarnation(current)) {
+        for (const target of outboxTargets) if (target.incarnation !== current) outboxStore?.cancelUnconfirmed(target, true);
+      }
+    }
+    for (const target of outboxTargets) {
+      if (target.machine === machine.name && target.sessionId === sessionId) outboxDispatcher?.sweepHolds(target);
+    }
     const fence = outboxStore?.beginLifecycle(machine.name, sessionId, incarnation, operation);
     const result = await action();
     const envelope = objectProp(result.body);
@@ -946,7 +959,12 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           await create();
         }
         return true;
-      }, principal => machinePreferences?.disabled(principal.id) ?? new Set(), decorateBoard, projectCreateSessionBody, outboxStore);
+      }, principal => machinePreferences?.disabled(principal.id) ?? new Set(), decorateBoard, projectCreateSessionBody, outboxStore,
+      (machine, sessionId) => {
+        for (const target of outboxStore?.targets() ?? []) {
+          if (target.machine === machine && target.sessionId === sessionId) outboxDispatcher?.sweepHolds(target);
+        }
+      });
       return;
     }
 
@@ -1290,7 +1308,40 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     }
 
     switch (route.id) {
+      case "outbox-blockers":
+      case "outbox-blocker": {
+        if (!outboxStore) throw new OutboxError("outbox-durability-unavailable", 503);
+        if (req.headers["x-console-expected-principal"] !== _principal.id) throw new OutboxError("outbox-principal-changed", 409);
+        if (method !== "GET" && !csrfExempt(req)) return forbidCrossOrigin(res);
+        const body = method === "POST" ? objectProp(await readJsonBody(req).catch(() => undefined)) : undefined;
+        const incarnation = method === "GET" ? url.searchParams.get("expected_session_incarnation") : body?.expected_session_incarnation;
+        if (!isPromptIncarnation(incarnation) || (method === "GET" && (url.searchParams.getAll("expected_session_incarnation").length !== 1
+          || [...url.searchParams.keys()].some(key => key !== "expected_session_incarnation")))
+          || (method === "POST" && (!body || Object.keys(body).some(key => !["expected_session_incarnation", "base_revision"].includes(key))
+            || !Number.isSafeInteger(body.base_revision) || Number(body.base_revision) < 1))) throw new OutboxError("outbox-invalid-request", 400);
+        const sessionId = routeParam(route, "id");
+        await withMachine(res, routeParam(route, "machine"), async machine => {
+          const target: OutboxTarget = { principalId: _principal.id, machine: machine.name, sessionId, incarnation };
+          assertRequestAuthorized();
+          if (!outboxAccess(target, "dispatch")) throw new OutboxError("outbox-authorization-changed", 403);
+          const privileged = !config.multiUser || isRootPrincipal(_principal)
+            || Boolean(accessStore?.ownsSession(_principal.id, machine.name, sessionId, incarnation));
+          if (method === "GET") {
+            const blockers = outboxStore.queueBlockers(target).map(blocker => ({ id: blocker.id, kind: blocker.kind, since: blocker.since,
+              revision: blocker.item.revision, own: blocker.target.principalId === _principal.id,
+              can_release: privileged || blocker.target.principalId === _principal.id }));
+            sendJson(res, 200, { ok: true, data: { blockers } }); return;
+          }
+          const blockerId = routeParam(route, "blocker");
+          if (!/^[a-f0-9]{64}$/.test(blockerId)) throw new OutboxError("outbox-invalid-request", 400);
+          outboxStore.releaseBlocker(target, blockerId, Number(body!.base_revision), privileged);
+          void outboxDispatcher?.tick();
+          sendJson(res, 200, { ok: true, data: { released: true } });
+        });
+        return;
+      }
       case "outbox":
+      case "outbox-transfer":
       case "outbox-item": {
         if (method !== "GET" && !csrfExempt(req)) return forbidCrossOrigin(res);
         if (!outboxStore) throw new OutboxError("outbox-durability-unavailable", 503);
@@ -1299,18 +1350,19 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         if (req.headers["x-console-expected-principal"] !== _principal.id) {
           throw new OutboxError("outbox-principal-changed", 409);
         }
-        // Older clients may still expose queued-message editing. Retire the
-        // operation explicitly instead of silently changing submitted text.
-        const raw = method === "GET" ? undefined : await readJsonBody(req).catch(() => undefined);
+        const raw = method === "GET" ? undefined : await readJsonBody(req, route.id === "outbox-transfer"
+          ? SHARED_OUTBOX_MAX_ITEMS * (2 * SHARED_OUTBOX_MAX_TEXT_BYTES + 512) : undefined).catch(() => undefined);
         const admission = method === "PUT" ? normalizeOutboxAdmission(raw) : null;
+        const transfer = route.id === "outbox-transfer" ? normalizeOutboxTransfer(raw) : null;
         const action = method === "PATCH" && route.id === "outbox-item" ? normalizeRefusedOutboxAction(raw) : null;
-        if (method === "PATCH" && !action) throw new OutboxError("outbox-actions-retired", 410);
+        const queueAction = method === "PATCH" && route.id === "outbox-item" ? normalizeQueueOutboxAction(raw) : null;
+        if (method === "PATCH" && !action && !queueAction) throw new OutboxError("outbox-invalid-request", 400);
         const incarnation = method === "GET" ? url.searchParams.get("expected_session_incarnation")
-          : (admission ?? action)?.expected_session_incarnation;
+          : (admission ?? transfer ?? action ?? queueAction)?.expected_session_incarnation;
         if (!isPromptIncarnation(incarnation)
           || (method === "GET" && (url.searchParams.getAll("expected_session_incarnation").length !== 1
             || [...url.searchParams.keys()].some(key => key !== "expected_session_incarnation")))
-          || (method === "PUT" && !admission)) {
+          || (method === "PUT" && !admission) || (route.id === "outbox-transfer" && !transfer)) {
           throw new OutboxError("outbox-invalid-request", 400);
         }
         const sessionId = routeParam(route, "id");
@@ -1319,11 +1371,11 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         await withMachine(res, routeParam(route, "machine"), async machine => {
           const target: OutboxTarget = { principalId: _principal.id, machine: machine.name, sessionId, incarnation };
           if (method === "GET") {
-            const value = intent ? outboxStore.get(target, intent) : outboxStore.snapshot(target);
+            const value = intent ? outboxStore.get(target, intent) : outboxStore.queueSnapshot(target);
             if (!value) throw new OutboxError("outbox-intent-not-found", 404);
             sendJson(res, 200, { ok: true, data: intent ? { item: value } : value }); return;
           }
-          if (admission || action?.operation === "retry_refused") {
+          if (admission || transfer || action?.operation === "retry_refused") {
             const fence = outboxStore.lifecycle(machine.name, sessionId);
             const observed = await aggregateSessions([machine]);
             assertRequestAuthorized();
@@ -1336,6 +1388,32 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             }
             if (!outboxAccess(target, "dispatch")) throw new OutboxError("outbox-authorization-changed", 403);
             if (fence && session.status === "running") outboxStore.releaseObsoleteLifecycle(fence, incarnation);
+          }
+          if (transfer) {
+            assertRequestAuthorized();
+            const allowed = outboxAccess(target, "dispatch");
+            if (!allowed) throw new OutboxError("outbox-authorization-changed", 403);
+            outboxStore.transfer(target, transfer.items, outboxCredentialGeneration(allowed.principal, allowed.machine),
+              devicePrincipals.get(_principal)?.id ?? null);
+            void outboxDispatcher?.tick();
+            sendJson(res, 200, { ok: true, data: { transferred: transfer.items.length } }); return;
+          }
+          if (queueAction && intent) {
+            assertRequestAuthorized();
+            if (!outboxAccess(target, "dispatch")) throw new OutboxError("outbox-authorization-changed", 403);
+            const revision = queueAction.base_revision;
+            let item;
+            switch (queueAction.operation) {
+              case "hold": item = outboxStore.holdQueueItem(target, intent, revision, queueAction.hold); break;
+              case "release_hold": item = outboxStore.releaseQueueHold(target, intent, revision, queueAction.hold); break;
+              case "edit": item = outboxStore.editQueueItem(target, intent, revision, queueAction.hold, queueAction.text); break;
+              case "cancel": item = outboxStore.cancelQueueItem(target, intent, revision, queueAction.hold); break;
+              case "move_before":
+                outboxStore.reorderQueueItem(target, intent, revision, queueAction.queue_revision, queueAction.before_id);
+                item = outboxStore.get(target, intent); break;
+            }
+            void outboxDispatcher?.tick();
+            sendJson(res, 200, { ok: true, data: { item } }); return;
           }
           if (action && intent) {
             assertRequestAuthorized();
@@ -2544,12 +2622,15 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           });
           return;
         }
+        if (body.request_id !== undefined) {
+          sendJson(res, 409, { ok: false, error: { code: "outbox-sender-retired", message: "Reload to transfer queued replies before sending." } });
+          return;
+        }
         await withMachine(res, routeParam(route, "machine"), async (machine) => {
           const result=await daemonFetch(machine, `/sessions/${encodeURIComponent(sessionId)}/prompt/v2`, {
             method:"POST",body,debug:daemonDebug(requestId),
           });
-          if(body.request_id!==undefined)forwardPromptReceipt(res,result,{session_id:sessionId,session_incarnation:body.expected_session_incarnation,request_id:body.request_id});
-          else forwardFencedStructuredPromptDaemon(res,result,body.expected_session_incarnation);
+          forwardFencedStructuredPromptDaemon(res,result,body.expected_session_incarnation);
         });
         return;
       }

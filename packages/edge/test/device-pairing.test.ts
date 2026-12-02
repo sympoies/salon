@@ -94,13 +94,14 @@ for (const fate of ["revoked", "expired", "revoked-during-observation"]) test(`t
       return void res.end(JSON.stringify({ ok: true, data: { sessions: [{
       id: "fixture-session", status: running ? "running" : "stopped", agent: "codex", session_incarnation: "fixture-inc",
       provider_resume: { provider: "codex", session_id: "provider-fixture" },
+      capabilities: ["agent-session.reply-delivery.idle-boundary.v1"], idle_ready_boundary: { token: crypto.randomUUID(), generation: "1" },
       }] } }));
     }
     if (req.method === "POST" && req.url === "/sessions/fixture-session/prompt/v2") {
       let raw = ""; for await (const chunk of req) raw += String(chunk);
       const body = JSON.parse(raw); posts.push(body.text);
       return void res.end(JSON.stringify({ ok: true, data: { submitted: true, session_incarnation: "fixture-inc", receipt: {
-        request_id: body.request_id, session_id: "fixture-session", session_incarnation: "fixture-inc", outcome: "submitted", code: null,
+        request_id: body.request_id, session_id: "fixture-session", session_incarnation: "fixture-inc", outcome: "submitted", code: null, delivery_kind: "idle_boundary",
       } } }));
     }
     res.writeHead(404); res.end("{}");
@@ -174,12 +175,13 @@ test("a refused outbox retry is bound to the retrying device rather than the ori
     if (req.url === "/sessions") return void res.end(JSON.stringify({ ok: true, data: { sessions: [{
       id: "fixture-session", status: running ? "running" : "stopped", agent: "codex", session_incarnation: "fixture-inc",
       provider_resume: { provider: "codex", session_id: "provider-fixture" },
+      capabilities: ["agent-session.reply-delivery.idle-boundary.v1"], idle_ready_boundary: { token: crypto.randomUUID(), generation: "1" },
     }] } }));
     if (req.method === "POST" && req.url === "/sessions/fixture-session/prompt/v2") {
       let raw = ""; for await (const chunk of req) raw += String(chunk);
       const body = JSON.parse(raw); posts.push(body.text);
       return void res.end(JSON.stringify({ ok: true, data: { submitted: true, session_incarnation: "fixture-inc", receipt: {
-        request_id: body.request_id, session_id: "fixture-session", session_incarnation: "fixture-inc", outcome: "submitted", code: null,
+        request_id: body.request_id, session_id: "fixture-session", session_incarnation: "fixture-inc", outcome: "submitted", code: null, delivery_kind: "idle_boundary",
       } } }));
     }
     res.writeHead(404); res.end("{}");
