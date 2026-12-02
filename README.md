@@ -144,7 +144,9 @@ window, the reply shows **Not delivered** and you can use **Resend** to try agai
 
 **Checking delivery** means Salon could not yet confirm delivery and is comparing
 the reply with the session transcript. You can use **Resend**, but the reply may
-then arrive twice.
+then arrive twice. Resend submits the original text and attachments as a new
+request with a new attempt identity; Salon never resends an unknown attempt
+automatically.
 
 Once the session is idle, or a later turn has completed, Salon waits about 30
 seconds for the transcript to catch up. If it still has no matching message, the

@@ -19,8 +19,10 @@ An unconfirmed result never creates another send automatically.
 
 The guarantee is **at-most-once dispatch per attempt**, including across edge
 and daemon restarts. It is not guaranteed delivery, model consumption, or
-exactly-once execution. A definite pre-delivery refusal permits a new attempt;
-an unknown attempt does not. This distinction follows the [prompt contract][prompt].
+exactly-once execution. A definite pre-delivery refusal permits a new attempt.
+An unknown attempt is never sent again automatically, but the user can create a
+fresh attempt with **Resend**. This distinction follows the
+[prompt contract][prompt] and the shipped [Resend behavior][resend].
 
 ## Current behavior and evidence
 
@@ -185,9 +187,15 @@ Do not silently expire a hold and send text while someone is editing it.
 Only acknowledge **Queued** after durable server admission. Before that, show
 **Syncing** with the local draft journal retained. Claimed items show **Sending**;
 confirmed handoffs show **Sent** until transcript handover. Unknown items show
-**Delivery unconfirmed** with Check status and local Hide, never Retry/Edit/Cancel.
-Hide removes only an echo. Announce mutations and conflicts, retain focus after
-reordering, and keep actions reachable with the phone keyboard open.
+**Checking delivery** while the transcript is checked. Once older-page search
+finishes, offer **Resend** with a warning that the reply may arrive twice. After
+the bounded check finds no matching turn, show **Not delivered** and **Resend**.
+
+Resend submits the original text and attachments as a new request with a new
+attempt identity. A matching transcript turn removes the bubble and Resend.
+Edit and Cancel remain unavailable for the unknown attempt; Hide removes only
+an echo. Announce mutations and conflicts, retain focus after reordering, and
+keep actions reachable with the phone keyboard open.
 
 ## Existing reply paths and duplicate prevention
 
@@ -211,9 +219,12 @@ client bundles. No dual dispatchers, old action aliases or indefinite dual wire
 forms are part of this proposal.
 
 All pending, refused and outgoing views render the same intent. A definite
-refusal permits revision-checked Retry with a new attempt; an unknown never does.
-Transcript matching can hand over a local echo, but cannot authorize a new
-provider dispatch or manufacture a daemon receipt. Preserve the existing
+refusal permits revision-checked Retry with a new attempt. An unknown attempt
+receives only automatic status checks; explicit Resend creates a fresh request
+with its original payload and a new identity.
+
+Transcript matching can hand over a local echo, but cannot automatically authorize a new provider dispatch or
+manufacture a daemon receipt. Preserve the existing
 one-use transcript proof for repeated identical messages and command echoes.
 Preserve Codex request/intent identity handover; Claude text matches remain
 display evidence. Receipts win over HTTP status alone.
@@ -274,7 +285,7 @@ The runtime stores no editable idle queue and exposes no raw provider turn IDs.
 | Provider-native queue as the editable server queue | Handoff already crossed the cancellation boundary; neither current adapter provides safe remote edit/reorder/cancel. |
 | Treat `require_idle: false` as Steer | Current native handoff does not guarantee a specific running turn. |
 | Default to Steer | Unintentional redirection is costly; Queue preserves an explicit opportunity to review or cancel. |
-| Retry or enqueue after an uncertain steer | The first attempt may have arrived; a new send can duplicate it. |
+| Automatic retry or enqueue after an uncertain steer | The first attempt may have arrived; a new send can duplicate it. |
 | Replace the Claude harness in this spike | A separate transport project is unnecessary for a useful durable queue. |
 
 ## Ordered implementation issues to file
@@ -307,6 +318,7 @@ spike. Runtime items belong in nils-cli, consumer items in Salon.
 Documentation checks validate this note's structure and links. They do not
 prove the proposed protocol, runtime readiness or provider acceptance.
 
+[resend]: https://github.com/sympoies/salon/issues/782
 [issue]: https://github.com/sympoies/salon/issues/433
 [prompt]: https://github.com/sympoies/nils-cli/blob/8783300d30d4d339495a675ad9f1b03a29da1065/crates/agent-session/docs/specs/serve-prompt-v1.md
 [native]: https://github.com/sympoies/nils-cli/blob/8783300d30d4d339495a675ad9f1b03a29da1065/crates/agent-session/docs/specs/native-busy-replies.md
