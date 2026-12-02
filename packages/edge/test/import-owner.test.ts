@@ -412,3 +412,40 @@ test("a scoped session claim grants one running unowned session and never takes 
     closeServers(daemon);
   }
 });
+
+test("exact session revocation checks identity and preserves unrelated grants and history", async () => {
+  const flags = ["--principal", "tess", "--machine", "summit", "--revoke-session", "target", "--expected-incarnation", "inc-1"];
+  let parsed: ReturnType<typeof parseImportArgs> | undefined;
+  assert.doesNotThrow(() => { parsed = parseImportArgs([...flags, "--check"]); });
+  assert.deepEqual(parsed, { principalId: "tess", sessionRevoke: {
+    machine: "summit", sessionId: "target", expectedIncarnation: "inc-1", checkOnly: true,
+  } });
+  for (const invalid of [flags.slice(0, -2), [...flags, "--claim-session", "other"]]) {
+    assert.throws(() => parseImportArgs(invalid));
+  }
+  const statePath = join(tempRoot, "scoped-revoke.sqlite");
+  const config = makeEdgeConfig({ openAccess: false, multiUser: true, accessDbPath: statePath,
+    machines: [{ name: "summit", url: "http://localhost", token: "upstream" }],
+    principals: [
+      { id: "tess", token: "client", machines: ["summit"], permissions: [] },
+      { id: "dana", token: "other", machines: ["summit"], permissions: [] },
+    ],
+  });
+  const store = new AccessStore(statePath);
+  store.claimSession({ principalId: "tess", machine: "summit", sessionId: "target", incarnation: "inc-1" });
+  store.claimSession({ principalId: "dana", machine: "summit", sessionId: "other", incarnation: "inc-2" });
+  store.claimHistory("tess", "summit", "history", "codex", "provider-1");
+  try {
+    const { revokeSessionOwner } = await import("../scripts/import-owner.ts");
+    const scope = { machine: "summit", sessionId: "target", expectedIncarnation: "inc-1" };
+    await revokeSessionOwner(config, "tess", { ...scope, checkOnly: true });
+    assert.equal(store.ownsSession("tess", "summit", "target", "inc-1"), true);
+    await assert.rejects(revokeSessionOwner(config, "dana", scope), /session ownership does not match/);
+    await assert.rejects(revokeSessionOwner(config, "tess", { ...scope, expectedIncarnation: "old" }), /session ownership does not match/);
+    await revokeSessionOwner(config, "tess", scope);
+    assert.equal(store.sessionGrant("summit", "target"), undefined);
+    assert.equal(store.ownsSession("dana", "summit", "other", "inc-2"), true);
+    assert.equal(store.ownsHistory("tess", "summit", "history"), true);
+    await assert.rejects(revokeSessionOwner(config, "tess", scope), /session ownership does not match/);
+  } finally { store.close(); }
+});
