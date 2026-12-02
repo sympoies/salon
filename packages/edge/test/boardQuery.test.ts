@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { AccessStore } from "../src/accessStore.ts";
+import { sessionViewerAccess } from "../src/crossOwnerSessionAccess.ts";
 import { buildBoardView, parseBoardQuery } from "../src/board/query.ts";
 import type { BoardRecord } from "../src/board/record.ts";
 import { BoardStore } from "../src/board/store.ts";
@@ -652,6 +653,36 @@ test("console and relay board root filtering do equal scope work for hidden and 
       });
     }
   }
+});
+
+test("root candidate scope preserves owner, cross-owner viewer, and restricted results", () => {
+  const store = new BoardStore(":memory:");
+  const access = new AccessStore(":memory:");
+  try {
+    const machine = "host-a";
+    const ids = ["own", "selected", "unselected"];
+    store.applySnapshot(machine, ids.map(id => row(machine, id, { lineage: treeLineage(id, "root", "root", 1) })), true, NOW);
+    for (const id of ids) access.claimSession({ principalId: id === "own" ? "reader" : "owner", machine, sessionId: id, incarnation: `${id}-inc` });
+    const config = makeEdgeConfig({ multiUser: true,
+      machines: [{ name: machine, url: "http://127.0.0.1:9", token: "machine-token" }],
+      principals: [{ id: "reader", token: "reader-token", machines: [machine], permissions: [] }],
+      crossOwnerSessionAccess: [{ owner: "owner", viewer: "reader", sessions: [{ machine, session_id: "selected" }] }],
+    });
+    const board = { store, retention: "3d", now: () => NOW } as BoardService;
+    const viewer = sessionViewerAccess(config.crossOwnerSessionAccess, access, "reader");
+    const cases = [
+      { viewer: null, only: null, expected: ["own"] },
+      { viewer, only: null, expected: ["own", "selected"] },
+      { viewer, only: (id: string) => id === "selected", expected: ["selected"] },
+    ];
+    for (const entry of cases) {
+      const read = (root: boolean) => boardViewForRequest(board, config, access, config.principals![0]!,
+        new URLSearchParams(root ? { root: "root" } : {}), [], false, new Set(), entry.viewer, entry.only)
+        .records.map(record => record.session_id).sort();
+      assert.deepEqual(read(false), entry.expected);
+      assert.deepEqual(read(true), read(false));
+    }
+  } finally { store.close(); access.close(); }
 });
 
 test("service board root filtering does equal grant work for inaccessible and unknown roots", async (t) => {
