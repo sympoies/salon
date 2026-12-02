@@ -166,6 +166,8 @@ test("coordination routes reject missing and duplicate relay authorization befor
   try {
     const routes = [
       ["POST", "/api/coordination/sessions/v1"],
+      ["POST", "/api/coordination/resume-move/v1"],
+      ["POST", "/api/coordination/prompter/v1/messages"],
       ["GET", "/api/coordination/attested-create/v1"],
       ["POST", "/api/coordination/sessions/summit/dispatcher/stop/v1"],
     ];
