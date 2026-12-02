@@ -130,10 +130,11 @@ test("the newest refused reply stays above the composer while following the conv
           const snapshot = () => items;
           const client = {
             targets: session => [{ key: "sample", target: { incarnation: session.session_incarnation }, admissions: [], items }],
-            retainedEdits: () => [], submittedProof: () => ({}), outgoingItems: row => row.items,
+            retainedEdits: () => [], blockerError: () => false, blockers: () => [], submittedProof: () => ({}), outgoingItems: row => row.items,
             isDismissed: () => false, error: () => undefined, confirmSubmitted: async () => {}, canDismiss: () => false,
           };
           export function usesSharedOutbox() { return true; }
+          export function sharedOutboxTarget(session) { return { machine: session.machine, id: session.id, incarnation: session.session_incarnation }; }
           export function useSentAttachmentName() { return () => undefined; }
           export function useSharedOutbox() { useSyncExternalStore(subscribe, snapshot); return client; }
           export function sharedOutboxClient() { return client; }

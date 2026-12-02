@@ -53,7 +53,7 @@ const modules: Record<string, string> = {
     ];
     const rows = [{ key: 'sample', target: { incarnation: 'sample' }, admissions: [], items }];
     const client = {
-      targets: () => rows, retainedEdits: () => [], error: () => undefined,
+      targets: () => rows, retainedEdits: () => [], error: () => undefined, blockers: () => [], blockerError: () => false,
       outgoingItems: row => row.items, submittedProof: () => ({}), isDismissed: () => false, unknownOutcome: () => 'checking', resend: async () => {},
       canDismiss: (_row, item) => item.state === 'unknown', confirmSubmitted: async () => {},
     };
@@ -61,6 +61,7 @@ const modules: Record<string, string> = {
     export const sharedOutboxClient = () => client;
     export const useSentAttachmentName = () => () => undefined;
     export const usesSharedOutbox = () => true;
+    export const sharedOutboxTarget = session => ({ machine: session.machine, id: session.id, incarnation: session.session_incarnation });
   `,
 };
 
