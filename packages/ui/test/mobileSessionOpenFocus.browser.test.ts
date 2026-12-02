@@ -41,7 +41,7 @@ test("phone Open action visibly focuses its preview and native Enter/Space open 
   const temp = mkdtempSync(join(tmpdir(), "agent-console-open-focus-"));
   const browser = spawn(process.env.CHROME_BIN ?? "google-chrome", [
     "--headless", "--disable-gpu", "--no-sandbox", "--remote-debugging-port=0", `--user-data-dir=${temp}`, "about:blank",
-  ], { stdio: ["ignore", "ignore", "pipe"] });
+  ], { stdio: ["ignore", "ignore", "pipe"], detached: process.platform !== "win32" });
   let socket: WebSocket | undefined;
   try {
     const endpoint = await new Promise<string>((resolve, reject) => {
@@ -151,6 +151,6 @@ test("phone Open action visibly focuses its preview and native Enter/Space open 
     }
   } finally {
     socket?.close();
-    await stopBrowser(browser, temp);
+    await stopBrowser(browser, temp, true);
   }
 });

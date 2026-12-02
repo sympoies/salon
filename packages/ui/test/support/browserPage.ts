@@ -44,7 +44,7 @@ export async function launchPage(options: LaunchOptions = {}): Promise<Page> {
     "--headless", "--password-store=basic", "--disable-gpu", "--no-sandbox", "--hide-scrollbars", "--mute-audio",
     "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check",
     "--force-color-profile=srgb", "--lang=en-US", "about:blank",
-  ], { stdio: "ignore", env: { ...process.env, TMPDIR: "/tmp" } });
+  ], { stdio: "ignore", detached: process.platform !== "win32", env: { ...process.env, TMPDIR: "/tmp" } });
   let spawnError: Error | undefined;
   child.once("error", error => { spawnError = error; });
   let socket: WebSocket | undefined;
@@ -172,19 +172,19 @@ export async function launchPage(options: LaunchOptions = {}): Promise<Page> {
       },
       async close() {
         connection.onclose = null; connection.close();
-        await stopBrowser(child, profile);
+        await stopBrowser(child, profile, true);
       },
       async closeWithStatus() {
         const exited = once(child, "exit", { signal: AbortSignal.timeout(options.protocolWaitMs ?? 10_000) });
         connection.send(JSON.stringify({ id: nextId++, method: "Browser.close" }));
         try { await exited; return child.exitCode; }
-        finally { connection.onclose = null; connection.close(); await stopBrowser(child, profile); }
+        finally { connection.onclose = null; connection.close(); await stopBrowser(child, profile, true); }
       },
     };
   } catch (error) {
     // Setup failed before the caller got a handle, so nobody else can clean up.
     if (socket) { socket.onclose = null; socket.close(); }
-    await stopBrowser(child, profile);
+    await stopBrowser(child, profile, true);
     throw error;
   }
 }

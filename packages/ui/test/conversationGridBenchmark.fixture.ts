@@ -1,11 +1,12 @@
 import { strict as assert } from "node:assert";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { build } from "vite";
 import react from "@vitejs/plugin-react";
+import { stopBrowser } from "./support/browserProfile.ts";
 import { hasHeadlessChrome } from "./support/browserLayout.ts";
 
 test("controlled six-session client CPU and payload comparison uses real TerminalPane and Conversation readers", async (t) => {
@@ -86,7 +87,7 @@ test("controlled six-session client CPU and payload comparison uses real Termina
   const temp = mkdtempSync(join(tmpdir(), "agent-console-conversation-benchmark-"));
   const browser = spawn(process.env.CHROME_BIN ?? "google-chrome", [
     "--headless", "--disable-gpu", "--no-sandbox", "--remote-debugging-port=0", `--user-data-dir=${temp}`, "about:blank",
-  ], { stdio: ["ignore", "ignore", "pipe"] });
+  ], { stdio: ["ignore", "ignore", "pipe"], detached: process.platform !== "win32" });
   let socket: WebSocket | undefined;
   try {
     const endpoint = await new Promise<string>((resolve, reject) => {
@@ -155,9 +156,6 @@ test("controlled six-session client CPU and payload comparison uses real Termina
     await evaluate("window.unmountFixture()");
   } finally {
     socket?.close();
-    const exited = new Promise<void>(resolve => browser.once("exit",()=>resolve()));
-    browser.kill();
-    await exited;
-    rmSync(temp,{recursive:true,force:true});
+    await stopBrowser(browser, temp, true);
   }
 });

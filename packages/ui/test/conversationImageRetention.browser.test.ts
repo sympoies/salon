@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { build } from "vite";
 import react from "@vitejs/plugin-react";
+import { stopBrowser } from "./support/browserProfile.ts";
 import { hasHeadlessChrome } from "./support/browserLayout.ts";
 
 // Keep this fixture's Chrome transport inside the UI package, like the other
@@ -15,13 +16,11 @@ async function launchImageFixture(profile: string) {
     "--headless","--disable-gpu","--no-sandbox","--hide-scrollbars","--mute-audio",
     "--remote-debugging-port=0",`--user-data-dir=${profile}`,"--no-first-run","--no-default-browser-check",
     "--force-color-profile=srgb","--lang=en-US","about:blank",
-  ],{stdio:["ignore","ignore","pipe"]});
+  ],{stdio:["ignore","ignore","pipe"],detached:process.platform !== "win32"});
   let socket: WebSocket | undefined;
   const close = async () => {
     socket?.close();
-    if (browser.exitCode !== null || browser.signalCode !== null) return;
-    const exited = new Promise<void>(resolve => browser.once("exit",() => resolve()));
-    browser.kill("SIGKILL"); await exited;
+    await stopBrowser(browser, profile, true);
   };
   try {
     const endpoint = await new Promise<string>((resolve,reject) => {

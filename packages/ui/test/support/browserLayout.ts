@@ -47,7 +47,11 @@ export function measureUiMarkup<T>(markup: string, width: number, script: string
       </script>`);
     const result = spawnSync(chrome, ["--headless", "--disable-gpu", "--no-sandbox", ...(hideScrollbars ? ["--hide-scrollbars"] : []), "--window-size=1400,1100",
       "--virtual-time-budget=3000", ...(reducedMotion ? ["--force-prefers-reduced-motion=reduce"] : []), ...chromeArgs, "--dump-dom", `file://${path}`],
-    { encoding: "utf8", timeout: 15_000 });
+    { encoding: "utf8", timeout: 15_000, detached: process.platform !== "win32" });
+    if (process.platform !== "win32" && result.pid && chromeArgs.some(arg => arg.startsWith("--user-data-dir="))) {
+      try { process.kill(-result.pid, "SIGKILL"); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+    }
     assert.equal(result.status, 0, `Chrome failed: ${result.stderr}`);
     const json = result.stdout.match(/<pre id="measurement">(.+?)<\/pre>/s)?.[1];
     assert.ok(json, "Chrome returns measurements of production markup");

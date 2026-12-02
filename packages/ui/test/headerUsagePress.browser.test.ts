@@ -1,10 +1,11 @@
 import { strict as assert } from "node:assert";
 import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { ProviderUsage } from "../src/api.ts";
+import { stopBrowser } from "./support/browserProfile.ts";
 import { createUiSsrHarness, renderComponent } from "./support/ssr.ts";
 
 const now = 1_800_000_000_000;
@@ -16,18 +17,6 @@ const providers: ProviderUsage[] = [{
 
 interface CdpResponse { id?: number; result?: Record<string, unknown>; error?: { message?: string } }
 
-const waitForExit = (child: ReturnType<typeof spawn>, timeoutMs: number): Promise<boolean> => new Promise(resolve => {
-  if (child.exitCode !== null || child.signalCode !== null) { resolve(true); return; }
-  const onExit = () => {
-    clearTimeout(timeout);
-    resolve(true);
-  };
-  const timeout = setTimeout(() => {
-    child.off("exit", onExit);
-    resolve(false);
-  }, timeoutMs);
-  child.once("exit", onExit);
-});
 
 test("pressing the in-flow quota bar preserves its hit target and opens anchored Usage", async t => {
   const probe = spawnSync(process.env.CHROME_BIN ?? "google-chrome", ["--version"], { encoding: "utf8" });
@@ -38,7 +27,7 @@ test("pressing the in-flow quota bar preserves its hit target and opens anchored
     "--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", "--no-default-browser-check",
     "--remote-allow-origins=*", "--remote-debugging-port=0", `--user-data-dir=${userData}`,
     "--window-size=2000,1300", "about:blank",
-  ], { stdio: ["ignore", "ignore", "pipe"] });
+  ], { stdio: ["ignore", "ignore", "pipe"], detached: process.platform !== "win32" });
   chrome.stderr?.on("data", () => {});
   const harness = createUiSsrHarness();
   let socket: WebSocket | null = null;
@@ -166,12 +155,6 @@ test("pressing the in-flow quota bar preserves its hit target and opens anchored
     );
   } finally {
     socket?.close();
-    chrome.kill("SIGTERM");
-    if (!await waitForExit(chrome, 5_000)) {
-      chrome.kill("SIGKILL");
-      await waitForExit(chrome, 5_000);
-    }
-    await harness.close();
-    rmSync(userData, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    try { await stopBrowser(chrome, userData, true); } finally { await harness.close(); }
   }
 });

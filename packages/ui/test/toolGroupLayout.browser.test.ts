@@ -7,18 +7,17 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
 import react from "@vitejs/plugin-react";
+import { stopBrowser } from "./support/browserProfile.ts";
 
 // This fixture owns its isolated headless browser, including the raster used to
 // distinguish a painted rounded border from a square toggle background.
 async function launch(profile: string) {
   const browser = spawn(process.env.CHROME_BIN ?? "google-chrome", ["--headless", "--disable-gpu", "--no-sandbox",
-    "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--force-color-profile=srgb", "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+    "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--force-color-profile=srgb", "about:blank"], { stdio: ["ignore", "ignore", "pipe"], detached: process.platform !== "win32" });
   let socket: WebSocket | undefined;
   const close = async () => {
     socket?.close();
-    if (browser.exitCode !== null || browser.signalCode !== null) return;
-    const exited = new Promise<void>(resolve => browser.once("exit", () => resolve()));
-    browser.kill(); await exited;
+    await stopBrowser(browser, profile, true);
   };
   try {
     const endpoint = await new Promise<string>((resolve, reject) => {

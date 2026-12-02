@@ -1,11 +1,12 @@
 import { strict as assert } from "node:assert";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { build } from "vite";
 import react from "@vitejs/plugin-react";
+import { stopBrowser } from "./support/browserProfile.ts";
 import { hasHeadlessChrome } from "./support/browserLayout.ts";
 
 const MACHINES = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf"];
@@ -47,7 +48,7 @@ async function assertStyledDrags(t: TestContext, viewport: { width: number; heig
   const temp = mkdtempSync(join(tmpdir(), "agent-console-machine-drag-"));
   const browser = spawn(process.env.CHROME_BIN ?? "google-chrome", [
     "--headless", "--disable-gpu", "--no-sandbox", "--remote-debugging-port=0", `--user-data-dir=${temp}`, "about:blank",
-  ], { stdio: ["ignore", "ignore", "pipe"] });
+  ], { stdio: ["ignore", "ignore", "pipe"], detached: process.platform !== "win32" });
   let socket: WebSocket | undefined;
   try {
     const endpoint = await new Promise<string>((resolve, reject) => {
@@ -135,9 +136,7 @@ async function assertStyledDrags(t: TestContext, viewport: { width: number; heig
     assert.equal(reorders.length, sequence.length, "every drag commits exactly once");
   } finally {
     socket?.close();
-    browser.kill();
-    await new Promise(resolve => { if (browser.exitCode !== null || browser.signalCode !== null) resolve(null); else browser.once("exit", resolve); });
-    rmSync(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    await stopBrowser(browser, temp, true);
   }
 }
 

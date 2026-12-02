@@ -1,9 +1,10 @@
 import { strict as assert } from "node:assert";
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { stopBrowser } from "./support/browserProfile.ts";
 import { hasHeadlessChrome } from "./support/browserLayout.ts";
 
 // A midpoint-only range assertion misses a partially painted sixth line.
@@ -15,7 +16,7 @@ for (const width of [360]) {
     const temp = mkdtempSync(join(tmpdir(), "agent-console-prompt-clipping-"));
     const browser = spawn(process.env.CHROME_BIN ?? "google-chrome", [
       "--headless", "--disable-gpu", "--no-sandbox", "--remote-debugging-port=0", `--user-data-dir=${temp}`, "about:blank",
-    ], { stdio: ["ignore", "ignore", "pipe"] });
+    ], { stdio: ["ignore", "ignore", "pipe"], detached: process.platform !== "win32" });
     let socket: WebSocket | undefined;
     try {
       const endpoint = await new Promise<string>((resolve, reject) => {
@@ -89,11 +90,7 @@ for (const width of [360]) {
       }
     } finally {
       socket?.close();
-      if (browser.exitCode === null && browser.signalCode === null) {
-        const exited = new Promise<void>(resolve => browser.once("exit", () => resolve()));
-        browser.kill(); await exited;
-      }
-      rmSync(temp, { recursive: true, force: true });
+      await stopBrowser(browser, temp, true);
     }
   });
 }
