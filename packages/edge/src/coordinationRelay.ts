@@ -1027,6 +1027,7 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
       };
       const view = buildBoardView({ store: board.store, retention: board.retention, machines,
         include: permitted,
+        rootVisible: permitted,
         messagingMachines: new Set((config.coordinationRelays ?? []).map(entry => entry.machine)), nowMs: board.now(),
       }, query);
       const visibleRef = (ref: BoardSessionRef | null): BoardSessionRef | null => ref && permitted(ref) ? ref : null;
