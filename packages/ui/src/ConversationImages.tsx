@@ -273,8 +273,8 @@ export function ConversationImages({machine,history,images,attachmentPaths = [],
   const sentName = useSentAttachmentName();
   const imagePaths = imageUploadPaths(attachmentPaths);
   const sentTarget = {machine, id: sentReply?.sessionId};
-  const opaqueTurnId = images.length === 1 && images[0]?.origin === "user_attachment" && attachmentPaths.length > 0
-    ? sentReply?.turnId : undefined;
+  // Claude's transcript turn may carry only "[Image #N]", with no quoted path (#819).
+  const opaqueTurnId = images.length === 1 && images[0]?.origin === "user_attachment" ? sentReply?.turnId : undefined;
   // Match the daemon's inline Markdown source order. Mixed structured sources
   // cannot be paired from visible text alone, so do not guess their names.
   const targets = [...(markdownSource?.text ?? "").matchAll(/!\[[\s\S]*?\]\(([^)]*)\)/g)].map(match => {

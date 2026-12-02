@@ -1794,6 +1794,34 @@ test("#784 a delivered image-only Claude reply keeps its original filename after
   } finally { await h.close(); }
 });
 
+// #819: the current Claude daemon delivers one named image as a bare "[Image #1]" turn with no quoted path.
+for (const attached of [["one image", ["Review chart.png"]], ["two images but one transcript image", ["Review chart.png", "Review plan.png"]]] as const) {
+  test(`#819 a delivered image-only Claude turn from ${attached[0]} ${attached[1].length === 1 ? "keeps its filename after delivery and reload" : "stays generic"}`, async () => {
+    const factory = new IDBFactory();
+    const claude = { ...session, agent: "claude" as const, provider_resume: { provider: "claude" as const, session_id: "fixture-thread" } };
+    const files = attached[1].map((name, n) => ({ path: stored(`stored-${n}.png`), original_name: name }));
+    const expected = attached[1].length === 1 ? "Review chart.png" : "Image";
+    let h = await fixture(factory, false, claude);
+    try {
+      const id = await h.client.enqueue(claude, files.map(file => `'${file.path}'`).join("\n"), files);
+      await h.client.sync(h.target); await h.client.sync(h.target);
+      const requestId = crypto.randomUUID(), queued = h.snapshot();
+      h.server({ ...queued, revision: queued.revision + 1, items: queued.items.map(item => ({ ...item, state: "submitted", request_id: requestId,
+        receipt: { request_id: requestId, session_id: session.id, session_incarnation: "inc-1", outcome: "submitted", code: null } })) });
+      await act(async () => { await h.client.sync(h.target); });
+      const turn = { id: "delivered-turn", role: "user" as const, text: "[Image #1]", images: [{ id: imageId(0), ...attachment }],
+        prompt_request: { request_id: requestId, session_id: session.id, session_incarnation: "inc-1", outbox_intent_id: id } };
+      await h.showReplies(claude, [turn]);
+      assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 0, "the transcript turn replaces the pending row");
+      await h.showConversation([turn]);
+      assert.equal(h.container.querySelector(".history-image-label")?.textContent, expected);
+      await h.close(); h = await fixture(factory, false, claude); h.online(false); await h.client.ready;
+      await h.showConversation([turn]);
+      assert.equal(h.container.querySelector(".history-image-label")?.textContent, expected, "the label survives a reload");
+    } finally { await h.close(); }
+  });
+}
+
 // #784 repair: a sent name must label only the image it belongs to.
 const sentNames = async (attached: readonly { path: string; original_name: string }[], images: readonly object[]) => {
   const claude = { ...session, agent: "claude" as const, provider_resume: { provider: "claude" as const, session_id: "fixture-thread" } };
