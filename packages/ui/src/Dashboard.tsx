@@ -3381,6 +3381,7 @@ export function Dashboard({
       {pendingRepair ? (
         <Modal
           ariaLabelledby="repair-session-title"
+          lightDismiss
           androidBackEntry="repair-sessions"
           restoreFocusRef={repairOpenerRef}
           busy={repairingSessions}

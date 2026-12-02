@@ -46,7 +46,7 @@ test("repair icon or compact More action restores keyboard focus after delayed p
         if (id !== "\0repair-api-fixture") return;
         return `
           export * from "/src/api.ts?fixture-original";
-          const response = {ok:true,sessions:[],machines:[{name:"fixture",ok:true}]};
+          const response = {ok:true,sessions:[{id:"sample",machine:"fixture",agent:"codex",status:"stopped",resumable:true,title:"Sample",title_revision:0,session_incarnation:"sample-incarnation",created_at:"2026-01-01T00:00:00Z"}],machines:[{name:"fixture",ok:true}]};
           export const listSessions = async () => {
             if (!window.previewPending) return response;
             return new Promise(resolve => { window.releasePreview = () => resolve(response); });
@@ -111,7 +111,7 @@ test("repair icon or compact More action restores keyboard focus after delayed p
       await send("Input.dispatchKeyEvent",{type:"keyUp",key:name,code,windowsVirtualKeyCode:virtualKey});
     };
     for (const width of [360,1440]) {
-      for (const dismissal of ["Cancel", "Escape"]) {
+      for (const dismissal of ["Cancel", "Escape", "Backdrop"]) {
         await send("Emulation.setDeviceMetricsOverride",{width,height:800,deviceScaleFactor:1,mobile:false});
         const {frameTree} = await send("Page.getFrameTree");
         await send("Page.setDocumentContent",{frameId:frameTree.frame.id,html:`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>${css}</style><div id="root"></div>`});
@@ -144,12 +144,17 @@ test("repair icon or compact More action restores keyboard focus after delayed p
         await evaluate("window.previewPending = false; window.releasePreview()");
         // Modal's initial-focus effect may run after the dialog enters the DOM.
         await waitFor("document.querySelector('[aria-labelledby=repair-session-title]') !== null && document.activeElement === document.querySelector('[aria-labelledby=repair-session-title]')");
+        assert.match(await evaluate("document.querySelector('[aria-labelledby=repair-session-title]').textContent"), /Resume 1 stopped session/, "fixture has a repair action to protect");
         if (dismissal === "Cancel") {
           await key("Tab","Tab",9);
           assert.equal(await evaluate("document.activeElement.textContent"),"Cancel","Tab reaches Cancel");
           await key("Enter","Enter",13);
-        } else {
+        } else if (dismissal === "Escape") {
           await key("Escape","Escape",27);
+        } else {
+          await evaluate("document.querySelector('[aria-labelledby=repair-session-title]').parentElement.click()");
+          await evaluate("new Promise(resolve => setTimeout(resolve, 100))");
+          assert.equal(await evaluate("document.querySelector('[aria-labelledby=repair-session-title]') === null"), true, "backdrop cancels confirmation");
         }
         await waitFor("document.querySelector('[aria-labelledby=repair-session-title]') === null");
         assert.equal(await evaluate(`document.activeElement === ${opener}`),true,`${width}px ${dismissal} returns keyboard focus to repair entry`);
