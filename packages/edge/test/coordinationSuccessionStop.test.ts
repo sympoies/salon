@@ -161,6 +161,25 @@ test("grant routes refuse every caller but the configured service before parsing
   assert.equal((await f.issue(f.grantBody(), { authorization: "Bearer issuer-token, Bearer other" })).status, 401);
 });
 
+test("grant issuer rejects duplicate authorization headers", async t => {
+  const f = await fixture(t, { enabled: true });
+  const body = JSON.stringify(f.grantBody());
+  const result = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+    const req = httpRequest(`${f.base}${GRANT_PATH}`, {
+      method: "POST",
+      headers: ["Authorization", "Bearer issuer-token", "authorization", "Bearer issuer-token", "Host", "localhost", "Content-Type", MEDIA, "Content-Length", String(Buffer.byteLength(body))],
+    }, res => {
+      const chunks: Buffer[] = [];
+      res.on("data", chunk => chunks.push(chunk));
+      res.on("end", () => resolve({ status: res.statusCode!, body: Buffer.concat(chunks).toString() }));
+    });
+    req.on("error", reject);
+    req.end(body);
+  });
+  assert.equal(result.status, 401);
+  assert.equal(JSON.parse(result.body).error.code, "unauthorized");
+});
+
 test("issue records the exact grant, derives the owner and replays an exact repeat", async t => {
   const f = await fixture(t);
   const body = f.grantBody();

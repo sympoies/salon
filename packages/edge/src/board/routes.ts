@@ -69,10 +69,22 @@ export function boardViewForRequest(
         && (ownerOf(record.machine, record.session_id) === reader.id || viewerAccess?.(record.machine, record.session_id) === true),
     }
     : { machines };
+  // A root may be hidden while one of its descendants is visible. Resolve the
+  // reader's session scope first instead of requiring a grant on the root.
+  const visibleSessions = query.root !== null && config.multiUser && reader && accessStore && !isRootPrincipal(reader)
+    ? scoped.machines.flatMap(machine => {
+      const owners = new Set([reader.id, ...(config.crossOwnerSessionAccess ?? [])
+        .filter(rule => rule.viewer === reader.id).map(rule => rule.owner)]);
+      return [...owners].flatMap(owner => accessStore.sessionGrantsForPrincipal(owner, machine)
+        .filter(({ sessionId }) => (only?.(sessionId) ?? true)
+          && (owner === reader.id || viewerAccess?.(machine, sessionId) === true))
+        .map(({ sessionId }) => [machine, sessionId] as const));
+    }) : undefined;
   const view = buildBoardView({
     store: board.store,
     retention: board.retention,
     ...scoped,
+    visibleSessions,
     messagingMachines,
     ...(ownerOf ? { ownerOf } : {}),
     ...(accessStore

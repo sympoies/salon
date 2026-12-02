@@ -238,6 +238,10 @@ test("viewer sees the selected sessions and their dispatch descendants, and noth
     // host-b is outside the viewer's machine scope even though its session is selected.
     const board = await (await f.call("viewer-b", "/api/board")).json() as { data: { board: { records: { session_id: string }[] } } };
     assert.deepEqual(board.data.board.records.map(r => r.session_id).sort(), ["child", "own", "resident"]);
+    const filtered = await (await f.call("viewer-b", "/api/board?root=child")).json() as { data: { board: { records: { session_id: string }[] } } };
+    assert.deepEqual(filtered.data.board.records.map(r => r.session_id), ["child"]);
+    const hidden = await (await f.call("viewer-b", "/api/board?root=unselected")).json() as { data: { board: { records: { session_id: string }[] } } };
+    assert.deepEqual(hidden.data.board.records, []);
   } finally { await f.cleanup(); }
 });
 
