@@ -272,9 +272,10 @@ as the claim; check mode records nothing. The operator ID is self-declared. Auth
 from the operator's access to the host and ownership store, not from that ID.
 
 An unresolved attested-create or resume-move reservation belonging to another principal
-also blocks repair, even after its proof expires. Settle or revoke that reservation through
-its own recovery path before repairing the session. A reservation for the target principal
-does not block this operator repair.
+also blocks repair, even after its proof expires. Neither reservation has a revoke path. An
+attested create older than 24 hours or a resume move whose origin caller grant is gone cannot
+be settled, so operator repair remains refused for that session. A reservation for the target
+principal does not block this operator repair.
 
 [move-start]: https://github.com/sympoies/nils-cli/blob/77a6e22bd3a524716f24d81b243f95b0f8bf11f0/crates/agent-session/docs/specs/console-resume-move-v1.md
 [move-transport]: https://github.com/sympoies/nils-cli/blob/77a6e22bd3a524716f24d81b243f95b0f8bf11f0/crates/agent-session/docs/specs/console-resume-move-transport-v1.md
