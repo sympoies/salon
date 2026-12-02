@@ -68,6 +68,7 @@ export function Modal({
   children,
 }: ModalProps) {
   const modalRef = useRef<HTMLDivElement>(null);
+  const backdropPressed = useRef(false);
   const initiallyFocused = useRef(false);
   useAndroidBackEntry(androidBackEntry, isModal, () => {
     if (busy) return false;
@@ -103,9 +104,11 @@ export function Modal({
   }, []);
 
   const onBackdropClick = useCallback(() => {
+    const pressed = backdropPressed.current;
+    backdropPressed.current = false;
     if (busy || !isModal) return;
     if (lightDismiss) {
-      onClose();
+      if (pressed) onClose();
       return;
     }
     const modal = modalRef.current;
@@ -166,6 +169,9 @@ export function Modal({
   return (
     <div
       className={backdropClassName ? `modal-backdrop ${backdropClassName}` : "modal-backdrop"}
+      onPointerDown={(event) => { backdropPressed.current = event.target === event.currentTarget; }}
+      onPointerUp={(event) => { backdropPressed.current &&= event.target === event.currentTarget; }}
+      onPointerCancel={() => { backdropPressed.current = false; }}
       onClick={onBackdropClick}
     >
       <div
