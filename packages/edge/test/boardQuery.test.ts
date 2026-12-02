@@ -635,6 +635,11 @@ test("service board redacts lineage references outside the grant", async () => {
     assert.equal(hidden.effective_parent, null);
     assert.equal(hidden.root, null);
     assert.equal(records.has("unowned"), false);
+    const filtered = async (root: string) => {
+      const result = await fetch(`${f.base}/api/coordination/board/service/v1?source_service_id=reader&source_service_generation=1&root=${root}`, { headers: { authorization: "Bearer host-a-relay-token" } });
+      return { status: result.status, body: await result.json() };
+    };
+    assert.deepEqual(await filtered("unowned"), await filtered("unknown"));
   } finally { await f.cleanup(); }
   }
 });

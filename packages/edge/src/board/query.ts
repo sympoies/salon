@@ -129,6 +129,7 @@ export interface BoardViewContext {
   // Records the reader may see; applied before the record limit and to the
   // rows the lineage.v1 annotations count.
   readonly include?: (record: Pick<BoardRecord, "machine" | "session_id">) => boolean;
+  readonly rootVisible?: (root: NonNullable<BoardRecord["lineage"]>["root"]) => boolean;
   // Machines registered for cross-host messaging. A record reports
   // `messaging_supported` only when its daemon says so and the edge could relay
   // to it, which is the `agent-session.remote-peers.v1` meaning.
@@ -215,8 +216,8 @@ export function buildBoardView(context: BoardViewContext, query: BoardQuery): Bo
     availableMachines,
     configuredMachines: names,
     limit: MAX_RECORDS + 1,
-    ...((context.include || query.machines) ? { include: (row: Pick<BoardRecord, "machine" | "session_id">) =>
-      (context.include?.(row) ?? true) && (query.machines?.includes(row.machine) ?? true) } : {}),
+    ...((context.include || context.rootVisible || query.machines) ? { include: (row: BoardRecord) =>
+      (context.include?.(row) ?? true) && (!query.root || row.session_id === query.root || !context.rootVisible || (row.lineage?.root != null && context.rootVisible(row.lineage.root))) && (query.machines?.includes(row.machine) ?? true) } : {}),
   });
   const include = context.include ?? (() => true);
   const treeRows = context.store.treeRows({
