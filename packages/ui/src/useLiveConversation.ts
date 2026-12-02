@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { isResumeProvider } from "@agent-console/shared/api";
 import { listHistorySessions } from "./api.ts";
 import { findHistoryEntry, type HistoryEntryResolution } from "./historyResumeById.ts";
 import { useHistoryConversation } from "./HistoryConversation.tsx";
@@ -16,7 +17,7 @@ const HISTORY_WAIT_MS = 60_000;
 
 function providerLabel(session: Session): string {
   const provider = session.provider_resume?.provider ?? session.agent;
-  return provider === "codex" ? "Codex" : provider === "claude" ? "Claude" : provider;
+  return provider === "codex" ? "Codex" : provider === "claude" ? "Claude" : provider === "agy" ? "Agy" : "Unknown agent";
 }
 
 /** Shared live-session history reader for the full panel and desktop tiles. */
@@ -31,7 +32,8 @@ export function useLiveConversation(session: Session, {
   const conversation = useHistoryConversation(setError);
   const openConversation = conversation.open;
   const resetConversation = conversation.reset;
-  const providerSessionId = session.provider_resume?.session_id;
+  const provider = session.provider_resume?.provider ?? session.agent;
+  const providerSessionId = isResumeProvider(provider) ? session.provider_resume?.session_id : undefined;
   const label = providerLabel(session);
   const latestRef = useRef(conversation.refreshLatest);
   latestRef.current = conversation.refreshLatest;

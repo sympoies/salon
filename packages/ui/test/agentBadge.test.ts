@@ -49,8 +49,8 @@ test("AgentBadge renders fallback labels for non-icon providers", async () => {
 
   const unknown = renderAgentBadge(AgentBadge, "other provider!");
   assert.match(unknown, /class="agent-badge unknown"/);
-  assert.match(unknown, /aria-label="other provider!"/);
-  assert.match(unknown, /title="other provider!"/);
+  assert.match(unknown, /aria-label="Unknown agent"/);
+  assert.match(unknown, /title="Unknown agent"/);
   assert.match(unknown, /class="agent-badge-fallback" aria-hidden="true">O<\/span>/);
 
   const blank = renderAgentBadge(AgentBadge, "");
@@ -67,4 +67,10 @@ test("AgentBadge no longer carries a mark for the retired hermes kind", async ()
   assert.match(hermes, /class="agent-badge unknown"/);
   assert.match(hermes, /class="agent-badge-fallback" aria-hidden="true">H<\/span>/);
   assert.doesNotMatch(hermes, /hermes-mark/);
+});
+
+test("AgentBadge identifies agy and safely renders an unrecognized provider", async () => {
+  const AgentBadge = await loadAgentBadge();
+  assert.match(renderAgentBadge(AgentBadge, "agy"), /aria-label="Agy"/);
+  assert.match(renderAgentBadge(AgentBadge, "constructor"), /aria-label="Unknown agent"/);
 });

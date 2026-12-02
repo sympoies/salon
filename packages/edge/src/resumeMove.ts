@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isResumeProvider, type ResumeProvider } from "@agent-console/shared/api";
 
 const SCHEMA = "agent-session.console-resume-move.v1";
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -54,7 +55,7 @@ export interface ResumeMoveRequest {
   readonly caller: { readonly session_id: string; readonly session_incarnation: string };
   readonly session: {
     readonly move_id: string;
-    readonly agent: "codex" | "claude";
+    readonly agent: ResumeProvider;
     readonly resume: string;
     readonly account: string;
     readonly cwd: string;
@@ -180,7 +181,7 @@ export function parseResumeMoveRequest(bytes: Uint8Array): ResumeMoveRequest | "
     if (!caller || !exact(caller, hasOwner ? ["session_id", "session_incarnation", "owner"] : ["session_id", "session_incarnation"])
       || !nonempty(caller.session_id) || !uuid(caller.session_incarnation)
       || !session || !exact(session, ["move_id", "agent", "resume", "account", "cwd"])
-      || !uuid(session.move_id) || (session.agent !== "codex" && session.agent !== "claude")
+      || !uuid(session.move_id) || !isResumeProvider(session.agent)
       || !uuid(session.resume) || !nonempty(session.account) || !nonempty(session.cwd)
       || !uniqueKeys(text)) return null;
     if (hasOwner) return "resume-move-binding-mismatch";

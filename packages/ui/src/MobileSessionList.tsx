@@ -13,8 +13,9 @@ import "./sessionCardRows.css";
 import { SessionTitleMenu } from "./SessionTitleMenu.tsx";
 import { InlineTitleEditor } from "./InlineTitleEditor.tsx";
 import { sessionAccountChoices, type AccountInventoriesByProvider } from "./sessionAccounts.ts";
-import { sessionLabel, sessionRepoLabel } from "./format.ts";
+import { isSessionResumeAvailable, sessionLabel, sessionRepoLabel } from "./format.ts";
 import { sessionKey } from "./layout.ts";
+import { sessionListHarnessLabel } from "./sessionListNavigation.ts";
 import type { MachineColorMap } from "./machineColors.ts";
 import { useSharedClock } from "./useSharedClock.ts";
 import { compactPromptPreview } from "./voicePrompt.ts";
@@ -120,8 +121,7 @@ export function MobileSessionList({
         const key = sessionKey(session);
         const machineReachable = reachableMachineNames.has(session.machine);
         const activityDeliveryState = activityDeliveryByMachine.get(session.machine) ?? "polling";
-        const canResume =
-          session.status === "stopped" && session.resumable === true;
+        const canResume = session.status === "stopped" && isSessionResumeAvailable(session);
         const resuming = resumingKey === key;
         const promptPreview = sessionCardPreview(session, cardPreview);
         const promptId = `${listId}-prompt-${key}`;
@@ -166,6 +166,7 @@ export function MobileSessionList({
                   <IconButton preset="compact" type="button" className="agent-retitle-button" aria-label={`Retitle ${sessionLabel(session)}`} title={`Retitle ${sessionLabel(session)}`} onClick={() => onRetitle(session)}>
                     <AgentBadge agent={session.agent} decorative />
                   </IconButton>
+                  {session.agent === "agy" ? <span className="mobile-session-card-provider-label">{sessionListHarnessLabel(session.agent)}</span> : null}
                   <SessionAccountBadge
                     session={session}
                     accounts={sessionAccountChoices(session, accountsByProvider)}

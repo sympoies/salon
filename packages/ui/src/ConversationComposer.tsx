@@ -1,3 +1,4 @@
+import { isOutboxProvider } from "@agent-console/shared/api";
 import { CONVERSATION_IMAGE_TYPES } from "@agent-console/shared/conversation-images";
 import { extractUploadedFiles, type OutgoingAttachment } from "./attachmentPaths.ts";
 import { useSharedOutbox, usesSharedOutbox } from "./sharedOutboxClient.ts";
@@ -218,7 +219,7 @@ export function ConversationComposer({ session, machineReachable, replyDrafts, m
   const hint = restarted ? "This session restarted. Discard this draft before replying to the new session."
     : !machineReachable || session.status !== "running" ? "This session is unavailable. Return to the terminal to check it."
     : !session.session_incarnation ? "This session cannot confirm a safe reply target. Use the terminal."
-    : provider !== "codex" && provider !== "claude" ? "Replies are unavailable for this provider. Use the terminal."
+    : !isOutboxProvider(provider) ? "Replies are unavailable for this provider. Use the terminal."
     : state?.phase === "working" || state?.phase === "starting" ? BUSY_REPLY_HINT
     : "";
   // A stopped session the Dashboard can resume offers Recover here instead of

@@ -60,7 +60,9 @@ import { normalizeClaudeResetRequest, resetClaudeLimit } from "./claudeReset.ts"
 import { fetchLayoutOrder, normalizeOrder, normalizeRevision, writeLayoutOrder } from "./layout.ts";
 import { summarizeTitleWithDiagnostics } from "./titleSummary.ts";
 import {
-  ACCOUNT_PROVIDERS,
+  USAGE_PROVIDERS,
+  isUsageProvider,
+  isOutboxProvider,
   ACCOUNT_SWITCH_TIMEOUT_MS,
   SESSION_LIST_REVISION_HEADER,
   TITLE_SUMMARY_PHASES,
@@ -70,6 +72,7 @@ import {
   normalizeAgentLaunchProfileId,
   normalizeSessionLaunchEnv,
   normalizeSessionWorkspace,
+  type UsageProvider,
   type TitleSummaryTrace,
 } from "@agent-console/shared/api";
 import { normalizeSessionTitleState } from "@agent-console/shared/title";
@@ -1328,7 +1331,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             const session = observed.sessions.find(s => s.id === sessionId);
             if (!session || session.session_incarnation !== incarnation) throw new OutboxError("outbox-session-changed", 409);
             const provider = (session.provider_resume as { provider?: unknown } | undefined)?.provider ?? session.agent;
-            if (provider !== "codex" && provider !== "claude") {
+            if (!isOutboxProvider(provider)) {
               throw new OutboxError("outbox-provider-unsupported", 409);
             }
             if (!outboxAccess(target, "dispatch")) throw new OutboxError("outbox-authorization-changed", 403);
@@ -2216,7 +2219,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         const forceUsageRefresh = url.searchParams.get("refresh") === "1";
         await sendReachableData(res, config.usage, { providers: [] }, async (reader) => {
           const ctx = decorationContext(_principal);
-          let selected: readonly ("codex" | "claude")[] = ["codex", "claude"];
+          let selected: readonly UsageProvider[] = USAGE_PROVIDERS;
           for (const extension of extensions.extensions) {
             const requested = extension.usageProviders?.(ctx, forceUsageRefresh);
             if (requested) selected = selected.filter(provider => requested.includes(provider));
@@ -2226,7 +2229,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           for (const extension of extensions.extensions) {
             if (extension.decorateUsage) pending = extension.decorateUsage(ctx, pending, forceUsageRefresh);
           }
-          const providers = await pending;
+          const providers = (await pending).filter(entry => isUsageProvider(entry.provider));
           return {
             data: {
               providers: config.multiUser && !isRootPrincipal(_principal)

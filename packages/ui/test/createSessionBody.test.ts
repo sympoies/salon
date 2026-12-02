@@ -219,3 +219,12 @@ test("createSessionBody rejects a relative working directory with a reason", () 
     prompt: "", providerResumeId: "", account: "",
   }), { message: "Working directory must be an absolute path starting with /." });
 });
+
+test("agy does not offer account binding or resume", () => {
+  const input = { mode: "new" as const, agent: "agy" as const, title: "", workdirSelection: { displayValue: "", selectedPath: "" },
+    prompt: "", providerResumeId: "example", account: "example" };
+  const created = createSessionBody(input);
+  assert.ok(created);
+  assert.equal(Object.hasOwn(created, "account"), false);
+  assert.equal(createSessionBody({ ...input, mode: "resume" }), null);
+});

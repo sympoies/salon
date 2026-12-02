@@ -205,7 +205,7 @@ test("old-daemon dsh sessions use raw unknown-agent navigation and filters", asy
   const { CLEAR_SESSION_FILTERS, filterRecords } = await import("../src/sessionFilters.ts");
   const session = makeSession({ id: "retired", agent: "dsh", machine: "host-a" });
   const sessions = [makeSession({ id: "current", agent: "codex", machine: "host-a" }), session];
-  assert.deepEqual(deriveSessionListHarnessOptions(sessions), [{ id: "codex", label: "Codex" }, { id: "dsh", label: "dsh" }]);
+  assert.deepEqual(deriveSessionListHarnessOptions(sessions), [{ id: "codex", label: "Codex" }, { id: "dsh", label: "Unknown agent" }]);
   const filtered = filterSessionListSessions({ sessions, harness: "dsh" });
   assert.deepEqual(filtered, [session]);
   assert.deepEqual(paginateSessionList({ sessions: filtered, requestedPage: 1, pageSize: 1 }).sessionKeys, ["host-a/retired"]);
@@ -520,4 +520,9 @@ test("choice counts follow a live session list update", async () => {
 test("retired orchestration fields cannot hide ordinary sessions or select a stale run", async () => {
   const { filterSessionListSessions } = await loadNavigation();
   assert.deepEqual(keys(filterSessionListSessions({ sessions: orderedFixture, selectedRunId: "retired-run", showSubagents: false })), keys(orderedFixture));
+});
+
+test("the session list includes the agy provider label", async () => {
+  const { deriveSessionListHarnessOptions } = await import("../src/sessionListNavigation.ts");
+  assert.deepEqual(deriveSessionListHarnessOptions([{ agent: "agy" } as never]), [{ id: "agy", label: "Agy" }]);
 });

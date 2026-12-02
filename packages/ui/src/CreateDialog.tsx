@@ -95,7 +95,7 @@ export function CreateDialog({
   const availableProfiles = agentProfilesByMachine[machine] ?? [];
   const selectableProfiles = mode === "resume"
     ? availableProfiles.filter((profile) =>
-      profile.provider_resume_import_supported === true)
+      profile.provider_resume_import_supported === true && isProviderResumeAgent(profile.agent))
     : availableProfiles;
   const selectedProfile = agentChoice.startsWith("profile:")
     ? selectableProfiles.find((profile) => `profile:${profile.id}` === agentChoice)

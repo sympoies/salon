@@ -109,3 +109,8 @@ test("a session without a quarantining incident shows no notice", async () => {
   const h = await mount(() => claude({ auth_incident: undefined }), async () => null, "terminal");
   try { assert.equal(h.notice(), ""); } finally { await h.close(); }
 });
+
+test("agy does not show an authentication quarantine notice", async () => {
+  const h = await mount(() => makeSession({ agent: "agy", ...quarantined }), async () => null, "terminal");
+  try { assert.equal(h.notice(), ""); assert.equal(h.button(), undefined); } finally { await h.close(); }
+});

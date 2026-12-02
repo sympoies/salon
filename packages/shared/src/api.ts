@@ -170,7 +170,29 @@ export interface MachinePreference {
   readonly last_change: MachinePreferenceChange | null;
 }
 
-export const ACCOUNT_PROVIDERS = ["codex", "claude"] as const;
+export const AGENT_PROVIDERS = ["codex", "claude", "agy"] as const;
+export type AgentProvider = (typeof AGENT_PROVIDERS)[number];
+export function isAgentProvider(value: unknown): value is AgentProvider {
+  return (AGENT_PROVIDERS as readonly unknown[]).includes(value);
+}
+
+export const OUTBOX_PROVIDERS = ["codex", "claude"] as const satisfies readonly AgentProvider[];
+export type OutboxProvider = (typeof OUTBOX_PROVIDERS)[number];
+export function isOutboxProvider(value: unknown): value is OutboxProvider {
+  return (OUTBOX_PROVIDERS as readonly unknown[]).includes(value);
+}
+export const USAGE_PROVIDERS = ["codex", "claude"] as const satisfies readonly AgentProvider[];
+export type UsageProvider = (typeof USAGE_PROVIDERS)[number];
+export function isUsageProvider(value: unknown): value is UsageProvider {
+  return (USAGE_PROVIDERS as readonly unknown[]).includes(value);
+}
+export const RESUME_PROVIDERS = ["codex", "claude"] as const satisfies readonly AgentProvider[];
+export type ResumeProvider = (typeof RESUME_PROVIDERS)[number];
+export function isResumeProvider(value: unknown): value is ResumeProvider {
+  return (RESUME_PROVIDERS as readonly unknown[]).includes(value);
+}
+
+export const ACCOUNT_PROVIDERS = ["codex", "claude"] as const satisfies readonly AgentProvider[];
 export type AccountProvider = (typeof ACCOUNT_PROVIDERS)[number];
 
 export const ACCOUNT_PROVIDER_LABELS: Readonly<Record<AccountProvider, string>> = {
@@ -217,7 +239,7 @@ export function machineServesAccountSwitch(
 export interface AgentLaunchProfileSummary {
   readonly id: string;
   readonly label: string;
-  readonly agent: "codex" | "claude";
+  readonly agent: AgentProvider;
   readonly provider_resume_import_supported?: boolean;
 }
 
@@ -274,7 +296,7 @@ export function normalizeAgentLaunchProfiles(value: unknown): AgentLaunchProfile
       || label.length === 0
       || label.length > 64
       || /[\u0000-\u001f\u007f]/.test(label)
-      || (agent !== "codex" && agent !== "claude")
+      || !isAgentProvider(agent)
     ) continue;
     seen.add(id);
     profiles.push({
@@ -472,7 +494,7 @@ function normalizeResumeMoveLineage(value: unknown): Record<string, unknown> | u
     || typeof source_incarnation !== "string" || !MOVE_LINEAGE_UUID.test(source_incarnation)
     || typeof provider_session_id !== "string" || !MOVE_LINEAGE_UUID.test(provider_session_id)
     || typeof source_generation !== "number" || !Number.isSafeInteger(source_generation) || source_generation < 0
-    || (provider !== "codex" && provider !== "claude")) return undefined;
+    || !isResumeProvider(provider)) return undefined;
   return { schema_version: RESUME_MOVE_LINEAGE_SCHEMA, move_id, source_host, source_session_id,
     source_incarnation, source_generation, provider, provider_session_id };
 }
