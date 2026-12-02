@@ -108,7 +108,7 @@ The [source manifest](core-source-manifest.json) records baseline hashes and fin
 retained local adaptations across package metadata, owner command entrypoints, and existing
 license/comment/EOF adjustments. It records implementation input/final hashes for the image-toolbar
 files and preserves the original reviewed snapshot and completed downstream distribution-test
-transfer. The three package metadata adaptation hashes reflect the final 0.1.120 versions.
+transfer. The three package metadata adaptation hashes reflect the final 0.1.121 versions.
 The manifest also retains the upstream hashes and historical/input identities.
 
 No upstream Git history, private composition or environment files are imported.
@@ -214,7 +214,27 @@ continues to expire after ten minutes, as do windows without the opt-in.
 ## Publish and consume the public SDK
 
 Publication is reserved for the authorized publisher after designated review and merge. The
-checked-in SDK version is `0.1.120`. The publisher creates a GitHub prerelease with `latest=false`.
+checked-in SDK version is `0.1.121`. The publisher creates a GitHub prerelease with `latest=false`.
+
+### Changes retained in SDK 0.1.121
+
+The edge owns a durable, revisioned reply queue and dispatches in order at a fresh
+idle boundary. Unconfirmed attempts pause dispatch until reconciled or explicitly
+released; edits, holds and cancellation arbitrate with dispatch. Existing queues
+migrate forward and browser queues transfer after confirmation (#830, #852). The
+migration changes the state database; stop older writers and take a SQLite-consistent
+backup before a new-version process opens it. Released or obsolete unconfirmed
+attempts can still occupy the sender's quota (#859).
+
+Operators can revoke an exact session ownership grant, clean up grants absent from a
+fresh inventory, and audit a scoped claim of an unowned session (#837, #848, #851).
+Service board root filters are scoped before loading records (#855). The UI recognizes
+agy sessions while independently gating unsupported capabilities (#849).
+
+Coalesced transcript turns reconcile eligible outgoing attempts without clearing
+unrelated refusals (#838). Sent image names stay tied to their source and have bounded
+local retention (#836). A light-dismiss dialog remains open when a pointer press starts
+inside it and ends on the backdrop (#857).
 
 ### Changes retained in SDK 0.1.120
 
