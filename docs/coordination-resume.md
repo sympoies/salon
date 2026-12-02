@@ -252,6 +252,30 @@ Apply commits each grant separately: a failure
 can leave earlier deletions in place, and rerunning the command converges on the remaining
 eligible grants.
 
+### Repair one unowned session
+
+Use this operator repair for an already-running session that has no owner and no pending
+claim. Automatic recovery of a lost create response requires a durable pending claim and
+does not claim older unowned sessions from lineage alone. Verify the machine, session ID,
+current incarnation and intended principal independently, then check before applying:
+
+```bash
+node --conditions=source packages/edge/scripts/import-owner.ts \
+  --principal "$OWNER" --machine "$MACHINE" --repair-unowned "$SESSION_ID" \
+  --expected-incarnation "$CURRENT_INCARNATION" --operator "$OPERATOR" --check
+```
+
+Repeat without `--check` to claim that session. The command refuses an existing owner, a
+pending claim, a stopped or missing session, or a changed incarnation. Apply records the
+operator, principal and exact session identity in the ownership store in the same transaction
+as the claim; check mode records nothing. The operator ID is self-declared. Authority comes
+from the operator's access to the host and ownership store, not from that ID.
+
+An unresolved attested-create or resume-move reservation belonging to another principal
+also blocks repair, even after its proof expires. Settle or revoke that reservation through
+its own recovery path before repairing the session. A reservation for the target principal
+does not block this operator repair.
+
 [move-start]: https://github.com/sympoies/nils-cli/blob/77a6e22bd3a524716f24d81b243f95b0f8bf11f0/crates/agent-session/docs/specs/console-resume-move-v1.md
 [move-transport]: https://github.com/sympoies/nils-cli/blob/77a6e22bd3a524716f24d81b243f95b0f8bf11f0/crates/agent-session/docs/specs/console-resume-move-transport-v1.md
 

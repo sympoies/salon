@@ -247,6 +247,17 @@ export class AccessStore {
         updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY (machine, session_id)
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS ownership_repair_audit (
+        id INTEGER PRIMARY KEY,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        operator_id TEXT NOT NULL,
+        principal_id TEXT NOT NULL,
+        machine TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        old_incarnation TEXT,
+        new_incarnation TEXT NOT NULL,
+        result TEXT NOT NULL
+      ) STRICT;
       CREATE TABLE IF NOT EXISTS provider_ownership (
         machine TEXT NOT NULL,
         provider TEXT NOT NULL,
@@ -1013,9 +1024,21 @@ export class AccessStore {
     } catch (error) { this.#db.exec("ROLLBACK"); throw error; }
   }
 
-  claimImport(input: OwnershipImportInput, checkOnly = false): void {
+  claimImport(input: OwnershipImportInput, checkOnly = false, repairOperator?: string): void {
     this.#db.exec("BEGIN IMMEDIATE");
     try {
+      if (repairOperator !== undefined) {
+        const session = input.sessions[0];
+        if (!session || input.sessions.length !== 1 || this.sessionGrant(session.machine, session.sessionId)
+          || this.#db.prepare("SELECT 1 FROM pending_session_claim WHERE machine = ? AND session_id = ? AND expires_at > ?")
+            .get(session.machine, session.sessionId, Date.now())
+          || this.#db.prepare("SELECT 1 FROM attested_create_fence WHERE machine = ? AND session_id = ? AND owner != ? AND outcome IS NULL")
+            .get(session.machine, session.sessionId, input.principalId)
+          || this.#db.prepare("SELECT 1 FROM resume_move_receipt WHERE machine = ? AND 'move-' || move_id = ? AND owner != ? AND outcome IS NULL")
+            .get(session.machine, session.sessionId, input.principalId)) {
+          throw new Error("session is already owned or has pending intent");
+        }
+      }
       for (const session of input.sessions) this.claimSession(session);
       for (const provider of input.providers) {
         this.claimProvider(
@@ -1033,6 +1056,13 @@ export class AccessStore {
           history.provider,
           history.providerSessionId,
         );
+      }
+      if (repairOperator !== undefined && !checkOnly) {
+        const session = input.sessions[0]!;
+        this.#db.prepare(`INSERT INTO ownership_repair_audit
+          (operator_id, principal_id, machine, session_id, old_incarnation, new_incarnation, result)
+          VALUES (?, ?, ?, ?, NULL, ?, 'claimed')`)
+          .run(repairOperator, input.principalId, session.machine, session.sessionId, session.incarnation);
       }
       this.#db.exec(checkOnly ? "ROLLBACK" : "COMMIT");
     } catch (error) {

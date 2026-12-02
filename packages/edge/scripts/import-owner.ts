@@ -43,6 +43,14 @@ export interface ScopedSessionClaim {
   readonly checkOnly?: boolean;
 }
 
+export interface ScopedUnownedRepair extends ScopedSessionClaim {
+  readonly operator: string;
+}
+
+function validRepairOperator(operator: string): boolean {
+  return operator.trim().length > 0 && [...operator].length <= 64 && !/[\p{C}\p{Zl}\p{Zp}]/u.test(operator);
+}
+
 export interface ScopedProviderImport {
   readonly machine: string;
   readonly provider: string;
@@ -110,6 +118,7 @@ export function importErrorMessage(error: unknown, mode: "repair" | "provider" |
     "daemon session inventory is invalid", "exact daemon session was not found",
     "daemon session runtime changed", "session is already owned by another principal",
     "provider is already owned by another principal",
+    "session is already owned or has pending intent", "valid operator identity is required",
   ]);
   const safeRevokeErrors = new Set(["multi-user state is not configured", "unknown principal", "exact session identity is required", "session ownership does not match"]);
   const safeCleanupErrors = new Set(["multi-user state is not configured", "unknown principal", "machine is not allowed for principal", "machine is not configured", "daemon inventory request failed", "daemon session inventory is invalid", "daemon session inventory is empty"]);
@@ -137,6 +146,12 @@ export async function revokeSessionOwner(config: EdgeConfig, principalId: string
 // is refused, never transferred.
 export async function claimSessionOwner(
   config: EdgeConfig, principalId: string, scope: ScopedSessionClaim,
+): Promise<OwnershipImportResult> {
+  return claimSessionOwnerInternal(config, principalId, scope);
+}
+
+async function claimSessionOwnerInternal(
+  config: EdgeConfig, principalId: string, scope: ScopedSessionClaim, repairOperator?: string,
 ): Promise<OwnershipImportResult> {
   if (!config.multiUser || !config.accessDbPath) throw new Error("multi-user state is not configured");
   const principal = config.principals.find((candidate) => candidate.id === principalId);
@@ -173,7 +188,7 @@ export async function claimSessionOwner(
       }],
       providers: provider ? [{ machine: machine.name, ...provider }] : [],
       histories: [],
-    }, scope.checkOnly);
+    }, scope.checkOnly, repairOperator);
   } finally {
     store.close();
   }
@@ -181,6 +196,11 @@ export async function claimSessionOwner(
     principals: 1, machines: 1, liveSessions: 1, historySessions: 0,
     repairMode: scope.checkOnly ? "check" : "apply",
   };
+}
+
+export async function repairUnownedSession(config: EdgeConfig, principalId: string, scope: ScopedUnownedRepair): Promise<OwnershipImportResult> {
+  if (typeof scope.operator !== "string" || !validRepairOperator(scope.operator)) throw new Error("valid operator identity is required");
+  return claimSessionOwnerInternal(config, principalId, scope, scope.operator);
 }
 
 export async function importProviderOwner(
@@ -430,6 +450,7 @@ export function parseImportArgs(args: readonly string[]): {
   readonly sessionClaim?: ScopedSessionClaim;
   readonly sessionRevoke?: ScopedSessionClaim;
   readonly deletedCleanup?: DeletedOwnershipCleanup;
+  readonly unownedRepair?: ScopedUnownedRepair;
 } {
   const flags = new Map<string, string>();
   let checkOnly = false;
@@ -437,7 +458,7 @@ export function parseImportArgs(args: readonly string[]): {
     "--principal", "--repair-session", "--machine",
     "--expected-old-incarnation", "--expected-current-incarnation",
     "--import-provider", "--provider-session-id",
-    "--claim-session", "--revoke-session", "--cleanup-deleted", "--expected-incarnation",
+    "--claim-session", "--revoke-session", "--cleanup-deleted", "--repair-unowned", "--operator", "--expected-incarnation",
   ]);
   for (let index = 0; index < args.length; index += 1) {
     const flag = args[index];
@@ -456,6 +477,14 @@ export function parseImportArgs(args: readonly string[]): {
   const principalId = flags.get("--principal");
   if (!principalId) throw new Error("--principal is required");
   if (flags.size === 1 && !checkOnly) return { principalId };
+  if (flags.has("--repair-unowned")) {
+    const required = ["--principal", "--machine", "--repair-unowned", "--expected-incarnation", "--operator"];
+    if (flags.size !== required.length || !required.every((flag) => flags.has(flag)) || !validRepairOperator(flags.get("--operator")!)) {
+      throw new Error("exact scoped repair arguments are required");
+    }
+    return { principalId, unownedRepair: { machine: flags.get("--machine")!, sessionId: flags.get("--repair-unowned")!,
+      expectedIncarnation: flags.get("--expected-incarnation")!, operator: flags.get("--operator")!, checkOnly } };
+  }
   if (flags.has("--cleanup-deleted")) {
     if (flags.size !== 2) throw new Error("exact scoped repair arguments are required");
     return { principalId, deletedCleanup: { machine: flags.get("--cleanup-deleted")!, checkOnly } };
@@ -520,7 +549,9 @@ export async function runOwnershipCli(
   }
   try {
     const config = loadConfig(env, { extraPermissions: (options.extensions ?? []).flatMap((extension) => extension.permissions ?? []) });
-    const result = parsed.deletedCleanup
+    const result = parsed.unownedRepair
+      ? await repairUnownedSession(config, parsed.principalId, parsed.unownedRepair)
+      : parsed.deletedCleanup
       ? await cleanupDeletedOwnership(config, parsed.principalId, parsed.deletedCleanup)
       : parsed.sessionRevoke
       ? await revokeSessionOwner(config, parsed.principalId, parsed.sessionRevoke)
@@ -535,7 +566,7 @@ export async function runOwnershipCli(
       ok: false,
       error: importErrorMessage(
         error,
-        parsed.repair ? "repair" : parsed.providerImport ? "provider" : parsed.sessionClaim ? "claim" : parsed.sessionRevoke ? "revoke" : parsed.deletedCleanup ? "cleanup" : "bulk",
+        parsed.repair ? "repair" : parsed.providerImport ? "provider" : parsed.sessionClaim || parsed.unownedRepair ? "claim" : parsed.sessionRevoke ? "revoke" : parsed.deletedCleanup ? "cleanup" : "bulk",
       ),
     }));
     process.exitCode = 1;
