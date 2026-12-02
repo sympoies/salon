@@ -130,49 +130,24 @@ The choice is saved on this device; text and attachments remain visible.
 
 ## Track outgoing replies and attachments
 
-Shared reply bubbles show **Uploading** while the reply is stored on this device
-and **Sending** once the workspace accepts it. After handoff, Salon shows
-**Queued for Claude; read after the current step.** for Claude and
-**Sent into the current turn.** for Codex. If Salon cannot identify the provider, it shows
-**Handed to the agent**. If Salon shows **Refused**, check the reason and use
-**Retry** after resolving it.
+Shared replies show **Uploading** while saved on this device, **Queued** after
+acceptance, **Sending** during an attempt, and **Sent** after confirmation.
+The server sends queued replies in order when the session reports a fresh idle
+boundary. A refused reply stays visible with its available recovery actions.
 
-**Waiting for Claude to finish compacting** means Claude was compacting during
-the last delivery attempt. Salon waits briefly and retries automatically for up
-to 170 seconds after the first refusal. If another attempt cannot fit in that
-window, the reply shows **Not delivered** and you can use **Resend** to try again.
+**Delivery unconfirmed** means a reply may already have arrived. Salon does not
+send that attempt again, and later replies wait. An authorized sender can use
+**Continue queue** after checking the session; this does not resend the earlier
+reply. A pending receipt must age for 30 seconds before the queue can continue.
+The transcript can confirm a reply and remove its duplicate bubble.
 
-**Checking delivery** means Salon could not yet confirm delivery and is comparing
-the reply with the session transcript. When **Resend** is available, the reply
-may arrive twice if you use it. Resend submits the original text and attachments as a new
-request with a new attempt identity; Salon never resends an unknown attempt
-automatically.
+**Refresh conversation** reloads this session's history on this device and
+clears local echoes confirmed by the server or transcript. Right-click,
+long-press or use the keyboard menu key on an outgoing reply to copy its text.
 
-Once the session is idle, or a later turn has completed, Salon waits about 30
-seconds for the transcript to catch up. If it still has no matching message and
-the checks below allow Resend, the bubble changes to **Not delivered**. **Resend** then submits the original text and
-attachments as a new request.
-
-If the matching message appears in the transcript, Salon treats the reply as
-delivered and removes the bubble and **Resend**. On a long conversation Salon
-reads older transcript pages for this, so a reply Claude read mid-turn is
-removed even when it is not on the newest page. Until that search ends, an unknown
-reply stays on **Checking delivery** without **Resend**. Resend also stays
-unavailable while transcript candidates are ambiguous, even after the bounded
-check, or an attachment-only reply targets a busy turn. Use **Dismiss reply** to hide the bubble on this device.
-
-**Refresh conversation** reloads this session’s history on this device and
-clears local echoes confirmed by the server or transcript. Unconfirmed replies
-remain available with their existing actions. Other sessions are unaffected.
-
-Right-click, long-press or use the keyboard menu key on any outgoing reply to
-open its actions. **Copy text** copies the reply's original text and includes
-attachments by their displayed names.
-
-When a session is replaced or removed, Salon automatically clears its
-unconfirmed outgoing replies across clients once the server confirms the
-change. Cached replies disappear when the conversation next syncs. This does
-not retract messages already delivered.
+When an older browser queue exceeds the transfer request or server storage limit,
+its replies stay on that device. Copy any text you need and dismiss individual
+replies to reduce the batch; a reply previously attempted may already have arrived.
 
 Outgoing attachments show their sanitized upload names in this browser's outbox.
 Newly attached raster images also have a local preview while the reply is pending

@@ -6,7 +6,8 @@ export function sharedAdmissionFixture(persistExpression: string): string {
   return `
     let nextId=0;
     const client={
-      refreshConversation:async()=>{},targets:()=>[],retainedEdits:()=>[],error:()=>undefined,
+      refreshConversation:async()=>{},targets:()=>[],retainedEdits:()=>[],error:()=>undefined,blockers:()=>[],blockerError:()=>false,
+      transferAdmissions:async()=>{},
       enqueue:async(session,text)=>{
         const result=await (${persistExpression})(session.machine,session.id,{text,expected_session_incarnation:session.session_incarnation});
         if(!result.ok)throw Error(result.error??'Could not save the reply. Your draft has been kept.');
@@ -14,6 +15,7 @@ export function sharedAdmissionFixture(persistExpression: string): string {
       }
     };
     export const usesSharedOutbox=session=>Boolean(session.session_incarnation)&&['claude','codex'].includes(session.provider_resume?.provider??session.agent);
+    export const sharedOutboxTarget=session=>({machine:session.machine,id:session.id,incarnation:session.session_incarnation});
     export const useSharedOutbox=()=>client;
     export const useSentAttachmentName=()=>()=>undefined;
     export const sharedOutboxClient=()=>client;

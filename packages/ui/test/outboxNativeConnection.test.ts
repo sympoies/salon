@@ -5,6 +5,7 @@ import {Window} from "happy-dom";
 import type {Plugin} from "vite";
 import {makeSession} from "./support/fixtures.ts";
 import {createUiSsrHarness} from "./support/ssr.ts";
+import {seedLegacyOutbox} from "./support/legacyOutbox.ts";
 
 declare global {
   var __nativeOutboxReady:Promise<void>|undefined;
@@ -27,13 +28,18 @@ test("#908 native connection change during transport load never sends old queued
     runtime.saveServerUrl("https://fixture-a.invalid");runtime.saveToken("fixture-token-a");
     // This transport-load fixture starts after legacy-principal authentication;
     // outboxNativePrincipal exercises the real auth-status activation path.
-    runtime.recordNativeAuthentication(runtime.nativeConnectionConfigGeneration(),true,null);
+    const storage=await harness.loadModule<typeof import("../src/storage.ts")>("/src/storage.ts");
+    storage.setPrincipalStorageNamespace("fixture");
+    runtime.recordNativeAuthentication(runtime.nativeConnectionConfigGeneration(),true,"fixture");
     const {conversationOutbox}=await harness.loadModule<typeof import("../src/conversationOutbox.ts")>("/src/conversationOutbox.ts");
     const store=conversationOutbox();await store.ready;
     const session=makeSession({machine:"fixture",id:"native-outbox",agent:"claude",session_incarnation:"inc-1",turn_state:{schema_version:"agent-session.turn-state.v1",phase:"idle",revision:2,phase_changed_at:"2030-01-01T00:00:02Z",source:{kind:"provider_hook",provider:"claude",confidence:"authoritative"}}});
-    await store.enqueue(session,"private queued fixture text");const delivery=store.deliver(session,true,()=>true);await Promise.race([loading,delivery.then(()=>{throw Error("Delivery finished before transport: "+JSON.stringify(store.items(session)));})]);
+    await seedLegacyOutbox(store,session,{id:"legacy",requestId:"legacy",text:"private queued fixture text",incarnation:"inc-1",state:"queued",queuedAt:1});
+    const sharedModule=await harness.loadModule<typeof import("../src/sharedOutboxClient.ts")>("/src/sharedOutboxClient.ts");
+    const shared=sharedModule.sharedOutboxClient();await shared.ready;
+    const delivery=store.transfer(session,items=>shared.transferAdmissions(session,items)).catch(()=>{});await Promise.race([loading,delivery.then(()=>{throw Error("Transfer finished before transport: "+JSON.stringify(store.items(session)));})]);
     runtime.saveServerUrl("https://fixture-b.invalid");runtime.saveToken("fixture-token-b");release();await delivery;
-    assert.deepEqual(globalThis.__nativeOutboxCalls,[]);assert.equal(store.items(session)[0]?.text,"private queued fixture text");
+    assert.deepEqual(globalThis.__nativeOutboxCalls,[]);assert.equal(store.items(session)[0]?.text,"private queued fixture text");shared.close();
   }finally{
     release();await harness.close();for(const[key,value]of saved)value?Object.defineProperty(globalThis,key,value):Reflect.deleteProperty(globalThis,key);
     delete globalThis.__nativeOutboxReady;delete globalThis.__nativeOutboxLoading;delete globalThis.__nativeOutboxCalls;await window.happyDOM.close();

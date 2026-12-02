@@ -1,5 +1,5 @@
 import { createSenderLabelResolver, SenderTitleContext } from "./HistoryConversation.tsx";
-import { useSharedOutboxSync } from "./sharedOutboxClient.ts";
+import { sharedOutboxClient, useSharedOutboxSync } from "./sharedOutboxClient.ts";
 import { IconButton } from "./IconButton.tsx";
 import { loadWorkspacePreferences, saveWorkspacePreferences } from "./workspacePreferences.ts";
 import { useUiExtensions, type SessionBadgeNavigation } from "./extensions.tsx";
@@ -1069,7 +1069,7 @@ export function Dashboard({
   }, [visible]);
 
   const conversationReplyDrafts = useRef<ConversationReplyDrafts>(new Map());
-  useConversationOutboxDelivery(sessions, reachableMachineNames, conversationReplyDrafts.current);
+  useConversationOutboxDelivery(sessions, reachableMachineNames, (session, items) => sharedOutboxClient().transferAdmissions(session, items));
   useSharedOutboxSync(sessions);
   useEffect(() => {
     for (const key of conversationReplyDrafts.current.keys()) {

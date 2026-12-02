@@ -38,13 +38,14 @@ export function OutgoingReplies({ session, messages }: {
       className="history-message is-user history-outgoing-reply">
       {item.queuedAt === undefined ? null : <time>{timeLabel(item.queuedAt)}</time>}
       <div className="history-outgoing-body">
-        <OutgoingBubble uploadSessionId={session.id} text={item.text} onDismiss={outbox.canDismiss(item) ? () => {
+        <OutgoingBubble uploadSessionId={session.id} text={item.text} onDismiss={outbox.canDismiss(item, session) ? () => {
           void outbox.dismiss(session, item.id, item.incarnation, messages).then(dismissed => {
             if (!dismissed) setError("This reply changed or has an active attempt and was kept.");
           }).catch(cause => setError(String(cause)));
         } : undefined} />
+        {item.state === "transferring" ? <p className="history-outgoing-note" role="status">{item.error ?? "Syncing this reply."}</p> : null}
         {item.state === "refused" ? <p className="history-outgoing-note" role="alert">{item.error ?? "This message was not sent."}{" "}
-          {item.incarnation === session.session_incarnation ? <button type="button" className="btn ghost" aria-label="Retry reply"
+          {item.incarnation === session.session_incarnation && item.unconfirmed !== true ? <button type="button" className="btn ghost" aria-label="Retry reply"
             onClick={() => { void outbox.retry(session, item.id).catch(cause => setError(String(cause))); }}>Retry</button> : null}
           {item.unconfirmed !== true ? <button type="button" className="btn ghost" aria-label="Discard refused reply"
             onClick={() => { void outbox.discardRefused(session, item.id, item.incarnation).then(discarded => {
