@@ -1068,6 +1068,47 @@ test("#181 a refused row whose text reached the transcript leaves no unsent bubb
   } finally { await h.close(); }
 });
 
+test("coalesced attempts reconcile durably while a separate refusal remains", async () => {
+  const factory = new IDBFactory();
+  let h = await fixture(factory, false);
+  try {
+    const at = Date.now(), first = crypto.randomUUID(), second = crypto.randomUUID(), refusal = crypto.randomUUID();
+    await h.ownServer({ revision: 3, compose_holds: [], items: [
+      sharedItem(first, "first reply", "unknown", at),
+      sharedItem(second, "second reply", "refused", at + 100),
+      sharedItem(refusal, "first reply", "refused", at + 200),
+    ] });
+    await h.client.sync(h.target);
+    const turn: HistoryMessage = { id: "joined-turn", role: "user", text: "first reply second reply", timestamp: new Date(at + 1000).toISOString() };
+    await h.showReplies(session, [turn]);
+    assert.equal(h.container.querySelectorAll('.history-outgoing-reply').length, 1, "only the genuine refusal remains");
+    assert.ok(h.container.textContent?.includes("Refused"));
+    assert.equal(h.admissions.length, 0, "reconciliation sends no new reply");
+    await h.close();
+    h = await fixture(factory, false);
+    h.online(false);
+    await h.client.ready;
+    await h.showReplies(session, []);
+    assert.equal(h.container.querySelectorAll('.history-outgoing-reply').length, 1, "proof survives remount");
+    assert.ok(h.container.textContent?.includes("Refused"));
+    assert.equal(h.admissions.length, 0, "remount sends no new reply");
+  } finally { await h.close(); }
+});
+
+test("a coalesced turn cannot use an attempt outside its proof window", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const at = Date.now();
+    await h.ownServer({ revision: 3, compose_holds: [], items: [
+      sharedItem(crypto.randomUUID(), "older reply", "refused", at - 700_000),
+      sharedItem(crypto.randomUUID(), "recent reply", "unknown", at),
+    ] });
+    await h.client.sync(h.target);
+    await h.showReplies(session, [{ id: "joined", role: "user", text: "older reply recent reply", timestamp: new Date(at + 1000).toISOString() }]);
+    assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 2, "an expired piece cannot prove the turn");
+  } finally { await h.close(); }
+});
+
 test("#181 the same text sent twice keeps Retry on the genuine refusal until a second turn exists", async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
