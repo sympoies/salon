@@ -31,7 +31,7 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
   const patches: unknown[] = [];
   const blockerReleases: unknown[] = [];
   const releasedBlockers = new Set<string>();
-  let foreignBlockers: { id: string; kind: "hold" | "orphaned_hold" | "unconfirmed"; since: number; revision: number; own: boolean; can_release: boolean }[] = [];
+  let foreignBlockers: { id: string; kind: "hold" | "unconfirmed"; since: number; revision: number; own: boolean; can_release: boolean }[] = [];
   const requests: string[] = [];
   const principalHeaders: (string | null)[] = [];
   let remotePrincipal: string | undefined;
@@ -2247,16 +2247,6 @@ test("an authorized owner can identify and release an edit hold", async () => {
     await act(async () => { release.click(); await h.settle(); });
     assert.equal(h.blockerReleases.length, 1);
     assert.ok(!h.container.textContent?.includes("Private reply"));
-  } finally { await h.close(); }
-});
-
-test("an orphaned hold is visible without claiming the queue is paused", async () => {
-  const h = await fixture(new IDBFactory(), false);
-  try {
-    h.blockers([{ id: "a".repeat(64), kind: "orphaned_hold", since: 1, revision: 2, own: false, can_release: true }]);
-    await h.client.sync(h.target); await h.showReplies(session, []);
-    assert.match(h.container.textContent ?? "", /Refused edit hold; queue continues/);
-    assert.ok(button(h, "Release hold"));
   } finally { await h.close(); }
 });
 

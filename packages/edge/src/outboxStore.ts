@@ -61,7 +61,7 @@ interface ExtensionOutboxEntry extends ExtensionOutboxInput {
 }
 export interface QueueBlocker {
   readonly id: string;
-  readonly kind: "hold" | "orphaned_hold" | "unconfirmed";
+  readonly kind: "hold" | "unconfirmed";
   readonly target: OutboxTarget;
   readonly item: SharedOutboxItem;
   readonly since: number;
@@ -648,9 +648,10 @@ export class OutboxStore {
     const holds = this.#db.prepare(`SELECT items.*,targets.target,holds.blocker_id FROM outbox_hold_blockers AS holds
       JOIN outbox_items AS items ON items.scope=holds.scope AND items.id=holds.intent_id JOIN outbox_targets AS targets ON targets.scope=items.scope
       WHERE json_extract(targets.target,'$.machine')=? AND json_extract(targets.target,'$.sessionId')=?
-        AND json_extract(targets.target,'$.incarnation')=? AND json_extract(items.intent_json,'$.edit_hold') IS NOT NULL
+        AND json_extract(targets.target,'$.incarnation')=? AND json_extract(items.intent_json,'$.state')='queued'
+        AND json_extract(items.intent_json,'$.edit_hold') IS NOT NULL
       ORDER BY items.queue_position,items.sequence`).all(target.machine, target.sessionId, target.incarnation) as unknown as (ItemRow & { target: string; blocker_id: string })[];
-    return [...uncertain, ...holds.map(row => ({ id: row.blocker_id, kind: item(row).state === "refused" ? "orphaned_hold" as const : "hold" as const,
+    return [...uncertain, ...holds.map(row => ({ id: row.blocker_id, kind: "hold" as const,
       target: JSON.parse(row.target) as OutboxTarget, item: item(row), since: item(row).updated_at }))];
   }
   #acknowledgeUnknown(target: OutboxTarget, id: string, revision: number, actor: string): SharedOutboxItem {
@@ -669,7 +670,7 @@ export class OutboxStore {
       const blocker = this.queueBlockers(target).find(value => value.id === blockerId);
       if (!blocker) throw new OutboxError("outbox-intent-not-found", 404);
       if (blocker.target.principalId !== target.principalId && !privileged) throw new OutboxError("outbox-authorization-changed", 403);
-      if (blocker.kind === "hold" || blocker.kind === "orphaned_hold") {
+      if (blocker.kind === "hold") {
         const current = this.get(blocker.target, blocker.item.id);
         if (!current || current.revision !== revision || !current.edit_hold) throw new OutboxError("outbox-revision-conflict", 409);
         this.#db.prepare("INSERT INTO outbox_queue_acknowledgements(request_id,intent_id,principal_id,reason,acknowledged_at) VALUES(?,?,?,?,?)")

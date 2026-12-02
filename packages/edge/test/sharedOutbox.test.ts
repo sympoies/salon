@@ -216,6 +216,8 @@ test("unguarded delete of a replacement ignores obsolete unknown attempts but pr
   await f.admit();
   await f.until(async () => (await f.list()).items[0]?.state === "unknown");
   const original = (await f.list()).items[0]!.request_id;
+  assert.equal((await f.lifecycle("", "DELETE")).status, 409, "a live-incarnation unknown still blocks deletion");
+  assert.equal(f.state.deleteCalls, 0);
   const ownership = new AccessStore(f.statePath);
   ownership.claimSession({ principalId: "alice", machine: "fixture", sessionId: "session-a", incarnation: "replacement" });
   ownership.close();

@@ -102,7 +102,7 @@ test("unconfirmed reply blockers expose only authorized queue release in both th
           const snapshot = () => items;
           const client = {
             targets: session => [{ key: "sample", target: { incarnation: session.session_incarnation }, admissions: [], items }],
-            retainedEdits: () => [], blockerError: () => false, blockers: () => [{ id: "a".repeat(64), kind: outcome === "hold" || outcome === "orphaned_hold" ? outcome : "unconfirmed", since: 1, revision: 1, own: outcome === "checking", can_release: outcome !== "not_delivered" }], submittedProof: () => ({}), outgoingItems: row => row.items,
+            retainedEdits: () => [], blockerError: () => false, blockers: () => [{ id: "a".repeat(64), kind: outcome === "hold" ? "hold" : "unconfirmed", since: 1, revision: 1, own: outcome === "checking", can_release: outcome !== "not_delivered" }], submittedProof: () => ({}), outgoingItems: row => row.items,
             releaseBlocker: async (_session, _target, blocker) => { window.blockerReleases = (window.blockerReleases ?? 0) + 1; window.lastBlockerId = blocker.id; },
             isDismissed: () => false, unknownOutcome: () => outcome, resend: async () => {}, error: () => undefined, confirmSubmitted: async () => {}, canDismiss: () => false,
           };
@@ -149,12 +149,12 @@ test("unconfirmed reply blockers expose only authorized queue release in both th
         await page.evaluate(`document.body.innerHTML = ${JSON.stringify(markup)}`);
         await page.evaluate(code);
         await page.evaluate(`window.openUnknownReplyFixture("${view}", "${theme}")`);
-        for (const outcome of ["checking", "not_delivered", "hold", "orphaned_hold"] as const) {
+        for (const outcome of ["checking", "not_delivered", "hold"] as const) {
           const measured = await page.evaluate<Measurement>(`window.showOutcome("${outcome}")`);
-          assert.deepEqual(measured.buttons.map(button => button.label), outcome === "checking" ? ["Continue queue"] : outcome === "not_delivered" ? [] : ["Release hold"]);
+          assert.deepEqual(measured.buttons.map(button => button.label), outcome === "checking" ? ["Continue queue"] : outcome === "hold" ? ["Release hold"] : []);
           assert.ok(measured.buttons.every(button => button.bottom <= measured.composer && button.hit && button.wide),
             `${outcome}: the action is above the composer and hit-testable: ${JSON.stringify(measured)}`);
-          assert.match(measured.note, outcome === "hold" ? /edit hold has paused the queue/ : outcome === "orphaned_hold" ? /queue continues/ : /may already have arrived/);
+          assert.match(measured.note, outcome === "hold" ? /edit hold has paused the queue/ : /may already have arrived/);
           assert.equal(measured.status, outcome === "checking" ? "Delivery unconfirmed" : "");
           if (outcome !== "checking") assert.doesNotMatch(await page.evaluate<string>('document.body.textContent'), /Please summarize the open tasks/);
           if (outcome !== "not_delivered") {

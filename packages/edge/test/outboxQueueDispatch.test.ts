@@ -133,6 +133,18 @@ test("confirmed replacement persists obsolete attempt evidence across restart", 
   } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
 });
 
+test("a live-incarnation unknown still blocks unguarded deletion after replacement", () => {
+  const directory = mkdtempSync(join(tmpdir(), "outbox-live-unknown-delete-"));
+  const store = new OutboxStore(join(directory, "state.sqlite")), successor = { ...target, incarnation: "inc-b" };
+  try {
+    store.transfer(target, [{ id: "old", text: "Old", request_id: "old-request" }], "generation");
+    store.cancelUnconfirmed(target, true);
+    store.transfer(successor, [{ id: "current", text: "Current", request_id: "current-request" }], "generation");
+    assert.throws(() => store.beginLifecycle(target.machine, target.sessionId, null, "delete"), /outbox-pending-replies/);
+    assert.equal(store.uncertain(successor)[0]?.item.request_id, "current-request");
+  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
 test("a definitely refused busy attempt can be cancelled before its next claim", () => {
   const directory = mkdtempSync(join(tmpdir(), "outbox-cancel-busy-"));
   const store = new OutboxStore(join(directory, "state.sqlite"));
@@ -196,7 +208,7 @@ test("an owner can release another principal's hold and an orphaned hold stops b
     store.holdQueueItem(foreign, second.id, second.revision, "hold-token-2");
     store.orphanHold(store.held(foreign)[0]!);
     assert.equal(store.get(foreign, second.id)?.state, "refused");
-    assert.equal(store.queueBlockers(target).some(value => value.item.id === second.id), true);
+    assert.equal(store.queueBlockers(target).some(value => value.item.id === second.id), false);
     assert.equal(store.cancelQueueItem(foreign, held.id, store.get(foreign, held.id)!.revision, null).state, "cancelled");
     const lifecycle = store.beginLifecycle(target.machine, target.sessionId, target.incarnation, "archive");
     store.releaseLifecycle(lifecycle);
@@ -414,7 +426,7 @@ test("revoked hold becomes a visible refusal and cannot block another sender or 
     store.admit(target, "waiting", "Waiting", outboxCredentialGeneration(principal, machine));
     await dispatcher.tick();
     assert.equal(store.get(foreign, held.id)?.state, "refused");
-    assert.equal(store.queueBlockers(target)[0]?.kind, "orphaned_hold");
+    assert.equal(store.queueBlockers(target).length, 0, "a refused hold no longer appears as a queue blocker");
     assert.equal(store.candidate(target)?.item.id, "waiting");
     store.cancelQueueItem(target, "waiting", store.get(target, "waiting")!.revision, null);
     const lifecycle = store.beginLifecycle(target.machine, target.sessionId, target.incarnation, "archive");
@@ -781,7 +793,7 @@ test("cross-principal blockers expose no reply content and restrict audited rele
   const list = async (actor: string) => {
     const response = await call(actor, `/outbox-blockers?expected_session_incarnation=${target.incarnation}`);
     assert.equal(response.status, 200);
-    return (await response.json() as { data: { blockers: { id: string; kind: "hold" | "orphaned_hold" | "unconfirmed"; since: number; revision: number; own: boolean; can_release: boolean }[] } }).data.blockers;
+    return (await response.json() as { data: { blockers: { id: string; kind: "hold" | "unconfirmed"; since: number; revision: number; own: boolean; can_release: boolean }[] } }).data.blockers;
   };
   try {
     const transferred = await call("viewer-a", "/outbox-transfer", "POST", { expected_session_incarnation: target.incarnation,
