@@ -1,5 +1,6 @@
 import { strict as assert } from "node:assert";
 import { spawn } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, request, type IncomingMessage, type ServerResponse } from "node:http";
@@ -9,14 +10,16 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { PROMPT_CREATE_TIMEOUT_MS } from "@agent-console/shared/api";
 import { AccessStore } from "../src/accessStore.ts";
+import type { BoardView } from "../src/board/query.ts";
 import { MachinePreferencesStore } from "../src/machinePreferences.ts";
 import { createEdgeServer, type EdgeServerOptions } from "../src/server.ts";
 import { listenOnLoopback, makeEdgeConfig } from "./support.ts";
 
-// A daemon that lists its sessions and creates new ones, recording each create
-// body it receives.
-function daemon(operatorToken: string, sessions: Array<Record<string, unknown>>) {
+// A daemon that exposes its sessions and records create and relay requests.
+function daemon(machine: string, operatorToken: string, sessions: Array<Record<string, unknown>>) {
   const creates: Array<Record<string, unknown>> = [];
+  const received: Array<{ ingressToken: string | string[] | undefined; message: unknown }> = [];
+  const observedAt = new Date().toISOString();
   // `createFailure` makes a create keep its session but answer with an error
   // (`status`) or drop the connection (`"drop"`), as a create that outlives a
   // serve-side or edge-side budget does. `createNothing` fails without creating.
@@ -57,6 +60,38 @@ function daemon(operatorToken: string, sessions: Array<Record<string, unknown>>)
     }
     if (req.method === "GET" && req.url?.startsWith("/history/sessions")) {
       res.end(JSON.stringify({ ok: true, data: { sessions: history, truncated: false } }));
+      return;
+    }
+    if (req.method === "GET" && req.url?.startsWith("/board/closed/v1")) {
+      res.end(JSON.stringify({ ok: true, data: { board_closed: {
+        schema_version: "agent-session.board-closed.v1", record_schema: "agent-session.board-record.v1",
+        machine, entries: [], next_cursor: "ledger:0",
+      } } }));
+      return;
+    }
+    if (req.method === "GET" && req.url === "/board/v1") {
+      const records = sessions.filter(session => session.status === "running").map(session => ({
+        machine, session_id: session.id, session_incarnation: session.session_incarnation,
+        messaging_supported: session.coordination_available === true, provider: session.agent ?? "claude",
+        state: "live", runtime_status: session.status, created_at: observedAt, updated_at: observedAt,
+        repo_name: null, cwd: null, agent_profile: null, title: null, title_state: null, turn_state: null,
+        closed_at: null, close_reason: null, summary: null,
+      }));
+      res.end(JSON.stringify({ ok: true, data: { board: {
+        schema_version: "agent-session.board.v1", record_schema: "agent-session.board-record.v1",
+        machine, records, skipped_count: 0,
+      } } }));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/coordination/messages/receive/v1") {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      const message = JSON.parse(Buffer.concat(chunks).toString()) as { message_id: string; to: unknown };
+      received.push({ ingressToken: req.headers["x-agent-session-relay-token"], message });
+      res.end(JSON.stringify({
+        schema_version: "agent-session.remote-delivery.v1", state: "delivered", message_id: message.message_id,
+        recipient: message.to, persisted_at_epoch: Math.floor(Date.now() / 1000),
+      }));
       return;
     }
     if (req.method === "POST" && req.url === "/sessions") {
@@ -108,7 +143,7 @@ function daemon(operatorToken: string, sessions: Array<Record<string, unknown>>)
     res.writeHead(404);
     res.end(JSON.stringify({ ok: false, error: { code: "not-found", message: "not found" } }));
   });
-  return { server, creates, sessions, state, history, listCalls: () => listCalls, listStarted: () => listStarted };
+  return { server, creates, received, sessions, state, history, listCalls: () => listCalls, listStarted: () => listStarted };
 }
 
 async function fixture(options: EdgeServerOptions = {}, attestedCreate = false, successionStop = false, resumeMove = false) {
@@ -116,12 +151,12 @@ async function fixture(options: EdgeServerOptions = {}, attestedCreate = false, 
   const otherMachine = "cedar";
   const dir = mkdtempSync(join(tmpdir(), "owned-create-test-"));
   const db = join(dir, "access.sqlite");
-  const source = daemon("source-operator", [
+  const source = daemon("summit", "source-operator", [
     { id: "dispatcher", agent: "claude", status: "running", session_incarnation: "disp-inc", coordination_mode: "advisory", coordination_available: true, repo_name: "legacy-root" },
     { id: "unowned", agent: "claude", status: "running", session_incarnation: "unowned-inc" },
   ]);
-  const other = daemon("cedar-operator", []);
-  const viewerOnly = daemon("maple-operator", []);
+  const other = daemon("cedar", "cedar-operator", []);
+  const viewerOnly = daemon("maple", "maple-operator", []);
   const sourceAddr = await listenOnLoopback(source.server);
   const otherAddr = await listenOnLoopback(other.server);
   const viewerAddr = await listenOnLoopback(viewerOnly.server);
@@ -151,7 +186,7 @@ async function fixture(options: EdgeServerOptions = {}, attestedCreate = false, 
   const edge = createEdgeServer(config, edgeOptions);
   const { base } = await listenOnLoopback(edge);
   return {
-    base, source, other, viewerOnly, db, ownerToken, otherMachine, config, edgeOptions,
+    base, source, other, viewerOnly, dir, db, ownerToken, otherMachine, config, edgeOptions,
     cleanup: async () => {
       await Promise.all([edge, source.server, other.server, viewerOnly.server].map((server) => new Promise<void>((resolve) => {
         server.closeAllConnections();
@@ -212,15 +247,59 @@ async function listIds(base: string, token: string, machines: string): Promise<s
   return (await listSessions(base, token, machines)).map((session: any) => session.id);
 }
 
-test("a restarted edge recovers an authorized create whose response is held", { timeout: 10_000 }, async () => {
+type RelayIdentity = { machine: string; session_id: string; session_incarnation: string };
+
+async function boardView(base: string, token: string): Promise<BoardView> {
+  const response = await fetch(`${base}/api/board?machine=cedar&state=live`, { headers: { authorization: `Bearer ${token}` } });
+  const body = await response.json() as { data: { board: BoardView } };
+  assert.equal(response.status, 200, JSON.stringify(body));
+  return body.data.board;
+}
+
+async function assertPeer(base: string, token: string, from: RelayIdentity, peer: RelayIdentity) {
+  const query = new URLSearchParams({ source_session_id: from.session_id, source_incarnation: from.session_incarnation });
+  const response = await fetch(`${base}/api/coordination/peers/v1?${query}`, { headers: { authorization: `Bearer ${token}` } });
+  const body = await response.json() as { peers: Array<RelayIdentity & { messaging_supported: boolean }> };
+  assert.equal(response.status, 200, JSON.stringify(body));
+  assert.deepEqual(body.peers.filter(row => row.machine === peer.machine), [{
+    ...peer, runtime_status: "running", messaging_supported: true, messaging_unavailable_reason: null,
+  }]);
+}
+
+async function relayMessage(base: string, token: string, from: RelayIdentity, to: RelayIdentity, body: string, replyTo?: string) {
+  const now = Math.floor(Date.now() / 1000);
+  const message = {
+    schema_version: "agent-session.remote-message.v1", message_id: randomUUID(), from, to, body,
+    body_sha256: createHash("sha256").update(body).digest("hex"), created_at_epoch: now, expires_at_epoch: now + 60,
+    ...(replyTo ? { reply_to: replyTo, reply_depth: 1 } : { reply_depth: 0 }),
+  };
+  const response = await fetch(`${base}/api/coordination/relay/v1`, {
+    method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify(message),
+  });
+  const receipt = await response.json() as { message_id: string; recipient: RelayIdentity; state: string };
+  assert.equal(response.status, 200, JSON.stringify(receipt));
+  assert.equal(receipt.state, "delivered");
+  assert.equal(receipt.message_id, message.message_id);
+  assert.deepEqual(receipt.recipient, to);
+  return message;
+}
+
+test("a restarted edge recovers an authorized create for the owner's board, peers, and two-way messaging", { timeout: 10_000 }, async () => {
   const f = await fixture();
   let release!: () => void;
   f.other.state.createHold = new Promise<void>(resolve => { release = resolve; });
   f.other.state.echoLineage = true;
+  const config = {
+    ...f.config,
+    board: { dbPath: join(f.dir, "board.sqlite"), retention: "3d" as const },
+    principals: f.config.principals.map(principal => principal.id === "dana"
+      ? { ...principal, machines: [...principal.machines, "cedar"] } : principal),
+  };
   const script = `import { createEdgeServer } from './packages/edge/src/server.ts';
     const server = createEdgeServer(JSON.parse(process.argv[1]), { extensions: [{ id: 'legacy-fixture', legacyCoordinatorRepositories: ['legacy-root'] }] });
     server.listen(0, '127.0.0.1', () => console.log('READY ' + server.address().port));`;
-  const child = spawn(process.execPath, ['--conditions=source', '--input-type=module', '-e', script, JSON.stringify(f.config)],
+  const child = spawn(process.execPath, ['--conditions=source', '--input-type=module', '-e', script, JSON.stringify(config)],
     { cwd: join(import.meta.dirname, '../../..'), stdio: ['ignore', 'pipe', 'pipe'] });
   let restarted: ReturnType<typeof createEdgeServer> | undefined;
   let pending: Promise<unknown> | undefined;
@@ -239,11 +318,14 @@ test("a restarted edge recovers an authorized create whose response is held", { 
     await exited;
     f.other.sessions.push({ id: "lineage-only", status: "running", session_incarnation: "orphan-inc", lineage: childLineage });
     const existing = new AccessStore(f.db);
-    try { existing.claimSession({ principalId: "dana", machine: "cedar", sessionId: "already-owned", incarnation: "existing-inc" }); }
-    finally { existing.close(); }
+    try {
+      assert.equal(existing.sessionGrant("cedar", id), undefined);
+      assert.ok(existing.pendingSessionClaims().some(claim => claim.machine === "cedar" && claim.sessionId === id && claim.principalId === "tess"));
+      existing.claimSession({ principalId: "dana", machine: "cedar", sessionId: "already-owned", incarnation: "existing-inc" });
+    } finally { existing.close(); }
     f.other.sessions.push({ id: "already-owned", status: "running", session_incarnation: "other-inc", lineage: childLineage });
-    restarted = createEdgeServer(f.config, f.edgeOptions);
-    const restartedAddress = await listenOnLoopback(restarted);
+    restarted = createEdgeServer(config, f.edgeOptions);
+    const { base } = await listenOnLoopback(restarted);
     let grant;
     for (let n = 0; n < 100; n++) {
       const store = new AccessStore(f.db);
@@ -255,11 +337,26 @@ test("a restarted edge recovers an authorized create whose response is held", { 
     assert.equal(grant?.incarnation, `inc-${id}`);
     assert.equal(grant?.dispatcher?.machine, "summit");
     assert.equal(grant?.dispatcher?.sessionId, "dispatcher");
-    const peersResponse = await fetch(`${restartedAddress.base}/api/coordination/peers/v1?source_session_id=dispatcher&source_incarnation=disp-inc`,
-      { headers: { authorization: "Bearer source-relay" } });
-    assert.equal(peersResponse.status, 200);
-    const peers = await peersResponse.json() as { peers: Array<{ machine: string; session_id: string }> };
-    assert.ok(peers.peers.some(peer => peer.machine === "cedar" && peer.session_id === id));
+    let board = await boardView(base, f.ownerToken);
+    // The pre-crash snapshot may have been written before the child appeared.
+    for (let n = 0; n < 100 && !board.records.some(row => row.session_id === id); n++) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+      board = await boardView(base, f.ownerToken);
+    }
+    assert.deepEqual(board.records.map(row => [row.session_id, row.session_incarnation, row.console_owner, row.messaging_supported]),
+      [[id, `inc-${id}`, "tess", true]]);
+    const viewerBoard = await boardView(base, "browser-dana");
+    assert.deepEqual(viewerBoard.records.map(row => [row.session_id, row.console_owner]), [["already-owned", "dana"]]);
+
+    const parent = { machine: "summit", session_id: caller.source_session_id, session_incarnation: caller.source_incarnation };
+    const recovered = { machine: "cedar", session_id: id, session_incarnation: `inc-${id}` };
+    await assertPeer(base, "source-relay", parent, recovered);
+    await assertPeer(base, "cedar-relay", recovered, parent);
+
+    const outbound = await relayMessage(base, "source-relay", parent, recovered, "Work is ready to review.");
+    assert.deepEqual(f.other.received, [{ ingressToken: "cedar-ingress", message: outbound }]);
+    const reply = await relayMessage(base, "cedar-relay", recovered, parent, "Review received.", outbound.message_id);
+    assert.deepEqual(f.source.received, [{ ingressToken: "source-ingress", message: reply }]);
     const verify = new AccessStore(f.db);
     try {
       assert.equal(verify.sessionGrant("cedar", "lineage-only"), undefined);
@@ -271,7 +368,7 @@ test("a restarted edge recovers an authorized create whose response is held", { 
     child.kill('SIGKILL');
     release();
     await pending;
-    if (restarted) await new Promise<void>(resolve => { restarted!.closeAllConnections(); restarted!.close(() => resolve()); });
+    await restarted?.shutdown();
     await f.cleanup();
   }
 });
