@@ -245,7 +245,7 @@ test("TerminalPane keeps one terminal instance across font-size / readable-fit /
 
 test("TerminalPane re-fits on font-size / readable-fit change and focuses on autoFocus change without remounting", () => {
   assert.match(source, /\}, \[fontSize, readableFit\]\);/);
-  assert.match(source, /\}, \[autoFocus\]\);/);
+  assert.match(source, /\}, \[autoFocus, readOnly\]\);/);
   assert.match(source, /\}, \[resolvedRealtimeOutput\]\);/);
 });
 
@@ -414,7 +414,7 @@ test("TerminalPane captures paste before xterm can stop propagation", () => {
   const pasteBody = useTerminalClipboardSource.match(/const handlePaste = \(event: ClipboardEvent<HTMLDivElement>\) => \{[\s\S]*?\n  \};/);
 
   assert.ok(pasteBody, "handlePaste block should be present");
-  assert.match(source, /onPasteCapture=\{handlePaste\}/);
+  assert.match(source, /onPasteCapture=\{readOnly \? .*preventDefault\(\) : handlePaste\}/);
   assert.doesNotMatch(source, /onPaste=\{handlePaste\}/);
   assert.match(pasteBody[0], /filesFromTerminalClipboardData\(event\.clipboardData\)/);
   assert.match(pasteBody[0], /terminalPasteEventAction\(\{/);

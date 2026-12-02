@@ -2549,7 +2549,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             method:"POST",body,debug:daemonDebug(requestId),
           });
           if(body.request_id!==undefined)forwardPromptReceipt(res,result,{session_id:sessionId,session_incarnation:body.expected_session_incarnation,request_id:body.request_id});
-          else forwardFencedStructuredPromptDaemon(res,result,body.expected_session_incarnation);
+          else forwardFencedStructuredPromptDaemon(res, result, body.expected_session_incarnation, body.require_idle);
         });
         return;
       }

@@ -295,9 +295,10 @@ function safeSessionStatus(status: unknown): "running" | "stopped" | "unknown" {
   return "unknown";
 }
 
-function providerDisplayLabel(provider: unknown): "Codex" | "Claude" | undefined {
+function providerDisplayLabel(provider: unknown): string | undefined {
   if (provider === "codex") return "Codex";
   if (provider === "claude") return "Claude";
+  if (provider === "agy") return "Agy";
   return undefined;
 }
 

@@ -282,6 +282,15 @@ before(async () => {
       }));
       return;
     }
+    const refusal = req.url?.match(/^\/sessions\/guard-refused-([a-z-]+)\/prompt\/v2$/)?.[1];
+    if (req.method === "POST" && refusal) {
+      res.writeHead(409);
+      res.end(JSON.stringify({
+        ok: false,
+        error: { code: refusal, message: "private runtime details", details: { path: "/private/runtime" } },
+      }));
+      return;
+    }
     if (req.method === "POST" && req.url === "/sessions/prompt-error/prompt/v2") {
       res.writeHead(409);
       res.end(JSON.stringify({
@@ -1431,6 +1440,33 @@ test("fenced prompt route validates requests and projects daemon acknowledgement
     ok: false,
     error: { message: "provider prompt submission failed" },
   });
+});
+
+test("idle-guarded prompts preserve typed refusals and redact daemon details", async () => {
+  daemonRequests.length = 0;
+  const prompt = { text: "hello", expected_session_incarnation: "launch-expected", require_idle: true };
+  const refusals = {
+    "agent-blocked": "The agent is waiting for input.",
+    busy: "The session is busy. Wait until it is idle to send the reply.",
+    "send-native-command-unsupported": "This session cannot run provider slash commands as replies.",
+    "session-incarnation-conflict": "The session changed. Refresh before sending a reply.",
+    "structured-prompt-unavailable": "The runtime cannot safely submit a reply to this session.",
+  };
+  for (const [code, message] of Object.entries(refusals)) {
+    const id = `guard-refused-${code}`;
+    const response = await request({
+      method: "POST",
+      path: `/api/sessions/maple/${id}/prompt/v2`,
+      ...jsonBody(prompt),
+    }, authHeaders({ origin: base }));
+    assert.equal(response.status, 409);
+    assert.deepEqual(await bodyOf(response), { ok: false, error: { code, message } });
+
+    const forwarded = daemonRequests.filter(entry => entry.url === `/sessions/${id}/prompt/v2`);
+    assert.equal(forwarded.length, 1);
+    assert.equal(forwarded[0]?.method, "POST");
+    assert.deepEqual(JSON.parse(forwarded[0]!.body.toString()), prompt);
+  }
 });
 
 test("Codex account create and switch require sanitized matching bound confirmation", async () => {

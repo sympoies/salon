@@ -32,6 +32,8 @@ import type {
 } from "@agent-console/shared/api";
 import {
   ACCOUNT_PROVIDER_LABELS,
+  isAgentProvider,
+  isResumeProvider,
   ACCOUNT_SWITCH_TIMEOUT_MS,
   SESSION_LIST_REVISION_HEADER,
   CLAUDE_LIMIT_RESET_OUTCOMES,
@@ -615,9 +617,7 @@ function normalizeHistorySession(value: unknown, machine: string): HistorySessio
   const raw = value as Record<string, unknown>;
   const id = boundedString(raw.id, 80);
   const providerSessionId = boundedString(raw.provider_session_id, 256);
-  const provider = raw.provider === "codex" || raw.provider === "claude"
-    ? raw.provider
-    : undefined;
+  const provider = isAgentProvider(raw.provider) ? raw.provider : undefined;
   const cwd = boundedString(raw.cwd, 4096);
   const createdAt = boundedString(raw.created_at, 64);
   const updatedAt = boundedString(raw.updated_at, 64);
@@ -650,7 +650,7 @@ function normalizeHistorySession(value: unknown, machine: string): HistorySessio
     updated_at: updatedAt,
     ...(boundedString(raw.archived_at, 64) ? { archived_at: raw.archived_at as string } : {}),
     ...(boundedString(raw.starred_at, 64) ? { starred_at: raw.starred_at as string } : {}),
-    resumable: raw.resumable === true,
+    resumable: isResumeProvider(provider) && raw.resumable === true,
     ...(dispatchedBy ? { dispatched_by: dispatchedBy } : {}),
     ...(coordinatorTree ? { coordinator_tree: coordinatorTree } : {}),
   };
@@ -1812,14 +1812,16 @@ async function submitSessionPromptRequest(
     if (receipt.outcome === "refused" && !result.ok) return {ok:false, receipt, error:receipt.code === "busy" ? "The session is busy. This reply remains queued." : `The queued reply was refused (${receipt.code}).`};
     return {ok:false, outcomeUnknown:true, ...(receipt.outcome === "unknown" ? {receipt} : {}), error:"Queued reply delivery is unknown. Check its receipt before retrying."};
   }
+  const code = (response.body as { error?: { code?: unknown } } | undefined)?.error?.code;
   if (response.status === 409 && expectedSessionIncarnation !== undefined
-    && (response.body as { error?: { code?: unknown } } | undefined)?.error?.code === "structured-prompt-unavailable") {
+    && body.require_idle !== true && code === "structured-prompt-unavailable") {
     return { ok: false, code: "structured-prompt-unavailable", error: STRUCTURED_PROMPT_UNAVAILABLE_MESSAGE };
   }
   if (response.status < 200 || response.status >= 300) {
+    const refusal = body.require_idle === true && typeof code === "string" ? { ...result, code } : result;
     return response.status >= 500 && response.status !== 501
-      ? { ...result, outcomeUnknown: true }
-      : result;
+      ? { ...refusal, outcomeUnknown: true }
+      : refusal;
   }
   if (!result.ok && !response.malformed) {
     return result;

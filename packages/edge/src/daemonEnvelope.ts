@@ -7,6 +7,8 @@ import type { DaemonResult } from "./upstream.ts";
 import { normalizeSessionTitleState } from "@agent-console/shared/title";
 import {
   ACCOUNT_PROVIDER_LABELS,
+  isAgentProvider,
+  isResumeProvider,
   ACCOUNT_PROVIDERS,
   confirmsAccountSwitch,
   confirmsCreatedAccountBinding,
@@ -346,9 +348,7 @@ function projectHistorySession(value: unknown): Record<string, unknown> | null {
   const raw = value as Record<string, unknown>;
   const id = boundedHistoryString(raw.id, 80);
   const providerSessionId = boundedHistoryString(raw.provider_session_id, 256);
-  const provider = raw.provider === "codex" || raw.provider === "claude"
-    ? raw.provider
-    : undefined;
+  const provider = isAgentProvider(raw.provider) ? raw.provider : undefined;
   const cwd = boundedHistoryString(raw.cwd, 4096);
   const createdAt = boundedHistoryString(raw.created_at, 64);
   const updatedAt = boundedHistoryString(raw.updated_at, 64);
@@ -360,7 +360,7 @@ function projectHistorySession(value: unknown): Record<string, unknown> | null {
     cwd,
     created_at: createdAt,
     updated_at: updatedAt,
-    resumable: raw.resumable === true,
+    resumable: isResumeProvider(provider) && raw.resumable === true,
   };
   const agentProfile = normalizeAgentLaunchProfileId(raw.agent_profile);
   if (agentProfile) projected.agent_profile = agentProfile;
@@ -641,10 +641,23 @@ export function forwardSessionDeleteDaemon(res: ServerResponse, r: DaemonResult,
   sendJson(res, r.status, { ok: true, data: { deleted } });
 }
 
+const IDLE_PROMPT_REFUSALS = new Map([
+  ["agent-blocked", "The agent is waiting for input."],
+  ["busy", "The session is busy. Wait until it is idle to send the reply."],
+  ["composer-not-empty", "The session already has pending input."],
+  ["composer-unobservable", "The runtime cannot confirm the session is ready for input."],
+  ["send-native-command-unsupported", "This session cannot run provider slash commands as replies."],
+  ["session-incarnation-conflict", "The session changed. Refresh before sending a reply."],
+  ["session-terminal-input-read-only", "The runtime refused the reply because terminal input is read-only."],
+  ["structured-prompt-unavailable", "The runtime cannot safely submit a reply to this session."],
+  ["structured-prompt-unsupported", "The runtime does not support structured replies for this session."],
+]);
+
 export function forwardFencedStructuredPromptDaemon(
   res: ServerResponse,
   r: DaemonResult,
   expectedSessionIncarnation: string,
+  requireIdle = false,
 ): void {
   const ok2xx = r.status >= 200 && r.status < 300;
   const body = r.body as {
@@ -654,12 +667,13 @@ export function forwardFencedStructuredPromptDaemon(
   } | undefined;
   if (!ok2xx || body?.ok === false) {
     const code = body?.error?.code;
-    const publicCode = code === "composer-unobservable" || code === "structured-prompt-unavailable" ? code : undefined;
+    const guardedRefusal = requireIdle && typeof code === "string" ? IDLE_PROMPT_REFUSALS.get(code) : undefined;
+    const publicCode = guardedRefusal || code === "composer-unobservable" || code === "structured-prompt-unavailable" ? code : undefined;
     const observation = code === "composer-unobservable" ? normalizePromptObservation(body?.error?.details?.observation) : undefined;
     sendJson(res, ok2xx ? 502 : r.status, {
       ok: false,
       error: {
-        message: "provider prompt submission failed",
+        message: guardedRefusal ?? "provider prompt submission failed",
         ...(publicCode ? { code: publicCode } : {}),
         ...(observation ? { details: { observation } } : {}),
       },

@@ -663,3 +663,9 @@ test("agy is a recognized provider without account-provider capabilities", async
   }
   assert.equal(normalizeAgentLaunchProfiles([{ id: "agy", label: "Agy", agent: "agy" }])[0]?.agent, "agy");
 });
+
+test("public session records preserve the announced read-only terminal mode", () => {
+  const session = { agent: "agy", terminal: "attachable", terminal_input: "read_only" };
+  assert.deepEqual(projectPublicAgentSession(session), session);
+  assert.deepEqual(projectPublicAgentSession({ terminal_input: { raw: "private" } }), {});
+});

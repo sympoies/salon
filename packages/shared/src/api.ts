@@ -544,6 +544,8 @@ export function projectPublicAgentSession(value: unknown): Record<string, unknow
   for (const field of ["resumable", "title_state_supported"] as const) {
     if (typeof raw[field] === "boolean") out[field] = raw[field];
   }
+  if (raw.terminal === "attachable") out.terminal = raw.terminal;
+  if (raw.terminal_input === "read_only") out.terminal_input = raw.terminal_input;
   if (raw.title_mode === "auto" || raw.title_mode === "pinned") out.title_mode = raw.title_mode;
   if (Number.isSafeInteger(raw.display_revision) && Number(raw.display_revision) >= 0) out.display_revision = Number(raw.display_revision);
   if (Number.isSafeInteger(raw.title_revision) && Number(raw.title_revision) >= 0) {
