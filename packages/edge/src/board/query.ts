@@ -129,7 +129,7 @@ export interface BoardViewContext {
   // Records the reader may see; applied before the record limit and to the
   // rows the lineage.v1 annotations count.
   readonly include?: (record: Pick<BoardRecord, "machine" | "session_id">) => boolean;
-  readonly rootVisible?: (root: NonNullable<BoardRecord["lineage"]>["root"]) => boolean;
+  readonly rootVisible?: (root: Pick<BoardRecord, "machine" | "session_id">) => boolean;
   // Machines registered for cross-host messaging. A record reports
   // `messaging_supported` only when its daemon says so and the edge could relay
   // to it, which is the `agent-session.remote-peers.v1` meaning.
@@ -206,18 +206,38 @@ export function buildBoardView(context: BoardViewContext, query: BoardQuery): Bo
   const effectiveSinceMs = context.nowMs - windowMs;
   const names = [...context.machines].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const machines = context.store.machineStatuses(names, context.nowMs);
+  const metadata = {
+    schema_version: BOARD_VIEW_SCHEMA,
+    record_schema: BOARD_RECORD_SCHEMA,
+    extensions: BOARD_EXTENSIONS,
+    generated_at: new Date(context.nowMs).toISOString(),
+    retention: context.retention,
+    effective_since: new Date(effectiveSinceMs).toISOString(),
+    since_capped: requested > retentionMs,
+    machines,
+  } as const;
+  const { rootVisible } = context;
+  const { root } = query;
+  // Resolve the service grant for each machine before reading any board rows.
+  // The root's machine can differ from a descendant's selected machine.
+  const rootMachines = root !== null && rootVisible
+    ? names.filter(machine => rootVisible({ machine, session_id: root }))
+    : undefined;
+  if (rootMachines?.length === 0) return { ...metadata, records: [], truncated: false };
+
   const availableMachines = machines.filter((machine) => machine.available).map((machine) => machine.machine);
   const rows = context.store.queryRows({
     states: query.state === "all" ? ["live", "stopped", "closed"] : [query.state],
     sinceMs: effectiveSinceMs,
     repo: query.repo,
     machine: query.machine,
-    root: query.root,
+    root,
+    rootMachines,
     availableMachines,
     configuredMachines: names,
     limit: MAX_RECORDS + 1,
-    ...((context.include || context.rootVisible || query.machines) ? { include: (row: BoardRecord) =>
-      (context.include?.(row) ?? true) && (!query.root || row.session_id === query.root || !context.rootVisible || (row.lineage?.root != null && context.rootVisible(row.lineage.root))) && (query.machines?.includes(row.machine) ?? true) } : {}),
+    ...((context.include || query.machines) ? { include: (row: BoardRecord) =>
+      (context.include?.(row) ?? true) && (query.machines?.includes(row.machine) ?? true) } : {}),
   });
   const include = context.include ?? (() => true);
   const treeRows = context.store.treeRows({
@@ -274,14 +294,7 @@ export function buildBoardView(context: BoardViewContext, query: BoardQuery): Bo
     }
   }
   return {
-    schema_version: BOARD_VIEW_SCHEMA,
-    record_schema: BOARD_RECORD_SCHEMA,
-    extensions: BOARD_EXTENSIONS,
-    generated_at: new Date(context.nowMs).toISOString(),
-    retention: context.retention,
-    effective_since: new Date(effectiveSinceMs).toISOString(),
-    since_capped: requested > retentionMs,
-    machines,
+    ...metadata,
     records,
     ...(contextRecords.length > 0 || contextTruncated ? { context_records: contextRecords, context_truncated: contextTruncated } : {}),
     truncated: rows.length > MAX_RECORDS,

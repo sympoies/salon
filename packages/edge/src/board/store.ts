@@ -303,6 +303,8 @@ export class BoardStore {
     readonly machine: string | null;
     // lineage.v1: the root itself and every record whose lineage names it.
     readonly root?: string | null;
+    // When scoped, each matching root reference must be on a granted machine.
+    readonly rootMachines?: readonly string[];
     readonly availableMachines: readonly string[];
     readonly configuredMachines: readonly string[];
     readonly limit: number;
@@ -310,12 +312,18 @@ export class BoardStore {
     // toward it.
     readonly include?: (record: BoardRecord) => boolean;
   }): BoardRecord[] {
+    const root = query.root ?? null;
+    const rootMachines = query.rootMachines === undefined ? null : JSON.stringify(query.rootMachines);
+    const rootFilter = rootMachines === null
+      ? "(? IS NULL OR session_id = ? OR root_session_id = ?)"
+      : `((session_id = ? AND machine IN (SELECT value FROM json_each(?)))
+          OR (root_session_id = ? AND root_machine IN (SELECT value FROM json_each(?))))`;
     const statement = this.#db.prepare(`
       SELECT record_json FROM board_record
       WHERE state IN (SELECT value FROM json_each(?))
         AND (? IS NULL OR repo_name = ?)
         AND (? IS NULL OR machine = ?)
-        AND (? IS NULL OR session_id = ? OR root_session_id = ?)
+        AND ${rootFilter}
         AND (
           (state = 'live' AND machine IN (SELECT value FROM json_each(?)))
           OR (state = 'stopped' AND updated_ms >= ? AND machine IN (SELECT value FROM json_each(?)))
@@ -331,7 +339,7 @@ export class BoardStore {
       JSON.stringify(query.states),
       query.repo, query.repo,
       query.machine, query.machine,
-      query.root ?? null, query.root ?? null, query.root ?? null,
+      ...(rootMachines === null ? [root, root, root] : [root, rootMachines, root, rootMachines]),
       JSON.stringify(query.availableMachines),
       query.sinceMs, JSON.stringify(query.availableMachines),
       query.sinceMs, JSON.stringify(query.configuredMachines),

@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import { AccessStore } from "../src/accessStore.ts";
+import { buildBoardView, parseBoardQuery } from "../src/board/query.ts";
 import type { BoardRecord } from "../src/board/record.ts";
 import { BoardStore } from "../src/board/store.ts";
 import type { EdgeConfig } from "../src/config.ts";
@@ -614,6 +615,41 @@ test("service board excludes inactive and ungranted machines and unowned records
   }
 });
 
+test("service board root filtering does equal grant work for inaccessible and unknown roots", async (t) => {
+  for (const size of [1, 128]) {
+    await t.test(`${size} visible descendants`, () => {
+      const store = new BoardStore(":memory:");
+      try {
+        const machine = "host-a";
+        const descendants = Array.from({ length: size }, (_, index) => {
+          const id = `child-${index}`;
+          return row(machine, id, { lineage: treeLineage(id, "hidden-root", "hidden-root", 1) });
+        });
+        store.applySnapshot(machine, [row(machine, "hidden-root"), ...descendants], true, NOW);
+        const grantedIds = new Set(descendants.map(record => record.session_id));
+        const grantChecks = (root: string): number => {
+          let checks = 0;
+          const permitted = (record: Pick<BoardRecord, "machine" | "session_id">): boolean => {
+            checks++;
+            return record.machine === machine && grantedIds.has(record.session_id);
+          };
+          const view = buildBoardView({
+            store, retention: "3d", machines: [machine], nowMs: NOW, messagingMachines: new Set(),
+            include: permitted, rootVisible: permitted,
+          }, parseBoardQuery(new URLSearchParams({ root })));
+          assert.deepEqual(view.records, []);
+          return checks;
+        };
+        const unknownChecks = grantChecks("unknown-root");
+        assert.equal(grantChecks("hidden-root"), unknownChecks);
+        assert.equal(unknownChecks, 1, "only the granted machine needs a root lookup");
+      } finally {
+        store.close();
+      }
+    });
+  }
+});
+
 test("service board redacts lineage references outside the grant", async () => {
   const seed = (store: BoardStore) => store.applySnapshot("host-a", [
     row("host-a", "a-live", { lineage: { ...treeLineage("a-live", "a-newer", "a-newer", 1), effective_parent: ref("b-live", "host-b") } }),
@@ -639,7 +675,47 @@ test("service board redacts lineage references outside the grant", async () => {
       const result = await fetch(`${f.base}/api/coordination/board/service/v1?source_service_id=reader&source_service_generation=1&root=${root}`, { headers: { authorization: "Bearer host-a-relay-token" } });
       return { status: result.status, body: await result.json() };
     };
-    assert.deepEqual(await filtered("unowned"), await filtered("unknown"));
+    const inaccessible = await filtered("unowned");
+    const unknown = await filtered("unknown");
+    for (const result of [inaccessible, unknown]) {
+      assert.equal(result.status, 200);
+      assert.deepEqual(result.body.records, []);
+    }
+    assert.deepEqual(inaccessible, unknown);
+    const visible = await filtered("a-newer");
+    assert.equal(visible.status, 200);
+    assert.deepEqual(keys(visible.body).sort(), ["host-a/a-live", "host-a/a-newer"]);
   } finally { await f.cleanup(); }
+  }
+});
+
+test("service board root filtering distinguishes identical session IDs by machine", async () => {
+  const seed = (store: BoardStore) => {
+    store.applySnapshot("host-a", [row("host-a", "b-live")], true, NOW);
+    store.applySnapshot("host-b", [
+      row("host-b", "b-live"),
+      row("host-b", "visible-child", { lineage: treeLineage("visible-child", "b-live", "b-live", 1) }),
+      row("host-b", "hidden-root-child", {
+        lineage: { ...treeLineage("hidden-root-child", "b-live", "b-live", 1, "host-b"), root: ref("b-live", "host-b") },
+      }),
+    ], true, NOW);
+  };
+  const f = await fixture({
+    seed, serviceGrant: true, serviceOwners: ["tess"],
+    ownerSessions: [["host-a", "b-live"], ["host-b", "visible-child"], ["host-b", "hidden-root-child"]],
+  });
+  try {
+    const read = async (filter = "") => {
+      const response = await fetch(`${f.base}/api/coordination/board/service/v1?source_service_id=reader&source_service_generation=1${filter}`, {
+        headers: { authorization: "Bearer host-a-relay-token" },
+      });
+      assert.equal(response.status, 200);
+      return keys(await response.json() as View).sort();
+    };
+    assert.ok((await read()).includes("host-b/hidden-root-child"), "the child of the ungranted root is itself granted");
+    assert.deepEqual(await read("&root=b-live"), ["host-a/b-live", "host-b/visible-child"]);
+    assert.deepEqual(await read("&root=b-live&machine=host-b"), ["host-b/visible-child"]);
+  } finally {
+    await f.cleanup();
   }
 });
