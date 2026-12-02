@@ -2,7 +2,7 @@ import { normalizeSavedDraft, normalizeSavedDraftInventory, type SavedDraft } fr
 import { normalizeConversationImages, normalizeConversationFiles, sanitizeAttachmentName } from "@agent-console/shared/conversation-images";
 import { normalizeHistoryRowClass, normalizeHistoryCompaction, normalizeHistoryToolParts, normalizeMailboxEvent, parseSessionNotice } from "@agent-console/shared";
 import { getPrincipalStorageNamespace } from "./storage.ts";
-import { validStoredOutboxText, SHARED_OUTBOX_MAX_HOLDS, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot, type SharedQueueBlocker } from "@agent-console/shared/shared-outbox";
+import { validStoredOutboxText, SHARED_OUTBOX_MAX_HOLDS, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot, type SharedQueueBlocker, type SharedQueueRetirement, type SharedQueueStatus } from "@agent-console/shared/shared-outbox";
 import { isPromptRequestId, normalizePromptReceipt, normalizePromptRequestBinding, type PromptReceipt } from "@agent-console/shared/prompt-receipt";
 import { notePromptDelivery, STRUCTURED_PROMPT_UNAVAILABLE_MESSAGE } from "./promptDelivery.ts";
 import { normalizeSessionModelSettings } from "@agent-console/shared/session-model";
@@ -2417,7 +2417,7 @@ function sharedItem(value: unknown, target: SharedOutboxTarget, intent?: string)
     state: raw.state as SharedOutboxItem["state"], revision: raw.revision, created_at: raw.created_at, updated_at: raw.updated_at,
     request_id: raw.request_id as string | null, receipt, edit_hold: raw.edit_hold as string | null, error_code: raw.error_code as string | null };
 }
-async function sharedOutboxRequest(target: SharedOutboxTarget, method: "GET" | "PUT" | "PATCH" | "POST", intent?: string, body?: unknown,
+async function sharedOutboxRequest(target: SharedOutboxTarget, method: "GET" | "PUT" | "PATCH" | "POST" | "DELETE", intent?: string, body?: unknown,
   resource: "outbox" | "blockers" = "outbox"): Promise<Record<string, unknown>> {
   const generation = nativeConnectionConfigGeneration();
   // Capture before native transport loading or any other await. A shared cookie
@@ -2473,24 +2473,40 @@ export async function transferSharedOutbox(target: SharedOutboxTarget,
   if (raw.transferred !== items.length) throw new SharedOutboxRequestError(0, "outbox-response-unconfirmed");
 }
 
-export async function readQueueBlockers(target: SharedOutboxTarget): Promise<readonly SharedQueueBlocker[]> {
+export async function readQueueStatus(target: SharedOutboxTarget): Promise<SharedQueueStatus> {
   const raw = await sharedOutboxRequest(target, "GET", undefined, undefined, "blockers");
-  if (!Array.isArray(raw.blockers)) throw new SharedOutboxRequestError(0, "outbox-response-unconfirmed");
+  if (!Array.isArray(raw.blockers) || !Array.isArray(raw.retirements)) throw new SharedOutboxRequestError(0, "outbox-response-unconfirmed");
+  const reference = (value: unknown) => {
+    const item = sharedObject(value);
+    if (!item || typeof item.id !== "string" || !/^[a-f0-9]{64}$/.test(item.id) || !sharedRevision(item.since)
+      || !sharedRevision(item.revision) || item.revision < 1 || typeof item.own !== "boolean") return null;
+    return { id: item.id, since: item.since, revision: item.revision, own: item.own };
+  };
   const blockers = raw.blockers.map(value => {
     const item = sharedObject(value);
-    if (!item || typeof item.id !== "string" || !/^[a-f0-9]{64}$/.test(item.id) || (item.kind !== "hold" && item.kind !== "unconfirmed") || !sharedRevision(item.since)
-      || !sharedRevision(item.revision) || item.revision < 1 || typeof item.own !== "boolean" || typeof item.can_release !== "boolean"
+    const entry = reference(value);
+    if (!item || !entry || (item.kind !== "hold" && item.kind !== "unconfirmed") || typeof item.can_release !== "boolean"
       || Object.keys(item).some(key => !["id", "kind", "since", "revision", "own", "can_release"].includes(key))) return null;
-    return { id: item.id, kind: item.kind, since: item.since, revision: item.revision, own: item.own, can_release: item.can_release };
+    return { ...entry, kind: item.kind, can_release: item.can_release };
   });
-  if (blockers.some(item => !item) || new Set(blockers.map(item => item?.id)).size !== blockers.length)
+  const retirements = raw.retirements.map(value => {
+    const item = sharedObject(value);
+    return item && Object.keys(item).length === 4 ? reference(value) : null;
+  });
+  const entries = [...blockers, ...retirements];
+  if (entries.some(item => !item) || new Set(entries.map(item => item?.id)).size !== entries.length)
     throw new SharedOutboxRequestError(0, "outbox-response-unconfirmed");
-  return blockers as SharedQueueBlocker[];
+  return { blockers: blockers as SharedQueueBlocker[], retirements: retirements as SharedQueueRetirement[] };
 }
 export async function releaseQueueBlocker(target: SharedOutboxTarget, blocker: SharedQueueBlocker): Promise<void> {
   const raw = await sharedOutboxRequest(target, "POST", blocker.id,
     { expected_session_incarnation: target.incarnation, base_revision: blocker.revision }, "blockers");
   if (raw.released !== true) throw new SharedOutboxRequestError(0, "outbox-response-unconfirmed");
+}
+export async function retireQueueAttempt(target: SharedOutboxTarget, attempt: SharedQueueRetirement): Promise<void> {
+  const raw = await sharedOutboxRequest(target, "DELETE", attempt.id,
+    { expected_session_incarnation: target.incarnation, base_revision: attempt.revision }, "blockers");
+  if (raw.retired !== true) throw new SharedOutboxRequestError(0, "outbox-response-unconfirmed");
 }
 
 /** Authenticated transport for statically registered distribution extensions. */

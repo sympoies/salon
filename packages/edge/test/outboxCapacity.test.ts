@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import { SHARED_OUTBOX_MAX_ITEMS } from "@agent-console/shared/shared-outbox";
 import { OutboxStore } from "../src/outboxStore.ts";
 
@@ -43,17 +44,27 @@ test("a long session keeps accepting replies once old submitted replies fill the
 
 test("a late retry of a pruned submitted intent is recognised and never dispatched again", () => {
   const directory = mkdtempSync(join(tmpdir(), "console-outbox-capacity-"));
-  const store = new OutboxStore(join(directory, "state.sqlite"));
+  const path = join(directory, "state.sqlite");
+  let store = new OutboxStore(path);
   try {
     store.admit(target, "late", "Sent once", "credentials"); settle(store, "submitted");
+    const receipt = store.get(target, "late")!.receipt!;
     for (let index = 0; store.get(target, "late"); index++) {
       store.admit(target, `sent-${index}`, `Message ${index}`, "credentials"); settle(store, "submitted");
     }
-    const retry = store.admit(target, "late", "Sent once", "credentials");
-    assert.equal(retry.created, false, "the pruned intent was already submitted");
-    assert.equal(retry.item.state, "submitted");
-    assert.equal(store.candidate(target), undefined, "nothing may be dispatched again");
+    store.close();
+    store = new OutboxStore(path);
+    const db = new DatabaseSync(path);
+    try {
+      const retained = db.prepare("SELECT value FROM outbox_terminal_admissions WHERE id='late'").get() as { value: string };
+      assert.equal(Object.hasOwn(JSON.parse(retained.value), "text"), false, "pruned delivery retains no text after restart");
+      assert.deepEqual(JSON.parse(retained.value).receipt, receipt);
+    } finally { db.close(); }
+    assert.equal(store.intentForRequest(target, receipt.request_id), "late");
+    assert.throws(() => store.admit(target, "late", "Sent once", "credentials"), /outbox-admission-replay-pruned/);
     assert.throws(() => store.admit(target, "late", "Different text", "credentials"), /outbox-intent-conflict/);
+    store.transfer(target, [{ id: "late", text: "Sent once", request_id: receipt.request_id }], "credentials");
+    assert.equal(store.candidate(target), undefined, "neither PUT nor transfer can dispatch the old reply again");
   } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
 });
 
@@ -91,3 +102,52 @@ for (const refusal of ["before-dispatch", "receipt"] as const) {
     } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
   });
 }
+
+test("retire-and-repeat stays within the sender and store row limits", () => {
+  const directory = mkdtempSync(join(tmpdir(), "outbox-retirement-capacity-"));
+  const path = join(directory, "state.sqlite");
+  let store = new OutboxStore(path);
+  const transfer = (scope: typeof target, prefix: string, count: number) => {
+    store.transfer(scope, Array.from({ length: count }, (_, index) => ({
+      id: `${prefix}-${index}`, text: "Historical reply", request_id: `${prefix}-request-${index}`,
+    })), "credentials");
+  };
+  const retireAll = (sender: typeof target) => {
+    for (const entry of store.queueRetirements(sender, false))
+      store.retireAttempt(sender, entry.id, entry.revision, false);
+  };
+  try {
+    // The same principal can fill the legacy share, empty it, and try again on other sessions.
+    transfer(target, "first", 2_499);
+    store.cancelUnconfirmed(target, true);
+    retireAll(target);
+    const successor = { ...target, sessionId: "next-session", incarnation: "inc-b" };
+    transfer(successor, "again", 2);
+    store.cancelUnconfirmed(successor, true);
+    const [allowed, excess] = store.queueRetirements(successor, false);
+    store.retireAttempt(successor, allowed!.id, allowed!.revision, false);
+    store.close();
+    store = new OutboxStore(path);
+    assert.throws(() => store.retireAttempt(successor, excess!.id, excess!.revision, false), /outbox-retirement-capacity/);
+    assert.equal(store.get(successor, "again-1")?.text, "Historical reply", "a refused retirement preserves the live item");
+    assert.equal(store.get(successor, "again-0"), undefined);
+    assert.equal(store.intentForRequest(successor, "again-request-0"), "again-0");
+    assert.throws(() => store.admit(successor, "again-0", "Historical reply", "credentials"), /outbox-admission-replay-pruned/);
+    store.transfer(successor, [{ id: "again-0", text: "Historical reply", request_id: "again-request-0" }], "credentials");
+    assert.equal(store.candidate(successor), undefined);
+
+    const other = { ...target, principalId: "another" };
+    transfer(other, "other", 2_500);
+    store.cancelUnconfirmed(other, true);
+    retireAll(other);
+    const third = { ...target, principalId: "third" };
+    transfer(third, "third", 2_500);
+    store.cancelUnconfirmed(third, true);
+    const remaining = store.queueRetirements(third, false)[0]!;
+    assert.throws(() => store.retireAttempt(third, remaining.id, remaining.revision, false), /outbox-retirement-capacity/);
+    const fourth = { ...target, principalId: "fourth" };
+    transfer(fourth, "fourth", 2_499);
+    const newSender = { ...target, principalId: "new-sender" };
+    assert.throws(() => store.admit(newSender, "over-store-limit", "Unsent reply", "credentials"), /outbox-capacity/);
+  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+});

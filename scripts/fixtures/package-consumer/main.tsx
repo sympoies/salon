@@ -71,7 +71,7 @@ if (new URLSearchParams(location.search).has("reorder-fixture")) {
     } }), { headers: { "content-type": "text/event-stream" } });
     let data: unknown;
     if (url.pathname.endsWith("/outbox")) { outboxReads++; data = { revision: 1, items: [item], compose_holds: [] }; }
-    else if (url.pathname.endsWith("/outbox-blockers")) data = { blockers: [] };
+    else if (url.pathname.endsWith("/outbox-blockers")) data = { blockers: [], retirements: [] };
     else if (url.pathname.endsWith("/messages")) { historyReads++; data = { messages }; }
     else if (url.pathname === "/api/history/sessions") data = { sessions: [{ id: "fixture-history", machine: "fixture",
       provider: "codex", provider_session_id: "fixture-thread", title: "Conversation fixture", cwd: "/workspace",

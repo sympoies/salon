@@ -80,6 +80,7 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
   const rows = client.targets(session);
   const queueTarget = usesSharedOutbox(session) ? sharedOutboxTarget(session) : undefined;
   const blockers = queueTarget ? client.blockers(queueTarget) : [];
+  const retirements = queueTarget ? client.retirements(queueTarget) : [];
   const blockerError = queueTarget ? client.blockerError(queueTarget) : false;
   const retainedEdits = client.retainedEdits(session);
   const section = useRef<HTMLElement>(null);
@@ -148,7 +149,7 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
       viewport.removeEventListener("scroll", onScroll);
     };
   }, [count, newestRefused]);
-  if (!usesSharedOutbox(session) || (count === 0 && blockers.length === 0 && !blockerError && retainedEdits.length === 0 && rows.every(row => !client.error(row.target)))) return null;
+  if (!usesSharedOutbox(session) || (count === 0 && blockers.length === 0 && retirements.length === 0 && !blockerError && retainedEdits.length === 0 && rows.every(row => !client.error(row.target)))) return null;
   return <section ref={section} className="history-outgoing history-shared-outgoing" aria-label="Shared replies">
     {blockerError ? <p role="status" className="history-outgoing-note">Queue status is unavailable. Reconnect to check it.</p> : null}
     {queueTarget ? blockers.map(blocker => <div key={blocker.id} className="history-outgoing-body queue-blocker">
@@ -156,6 +157,10 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
         ? `An edit hold has paused the queue since ${new Date(blocker.since).toLocaleString()}.`
         : `${blocker.own ? "Your earlier reply" : "An earlier reply"} has unconfirmed delivery, recorded ${new Date(blocker.since).toLocaleString()}. It may already have arrived.`}</p>
       {blocker.can_release ? <button type="button" className="btn ghost" onClick={() => void client.releaseBlocker(session, queueTarget, blocker)}>{blocker.kind === "hold" ? "Release hold" : "Continue queue"}</button> : null}
+    </div>) : null}
+    {queueTarget ? retirements.map(attempt => <div key={attempt.id} className="history-outgoing-body queue-blocker">
+      <p className="history-outgoing-note">{attempt.own ? "Your earlier reply" : "An earlier reply"} from {new Date(attempt.since).toLocaleString()} still has unconfirmed delivery. Retiring it removes its saved text.</p>
+      <button type="button" className="btn ghost" onClick={() => void client.retireAttempt(session, queueTarget, attempt)}>Retire attempt</button>
     </div>) : null}
     {retainedEdits.map(draft => <div key={draft.id} className="history-outgoing-body">
       <p role="alert" className="history-outgoing-note">An earlier edit was not confirmed. Its text is preserved below.</p>

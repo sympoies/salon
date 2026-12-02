@@ -1,4 +1,5 @@
 import { strict as assert } from "node:assert";
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -220,4 +221,30 @@ test("failed queue migration rolls back its new table and column", () => {
     assert.ok(!columns.includes("intent_json") && !columns.includes("queue_position"));
     db.close();
   } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("migration removes text from already-pruned deliveries without dropping receipt evidence", () => {
+  const directory = mkdtempSync(join(tmpdir(), "outbox-delivered-migration-"));
+  const path = join(directory, "state.sqlite");
+  const target = { principalId: "owner", machine: "fixture", sessionId: "session", incarnation: "inc" };
+  const scope = JSON.stringify([target.principalId, target.machine, target.sessionId, target.incarnation]);
+  const text = "Previously pruned reply";
+  const receipt = { request_id: "old-request", session_id: target.sessionId, session_incarnation: target.incarnation,
+    outcome: "command_dispatched", code: null };
+  const db = new DatabaseSync(path);
+  db.exec(`CREATE TABLE outbox_terminal_admissions (scope TEXT NOT NULL, id TEXT NOT NULL, admission_hash TEXT NOT NULL,
+    value TEXT NOT NULL, PRIMARY KEY(scope,id)) STRICT;`);
+  db.prepare("INSERT INTO outbox_terminal_admissions VALUES(?,?,?,?)")
+    .run(scope, "old-reply", createHash("sha256").update(text).digest("hex"), JSON.stringify({ text, receipt }));
+  db.close();
+  const store = new OutboxStore(path);
+  try {
+    const migrated = new DatabaseSync(path);
+    try {
+      const { value } = migrated.prepare("SELECT value FROM outbox_terminal_admissions").get() as { value: string };
+      assert.deepEqual(JSON.parse(value), { receipt });
+    } finally { migrated.close(); }
+    assert.throws(() => store.admit(target, "old-reply", text, "generation"), /outbox-admission-replay-pruned/);
+    assert.equal(store.candidate(target), undefined);
+  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
 });

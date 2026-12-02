@@ -130,7 +130,7 @@ test("the newest refused reply stays above the composer while following the conv
           const snapshot = () => items;
           const client = {
             targets: session => [{ key: "sample", target: { incarnation: session.session_incarnation }, admissions: [], items }],
-            retainedEdits: () => [], blockerError: () => false, blockers: () => [], submittedProof: () => ({}), outgoingItems: row => row.items,
+            retainedEdits: () => [], blockerError: () => false, retirements: () => [], blockers: () => [], submittedProof: () => ({}), outgoingItems: row => row.items,
             isDismissed: () => false, error: () => undefined, confirmSubmitted: async () => {}, canDismiss: () => false,
           };
           export function usesSharedOutbox() { return true; }

@@ -117,3 +117,15 @@ export interface SharedQueueBlocker {
   readonly own: boolean;
   readonly can_release: boolean;
 }
+
+export interface SharedQueueRetirement {
+  readonly id: string;
+  readonly since: number;
+  readonly revision: number;
+  readonly own: boolean;
+}
+
+export interface SharedQueueStatus {
+  readonly blockers: readonly SharedQueueBlocker[];
+  readonly retirements: readonly SharedQueueRetirement[];
+}

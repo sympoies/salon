@@ -259,6 +259,34 @@ test("extension records retain their receipt and idempotency after outbox compac
     /outbox-intent-conflict/);
 });
 
+test("a late acknowledgement still resolves an extension receipt after obsolete attempt retirement", t => {
+  const directory = mkdtempSync(join(tmpdir(), "extension-outbox-retirement-"));
+  const path = join(directory, "state.sqlite");
+  let store = new OutboxStore(path);
+  t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const target = { principalId: "primary", machine: input.target.machine, sessionId: input.target.sessionId,
+    incarnation: input.target.sessionIncarnation };
+  const identity = { ...key, principalId: target.principalId, extensionId: "fixture" };
+  const admission = { target, source: input.source, grant: { routeKey: "fixture:inputs", permission: "debug" } };
+  store.admitExtensionInput(identity, admission, input.text, "fixture-generation", null);
+  const attempt = store.claim(store.candidate(target)!, crypto.randomUUID())!;
+  store.cancelUnconfirmed(target, true);
+  const successor = { ...target, incarnation: "inc-next" };
+  const entry = store.queueRetirements(successor, false)[0]!;
+  store.retireAttempt(successor, entry.id, entry.revision, false);
+  const receiptRequestId = attempt.item.request_id!;
+  store.settle(attempt, { request_id: receiptRequestId, session_id: target.sessionId,
+    session_incarnation: target.incarnation, outcome: "submitted", code: null });
+  store.close();
+  store = new OutboxStore(path);
+  const retained = store.extensionInputForDelivery(identity.principalId, identity.extensionId, { receiptRequestId });
+  assert.equal(retained?.item.state, "submitted");
+  assert.equal(retained?.item.receipt?.request_id, receiptRequestId);
+  assert.equal(Object.hasOwn(retained!.item, "text"), false);
+  assert.equal(store.get(target, attempt.item.id), undefined);
+  assert.equal(store.candidate(target), undefined);
+});
+
 const owned = { ...input, ownerPrincipalId: "primary" };
 type OwnerInput = EdgeOutboxInput & { ownerPrincipalId?: string };
 const relay = (f: Awaited<ReturnType<typeof fixture>>, method: string, token: string, value?: OwnerInput, route = "relay") =>

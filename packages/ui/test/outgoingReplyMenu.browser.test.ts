@@ -53,7 +53,7 @@ const modules: Record<string, string> = {
     ];
     const rows = [{ key: 'sample', target: { incarnation: 'sample' }, admissions: [], items }];
     const client = {
-      targets: () => rows, retainedEdits: () => [], error: () => undefined, blockers: () => [], blockerError: () => false,
+      targets: () => rows, retainedEdits: () => [], error: () => undefined, retirements: () => [], blockers: () => [], blockerError: () => false,
       outgoingItems: row => row.items, submittedProof: () => ({}), isDismissed: () => false, unknownOutcome: () => 'checking', resend: async () => {},
       canDismiss: (_row, item) => item.state === 'unknown', confirmSubmitted: async () => {},
     };

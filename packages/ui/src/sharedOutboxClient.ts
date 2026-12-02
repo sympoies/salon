@@ -1,8 +1,8 @@
 import { isOutboxProvider } from "@agent-console/shared/api";
 import { extractUploadedFiles, imageUploadPaths, uploadedFilePaths, type OutgoingAttachment } from "./attachmentPaths.ts";
 import { useEffect, useSyncExternalStore } from "react";
-import { SHARED_OUTBOX_MAX_TEXT_BYTES, validOutboxText, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot, type SharedQueueBlocker } from "@agent-console/shared/shared-outbox";
-import { readQueueBlockers, releaseQueueBlocker, transferSharedOutbox, actOnRefusedSharedOutbox, admitSharedOutbox, readSharedOutbox, SharedOutboxRequestError, type SharedOutboxTarget } from "./api.ts";
+import { SHARED_OUTBOX_MAX_TEXT_BYTES, validOutboxText, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot, type SharedQueueBlocker, type SharedQueueRetirement, type SharedQueueStatus } from "@agent-console/shared/shared-outbox";
+import { readQueueStatus, releaseQueueBlocker, retireQueueAttempt, transferSharedOutbox, actOnRefusedSharedOutbox, admitSharedOutbox, readSharedOutbox, SharedOutboxRequestError, type SharedOutboxTarget } from "./api.ts";
 import { apiBase, nativeConnectionConfigGeneration, nativePrincipalIsActive } from "./runtime.ts";
 import { getPrincipalStorageNamespace } from "./storage.ts";
 import { transcriptProof } from "./conversationOutbox.ts";
@@ -113,6 +113,7 @@ function errorText(error: unknown): string {
     if (error.status === 401 || error.status === 403) return "Access changed. Sign in again to reconcile this reply.";
     if (error.code === "outbox-durability-unavailable") return "Shared replies are unavailable on this server. Your local text is kept.";
     if (error.code === "outbox-session-changed") return "This session restarted. The original reply has not been confirmed.";
+    if (error.code === "outbox-retirement-capacity") return "The server has reached its limit for retired attempts. This reply is still in the queue history.";
     if (error.status === 507) return "The server reply queue is full. Your local text is kept.";
     if (error.status === 409) return "The reply changed on the server. Refresh before taking another action.";
   }
@@ -127,7 +128,7 @@ export class SharedOutboxClient {
   private readonly db: Promise<IDBDatabase>;
   private rows = new Map<string, SharedClientTarget>();
   private errors = new Map<string, string>();
-  private blockerRows = new Map<string, readonly SharedQueueBlocker[]>();
+  private queueStatuses = new Map<string, SharedQueueStatus>();
   private blockerErrors = new Set<string>();
   private listeners = new Set<() => void>();
   private version = 0;
@@ -155,7 +156,8 @@ export class SharedOutboxClient {
   }
   state(target: SharedOutboxTarget): SharedClientTarget { return this.rows.get(this.key(target)) ?? this.initial(target); }
   error(target: SharedOutboxTarget): string | undefined { return this.errors.get(this.key(target)); }
-  blockers(target: SharedOutboxTarget): readonly SharedQueueBlocker[] { return this.blockerRows.get(this.key(target)) ?? []; }
+  blockers(target: SharedOutboxTarget): readonly SharedQueueBlocker[] { return this.queueStatuses.get(this.key(target))?.blockers ?? []; }
+  retirements(target: SharedOutboxTarget): readonly SharedQueueRetirement[] { return this.queueStatuses.get(this.key(target))?.retirements ?? []; }
   blockerError(target: SharedOutboxTarget): boolean { return this.blockerErrors.has(this.key(target)); }
   targets(session: Session): readonly SharedClientTarget[] {
     return [...this.rows.values()].filter(row => row.target.machine === session.machine && row.target.id === session.id);
@@ -414,8 +416,23 @@ export class SharedOutboxClient {
       if (!blocker.can_release || target.machine !== session.machine || target.id !== session.id
         || target.incarnation !== session.session_incarnation) throw new SharedOutboxRequestError(409, "outbox-session-changed");
       await releaseQueueBlocker(target, blocker); this.requireActive();
-      this.blockerRows.set(key, this.blockers(target).filter(item => item.id !== blocker.id)); this.changed();
+      this.queueStatuses.set(key, { blockers: this.blockers(target).filter(item => item.id !== blocker.id), retirements: this.retirements(target) });
+      this.changed();
       await this.sync(target);
+    } catch (error) {
+      if (this.active()) { this.errors.set(key, errorText(error)); this.changed(); }
+    }
+  }
+  async retireAttempt(session: Session, target: SharedOutboxTarget, attempt: SharedQueueRetirement): Promise<void> {
+    const key = this.key(target);
+    try {
+      this.requireActive();
+      if (target.machine !== session.machine || target.id !== session.id || target.incarnation !== session.session_incarnation)
+        throw new SharedOutboxRequestError(409, "outbox-session-changed");
+      await retireQueueAttempt(target, attempt); this.requireActive();
+      this.queueStatuses.set(key, { blockers: this.blockers(target), retirements: this.retirements(target).filter(item => item.id !== attempt.id) });
+      this.changed();
+      for (const row of this.targets(session)) await this.sync(row.target);
     } catch (error) {
       if (this.active()) { this.errors.set(key, errorText(error)); this.changed(); }
     }
@@ -455,8 +472,8 @@ export class SharedOutboxClient {
     await this.ready; await this.db; this.requireActive();
     let row = await this.acceptSnapshot(target, await readSharedOutbox(target)); this.requireActive();
     try {
-      const blockers = await readQueueBlockers(target); this.requireActive();
-      this.blockerRows.set(this.key(target), blockers); this.blockerErrors.delete(this.key(target));
+      const status = await readQueueStatus(target); this.requireActive();
+      this.queueStatuses.set(this.key(target), status); this.blockerErrors.delete(this.key(target));
     } catch {
       this.requireActive(); this.blockerErrors.add(this.key(target));
     }

@@ -1313,28 +1313,33 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         if (!outboxStore) throw new OutboxError("outbox-durability-unavailable", 503);
         if (req.headers["x-console-expected-principal"] !== _principal.id) throw new OutboxError("outbox-principal-changed", 409);
         if (method !== "GET" && !csrfExempt(req)) return forbidCrossOrigin(res);
-        const body = method === "POST" ? objectProp(await readJsonBody(req).catch(() => undefined)) : undefined;
+        const body = method !== "GET" ? objectProp(await readJsonBody(req).catch(() => undefined)) : undefined;
         const incarnation = method === "GET" ? url.searchParams.get("expected_session_incarnation") : body?.expected_session_incarnation;
         if (!isPromptIncarnation(incarnation) || (method === "GET" && (url.searchParams.getAll("expected_session_incarnation").length !== 1
           || [...url.searchParams.keys()].some(key => key !== "expected_session_incarnation")))
-          || (method === "POST" && (!body || Object.keys(body).some(key => !["expected_session_incarnation", "base_revision"].includes(key))
+          || (method !== "GET" && (!body || Object.keys(body).some(key => !["expected_session_incarnation", "base_revision"].includes(key))
             || !Number.isSafeInteger(body.base_revision) || Number(body.base_revision) < 1))) throw new OutboxError("outbox-invalid-request", 400);
         const sessionId = routeParam(route, "id");
         await withMachine(res, routeParam(route, "machine"), async machine => {
           const target: OutboxTarget = { principalId: _principal.id, machine: machine.name, sessionId, incarnation };
           assertRequestAuthorized();
           if (!outboxAccess(target, "dispatch")) throw new OutboxError("outbox-authorization-changed", 403);
-          const privileged = !config.multiUser || isRootPrincipal(_principal)
-            || Boolean(accessStore?.ownsSession(_principal.id, machine.name, sessionId, incarnation));
+          const ownsSession = !config.multiUser || Boolean(accessStore?.ownsSession(_principal.id, machine.name, sessionId, incarnation));
+          const canReleaseForeign = ownsSession || isRootPrincipal(_principal);
           if (method === "GET") {
             const blockers = outboxStore.queueBlockers(target).map(blocker => ({ id: blocker.id, kind: blocker.kind, since: blocker.since,
               revision: blocker.item.revision, own: blocker.target.principalId === _principal.id,
-              can_release: privileged || blocker.target.principalId === _principal.id }));
-            sendJson(res, 200, { ok: true, data: { blockers } }); return;
+              can_release: canReleaseForeign || blocker.target.principalId === _principal.id }));
+            const retirements = outboxStore.queueRetirements(target, ownsSession);
+            sendJson(res, 200, { ok: true, data: { blockers, retirements } }); return;
           }
           const blockerId = routeParam(route, "blocker");
           if (!/^[a-f0-9]{64}$/.test(blockerId)) throw new OutboxError("outbox-invalid-request", 400);
-          outboxStore.releaseBlocker(target, blockerId, Number(body!.base_revision), privileged);
+          if (method === "DELETE") {
+            outboxStore.retireAttempt(target, blockerId, Number(body!.base_revision), ownsSession);
+            sendJson(res, 200, { ok: true, data: { retired: true } }); return;
+          }
+          outboxStore.releaseBlocker(target, blockerId, Number(body!.base_revision), canReleaseForeign);
           void outboxDispatcher?.tick();
           sendJson(res, 200, { ok: true, data: { released: true } });
         });

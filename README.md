@@ -141,6 +141,12 @@ send that attempt again, and later replies wait. An authorized sender can use
 reply. A pending receipt must age for 30 seconds before the queue can continue.
 The transcript can confirm a reply and remove its duplicate bubble.
 
+After the queue continues or the session is replaced, the sender or session
+owner can use **Retire attempt** to remove a released or obsolete reply's saved
+text and free its pending share. Salon keeps its request identity for receipt
+lookup. Delivered replies also lose their saved text when they leave the
+bounded queue history.
+
 **Refresh conversation** reloads this session's history on this device and
 clears local echoes confirmed by the server or transcript. Right-click,
 long-press or use the keyboard menu key on an outgoing reply to copy its text.
@@ -149,8 +155,10 @@ An older browser queue can transfer up to 2,500 pending or undecided replies and
 2 MiB per principal and session. Sent and discarded history does not count toward
 this share. The first transfer can exceed the normal 256-reply queue limit;
 later distinct transfers must fit that limit. The server also limits transfer
-requests to about 8 MiB and total stored replies to 10,000. If a batch exceeds a
-limit, its replies stay on that device. Copy any text you need and dismiss
+requests to about 8 MiB and limits active replies, visible reply history and
+retired attempts together to 10,000 records. Retirements are limited to 2,500 per sender and 5,000 across
+the server. If a retirement limit is reached, the attempt still uses the
+pending share. If a transfer exceeds a limit, its replies stay on that device. Copy any text you need and dismiss
 individual replies to reduce the batch; a reply previously attempted may already
 have arrived.
 
