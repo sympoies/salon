@@ -227,6 +227,7 @@ below with the private configuration described above. Check mode reports only th
 examined, eligible and revoked; it makes no ownership changes. Repeat without `--check` to
 apply. Apply reads a fresh inventory and retains any grant whose session ID is present,
 including stopped sessions and sessions with a different incarnation.
+
 Apply refuses an empty inventory when grants exist. A wrong daemon target with a non-empty
 inventory can still make every grant eligible. Run `--check` first and stop if the eligible
 count is unexpectedly high. If cross-owner or role-based messaging rules are configured,
@@ -241,10 +242,13 @@ Each deletion matches the stored owner, machine, session ID and incarnation. Inv
 ownership updates are separate operations: if a deleted session record is restored with the
 same incarnation between the inventory read and deletion, its grant can be removed. Use
 `--claim-session` to restore the grant for a running session after verifying its identity.
+
 Deleting the row also removes its dispatcher, launcher, console role and tree depth;
 `--claim-session` does not restore that metadata. Removing an absent middle session can
 cut a lineage-based cross-owner viewer off from a present child. Provider and history
-grants are retained as described above. Apply commits each grant separately: a failure
+grants are retained as described above.
+
+Apply commits each grant separately: a failure
 can leave earlier deletions in place, and rerunning the command converges on the remaining
 eligible grants.
 
