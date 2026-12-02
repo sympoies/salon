@@ -77,7 +77,7 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
   t.mock.timers.enable({ apis: ["Date"], now: 1_900_000_000_000 });
   const directory = mkdtempSync(join(tmpdir(), "console-shared-delivery-"));
   const statePath = join(directory, "state.sqlite");
-  const state = { incarnation, sessionPresent: true, sessionsAvailable: true, provider: "codex", phase: "working", revision: 1, mode: "refused", boundary: crypto.randomUUID(), posts: [] as Record<string, unknown>[], deleteCalls: 0,
+  const state = { incarnation, sessionPresent: true, sessionsAvailable: true, duplicateSessions: false, provider: "codex", phase: "working", revision: 1, mode: "refused", boundary: crypto.randomUUID(), posts: [] as Record<string, unknown>[], deleteCalls: 0,
     lookups: [] as string[], receipts: new Map<string, unknown>(), submitted: 0, lookup: "normal", observation: undefined as string | undefined, lookupWait: undefined as Promise<void> | undefined, postWait: undefined as Promise<void> | undefined };
   const compactionKeys = new Set<string>();
   const daemon = createServer(async (req, res) => {
@@ -85,6 +85,9 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
     if (req.url === "/sessions" && !state.sessionsAvailable) {
       res.writeHead(503); return void res.end(JSON.stringify({ ok: false, error: { code: "unavailable" } }));
     }
+    if (req.url === "/sessions" && state.duplicateSessions) return void res.end(JSON.stringify({ ok: true, data: { sessions: [
+      { id: "session-a", session_incarnation: "replacement" }, { id: "session-a", session_incarnation: incarnation },
+    ] } }));
     if (req.url === "/sessions") return void res.end(JSON.stringify({ ok: true, data: { sessions: state.sessionPresent ? [
       { id: "session-a", status: "running", agent: state.provider, session_incarnation: state.incarnation,
         provider_resume: { provider: state.provider, session_id: "provider-a" },
@@ -233,6 +236,23 @@ test("unguarded delete of a replacement ignores obsolete unknown attempts but pr
     const scope = { principalId: "alice", machine: "fixture", sessionId: "session-a", incarnation };
     assert.equal(store.uncertain(scope)[0]?.item.request_id, original, "the original attempt remains available for lookup");
   } finally { store.close(); }
+});
+
+test("unguarded delete keeps an uncertain attempt after failed or ambiguous observation", async t => {
+  const f = await fixture(t);
+  f.state.mode = "lost"; f.state.lookup = "missing";
+  await f.admit();
+  await f.until(async () => (await f.list()).items[0]?.state === "unknown");
+  f.state.sessionsAvailable = false;
+  assert.equal((await f.lifecycle("", "DELETE")).status, 409);
+  f.state.sessionsAvailable = true; f.state.incarnation = "";
+  assert.equal((await f.lifecycle("", "DELETE")).status, 409);
+  f.state.duplicateSessions = true;
+  assert.equal((await f.lifecycle("", "DELETE")).status, 409);
+  assert.equal(f.state.deleteCalls, 0);
+  const db = new DatabaseSync(f.statePath);
+  try { assert.equal((db.prepare("SELECT obsolete FROM outbox_attempts").get() as { obsolete: number }).obsolete, 0); }
+  finally { db.close(); }
 });
 
 test("compaction reply delivers when the daemon answers after 30 seconds", { timeout: 40_000 }, async t => {
@@ -606,25 +626,30 @@ for (const change of ["replaced", "removed"] as const) test(`#333 ${change} targ
     const store = new OutboxStore(f.statePath);
     store.admit(scope, "obsolete", "Earlier queued reply", outboxCredentialGeneration(
       { id: "legacy", token: f.config.clientToken, machines: ["fixture"], permissions: [] }, f.config.machines[0]!));
+    store.transfer(scope, [{ id: "unknown", text: "Earlier uncertain reply", request_id: "old-request" }], outboxCredentialGeneration(
+      { id: "legacy", token: f.config.clientToken, machines: ["fixture"], permissions: [] }, f.config.machines[0]!));
     store.close();
     if (change === "replaced") f.state.incarnation = "replacement";
     else f.state.sessionPresent = false;
   });
   const readOther = await f.otherReader();
-  await f.until(async () => (await f.list()).items[0]?.state !== "queued");
-  const cancelled = (await f.list()).items[0]!;
+  await f.until(async () => (await f.list()).items.find(item => item.id === "obsolete")?.state === "cancelled");
+  const cancelled = (await f.list()).items.find(item => item.id === "obsolete")!;
   assert.equal(cancelled.state, "cancelled", "obsolete queued rows must disappear on every client");
   assert.equal(cancelled.error_code, "outbox-session-changed");
-  assert.deepEqual((await readOther()).items, [cancelled]);
+  assert.deepEqual((await readOther()).items.find(item => item.id === "obsolete"), cancelled);
   assert.equal(f.state.posts.length, 0, "obsolete text is never dispatched");
   await f.restart();
-  assert.deepEqual((await f.list()).items, [cancelled], "cancellation survives restart without revision churn");
+  assert.deepEqual((await f.list()).items.find(item => item.id === "obsolete"), cancelled, "cancellation survives restart without revision churn");
   const store = new OutboxStore(f.statePath);
   try {
     const replay = store.admit(scope, cancelled.id, cancelled.text, "credentials");
     assert.equal(replay.created, false);
     assert.deepEqual(replay.item, cancelled, "the same ID cannot recreate a cancelled intention");
   } finally { store.close(); }
+  const db = new DatabaseSync(f.statePath);
+  try { assert.equal((db.prepare("SELECT obsolete FROM outbox_attempts WHERE request_id='old-request'").get() as { obsolete: number }).obsolete, change === "replaced" ? 1 : 0); }
+  finally { db.close(); }
 });
 
 for (const multiUser of [false, true]) test(`#333 sweeps stored obsolete rows without a candidate for ${multiUser ? "an updated owner grant" : "the legacy principal"}`, async t => {

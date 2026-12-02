@@ -206,10 +206,6 @@ export class OutboxStore {
         }
         if (!attempts.some(column => column.name === "idle_boundary")) {
           this.#db.exec("ALTER TABLE outbox_attempts ADD COLUMN idle_boundary TEXT");
-          this.#db.exec(`UPDATE outbox_items SET queue_eligible=1
-            WHERE json_extract(intent_json,'$.state')='queued' AND json_extract(intent_json,'$.request_id') IS NULL
-              AND NOT EXISTS (SELECT 1 FROM outbox_attempts AS attempts
-                WHERE attempts.scope=outbox_items.scope AND attempts.intent_id=outbox_items.id)`);
           const attempted = this.#db.prepare(`SELECT items.intent_json, targets.target, attempts.request_id, attempts.receipt
             FROM outbox_items AS items JOIN outbox_targets AS targets USING(scope)
             JOIN outbox_attempts AS attempts ON attempts.rowid=(SELECT MAX(history.rowid) FROM outbox_attempts AS history
@@ -229,6 +225,14 @@ export class OutboxStore {
             if (receipt.outcome === "pending") this.#db.prepare("UPDATE outbox_attempts SET pending_since=COALESCE(pending_since,?) WHERE request_id=?")
               .run(Date.now(), row.request_id);
             this.#write(target, { ...current, state: outcome, request_id: row.request_id, receipt, error_code: receipt.code, edit_hold: null });
+          }
+          const paused = this.#db.prepare(`SELECT items.intent_json, targets.target FROM outbox_items AS items
+            JOIN outbox_targets AS targets USING(scope) WHERE items.queue_eligible=0
+              AND json_extract(items.intent_json,'$.state')='queued'`).all() as { intent_json: string; target: string }[];
+          for (const row of paused) {
+            const target = JSON.parse(row.target) as OutboxTarget;
+            const current = JSON.parse(row.intent_json) as SharedOutboxItem;
+            this.#write(target, { ...current, state: "refused", error_code: "outbox-transfer-overtaken", edit_hold: null });
           }
         }
         if (!attempts.some(column => column.name === "unknown_since")) {
@@ -499,7 +503,10 @@ export class OutboxStore {
       FROM outbox_items AS items JOIN outbox_targets AS targets USING(scope)
       WHERE json_extract(targets.target,'$.principalId')=? AND json_extract(targets.target,'$.machine')=?
         AND json_extract(targets.target,'$.sessionId')=?
-        AND json_extract(items.intent_json,'$.state') IN ('queued','sending','unknown','refused')`)
+        AND json_extract(items.intent_json,'$.state') IN ('queued','sending','unknown','refused')
+        AND NOT EXISTS (SELECT 1 FROM outbox_attempts AS attempt
+          WHERE attempt.request_id=json_extract(items.intent_json,'$.request_id')
+            AND (attempt.obsolete=1 OR EXISTS (SELECT 1 FROM outbox_queue_acknowledgements AS ack WHERE ack.request_id=attempt.request_id)))`)
       .get(target.principalId, target.machine, target.sessionId) as { count: number; bytes: number };
   }
   #admit(target: OutboxTarget, id: string, text: string, credentialGeneration: string, deviceId: string | null, transfer = false): { created: boolean; item: SharedOutboxItem } {
@@ -557,8 +564,8 @@ export class OutboxStore {
             .get(key(target), entry.id, key(target), entry.id, key(target), entry.id));
         const count = share.count + newEntries.length;
         const bytes = share.bytes + newEntries.reduce((sum, entry) => sum + Buffer.byteLength(entry.text, "utf8"), 0);
-        if (count > TRANSFER_SHARE_MAX_ITEMS || bytes > TRANSFER_SHARE_MAX_BYTES
-          || (previous && count > SHARED_OUTBOX_MAX_ITEMS)) throw new OutboxError("outbox-capacity", 507);
+        if (newEntries.length && (count > TRANSFER_SHARE_MAX_ITEMS || bytes > TRANSFER_SHARE_MAX_BYTES
+          || (previous && count > SHARED_OUTBOX_MAX_ITEMS))) throw new OutboxError("outbox-capacity", 507);
       }
       // Client and edge clocks do not prove ordering. Any retained prior claim
       // makes a transferred unattempted row require an explicit choice.

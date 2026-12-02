@@ -240,6 +240,7 @@ test("legacy transfer share is bounded per principal and cannot be expanded by a
     store.transfer(target, first, "generation");
     store.close(); store = new OutboxStore(path);
     store.transfer(target, first, "generation");
+    assert.doesNotThrow(() => store.transfer(target, first.slice(1).reverse(), "generation"));
     assert.throws(() => store.transfer(target, [{ id: "extra", text: "Extra", request_id: null }], "generation"), /outbox-capacity/);
     const tooLarge = [{ id: "huge", text: "x".repeat(2 * 1024 * 1024 + 1), request_id: null }];
     assert.throws(() => store.transfer(foreign, tooLarge, "generation"), /outbox-capacity/);
@@ -262,6 +263,31 @@ test("a later distinct transfer cannot cross the normal 256-row limit", () => {
     assert.equal(store.snapshot(target).items.length, 250, "the rejected batch is atomic");
     store.transfer(target, batch("second", 6), "generation");
     assert.equal(store.snapshot(target).items.length, 256);
+  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("a subset of a 300-row first transfer is an idempotent retry", () => {
+  const directory = mkdtempSync(join(tmpdir(), "outbox-transfer-subset-"));
+  const store = new OutboxStore(join(directory, "state.sqlite"));
+  try {
+    const entries = Array.from({ length: 300 }, (_, index) => ({ id: `legacy-${index}`, text: `Reply ${index}`, request_id: null }));
+    store.transfer(target, entries, "generation");
+    store.transfer(target, entries.slice(1).reverse(), "generation");
+    assert.equal(store.snapshot(target).items.length, 300);
+  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+for (const disposition of ["released", "obsolete"] as const) test(`${disposition} old attempts do not consume the successor share`, () => {
+  const directory = mkdtempSync(join(tmpdir(), "outbox-old-share-"));
+  const store = new OutboxStore(join(directory, "state.sqlite"));
+  const successor = { ...target, incarnation: "successor" };
+  try {
+    const entries = Array.from({ length: 128 }, (_, index) => ({ id: `old-${index}`, text: "x".repeat(16 * 1024), request_id: `request-${index}` }));
+    store.transfer(target, entries, "generation");
+    assert.throws(() => store.admit(successor, "new", "New reply", "generation"), /outbox-capacity/);
+    if (disposition === "obsolete") store.cancelUnconfirmed(target, true);
+    else for (const blocker of store.queueBlockers(target)) store.releaseBlocker(target, blocker.id, blocker.item.revision, false);
+    assert.equal(store.admit(successor, "new", "New reply", "generation").created, true);
   } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
 });
 
@@ -514,6 +540,36 @@ test("a late unattempted transfer is held for explicit send or discard", () => {
 import { createEdgeServer } from "../src/server.ts";
 import { loginCookie, makeEdgeConfig } from "./support.ts";
 
+for (const disposition of ["released", "obsolete"] as const) test(`${disposition} old attempts allow a successor PUT`, async () => {
+  const directory = mkdtempSync(join(tmpdir(), "outbox-share-http-")), path = join(directory, "state.sqlite");
+  const old = { ...target, principalId: "legacy" }, successor = { ...old, incarnation: "successor" };
+  const store = new OutboxStore(path);
+  const entries = Array.from({ length: 128 }, (_, index) => ({ id: `old-${index}`, text: "x".repeat(16 * 1024), request_id: `request-${index}` }));
+  store.transfer(old, entries, "generation");
+  if (disposition === "obsolete") store.cancelUnconfirmed(old, true);
+  else for (const blocker of store.queueBlockers(old)) store.releaseBlocker(old, blocker.id, blocker.item.revision, false);
+  store.close();
+  const daemon = createServer((_request, response) => {
+    response.setHeader("content-type", "application/json");
+    response.end(JSON.stringify({ ok: true, data: { sessions: [{ id: target.sessionId, status: "running", agent: "codex",
+      session_incarnation: successor.incarnation }] } }));
+  });
+  const upstream = await listenOnLoopback(daemon);
+  const edge = createEdgeServer(makeEdgeConfig({ openAccess: false, clientToken: "synthetic", accessDbPath: path,
+    machines: [{ name: target.machine, url: upstream.base, token: "synthetic" }] }));
+  const { base } = await listenOnLoopback(edge), cookie = await loginCookie(base, "synthetic");
+  try {
+    const response = await fetch(`${base}/api/sessions/${target.machine}/${target.sessionId}/outbox/new`, { method: "PUT",
+      headers: { cookie, origin: base, "x-console-expected-principal": "legacy", "content-type": "application/json" },
+      body: JSON.stringify({ text: "New reply", expected_session_incarnation: successor.incarnation }) });
+    assert.equal(response.status, 201);
+  } finally {
+    edge.closeIdleConnections(); await new Promise<void>(resolve => edge.close(() => resolve()));
+    daemon.closeIdleConnections(); await new Promise<void>(resolve => daemon.close(() => resolve()));
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("edge transfers historical rows once and exposes authorized acknowledgement", async () => {
   const directory = mkdtempSync(join(tmpdir(), "outbox-transfer-api-"));
   const daemon = createServer((_request, response) => {
@@ -698,7 +754,7 @@ test("migration preserves previously attempted queued rows as receipt-based outc
   for (const [index, id] of ["refused", "uncertain", "waiting"].entries()) {
     db.prepare("INSERT INTO outbox_items(scope,id,admission_hash,credential_generation,next_attempt_at,intent_json,native_handoff,queue_position) VALUES(?,?,?,?,?,?,?,?)")
       .run(scope, id, `hash-${id}`, "generation", 0, JSON.stringify({ id, text: `Reply ${id}`, session_incarnation: target.incarnation,
-        state: "queued", revision: 1, created_at: index, updated_at: index, request_id: null, receipt: null, edit_hold: null, error_code: null }), 0, index + 1);
+        state: "queued", revision: 1, created_at: index, updated_at: index, request_id: null, receipt: null, edit_hold: null, error_code: null }), 1, index + 1);
   }
   const receipt = { request_id: "refused-request", session_id: target.sessionId, session_incarnation: target.incarnation, outcome: "refused", code: "busy" };
   db.prepare("INSERT INTO outbox_attempts VALUES(?,?,?,?,?)").run(receipt.request_id, scope, "refused", "hash", JSON.stringify(receipt));
