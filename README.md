@@ -154,13 +154,15 @@ long-press or use the keyboard menu key on an outgoing reply to copy its text.
 An older browser queue can transfer up to 2,500 pending or undecided replies and
 2 MiB per principal and session. Sent and discarded history does not count toward
 this share. The first transfer can exceed the normal 256-reply queue limit;
-later distinct transfers must fit that limit. The server also limits transfer
-requests to about 8 MiB and limits active replies, visible reply history and
-retired attempts together to 10,000 records. Retirements are limited to 2,500 per sender and 5,000 across
-the server. If a retirement limit is reached, the attempt still uses the
-pending share. If a transfer exceeds a limit, its replies stay on that device. Copy any text you need and dismiss
-individual replies to reduce the batch; a reply previously attempted may already
-have arrived.
+later distinct transfers must fit that limit. Transfer requests can contain
+about 8 MiB. If a transfer exceeds a limit, its replies stay on that device.
+Copy any text you need and dismiss individual replies to reduce the batch. A
+reply previously attempted may already have arrived.
+
+The server stores up to 10,000 active replies, visible historical replies and
+retired attempts in total. It can store up to 2,500 retired attempts per sender
+and 5,000 across the server. If a retirement limit is reached, the attempt
+still uses the pending share.
 
 Outgoing attachments show their sanitized upload names in this browser's outbox.
 Newly attached raster images also have a local preview while the reply is pending
