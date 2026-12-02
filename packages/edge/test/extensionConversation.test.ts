@@ -48,7 +48,7 @@ async function fixture(t: TestContext, provider: "codex" | "claude" = "codex", h
         : { routeKey: "fixture:inputs", permission: "debug" } },
     "Example question", "fixture-generation", null,
   );
-  const attempt = store.claim(store.candidate(entry.target)!)!;
+  const attempt = store.claim(store.candidate(entry.target)!, crypto.randomUUID())!;
   const receipt = { request_id: attempt.item.request_id!, session_id: target.sessionId,
     session_incarnation: target.sessionIncarnation };
   store.settle(attempt, { ...receipt, outcome: "submitted", code: null });

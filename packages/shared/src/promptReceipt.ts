@@ -10,6 +10,7 @@ export interface PromptReceipt {
   readonly outcome: "submitted" | "command_dispatched" | "refused" | "unknown" | "pending";
   readonly code: string | null;
   readonly observation?: string;
+  readonly delivery_kind?: "idle_boundary";
 }
 export interface PromptReceiptIdentity {
   readonly request_id: string;
@@ -36,7 +37,8 @@ export function normalizePromptReceipt(value: unknown, expected: PromptReceiptId
     : raw.outcome === "refused" ? typeof raw.code !== "string" || !/^[a-z][a-z0-9-]{0,127}$/.test(raw.code)
     : true) return null;
   const observation = raw.outcome === "refused" ? normalizePromptObservation(raw.observation) : undefined;
-  return { ...(observation ? { observation } : {}), request_id: raw.request_id, session_id: expected.session_id, session_incarnation: raw.session_incarnation,
+  const deliveryKind = raw.outcome === "submitted" && raw.delivery_kind === "idle_boundary" ? "idle_boundary" : undefined;
+  return { ...(observation ? { observation } : {}), ...(deliveryKind ? { delivery_kind: deliveryKind } : {}), request_id: raw.request_id, session_id: expected.session_id, session_incarnation: raw.session_incarnation,
     outcome: raw.outcome as PromptReceipt["outcome"], code: raw.code as string | null };
 }
 

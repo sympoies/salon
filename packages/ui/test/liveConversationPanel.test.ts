@@ -127,8 +127,8 @@ for (const view of ["panel", "tile", "phone"] as const) {
     // A retained legacy echo is visible without authorizing new delivery.
     const session = liveSession({ session_incarnation: undefined });
     const { conversationOutbox } = await ssr.loadModule<typeof import("../src/conversationOutbox.ts")>("/src/conversationOutbox.ts");
-    await conversationOutbox().ready;
-    await conversationOutbox().enqueue(session, "first user request");
+    const { seedLegacyOutbox } = await import("./support/legacyOutbox.ts");
+    await seedLegacyOutbox(conversationOutbox(), session, { id: "legacy", requestId: "legacy", text: "first user request", incarnation: undefined as unknown as string, state: "delivered", queuedAt: 1 });
     const initialOutbox = JSON.stringify(conversationOutbox().items(session));
     const component = view === "panel" ? "LiveConversationPanel" : view === "tile" ? "SessionConversationPane" : "PhoneConversationPane";
     const module = await ssr.loadModule<Record<string, import("react").ComponentType<any>>>(`/src/${component}.tsx`);
@@ -1864,10 +1864,11 @@ test("Refresh keeps an unknown reply checking while history is pending or failed
       const client = { targets: () => [row], retainedEdits: () => [], outgoingItems: row => row.items,
         isDismissed: () => false, submittedProof: () => ({}), unknownOutcome: () => "not_delivered",
         confirmSubmitted: async () => {}, error: () => undefined, canDismiss: () => false,
-        refreshConversation: async () => {}, resend: async () => { globalThis.__refreshResends++; } };
+        refreshConversation: async () => {}, resend: async () => { globalThis.__refreshResends++; }, blockers: () => [], blockerError: () => false };
       export const sharedOutboxClient = () => client;
       export const useSharedOutbox = () => client;
       export const usesSharedOutbox = () => true;
+      export const sharedOutboxTarget = session => ({ machine: session.machine, id: session.id, incarnation: session.session_incarnation });
       export const useSentAttachmentName = () => () => undefined;
     `; },
   };

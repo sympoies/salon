@@ -1,10 +1,10 @@
-import { isOutboxProvider } from "@agent-console/shared/api";
+import { isGuardedReplyProvider, isOutboxProvider } from "@agent-console/shared/api";
 import { CONVERSATION_IMAGE_TYPES } from "@agent-console/shared/conversation-images";
 import { extractUploadedFiles, type OutgoingAttachment } from "./attachmentPaths.ts";
-import { useSharedOutbox, usesSharedOutbox } from "./sharedOutboxClient.ts";
+import { sharedOutboxClient, useSharedOutbox, usesSharedOutbox } from "./sharedOutboxClient.ts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ClipboardEvent, DragEvent } from "react";
-import { conversationOutbox, queuedReplyDeliverablePhase, queuedReplyTargetAllowed, useConversationOutbox } from "./conversationOutbox.ts";
+import { conversationOutbox, useConversationOutbox } from "./conversationOutbox.ts";
 import { uploadAttachment, fetchSavedDrafts, fetchSavedDraftText, discardSavedDraft, submitSessionPrompt } from "./api.ts";
 import type { SavedDraft } from "@agent-console/shared";
 import { ConversationAttachIcon, ConversationMicIcon, ConversationSendIcon } from "./icons.tsx";
@@ -98,7 +98,7 @@ export function ConversationComposer({ session, machineReachable, replyDrafts, m
   const { text: draft, incarnation: draftIncarnation, error, outcomeUnknown } = reply;
   const sending = reply.sending ?? false;
   const provider = session.provider_resume?.provider ?? session.agent;
-  const guardedReply = session.agent === "agy";
+  const guardedReply = isGuardedReplyProvider(session.agent);
   const unknownReplyOutcome = guardedReply
     ? "The reply may have been sent. Check the conversation before trying again."
     : UNKNOWN_REPLY_OUTCOME;
@@ -268,20 +268,11 @@ export function ConversationComposer({ session, machineReachable, replyDrafts, m
   // The resend waits for any tracked reply and for the draft, as a typed reply would.
   const resendAction = !guardedReply && stuck?.action && queued.length === 0 && !sharedPending && !draft && !reply.attachments?.length && !sending && !resending ? stuck.action : undefined;
   const canSend = (!hint || hint === BUSY_REPLY_HINT) && !sending && !uploading && !outcomeUnknown && Boolean(draft.trim() || reply.attachments?.length);
-  const deliveryTarget = useRef({ session, machineReachable });
-  deliveryTarget.current = { session, machineReachable };
   useEffect(() => {
     void outbox.reconcile(session, machineReachable).catch(() => {});
     void outbox.expire(session).catch(() => {});
-    if (!queued.some(item => item.state === "queued")) return;
-    void outbox.deliver(session, machineReachable, () => {
-      const current = deliveryTarget.current;
-      const draft = readDraft();
-      return sessionKey(current.session) === key && current.session.session_incarnation === session.session_incarnation
-        && queuedReplyTargetAllowed(current.session, current.machineReachable) && queuedReplyDeliverablePhase(current.session)
-        && !draft.text && !draft.attachments?.length && !draft.sending && !draft.outcomeUnknown;
-    }).catch(() => {});
-  }, [outbox, outboxVersion, session, machineReachable, readDraft, draft, reply.attachments]);
+    if (usesSharedOutbox(session)) void outbox.transfer(session, items => sharedOutboxClient().transferAdmissions(session, items)).catch(() => {});
+  }, [outbox, outboxVersion, session, machineReachable]);
 
   const updateDraft = (text: string) => {
     updateReply({ text, incarnation: draft || readDraft().attachments?.length ? draftIncarnation : session.session_incarnation, error: outcomeUnknown ? unknownReplyOutcome : "" });

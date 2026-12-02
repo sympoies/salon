@@ -2,7 +2,7 @@ import { normalizeSavedDraft, normalizeSavedDraftInventory, type SavedDraft } fr
 import { normalizeConversationImages, normalizeConversationFiles, sanitizeAttachmentName } from "@agent-console/shared/conversation-images";
 import { normalizeHistoryRowClass, normalizeHistoryCompaction, normalizeHistoryToolParts, normalizeMailboxEvent, parseSessionNotice } from "@agent-console/shared";
 import { getPrincipalStorageNamespace } from "./storage.ts";
-import { validOutboxText, SHARED_OUTBOX_MAX_ITEMS, SHARED_OUTBOX_MAX_HOLDS, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot } from "@agent-console/shared/shared-outbox";
+import { validStoredOutboxText, SHARED_OUTBOX_MAX_HOLDS, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot, type SharedQueueBlocker } from "@agent-console/shared/shared-outbox";
 import { isPromptRequestId, normalizePromptReceipt, normalizePromptRequestBinding, type PromptReceipt } from "@agent-console/shared/prompt-receipt";
 import { notePromptDelivery, STRUCTURED_PROMPT_UNAVAILABLE_MESSAGE } from "./promptDelivery.ts";
 import { normalizeSessionModelSettings } from "@agent-console/shared/session-model";
@@ -1761,15 +1761,12 @@ export async function sendSessionInput(
   return response.status >= 500 ? { ...coded, outcomeUnknown: true } : coded;
 }
 
-export type SubmitSessionPromptBody = {readonly text: string} & (
-  | {readonly expected_session_incarnation?: undefined; readonly request_id?: never; readonly require_idle?: never}
-  | {readonly expected_session_incarnation: string; readonly request_id?: string; readonly require_idle?: boolean}
+export type SubmitSessionPromptBody = { readonly text: string } & (
+  | { readonly expected_session_incarnation?: undefined; readonly require_idle?: never }
+  | { readonly expected_session_incarnation: string; readonly require_idle?: boolean }
 );
 
 export interface SubmitSessionPromptResult extends SendSessionInputResult {
-  readonly receipt?: PromptReceipt;
-  /** This key belongs to another payload; never look up its receipt for this text. */
-  readonly refusalCode?: "request-id-conflict" | "keyed-prompt-unsupported";
   /** Delivered behind the session's running turn; it runs when that turn ends. */
   readonly queued?: boolean;
 }
@@ -1782,9 +1779,6 @@ async function submitSessionPromptRequest(
   signal?: AbortSignal,
 ): Promise<SubmitSessionPromptResult> {
   const expectedSessionIncarnation = body.expected_session_incarnation;
-  if ((body.request_id !== undefined || body.require_idle !== undefined) && !expectedSessionIncarnation) {
-    return {ok:false,error:"Keyed or idle-guarded prompts require a session incarnation."};
-  }
   const routeSuffix = expectedSessionIncarnation === undefined ? "" : "/v2";
   const response = await postJson(
     `/api/sessions/${encodeURIComponent(machine)}/${encodeURIComponent(id)}/prompt${routeSuffix}`,
@@ -1792,26 +1786,6 @@ async function submitSessionPromptRequest(
     signal,
   );
   const result = resultOf(response);
-  if (body.request_id !== undefined) {
-    const envelope = response.body as {data?: {submitted?: unknown; command_dispatched?: unknown; session_incarnation?: unknown; queued?: unknown; receipt?: unknown}; error?: {code?: unknown; details?: {receipt?: unknown}}} | undefined;
-    const receipt = normalizePromptReceipt(envelope?.data?.receipt ?? envelope?.error?.details?.receipt, {
-      request_id: body.request_id, session_id: id, session_incarnation: expectedSessionIncarnation ?? "",
-    });
-    if (response.status === 409 && envelope?.error?.code === "request-id-conflict") return {ok:false,refusalCode:"request-id-conflict",error:"This request identifier belongs to another prompt. Retry this reply with a new identifier."};
-    // An agent-session runtime without keyed prompts rejected the request before dispatch.
-    if (response.status === 400 && envelope?.error?.code === "keyed-prompt-unsupported") return {ok:false,refusalCode:"keyed-prompt-unsupported",error:"This host's agent-session runtime does not support queued replies. The reply was not sent; send it when the session is idle."};
-    if (!receipt) return {ok:false, outcomeUnknown:true, error:"Queued reply delivery was not confirmed. Check its receipt before retrying."};
-    if (receipt.outcome === "submitted" && response.status >= 200 && response.status < 300 && result.ok
-      && envelope?.data?.submitted === true && envelope.data.session_incarnation === expectedSessionIncarnation) {
-      return {ok:true, receipt, ...(envelope.data.queued === true ? {queued:true} : {})};
-    }
-    if (receipt.outcome === "command_dispatched" && response.status >= 200 && response.status < 300 && result.ok
-      && envelope?.data?.command_dispatched === true && envelope.data.submitted === false && envelope.data.session_incarnation === expectedSessionIncarnation) {
-      return {ok:true, receipt};
-    }
-    if (receipt.outcome === "refused" && !result.ok) return {ok:false, receipt, error:receipt.code === "busy" ? "The session is busy. This reply remains queued." : `The queued reply was refused (${receipt.code}).`};
-    return {ok:false, outcomeUnknown:true, ...(receipt.outcome === "unknown" ? {receipt} : {}), error:"Queued reply delivery is unknown. Check its receipt before retrying."};
-  }
   const code = (response.body as { error?: { code?: unknown } } | undefined)?.error?.code;
   if (response.status === 409 && expectedSessionIncarnation !== undefined
     && body.require_idle !== true && code === "structured-prompt-unavailable") {
@@ -2431,7 +2405,7 @@ function sharedObject(value: unknown): Record<string, unknown> | null {
 function sharedRevision(value: unknown): value is number { return Number.isSafeInteger(value) && Number(value) >= 0; }
 function sharedItem(value: unknown, target: SharedOutboxTarget, intent?: string): SharedOutboxItem | null {
   const raw = sharedObject(value);
-  if (!raw || !isPromptRequestId(raw.id) || (intent && raw.id !== intent) || !validOutboxText(raw.text)
+  if (!raw || !isPromptRequestId(raw.id) || (intent && raw.id !== intent) || !validStoredOutboxText(raw.text)
     || raw.session_incarnation !== target.incarnation || !sharedRevision(raw.revision)
     || !sharedRevision(raw.created_at) || !sharedRevision(raw.updated_at)
     || !["queued", "sending", "submitted", "command_dispatched", "refused", "unknown", "cancelled"].includes(String(raw.state))
@@ -2448,13 +2422,15 @@ function sharedItem(value: unknown, target: SharedOutboxTarget, intent?: string)
     state: raw.state as SharedOutboxItem["state"], revision: raw.revision, created_at: raw.created_at, updated_at: raw.updated_at,
     request_id: raw.request_id as string | null, receipt, edit_hold: raw.edit_hold as string | null, error_code: raw.error_code as string | null };
 }
-async function sharedOutboxRequest(target: SharedOutboxTarget, method: "GET" | "PUT" | "PATCH", intent?: string, body?: unknown): Promise<Record<string, unknown>> {
+async function sharedOutboxRequest(target: SharedOutboxTarget, method: "GET" | "PUT" | "PATCH" | "POST", intent?: string, body?: unknown,
+  resource: "outbox" | "blockers" = "outbox"): Promise<Record<string, unknown>> {
   const generation = nativeConnectionConfigGeneration();
   // Capture before native transport loading or any other await. A shared cookie
   // can change in another tab without changing this tab's storage namespace.
   const principal = getPrincipalStorageNamespace();
   if (!principal) throw new SharedOutboxRequestError(409, "outbox-principal-changed");
-  const path = sharedOutboxPath(target, intent) + (method === "GET" ? `?expected_session_incarnation=${encodeURIComponent(target.incarnation)}` : "");
+  const base = resource === "blockers" ? `${sharedOutboxPath(target)}-blockers` : method === "POST" ? `${sharedOutboxPath(target)}-transfer` : sharedOutboxPath(target, intent);
+  const path = (resource === "blockers" && intent ? `${base}/${encodeURIComponent(intent)}` : base) + (method === "GET" ? `?expected_session_incarnation=${encodeURIComponent(target.incarnation)}` : "");
   const result = await withRequestDeadline(signal => req(path, { method, signal,
     headers: { "x-console-expected-principal": principal, ...(body === undefined ? {} : { "content-type": "application/json" }) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }) }), 10_000);
@@ -2471,7 +2447,7 @@ async function sharedOutboxRequest(target: SharedOutboxTarget, method: "GET" | "
 }
 export async function readSharedOutbox(target: SharedOutboxTarget): Promise<SharedOutboxSnapshot> {
   const raw = await sharedOutboxRequest(target, "GET");
-  if (!sharedRevision(raw.revision) || !Array.isArray(raw.items) || raw.items.length > SHARED_OUTBOX_MAX_ITEMS
+  if (!sharedRevision(raw.revision) || !Array.isArray(raw.items)
     || !Array.isArray(raw.compose_holds) || raw.compose_holds.length > SHARED_OUTBOX_MAX_HOLDS || !raw.compose_holds.every(isPromptRequestId)) {
     throw new SharedOutboxRequestError(0, "outbox-response-unconfirmed");
   }
@@ -2494,6 +2470,32 @@ export async function actOnRefusedSharedOutbox(target: SharedOutboxTarget, item:
   const result = sharedItem(raw.item, target, item.id);
   if (!result) throw new SharedOutboxRequestError(0, "outbox-response-unconfirmed");
   return result;
+}
+
+export async function transferSharedOutbox(target: SharedOutboxTarget,
+  items: readonly { id: string; text: string; request_id: string | null }[]): Promise<void> {
+  const raw = await sharedOutboxRequest(target, "POST", undefined, { expected_session_incarnation: target.incarnation, items });
+  if (raw.transferred !== items.length) throw new SharedOutboxRequestError(0, "outbox-response-unconfirmed");
+}
+
+export async function readQueueBlockers(target: SharedOutboxTarget): Promise<readonly SharedQueueBlocker[]> {
+  const raw = await sharedOutboxRequest(target, "GET", undefined, undefined, "blockers");
+  if (!Array.isArray(raw.blockers)) throw new SharedOutboxRequestError(0, "outbox-response-unconfirmed");
+  const blockers = raw.blockers.map(value => {
+    const item = sharedObject(value);
+    if (!item || typeof item.id !== "string" || !/^[a-f0-9]{64}$/.test(item.id) || (item.kind !== "hold" && item.kind !== "unconfirmed") || !sharedRevision(item.since)
+      || !sharedRevision(item.revision) || item.revision < 1 || typeof item.own !== "boolean" || typeof item.can_release !== "boolean"
+      || Object.keys(item).some(key => !["id", "kind", "since", "revision", "own", "can_release"].includes(key))) return null;
+    return { id: item.id, kind: item.kind, since: item.since, revision: item.revision, own: item.own, can_release: item.can_release };
+  });
+  if (blockers.some(item => !item) || new Set(blockers.map(item => item?.id)).size !== blockers.length)
+    throw new SharedOutboxRequestError(0, "outbox-response-unconfirmed");
+  return blockers as SharedQueueBlocker[];
+}
+export async function releaseQueueBlocker(target: SharedOutboxTarget, blocker: SharedQueueBlocker): Promise<void> {
+  const raw = await sharedOutboxRequest(target, "POST", blocker.id,
+    { expected_session_incarnation: target.incarnation, base_revision: blocker.revision }, "blockers");
+  if (raw.released !== true) throw new SharedOutboxRequestError(0, "outbox-response-unconfirmed");
 }
 
 /** Authenticated transport for statically registered distribution extensions. */

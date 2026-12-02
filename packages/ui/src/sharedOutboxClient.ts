@@ -1,11 +1,11 @@
 import { isOutboxProvider } from "@agent-console/shared/api";
 import { extractUploadedFiles, imageUploadPaths, uploadedFilePaths, type OutgoingAttachment } from "./attachmentPaths.ts";
 import { useEffect, useSyncExternalStore } from "react";
-import { SHARED_OUTBOX_MAX_TEXT_BYTES, validOutboxText, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot } from "@agent-console/shared/shared-outbox";
-import { actOnRefusedSharedOutbox, admitSharedOutbox, readSharedOutbox, SharedOutboxRequestError, type SharedOutboxTarget } from "./api.ts";
+import { SHARED_OUTBOX_MAX_TEXT_BYTES, validOutboxText, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot, type SharedQueueBlocker } from "@agent-console/shared/shared-outbox";
+import { readQueueBlockers, releaseQueueBlocker, transferSharedOutbox, actOnRefusedSharedOutbox, admitSharedOutbox, readSharedOutbox, SharedOutboxRequestError, type SharedOutboxTarget } from "./api.ts";
 import { apiBase, nativeConnectionConfigGeneration, nativePrincipalIsActive } from "./runtime.ts";
 import { getPrincipalStorageNamespace } from "./storage.ts";
-import { TRANSCRIPT_CLOCK_SKEW_MS, transcriptProof, UNCERTAIN_IDLE_REPLY_MS } from "./conversationOutbox.ts";
+import { transcriptProof } from "./conversationOutbox.ts";
 import type { HistoryMessage, Session } from "./types.ts";
 import { stripPasteWrappers } from "./pastedContent.ts";
 
@@ -127,6 +127,8 @@ export class SharedOutboxClient {
   private readonly db: Promise<IDBDatabase>;
   private rows = new Map<string, SharedClientTarget>();
   private errors = new Map<string, string>();
+  private blockerRows = new Map<string, readonly SharedQueueBlocker[]>();
+  private blockerErrors = new Set<string>();
   private listeners = new Set<() => void>();
   private version = 0;
   private working = new Map<string, Promise<void>>();
@@ -153,6 +155,8 @@ export class SharedOutboxClient {
   }
   state(target: SharedOutboxTarget): SharedClientTarget { return this.rows.get(this.key(target)) ?? this.initial(target); }
   error(target: SharedOutboxTarget): string | undefined { return this.errors.get(this.key(target)); }
+  blockers(target: SharedOutboxTarget): readonly SharedQueueBlocker[] { return this.blockerRows.get(this.key(target)) ?? []; }
+  blockerError(target: SharedOutboxTarget): boolean { return this.blockerErrors.has(this.key(target)); }
   targets(session: Session): readonly SharedClientTarget[] {
     return [...this.rows.values()].filter(row => row.target.machine === session.machine && row.target.id === session.id);
   }
@@ -285,46 +289,6 @@ export class SharedOutboxClient {
         attachments: Object.fromEntries(Object.entries(current.attachments ?? {}).filter(([id]) => !Object.hasOwn(submittedProofs, id))) };
     });
   }
-  private readonly evidenceSeen = new Map<string, number>();
-  /**
-   * An unknown reply with no transcript turn (the caller has already removed proven rows) is
-   * still being checked until the session is idle, or a turn completed after it was admitted,
-   * and that evidence has been on screen for UNCERTAIN_IDLE_REPLY_MS. Turn state arrives before
-   * the transcript refresh, so a reply delivered mid-turn must get the time to appear first.
-   * The grace runs on this client's clock from first sight of the evidence, and a completion
-   * must follow the admission by more than the transcript clock skew (#782).
-   */
-  unknownOutcome(session: Session, item: SharedOutboxItem): "checking" | "not_delivered" {
-    const turn = session.turn_state;
-    const completed = turn?.last_turn?.completed_at;
-    const idle = turn?.phase === "idle";
-    const later = completed !== undefined && Date.parse(completed) > item.created_at + TRANSCRIPT_CLOCK_SKEW_MS;
-    if (!idle && !later) return "checking";
-    const key = JSON.stringify([item.id, idle ? turn.phase_changed_at : null, later ? completed : null]);
-    const now = Date.now(), seen = this.evidenceSeen.get(key) ?? now;
-    this.evidenceSeen.set(key, seen);
-    return now - seen >= UNCERTAIN_IDLE_REPLY_MS ? "not_delivered" : "checking";
-  }
-  private readonly resending = new Set<string>();
-  /**
-   * Submit an unknown reply's text and attachments as a new request, then retire its
-   * echo. The transcript, as of `messages`, is the duplicate guard (#782).
-   */
-  async resend(session: Session, target: SharedOutboxTarget, item: SharedOutboxItem, messages: readonly HistoryMessage[]): Promise<void> {
-    const row = this.state(target), key = `${row.key}:${item.id}`;
-    if (this.resending.has(key)) return;
-    this.resending.add(key);
-    try {
-      this.requireActive();
-      const current = row.snapshot.items.find(candidate => candidate.id === item.id);
-      if (!current || current.state !== "unknown" || target.incarnation !== session.session_incarnation
-        || this.isDismissed(row, current) || Object.hasOwn(this.submittedProof(row, messages), item.id)) return;
-      await this.enqueue(session, current.text, row.attachments?.[item.id]);
-      await this.dismiss(target, item.id);
-    } catch (error) {
-      if (this.active()) { this.errors.set(row.key, errorText(error)); this.changed(); }
-    } finally { this.resending.delete(key); }
-  }
   /** Read-only recovery of text left by the retired editor. Never replay it. */
   retainedEdits(session: Session): readonly { id: string; text: string }[] {
     return this.targets(session).flatMap(row => {
@@ -415,6 +379,17 @@ export class SharedOutboxClient {
     this.changed();
     void this.sync(target).then(() => this.sync(target)); return id;
   }
+  /** Transfer one durable local batch; the server confirms before local removal. */
+  async transferAdmissions(session: Session, items: readonly { id: string; text: string; request_id: string | null }[]): Promise<void> {
+    this.requireActive();
+    if (!usesSharedOutbox(session)) throw new Error("The local replies cannot be transferred yet.");
+    const target = sharedOutboxTarget(session);
+    await transferSharedOutbox(target, items); this.requireActive();
+    const saved = await this.commit(target, row => ({ ...row,
+      localIntentIds: [...new Set([...(row.localIntentIds ?? []), ...items.map(item => item.id)])] }));
+    this.requireActive(); this.rows.set(saved.key, saved); this.changed();
+    void this.sync(target);
+  }
   async actOnRefused(session: Session, target: SharedOutboxTarget, item: SharedOutboxItem,
     operation: RefusedOutboxAction["operation"]): Promise<void> {
     const key = this.key(target);
@@ -427,6 +402,19 @@ export class SharedOutboxClient {
       // Server revision CAS arbitrates concurrent viewers and repeated clicks.
       // Never persist/replay a mutation whose acknowledgement may be lost.
       await actOnRefusedSharedOutbox(target, item, operation); this.requireActive();
+      await this.sync(target);
+    } catch (error) {
+      if (this.active()) { this.errors.set(key, errorText(error)); this.changed(); }
+    }
+  }
+  async releaseBlocker(session: Session, target: SharedOutboxTarget, blocker: SharedQueueBlocker): Promise<void> {
+    const key = this.key(target);
+    try {
+      this.requireActive();
+      if (!blocker.can_release || target.machine !== session.machine || target.id !== session.id
+        || target.incarnation !== session.session_incarnation) throw new SharedOutboxRequestError(409, "outbox-session-changed");
+      await releaseQueueBlocker(target, blocker); this.requireActive();
+      this.blockerRows.set(key, this.blockers(target).filter(item => item.id !== blocker.id)); this.changed();
       await this.sync(target);
     } catch (error) {
       if (this.active()) { this.errors.set(key, errorText(error)); this.changed(); }
@@ -466,6 +454,12 @@ export class SharedOutboxClient {
     // before contacting the server; ready also resolves after a storage failure.
     await this.ready; await this.db; this.requireActive();
     let row = await this.acceptSnapshot(target, await readSharedOutbox(target)); this.requireActive();
+    try {
+      const blockers = await readQueueBlockers(target); this.requireActive();
+      this.blockerRows.set(this.key(target), blockers); this.blockerErrors.delete(this.key(target));
+    } catch {
+      this.requireActive(); this.blockerErrors.add(this.key(target));
+    }
     if (!row.admissions.length && this.errors.delete(this.key(target))) this.changed();
     // The active host snapshot can disprove this target. Never upload an old
     // local intention to a replacement; historical server reads remain useful.
@@ -478,7 +472,20 @@ export class SharedOutboxClient {
       // original immutable intent ID and text, including crash-before-PUT.
       row = await this.update(target, current => ({ ...current, admissions: current.admissions.map(item => item.id === admission.id ? { ...item, attempted: true } : item) }));
       if (!row.admissions.some(item => item.id === admission.id)) continue;
-      const item = await admitSharedOutbox(target, admission.id, admission.text); this.requireActive();
+      let item: SharedOutboxItem;
+      try { item = await admitSharedOutbox(target, admission.id, admission.text); }
+      catch (error) {
+        this.requireActive();
+        if (!(error instanceof SharedOutboxRequestError) || error.status !== 409 || error.code !== "outbox-admission-replay-pruned") throw error;
+        await this.update(target, current => ({ ...current,
+          admissions: current.admissions.filter(value => value.id !== admission.id),
+          localIntentIds: current.localIntentIds?.filter(id => id !== admission.id),
+          attachments: Object.fromEntries(Object.entries(current.attachments ?? {}).filter(([id]) => id !== admission.id)),
+          submittedProofs: Object.fromEntries(Object.entries(current.submittedProofs ?? {}).filter(([id]) => id !== admission.id)),
+          dismissedIds: current.dismissedIds?.filter(id => id !== admission.id) }));
+        continue;
+      }
+      this.requireActive();
       await this.update(target, current => ({ ...current,
         admissions: current.admissions.filter(value => value.id !== admission.id),
         snapshot: { ...current.snapshot, items: [...current.snapshot.items.filter(value => value.id !== item.id), item] } }));

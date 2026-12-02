@@ -23,6 +23,7 @@ declare global {
   var __outboxLookup: ((machine:string,id:string,requestId:string,incarnation:string)=>Promise<{ok:boolean;receipt?:PromptReceipt;error?:string}>)|undefined;
   var __outboxInput: ((machine:string,id:string,body:unknown)=>Promise<{ok:boolean;error?:string}>)|undefined;
   var __outboxSharedItems: unknown[]|undefined;
+  var __outboxTransferAvailable: boolean|undefined;
 }
 
 const heldLocks = new Set<string>();
@@ -49,6 +50,9 @@ const boundary: Plugin = {
       let sharedItems=[];
       globalThis.__outboxSharedItems=sharedItems;
       export const readSharedOutbox=async()=>({revision:sharedItems.length,items:sharedItems,compose_holds:[]});
+      export const readQueueBlockers=async()=>[];
+      export const releaseQueueBlocker=async()=>{};
+      export const transferSharedOutbox=async()=>{if(!globalThis.__outboxTransferAvailable)throw new Error("Unavailable");};
       export const admitSharedOutbox=async(target,id,text)=>{
         await globalThis.__outboxSubmit({text,expected_session_incarnation:target.incarnation,request_id:id});
         const item={id,text,session_incarnation:target.incarnation,state:'queued',revision:1,created_at:Date.now(),updated_at:Date.now(),request_id:null,receipt:null,edit_hold:null,error_code:null};
@@ -101,11 +105,12 @@ async function mount(factory = new IDBFactory()) {
   let onTerminal:(()=>void)|undefined;
   let messagesReady=false;
   const render=async(phase:string,revision=1,overrides:Partial<Session>={},background=false,reachable=true)=>{
+    globalThis.__outboxTransferAvailable = reachable;
     // Codex keeps the idle-gated queue the #908 tests cover; #943 tests pass Claude.
     const session=makeSession({machine:"fixture",id:"outbox",agent:"codex",provider_resume:{provider:"codex",session_id:"fixture-thread"},session_incarnation:"inc-1",
       turn_state:{schema_version:"agent-session.turn-state.v1",phase,revision,phase_changed_at:`2030-01-01T00:00:0${revision}Z`,source:{kind:"provider_hook",provider:"codex",confidence:"authoritative"},...(phase==="working"?{current_turn:{started_at:"2030-01-01T00:00:00Z"}}:{})} as never,...overrides});
     latestSession=session;
-    function Background(){queueModule.useConversationOutboxDelivery([session],new Set(reachable?["fixture"]:[]),drafts);return null;}
+    function Background(){queueModule.useConversationOutboxDelivery([session],new Set(reachable?["fixture"]:[]), async () => {});return null;}
     await act(async()=>root.render(createElement(Fragment,null,...Array.from({length:replyViews},(_,view)=>createElement(OutgoingReplies,{key:`replies-${view}`,session,messages:transcript})),
       background ? createElement(Background) : createElement(ConversationComposer,{session,machineReachable:reachable,replyDrafts:drafts,messages:transcript,messagesReady,recovery,onTerminal,onBusyChange(){},onVoiceOpenChange(){}}))));
     await settle();
@@ -139,254 +144,15 @@ async function mount(factory = new IDBFactory()) {
     submit(value:typeof submit){submit=value;},
     response(value:typeof response){response=value;},
     async write(text:string){const node=editor(),key=Object.keys(node).find(key=>key.startsWith("__reactProps$"))!;await act(async()=>(node as unknown as Record<string,{onChange(e:{target:{value:string}}):void}>)[key]!.onChange({target:{value:text}}));},
-    // Cases below retain the pre-shared local queue for BOTH providers. Seed a
-    // historical intention through its storage owner; new producer behavior is
-    // exercised by sharedOutboxClient.test.ts, never by this fixture helper.
-    async reply(){
-      const store=queueModule.conversationOutbox(),items=store.items(latestSession);
-      const waiting=items.some(item=>item.state==="queued"||item.state==="dispatching"||(item.state==="refused"&&!item.unconfirmed)
-        ||(item.state==="unknown"&&!item.handoff)||(item.state==="refused"&&item.unconfirmed&&queueModule.mayHoldIdlePaste(item,latestSession)));
-      const phase=(latestSession.turn_state as {phase?:string})?.phase;
-      const direct=phase!=="working"&&phase!=="starting"&&!waiting;
-      const node=editor(),key=Object.keys(node).find(key=>key.startsWith("__reactProps$"))!;
-      await act(async()=>{
-        await store.enqueue(latestSession,node.value.trim(),{direct});
-        (node as unknown as Record<string,{onChange(e:{target:{value:string}}):void}>)[key]!.onChange({target:{value:""}});
-      });await settle();
-    },
     async click(label:string){const node=button(label);assert.equal(Boolean(node),true,`${label} action exists`);await act(async()=>{node!.click();});await settle();},
     // Replies still pending: waiting, sent without proof, or refused. A delivered
     // bubble only waits for its transcript turn (#969).
     queued(){return [...container.querySelectorAll('[aria-label="Your replies"] > article:not([data-status="delivered"])')].map(row=>row.textContent).join("\n");},
     status(text:string){return [...container.querySelectorAll<HTMLElement>('[aria-label="Your replies"] > article')].find(row=>row.textContent?.includes(text))?.dataset.status;},
     async transcript(value:typeof transcript){transcript=value;messagesReady=true;await render(latestSession.turn_state ? (latestSession.turn_state as {phase:string}).phase : "idle",(latestSession.turn_state as {revision:number}).revision,latestSession);},
-    async close(){await act(async()=>root.unmount());await ssr.close();delete globalThis.__outboxSubmit;delete globalThis.__outboxLookup;delete globalThis.__outboxInput;delete globalThis.__outboxHistoryRead;for(const[key,value]of saved)value?Object.defineProperty(globalThis,key,value):Reflect.deleteProperty(globalThis,key);await window.happyDOM.close();},
+    async close(){await act(async()=>root.unmount());await ssr.close();delete globalThis.__outboxSubmit;delete globalThis.__outboxLookup;delete globalThis.__outboxInput;delete globalThis.__outboxHistoryRead;delete globalThis.__outboxTransferAvailable;for(const[key,value]of saved)value?Object.defineProperty(globalThis,key,value):Reflect.deleteProperty(globalThis,key);await window.happyDOM.close();},
   };
 }
-
-test("#908 existing local Codex reply remains Queued, then delivers once after idle without terminal fallback (#638)",async()=>{
-  const h=await mount();try{
-    await h.render("working");await h.write("next task");
-    assert.equal(h.button("Send reply")?.disabled,false,"busy Send accepts a queued reply");
-    await h.reply();assert.equal(h.status("next task"),"queued");assert.equal(h.editor().value,"");assert.equal(h.requests.length,0);
-    const attempt=h.queueModule.conversationOutbox().items(h.session())[0]!.requestId;
-    await h.render("idle",2);assert.equal(h.requests.length,1);
-    assert.deepEqual(h.requests[0],{text:"next task",expected_session_incarnation:"inc-1",request_id:attempt,require_idle:true});assert.equal(h.queued(),"");
-    await h.render("idle",2);assert.equal(h.requests.length,1);
-  }finally{await h.close();}
-});
-test("#908 reload while queued retains the message and delivers it once",async()=>{
-  const factory=new IDBFactory();let h=await mount(factory);try{
-    // Keep delivery unavailable until the persisted queued state is observed.
-    await h.render("working",1,{},false,false);await h.write("survive reload");await h.reply();assert.match(h.queued(),/survive reload/);
-    await h.close();h=await mount(factory);await h.render("working",1,{},false,false);assert.equal(h.status("survive reload"),"queued");
-    await h.render("idle",2);assert.equal(h.requests.length,1);assert.equal(h.queued(),"");
-  }finally{await h.close();}
-});
-test("#908 definite delivery refusal keeps the queued item and offers safe retry",async()=>{
-  const h=await mount();try{
-    h.response({ok:false,error:"Delivery refused"});await h.render("working");await h.write("keep this");await h.reply();assert.match(h.queued(),/keep this/);
-    await h.render("idle",2);assert.equal(h.requests.length,1);assert.match(h.queued(),/Delivery refused/);assert.match(h.queued(),/keep this/);
-    h.response({ok:true});await h.click("Retry reply");assert.equal(h.requests.length,2);assert.equal(h.queued(),"");
-  }finally{await h.close();}
-});
-test("#37 a definitely refused reply from an older incarnation can be discarded locally",async()=>{
-  const factory=new IDBFactory();let h=await mount(factory),other:Awaited<ReturnType<typeof mount>>|undefined;try{
-    h.response({ok:false,error:"Delivery refused"});
-    await h.render("working",1,{session_incarnation:"old-incarnation"});
-    await h.write("legacy refused reply");await h.reply();await h.render("idle",2,{session_incarnation:"old-incarnation"});
-    const old=h.queueModule.conversationOutbox().items(h.session())[0]!;
-    assert.equal(old.state,"refused");assert.equal(h.requests.length,1);
-    const sharedBefore=globalThis.__outboxSharedItems?.slice();
-    await h.render("idle",3,{session_incarnation:"inc-1"});
-    assert.match(h.queued(),/legacy refused reply/);
-    other=await mount(factory);await other.render("idle",1,{session_incarnation:"inc-1"});
-    assert.match(other.queued(),/legacy refused reply/,"another window sees the persisted legacy row");
-    await h.click("Discard refused reply");
-    assert.deepEqual(h.queueModule.conversationOutbox().items(h.session()),[]);
-    await act(async()=>{await (other!.queueModule.conversationOutbox() as unknown as {refresh():Promise<void>}).refresh();});await other.settle();
-    assert.equal(other.queued(),"","another outbox instance sees the persisted local change");
-    assert.deepEqual(globalThis.__outboxSharedItems,sharedBefore,"discard leaves shared outbox rows untouched");
-    assert.equal(h.requests.length,1,"discard does not submit again");
-    await other.close();other=undefined;await h.close();h=await mount(factory);await h.render("idle",1,{session_incarnation:"inc-1"});
-    assert.equal(h.queued(),"","discard persists across remount");assert.equal(h.requests.length,0);
-  }finally{await other?.close();await h.close();}
-});
-test("#908 concurrent durable claims across clients dispatch only once",async()=>{
-  const h=await mount();try{
-    await h.render("working");await h.write("one claim");await h.reply();
-    const first=h.queueModule.conversationOutbox();
-    const second=new h.queueModule.ConversationOutbox(first.namespace);await second.ready;
-    const idle={...h.session(),turn_state:{...h.session().turn_state,phase:"idle",phase_changed_at:"2030-01-01T00:00:02Z"}} as Session;
-    await act(async()=>{await Promise.all([first.deliver(idle,true,()=>true),second.deliver(idle,true,()=>true)]);});
-    assert.equal(h.requests.length,1);
-  }finally{await h.close();}
-});
-test("#908 unknown delivery survives reload without automatic or Retry replay",async()=>{
-  const factory=new IDBFactory();let h=await mount(factory);try{
-    h.response({ok:false,outcomeUnknown:true});await h.render("working");await h.write("uncertain");await h.reply();
-    await h.render("idle",2);assert.equal(h.requests.length,1);assert.equal(h.status("uncertain"),"sent");
-    await h.close();h=await mount(factory);await h.render("idle",2);assert.match(h.queued(),/uncertain/);assert.equal(h.requests.length,0);
-    assert.equal(Boolean(h.button("Retry reply")),false);await h.render("working",3);await h.render("idle",4);assert.equal(h.requests.length,0);
-  }finally{await h.close();}
-});
-test("#908 a persisted dispatch claim is not reclaimed after a reload before ACK",async()=>{
-  const factory=new IDBFactory();let h=await mount(factory);let finish:(value:{ok:boolean})=>void=()=>{};
-  try{
-    h.submit(()=>new Promise(resolve=>{finish=resolve;}));await h.render("working");await h.write("in flight");await h.reply();await h.render("idle",2);
-    assert.equal(h.requests.length,1);await h.close();h=await mount(factory);await h.render("idle",2);
-    assert.match(h.queued(),/in flight/);assert.equal(h.requests.length,0);assert.equal(Boolean(h.button("Retry reply")),false);
-    finish({ok:true});await h.settle();assert.equal(h.requests.length,0);
-  }finally{await h.close();}
-});
-test("#908 FIFO sends one per idle transition and waits for an empty composer",async()=>{
-  const h=await mount();try{
-    await h.render("working");await h.write("first");await h.reply();await h.write("second");await h.reply();
-    await h.write("drafting");await h.render("idle",2);assert.equal(h.requests.length,0);
-    await h.write("");await h.settle();assert.equal(h.requests.length,1);assert.match(h.queued(),/second/);
-    await h.render("idle",2);assert.equal(h.requests.length,1);await h.render("working",3);assert.equal(h.requests.length,1);
-    await h.render("idle",4);assert.equal(h.requests.length,2);assert.equal(h.queued(),"");
-  }finally{await h.close();}
-});
-test("attachment-only drafts hold background queue delivery",async()=>{
-  const h=await mount();try{
-    await h.render("working");await h.write("queued");await h.reply();
-    h.drafts.set(sessionKey(h.session()),{text:"",attachments:[{path:"/state/sessions/outbox/attachments/file.txt"}],incarnation:"inc-1",error:"",outcomeUnknown:false});
-    await h.render("idle",2,{},true);assert.equal(h.requests.length,0);
-    h.drafts.delete(sessionKey(h.session()));await act(async()=>h.queueModule.conversationOutbox().wake());await h.settle();
-    assert.equal(h.requests.length,1);
-  }finally{await h.close();}
-});
-test("#908 replacement incarnation retains the queued item and refuses dispatch",async()=>{
-  const h=await mount();try{
-    await h.render("working");await h.write("old target");await h.reply();await h.render("idle",2,{session_incarnation:"inc-2"});
-    assert.equal(h.requests.length,0);assert.match(h.queued(),/old target/);assert.match(h.queued(),/restarted/);
-  }finally{await h.close();}
-});
-test("#908 Dashboard delivery hook flushes after the composer view unmounts",async()=>{
-  const h=await mount();try{
-    await h.render("working");await h.write("background");await h.reply();await h.render("working",1,{},true);
-    assert.equal(h.requests.length,0);await h.render("idle",2,{},true);assert.equal(h.requests.length,1);
-  }finally{await h.close();}
-});
-
-test("#908 guard changes while waiting for storage prevent provider dispatch",async()=>{
-  const h=await mount();try{
-    await h.render("working");await h.write("stay queued");await h.reply();
-    const idle={...h.session(),turn_state:{...h.session().turn_state,phase:"idle",phase_changed_at:"2030-01-01T00:00:02Z"}} as Session;
-    let allowed=true;
-    await act(async()=>{const pending=h.queueModule.conversationOutbox().deliver(idle,true,()=>allowed);allowed=false;await pending;});
-    assert.equal(h.requests.length,0);assert.match(h.queued(),/stay queued/);
-  }finally{await h.close();}
-});
-
-test("#908 busy receipt keeps FIFO item and rotates only its definitely refused attempt after fresh idle",async()=>{
-  const h=await mount();try{
-    h.response({ok:false,refusalCode:"busy",error:"The session is busy."});await h.render("working");await h.write("busy race");await h.reply();
-    const initial=h.queueModule.conversationOutbox().items(h.session())[0]!;
-    await h.render("idle",2);assert.equal(h.requests.length,1);assert.match(h.queued(),/busy race/);assert.equal(Boolean(h.button("Retry reply")),false);
-    await h.render("idle",2);assert.equal(h.requests.length,1);h.response({ok:true});await h.render("working",3);await h.render("idle",4);
-    assert.equal(h.requests.length,2);const attempts=h.requests as {request_id:string}[];
-    assert.equal(attempts[0]!.request_id,initial.requestId);assert.notEqual(attempts[0]!.request_id,attempts[1]!.request_id);assert.equal(h.queued(),"");
-  }finally{await h.close();}
-});
-test("#908 reload reconciles a lost positive ACK through lookup without a second POST",async()=>{
-  const factory=new IDBFactory();let h=await mount(factory);try{
-    h.response({ok:false,outcomeUnknown:true});await h.render("working");await h.write("find receipt");await h.reply();await h.render("idle",2);
-    const attempt=(h.requests[0] as {request_id:string}).request_id;await h.close();h=await mount(factory);
-    h.lookup(async(_m,id,requestId,incarnation)=>({ok:true,receipt:{request_id:requestId,session_id:id,session_incarnation:incarnation,outcome:"submitted",code:null}}));
-    await h.render("idle",2);assert.equal(h.requests.length,0);assert.equal(h.queued(),"");assert.deepEqual(h.lookups,[{machine:"fixture",id:"outbox",requestId:attempt,incarnation:"inc-1"}]);
-  }finally{await h.close();}
-});
-test("#908 missing receipt never rotates an uncertain attempt or authorizes replay",async()=>{
-  const h=await mount();try{
-    h.response({ok:false,outcomeUnknown:true});h.lookup(async()=>({ok:false,error:"No receipt yet"}));
-    await h.render("working");await h.write("retain unknown");await h.reply();await h.render("idle",2);
-    const attempt=h.queueModule.conversationOutbox().items(h.session())[0]!.requestId;
-    await h.render("working",3);await h.render("idle",4);
-    assert.equal(h.requests.length,1);assert.equal(h.queueModule.conversationOutbox().items(h.session())[0]!.requestId,attempt);assert.match(h.queued(),/retain unknown/);
-  }finally{await h.close();}
-});
-test("#908 positive provider-queued receipt is accepted once without another attempt",async()=>{
-  const h=await mount();try{
-    h.response({ok:true,queued:true});await h.render("working");await h.write("guarded race acknowledged");await h.reply();await h.render("idle",2);
-    assert.equal(h.queued(),"");await h.render("working",3);await h.render("idle",4);assert.equal(h.requests.length,1);
-  }finally{await h.close();}
-});
-
-// #969: an uncertain idle attempt needs no action and shows no warning (#973:
-// it no longer holds the next reply either).
-test("#908 an uncertain idle attempt asks nothing of the owner",async()=>{
-  const h=await mount();try{
-    h.response({ok:false,outcomeUnknown:true});await h.render("working");
-    await h.write("uncertain first");await h.reply();await h.write("next task");await h.reply();
-    await h.render("idle",2);assert.equal(h.requests.length,2,"the next reply follows in the same idle period (#973 G2)");
-    assert.equal(h.status("uncertain first"),"sent","a plain bubble, no warning");
-    for(const label of ["Check queued delivery","Check delivery","I checked the session; remove"])assert.equal(Boolean(h.button(label)),false,`no ${label} button`);
-    assert.doesNotMatch(h.container.textContent??"",/Delivery uncertain|Delivery may have happened/);
-  }finally{await h.close();}
-});
-test("#908 reconnect looks up an uncertain attempt again without replaying it",async()=>{
-  const h=await mount();try{
-    h.response({ok:false,outcomeUnknown:true});await h.render("working");await h.write("reconnect receipt");await h.reply();await h.render("idle",2);
-    const before=h.lookups.length;assert.equal(before,1);
-    h.lookup(async(_m,id,requestId,incarnation)=>({ok:true,receipt:{request_id:requestId,session_id:id,session_incarnation:incarnation,outcome:"submitted",code:null}}));
-    await h.render("idle",2,{},false,false);await h.render("idle",2);
-    assert.equal(h.lookups.length,before+1);assert.equal(h.requests.length,1);assert.equal(h.queued(),"");
-  }finally{await h.close();}
-});
-test("#908 conflicting request key retains the current text without looking up a different payload",async()=>{
-  const h=await mount();try{
-    h.response({ok:false,refusalCode:"request-id-conflict",receipt:null,error:"Request identifier conflict"});
-    await h.render("working");await h.write("current text");await h.reply();await h.render("idle",2);
-    const first=(h.requests[0] as {request_id:string}).request_id;
-    assert.equal(h.lookups.length,0);assert.match(h.queued(),/current text/);assert.ok(h.button("Retry reply"));
-    h.response({ok:true});await h.click("Retry reply");assert.equal(h.requests.length,2);assert.notEqual((h.requests[1] as {request_id:string}).request_id,first);assert.equal(h.queued(),"");
-  }finally{await h.close();}
-});
-
-test("#908 another window cannot reconcile a conflicting request while POST is pending",async()=>{
-  const h=await mount();let finish:(value:TestResult)=>void=()=>{};
-  try{
-    h.submit(()=>new Promise(resolve=>{finish=resolve;}));await h.render("working");await h.write("current conflicting text");await h.reply();await h.render("idle",2);
-    const first=h.queueModule.conversationOutbox(),second=new h.queueModule.ConversationOutbox(first.namespace);await second.ready;
-    h.lookup(async(_m,id,requestId,incarnation)=>({ok:true,receipt:{request_id:requestId,session_id:id,session_incarnation:incarnation,outcome:"submitted",code:null}}));
-    await act(async()=>{await second.reconcile(h.session(),true);});assert.equal(h.lookups.length,0);
-    finish({ok:false,refusalCode:"request-id-conflict",receipt:null,error:"Conflict"});await h.settle();
-    await second.verifyQueuedReplies("fixture","outbox");await act(async()=>{await second.reconcile(h.session(),true);});
-    assert.equal(h.lookups.length,0);assert.equal(second.items(h.session())[0]?.state,"refused");assert.equal(second.items(h.session())[0]?.text,"current conflicting text");
-  }finally{finish({ok:false,receipt:null});await h.settle();await h.close();}
-});
-
-
-for(const background of [false,true])test(`#908 ${background?'Dashboard':'composer'} delayed claim consumes the latest idle epoch once`,async()=>{
-  const h=await mount();let release=()=>{};try{
-    await h.render("working");await h.write("first");await h.reply();await h.write("second");await h.reply();
-    const gate=new Promise<void>(resolve=>{release=resolve;});let held=false,first=true;
-    Object.defineProperty(navigator,"locks",{configurable:true,value:{async request(_name:string,_options:unknown,callback:(lock:object|null)=>unknown){
-      if(held)return callback(null);held=true;try{if(first){first=false;await gate;}return await callback({});}finally{held=false;}
-    }}});
-    const oldIdle={...h.session(),turn_state:{...h.session().turn_state,phase:"idle",phase_changed_at:"2030-01-01T00:00:02Z"}} as Session;
-    let pending:Promise<void>;
-    await act(async()=>{pending=h.queueModule.conversationOutbox().deliver(oldIdle,true,()=>true);});
-    await h.render("working",3,{},background);await h.render("idle",4,{},background);await act(async()=>{release();await pending;});await h.settle();
-    assert.equal(h.requests.length,1,"one task in the current idle epoch");assert.match(h.queued()||h.queueModule.conversationOutbox().items(h.session())[0]?.text||"",/second/);
-    await h.render("working",5,{},background);await h.render("idle",6,{},background);assert.equal(h.requests.length,2);
-    assert.equal(h.queueModule.conversationOutbox().items(h.session()).filter(item=>item.state!=="delivered").length,0,"only delivered bubbles remain");
-  }finally{release();await h.settle();await h.close();}
-});
-
-test("#908 an older runtime without keyed prompts marks the reply Not sent once, with no lookup or unkeyed resend",async()=>{
-  const h=await mount();try{
-    h.response({ok:false,refusalCode:"keyed-prompt-unsupported",receipt:null,error:"This host's agent-session runtime does not support queued replies. The reply was not sent; send it when the session is idle."});
-    await h.render("working");await h.write("reply for an older host");await h.reply();await h.render("idle",2);
-    assert.equal(h.requests.length,1);assert.equal(h.lookups.length,0);
-    assert.equal(h.queueModule.conversationOutbox().items(h.session())[0]?.state,"refused");
-    assert.equal(h.status("reply for an older host"),"refused");assert.match(h.container.textContent??"",/does not support queued replies/);
-    await h.render("idle",3);assert.equal(h.requests.length,1,"no automatic resend on the next idle transition");assert.equal(h.lookups.length,0);
-    assert.ok(h.requests.every(body=>typeof (body as {request_id?:unknown}).request_id==="string"),"never an unkeyed replay");
-  }finally{await h.close();}
-});
 
 // #953: a controllable clock for the hand-off grace window. Long timers
 // (1 s and more) are held until advance(); short ones run as usual.
@@ -411,500 +177,22 @@ function graceClock(start=1_800_000_000_000){
 // only waits for idle can stay queued forever.
 type PromptBody={text:string;request_id:string;require_idle?:boolean};
 const claude={agent:"claude",provider_resume:{provider:"claude",session_id:"fixture-thread"}} as Partial<Session>;
-test("#943 a busy Claude session that keeps taking boundary prompts still receives the queued reply",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    h.submit(async()=>(h.requests.at(-1) as PromptBody).require_idle
-      ? {ok:false,refusalCode:"busy",error:"The session is busy."} : {ok:true,queued:true});
-    await h.render("idle",1,claude);
-    await act(async()=>h.queueModule.conversationOutbox().enqueue(h.session(),"steady reply"));await h.settle();
-    assert.equal(h.requests.length,1);assert.equal((h.requests[0] as PromptBody).require_idle,true,"an idle attempt keeps the idle guard");
-    assert.match(h.queued(),/steady reply/,"a lost idle race keeps the reply");
-    await h.render("working",2,claude);await clock.advance(5000,h.settle);
-    await h.render("idle",3,claude);await h.render("working",4,claude);
-    assert.equal(h.queued(),"","the reply left the queue");
-    const handoffs=(h.requests as PromptBody[]).filter(body=>!body.require_idle);
-    assert.equal(handoffs.length,1,"handed to the busy session exactly once");
-    assert.deepEqual(handoffs[0],{text:"steady reply",expected_session_incarnation:"inc-1",request_id:handoffs[0]!.request_id});
-    assert.notEqual(handoffs[0]!.request_id,(h.requests[0] as PromptBody).request_id,"the refused attempt is not reused");
-  }finally{await h.close();clock.restore();}
-});
-test("#943 a reply handed to a busy Claude session cannot be cancelled and stays a plain bubble",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    let finish:(value:{ok:boolean;queued?:boolean})=>void=()=>{};
-    h.submit(()=>new Promise(resolve=>{finish=resolve;}));
-    await h.render("working",1,claude);await h.write("while you work");await h.reply();
-    await clock.advance(5000,h.settle);
-    assert.equal(h.requests.length,1);assert.equal((h.requests[0] as PromptBody).require_idle,undefined);
-    assert.equal(h.status("while you work"),"sent");
-    await act(async()=>finish({ok:true,queued:true}));await h.settle();
-    assert.equal(h.status("while you work"),"delivered");assert.equal(h.queued(),"");assert.equal(h.requests.length,1);
-  }finally{await h.close();clock.restore();}
-});
-test("#943 a Codex reply observed idle before the grace ends keeps the idle guard",async()=>{
-  const h=await mount();try{
-    await h.render("working",1);await h.write("codex later");await h.reply();
-    assert.equal(h.requests.length,0);assert.equal(h.status("codex later"),"queued");
-    await h.render("idle",2);assert.equal(h.requests.length,1);
-    assert.equal((h.requests[0] as PromptBody).require_idle,true);assert.equal(h.queued(),"");
-  }finally{await h.close();}
-});
-
-// #969: each waiting reply is the owner's own bubble with a clock.
-test("legacy local replies are immutable bubbles without delivery badges",async()=>{
-  const h=await mount();try{
-    await h.render("working",1);
-    await h.write("first queued reply that is long enough to wrap on a phone screen");await h.reply();
-    await h.write("second reply");await h.reply();
-    const rows=()=>[...h.container.querySelectorAll<HTMLElement>('[aria-label="Your replies"] > article')];
-    assert.equal(rows().length,2);
-    for(const row of rows()){
-      assert.equal(row.dataset.status,"queued");assert.equal(row.getAttribute("aria-label"),"You");
-      assertNoElement(row,'.history-outgoing-status');
-      assertNoElement(row,'[role="menu"]');
-    }
-    assertNoElement(h.container,".conversation-queued-replies");
-    assert.equal(rows().length,2);assert.match(h.queued(),/second reply/);assert.match(h.queued(),/first queued/);
-    assert.equal(h.requests.length,0);
-  }finally{await h.close();}
-});
-
-// #953 (owner option B): a reply for a busy Claude session waits a 5 s grace
-// window with a working X before it is handed to the session's own queue.
-test("#953 a reply that is not cancelled is handed off after 5 s, keyed and without the idle guard",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    await h.render("working",1,claude);await h.write("after grace");await h.reply();
-    const attempt=h.queueModule.conversationOutbox().items(h.session())[0]!.requestId;
-    await clock.advance(4999,h.settle);assert.equal(h.requests.length,0,"not before 5 s");
-    await clock.advance(1,h.settle);
-    assert.deepEqual(h.requests,[{text:"after grace",expected_session_incarnation:"inc-1",request_id:attempt}]);
-    assert.equal(h.queued(),"","the receipt clears the row");
-    await clock.advance(10000,h.settle);assert.equal(h.requests.length,1,"delivered once");
-  }finally{await h.close();clock.restore();}
-});
-test("#953 an idle Claude session takes the queued reply at once, without the grace delay",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    await h.render("working",1,claude);await h.write("when idle");await h.reply();
-    assert.equal(h.requests.length,0);
-    await h.render("idle",2,claude);
-    assert.equal(h.requests.length,1,"no grace for an idle session");
-    assert.equal((h.requests[0] as PromptBody).require_idle,true);
-  }finally{await h.close();clock.restore();}
-});
-
-// #957: two replies sent moments apart to a busy Claude session. The first is
-// handed off; the second must follow it into Claude's own queue instead of
-// waiting for the turn boundary, where an idle-guarded paste races Claude
-// submitting its queue and can leave the text in Claude's input.
-test("#957 two replies queued for a busy Claude session are both handed off in order, never as an idle attempt",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    h.response({ok:true,queued:true});
-    await h.render("working",1,claude);
-    await h.write("first reply");await h.reply();
-    await h.write("second reply");await h.reply();
-    assert.equal(h.requests.length,0,"both wait out the grace window");
-    await clock.advance(5000,h.settle);
-    const bodies=h.requests as PromptBody[];
-    assert.deepEqual(bodies.map(body=>[body.text,body.require_idle]),[["first reply",undefined],["second reply",undefined]],"both handed off, in order");
-    assert.equal(h.queued(),"");
-    await h.render("idle",2,claude);await h.render("working",3,claude);await clock.advance(10000,h.settle);
-    assert.equal(h.requests.length,2,"each delivered once; no idle-guarded attempt at the turn boundary");
-  }finally{await h.close();clock.restore();}
-});
-
-// #957 (tool-call turn): the daemon can report a hand-off as unknown although
-// Claude took it. That reply is never sent again, so it must not hold back the
-// replies queued behind it, in the same turn or after it ends.
-test("#957 an uncertain hand-off does not hold back the next reply for a busy Claude session",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    h.submit(async()=>h.requests.length===1?{ok:false,outcomeUnknown:true}:{ok:true,queued:true});
-    await h.render("working",1,claude);
-    await h.write("first reply");await h.reply();
-    await h.write("second reply");await h.reply();
-    await clock.advance(5000,h.settle);
-    const bodies=h.requests as PromptBody[];
-    assert.deepEqual(bodies.map(body=>[body.text,body.require_idle]),[["first reply",undefined],["second reply",undefined]],"the second reply follows the uncertain hand-off");
-    assert.match(h.queued(),/first reply/,"the uncertain reply stays listed for the owner");
-    assert.doesNotMatch(h.queued(),/second reply/);
-    await h.render("idle",2,claude);await h.render("working",3,claude);await clock.advance(10000,h.settle);
-    assert.equal(h.requests.length,2,"neither reply is sent again");
-  }finally{await h.close();clock.restore();}
-});
-test("#957 after a reload, the reply behind an uncertain hand-off goes out once when the session is idle",async()=>{
-  const factory=new IDBFactory();const clock=graceClock();let h=await mount(factory);try{
-    let release:()=>void=()=>{};
-    h.submit(()=>new Promise(resolve=>{release=()=>resolve({ok:false,outcomeUnknown:true});}));
-    await h.render("working",1,claude);
-    await h.write("first reply");await h.reply();
-    await clock.advance(5000,h.settle);
-    await h.write("second reply");await h.reply();
-    await act(async()=>release());await h.settle();
-    assert.equal(h.requests.length,1,"the second reply is still inside its grace window");
-    await h.close();h=await mount(factory);h.response({ok:true});
-    await h.render("idle",2,claude);
-    const bodies=h.requests as PromptBody[];
-    assert.deepEqual(bodies.map(body=>[body.text,body.require_idle]),[["second reply",true]],"sent once, with the idle guard");
-    assert.match(h.queued(),/first reply/);assert.doesNotMatch(h.queued(),/second reply/);
-  }finally{await h.close();clock.restore();}
-});
-test("#957 after a reload, a hand-off behind an uncertain one is looked up and cleared by its receipt",async()=>{
-  const factory=new IDBFactory();const clock=graceClock();let h=await mount(factory);try{
-    h.submit(()=>h.requests.length===1?Promise.resolve({ok:false,outcomeUnknown:true}):new Promise(()=>{}));
-    await h.render("working",1,claude);
-    await h.write("first reply");await h.reply();
-    await h.write("second reply");await h.reply();
-    await clock.advance(5000,h.settle);
-    assert.equal(h.requests.length,2,"both handed off; the second POST is still pending");
-    const second=(h.requests[1] as PromptBody).request_id;
-    // A reload ends the pending POST and releases the page's Web Locks.
-    await h.close();heldLocks.clear();h=await mount(factory);
-    h.lookup(async(_m,id,requestId,incarnation)=>requestId===second
-      ?{ok:true,receipt:{request_id:requestId,session_id:id,session_incarnation:incarnation,outcome:"submitted",code:null}}
-      :{ok:true,receipt:{request_id:requestId,session_id:id,session_incarnation:incarnation,outcome:"unknown",code:"structured-prompt-outcome-unknown"}});
-    await h.render("working",1,claude);
-    assert.ok((h.lookups as {requestId:string}[]).some(lookup=>lookup.requestId===second),"the later hand-off is looked up");
-    assert.match(h.queued(),/first reply/);assert.doesNotMatch(h.queued(),/second reply/,"its receipt clears it");
-    assert.equal(h.requests.length,0,"nothing is sent again");
-  }finally{await h.close();clock.restore();}
-});
 
 // #969 A: the transcript proves delivery. A reply already handed to the session
 // counts as delivered when its exact text is a later user turn, so an uncertain
 // row clears on its own and stops holding back the next reply. Never resends.
 const userTurn=(id:string,text:string,at:number)=>({id,role:"user" as const,text,timestamp:new Date(at).toISOString()});
-test("#969 an uncertain hand-off clears once its text is a user turn in the transcript",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    h.response({ok:false,outcomeUnknown:true});
-    await h.render("working",1,claude);await h.write("check the build");await h.reply();
-    await clock.advance(5000,h.settle);
-    assert.equal(h.requests.length,1);assert.match(h.queued(),/check the build/,"uncertain after the unknown receipt");
-    const outbox=h.queueModule.conversationOutbox();
-    await act(async()=>outbox.confirmFromTranscript(h.session(),[userTurn("u1","check   the build\n",Date.now()+2000)]));await h.settle();
-    assert.equal(h.queued(),"","the transcript turn clears the row");
-    assert.equal(h.requests.length,1,"nothing is sent again");
-  }finally{await h.close();clock.restore();}
-});
-test("#969 a transcript turn from before the attempt, or a reply never sent, is not proof",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    h.response({ok:false,outcomeUnknown:true});
-    await h.render("working",1,claude);await h.write("same words");await h.reply();
-    await clock.advance(5000,h.settle);
-    const outbox=h.queueModule.conversationOutbox();
-    await act(async()=>outbox.confirmFromTranscript(h.session(),[userTurn("old","same words",Date.now()-10*60_000),{id:"no-time",role:"user",text:"same words"}]));await h.settle();
-    assert.match(h.queued(),/same words/,"an older turn or one without a time does not clear it");
-    await h.render("working",2);await h.write("not yet sent");await h.reply();
-    await act(async()=>outbox.confirmFromTranscript(h.session(),[userTurn("u2","not yet sent",Date.now()+1000)]));await h.settle();
-    assert.equal(h.status("not yet sent"),"queued","a reply that was never attempted stays queued");
-  }finally{await h.close();clock.restore();}
-});
-test("#969 one transcript turn confirms only one of two identical replies",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    h.response({ok:false,outcomeUnknown:true});
-    await h.render("working",1,claude);
-    await h.write("ok");await h.reply();await h.write("ok");await h.reply();
-    await clock.advance(5000,h.settle);
-    assert.equal(h.requests.length,2,"both handed off (uncertain hand-offs do not block)");
-    const outbox=h.queueModule.conversationOutbox();
-    await act(async()=>outbox.confirmFromTranscript(h.session(),[userTurn("u1","ok",Date.now()+1000)]));await h.settle();
-    assert.equal(outbox.items(h.session()).length,1,"one turn, one reply");
-    await act(async()=>outbox.confirmFromTranscript(h.session(),[userTurn("u1","ok",Date.now()+1000)]));await h.settle();
-    assert.equal(outbox.items(h.session()).length,1,"the same turn never confirms a second reply");
-    await act(async()=>outbox.confirmFromTranscript(h.session(),[userTurn("u1","ok",Date.now()+1000),userTurn("u3","ok",Date.now()+3000)]));await h.settle();
-    assert.equal(outbox.items(h.session()).length,0,"a second turn confirms the second reply");
-  }finally{await h.close();clock.restore();}
-});
-test("#969 an uncertain idle attempt seen in the transcript stops holding back the next reply",async()=>{
-  const h=await mount();try{
-    h.response({ok:false,outcomeUnknown:true});await h.render("working");
-    await h.write("uncertain first");await h.reply();await h.write("next task");await h.reply();
-    await h.render("idle",2);
-    assert.deepEqual((h.requests as PromptBody[]).map(body=>body.text),["uncertain first","next task"],"the next reply follows in the same idle period (#973 G2)");
-    const outbox=h.queueModule.conversationOutbox();
-    await act(async()=>outbox.confirmFromTranscript(h.session(),[userTurn("u1","uncertain first",Date.now()+1000)]));await h.settle();
-    assert.doesNotMatch(h.queued(),/uncertain first/);
-    h.response({ok:true});await h.render("working",3);await h.render("idle",4);
-    assert.equal(h.requests.length,2,"nothing is sent again");
-  }finally{await h.close();}
-});
-test("#969 the Conversation panel clears an uncertain row from the session transcript on its own",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    h.response({ok:false,outcomeUnknown:true});
-    await h.render("working",1,claude);await h.write("from the panel");await h.reply();
-    await clock.advance(5000,h.settle);
-    assert.match(h.queued(),/from the panel/);
-    globalThis.__outboxTranscript=[userTurn("u1","from the panel",Date.now()+1500)];
-    await h.renderLivePanel();
-    for(let i=0;i<20&&h.queued()!=="";i++)await h.settle();
-    assert.equal(h.queued(),"","the panel's transcript clears the row without any button");
-    assert.equal(h.requests.length,1);
-  }finally{delete globalThis.__outboxTranscript;await h.close();clock.restore();}
-});
 
-// #969 B: replies are the owner's bubbles at the end of the conversation.
-test("#969 a reply's bubble is marked Queued, then plain, and gives way to its transcript turn without a duplicate",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    h.response({ok:false,outcomeUnknown:true});
-    await h.render("working",1,claude);await h.write("bubble please");await h.reply();
-    assert.equal(h.status("bubble please"),"queued","marked Queued while it waits");
-    await clock.advance(5000,h.settle);
-    assert.equal(h.status("bubble please"),"sent","a plain bubble once handed off");
-    await h.transcript([userTurn("u1","bubble please",Date.now()+1000)]);
-    assert.equal(h.status("bubble please"),undefined,"the transcript turn replaces the bubble");
-  }finally{await h.close();clock.restore();}
-});
-test("#969 a submitted reply stays a plain bubble until its transcript turn arrives",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    h.response({ok:true,queued:true});
-    await h.render("working",1,claude);await h.write("queued in claude");await h.reply();
-    await clock.advance(5000,h.settle);
-    assert.equal(h.status("queued in claude"),"delivered","kept while Claude holds it in its queue");
-    assertNoElement(h.container,'[data-status="delivered"] .history-outgoing-status');
-    await h.transcript([userTurn("u1","queued in claude",Date.now()+30_000)]);
-    assert.equal(h.status("queued in claude"),undefined,"the transcript turn replaces the bubble; the live reader then settles it");
-  }finally{await h.close();clock.restore();}
-});
-test("#969 a delivered bubble the transcript never shows leaves after a later turn completes",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    h.response({ok:true,queued:true});
-    await h.render("working",1,claude);await h.write("rewritten by the provider");await h.reply();
-    await clock.advance(5000,h.settle);
-    assert.equal(h.status("rewritten by the provider"),"delivered");
-    const iso=(offset:number)=>new Date(Date.now()+offset).toISOString();
-    await h.render("idle",2,{...claude,turn_state:{schema_version:"agent-session.turn-state.v1",phase:"idle",revision:2,phase_changed_at:iso(-1000),
-      source:{kind:"provider_hook",provider:"claude",confidence:"authoritative"},last_turn:{started_at:iso(-60_000-90_000),completed_at:iso(-1000),outcome:"completed"}} as never});
-    assert.equal(h.status("rewritten by the provider"),"delivered","the turn that was running when it was sent does not count");
-    await h.render("idle",3,{...claude,turn_state:{schema_version:"agent-session.turn-state.v1",phase:"idle",revision:3,phase_changed_at:iso(2000),
-      source:{kind:"provider_hook",provider:"claude",confidence:"authoritative"},last_turn:{started_at:iso(1000),completed_at:iso(2000),outcome:"completed"}} as never});
-    assert.equal(h.status("rewritten by the provider"),undefined,"a turn that began after it has completed");
-    assert.equal(h.requests.length,1,"nothing is sent again");
-  }finally{await h.close();clock.restore();}
-});
-test("a definite refusal shows a concise error with Retry and a new attempt identity",async()=>{
-  const h=await mount();try{
-    h.response({ok:false,refusalCode:"session-not-running",receipt:undefined});
-    await h.render("working");await h.write("please retry");await h.reply();
-    h.response({ok:false,error:"Refused by the provider."});await h.render("idle",2);
-    assert.equal(h.status("please retry"),"refused");
-    assert.match(h.container.querySelector('[data-status="refused"] [role="alert"]')?.textContent??"",/Refused by the provider/);
-    assertNoElement(h.container,".history-outgoing-status");
-    const first=(h.requests[0] as PromptBody).request_id;
-    h.response({ok:true});await h.click("Retry reply");
-    assert.equal(h.requests.length,2);assert.notEqual((h.requests[1] as PromptBody).request_id,first,"a new attempt ID");
-  }finally{await h.close();}
-});
-test("#969 a delivered bubble does not make the next idle reply wait behind it",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    h.response({ok:true,queued:true});
-    await h.render("working",1,claude);await h.write("earlier");await h.reply();
-    await clock.advance(5000,h.settle);assert.equal(h.status("earlier"),"delivered");
-    h.response({ok:true});await h.render("idle",2,claude);
-    await h.write("right now");await h.reply();
-    assert.equal(h.requests.length,2,"sent at once");
-    assert.equal((h.requests[1] as PromptBody).require_idle,undefined,"as a direct reply, without the idle guard");
-  }finally{await h.close();clock.restore();}
-});
-// #969 B2: a reply to an idle session is a bubble too. It keeps the direct
-// send's semantics (keyed, no idle guard), and an uncertain one locks nothing.
-for(const agent of [claude,{}] as Partial<Session>[])test(`#969 an idle ${agent.agent??"codex"} reply shows as a bubble at once and goes out keyed without the idle guard`,async()=>{
-  const h=await mount();try{
-    let finish:(value:{ok:boolean})=>void=()=>{};
-    h.submit(()=>new Promise(resolve=>{finish=resolve;}));
-    await h.render("idle",1,agent);await h.write("straight away");await h.reply();
-    assert.equal(h.editor().value,"","the composer clears");
-    assert.equal(h.status("straight away"),"sent","a plain bubble while the send is in flight");
-    assert.equal(h.requests.length,1);
-    const body=h.requests[0] as PromptBody;
-    assert.equal(typeof body.request_id,"string","keyed");assert.equal(body.require_idle,undefined,"no idle guard, as a direct send");
-    await act(async()=>finish({ok:true}));await h.settle();
-    assert.equal(h.status("straight away"),"delivered");
-  }finally{await h.close();}
-});
-test("a command_dispatched receipt leaves no bubble, no error and is never sent again",async()=>{
-  const h=await mount();try{
-    h.submit(async()=>({ok:true,receipt:{request_id:(h.requests[0] as PromptBody).request_id,session_id:"outbox",session_incarnation:"inc-1",outcome:"command_dispatched",code:null}}));
-    await h.render("idle",1);await h.write("/status");await h.reply();
-    assert.equal(h.requests.length,1);assert.equal(h.status("/status"),undefined,"no model-turn or pending bubble");
-    assert.equal(h.queueModule.conversationOutbox().items(h.session()).length,0,"nothing waits for transcript proof");
-    assert.equal(h.queued(),"");assertNoElement(h.container,'[role="alert"]');
-    await h.render("idle",2);await h.render("idle",3);
-    assert.equal(h.requests.length,1,"never retried");assert.equal(h.lookups.length,0);
-  }finally{await h.close();}
-});
-// Like the old direct send, two replies in the same idle period both go out at
-// once; the one-guarded-attempt-per-idle fence is for queued replies (#993 F1).
-test("#969 two direct replies in the same idle period both go out at once, keyed without the idle guard",async()=>{
-  const h=await mount();try{
-    await h.render("idle",1);
-    await h.write("first direct");await h.reply();
-    assert.equal(h.requests.length,1);assert.equal(h.status("first direct"),"delivered");
-    await h.write("second direct");await h.reply();
-    assert.equal(h.requests.length,2,"the second reply is not held for another idle transition");
-    assert.equal(h.status("second direct"),"delivered");
-    for(const body of h.requests as PromptBody[]){assert.equal(typeof body.request_id,"string");assert.equal(body.require_idle,undefined);}
-  }finally{await h.close();}
-});
-// A direct reply skips the idle guard only while the session is idle. A Retry
-// after the session turned busy keeps Codex's native idle guard (#976).
-test("#969 a Retry of a direct Codex reply while the session works keeps the idle guard",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    h.response({ok:false,error:"Refused by the provider."});
-    await h.render("idle",1);await h.write("try again later");await h.reply();
-    assert.equal(h.status("try again later"),"refused");
-    assert.equal((h.requests[0] as PromptBody).require_idle,undefined,"sent while idle, as a direct reply");
-    h.response({ok:true});await h.render("working",2);await h.click("Retry reply");await clock.advance(5000,h.settle);
-    assert.equal(h.requests.length,2,"the Retry goes out");
-    assert.equal((h.requests[1] as PromptBody).require_idle,true,"a busy Codex session gets the idle guard");
-  }finally{await h.close();clock.restore();}
-});
-test("#969 an uncertain idle reply stays a plain bubble and never locks the composer",async()=>{
-  const h=await mount();try{
-    h.response({ok:false,outcomeUnknown:true});
-    await h.render("idle",1,claude);await h.write("maybe sent");await h.reply();
-    assert.equal(h.status("maybe sent"),"sent","a plain bubble");
-    assert.equal(Boolean(h.button("I checked the session")),false,"nothing to confirm by hand");
-    h.response({ok:true});await h.render("idle",2,claude);
-    await h.write("next one");assert.equal(h.button("Send reply")?.disabled,false,"the next reply can be sent");
-  }finally{await h.close();}
-});
 // #995 (maintainer decision A): a reply is never merged into an owner draft in
 // the terminal input. The daemon refuses a direct reply before dispatch
 // (nils-cli#2622), and the bubble shows the draft state.
 const draftRefusal={ok:false,refusalCode:"composer-not-empty",error:"The queued reply was refused (composer-not-empty)."};
-for(const provider of ["claude","codex"] as const){
-  const agent=provider==="claude"?claude:{};
-  test(`#995 ${provider}: a reply refused for a terminal draft says to clear it in the terminal, offers Retry only, and is not resent`,async()=>{
-    const clock=graceClock();const h=await mount();try{
-      h.response(draftRefusal);
-      await h.render("idle",1,agent);await h.write("not merged");await h.reply();
-      assert.equal(h.status("not merged"),"refused");
-      assert.match(h.container.textContent??"",/Terminal has a draft, so this reply was not sent\. Clear it in the terminal, then Retry\./);
-      assert.equal(Boolean(h.button("Retry reply")),true,"Retry is offered");
-      // #1000 review F1: the daemon's key route has no idle or incarnation
-      // fence, so Console sends no keys to clear the draft.
-      assert.equal(Boolean(h.button("Clear terminal draft")),false,"no Clear draft without a guarded key route");
-      assert.deepEqual(h.inputs,[],"the draft is untouched");
-      await h.render("idle",2,agent);await clock.advance(60_000,h.settle);
-      assert.equal(h.requests.length,1,"never resent on its own");
-    }finally{await h.close();clock.restore();}
-  });
-  test(`#995 ${provider}: after the owner clears the terminal, Retry delivers the reply once`,async()=>{
-    const h=await mount();try{
-      h.response(draftRefusal);
-      await h.render("idle",1,agent);await h.write("after the clear");await h.reply();
-      h.response({ok:true});await h.click("Retry reply");
-      assert.equal(h.requests.length,2);
-      const retry=h.requests[1] as PromptBody;
-      assert.notEqual(retry.request_id,(h.requests[0] as PromptBody).request_id,"a fresh attempt the daemon checks again");
-      assert.equal(h.status("after the clear"),"delivered");
-      await h.render("idle",2,agent);assert.equal(h.requests.length,2,"delivered once");
-      assert.deepEqual(h.inputs,[],"no keys were sent");
-    }finally{await h.close();}
-  });
-}
-test("#995 a draft refusal never sends keys to the terminal, whatever the session does next",async()=>{
-  const h=await mount();try{
-    h.response(draftRefusal);
-    await h.render("idle",1,claude);await h.write("wait for idle");await h.reply();
-    for(const [phase,revision] of [["working",2],["needs_input",3],["idle",4]] as const){
-      await h.render(phase,revision,claude);
-      assert.equal(Boolean(h.button("Clear terminal draft")),false,`no Clear draft while ${phase}`);
-    }
-    assert.deepEqual(h.inputs,[]);
-  }finally{await h.close();}
-});
-test("#995 a reply refused because the terminal input cannot be read says so, with Retry and no Clear draft",async()=>{
-  const h=await mount();try{
-    h.response({ok:false,refusalCode:"composer-unobservable",error:"The queued reply was refused (composer-unobservable)."});
-    await h.render("idle",1,claude);await h.write("cannot see the input");await h.reply();
-    assert.equal(h.status("cannot see the input"),"refused");
-    assert.match(h.container.textContent??"",/cannot read the terminal input/);
-    assert.equal(Boolean(h.button("Retry reply")),true);
-    assert.equal(Boolean(h.button("Clear terminal draft")),false,"an unreadable input cannot be proven cleared");
-  }finally{await h.close();}
-});
-test("a reply refused by auth quarantine names the quarantine, offers Retry, and is not resent",async()=>{
-  const h=await mount();try{
-    h.response({ok:false,refusalCode:"auth-quarantined",error:"The queued reply was refused (auth-quarantined)."});
-    await h.render("idle",1,claude);await h.write("held by quarantine");await h.reply();
-    assert.equal(h.status("held by quarantine"),"refused");
-    assert.match(h.container.textContent??"",/under authentication quarantine, so this reply was not sent\. Re-verify the account, then Retry\./);
-    assert.equal(Boolean(h.button("Retry reply")),true);
-    await h.render("idle",2,claude);
-    assert.equal(h.requests.length,1,"never resent on its own");
-  }finally{await h.close();}
-});
-test("#995 an unknown refusal code keeps the daemon's own message, even one named like an object key",async()=>{
-  const h=await mount();try{
-    h.response({ok:false,refusalCode:"constructor",error:"The queued reply was refused (constructor)."});
-    await h.render("idle",1,claude);await h.write("odd code");await h.reply();
-    assert.match(h.container.textContent??"",/The queued reply was refused \(constructor\)\./);
-  }finally{await h.close();}
-});
-// #994: a paste left unsubmitted in an idle session starts no later turn that
-// could disprove it, so the bubble turns Not confirmed after a bounded wait.
-test("#994 an uncertain reply to a session that stays idle becomes Not confirmed after a bounded wait, never resent",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    h.response({ok:false,outcomeUnknown:true});
-    await h.render("idle",1,claude);await h.write("left in the input");await h.reply();
-    const wait=h.queueModule.UNCERTAIN_IDLE_REPLY_MS;
-    await clock.advance(wait-1000,h.settle);
-    assert.equal(h.status("left in the input"),"sent","a plain bubble while it may still arrive");
-    await clock.advance(1000,h.settle);
-    assert.equal(h.status("left in the input"),"refused");
-    assert.match(h.container.textContent??"",/Not confirmed in the conversation/);
-    assert.equal(Boolean(h.button("Retry reply")),true,"Retry is offered");
-    const uncertain=h.queueModule.conversationOutbox().items(h.session())[0]!;
-    assert.equal(Boolean(h.button("Discard refused reply")),false,"an unconfirmed refusal has no Discard action");
-    assert.equal(await h.queueModule.conversationOutbox().discardRefused(h.session(),uncertain.id,uncertain.incarnation),false,
-      "storage also rejects stale Discard attempts for an unconfirmed reply");
-    assert.equal(h.status("left in the input"),"refused");
-    await h.render("idle",1,claude);await clock.advance(wait,h.settle);
-    assert.equal(h.requests.length,1,"never resent");
-    await act(async()=>h.queueModule.conversationOutbox().confirmFromTranscript(h.session(),[userTurn("late","left in the input",Date.now())]));await h.settle();
-    assert.equal(h.status("left in the input"),undefined,"a late transcript turn still clears it");
-  }finally{await h.close();clock.restore();}
-});
-test("#994 an uncertain idle reply that a turn may have taken waits for that turn's transcript",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    h.response({ok:false,outcomeUnknown:true});
-    await h.render("idle",1,claude);await h.write("taken by a turn");await h.reply();
-    await h.render("working",2,claude);await h.render("idle",3,claude);
-    await clock.advance(2*h.queueModule.UNCERTAIN_IDLE_REPLY_MS,h.settle);
-    assert.equal(h.status("taken by a turn"),"sent","the later turn's transcript decides it (#973)");
-  }finally{await h.close();clock.restore();}
-});
-// The paste may still sit in the input while that idle phase lasts, so neither
-// the next reply nor a Retry may paste on top of it (#973 N1).
-test("#994 after an idle Not confirmed, the next reply and a Retry keep the idle guard",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    h.response({ok:false,outcomeUnknown:true});
-    await h.render("idle",1,claude);await h.write("maybe left over");await h.reply();
-    await clock.advance(h.queueModule.UNCERTAIN_IDLE_REPLY_MS,h.settle);
-    assert.equal(h.status("maybe left over"),"refused");
-    h.response({ok:false,refusalCode:"busy",error:"The session is busy."});
-    await h.write("after it");await h.reply();
-    await h.click("Retry reply");
-    const later=(h.requests as PromptBody[]).slice(1);
-    assert.deepEqual(later.map(body=>body.text),["after it","maybe left over"]);
-    assert.ok(later.every(body=>body.require_idle===true),"never a plain paste on top of the leftover");
-  }finally{await h.close();clock.restore();}
-});
+
 // #1004: Claude Code shows an uploaded image path as "[Image #N]" in the user
 // turn, so a delivered screenshot reply never matched its transcript, turned
 // Not confirmed, and Retry sent it again.
 const imageReply="'/sessions/fixture/attachments/20261018-234300-shot one.png'\nwhat is on this screen";
-test("#1004 a busy Claude screenshot reply is proven by its [Image #N] turn and never turns Not confirmed",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    h.response({ok:false,outcomeUnknown:true});
-    await h.render("working",1,claude);await h.write(imageReply);await h.reply();
-    await clock.advance(5000,h.settle);
-    assert.equal(h.requests.length,1,"handed to the busy session");
-    const outbox=h.queueModule.conversationOutbox();
-    await h.render("idle",2,laterTurn(2,1000,60_000));
-    await act(async()=>outbox.confirmFromTranscript(h.session(),[userTurn("shot","[Image #1] what is on this screen",Date.now()+2000)]));await h.settle();
-    assert.equal(h.status("what is on this screen"),undefined,"its transcript turn proves it");
-    assert.equal(Boolean(h.button("Retry reply")),false,"no Retry to send it twice");
-  }finally{await h.close();clock.restore();}
-});
+
 test("#1004 image paths in a reply match [Image #N] in the proving turn",async()=>{
   const h=await mount();try{
     const {transcriptProof}=h.queueModule,at=Date.now();
@@ -1000,33 +288,6 @@ test("#1004 a proven image reply spends the transcript text it matched",async()=
     assert.equal(again.has("dup"),false,"one turn proves one image reply");
   }finally{await h.close();}
 });
-// #971 review F1: a turn that proved one reply stays spent after a reload.
-test("#969 after a reload, the turn that proved one reply does not prove a second identical reply",async()=>{
-  const factory=new IDBFactory();const clock=graceClock();let h=await mount(factory);try{
-    h.response({ok:false,outcomeUnknown:true});
-    await h.render("working",1,claude);
-    await h.write("ok");await h.reply();await h.write("ok");await h.reply();
-    await clock.advance(5000,h.settle);
-    assert.equal(h.requests.length,2);
-    const turn=[userTurn("u1","ok",Date.now()+1000)];
-    await act(async()=>h.queueModule.conversationOutbox().confirmFromTranscript(h.session(),turn));await h.settle();
-    assert.equal(h.queueModule.conversationOutbox().items(h.session()).length,1);
-    await h.close();heldLocks.clear();h=await mount(factory);await h.render("working",1,claude);
-    await act(async()=>h.queueModule.conversationOutbox().confirmFromTranscript(h.session(),turn));await h.settle();
-    assert.equal(h.queueModule.conversationOutbox().items(h.session()).length,1,"the spent turn proves nothing after the reload");
-  }finally{await h.close();clock.restore();}
-});
-// #971 review F2: an identical message sent before the attempt is never proof.
-test("#969 a turn from shortly before the attempt does not prove it",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    h.response({ok:false,outcomeUnknown:true});
-    await h.render("working",1,claude);await h.write("yes");await h.reply();
-    await clock.advance(5000,h.settle);
-    const attempted=h.queueModule.conversationOutbox().items(h.session())[0]!.attemptedAt!;
-    await act(async()=>h.queueModule.conversationOutbox().confirmFromTranscript(h.session(),[userTurn("earlier","yes",attempted-30_000)]));await h.settle();
-    assert.match(h.queued(),/yes/,"a 'yes' answered 30 s earlier is a different reply");
-  }finally{await h.close();clock.restore();}
-});
 
 // #973 review: an unproven uncertain reply never vanishes silently, never
 // blocks the next reply, and always has an exit, also for rows stored by an
@@ -1034,117 +295,7 @@ test("#969 a turn from shortly before the attempt does not prove it",async()=>{
 const laterTurn=(revision:number,startOffset:number,completeOffset:number)=>({...claude,turn_state:{schema_version:"agent-session.turn-state.v1",phase:"idle",revision,
   phase_changed_at:new Date(Date.now()+completeOffset).toISOString(),source:{kind:"provider_hook",provider:"claude",confidence:"authoritative"},
   last_turn:{started_at:new Date(Date.now()+startOffset).toISOString(),completed_at:new Date(Date.now()+completeOffset).toISOString(),outcome:"completed"}} as never});
-test("#973 a stored uncertain row without attemptedAt can be proven and does not hold the queue",async()=>{
-  const h=await mount();try{
-    await h.render("idle",1,claude);
-    const outbox=h.queueModule.conversationOutbox();
-    await act(async()=>(outbox as unknown as {change(s:Session,edit:(q:{items:unknown[]})=>void):Promise<void>}).change(h.session(),queue=>{
-      queue.items.push({id:"legacy",requestId:"legacy",text:"old reply",incarnation:"inc-1",state:"unknown",handoff:true});}));await h.settle();
-    assert.equal(h.status("old reply"),"sent");
-    h.response({ok:true});await h.write("new reply");await h.reply();await h.render("idle",2,claude);
-    assert.equal((h.requests as PromptBody[]).some(body=>body.text==="new reply"),true,"the legacy row does not hold the new reply");
-    // N3: a row without any time is stamped when first seen; a later turn proves it.
-    await act(async()=>outbox.confirmFromTranscript(h.session(),[]));
-    await act(async()=>outbox.confirmFromTranscript(h.session(),[userTurn("u1","old reply",Date.now()+1000)]));await h.settle();
-    assert.equal(h.status("old reply"),undefined,"proven from the transcript");
-  }finally{await h.close();}
-});
-test("#973 an uncertain reply is a plain bubble until a later turn's transcript lacks it, then Not confirmed with Retry; never resent on its own",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    h.response({ok:false,outcomeUnknown:true});
-    await h.render("working",1,claude);await h.write("did it arrive");await h.reply();
-    await clock.advance(5000,h.settle);assert.equal(h.status("did it arrive"),"sent");
-    const outbox=h.queueModule.conversationOutbox();
-    assert.equal(outbox.hasQueuedReplies("fixture","outbox"),true,"Archive and Delete still protect it");
-    await h.render("idle",2,laterTurn(2,1000,60_000));
-    assert.equal(h.status("did it arrive"),"sent","a later turn alone proves nothing either way");
-    await act(async()=>outbox.confirmFromTranscript(h.session(),[userTurn("u0","something else",Date.now()+30_000),
-      {id:"a1",role:"assistant",text:"done",timestamp:new Date(Date.now()+59_000).toISOString()}]));await h.settle();
-    assert.equal(h.status("did it arrive"),"refused","not in the transcript read after that turn: it does not vanish");
-    assert.match(h.container.textContent??"",/Not confirmed in the conversation/);assert.ok(h.button("Retry reply"));
-    assert.equal(outbox.hasQueuedReplies("fixture","outbox"),true,"still protected");
-    await h.render("working",3,claude);await clock.advance(10_000,h.settle);await h.render("idle",4,claude);
-    assert.equal(h.requests.length,1,"never resent on its own");
-    h.response({ok:true});await h.click("Retry reply");await h.render("working",5,claude);await clock.advance(5000,h.settle);
-    assert.equal(h.requests.length,2,"resent only on Retry");
-  }finally{await h.close();clock.restore();}
-});
-test("#973 an uncertain idle attempt does not hold back the next reply",async()=>{
-  const h=await mount();try{
-    h.response({ok:false,outcomeUnknown:true});await h.render("working");
-    await h.write("uncertain first");await h.reply();await h.write("next task");await h.reply();
-    await h.render("idle",2);
-    assert.deepEqual((h.requests as PromptBody[]).map(body=>body.text),["uncertain first","next task"],"the next reply follows in the same idle period (#973 G2)");
-    h.response({ok:true});await h.render("working",3);await h.render("idle",4);
-    assert.equal(h.requests.length,2,"nothing is sent again");
-    assert.equal(h.status("uncertain first"),"sent","the uncertain one stays a plain bubble");
-  }finally{await h.close();}
-});
-// #973 (automated review thread): an uncertain reply does not make the
-// composer queue the next idle reply behind it.
-test("#973 with an uncertain reply present, a reply to the idle session goes straight out",async()=>{
-  const h=await mount();try{
-    h.response({ok:false,outcomeUnknown:true});await h.render("working");
-    await h.write("uncertain first");await h.reply();await h.render("idle",2);
-    assert.equal(h.status("uncertain first"),"sent");
-    h.response({ok:true});await h.render("idle",3);
-    await h.write("straight out");await h.reply();
-    assert.equal(h.requests.length,2,"sent at once, not queued behind the uncertain reply");
-    assert.equal((h.requests[1] as {text:string}).text,"straight out");
-  }finally{await h.close();}
-});
 
-// #973 delta review and owner change (only Queued is a visible status).
-test("#973 N1: while an uncertain idle paste may sit in the input, the next reply goes queued with the idle guard",async()=>{
-  const h=await mount();try{
-    h.response({ok:false,outcomeUnknown:true});await h.render("working");
-    await h.write("maybe pasted");await h.reply();await h.render("idle",2);
-    assert.equal(h.status("maybe pasted"),"sent");
-    h.response({ok:false,refusalCode:"busy",error:"The session is busy."});
-    await h.render("idle",3);await h.write("after it");await h.reply();
-    const sent=(h.requests as PromptBody[]).filter(body=>body.text==="after it");
-    assert.ok(sent.every(body=>body.require_idle===true&&typeof body.request_id==="string"),"never a plain paste on top of the leftover");
-    assert.equal(h.status("after it"),"queued","held while the input is not empty");
-  }finally{await h.close();}
-});
-test("#973 N2: a reply shown as Not confirmed that Claude takes late is cleared by its turn, leaving no Retry",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    h.response({ok:false,outcomeUnknown:true});
-    await h.render("working",1,claude);await h.write("late arrival");await h.reply();
-    await clock.advance(5000,h.settle);
-    const outbox=h.queueModule.conversationOutbox();
-    await h.render("idle",2,laterTurn(2,1000,60_000));
-    await act(async()=>outbox.confirmFromTranscript(h.session(),[{id:"a1",role:"assistant",text:"done",timestamp:new Date(Date.now()+59_000).toISOString()}]));await h.settle();
-    assert.equal(h.status("late arrival"),"refused","not confirmed yet");
-    await act(async()=>outbox.confirmFromTranscript(h.session(),[userTurn("late","late arrival",Date.now()+70_000)]));await h.settle();
-    assert.equal(h.status("late arrival"),undefined,"its transcript turn clears it");
-    assert.equal(Boolean(h.button("Retry reply")),false,"no Retry left to double-send");
-    await h.render("idle",3,claude);await h.render("working",4,claude);await clock.advance(10_000,h.settle);
-    assert.equal(h.requests.length,1,"never resent");
-  }finally{await h.close();clock.restore();}
-});
-// Claude Code joins inputs queued during a turn into one user turn, without a
-// separator: a mailbox nudge and the owner's reply, or two replies (#969).
-test("#969 a reply merged with other queued input into one user turn is proven, and the merge proves each reply once",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    h.response({ok:false,outcomeUnknown:true});
-    await h.render("working",1,claude);
-    await h.write("first reply");await h.reply();await h.write("second reply");await h.reply();
-    await h.write("ok");await h.reply();
-    await clock.advance(5000,h.settle);for(let i=0;i<5&&h.requests.length<3;i++)await h.settle();
-    assert.equal(h.requests.length,3,"all three handed off");
-    const outbox=h.queueModule.conversationOutbox();
-    await act(async()=>outbox.confirmFromTranscript(h.session(),[
-      userTurn("merged","Mailbox: 2030-01-01T09:00:00Z; agent-session message inboxfirst replysecond reply",Date.now()+60_000),
-      userTurn("look","please look at this",Date.now()+61_000)]));await h.settle();
-    assert.equal(h.status("first reply"),undefined,"proven inside a merged turn");
-    assert.equal(h.status("second reply"),undefined,"the same merged turn proves the second reply too");
-    assert.equal(h.status("ok"),"sent","'ok' inside 'look' is not a queued input");
-    await act(async()=>outbox.confirmFromTranscript(h.session(),[
-      userTurn("merged","Mailbox: 2030-01-01T09:00:00Z; agent-session message inboxfirst replysecond reply",Date.now()+60_000)]));await h.settle();
-    assert.equal(outbox.items(h.session()).length,1,"spent parts of a turn prove nothing again");
-  }finally{await h.close();clock.restore();}
-});
 test("#288 mailbox reminders joined with a queued reply prove only recognized forms",async()=>{
   const h=await mount();try{
     const {transcriptProof}=h.queueModule,at=Date.now();
@@ -1156,307 +307,15 @@ test("#288 mailbox reminders joined with a queued reply prove only recognized fo
       assert.equal(proven(nudge),false,nudge);
   }finally{await h.close();}
 });
-test("#973 N3: a stored row without any time is not proven by an older identical turn",async()=>{
-  const h=await mount();try{
-    await h.render("idle",1,claude);
-    const outbox=h.queueModule.conversationOutbox();
-    await act(async()=>(outbox as unknown as {change(s:Session,edit:(q:{items:unknown[]})=>void):Promise<void>}).change(h.session(),queue=>{
-      queue.items.push({id:"timeless",requestId:"timeless",text:"yes",incarnation:"inc-1",state:"unknown",handoff:true});}));await h.settle();
-    await act(async()=>outbox.confirmFromTranscript(h.session(),[userTurn("yesterday","yes",Date.now()-86_400_000)]));await h.settle();
-    assert.equal(h.status("yes"),"sent","a day-old 'yes' proves nothing");
-    await act(async()=>outbox.confirmFromTranscript(h.session(),[userTurn("now","yes",Date.now()+1000)]));await h.settle();
-    assert.equal(h.status("yes"),undefined,"a turn after it was first seen does");
-  }finally{await h.close();}
-});
-test("normal replies stay plain before and after handoff without persistent delivery badges",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    h.response({ok:true,queued:true});
-    await h.render("working",1,claude);await h.write("plain later");await h.reply();
-    assertNoElement(h.container,".history-outgoing-status");
-    assert.doesNotMatch(h.queued(),/Queued/);
-    await clock.advance(5000,h.settle);
-    assertNoElement(h.container,'[aria-label="Your replies"] .history-outgoing-status');
-    assert.doesNotMatch(h.container.textContent??"",/\bSent\b|Delivered|Uncertain/);
-  }finally{await h.close();clock.restore();}
-});
-
-// #973 review G1: a partial match proves a reply only when the whole user turn
-// is made of known pieces: this browser's replies, spent parts, or the
-// daemon's mailbox nudge. Short replies are never proven by unrelated turns.
-test("#973 G1: short replies are not proven by unrelated turns that start or end with them",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    h.response({ok:false,outcomeUnknown:true});
-    await h.render("working",1,claude);
-    for(const text of ["ok","1","y","go","proceed."]){await h.write(text);await h.reply();}
-    await clock.advance(5000,h.settle);for(let i=0;i<5&&h.requests.length<5;i++)await h.settle();
-    assert.equal(h.requests.length,5);
-    const outbox=h.queueModule.conversationOutbox();
-    const at=Date.now()+30_000;
-    await act(async()=>outbox.confirmFromTranscript(h.session(),[userTurn("t1","okay, now run the full test suite",at),
-      userTurn("t2","1. fix the parser first",at+1),userTurn("t3","yes please do that",at+2),userTurn("t4","go ahead and merge",at+3),
-      userTurn("t5","Read your mailbox and proceed.",at+4)]));await h.settle();
-    assert.deepEqual(["ok","1","y","go","proceed."].map(text=>h.status(text)),["sent","sent","sent","sent","sent"],"none of them is proven");
-    await act(async()=>outbox.confirmFromTranscript(h.session(),[userTurn("t6","Mailbox: 2030-01-01T09:00:00Z; agent-session message inboxok",at+5),
-      userTurn("t7","goproceed.",at+6)]));await h.settle();
-    assert.equal(h.status("ok"),undefined,"a mailbox nudge plus the reply is the whole turn");
-    assert.equal(h.status("go"),undefined,"two of this browser's replies make the whole turn");
-    assert.equal(h.status("proceed."),undefined);
-    assert.equal(h.status("y"),"sent");
-  }finally{await h.close();clock.restore();}
-});
-// #973 review G2: an uncertain idle paste does not use up the idle period, so
-// the reply queued behind it goes out while the session stays idle.
-test("#973 G2: the reply queued behind an uncertain idle paste goes out in the same idle period",async()=>{
-  const h=await mount();try{
-    h.response({ok:false,outcomeUnknown:true});await h.render("working");
-    await h.write("maybe pasted");await h.reply();await h.render("idle",2);
-    assert.equal(h.requests.length,1);
-    h.response({ok:true});await h.write("then this");await h.reply();
-    for(let i=0;i<5&&h.requests.length<2;i++)await h.settle();
-    const sent=(h.requests as PromptBody[]).filter(body=>body.text==="then this");
-    assert.equal(sent.length,1,"sent while the session stays idle");
-    assert.equal(sent[0]!.require_idle,true,"with the idle guard, so a leftover paste would be refused as busy");
-  }finally{await h.close();}
-});
-// #973 review G1 (second round): a turn that proved two identical replies stays
-// spent twice, across a repeated check and a reload, so a third is not proven.
-test("#973 G1: a turn that proved two of three identical replies never proves the third, also after a reload",async()=>{
-  const factory=new IDBFactory();const clock=graceClock();let h=await mount(factory);try{
-    h.response({ok:false,outcomeUnknown:true});
-    await h.render("working",1,claude);
-    for(let i=0;i<3;i++){await h.write("ok");await h.reply();}
-    await clock.advance(5000,h.settle);for(let i=0;i<5&&h.requests.length<3;i++)await h.settle();
-    assert.equal(h.requests.length,3);
-    const turn=[userTurn("t1","ok ok",Date.now()+30_000)];
-    await act(async()=>h.queueModule.conversationOutbox().confirmFromTranscript(h.session(),turn));await h.settle();
-    assert.equal(h.queueModule.conversationOutbox().items(h.session()).length,1,"two of three proven");
-    await act(async()=>h.queueModule.conversationOutbox().confirmFromTranscript(h.session(),turn));await h.settle();
-    assert.equal(h.queueModule.conversationOutbox().items(h.session()).length,1,"a repeated check does not prove the third");
-    await h.close();heldLocks.clear();h=await mount(factory);await h.render("working",1,claude);
-    await act(async()=>h.queueModule.conversationOutbox().confirmFromTranscript(h.session(),turn));await h.settle();
-    assert.equal(h.queueModule.conversationOutbox().items(h.session()).length,1,"nor does a check after a reload");
-    assert.equal(h.status("ok"),"sent","the third stays visible");
-  }finally{await h.close();clock.restore();}
-});
-
-// #976: a hook snapshot may stay Working after an interruption. The daemon's
-// require_idle admission checks the native Codex thread before delivery.
-test("#976 a stale Working snapshot does not prevent native idle admission after an interruption",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    await h.render("working");
-    await h.render("working",1,{turn_state:{...h.session().turn_state,
-      last_turn:{started_at:new Date(Date.now()-60_000).toISOString(),completed_at:new Date(Date.now()-30_000).toISOString(),outcome:"interrupted"}}} as Partial<Session>);
-    await h.write("after interruption");await h.reply();
-    const attempt=h.queueModule.conversationOutbox().items(h.session())[0]!.requestId;
-    await clock.advance(4999,h.settle);assert.equal(h.requests.length,0,"the cancellation grace stays usable");
-    await clock.advance(1,h.settle);
-    assert.equal(h.requests.length,1,"native idle admission is attempted despite the stale phase");
-    assert.deepEqual(h.requests[0],{text:"after interruption",expected_session_incarnation:"inc-1",request_id:attempt,require_idle:true});
-    assert.equal(h.status("after interruption"),"delivered");
-    await clock.advance(20_000,h.settle);assert.equal(h.requests.length,1,"confirmed input is never resent");
-  }finally{await h.close();clock.restore();}
-});
-
-test("#976 definite busy refusals retry at most once per 5 seconds without a phase change",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    h.response({ok:false,refusalCode:"busy",error:"The session is busy or terminal input is in use."});
-    await h.render("working");await h.write("wait for native idle");await h.reply();
-    await clock.advance(5000,h.settle);assert.equal(h.requests.length,1);
-    const first=(h.requests[0] as PromptBody).request_id;
-    await h.render("working",1);await h.settle();assert.equal(h.requests.length,1,"renders cannot spin a retry");
-    h.response({ok:true});await clock.advance(4999,h.settle);assert.equal(h.requests.length,1);
-    await clock.advance(1,h.settle);assert.equal(h.requests.length,2,"a safe refused attempt may retry in the same phase");
-    const retry=h.requests[1] as PromptBody;
-    assert.notEqual(retry.request_id,first,"a definite refusal gets a fresh attempt key");
-    assert.equal(retry.require_idle,true);assert.equal(h.status("wait for native idle"),"delivered");
-    await clock.advance(20_000,h.settle);assert.equal(h.requests.length,2);
-  }finally{await h.close();clock.restore();}
-});
-
-test("#976 a fresh idle after an interrupt bypasses busy backoff and delivers only once",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    h.response({ok:false,refusalCode:"busy"});await h.render("working");
-    await h.write("first safe idle");await h.reply();await clock.advance(5000,h.settle);
-    assert.equal(h.requests.length,1);
-    h.response({ok:true});await h.render("idle",2);
-    assert.equal(h.requests.length,2,"the observed idle does not wait out the busy timer");
-    assert.equal((h.requests[1] as PromptBody).require_idle,true);
-    await h.render("idle",2);await clock.advance(20_000,h.settle);assert.equal(h.requests.length,2);
-  }finally{await h.close();clock.restore();}
-});
-
-test("#976 a guarded attempt with an uncertain outcome is never retried by the busy timer",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    h.response({ok:false,outcomeUnknown:true});await h.render("working");
-    await h.write("one uncertain attempt");await h.reply();await clock.advance(5000,h.settle);
-    assert.equal(h.requests.length,1);
-    const attempt=(h.requests[0] as PromptBody).request_id;
-    await clock.advance(30_000,h.settle);await h.render("idle",2);await h.render("working",3);
-    assert.equal(h.requests.length,1,"neither timers nor phase changes replay uncertain input");
-    assert.equal(h.queueModule.conversationOutbox().items(h.session())[0]!.requestId,attempt);
-  }finally{await h.close();clock.restore();}
-});
-
-test("a busy admission does not expose obsolete reply actions or internal idle instructions",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    h.response({ok:false,refusalCode:"busy",error:"The session is busy or terminal input is in use."});
-    await h.render("working");await h.write("explain the hold");await h.reply();await h.render("idle",2);
-    assert.equal(h.status("explain the hold"),"queued");
-    assertNoElement(h.container,'[role="menu"], .history-outgoing-status');
-    assert.doesNotMatch(h.container.textContent??"",/terminal input is in use/);
-    assert.equal(h.status("explain the hold"),"queued","the explanation does not add a normal bubble status");
-  }finally{await h.close();clock.restore();}
-});
-
-test("#976 native idle admission keeps two queued replies in order while the reported phase stays Working",async()=>{
-  const clock=graceClock();const h=await mount();let nativeIdle=true;const accepted:string[]=[];
-  try{
-    h.submit(async()=>{
-      const body=h.requests.at(-1) as PromptBody;
-      if(!nativeIdle)return {ok:false,refusalCode:"busy"};
-      nativeIdle=false;accepted.push(body.text);return {ok:true};
-    });
-    await h.render("working");
-    for(const text of ["first native turn","second native turn"]){await h.write(text);await h.reply();}
-    await clock.advance(5000,h.settle);assert.deepEqual(accepted,["first native turn"]);
-    assert.equal(h.requests.length,2,"the next reply is guarded and definitely refused while the native turn is active");
-    nativeIdle=true;await clock.advance(5000,h.settle);
-    assert.deepEqual(accepted,["first native turn","second native turn"]);
-    assert.ok((h.requests as PromptBody[]).every(body=>body.require_idle===true));
-    assert.equal(new Set((h.requests as PromptBody[]).map(body=>body.request_id)).size,3);
-    await clock.advance(20_000,h.settle);assert.equal(h.requests.length,3,"neither accepted reply is replayed");
-  }finally{await h.close();clock.restore();}
-});
-
-test("#976 a Console draft still holds a guarded Codex attempt while the reported phase stays Working",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    await h.render("working");await h.write("queued work");await h.reply();await h.write("manual draft");
-    await clock.advance(5000,h.settle);assert.equal(h.requests.length,0);
-    assert.equal(h.editor().value,"manual draft","automatic delivery never clears the owner's draft");
-    await h.write("");await h.settle();assert.equal(h.requests.length,1);
-    assert.equal((h.requests[0] as PromptBody).require_idle,true);
-  }finally{await h.close();clock.restore();}
-});
-
-test("#976 idle-guarded Claude Retry recovers through a 60-second busy lag without a new phase",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    h.response({ok:false,outcomeUnknown:true});await h.render("working",1,claude);
-    await h.write("retry after completion");await h.reply();await clock.advance(5000,h.settle);
-    assert.equal(h.requests.length,1);
-    await clock.advance(60_000,h.settle);
-    await h.render("idle",2,laterTurn(2,-59_000,-1000));
-    await act(async()=>h.queueModule.conversationOutbox().confirmFromTranscript(h.session(),[
-      userTurn("other","another task",Date.now()-30_000),
-      {id:"answer",role:"assistant",text:"done",timestamp:new Date(Date.now()-1000).toISOString()},
-    ]));await h.settle();
-    assert.equal(h.status("retry after completion"),"refused","the completed turn did not confirm the earlier attempt");
-    h.response({ok:false,refusalCode:"busy"});await h.click("Retry reply");
-    assert.equal(h.requests.length,2);assert.equal((h.requests[1] as PromptBody).require_idle,true);
-    assert.equal(h.status("retry after completion"),"queued");
-    for(let i=0;i<11;i++){
-      await clock.advance(4999,h.settle);assert.equal(h.requests.length,2+i,"no busy-loop before the backoff");
-      await clock.advance(1,h.settle);assert.equal(h.requests.length,3+i,"a definite busy receipt can retry in the same idle phase");
-    }
-    h.response({ok:true});await clock.advance(5000,h.settle);
-    assert.equal(h.requests.length,14,"delivered after 60 seconds without another phase notification");
-    const retries=(h.requests as PromptBody[]).slice(1);
-    assert.ok(retries.every(body=>body.require_idle===true));
-    assert.equal(new Set((h.requests as PromptBody[]).map(body=>body.request_id)).size,14,"every definite refusal gets a fresh persisted key");
-    assert.equal(h.status("retry after completion"),"delivered");
-    await clock.advance(20_000,h.settle);assert.equal(h.requests.length,14,"neither the uncertain original nor the delivered retry replays");
-  }finally{await h.close();clock.restore();}
-});
-
-test("#976 idle-guarded Claude N1 resumes after busy without replaying its uncertain predecessor",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    h.response({ok:false,outcomeUnknown:true});await h.render("working",1,claude);
-    await h.write("uncertain predecessor");await h.reply();await h.render("idle",2,claude);
-    const original=(h.requests[0] as PromptBody).request_id;
-    assert.equal((h.requests[0] as PromptBody).require_idle,true,"the uncertain idle paste triggers N1 guarded queuing");
-    h.response({ok:false,refusalCode:"busy"});
-    await h.write("guarded follower");await h.reply();assert.equal(h.requests.length,2);
-    const busy=h.requests[1] as PromptBody;assert.equal(busy.require_idle,true);
-    h.response({ok:true});await clock.advance(4999,h.settle);assert.equal(h.requests.length,2);
-    await clock.advance(1,h.settle);assert.equal(h.requests.length,3);
-    const retry=h.requests[2] as PromptBody;assert.equal(retry.text,"guarded follower");assert.equal(retry.require_idle,true);
-    assert.notEqual(retry.request_id,busy.request_id);assert.equal(h.status("guarded follower"),"delivered");
-    assert.equal(h.queueModule.conversationOutbox().items(h.session()).find(item=>item.text==="uncertain predecessor")?.requestId,original);
-    await clock.advance(20_000,h.settle);assert.equal(h.requests.length,3,"uncertain and delivered inputs are never resent");
-  }finally{await h.close();clock.restore();}
-});
-
-test("#976 an uncertain receipt lookup cannot shorten a follower's same-phase busy backoff",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    h.response({ok:false,outcomeUnknown:true});await h.render("working",1,claude);
-    await h.write("uncertain before reconnect");await h.reply();await h.render("idle",2,claude);
-    h.response({ok:false,refusalCode:"busy"});await h.write("bounded follower");await h.reply();
-    assert.equal(h.requests.length,2);await clock.advance(1000,h.settle);
-    const outbox=h.queueModule.conversationOutbox(),lookups=h.lookups.length;
-    h.response({ok:true});
-    await act(async()=>{await outbox.reconcile(h.session(),false);await outbox.reconcile(h.session(),true);});await h.settle();
-    assert.ok(h.lookups.length>lookups,"reconnect rechecks the uncertain predecessor's receipt");
-    assert.equal(h.requests.length,2,"releasing the consumed-idle epoch does not release the follower's five-second backoff");
-    await clock.advance(3999,h.settle);assert.equal(h.requests.length,2);
-    await clock.advance(1,h.settle);assert.equal(h.requests.length,3);
-    assert.equal((h.requests[2] as PromptBody).require_idle,true);
-  }finally{await h.close();clock.restore();}
-});
-
-test("#980 F1 two windows with different snapshots preserve busy backoff",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    h.response({ok:false,refusalCode:"busy"});await h.render("working",1);
-    await h.write("shared cadence");await h.reply();await clock.advance(5000,h.settle);
-    const old=h.session(),first=h.queueModule.conversationOutbox();
-    await h.render("idle",2);assert.equal(h.requests.length,2);
-    const current=h.session(),other=new h.queueModule.ConversationOutbox(first.namespace);await other.ready;
-    const start=Date.now();
-    for(let i=0;i<5;i++){
-      await act(async()=>other.deliver(old,true,()=>true));await h.settle();
-      await act(async()=>first.deliver(current,true,()=>true));await h.settle();
-    }
-    assert.equal(Date.now(),start,"alternating windows advance no fake time");
-    assert.equal(h.requests.length,2,"a stale working observation cannot defeat the current idle backoff");
-    await h.render("idle",3);assert.equal(h.requests.length,3,"a genuinely newer idle releases once");
-    for(let i=0;i<3;i++){
-      await act(async()=>other.deliver(current,true,()=>true));await h.settle();
-      assert.equal(h.requests.length,3+i,"an older idle never moves the shared fence backward");
-      await clock.advance(4999,h.settle);assert.equal(h.requests.length,3+i);
-      await clock.advance(1,h.settle);assert.equal(h.requests.length,4+i,"same-phase retries continue at five seconds");
-    }
-    assert.ok((h.requests as PromptBody[]).every(body=>body.require_idle===true));
-    assert.equal(new Set((h.requests as PromptBody[]).map(body=>body.request_id)).size,h.requests.length);
-  }finally{await h.close();clock.restore();}
-});
-
-test("#980 F1 newer working and same-phase progress do not bypass busy backoff",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    h.response({ok:false,refusalCode:"busy"});await h.render("working",1);
-    await h.write("phase progress");await h.reply();await clock.advance(5000,h.settle);
-    await h.render("working",2);
-    assert.equal(h.requests.length,1,"a newer working phase cannot release the busy timer");
-    await h.render("idle",3);assert.equal(h.requests.length,2,"a newer idle can release it once");
-    await h.render("idle",4,{turn_state:{...h.session().turn_state,revision:4}} as Partial<Session>);
-    assert.equal(h.requests.length,2,"a progress revision in the same idle phase does not release it again");
-    await clock.advance(4999,h.settle);assert.equal(h.requests.length,2);
-    await clock.advance(1,h.settle);assert.equal(h.requests.length,3);
-  }finally{await h.close();clock.restore();}
-});
-
-test("#980 F1 an observed attention phase fences stale working after backoff expires",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    h.response({ok:false,refusalCode:"busy"});await h.render("working",1);
-    await h.write("wait for attention");await h.reply();await clock.advance(5000,h.settle);
-    const old=h.session(),first=h.queueModule.conversationOutbox();
-    const other=new h.queueModule.ConversationOutbox(first.namespace);await other.ready;
-    await h.render("needs_input",2,{turn_state:{...h.session().turn_state,phase:"needs_input",revision:2,
-      phase_changed_at:"2030-01-01T00:00:02Z",current_turn:{started_at:"2030-01-01T00:00:00Z",
-        attention:{kind:"approval",requested_at:"2030-01-01T00:00:02Z",pending_count:1}}}} as Partial<Session>);
-    await clock.advance(5000,h.settle);
-    await act(async()=>other.deliver(old,true,()=>true));await h.settle();
-    assert.equal(h.requests.length,1,"a stale window cannot dispatch after another window observed attention");
-    h.response({ok:true});await h.render("idle",3);assert.equal(h.requests.length,2);
-    assert.equal(h.status("wait for attention"),"delivered");
-  }finally{await h.close();clock.restore();}
+test("an untimed historical text is not proven by an older identical turn", async () => {
+  const h = await mount();
+  try {
+    const at = Date.now();
+    const item = { id: "timeless", requestId: "timeless", text: "yes", incarnation: "inc-1", state: "unknown" as const,
+      attemptedAt: at, legacyUntimed: true };
+    assert.equal(h.queueModule.transcriptProof([item], [userTurn("yesterday", "yes", at - 86_400_000)]).has(item.id), false);
+    assert.equal(h.queueModule.transcriptProof([item], [userTurn("now", "yes", at + 1000)]).has(item.id), true);
+  } finally { await h.close(); }
 });
 
 // #921: a failed turn shows why in the conversation, with a one-tap resend.
@@ -1745,28 +604,6 @@ for(const view of ["panel","phone","tile"] as const){
   }
 }
 
-test("busy admission keeps the immutable message visible without a badge or cancellation action",async()=>{
-  const clock=graceClock();const h=await mount();let finish:((value:TestResult)=>void)|undefined;
-  try{
-    h.submit(()=>new Promise(resolve=>{finish=resolve;}));
-    await h.render("working");await h.write("stable queued reply");await h.reply();
-    await clock.advance(5000,h.settle);
-    assert.equal(h.requests.length,1);
-    assertNoElement(h.container,'[aria-label="Queued"]');
-    assert.match(h.queued(),/stable queued reply/);
-    assert.equal(h.button("Cancel"),undefined,"an in-flight claim cannot be cancelled");
-    await act(async()=>{finish!({ok:false,refusalCode:"busy"});});await h.settle();
-    assertNoElement(h.container,'[aria-label="Queued"]');
-    await clock.advance(5000,h.settle);assert.equal(h.requests.length,2);
-    assertNoElement(h.container,'[aria-label="Queued"]');
-    assert.match(h.queued(),/stable queued reply/);
-    await act(async()=>{finish!({ok:true});});await h.settle();
-    assertNoElement(h.container,'[aria-label="Queued"]');
-    assert.equal(h.status("stable queued reply"),"delivered");
-    await clock.advance(15000,h.settle);assert.equal(h.requests.length,2,"only the refused attempt may retry");
-  }finally{finish?.({ok:false,outcomeUnknown:true});await h.settle();await h.close();clock.restore();}
-});
-
 // #1043: Claude records a typed prompt that carried a paste as the whole user
 // turn wrapped in <pasted_content id="…">, framed by newlines (a de-identified
 // shape from a normal Claude Code transcript). The wrapper is markup, not text.
@@ -1783,22 +620,6 @@ test("#1043 a paste-wrapped transcript turn proves the reply it wraps",async()=>
     assert.equal(proven("check the build",pasteWrapped(pasteWrapped("check the build","c3d4"))),false,"only one outer wrapper is removed");
     assert.equal(proven("check the build",pasteWrapped("check the build and more")),false,"other text proves nothing");
   }finally{await h.close();}
-});
-test("#1043 a sent message and its paste-wrapped transcript turn show one bubble and no tags",async()=>{
-  const clock=graceClock();const h=await mount();try{
-    h.response({ok:false,outcomeUnknown:true});
-    await h.render("working",1,claude);await h.write("check the build");await h.reply();
-    await clock.advance(5000,h.settle);
-    assert.match(h.queued(),/check the build/,"the local entry shows while it is unproven");
-    globalThis.__outboxTranscript=[userTurn("u1",pasteWrapped("check the build"),Date.now()+1500)];
-    await h.renderLivePanel();
-    for(let i=0;i<20&&h.queued()!=="";i++)await h.settle();
-    const bubbles=[...h.container.querySelectorAll<HTMLElement>("article.history-message.is-user")];
-    assert.equal(bubbles.length,1,"one user bubble");
-    assert.equal(bubbles[0]!.querySelector(".history-bubble")?.textContent,"check the build");
-    assert.doesNotMatch(h.container.textContent??"",/pasted_content/,"no wrapper tags");
-    assert.equal(h.requests.length,1,"nothing is sent again");
-  }finally{delete globalThis.__outboxTranscript;await h.close();clock.restore();}
 });
 
 // #110: input sent mid-turn is recorded by Claude Code as a queued_command
@@ -1915,35 +736,6 @@ test("#110 the menu opens from the keyboard and a touch long press, and closes w
   } finally { await h.close(); }
 });
 
-test("#110 dismissal covers every sent-but-unproven state, spares definite outcomes and guards a live attempt across windows", async () => {
-  const h = await mount(); let finish: (value: TestResult) => void = () => {};
-  try {
-    await h.render("idle");
-    await seedLegacyEchoes(h, [
-      { id: "unknown", requestId: "unknown", text: "uncertain echo", incarnation: "older-incarnation", state: "unknown", attemptedAt: Date.now() },
-      { id: "delivered", requestId: "delivered", text: "acknowledged echo", incarnation: "older-incarnation", state: "delivered", attemptedAt: Date.now() },
-      { id: "unconfirmed", requestId: "unconfirmed", text: "unconfirmed echo", incarnation: "older-incarnation", state: "refused", unconfirmed: true, attemptedAt: Date.now() },
-      { id: "refused", requestId: "refused", text: "definitely refused", incarnation: "older-incarnation", state: "refused", attemptedAt: Date.now() },
-    ]);
-    const outbox = h.queueModule.conversationOutbox();
-    for (const id of ["unknown", "delivered", "unconfirmed"]) assert.equal(outbox.canDismiss(outbox.items(h.session()).find(row => row.id === id)!), true, id);
-    assert.equal(outbox.canDismiss(outbox.items(h.session()).find(row => row.id === "refused")!), false, "a definite refusal keeps Retry and Discard");
-    assert.equal(await outbox.dismiss(h.session(), "refused", "older-incarnation", []), false);
-    await h.click("Discard refused reply");
-    // A real pending submit holds the existing cross-window delivery lock.
-    h.submit(() => new Promise(resolve => { finish = resolve; }));
-    await act(async () => outbox.enqueue(h.session(), "live attempt")); await h.settle();
-    assert.equal(h.requests.length, 1);
-    const live = outbox.items(h.session()).find(row => row.text === "live attempt")!;
-    assert.equal(outbox.canDismiss(live), false);
-    const other = new h.queueModule.ConversationOutbox(outbox.namespace); await other.ready;
-    assert.equal(await other.dismiss(h.session(), live.id, live.incarnation, []), false, "another window cannot remove a live claim");
-    assert.equal(other.items(h.session()).some(row => row.id === live.id), true);
-    await act(async () => finish({ ok: true })); await h.settle();
-    assert.equal(h.requests.length, 1, "dismiss never sends or replays");
-  } finally { finish({ ok: true }); await h.close(); }
-});
-
 test("#86 untimed legacy image echoes reconcile older labelled image turns in stored order", async () => {
   const factory = new IDBFactory(); let h = await mount(factory);
   try {
@@ -1975,35 +767,6 @@ test("#86 an unmatched untimed legacy echo is dismissible without sending", asyn
   } finally { await h.close(); }
 });
 
-
-test("#86 a fresh Retry or dispatch ends untimed legacy recovery semantics", async () => {
-  const h = await mount();
-  try {
-    h.response({ ok: false, outcomeUnknown: true });
-    await h.render("idle", 1, {}, false, false);
-    const outbox = h.queueModule.conversationOutbox();
-    const text = "'/attachments/recovery.png'";
-    const older = [{ ...userTurn("older-recovery", "[Image #1]", Date.now() - 86_400_000), images: [{ id: "recovery-image" }] }];
-    await seedLegacyEchoes(h, [{ id: "retry-legacy", requestId: "retry-legacy", text, incarnation: "older-incarnation",
-      state: "refused", attemptedAt: Date.now(), legacyUntimed: true }]);
-    await act(async () => outbox.retry(h.session(), "retry-legacy")); await h.settle();
-    const retried = outbox.items(h.session())[0]!;
-    assert.equal(outbox.canDismiss(retried), false, "a retried reply is unsent");
-    assert.equal(h.queueModule.transcriptProof([retried], older).size, 0, "older history cannot prove a fresh Retry");
-    // Use another session target so the retained Retry cannot hold its dispatch.
-    const target = { ...h.session(), id: "recovery-target" };
-    await act(async () => (outbox as unknown as {
-      change(session: Session, edit: (queue: { items: QueuedReply[] }) => void): Promise<void>;
-    }).change(target, queue => { queue.items.push({ id: "dispatch-legacy", requestId: "dispatch-legacy", text,
-      incarnation: target.session_incarnation!, state: "queued", attemptedAt: Date.now() - 2 * 86_400_000, legacyUntimed: true }); }));
-    await act(async () => outbox.deliver(target, true, () => true)); await h.settle();
-    assert.equal(h.requests.length, 1);
-    const dispatched = outbox.items(target)[0]!;
-    assert.equal(h.queueModule.transcriptProof([dispatched], older).size, 0, "older history cannot prove a real new attempt");
-  } finally { await h.close(); }
-});
-
-
 test("#86 Retry of a timed refused image keeps its new intention past already-loaded history", async () => {
   const h = await mount();
   try {
@@ -2016,77 +779,77 @@ test("#86 Retry of a timed refused image keeps its new intention past already-lo
     await h.transcript(history);
     await h.render("idle", 1, {}, false, false);
     assert.equal(outbox.items(h.session())[0]?.state, "refused", "a definite refusal is not proven by history");
-    const retryAt = Date.now();
     await h.click("Retry reply");
     const retried = outbox.items(h.session())[0];
-    assert.equal(retried?.state, "queued", "the unclaimed new request survives older matching history");
-    assert.notEqual(retried!.requestId, "old-attempt");
-    assert.ok(retried!.attemptedAt! >= retryAt, "Retry starts a fresh proof-time boundary");
+    assert.equal(retried?.state, "transferring", "the new shared admission survives older matching history");
+    assert.equal(retried!.transferRequestId, null, "the edge will allocate a fresh attempt");
     assert.equal(h.requests.length, 0, "dispatch remains unavailable during this actual Retry action");
   } finally { await h.close(); }
 });
 
-test("unresponsive phase permits idle-guarded outbox admission", async () => {
+test("an older-incarnation definite refusal can still be discarded without sending", async () => {
   const h = await mount();
   try {
-    await h.render("unresponsive");
-    assert.equal(h.queueModule.queuedReplyDeliverablePhase(h.session()), true);
-    assert.equal(h.queueModule.queuedReplyTargetAllowed(h.session(), true), true);
+    await h.render("idle");
+    await seedLegacyEchoes(h, [{ id: "old-refused", requestId: "old-request", text: "Old refusal", incarnation: "older-incarnation",
+      state: "refused", attemptedAt: Date.now() }]);
+    await h.click("Discard refused reply");
+    assert.deepEqual(h.queueModule.conversationOutbox().items(h.session()), []);
+    assert.equal(h.requests.length, 0); assert.equal(h.inputs.length, 0);
   } finally { await h.close(); }
 });
 
-test("queued outgoing image uses a neutral attachment chip", async () => {
-  const h = await mount();
+test("a missing old receipt stays lookup-only across reload", async () => {
+  const factory = new IDBFactory(); let h = await mount(factory);
   try {
-    await h.render("working", 1);
-    await h.write("'/state/sessions/outbox/attachments/12345.png'");
-    await h.reply();
-    const row = h.container.querySelector('[aria-label="Your replies"] article')!;
-    assert.equal(row.querySelector('.attachment-chip')?.textContent, '[Image]');
-    assert.doesNotMatch(row.textContent ?? '', /12345/);
+    h.lookup(async () => ({ ok: false, error: "Unavailable" }));
+    await h.render("idle");
+    await seedLegacyEchoes(h, [{ id: "old-unknown", requestId: "original-request", text: "Unconfirmed reply", incarnation: "older-incarnation",
+      state: "unknown", attemptedAt: Date.now() }]);
+    await act(async () => { await h.queueModule.conversationOutbox().reconcile(h.session(), true); }); await h.settle();
+    assert.equal(h.queueModule.conversationOutbox().items(h.session())[0]?.state, "unknown");
+    assert.ok(h.lookups.every(value => (value as { requestId: string }).requestId === "original-request"));
+    assert.equal(h.requests.length, 0);
+    await h.close(); h = await mount(factory); h.lookup(async () => ({ ok: false, error: "Unavailable" })); await h.render("idle");
+    assert.equal(h.queueModule.conversationOutbox().items(h.session())[0]?.state, "unknown");
+    assert.equal(h.requests.length, 0);
   } finally { await h.close(); }
 });
 
-test("queued outgoing text remains literal while attachment paths become chips", async () => {
+test("one transcript turn cannot prove two identical replies", async () => {
   const h = await mount();
   try {
-    await h.render("working", 1);
-    await h.write("**literal**\n'/state/sessions/outbox/attachments/12345.png'");
-    await h.reply();
-    const row = h.container.querySelector('[aria-label="Your replies"] article')!;
-    assert.match(row.textContent ?? '', /\*\*literal\*\*/);
-    assert.equal(row.querySelector('.attachment-chip')?.textContent, '[Image]');
+    const now = Date.now();
+    const items = ["first", "second"].map(id => ({ id, requestId: id, text: "Same reply", incarnation: "inc-1", state: "unknown" as const, attemptedAt: now }));
+    const proof = h.queueModule.transcriptProof(items, [userTurn("one", "Same reply", now + 1000)]);
+    assert.equal(proof.size, 1); assert.equal(proof.has("first"), true); assert.equal(proof.has("second"), false);
   } finally { await h.close(); }
 });
 
-test("per-browser multi-row composer refusal names recovery", async () => {
-  const h=await mount(); try {
-    h.submit(async ()=>({ok:false,receipt:{request_id:(h.requests[0] as PromptBody).request_id,session_id:"outbox",session_incarnation:"inc-1",outcome:"refused",code:"composer-unobservable",observation:"region-not-single-row"}}));
-    await h.render("idle",1,claude); await h.write("kept reply"); await h.reply();
-    assert.ok(h.container.textContent?.includes("The terminal input holds a multi-row draft, so this reply was not sent. Send or clear it in the terminal, then Retry."));
+test("a delivered legacy echo expires after a later completed turn without sending", async () => {
+  const h = await mount();
+  try {
+    const old = Date.now() - 60_000, started = Date.now() - 10_000, completed = Date.now() - 5_000;
+    await h.render("idle");
+    await h.render("idle", 2, { turn_state: { ...h.session().turn_state!, phase: "idle", revision: 2,
+      last_turn: { started_at: new Date(started).toISOString(), completed_at: new Date(completed).toISOString(), outcome: "completed" } } as Session["turn_state"] });
+    await seedLegacyEchoes(h, [{ id: "delivered", requestId: "original", text: "Old reply", incarnation: "older-incarnation", state: "delivered", attemptedAt: old }]);
+    await act(async () => { await h.queueModule.conversationOutbox().expire(h.session()); }); await h.settle();
+    assert.equal(h.queueModule.conversationOutbox().items(h.session()).length, 0);
+    assert.equal(h.requests.length, 0);
   } finally { await h.close(); }
 });
 
-test("Refresh proves a delivered echo and keeps an unconfirmed reply and another session's queue", async () => {
+test("merged transcript parts are spent once and do not prove unrelated short replies", async () => {
   const h = await mount();
-  const at = Date.now() - 10_000;
   try {
-    await h.render("working");
-    await seedLegacyEchoes(h, [
-      { id: "sent", requestId: "sent", text: "Delivered example", incarnation: "inc-1", state: "delivered", attemptedAt: at },
-      { id: "pending", requestId: "pending", text: "Pending example", incarnation: "inc-1", state: "queued", queuedAt: at },
-    ]);
-    const other = { ...h.session(), id: "other" };
-    const outbox = h.queueModule.conversationOutbox();
-    await outbox.enqueue(other, "Other session reply");
-    const otherBefore = JSON.stringify(outbox.items(other));
-    globalThis.__outboxTranscript = [];
-    await h.renderLivePanel();
-    assert.match(h.container.textContent ?? "", /Delivered example/);
-    globalThis.__outboxTranscript = [userTurn("sent-turn", "Delivered example", at + 1000)];
-    await h.click("Refresh conversation");
-    assert.equal(outbox.items(h.session()).some(item => item.id === "sent"), false);
-    assert.equal(outbox.items(h.session()).some(item => item.id === "pending"), true);
-    assert.equal(JSON.stringify(outbox.items(other)), otherBefore);
-  } finally { delete globalThis.__outboxTranscript; await h.close(); }
+    const now = Date.now(), reply = (id: string, text: string) => ({ id, requestId: id, text, incarnation: "inc-1", state: "unknown" as const, attemptedAt: now });
+    const items = [reply("first", "Use the smaller fixture"), reply("second", "Add the test")];
+    const message = userTurn("merged", "Use the smaller fixtureAdd the test", now + 1000);
+    const proof = h.queueModule.transcriptProof(items, [message]);
+    assert.deepEqual([...proof.keys()], ["first", "second"]);
+    const repeated = h.queueModule.transcriptProof([reply("third", "Add the test")], [message], [...proof.values()]);
+    assert.equal(repeated.size, 0, "a spent transcript part cannot prove another reply after reload");
+    assert.equal(h.queueModule.transcriptProof([reply("short", "yes")], [userTurn("other", "yesterday was fine", now + 1000)]).size, 0);
+  } finally { await h.close(); }
 });

@@ -181,6 +181,12 @@ export type OutboxProvider = (typeof OUTBOX_PROVIDERS)[number];
 export function isOutboxProvider(value: unknown): value is OutboxProvider {
   return (OUTBOX_PROVIDERS as readonly unknown[]).includes(value);
 }
+export const GUARDED_REPLY_PROVIDERS = ["agy"] as const satisfies readonly AgentProvider[];
+export type GuardedReplyProvider = (typeof GUARDED_REPLY_PROVIDERS)[number];
+export function isGuardedReplyProvider(value: unknown): value is GuardedReplyProvider {
+  return (GUARDED_REPLY_PROVIDERS as readonly unknown[]).includes(value);
+}
+
 export const USAGE_PROVIDERS = ["codex", "claude"] as const satisfies readonly AgentProvider[];
 export type UsageProvider = (typeof USAGE_PROVIDERS)[number];
 export function isUsageProvider(value: unknown): value is UsageProvider {

@@ -10,15 +10,16 @@ interface Measurement {
   readonly status: string;
   readonly note: string;
   readonly composer: number;
-  readonly buttons: { label: string; bottom: number; hit: boolean; wide: boolean }[];
+  readonly buttons: { label: string; bottom: number; x: number; y: number; hit: boolean; wide: boolean }[];
 }
 
-test("unresolved and Not delivered replies keep Resend reachable in both themes", async t => {
+test("unconfirmed reply blockers expose only authorized queue release in both themes", async t => {
   const fixture = `
     import React from "react";
     import { createRoot } from "react-dom/client";
     import { PhoneConversationPane } from "/src/PhoneConversationPane.tsx";
     import { SessionSlot } from "/src/SessionSlot.tsx";
+    import { LiveConversationPanel } from "/src/LiveConversationPanel.tsx";
     import { makeSession, makeSessionSlotProps } from "/test/support/fixtures.ts";
     import { syncPhoneTier } from "/src/phoneTier.ts";
     import { setItems } from "fixture-outbox";
@@ -37,14 +38,15 @@ test("unresolved and Not delivered replies keep Resend reachable in both themes"
     };
     const measure = () => {
       const row = viewport().querySelector('[data-status="unknown"]');
+      const blocker = viewport().querySelector('.queue-blocker');
       return {
-        status: row.querySelector(".history-outgoing-status").textContent,
-        note: row.querySelector(".history-outgoing-note").textContent,
+        status: row?.querySelector(".history-outgoing-status")?.textContent ?? "",
+        note: blocker.querySelector(".history-outgoing-note").textContent,
         composer: document.querySelector(".conversation-composer").getBoundingClientRect().top,
-        buttons: [...row.querySelectorAll(".history-outgoing-actions button")].map(button => {
+        buttons: [...blocker.querySelectorAll("button")].map(button => {
           const box = button.getBoundingClientRect();
           const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
-          return { label: button.textContent, bottom: box.bottom, hit: hit === button, wide: box.right <= window.innerWidth };
+          return { label: button.textContent, bottom: box.bottom, x: box.left + box.width / 2, y: box.top + box.height / 2, hit: hit === button, wide: box.right <= window.innerWidth };
         }),
       };
     };
@@ -56,13 +58,14 @@ test("unresolved and Not delivered replies keep Resend reachable in both themes"
         ? React.createElement("ol", { className: "session-workspace desktop mode-2 slots-2" },
           React.createElement(SessionSlot, { ...tile, view: { ...tile.view, sessionListDisplay: "conversation" } }),
           React.createElement(SessionSlot, makeSessionSlotProps({ index: 1, slot: null })))
+        : view === "panel" ? React.createElement(LiveConversationPanel, { session, machineReachable: true, docked: true, onClose() {} })
         : React.createElement(PhoneConversationPane, { session, machineReachable: true, swipeEnabled: false, onSwipe() {},
           refreshRef: { current: null }, onClose() {}, showComposer: true, docked: false });
       createRoot(document.querySelector("#root")).render(content);
       await waitFor(() => viewport()?.querySelector('[data-history-message-id="message-23"]'));
       window.showOutcome = async outcome => {
-        setItems([{ id: "unsure", text: "Please summarize the open tasks", state: "unknown" }], outcome);
-        await waitFor(() => viewport().querySelector('[data-status="unknown"] .history-outgoing-actions') && measure().status.startsWith(outcome === "checking" ? "Checking" : "Not delivered"));
+        setItems(outcome === "checking" ? [{ id: "unsure", text: "Please summarize the open tasks", state: "unknown" }] : [], outcome);
+        await waitFor(() => viewport().querySelector('.queue-blocker'));
         await afterLayout();
         return measure();
       };
@@ -99,10 +102,12 @@ test("unresolved and Not delivered replies keep Resend reachable in both themes"
           const snapshot = () => items;
           const client = {
             targets: session => [{ key: "sample", target: { incarnation: session.session_incarnation }, admissions: [], items }],
-            retainedEdits: () => [], submittedProof: () => ({}), outgoingItems: row => row.items,
+            retainedEdits: () => [], blockerError: () => false, blockers: () => [{ id: "a".repeat(64), kind: outcome === "hold" ? "hold" : "unconfirmed", since: 1, revision: 1, own: outcome === "checking", can_release: outcome !== "not_delivered" }], submittedProof: () => ({}), outgoingItems: row => row.items,
+            releaseBlocker: async (_session, _target, blocker) => { window.blockerReleases = (window.blockerReleases ?? 0) + 1; window.lastBlockerId = blocker.id; },
             isDismissed: () => false, unknownOutcome: () => outcome, resend: async () => {}, error: () => undefined, confirmSubmitted: async () => {}, canDismiss: () => false,
           };
           export function usesSharedOutbox() { return true; }
+          export function sharedOutboxTarget(session) { return { machine: session.machine, id: session.id, incarnation: session.session_incarnation }; }
           export function useSharedOutbox() { useSyncExternalStore(subscribe, snapshot); return client; }
           export function sharedOutboxClient() { return client; }
           export function useSentAttachmentName() { return () => undefined; }
@@ -136,23 +141,30 @@ test("unresolved and Not delivered replies keep Resend reachable in both themes"
   const evidence = process.env.AGENT_CONSOLE_UI_SCREENSHOT_DIR;
   const page = await launchPage();
   try {
-    for (const [view, width, height] of [["phone", 384, 832], ["tile", 1440, 900]] as const) for (const theme of ["paper", "dark"]) {
+    await page.setEnvironment("UTC", "en-US");
+    for (const [view, width, height] of [["phone", 384, 832], ["phone", 760, 832], ["panel", 761, 832], ["panel", 1099, 832], ["panel", 1100, 832], ["tile", 1440, 900]] as const) for (const theme of ["paper", "dark"]) {
       await t.test(`${view} at ${width}×${height}, ${theme}`, async () => {
         await page.setViewport(width, height, 1);
         await page.navigate("about:blank");
         await page.evaluate(`document.body.innerHTML = ${JSON.stringify(markup)}`);
         await page.evaluate(code);
         await page.evaluate(`window.openUnknownReplyFixture("${view}", "${theme}")`);
-        for (const outcome of ["checking", "not_delivered"] as const) {
+        for (const outcome of ["checking", "not_delivered", "hold"] as const) {
           const measured = await page.evaluate<Measurement>(`window.showOutcome("${outcome}")`);
-          assert.deepEqual(measured.buttons.map(button => button.label), ["Resend"]);
+          assert.deepEqual(measured.buttons.map(button => button.label), outcome === "checking" ? ["Continue queue"] : outcome === "hold" ? ["Release hold"] : []);
           assert.ok(measured.buttons.every(button => button.bottom <= measured.composer && button.hit && button.wide),
             `${outcome}: the action is above the composer and hit-testable: ${JSON.stringify(measured)}`);
-          if (outcome === "checking") assert.match(measured.note, /twice/);
-          else assert.equal(measured.status, "Not delivered");
+          assert.match(measured.note, outcome === "hold" ? /edit hold has paused the queue/ : /may already have arrived/);
+          assert.equal(measured.status, outcome === "checking" ? "Delivery unconfirmed" : "");
+          if (outcome !== "checking") assert.doesNotMatch(await page.evaluate<string>('document.body.textContent'), /Please summarize the open tasks/);
+          if (outcome !== "not_delivered") {
+            await page.click(measured.buttons[0]!.x, measured.buttons[0]!.y);
+            assert.equal(await page.evaluate<number>("window.blockerReleases"), 1, "the release button invokes one acknowledgement");
+            await page.evaluate("window.blockerReleases = 0");
+          }
           if (evidence) {
             writeFileSync(join(evidence, `${outcome}-${view}-${width}-${theme}.png`), await page.screenshot());
-            console.log(`measured ${outcome} ${view} ${width} ${theme}: ${JSON.stringify({ composerTop: measured.composer, resendBottom: measured.buttons[0]!.bottom })}`);
+            console.log(`measured ${outcome} ${view} ${width} ${theme}: ${JSON.stringify({ composerTop: measured.composer, releaseBottom: measured.buttons[0]?.bottom ?? null })}`);
           }
         }
       });

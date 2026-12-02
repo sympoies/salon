@@ -113,12 +113,13 @@ test("a reply consumed before the newest history page is retired, and an unread 
           const client = {
             refreshConversation: async () => {},
             targets: session => [{ key: "sample", target: { incarnation: session.session_incarnation }, admissions: [], items }],
-            retainedEdits: () => [], outgoingItems: row => row.items, isDismissed: () => false, error: () => undefined,
+            retainedEdits: () => [], blockerError: () => false, blockers: () => [], outgoingItems: row => row.items, isDismissed: () => false, error: () => undefined,
             submittedProof: (row, messages) => Object.fromEntries(row.items.filter(item => messages.some(message => message.role === "user" && message.text === item.text)).map(item => [item.id, "turn"])),
             unknownOutcome: () => "checking", resend: async () => {}, confirmSubmitted: async () => {}, canDismiss: () => false,
           };
           export function useSentAttachmentName() { return () => undefined; }
           export function usesSharedOutbox() { return true; }
+          export function sharedOutboxTarget(session) { return { machine: session.machine, id: session.id, incarnation: session.session_incarnation }; }
           export function useSharedOutbox() { useSyncExternalStore(subscribe, snapshot); return client; }
           export function sharedOutboxClient() { return client; }
         `;
@@ -186,7 +187,7 @@ test("a reply consumed before the newest history page is retired, and an unread 
         assert.equal(measured.reads, 1, "one older page proves or rules out the reply");
         if (consumed) assert.equal(measured.bubble, null, "the consumed reply leaves no queued bubble");
         else {
-          assert.equal(measured.status, "Queued for Claude; read after the current step.");
+          assert.equal(measured.status, "Sent");
           assert.match(measured.bubble ?? "", /Sample reply not yet read/);
         }
         if (evidence) writeFileSync(join(evidence, `queued-${consumed ? "consumed" : "unread"}-${view}-${width}.png`), await page.screenshot());
