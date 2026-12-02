@@ -491,6 +491,7 @@ test("deleted ownership cleanup reports counts and preserves every present sessi
     store.claimSession({ principalId: "tess", machine: "summit", sessionId: id!, incarnation: incarnation! });
   }
   store.claimSession({ principalId: "dana", machine: "summit", sessionId: "other", incarnation: "inc-other" });
+  store.claimSession({ principalId: "tess", machine: "valley", sessionId: "other-machine", incarnation: "inc-valley" });
   try {
     const { cleanupDeletedOwnership } = await import("../scripts/import-owner.ts");
     const scope = { machine: "summit" };
@@ -505,6 +506,7 @@ test("deleted ownership cleanup reports counts and preserves every present sessi
     assert.equal(store.ownsSession("tess", "summit", "saved", "inc-saved"), true);
     assert.equal(store.ownsSession("tess", "summit", "recreated", "old-inc"), true);
     assert.equal(store.ownsSession("dana", "summit", "other", "inc-other"), true);
+    assert.equal(store.ownsSession("tess", "valley", "other-machine", "inc-valley"), true);
     store.claimSession({ principalId: "tess", machine: "summit", sessionId: "racing", incarnation: "old-inc" });
     onInventory = () => {
       store.claimSession({ principalId: "tess", machine: "summit", sessionId: "racing", incarnation: "new-inc" });
