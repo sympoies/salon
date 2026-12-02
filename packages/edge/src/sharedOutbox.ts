@@ -84,6 +84,14 @@ export class SharedOutboxDispatcher {
     this.#timer.unref();
   }
   stop(): void { this.#stopped = true; clearInterval(this.#timer); }
+  sweepHolds(target: OutboxTarget): void {
+    const { store, access } = this.#options;
+    const holder = access(target, "dispatch");
+    for (const held of store.held(target)) {
+      if (!holder || held.credentialGeneration !== outboxCredentialGeneration(holder.principal, holder.machine)
+        || !this.#credentialActive(held) || !this.#extensionGrantActive(held, holder.principal)) store.orphanHold(held);
+    }
+  }
   async tick(): Promise<void> {
     if (this.#running || this.#stopped) return;
     this.#running = true;
@@ -95,6 +103,7 @@ export class SharedOutboxDispatcher {
       const observations = new Map<string, Array<Record<string, unknown>> | null>();
       for (const target of store.targets()) {
         if (this.#stopped) return;
+        this.sweepHolds(target);
         if (store.snapshot(target).items.every(item => ["submitted", "command_dispatched", "cancelled"].includes(item.state))) continue;
         const allowed = access(target, "observe");
         if (!allowed) {

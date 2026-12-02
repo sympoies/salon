@@ -152,8 +152,10 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
   return <section ref={section} className="history-outgoing history-shared-outgoing" aria-label="Shared replies">
     {blockerError ? <p role="status" className="history-outgoing-note">Queue status is unavailable. Reconnect to check it.</p> : null}
     {queueTarget ? blockers.map(blocker => <div key={blocker.id} className="history-outgoing-body queue-blocker">
-      <p role="alert" className="history-outgoing-note">{blocker.own ? "Your earlier reply" : "An earlier reply"} has unconfirmed delivery, recorded {new Date(blocker.since).toLocaleString()}. It may already have arrived.</p>
-      {blocker.can_release ? <button type="button" className="btn ghost" onClick={() => void client.releaseBlocker(session, queueTarget, blocker)}>Continue queue</button> : null}
+      <p role="alert" className="history-outgoing-note">{blocker.kind === "hold"
+        ? `An edit hold has paused the queue since ${new Date(blocker.since).toLocaleString()}.`
+        : `${blocker.own ? "Your earlier reply" : "An earlier reply"} has unconfirmed delivery, recorded ${new Date(blocker.since).toLocaleString()}. It may already have arrived.`}</p>
+      {blocker.can_release ? <button type="button" className="btn ghost" onClick={() => void client.releaseBlocker(session, queueTarget, blocker)}>{blocker.kind === "hold" ? "Release hold" : "Continue queue"}</button> : null}
     </div>) : null}
     {retainedEdits.map(draft => <div key={draft.id} className="history-outgoing-body">
       <p role="alert" className="history-outgoing-note">An earlier edit was not confirmed. Its text is preserved below.</p>

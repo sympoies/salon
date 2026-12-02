@@ -31,7 +31,7 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
   const patches: unknown[] = [];
   const blockerReleases: unknown[] = [];
   const releasedBlockers = new Set<string>();
-  let foreignBlockers: { id: string; since: number; revision: number; own: boolean; can_release: boolean }[] = [];
+  let foreignBlockers: { id: string; kind: "hold" | "unconfirmed"; since: number; revision: number; own: boolean; can_release: boolean }[] = [];
   const requests: string[] = [];
   const principalHeaders: (string | null)[] = [];
   let remotePrincipal: string | undefined;
@@ -62,8 +62,13 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
       const blockerId = (id: string) => createHash("sha256").update(id).digest("hex");
       if (method === "GET" && mode === "blocker-unavailable") return Response.json({ ok: false, error: { code: "outbox-target-unavailable" } }, { status: 503 });
       if (method === "GET") return Response.json({ ok: true, data: { blockers: [...foreignBlockers, ...snapshot.items.filter(item => item.state === "unknown" && !releasedBlockers.has(item.id))
-        .map(item => ({ id: blockerId(item.id), since: item.created_at, revision: item.revision, own: true, can_release: true }))] } });
+        .map(item => ({ id: blockerId(item.id), kind: "unconfirmed" as const, since: item.created_at, revision: item.revision, own: true, can_release: true }))] } });
       const id = url.pathname.split("/").at(-1)!;
+      const foreign = foreignBlockers.find(candidate => candidate.id === id);
+      if (foreign && foreign.can_release && body.base_revision === foreign.revision) {
+        blockerReleases.push(body); foreignBlockers = foreignBlockers.filter(candidate => candidate.id !== id);
+        return Response.json({ ok: true, data: { released: true } });
+      }
       const item = snapshot.items.find(candidate => blockerId(candidate.id) === id);
       if (!item || body.base_revision !== item.revision) return Response.json({ ok: false, error: { code: "outbox-revision-conflict" } }, { status: 409 });
       blockerReleases.push(body); releasedBlockers.add(item.id);
@@ -2223,12 +2228,25 @@ test("a lost transfer acknowledgement retains local rows and retries without dup
 test("a viewer sees a minimal foreign blocker without a release action", async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
-    h.blockers([{ id: "a".repeat(64), since: 1, revision: 2, own: false, can_release: false }]);
+    h.blockers([{ id: "a".repeat(64), kind: "unconfirmed", since: 1, revision: 2, own: false, can_release: false }]);
     await h.client.sync(h.target); await h.showReplies(session, []);
     assert.match(h.container.textContent ?? "", /An earlier reply has unconfirmed delivery/);
     assert.ok(!button(h, "Continue queue"));
     assert.ok(!h.container.textContent?.includes("Private reply"));
     assert.ok(!h.container.textContent?.includes("other-principal"));
+  } finally { await h.close(); }
+});
+
+test("an authorized owner can identify and release an edit hold", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    h.blockers([{ id: "a".repeat(64), kind: "hold", since: 1, revision: 2, own: false, can_release: true }]);
+    await h.client.sync(h.target); await h.showReplies(session, []);
+    assert.match(h.container.textContent ?? "", /An edit hold has paused the queue/);
+    const release = button(h, "Release hold"); assert.ok(release);
+    await act(async () => { release.click(); await h.settle(); });
+    assert.equal(h.blockerReleases.length, 1);
+    assert.ok(!h.container.textContent?.includes("Private reply"));
   } finally { await h.close(); }
 });
 

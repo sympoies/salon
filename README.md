@@ -145,9 +145,13 @@ The transcript can confirm a reply and remove its duplicate bubble.
 clears local echoes confirmed by the server or transcript. Right-click,
 long-press or use the keyboard menu key on an outgoing reply to copy its text.
 
-When an older browser queue exceeds the transfer request or server storage limit,
-its replies stay on that device. Copy any text you need and dismiss individual
-replies to reduce the batch; a reply previously attempted may already have arrived.
+An older browser queue can transfer up to 2,500 replies and 2 MiB per principal
+and session. The first transfer can exceed the normal 256-reply queue limit;
+later distinct transfers must fit that limit. The server also limits transfer
+requests to about 8 MiB and total stored replies to 10,000. If a batch exceeds a
+limit, its replies stay on that device. Copy any text you need and dismiss
+individual replies to reduce the batch; a reply previously attempted may already
+have arrived.
 
 Outgoing attachments show their sanitized upload names in this browser's outbox.
 Newly attached raster images also have a local preview while the reply is pending

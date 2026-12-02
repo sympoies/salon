@@ -52,6 +52,7 @@ export interface SuccessionStopContext {
   readonly store: AccessStore | null;
   readonly outbox: OutboxStore | null;
   readonly disabledMachines: (principal: PrincipalConfig) => ReadonlySet<string>;
+  readonly sweepHolds?: (machine: string, sessionId: string) => void;
 }
 
 export function isSuccessionStopGrantPath(pathname: string): boolean {
@@ -414,6 +415,7 @@ export async function handleSuccessionStop(ctx: SuccessionStopContext, relay: Co
     let existed = true;
     try { outbox.stopOperation(target, operationId); } catch (error) { if (error instanceof OutboxError && error.code === "stop-operation-not-found") existed = false; else throw fromStore(error); }
     if (!existed && nowEpoch() >= binding.retryUntilEpoch) throw new Refusal("stop-operation-expired");
+    ctx.sweepHolds?.(target.machine, target.sessionId);
     try { outbox.beginStop(target, operationId, binding); } catch (error) { throw fromStore(error); }
     let op = fromStoreOperation(outbox, target, operationId);
     if (op.state === "pending" || op.state === "unknown") {

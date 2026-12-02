@@ -555,6 +555,9 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       }
     }
     assertRequestAuthorized();
+    for (const target of outboxStore?.targets() ?? []) {
+      if (target.machine === machine.name && target.sessionId === sessionId) outboxDispatcher?.sweepHolds(target);
+    }
     const fence = outboxStore?.beginLifecycle(machine.name, sessionId, incarnation, operation);
     const result = await action();
     const envelope = objectProp(result.body);
@@ -946,7 +949,12 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           await create();
         }
         return true;
-      }, principal => machinePreferences?.disabled(principal.id) ?? new Set(), decorateBoard, projectCreateSessionBody, outboxStore);
+      }, principal => machinePreferences?.disabled(principal.id) ?? new Set(), decorateBoard, projectCreateSessionBody, outboxStore,
+      (machine, sessionId) => {
+        for (const target of outboxStore?.targets() ?? []) {
+          if (target.machine === machine && target.sessionId === sessionId) outboxDispatcher?.sweepHolds(target);
+        }
+      });
       return;
     }
 
@@ -1309,7 +1317,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           const privileged = !config.multiUser || isRootPrincipal(_principal)
             || Boolean(accessStore?.ownsSession(_principal.id, machine.name, sessionId, incarnation));
           if (method === "GET") {
-            const blockers = outboxStore.queueBlockers(target).map(blocker => ({ id: blocker.id, since: blocker.since,
+            const blockers = outboxStore.queueBlockers(target).map(blocker => ({ id: blocker.id, kind: blocker.kind, since: blocker.since,
               revision: blocker.item.revision, own: blocker.target.principalId === _principal.id,
               can_release: privileged || blocker.target.principalId === _principal.id }));
             sendJson(res, 200, { ok: true, data: { blockers } }); return;

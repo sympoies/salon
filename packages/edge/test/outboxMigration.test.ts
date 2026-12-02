@@ -34,6 +34,10 @@ test("old held and unknown rows pause the migrated FIFO until explicitly release
   let store = new OutboxStore(path);
   try {
     assert.deepEqual(store.snapshot(target), { revision: 7, items: values, compose_holds: ["old-compose"] });
+    const heldBlocker = store.queueBlockers(target).find(blocker => blocker.item.id === "held")!;
+    assert.equal(heldBlocker.kind, "hold");
+    store.close(); store = new OutboxStore(path);
+    assert.equal(store.queueBlockers(target).find(blocker => blocker.item.id === "held")?.id, heldBlocker.id);
     assert.equal(store.candidate(target), undefined, "migration must not release or submit historical intentions");
     store.admit(target, "new-intent", "A new deliberate follow-up", "credentials");
     assert.equal(store.candidate(target), undefined, "the held head pauses later input");
@@ -128,7 +132,7 @@ test("queue metadata migration preserves every row state and is idempotent", () 
   try {
     assert.deepEqual(store.queueSnapshot(target).items, values);
     assert.equal(store.intentForRequest(target, "request-3"), "unknown");
-    assert.equal(store.candidate(target)?.item.id, "queued", "migration retains current sender behavior");
+    assert.equal(store.candidate(target), undefined, "a migrated uncertain attempt blocks all waiting rows");
     const migrated = new DatabaseSync(path);
     const columns = (migrated.prepare("PRAGMA table_info(outbox_items)").all() as { name: string }[]).map(column => column.name);
     assert.ok(columns.includes("intent_json"));
