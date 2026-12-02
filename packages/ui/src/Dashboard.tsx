@@ -1,3 +1,4 @@
+import { SenderTitleContext } from "./HistoryConversation.tsx";
 import { useSharedOutboxSync } from "./sharedOutboxClient.ts";
 import { IconButton } from "./IconButton.tsx";
 import { loadWorkspacePreferences, saveWorkspacePreferences } from "./workspacePreferences.ts";
@@ -2957,6 +2958,7 @@ export function Dashboard({
   }, []);
 
   return (
+    <SenderTitleContext.Provider value={(machine, id) => sessions.find(session => session.machine === machine && session.id === id)?.title?.trim() || undefined}>
     <TransientNoticeContext.Provider value={transientNoticeControl}>
     <SessionRefreshContext.Provider value={sessionRefreshControl}>
     <DashboardUsageProvider enabled={operatorCapabilities.usage}>
@@ -3494,5 +3496,6 @@ export function Dashboard({
     </DashboardUsageProvider>
     </SessionRefreshContext.Provider>
     </TransientNoticeContext.Provider>
+    </SenderTitleContext.Provider>
   );
 }

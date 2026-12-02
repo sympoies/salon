@@ -2,7 +2,7 @@ import { useShowToolCalls } from "./toolCallPreference.ts";
 import { ConversationTools, ConversationToolGroup, conversationToolRows } from "./ConversationTools.tsx";
 import { imageCaption } from "./providerImageLabels.ts";
 import { ConversationImages } from "./ConversationImages.tsx";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, Fragment, type ReactNode, type RefObject } from "react";
+import { createContext, useContext, useCallback, useEffect, useLayoutEffect, useRef, useState, Fragment, type ReactNode, type RefObject } from "react";
 import type { ConversationSnapshot } from "@agent-console/shared/resources";
 import { normalizeActivityTurnState } from "@agent-console/shared/activity";
 import { listHistoryMessages } from "./api.ts";
@@ -16,6 +16,8 @@ import { hideUploadedImages, uploadedFilePaths } from "./attachmentPaths.ts";
 import { MessageMarkdown } from "./MessageMarkdown.tsx";
 import { stripPasteWrappers } from "./pastedContent.ts";
 import type { HistoryMessage, HistoryMessagesResponse, HistorySession } from "./types.ts";
+
+export const SenderTitleContext = createContext<(machine: string, id: string) => string | undefined>(() => undefined);
 
 const HISTORY_PAGE_SIZE = 300;
 const HISTORY_MESSAGE_WINDOW = 300;
@@ -360,7 +362,9 @@ export function HistoryConversationView({
   working = false,
   outgoing = null,
   uploadSessionId,
+  resolveSenderTitle,
 }: {
+  readonly resolveSenderTitle?: (machine: string, id: string) => string | undefined;
   readonly conversation: HistoryConversation;
   readonly onJumpToLatest: () => void;
   /** Show the agent's Working line at the end of the latest messages. */
@@ -370,6 +374,7 @@ export function HistoryConversationView({
   /** The live session whose own quoted upload paths show as chips in user messages (#222). */
   readonly uploadSessionId?: string;
 }) {
+  const contextResolver = useContext(SenderTitleContext);
   const {
     session,
     latestMessagePaging,
@@ -449,7 +454,7 @@ export function HistoryConversationView({
                 {compaction ? <details className="session-notice mailbox-event-disclosure"><summary className="session-notice-title">Context compacted{time}</summary><div className="session-notice-body"><MessageMarkdown text={message.text} /></div></details> : plainNotice && noticePresentation ? <details className="session-notice mailbox-event-disclosure"><summary className="session-notice-title">{noticePresentation.summary}{time}</summary><div className="session-notice-body"><MessageMarkdown text={message.text} /></div></details> : plainNotice ? <div className="session-notice"><h3 className="session-notice-title"><span className="session-notice-label">System notice</span>{time}</h3><div className="session-notice-body"><MessageMarkdown text={message.text} /></div></div> : runtime ? <div className="session-notice runtime-command">
                   <h3 className="session-notice-title"><span className="session-notice-label">{runtime.title}</span>{time}</h3>
                   <code className="runtime-command-text">{runtime.text}</code>
-                </div> : notice && message.mailbox && !noticePresentation ? <MailboxEventRow event={message.mailbox} body={notice.body} time={time} /> : notice ? <SessionNotice notice={notice} raw={message.text} time={time} summary={noticePresentation?.summary} suppressImages={Boolean(message.images?.length)}>
+                </div> : notice && message.mailbox && !noticePresentation ? <MailboxEventRow event={message.mailbox} body={notice.body} time={time} resolveSenderTitle={resolveSenderTitle ?? contextResolver} /> : notice ? <SessionNotice notice={notice} raw={message.text} time={time} summary={noticePresentation?.summary} suppressImages={Boolean(message.images?.length)}>
                   {message.images?.length && session ? <ConversationImages key={`${session.machine}/${session.id}`} machine={session.machine} history={session.id} images={message.images} markdownSource={message} /> : null}
                 </SessionNotice> : <>
                 {showAvatar ? <AgentBadge agent={session?.provider ?? "unknown"} decorative /> : null}
