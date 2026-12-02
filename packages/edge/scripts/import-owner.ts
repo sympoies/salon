@@ -50,6 +50,42 @@ export interface ScopedProviderImport {
   readonly checkOnly?: boolean;
 }
 
+export interface DeletedOwnershipCleanup {
+  readonly machine: string;
+  readonly checkOnly?: boolean;
+}
+
+export async function cleanupDeletedOwnership(config: EdgeConfig, principalId: string, scope: DeletedOwnershipCleanup): Promise<{ checked: number; eligible: number; revoked: number }> {
+  if (!config.multiUser || !config.accessDbPath) throw new Error("multi-user state is not configured");
+  const principal = config.principals.find((candidate) => candidate.id === principalId);
+  if (!principal) throw new Error("unknown principal");
+  if (!principal.machines.includes(scope.machine)) throw new Error("machine is not allowed for principal");
+  const machine = config.machines.find((candidate) => candidate.name === scope.machine);
+  if (!machine) throw new Error("machine is not configured");
+  const store = new AccessStore(config.accessDbPath);
+  try {
+    const grants = store.sessionGrantsForPrincipal(principalId, scope.machine);
+    const data = daemonData(await daemonFetch(machine, "/sessions"));
+    if (!Array.isArray(data.sessions)) throw new Error("daemon session inventory is invalid");
+    const present = new Set<string>();
+    for (const value of data.sessions) {
+      if (!value || typeof value !== "object" || Array.isArray(value)
+        || typeof (value as Record<string, unknown>).id !== "string" || !(value as Record<string, unknown>).id) {
+        throw new Error("daemon session inventory is invalid");
+      }
+      present.add((value as { id: string }).id);
+    }
+    const eligible = grants.filter((grant) => !present.has(grant.sessionId));
+    let revoked = 0;
+    if (!scope.checkOnly) {
+      for (const grant of eligible) {
+        if (store.revokeSession(principalId, scope.machine, grant.sessionId, grant.incarnation)) revoked += 1;
+      }
+    }
+    return { checked: grants.length, eligible: eligible.length, revoked };
+  } finally { store.close(); }
+}
+
 export function importErrorMessage(error: unknown, mode: "repair" | "provider" | "claim" | "revoke" | "bulk"): string {
   const safeRepairErrors = new Set([
     "multi-user state is not configured", "unknown principal",
@@ -391,6 +427,7 @@ export function parseImportArgs(args: readonly string[]): {
   readonly providerImport?: ScopedProviderImport;
   readonly sessionClaim?: ScopedSessionClaim;
   readonly sessionRevoke?: ScopedSessionClaim;
+  readonly deletedCleanup?: DeletedOwnershipCleanup;
 } {
   const flags = new Map<string, string>();
   let checkOnly = false;
@@ -398,7 +435,7 @@ export function parseImportArgs(args: readonly string[]): {
     "--principal", "--repair-session", "--machine",
     "--expected-old-incarnation", "--expected-current-incarnation",
     "--import-provider", "--provider-session-id",
-    "--claim-session", "--revoke-session", "--expected-incarnation",
+    "--claim-session", "--revoke-session", "--cleanup-deleted", "--expected-incarnation",
   ]);
   for (let index = 0; index < args.length; index += 1) {
     const flag = args[index];
@@ -417,6 +454,10 @@ export function parseImportArgs(args: readonly string[]): {
   const principalId = flags.get("--principal");
   if (!principalId) throw new Error("--principal is required");
   if (flags.size === 1 && !checkOnly) return { principalId };
+  if (flags.has("--cleanup-deleted")) {
+    if (flags.size !== 2) throw new Error("exact scoped repair arguments are required");
+    return { principalId, deletedCleanup: { machine: flags.get("--cleanup-deleted")!, checkOnly } };
+  }
   if (flags.has("--import-provider")) {
     const required = ["--principal", "--machine", "--import-provider", "--provider-session-id"];
     if (flags.size !== required.length || !required.every((flag) => flags.has(flag))) {
@@ -477,7 +518,9 @@ export async function runOwnershipCli(
   }
   try {
     const config = loadConfig(env, { extraPermissions: (options.extensions ?? []).flatMap((extension) => extension.permissions ?? []) });
-    const result = parsed.sessionRevoke
+    const result = parsed.deletedCleanup
+      ? await cleanupDeletedOwnership(config, parsed.principalId, parsed.deletedCleanup)
+      : parsed.sessionRevoke
       ? await revokeSessionOwner(config, parsed.principalId, parsed.sessionRevoke)
       : parsed.providerImport
       ? await importProviderOwner(config, parsed.principalId, parsed.providerImport)

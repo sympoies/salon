@@ -220,6 +220,25 @@ read the transcript, resume from history, or create another session on the same 
 conversation. An already-open terminal attachment also remains usable until disconnected.
 Full withdrawal is tracked separately in [#844](https://github.com/sympoies/salon/issues/844).
 
+### Clean up deleted session grants
+
+To remove grants whose session records no longer exist on one machine, run the command
+below with the private configuration described above. Check mode reports only the numbers
+examined, eligible and revoked; it makes no ownership changes. Repeat without `--check` to
+apply. Apply reads a fresh inventory and retains any grant whose session ID is present,
+including stopped sessions and sessions with a different incarnation.
+
+```bash
+node --conditions=source packages/edge/scripts/import-owner.ts \
+  --principal "$OWNER" --cleanup-deleted "$MACHINE" --check
+```
+
+Each deletion matches the stored owner, machine, session ID and incarnation. Inventory and
+ownership updates are separate operations: if a deleted session record is restored with the
+same incarnation between the inventory read and deletion, its grant can be removed. Use
+`--claim-session` to restore the grant for a running session after verifying its identity.
+Provider and history grants are retained as described above.
+
 [move-start]: https://github.com/sympoies/nils-cli/blob/77a6e22bd3a524716f24d81b243f95b0f8bf11f0/crates/agent-session/docs/specs/console-resume-move-v1.md
 [move-transport]: https://github.com/sympoies/nils-cli/blob/77a6e22bd3a524716f24d81b243f95b0f8bf11f0/crates/agent-session/docs/specs/console-resume-move-transport-v1.md
 
