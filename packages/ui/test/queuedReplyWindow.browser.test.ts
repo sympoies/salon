@@ -24,7 +24,7 @@ test("a reply consumed before the newest history page is retired, and an unread 
     import { syncPhoneTier } from "/src/phoneTier.ts";
     import { setItems } from "fixture-outbox";
 
-    const session = makeSession({ id: "sample", machine: "fixture", cwd: "/workspace", repo_name: "sample",
+    const session = makeSession({ id: "sample", machine: "fixture", agent: "claude", cwd: "/workspace", repo_name: "sample",
       session_incarnation: "sample-incarnation", title: "Sample conversation",
       provider_resume: { provider: "claude", session_id: "sample-thread" } });
     const viewport = () => document.querySelector(".history-messages");
@@ -126,7 +126,7 @@ test("a reply consumed before the newest history page is retired, and an unread 
           export * from "/src/api.ts?original";
           export const listHistorySessions = async machine => ({
             ok: true, latestMessagePaging: true,
-            sessions: [{ id: "sample-history", machine, provider: "codex", provider_session_id: "sample-thread" }],
+            sessions: [{ id: "sample-history", machine, provider: "claude", provider_session_id: "sample-thread" }],
           });
           window.olderReads = [];
           const now = Date.now();
