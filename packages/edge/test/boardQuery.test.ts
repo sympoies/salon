@@ -9,6 +9,8 @@ import { AccessStore } from "../src/accessStore.ts";
 import { buildBoardView, parseBoardQuery } from "../src/board/query.ts";
 import type { BoardRecord } from "../src/board/record.ts";
 import { BoardStore } from "../src/board/store.ts";
+import { boardViewForRequest } from "../src/board/routes.ts";
+import type { BoardService } from "../src/board/service.ts";
 import type { EdgeConfig } from "../src/config.ts";
 import { createEdgeServer } from "../src/server.ts";
 import { listenOnLoopback, makeEdgeConfig } from "./support.ts";
@@ -612,6 +614,43 @@ test("service board excludes inactive and ungranted machines and unowned records
       assert.ok(keys(body).includes("host-a/a-live"));
       assert.ok(keys(body).every(key => key.startsWith("host-a/") && key !== "host-a/unowned"));
     } finally { await f.cleanup(); }
+  }
+});
+
+test("console and relay board root filtering do equal scope work for hidden and unknown roots", async t => {
+  for (const size of [1, 128]) {
+    for (const route of ["console", "relay"]) {
+      await t.test(`${route}: ${size} hidden descendants`, () => {
+        const store = new BoardStore(":memory:");
+        const access = new AccessStore(":memory:");
+        try {
+          const machine = "host-a";
+          const descendants = Array.from({ length: size }, (_, i) => row(machine, `child-${i}`, {
+            lineage: treeLineage(`child-${i}`, "hidden-root", "hidden-root", 1),
+          }));
+          store.applySnapshot(machine, [row(machine, "hidden-root"), ...descendants], true, NOW);
+          const config = makeEdgeConfig({ multiUser: true, machines: [{ name: machine, url: "http://127.0.0.1:9", token: "machine-token" }],
+            principals: [{ id: "reader", token: "reader-token", machines: [machine], permissions: [] }] });
+          const board = { store, retention: "3d", now: () => NOW } as BoardService;
+          const queryRows = store.queryRows.bind(store);
+          let checks = 0;
+          store.queryRows = query => queryRows({ ...query, include: query.include && (record => { checks++; return query.include!(record); }) });
+          const work = (root: string) => {
+            checks = 0;
+            const view = boardViewForRequest(board, config, access, config.principals![0]!, new URLSearchParams({ root }), [], route === "console");
+            assert.deepEqual(view.records, []);
+            return checks;
+          };
+          const unknown = work("unknown-root");
+          const hidden = work("hidden-root");
+          assert.equal(hidden, unknown, `hidden=${hidden}, unknown=${unknown}`);
+          access.claimSession({ principalId: "reader", machine, sessionId: "child-0", incarnation: "child-0-inc" });
+          const visible = boardViewForRequest(board, config, access, config.principals![0]!,
+            new URLSearchParams({ root: "hidden-root" }), [], route === "console");
+          assert.deepEqual(visible.records.map(record => record.session_id), ["child-0"]);
+        } finally { store.close(); access.close(); }
+      });
+    }
   }
 });
 

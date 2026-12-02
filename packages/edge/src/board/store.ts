@@ -305,6 +305,7 @@ export class BoardStore {
     readonly root?: string | null;
     // When scoped, each matching root reference must be on a granted machine.
     readonly rootMachines?: readonly string[];
+    readonly visibleSessions?: readonly (readonly [string, string])[];
     readonly availableMachines: readonly string[];
     readonly configuredMachines: readonly string[];
     readonly limit: number;
@@ -324,6 +325,12 @@ export class BoardStore {
         AND (? IS NULL OR repo_name = ?)
         AND (? IS NULL OR machine = ?)
         AND ${rootFilter}
+        ${query.visibleSessions === undefined ? "" : `AND rowid IN (
+          SELECT scoped.rowid FROM json_each(?) AS visible
+          CROSS JOIN board_record AS scoped
+          WHERE scoped.machine = json_extract(visible.value, '$[0]')
+            AND scoped.session_id = json_extract(visible.value, '$[1]')
+        )`}
         AND (
           (state = 'live' AND machine IN (SELECT value FROM json_each(?)))
           OR (state = 'stopped' AND updated_ms >= ? AND machine IN (SELECT value FROM json_each(?)))
@@ -340,6 +347,7 @@ export class BoardStore {
       query.repo, query.repo,
       query.machine, query.machine,
       ...(rootMachines === null ? [root, root, root] : [root, rootMachines, root, rootMachines]),
+      ...(query.visibleSessions === undefined ? [] : [JSON.stringify(query.visibleSessions)]),
       JSON.stringify(query.availableMachines),
       query.sinceMs, JSON.stringify(query.availableMachines),
       query.sinceMs, JSON.stringify(query.configuredMachines),
