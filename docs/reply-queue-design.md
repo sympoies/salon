@@ -187,9 +187,14 @@ Do not silently expire a hold and send text while someone is editing it.
 Only acknowledge **Queued** after durable server admission. Before that, show
 **Syncing** with the local draft journal retained. Claimed items show **Sending**;
 confirmed handoffs show **Sent** until transcript handover. Unknown items show
-**Checking delivery** while the transcript is checked. Once older-page search
-finishes, offer **Resend** with a warning that the reply may arrive twice. After
-the bounded check finds no matching turn, show **Not delivered** and **Resend**.
+**Checking delivery** while the transcript is checked. Offer **Resend** with a
+warning that the reply may arrive twice once the older-page search finishes,
+unless transcript candidates remain ambiguous or an attachment-only reply
+targets a busy turn. Keep those replies checking without Resend; ambiguity
+continues to block Resend even after the bounded check.
+
+After the bounded check finds no matching turn and these guards clear, show
+**Not delivered** and **Resend**.
 
 Resend submits the original text and attachments as a new request with a new
 attempt identity. A matching transcript turn removes the bubble and Resend.
