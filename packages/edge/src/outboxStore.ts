@@ -78,7 +78,7 @@ interface ItemRow {
   compaction_retry_until: number;
   native_handoff: number;
   queue_position: number;
-  value: string;
+  intent_json: string;
 }
 interface TargetRow { scope: string; target: string; revision: number; holds: string }
 const key = (target: OutboxTarget) => JSON.stringify([target.principalId, target.machine, target.sessionId, target.incarnation]);
@@ -90,7 +90,7 @@ const STORE_MAX_ITEMS = 10_000;
 const SHARED_PROMPT_SUBMIT_TIMEOUT_MS = 80_000;
 const COMPACTION_RETRY_DELAY_MS = 2_000;
 const COMPACTION_RETRY_WINDOW_MS = 170_000;
-const item = (row: ItemRow): SharedOutboxItem => JSON.parse(row.value) as SharedOutboxItem;
+const item = (row: ItemRow): SharedOutboxItem => JSON.parse(row.intent_json) as SharedOutboxItem;
 // A reply may still reach the provider while it waits for native handoff or its
 // receipt is uncertain. Refused and migrated held rows are never dispatched.
 const mayReachProvider = (row: ItemRow) => {
@@ -118,7 +118,7 @@ export class OutboxStore {
         CREATE TABLE IF NOT EXISTS outbox_items (
           sequence INTEGER PRIMARY KEY, scope TEXT NOT NULL, id TEXT NOT NULL,
           admission_hash TEXT NOT NULL, credential_generation TEXT NOT NULL,
-          next_attempt_at INTEGER NOT NULL, value TEXT NOT NULL, device_id TEXT, UNIQUE(scope,id)
+          next_attempt_at INTEGER NOT NULL, intent_json TEXT NOT NULL, device_id TEXT, UNIQUE(scope,id)
         ) STRICT;
         CREATE INDEX IF NOT EXISTS outbox_items_scope ON outbox_items(scope,sequence);
         CREATE TABLE IF NOT EXISTS outbox_attempts (
@@ -156,6 +156,9 @@ export class OutboxStore {
           value TEXT NOT NULL, PRIMARY KEY(scope,id)
         ) STRICT`);
         const columns = this.#db.prepare("PRAGMA table_info(outbox_items)").all() as { name: string }[];
+        if (columns.some(column => column.name === "value")) {
+          this.#db.exec("ALTER TABLE outbox_items RENAME COLUMN value TO intent_json");
+        }
         if (!columns.some(column => column.name === "queue_position")) {
           this.#db.exec("ALTER TABLE outbox_items ADD COLUMN queue_position INTEGER NOT NULL DEFAULT 0");
         }
@@ -227,16 +230,16 @@ export class OutboxStore {
     const args = scope === null ? [keep] : [scope, scope, keep];
     const older = `sequence < (SELECT min(sequence) FROM (SELECT sequence FROM outbox_items ${scope === null ? "" : "WHERE scope=?"} ORDER BY sequence DESC LIMIT ?))`;
     this.#db.prepare(`INSERT INTO outbox_cancellations(scope,id,admission_hash,value)
-      SELECT scope,id,admission_hash,value FROM outbox_items
-      WHERE ${where} json_extract(value,'$.state') = 'cancelled' AND ${older}`)
+      SELECT scope,id,admission_hash,intent_json FROM outbox_items
+      WHERE ${where} json_extract(intent_json,'$.state') = 'cancelled' AND ${older}`)
       .run(...args);
     this.#db.prepare(`INSERT INTO outbox_terminal_admissions(scope,id,admission_hash,value)
-      SELECT scope,id,admission_hash,value FROM outbox_items
-      WHERE ${where} json_extract(value,'$.state') IN ('submitted','command_dispatched') AND ${older}`)
+      SELECT scope,id,admission_hash,intent_json FROM outbox_items
+      WHERE ${where} json_extract(intent_json,'$.state') IN ('submitted','command_dispatched') AND ${older}`)
       .run(...args);
-    const terminal = `${where} json_extract(value,'$.state') IN ('submitted','command_dispatched','cancelled') AND ${older}`;
-    this.#db.prepare(`UPDATE outbox_extension_inputs SET retired_item=json_remove(retired.value,'$.text','$.edit_hold')
-      FROM (SELECT scope,id,value FROM outbox_items WHERE ${terminal}) AS retired
+    const terminal = `${where} json_extract(intent_json,'$.state') IN ('submitted','command_dispatched','cancelled') AND ${older}`;
+    this.#db.prepare(`UPDATE outbox_extension_inputs SET retired_item=json_remove(retired.intent_json,'$.text','$.edit_hold')
+      FROM (SELECT scope,id,intent_json FROM outbox_items WHERE ${terminal}) AS retired
       WHERE outbox_extension_inputs.scope=retired.scope AND intent_id=retired.id`).run(...args);
     this.#db.prepare(`DELETE FROM outbox_items WHERE ${terminal}`)
       .run(...args);
@@ -260,7 +263,7 @@ export class OutboxStore {
   }
   #write(target: OutboxTarget, value: SharedOutboxItem, nextAttemptAt = 0, compactionRetryUntil: number | null = null): SharedOutboxItem {
     const updated = { ...value, revision: value.revision + 1, updated_at: Date.now() };
-    this.#db.prepare("UPDATE outbox_items SET value=?,next_attempt_at=?,compaction_retry_until=COALESCE(?,compaction_retry_until) WHERE scope=? AND id=?")
+    this.#db.prepare("UPDATE outbox_items SET intent_json=?,next_attempt_at=?,compaction_retry_until=COALESCE(?,compaction_retry_until) WHERE scope=? AND id=?")
       .run(JSON.stringify(updated), nextAttemptAt, compactionRetryUntil, key(target), value.id);
     this.#bump(target); return updated;
   }
@@ -364,7 +367,7 @@ export class OutboxStore {
   }
 
   #extensionInput(where: string, ...parameters: string[]): ExtensionOutboxEntry | undefined {
-    const row = this.#db.prepare(`SELECT admission, extension.admission_hash, COALESCE(json_remove(items.value,'$.text','$.edit_hold'),retired_item) AS item
+    const row = this.#db.prepare(`SELECT admission, extension.admission_hash, COALESCE(json_remove(items.intent_json,'$.text','$.edit_hold'),retired_item) AS item
       FROM outbox_extension_inputs AS extension LEFT JOIN outbox_items AS items
         ON items.scope=extension.scope AND items.id=extension.intent_id
       WHERE ${where}`).get(...parameters) as { admission: string; admission_hash: string; item: string } | undefined;
@@ -428,7 +431,7 @@ export class OutboxStore {
     const now = Date.now();
     const value: SharedOutboxItem = { id, text, session_incarnation: target.incarnation, state: "queued", revision: 1,
       created_at: now, updated_at: now, request_id: null, receipt: null, edit_hold: null, error_code: null };
-    this.#db.prepare("INSERT INTO outbox_items(scope,id,admission_hash,credential_generation,next_attempt_at,value,native_handoff,device_id) VALUES(?,?,?,?,?,?,1,?)")
+    this.#db.prepare("INSERT INTO outbox_items(scope,id,admission_hash,credential_generation,next_attempt_at,intent_json,native_handoff,device_id) VALUES(?,?,?,?,?,?,1,?)")
       .run(key(target), id, fingerprint(text), credentialGeneration, 0, JSON.stringify(value), deviceId);
     this.#db.prepare("UPDATE outbox_items SET queue_position=sequence WHERE scope=? AND id=?").run(key(target), id);
     this.#bump(target); return { created: true, item: value };
@@ -455,13 +458,13 @@ export class OutboxStore {
   /** Expire waiting rows even when the daemon is unavailable to observe. */
   expireCompactionRetries(now = Date.now()): void {
     this.#transaction(() => {
-      const expired = this.#db.prepare(`SELECT items.value, targets.target
+      const expired = this.#db.prepare(`SELECT items.intent_json, targets.target
         FROM outbox_items AS items JOIN outbox_targets AS targets USING (scope)
-        WHERE compaction_retry_until > 0 AND compaction_retry_until < ? AND json_extract(items.value,'$.state')='queued'`)
-        .all(now + SHARED_PROMPT_SUBMIT_TIMEOUT_MS) as { value: string; target: string }[];
+        WHERE compaction_retry_until > 0 AND compaction_retry_until < ? AND json_extract(items.intent_json,'$.state')='queued'`)
+        .all(now + SHARED_PROMPT_SUBMIT_TIMEOUT_MS) as { intent_json: string; target: string }[];
       for (const row of expired) {
         const target = JSON.parse(row.target) as OutboxTarget;
-        const current = JSON.parse(row.value) as SharedOutboxItem;
+        const current = JSON.parse(row.intent_json) as SharedOutboxItem;
         this.#write(target, { ...current, state: "refused", error_code: OUTBOX_COMPACTION_RETRY_EXHAUSTED }, 0, 0);
       }
     });
@@ -543,7 +546,7 @@ export class OutboxStore {
   /** Revoke only work that has not crossed the durable dispatch boundary. */
   refuseDevice(id: string): void {
     this.#transaction(() => {
-      const rows = this.#db.prepare("SELECT * FROM outbox_items WHERE device_id=? AND json_extract(value,'$.state')='queued'")
+      const rows = this.#db.prepare("SELECT * FROM outbox_items WHERE device_id=? AND json_extract(intent_json,'$.state')='queued'")
         .all(id) as unknown as ItemRow[];
       for (const row of rows) {
         const targetRow = this.#db.prepare("SELECT target FROM outbox_targets WHERE scope=?").get(row.scope) as { target: string };
