@@ -310,6 +310,6 @@ export function ConversationImages({machine,history,images,attachmentPaths = [],
       {open !== null ? <ImageViewer key={`${machine}/${history}`} machine={machine} history={history} images={images} sourceNames={sourceNames} sourceUrls={sourceUrls} initial={open} onClose={() => setOpen(null)} /> : null}
     </div>
     {filenameLabels ? <span className="history-image-label">{images.map((image, i) =>
-      image.original_name ?? sentName(sentTarget, image.upload_path ?? imagePaths[i], opaqueTurnId) ?? (filenameLabels === "image-only" ? responseFilenames[image.id] : undefined) ?? "Image").join(" · ")}</span> : null}
+      image.original_name ?? sentName(sentTarget, image.upload_path ?? (image.origin === "user_attachment" ? imagePaths[i] : undefined), opaqueTurnId) ?? (filenameLabels === "image-only" ? responseFilenames[image.id] : undefined) ?? "Image").join(" · ")}</span> : null}
   </>;
 }

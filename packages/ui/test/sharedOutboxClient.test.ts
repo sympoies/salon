@@ -118,6 +118,7 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
   const editor = () => container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply to session"]')!;
   const module = await ssr.loadModule<typeof import("../src/sharedOutboxClient.ts")>("/src/sharedOutboxClient.ts");
   const client = module.sharedOutboxClient(), target = module.sharedOutboxTarget(session);
+  client.observe([activeSession]);
   return { historyPages, historyReads, admissions, patches, requests, principalHeaders, remotePrincipal(value: string) { remotePrincipal = value; }, ssr, container, editor, snapshot: () => snapshot, settle, client, target, module,
     failRead() { nextRead = async () => { throw new TypeError("Synthetic read failure"); }; },
     blockRead() {
@@ -1977,6 +1978,11 @@ test("#784 an opaque Claude attachment turn leaves both plausible replies pendin
   } finally { await h.close(); }
 });
 
+test("#788 an image without a source cannot inherit a positional filename", async () => {
+  assert.equal(await sentNames([{ path: stored("a.png"), original_name: "First.png" }],
+    [{ id: imageId(0) }]), "Image");
+});
+
 test("#784 a document upload before an image never names the image", async () => {
   assert.equal(await sentNames([{ path: stored("plan.pdf"), original_name: "Plan.pdf" }, { path: stored("chart.png"), original_name: "Chart.png" }],
     [{ id: imageId(0), ...attachment }]), "Chart.png");
@@ -2004,6 +2010,35 @@ test("#784 a sent name is found only for the same session and the same stored pa
     assert.equal(h.client.attachmentName(session, stored("a.png")), "Sent.png");
     assert.equal(h.client.attachmentName({ ...session, id: "another-session" }, stored("a.png")), undefined, "another session");
     assert.equal(h.client.attachmentName(session, `/elsewhere/sessions/${session.id}/attachments/a.png`), undefined, "same basename, different path");
+  } finally { await h.close(); }
+});
+
+test("#788 sent names expire and cannot cross a session incarnation", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const path = stored("a.png");
+    await h.client.enqueue(session, `'${path}'`, [{ path, original_name: "Sent.png" }]);
+    assert.equal(h.client.attachmentName(session, path), "Sent.png");
+    assert.equal(h.client.attachmentName({ ...session, session_incarnation: "inc-2" }, path), undefined);
+    h.client.observe([{ ...session, session_incarnation: "inc-2" }]);
+    assert.equal(h.client.attachmentName({ machine: session.machine, id: session.id }, path), undefined);
+    h.client.observe([session]);
+    const restore = advanceClock(8 * 24 * 60 * 60_000);
+    try { assert.equal(h.client.attachmentName(session, path), undefined); } finally { restore(); }
+  } finally { await h.close(); }
+});
+
+test("#788 dismissing an unknown reply clears its sent name", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const path = stored("a.png");
+    const id = await h.client.enqueue(session, `'${path}'`, [{ path, original_name: "Sent.png" }]);
+    await h.client.sync(h.target);
+    const queued = h.snapshot();
+    h.server({ ...queued, revision: queued.revision + 1, items: [sharedItem(id, `'${path}'`, "unknown", Date.now())] });
+    await h.client.sync(h.target);
+    assert.equal(await h.client.dismiss(h.target, id), true);
+    assert.equal(h.client.attachmentName(session, path), undefined);
   } finally { await h.close(); }
 });
 
