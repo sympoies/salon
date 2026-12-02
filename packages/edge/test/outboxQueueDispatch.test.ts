@@ -218,6 +218,25 @@ test("legacy transfer share is bounded per principal and cannot be expanded by a
   } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
 });
 
+test("terminal history does not consume the pending share, while queued text does", () => {
+  const directory = mkdtempSync(join(tmpdir(), "outbox-pending-share-"));
+  const path = join(directory, "state.sqlite"), store = new OutboxStore(path), db = new DatabaseSync(path);
+  const foreign = { ...target, principalId: "other" };
+  try {
+    store.admit(target, "seed", "x".repeat(16_384), "generation");
+    const attempt = store.claim(store.candidate(target)!, crypto.randomUUID())!;
+    store.settle(attempt, { request_id: attempt.item.request_id, session_id: target.sessionId,
+      session_incarnation: target.incarnation, outcome: "submitted", code: null, delivery_kind: "idle_boundary" });
+    db.exec(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<129)
+      INSERT INTO outbox_items(scope,id,admission_hash,credential_generation,next_attempt_at,intent_json,queue_eligible,queue_position)
+      SELECT scope,'history-'||x,admission_hash,credential_generation,0,json_set(intent_json,'$.id','history-'||x),0,queue_position+x
+      FROM outbox_items,n WHERE id='seed'`);
+    assert.doesNotThrow(() => store.admit(target, "new", "New reply", "generation"), "terminal history must not exhaust the pending share");
+    for (let index = 0; index < 128; index++) store.admit(foreign, `queued-${index}`, "q".repeat(16_384), "generation");
+    assert.throws(() => store.admit(foreign, "over", "x", "generation"), /outbox-capacity/);
+  } finally { db.close(); store.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
 test("store capacity refuses a whole legacy batch without partial transfer", () => {
   const directory = mkdtempSync(join(tmpdir(), "outbox-transfer-capacity-"));
   const path = join(directory, "state.sqlite"), store = new OutboxStore(path), db = new DatabaseSync(path);

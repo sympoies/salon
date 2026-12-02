@@ -495,7 +495,9 @@ export class OutboxStore {
     return this.#db.prepare(`SELECT COUNT(*) AS count, COALESCE(SUM(length(CAST(json_extract(items.intent_json,'$.text') AS BLOB))),0) AS bytes
       FROM outbox_items AS items JOIN outbox_targets AS targets USING(scope)
       WHERE json_extract(targets.target,'$.principalId')=? AND json_extract(targets.target,'$.machine')=?
-        AND json_extract(targets.target,'$.sessionId')=?`).get(target.principalId, target.machine, target.sessionId) as { count: number; bytes: number };
+        AND json_extract(targets.target,'$.sessionId')=?
+        AND json_extract(items.intent_json,'$.state') IN ('queued','sending','unknown','refused')`)
+      .get(target.principalId, target.machine, target.sessionId) as { count: number; bytes: number };
   }
   #admit(target: OutboxTarget, id: string, text: string, credentialGeneration: string, deviceId: string | null, transfer = false): { created: boolean; item: SharedOutboxItem } {
     const existing = this.#row(target, id);
