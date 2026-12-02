@@ -167,3 +167,8 @@ Lineage parent, effective parent and root
 references outside the grant are null. Records include fields such as title,
 summary and working directory. The endpoint exposes no message bodies or write
 operations. The existing console-start reconciliation route retains its separate, single-machine scope.
+
+A root filter matches a granted session by machine and session ID. It can
+return the matching record itself and descendants that reference that root, each
+within the grant and subject to the other filters. A root filter with no granted
+match returns HTTP 200 with an empty record list.
