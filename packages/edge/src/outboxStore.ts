@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { CLAUDE_COMPACTION_IN_PROGRESS, OUTBOX_COMPACTION_RETRY_EXHAUSTED, SHARED_OUTBOX_MAX_ITEMS,
-  type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot } from "@agent-console/shared/shared-outbox";
+  validOutboxText, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot } from "@agent-console/shared/shared-outbox";
 import type { EdgeOutboxInputKey, EdgeOutboxSource } from "./extensions.ts";
 import { normalizePromptReceipt, type PromptReceipt } from "@agent-console/shared/prompt-receipt";
 
@@ -77,6 +77,7 @@ interface ItemRow {
   next_attempt_at: number;
   compaction_retry_until: number;
   native_handoff: number;
+  queue_position: number;
   value: string;
 }
 interface TargetRow { scope: string; target: string; revision: number; holds: string }
@@ -150,7 +151,16 @@ export class OutboxStore {
       // Old pending/held intentions retain their original policy and contents.
       // Only newly admitted intentions opt into immediate native handoff.
       this.#transaction(() => {
+        this.#db.exec(`CREATE TABLE IF NOT EXISTS outbox_terminal_admissions (
+          scope TEXT NOT NULL, id TEXT NOT NULL, admission_hash TEXT NOT NULL,
+          value TEXT NOT NULL, PRIMARY KEY(scope,id)
+        ) STRICT`);
         const columns = this.#db.prepare("PRAGMA table_info(outbox_items)").all() as { name: string }[];
+        if (!columns.some(column => column.name === "queue_position")) {
+          this.#db.exec("ALTER TABLE outbox_items ADD COLUMN queue_position INTEGER NOT NULL DEFAULT 0");
+        }
+        // An older edge can insert rows after a rollback; assign only its new rows.
+        this.#db.exec("UPDATE outbox_items SET queue_position=sequence WHERE queue_position=0");
         if (!columns.some(column => column.name === "native_handoff")) {
           this.#db.exec("ALTER TABLE outbox_items ADD COLUMN native_handoff INTEGER NOT NULL DEFAULT 0");
         }
@@ -209,8 +219,8 @@ export class OutboxStore {
   }
   /**
    * At capacity the oldest submitted/command_dispatched/cancelled rows make room, keeping the
-   * newest `keep` rows untouched (#1051). Cancellation records also cover
-   * pre-dispatch refusals, which have no attempt to fence a late PUT replay.
+   * newest `keep` rows untouched (#1051). Retained admission records fence late
+   * PUT replay even after edited terminal items leave the visible list.
    */
   #prune(scope: string | null, keep: number): void {
     const where = scope === null ? "" : "scope=? AND";
@@ -219,6 +229,10 @@ export class OutboxStore {
     this.#db.prepare(`INSERT INTO outbox_cancellations(scope,id,admission_hash,value)
       SELECT scope,id,admission_hash,value FROM outbox_items
       WHERE ${where} json_extract(value,'$.state') = 'cancelled' AND ${older}`)
+      .run(...args);
+    this.#db.prepare(`INSERT INTO outbox_terminal_admissions(scope,id,admission_hash,value)
+      SELECT scope,id,admission_hash,value FROM outbox_items
+      WHERE ${where} json_extract(value,'$.state') IN ('submitted','command_dispatched') AND ${older}`)
       .run(...args);
     const terminal = `${where} json_extract(value,'$.state') IN ('submitted','command_dispatched','cancelled') AND ${older}`;
     this.#db.prepare(`UPDATE outbox_extension_inputs SET retired_item=json_remove(retired.value,'$.text','$.edit_hold')
@@ -237,6 +251,13 @@ export class OutboxStore {
   #bump(target: OutboxTarget): void {
     this.#db.prepare("UPDATE outbox_targets SET revision=revision+1 WHERE scope=?").run(key(target));
   }
+  #queueRevision(target: OutboxTarget): number {
+    // Existing target revisions also advance if an older edge writes after rollback.
+    const row = this.#db.prepare(`SELECT COALESCE(SUM(revision),0) AS revision FROM outbox_targets
+      WHERE json_extract(target,'$.machine')=? AND json_extract(target,'$.sessionId')=?
+        AND json_extract(target,'$.incarnation')=?`).get(target.machine, target.sessionId, target.incarnation) as { revision: number };
+    return row.revision;
+  }
   #write(target: OutboxTarget, value: SharedOutboxItem, nextAttemptAt = 0, compactionRetryUntil: number | null = null): SharedOutboxItem {
     const updated = { ...value, revision: value.revision + 1, updated_at: Date.now() };
     this.#db.prepare("UPDATE outbox_items SET value=?,next_attempt_at=?,compaction_retry_until=COALESCE(?,compaction_retry_until) WHERE scope=? AND id=?")
@@ -253,6 +274,70 @@ export class OutboxStore {
     return this.#transaction(() => {
       const row = this.#target(target);
       return { revision: row?.revision ?? 0, items: this.#rows(target).map(item), compose_holds: row ? JSON.parse(row.holds) as string[] : [] };
+    });
+  }
+  /** Store-only queue operations are not exposed until the dispatcher observes them. */
+  queueSnapshot(target: OutboxTarget): SharedOutboxSnapshot {
+    return this.#transaction(() => {
+      const row = this.#target(target);
+      const rows = this.#db.prepare("SELECT * FROM outbox_items WHERE scope=? ORDER BY queue_position,sequence")
+        .all(key(target)) as unknown as ItemRow[];
+      return { revision: this.#queueRevision(target), items: rows.map(item), compose_holds: row ? JSON.parse(row.holds) as string[] : [] };
+    });
+  }
+  #editable(target: OutboxTarget, id: string, revision: number): SharedOutboxItem {
+    const current = this.get(target, id);
+    if (!current) throw new OutboxError("outbox-intent-not-found", 404);
+    if (current.revision !== revision) throw new OutboxError("outbox-revision-conflict", 409);
+    if (current.state !== "queued" || current.request_id !== null) throw new OutboxError("outbox-not-editable", 409);
+    return current;
+  }
+  holdQueueItem(target: OutboxTarget, id: string, revision: number, hold: string): SharedOutboxItem {
+    return this.#transaction(() => {
+      const current = this.#editable(target, id, revision);
+      if (!hold || current.edit_hold) throw new OutboxError("outbox-edit-hold-conflict", 409);
+      return this.#write(target, { ...current, edit_hold: hold });
+    });
+  }
+  editQueueItem(target: OutboxTarget, id: string, revision: number, hold: string, text: string): SharedOutboxItem {
+    return this.#transaction(() => {
+      const current = this.#editable(target, id, revision);
+      if (!hold || current.edit_hold !== hold) throw new OutboxError("outbox-edit-hold-conflict", 409);
+      if (!validOutboxText(text)) throw new OutboxError("outbox-invalid-text", 400);
+      return this.#write(target, { ...current, text, edit_hold: null });
+    });
+  }
+  releaseQueueHold(target: OutboxTarget, id: string, revision: number, hold: string): SharedOutboxItem {
+    return this.#transaction(() => {
+      const current = this.#editable(target, id, revision);
+      if (!hold || current.edit_hold !== hold) throw new OutboxError("outbox-edit-hold-conflict", 409);
+      return this.#write(target, { ...current, edit_hold: null });
+    });
+  }
+  cancelQueueItem(target: OutboxTarget, id: string, revision: number, hold: string | null): SharedOutboxItem {
+    return this.#transaction(() => {
+      const current = this.#editable(target, id, revision);
+      if (current.edit_hold !== hold) throw new OutboxError("outbox-edit-hold-conflict", 409);
+      return this.#write(target, { ...current, state: "cancelled", edit_hold: null });
+    });
+  }
+  reorderQueueItem(target: OutboxTarget, id: string, revision: number, queueRevision: number, beforeId: string): void {
+    this.#transaction(() => {
+      const current = this.#editable(target, id, revision);
+      if (current.edit_hold || this.#queueRevision(target) !== queueRevision) throw new OutboxError("outbox-revision-conflict", 409);
+      const scope = key(target);
+      const rows = this.#db.prepare(`SELECT items.* FROM outbox_items AS items JOIN outbox_targets AS targets USING(scope)
+        WHERE json_extract(targets.target,'$.machine')=? AND json_extract(targets.target,'$.sessionId')=?
+          AND json_extract(targets.target,'$.incarnation')=? ORDER BY items.queue_position,items.sequence`)
+        .all(target.machine, target.sessionId, target.incarnation) as unknown as ItemRow[];
+      const before = rows.find(row => row.scope === scope && row.id === beforeId);
+      if (!before || beforeId === id || item(before).state !== "queued") throw new OutboxError("outbox-not-editable", 409);
+      const moving = rows.find(row => row.scope === scope && row.id === id)!;
+      const ordered = rows.filter(row => row !== moving);
+      ordered.splice(ordered.indexOf(before), 0, moving);
+      const update = this.#db.prepare("UPDATE outbox_items SET queue_position=? WHERE scope=? AND id=?");
+      for (const [position, row] of ordered.entries()) update.run(position + 1, row.scope, row.id);
+      this.#bump(target);
     });
   }
   get(target: OutboxTarget, id: string): SharedOutboxItem | undefined {
@@ -320,6 +405,12 @@ export class OutboxStore {
       if (cancelled.admission_hash !== fingerprint(text)) throw new OutboxError("outbox-intent-conflict", 409);
       return { created: false, item: JSON.parse(cancelled.value) as SharedOutboxItem };
     }
+    const terminal = this.#db.prepare("SELECT admission_hash,value FROM outbox_terminal_admissions WHERE scope=? AND id=?")
+      .get(key(target), id) as { admission_hash: string; value: string } | undefined;
+    if (terminal) {
+      if (terminal.admission_hash !== fingerprint(text)) throw new OutboxError("outbox-intent-conflict", 409);
+      return { created: false, item: JSON.parse(terminal.value) as SharedOutboxItem };
+    }
     const pruned = this.#db.prepare("SELECT request_id, payload_hash, receipt FROM outbox_attempts WHERE scope=? AND intent_id=? ORDER BY rowid DESC LIMIT 1")
       .get(key(target), id) as { request_id: string; payload_hash: string; receipt: string | null } | undefined;
     if (pruned) {
@@ -339,6 +430,7 @@ export class OutboxStore {
       created_at: now, updated_at: now, request_id: null, receipt: null, edit_hold: null, error_code: null };
     this.#db.prepare("INSERT INTO outbox_items(scope,id,admission_hash,credential_generation,next_attempt_at,value,native_handoff,device_id) VALUES(?,?,?,?,?,?,1,?)")
       .run(key(target), id, fingerprint(text), credentialGeneration, 0, JSON.stringify(value), deviceId);
+    this.#db.prepare("UPDATE outbox_items SET queue_position=sequence WHERE scope=? AND id=?").run(key(target), id);
     this.#bump(target); return { created: true, item: value };
   }
   actOnRefused(target: OutboxTarget, id: string, action: RefusedOutboxAction, credentialGeneration?: string, deviceId: string | null = null): SharedOutboxItem {
