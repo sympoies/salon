@@ -56,7 +56,8 @@ async function fixture(t: TestContext, outboxPollIntervalMs = 60_000, initial: V
       await pending?.resume;
       return res.end(JSON.stringify({ ok: true, data: { sessions: [{
         id: input.target.sessionId, status: running ? "running" : "stopped", agent: "codex",
-        session_incarnation: input.target.sessionIncarnation,
+        session_incarnation: input.target.sessionIncarnation, capabilities: ["agent-session.reply-delivery.idle-boundary.v1"],
+        idle_ready_boundary: { token: crypto.randomUUID(), generation: "1" },
       }] } }));
     }
     if (req.method === "POST" && req.url === "/sessions/fixture-session/prompt/v2") {
@@ -66,7 +67,7 @@ async function fixture(t: TestContext, outboxPollIntervalMs = 60_000, initial: V
       posts.push(body.text);
       return res.end(JSON.stringify({ ok: true, data: { submitted: true, session_incarnation: input.target.sessionIncarnation,
         receipt: { request_id: body.request_id, session_id: input.target.sessionId,
-          session_incarnation: input.target.sessionIncarnation, outcome: "submitted", code: null } } }));
+          session_incarnation: input.target.sessionIncarnation, outcome: "submitted", code: null, delivery_kind: "idle_boundary" } } }));
     }
     res.writeHead(404).end("{}");
   });
@@ -240,7 +241,7 @@ test("extension records retain their receipt and idempotency after outbox compac
   const identity = { ...key, principalId: target.principalId, extensionId: "fixture" };
   const admission = { target, source: input.source, grant: { routeKey: "fixture:inputs", permission: "debug" } };
   store.admitExtensionInput(identity, admission, input.text, "fixture-generation", null);
-  const attempt = store.claim(store.candidate(target)!)!;
+  const attempt = store.claim(store.candidate(target)!, crypto.randomUUID())!;
   store.settle(attempt, { request_id: attempt.item.request_id, session_id: target.sessionId,
     session_incarnation: target.incarnation, outcome: "submitted", code: null });
   const submitted = store.extensionInput(identity);
@@ -438,4 +439,19 @@ test("on-behalf records are not readable through the conversation facade", async
     headers: { authorization: `Bearer ${bridgeToken}` },
   });
   assert.deepEqual(await read.json(), { status: "forbidden" });
+});
+
+test("editing an extension reply retains its source prefix", () => {
+  const directory = mkdtempSync(join(tmpdir(), "extension-outbox-edit-"));
+  const store = new OutboxStore(join(directory, "state.sqlite"));
+  try {
+    const target = { principalId: "primary", machine: input.target.machine, sessionId: input.target.sessionId, incarnation: input.target.sessionIncarnation };
+    const identity = { ...key, principalId: target.principalId, extensionId: "fixture" };
+    const admission = { target, source: input.source, grant: { routeKey: "fixture:inputs", permission: "debug" } };
+    const admitted = store.admitExtensionInput(identity, admission, input.text, "fixture-generation", null).entry.item;
+    const held = store.holdQueueItem(target, admitted.id, admitted.revision, "hold-a");
+    assert.throws(() => store.editQueueItem(target, admitted.id, held.revision, "hold-a", "Replacement without source"), /outbox-source-prefix-required/);
+    const edited = store.editQueueItem(target, admitted.id, held.revision, "hold-a", `${input.source.prefix}Revised reply`);
+    assert.equal(edited.text, `${input.source.prefix}Revised reply`);
+  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
 });

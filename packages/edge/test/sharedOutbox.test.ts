@@ -54,12 +54,7 @@ test("two independently authenticated clients read the same durable admitted int
       assert.equal(result.status, 200);
       return (await result.json() as { data: { items: typeof created.data.item[] } }).data.items;
     };
-    // Direct dispatch may advance the row between consecutive client reads.
-    // Let this unsupported fixture endpoint settle, then compare both views.
-    for (let n = 0; n < 100 && (await list(cookieA))[0]?.state !== "unknown"; n++) {
-      await new Promise(resolve => setTimeout(resolve, 10));
-    }
-    assert.equal((await list(cookieA))[0]?.state, "unknown");
+    assert.equal((await list(cookieA))[0]?.state, "queued");
     assert.deepEqual(await list(cookieB), await list(cookieA), "another client sees the same authoritative item");
     await stop(edge);
     edge = createEdgeServer(config);
@@ -82,7 +77,7 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
   t.mock.timers.enable({ apis: ["Date"], now: 1_900_000_000_000 });
   const directory = mkdtempSync(join(tmpdir(), "console-shared-delivery-"));
   const statePath = join(directory, "state.sqlite");
-  const state = { incarnation, sessionPresent: true, sessionsAvailable: true, provider: "codex", phase: "working", revision: 1, mode: "busy", posts: [] as Record<string, unknown>[],
+  const state = { incarnation, sessionPresent: true, sessionsAvailable: true, provider: "codex", phase: "working", revision: 1, mode: "refused", boundary: crypto.randomUUID(), posts: [] as Record<string, unknown>[],
     lookups: [] as string[], receipts: new Map<string, unknown>(), submitted: 0, lookup: "normal", observation: undefined as string | undefined, lookupWait: undefined as Promise<void> | undefined, postWait: undefined as Promise<void> | undefined };
   const compactionKeys = new Set<string>();
   const daemon = createServer(async (req, res) => {
@@ -93,6 +88,7 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
     if (req.url === "/sessions") return void res.end(JSON.stringify({ ok: true, data: { sessions: state.sessionPresent ? [
       { id: "session-a", status: "running", agent: state.provider, session_incarnation: state.incarnation,
         provider_resume: { provider: state.provider, session_id: "provider-a" },
+        capabilities: ["agent-session.reply-delivery.idle-boundary.v1"], idle_ready_boundary: { token: state.boundary, generation: "1" },
         turn_state: { schema_version: "agent-session.turn-state.v1", phase: state.phase, revision: state.revision,
           phase_changed_at: new Date(Date.now() - 10_000).toISOString(),
           ...(state.phase === "working" ? { current_turn: { started_at: new Date(Date.now() - 10_000).toISOString() } } : {}),
@@ -100,16 +96,17 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
     ] : [] } }));
     if (req.method === "POST" && req.url === "/sessions/session-a/prompt/v2") {
       let text = ""; for await (const chunk of req) text += String(chunk);
-      const body = JSON.parse(text) as Record<string, unknown>; state.posts.push(body);
+      const body = JSON.parse(text) as Record<string, unknown>; state.posts.push(body); state.boundary = crypto.randomUUID();
       await state.postWait;
       if (res.destroyed) return;
       const requestId = String(body.request_id);
       const compacting = state.mode === "compaction" || compactionKeys.has(requestId);
-      const code = compacting ? "claude-compaction-in-progress" : state.mode.startsWith("prompt-attempt") ? state.mode : state.mode === "busy"
-        ? (state.observation ? "composer-unobservable" : "busy") : null;
+      const code = compacting ? "claude-compaction-in-progress" : state.mode.startsWith("prompt-attempt") ? state.mode : state.mode === "refused"
+        ? (state.observation ? "composer-unobservable" : "composer-not-empty") : null;
       const receipt = { request_id: body.request_id, session_id: "session-a", session_incarnation: body.expected_session_incarnation,
         outcome: code ? "refused" : state.mode.startsWith("command") ? "command_dispatched" : "submitted",
-        code, ...(state.observation ? { observation: state.observation } : {}) };
+        code, ...(!code && !state.mode.startsWith("command") ? { delivery_kind: "idle_boundary" } : {}),
+        ...(state.observation ? { observation: state.observation } : {}) };
       if (code) {
         if (compacting) compactionKeys.add(requestId);
         state.receipts.set(requestId, receipt);
@@ -189,7 +186,7 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
 
 // This boundary proves Console dispatch behavior against a controlled daemon;
 // it is not proof of a real provider's native acceptance or steering.
-test("immediate native handoff forwards both working providers without an idle condition or grace period", async t => {
+test("an observed idle boundary forwards both supported providers with an idle guard", async t => {
   for (const provider of ["claude", "codex"]) await t.test(provider, async t => {
     const f = await fixture(t);
     f.state.provider = provider;
@@ -199,7 +196,8 @@ test("immediate native handoff forwards both working providers without an idle c
     await f.until(async () => (await f.list()).items[0]?.state === "submitted");
     assert.equal(f.state.phase, "working");
     assert.equal(f.state.posts.length, 1);
-    assert.equal(f.state.posts[0]!.require_idle, false);
+    assert.equal(f.state.posts[0]!.require_idle, true);
+    assert.equal(typeof f.state.posts[0]!.expected_idle_ready_boundary, "string");
     assert.equal(f.state.posts[0]!.expected_session_incarnation, incarnation);
     assert.equal(typeof f.state.posts[0]!.request_id, "string");
     await f.restart();
@@ -287,24 +285,25 @@ test("compaction reply expires as definitely refused when retried and still wait
   assert.equal(f.state.submitted, 1);
 });
 
-test("immediate native handoff sends a distinct follow-up without resolving or replaying an earlier unknown", async t => {
+test("an unknown attempt blocks a follow-up until an authorized acknowledgement", async t => {
   const f = await fixture(t);
   f.state.mode = "lost"; f.state.lookup = "missing";
   await f.admit("original"); f.advance();
   await f.until(async () => (await f.list()).items[0]?.state === "unknown");
   const original = (await f.list()).items[0]!;
   f.state.mode = "submitted";
-  await f.admit("follow-up", "A separate correction during active work");
-  await f.until(async () => (await f.list()).items[1]?.state === "submitted");
-  const snapshot = await f.list();
-  assert.equal(snapshot.items[0]!.state, "unknown");
-  assert.equal(snapshot.items[0]!.request_id, original.request_id);
+  await f.admit("follow-up", "A separate correction");
+  assert.equal(f.state.posts.length, 1);
+  const blockers = await (await f.request(`-blockers?expected_session_incarnation=${incarnation}`)).json() as { data: { blockers: { id: string; revision: number }[] } };
+  const response = await f.request(`-blockers/${blockers.data.blockers[0]!.id}`, "POST", { expected_session_incarnation: incarnation, base_revision: original.revision });
+  assert.equal(response.status, 200);
+  await f.until(async () => (await f.list()).items.find(item => item.id === "follow-up")?.state === "submitted");
+  assert.equal((await f.list()).items[0]?.request_id, original.request_id);
   assert.equal(f.state.posts.length, 2);
   assert.notEqual(f.state.posts[1]!.request_id, original.request_id);
-  assert.equal(f.state.posts[1]!.require_idle, false);
 });
 
-test("an unresolved receipt lookup cannot delay native handoff of a new deliberate input", async t => {
+test("an unresolved lookup remains read-only after queue acknowledgement", async t => {
   const f = await fixture(t);
   f.state.mode = "lost"; f.state.lookup = "missing";
   await f.admit("original");
@@ -315,7 +314,11 @@ test("an unresolved receipt lookup cannot delay native handoff of a new delibera
     const previousLookups = f.state.lookups.length;
     await f.until(() => f.state.lookups.length > previousLookups);
     f.state.mode = "submitted";
-    await f.admit("new-input", "Correction while receipt lookup is unavailable");
+    await f.admit("new-input", "A later correction");
+    assert.equal(f.state.posts.length, 1);
+    const original = (await f.list()).items[0]!;
+    const blockers = await (await f.request(`-blockers?expected_session_incarnation=${incarnation}`)).json() as { data: { blockers: { id: string }[] } };
+    assert.equal((await f.request(`-blockers/${blockers.data.blockers[0]!.id}`, "POST", { expected_session_incarnation: incarnation, base_revision: original.revision })).status, 200);
     await f.until(() => f.state.posts.length === 2);
     assert.notEqual(f.state.posts[0]!.request_id, f.state.posts[1]!.request_id);
     assert.equal((await f.list()).items[0]!.state, "unknown");
@@ -332,7 +335,7 @@ test("retired post-send editing and pause APIs cannot mutate an admitted reply",
       operation, ...(operation === "cancel" ? {} : { hold_id: "retired-edit" }),
       ...(operation === "save_edit" ? { text: "must not replace submitted content" } : {}),
     });
-    assert.equal(response.status, 410, `${operation} must be retired, not merely hidden`);
+    assert.equal(response.status, 400, `${operation} is not a valid queue action`);
   }
   const snapshot = await f.list();
   assert.equal(snapshot.items[0]!.text, original.text);
@@ -353,7 +356,7 @@ test("a definite refusal remains terminal while a distinct working-turn follow-u
   assert.equal((await f.list()).items[0]?.state, "refused", "no automatic retry of the refused original");
   assert.equal(f.state.posts.length, 2); assert.equal(f.state.submitted, 1);
   assert.notEqual(f.state.posts[0]!.request_id, f.state.posts[1]!.request_id);
-  assert.ok(f.state.posts.every(p => p.require_idle === false && p.expected_session_incarnation === incarnation));
+  assert.ok(f.state.posts.every(p => p.require_idle === true && p.expected_session_incarnation === incarnation));
   await f.restart(); f.advance(); await f.list();
   assert.equal(f.state.posts.length, 2, "a submitted item must never be replayed after restart");
 });
@@ -369,7 +372,7 @@ test("lost or malformed acknowledgement reconciles the original key without a se
     assert.equal(f.state.posts.length, 1); assert.equal(f.state.submitted, 1);
     const uncertain = (await f.list()).items[0]!;
     assert.equal((await f.request("/intent-a", "PATCH", { expected_session_incarnation: incarnation,
-      base_revision: uncertain.revision, operation: "retry" })).status, 410);
+      base_revision: uncertain.revision, operation: "retry" })).status, 400);
     f.state.lookup = "normal";
     await f.until(async () => (await f.list()).items[0]?.state === "submitted");
     assert.ok(f.state.lookups.every(key => key === first)); assert.equal(f.state.posts.length, 1);
@@ -414,7 +417,7 @@ test("a durable claim before POST survives restart as unknown and is never sent"
     const db = new OutboxStore(f.statePath);
     const scope = { principalId: "legacy", machine: "fixture", sessionId: "session-a", incarnation };
     const candidate = db.candidate(scope, Date.now() + 6_000)!;
-    assert.ok(db.claim(candidate, Date.now() + 6_000)); db.close();
+    assert.ok(db.claim(candidate, crypto.randomUUID(), Date.now() + 6_000)); db.close();
   });
   f.advance();
   assert.equal((await f.list()).items[0]?.state, "sending");
@@ -482,10 +485,8 @@ test("a second edge leaves a live compaction retry in flight", async t => {
     try {
       // Reconciliation visits the active retry before this known-unknown row.
       // Its lookup proves the peer ran reconciliation without a timing sleep.
-      store.admit(scope, "recovery-probe", "Earlier uncertain reply", generation);
-      const probe = store.claim(store.candidate(scope)!)!;
-      store.settle(probe, null);
-      probeRequestId = probe.item.request_id!;
+      probeRequestId = "recovery-probe-request";
+      store.transfer(scope, [{ id: "recovery-probe", text: "Earlier uncertain reply", request_id: probeRequestId }], generation);
     } finally { store.close(); }
 
     const other = createEdgeServer(f.config, { outboxPollIntervalMs: 20 });
@@ -493,14 +494,14 @@ test("a second edge leaves a live compaction retry in flight", async t => {
     try {
       f.advance(30_000);
       await f.until(() => f.state.lookups.includes(probeRequestId));
-      const retry = (await f.list()).items[0]!;
+      const retry = (await f.list()).items.find(item => item.id === "intent-a")!;
       assert.equal(retry.state, "sending", "a peer cannot expose an unknown outcome while the POST is live");
       assert.equal(retry.request_id, activeRequestId);
       assert.ok(!f.state.lookups.includes(String(activeRequestId)), "the peer cannot reconcile the live attempt");
     } finally { await stop(other); }
   } finally { release(); }
 
-  await f.until(async () => (await f.list()).items[0]?.state === "submitted");
+  await f.until(async () => (await f.list()).items.find(item => item.id === "intent-a")?.state === "submitted");
   assert.equal(f.state.posts.length, 2);
   assert.equal(f.state.submitted, 1);
 });
@@ -527,7 +528,7 @@ test("client-supplied authority and stale compose targets are rejected before st
   const f = await fixture(t);
   assert.equal((await f.request("/intent-a", "PUT", { ...admission, principal_id: "another-owner" })).status, 400);
   assert.equal((await f.request("", "PATCH", { expected_session_incarnation: "stale", base_revision: 0,
-    operation: "begin_compose", hold_id: "draft-a" })).status, 410);
+    operation: "begin_compose", hold_id: "draft-a" })).status, 400);
   assert.equal((await f.list()).items.length, 0);
 });
 
@@ -605,18 +606,19 @@ for (const multiUser of [false, true]) test(`#333 sweeps stored obsolete rows wi
   let preserved: SharedOutboxItem[] = [];
   await f.restart(() => {
     const store = new OutboxStore(f.statePath);
-    for (const state of ["sending", "refused", "unknown", "submitted", "command_dispatched"] as const) {
+    for (const state of ["refused", "submitted", "command_dispatched", "sending"] as const) {
       store.admit(scope, state, `Earlier ${state} reply`, generation);
-      const attempt = store.claim(store.candidate(scope)!)!;
+      const attempt = store.claim(store.candidate(scope)!, crypto.randomUUID())!;
       if (state !== "sending") store.settle(attempt, { request_id: attempt.item.request_id, session_id: scope.sessionId,
-        session_incarnation: incarnation, outcome: state, code: state === "refused" ? "busy" : state === "unknown" ? "structured-prompt-outcome-unknown" : null });
+        session_incarnation: incarnation, outcome: state, code: state === "refused" ? "composer-not-empty" : null });
     }
+    store.transfer(scope, [{ id: "unknown", text: "Earlier unknown reply", request_id: "historical-request" }], generation);
     store.admit(scope, "held", "Earlier held reply", generation);
     preserved = store.snapshot(scope).items.filter(item => item.state === "submitted" || item.state === "command_dispatched");
     store.close();
     // Represent a stored intention held by the retired editor: no candidate.
     const db = new DatabaseSync(f.statePath);
-    db.prepare("UPDATE outbox_items SET native_handoff=0,intent_json=json_set(intent_json,'$.edit_hold','earlier-hold') WHERE id='held'").run(); db.close();
+    db.prepare("UPDATE outbox_items SET queue_eligible=0,intent_json=json_set(intent_json,'$.edit_hold','earlier-hold') WHERE id='held'").run(); db.close();
     if (multiUser) {
       const ownership = new AccessStore(f.statePath);
       ownership.claimSession({ principalId: scope.principalId, machine: scope.machine, sessionId: scope.sessionId, incarnation: "replacement" });
@@ -626,11 +628,16 @@ for (const multiUser of [false, true]) test(`#333 sweeps stored obsolete rows wi
   });
   await f.until(async () => (await f.list()).items.find(item => item.id === "held")?.state === "cancelled");
   const snapshot = await f.list();
-  for (const id of ["sending", "refused", "unknown", "held"]) {
+  for (const id of ["refused", "held"]) {
     const row = snapshot.items.find(item => item.id === id)!;
     assert.equal(row.state, "cancelled", id);
     assert.equal(row.error_code, "outbox-session-changed", id);
     assert.equal(row.edit_hold, null, id);
+  }
+  for (const id of ["sending", "unknown"]) {
+    const row = snapshot.items.find(item => item.id === id)!;
+    assert.ok(row.state === "sending" || row.state === "unknown", id);
+    assert.ok(row.request_id, "the original attempt remains available for lookup");
   }
   assert.deepEqual(snapshot.items.filter(item => item.state === "submitted" || item.state === "command_dispatched"), preserved);
   assert.deepEqual((await (await f.otherReader())()).items, snapshot.items);
@@ -668,12 +675,13 @@ for (const order of ["queued-before", "admitted-during"] as const) test(`#333 F1
   const healthy = createServer(async (req, res) => {
     res.setHeader("content-type", "application/json");
     if (req.url === "/sessions") return void res.end(JSON.stringify({ ok: true, data: { sessions: [
-      { id: "current", status: "running", agent: "codex", session_incarnation: "current-incarnation" },
+      { id: "current", status: "running", agent: "codex", session_incarnation: "current-incarnation",
+        capabilities: ["agent-session.reply-delivery.idle-boundary.v1"], idle_ready_boundary: { token: crypto.randomUUID(), generation: "1" } },
     ] } }));
     let text = ""; for await (const chunk of req) text += String(chunk);
     const body = JSON.parse(text); posts++;
     res.end(JSON.stringify({ ok: true, data: { submitted: true, session_incarnation: "current-incarnation",
-      receipt: { request_id: body.request_id, session_id: "current", session_incarnation: "current-incarnation", outcome: "submitted", code: null } } }));
+      receipt: { request_id: body.request_id, session_id: "current", session_incarnation: "current-incarnation", outcome: "submitted", code: null, delivery_kind: "idle_boundary" } } }));
   });
   const machines = [
     { name: "a-stale", url: (await listenOnLoopback(stale)).base, token: "synthetic-stale" },
@@ -831,7 +839,7 @@ for (const mode of ["pending-lost", "pending-post"]) test(`${mode} stays waiting
   await f.until(async () => f.state.lookups.length >= 2);
   assert.equal((await f.list()).items[0]?.state, "sending");
   assert.equal(f.state.posts.length, 1);
-  f.state.receipts.set(key, { request_id: key, session_id: "session-a", session_incarnation: incarnation, outcome: "submitted", code: null });
+  f.state.receipts.set(key, { request_id: key, session_id: "session-a", session_incarnation: incarnation, outcome: "submitted", code: null, delivery_kind: "idle_boundary" });
   f.advance(); await f.until(async () => (await f.list()).items[0]?.state === "submitted");
   assert.ok(f.state.lookups.every(id => id === key));
 });
@@ -860,7 +868,7 @@ for (const failure of ["missing", "unavailable"]) test(`a confirmed pending rece
   assert.equal(waiting.receipt?.outcome, "pending");
   assert.equal(f.state.posts.length, 1);
   f.state.lookup = "normal";
-  f.state.receipts.set(key, { request_id: key, session_id: "session-a", session_incarnation: incarnation, outcome: "submitted", code: null });
+  f.state.receipts.set(key, { request_id: key, session_id: "session-a", session_incarnation: incarnation, outcome: "submitted", code: null, delivery_kind: "idle_boundary" });
   f.advance(); await f.until(async () => (await f.list()).items[0]?.state === "submitted");
   assert.ok(f.state.lookups.every(id => id === key));
 });

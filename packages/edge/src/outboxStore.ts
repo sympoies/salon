@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { CLAUDE_COMPACTION_IN_PROGRESS, OUTBOX_COMPACTION_RETRY_EXHAUSTED, SHARED_OUTBOX_MAX_ITEMS,
   validOutboxText, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot } from "@agent-console/shared/shared-outbox";
@@ -59,12 +59,19 @@ interface ExtensionOutboxEntry extends ExtensionOutboxInput {
   readonly admissionHash: string;
   readonly item: Omit<SharedOutboxItem, "text" | "edit_hold">;
 }
+export interface QueueBlocker {
+  readonly id: string;
+  readonly target: OutboxTarget;
+  readonly item: SharedOutboxItem;
+  readonly since: number;
+}
 export interface OutboxAttempt {
   readonly target: OutboxTarget;
   readonly item: SharedOutboxItem;
   readonly credentialGeneration: string;
   readonly deviceId: string | null;
   readonly extensionGrant?: ExtensionOutboxGrant;
+  readonly idleBoundary: string | null;
 }
 interface ItemRow {
   sequence: number;
@@ -76,7 +83,7 @@ interface ItemRow {
   // The earliest POST for a queued item or the earliest receipt lookup for a sending item.
   next_attempt_at: number;
   compaction_retry_until: number;
-  native_handoff: number;
+  queue_eligible: number;
   queue_position: number;
   intent_json: string;
 }
@@ -90,12 +97,12 @@ const STORE_MAX_ITEMS = 10_000;
 const SHARED_PROMPT_SUBMIT_TIMEOUT_MS = 80_000;
 const COMPACTION_RETRY_DELAY_MS = 2_000;
 const COMPACTION_RETRY_WINDOW_MS = 170_000;
+const PENDING_RELEASE_GRACE_MS = 30_000;
 const item = (row: ItemRow): SharedOutboxItem => JSON.parse(row.intent_json) as SharedOutboxItem;
-// A reply may still reach the provider while it waits for native handoff or its
-// receipt is uncertain. Refused and migrated held rows are never dispatched.
+// Waiting and uncertain replies can still reach the provider; terminal rows cannot.
 const mayReachProvider = (row: ItemRow) => {
   const state = item(row).state;
-  return state === "sending" || state === "unknown" || (state === "queued" && row.native_handoff === 1);
+  return state === "sending" || state === "unknown" || (state === "queued" && row.queue_eligible === 1);
 };
 export class OutboxError extends Error {
   readonly code: string;
@@ -148,12 +155,14 @@ export class OutboxStore {
           machine TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY(machine,session_id)
         ) STRICT;
       `);
-      // Old pending/held intentions retain their original policy and contents.
-      // Only newly admitted intentions opt into immediate native handoff.
+      // Upgrade queue metadata atomically while retaining existing attempt evidence.
       this.#transaction(() => {
         this.#db.exec(`CREATE TABLE IF NOT EXISTS outbox_terminal_admissions (
           scope TEXT NOT NULL, id TEXT NOT NULL, admission_hash TEXT NOT NULL,
           value TEXT NOT NULL, PRIMARY KEY(scope,id)
+        ) STRICT`);
+        this.#db.exec(`CREATE TABLE IF NOT EXISTS outbox_queue_acknowledgements (
+          request_id TEXT PRIMARY KEY, intent_id TEXT NOT NULL, principal_id TEXT NOT NULL, reason TEXT NOT NULL, acknowledged_at INTEGER NOT NULL
         ) STRICT`);
         const columns = this.#db.prepare("PRAGMA table_info(outbox_items)").all() as { name: string }[];
         if (columns.some(column => column.name === "value")) {
@@ -163,14 +172,74 @@ export class OutboxStore {
           this.#db.exec("ALTER TABLE outbox_items ADD COLUMN queue_position INTEGER NOT NULL DEFAULT 0");
           this.#db.exec("UPDATE outbox_items SET queue_position=sequence");
         }
-        if (!columns.some(column => column.name === "native_handoff")) {
-          this.#db.exec("ALTER TABLE outbox_items ADD COLUMN native_handoff INTEGER NOT NULL DEFAULT 0");
+        if (!columns.some(column => column.name === "queue_eligible")) {
+          if (columns.some(column => column.name === "native_handoff")) {
+            this.#db.exec("ALTER TABLE outbox_items RENAME COLUMN native_handoff TO queue_eligible");
+          } else this.#db.exec("ALTER TABLE outbox_items ADD COLUMN queue_eligible INTEGER NOT NULL DEFAULT 0");
         }
         if (!columns.some(column => column.name === "device_id")) {
           this.#db.exec("ALTER TABLE outbox_items ADD COLUMN device_id TEXT");
         }
         if (!columns.some(column => column.name === "compaction_retry_until")) {
           this.#db.exec("ALTER TABLE outbox_items ADD COLUMN compaction_retry_until INTEGER NOT NULL DEFAULT 0");
+        }
+        const attempts = this.#db.prepare("PRAGMA table_info(outbox_attempts)").all() as { name: string }[];
+        if (!attempts.some(column => column.name === "blocker_id")) {
+          this.#db.exec("ALTER TABLE outbox_attempts ADD COLUMN blocker_id TEXT");
+        }
+        if (!attempts.some(column => column.name === "pending_since")) {
+          this.#db.exec("ALTER TABLE outbox_attempts ADD COLUMN pending_since INTEGER");
+        }
+        if (!attempts.some(column => column.name === "unknown_since")) {
+          this.#db.exec("ALTER TABLE outbox_attempts ADD COLUMN unknown_since INTEGER");
+        }
+        if (!attempts.some(column => column.name === "idle_boundary")) {
+          this.#db.exec("ALTER TABLE outbox_attempts ADD COLUMN idle_boundary TEXT");
+          this.#db.exec(`UPDATE outbox_items SET queue_eligible=1
+            WHERE json_extract(intent_json,'$.state')='queued' AND json_extract(intent_json,'$.request_id') IS NULL
+              AND NOT EXISTS (SELECT 1 FROM outbox_attempts AS attempts
+                WHERE attempts.scope=outbox_items.scope AND attempts.intent_id=outbox_items.id)`);
+          const attempted = this.#db.prepare(`SELECT items.intent_json, targets.target, attempts.request_id, attempts.receipt
+            FROM outbox_items AS items JOIN outbox_targets AS targets USING(scope)
+            JOIN outbox_attempts AS attempts ON attempts.rowid=(SELECT MAX(history.rowid) FROM outbox_attempts AS history
+              WHERE history.scope=items.scope AND history.intent_id=items.id)
+            WHERE json_extract(items.intent_json,'$.state')='queued'`).all() as {
+              intent_json: string; target: string; request_id: string; receipt: string | null;
+            }[];
+          for (const row of attempted) {
+            const target = JSON.parse(row.target) as OutboxTarget;
+            const current = JSON.parse(row.intent_json) as SharedOutboxItem;
+            let raw: unknown = null;
+            try { raw = row.receipt === null ? null : JSON.parse(row.receipt); } catch { /* Unreadable evidence is uncertain. */ }
+            const receipt = normalizePromptReceipt(raw, { request_id: row.request_id, session_id: target.sessionId, session_incarnation: target.incarnation })
+              ?? { request_id: row.request_id, session_id: target.sessionId, session_incarnation: target.incarnation,
+                outcome: "unknown" as const, code: "structured-prompt-outcome-unknown" };
+            const outcome = receipt.outcome === "pending" ? "sending" : receipt.outcome;
+            if (receipt.outcome === "pending") this.#db.prepare("UPDATE outbox_attempts SET pending_since=COALESCE(pending_since,?) WHERE request_id=?")
+              .run(Date.now(), row.request_id);
+            this.#write(target, { ...current, state: outcome, request_id: row.request_id, receipt, error_code: receipt.code, edit_hold: null });
+          }
+        }
+        if (!attempts.some(column => column.name === "unknown_since")) {
+          const unresolved = this.#db.prepare(`SELECT scope,id,intent_json FROM outbox_items
+            WHERE json_extract(intent_json,'$.state') IN ('unknown','sending')`).all() as { scope: string; id: string; intent_json: string }[];
+          for (const row of unresolved) {
+            const current = JSON.parse(row.intent_json) as SharedOutboxItem;
+            if (!current.request_id) continue;
+            const existing = this.#db.prepare("SELECT scope,intent_id FROM outbox_attempts WHERE request_id=?")
+              .get(current.request_id) as { scope: string; intent_id: string } | undefined;
+            if (existing && (existing.scope !== row.scope || existing.intent_id !== row.id)) throw new Error("attempt identity conflict");
+            if (!existing) this.#db.prepare("INSERT INTO outbox_attempts(request_id,scope,intent_id,payload_hash,receipt) VALUES(?,?,?,?,?)")
+              .run(current.request_id, row.scope, row.id, fingerprint(JSON.stringify([current.text, "historical"])), current.receipt ? JSON.stringify(current.receipt) : null);
+            if (current.state === "unknown") this.#db.prepare("UPDATE outbox_attempts SET unknown_since=COALESCE(unknown_since,?) WHERE request_id=?")
+              .run(Date.now(), current.request_id);
+            if (current.state === "sending" && current.receipt?.outcome === "pending") this.#db.prepare("UPDATE outbox_attempts SET pending_since=COALESCE(pending_since,?) WHERE request_id=?")
+              .run(Date.now(), current.request_id);
+          }
+        }
+        if (!attempts.some(column => column.name === "blocker_id")) {
+          this.#db.exec("UPDATE outbox_attempts SET blocker_id=lower(hex(randomblob(32))) WHERE blocker_id IS NULL");
+          this.#db.exec("CREATE UNIQUE INDEX outbox_attempts_blocker_id ON outbox_attempts(blocker_id)");
         }
         const stops = this.#db.prepare("PRAGMA table_info(outbox_stop_operations)").all() as { name: string }[];
         for (const column of ["delegation_id", "caller_machine", "caller_session_id", "caller_incarnation"]) {
@@ -278,7 +347,7 @@ export class OutboxStore {
       return { revision: row?.revision ?? 0, items: this.#rows(target).map(item), compose_holds: row ? JSON.parse(row.holds) as string[] : [] };
     });
   }
-  /** Store-only queue operations are not exposed until the dispatcher observes them. */
+  /** Ordered queue view; its revision spans every principal for the incarnation. */
   queueSnapshot(target: OutboxTarget): SharedOutboxSnapshot {
     return this.#transaction(() => {
       const row = this.#target(target);
@@ -291,7 +360,8 @@ export class OutboxStore {
     const current = this.get(target, id);
     if (!current) throw new OutboxError("outbox-intent-not-found", 404);
     if (current.revision !== revision) throw new OutboxError("outbox-revision-conflict", 409);
-    if (current.state !== "queued" || current.request_id !== null) throw new OutboxError("outbox-not-editable", 409);
+    if (current.state !== "queued" || current.request_id !== null || this.#db.prepare(
+      "SELECT 1 FROM outbox_attempts WHERE scope=? AND intent_id=? LIMIT 1").get(key(target), id)) throw new OutboxError("outbox-not-editable", 409);
     return current;
   }
   holdQueueItem(target: OutboxTarget, id: string, revision: number, hold: string): SharedOutboxItem {
@@ -306,6 +376,10 @@ export class OutboxStore {
       const current = this.#editable(target, id, revision);
       if (!hold || current.edit_hold !== hold) throw new OutboxError("outbox-edit-hold-conflict", 409);
       if (!validOutboxText(text)) throw new OutboxError("outbox-invalid-text", 400);
+      const extension = this.#db.prepare("SELECT admission FROM outbox_extension_inputs WHERE scope=? AND intent_id=?")
+        .get(key(target), id) as { admission: string } | undefined;
+      if (extension && !text.startsWith((JSON.parse(extension.admission) as ExtensionOutboxInput).source.prefix))
+        throw new OutboxError("outbox-source-prefix-required", 409);
       return this.#write(target, { ...current, text, edit_hold: null });
     });
   }
@@ -323,7 +397,7 @@ export class OutboxStore {
       return this.#write(target, { ...current, state: "cancelled", edit_hold: null });
     });
   }
-  reorderQueueItem(target: OutboxTarget, id: string, revision: number, queueRevision: number, beforeId: string): void {
+  reorderQueueItem(target: OutboxTarget, id: string, revision: number, queueRevision: number, beforeId: string | null): void {
     this.#transaction(() => {
       const current = this.#editable(target, id, revision);
       if (current.edit_hold || this.#queueRevision(target) !== queueRevision) throw new OutboxError("outbox-revision-conflict", 409);
@@ -332,11 +406,12 @@ export class OutboxStore {
         WHERE json_extract(targets.target,'$.machine')=? AND json_extract(targets.target,'$.sessionId')=?
           AND json_extract(targets.target,'$.incarnation')=? ORDER BY items.queue_position,items.sequence`)
         .all(target.machine, target.sessionId, target.incarnation) as unknown as ItemRow[];
-      const before = rows.find(row => row.scope === scope && row.id === beforeId);
-      if (!before || beforeId === id || item(before).state !== "queued") throw new OutboxError("outbox-not-editable", 409);
+      const before = beforeId === null ? undefined : rows.find(row => row.scope === scope && row.id === beforeId);
+      if (beforeId !== null && (!before || beforeId === id || item(before).state !== "queued")) throw new OutboxError("outbox-not-editable", 409);
       const moving = rows.find(row => row.scope === scope && row.id === id)!;
       const ordered = rows.filter(row => row !== moving);
-      ordered.splice(ordered.indexOf(before), 0, moving);
+      if (before) ordered.splice(ordered.indexOf(before), 0, moving);
+      else ordered.push(moving);
       const update = this.#db.prepare("UPDATE outbox_items SET queue_position=? WHERE scope=? AND id=?");
       for (const [position, row] of ordered.entries()) update.run(position + 1, row.scope, row.id);
       this.#bump(target);
@@ -395,7 +470,7 @@ export class OutboxStore {
   admit(target: OutboxTarget, id: string, text: string, credentialGeneration: string, deviceId: string | null = null): { created: boolean; item: SharedOutboxItem } {
     return this.#transaction(() => this.#admit(target, id, text, credentialGeneration, deviceId));
   }
-  #admit(target: OutboxTarget, id: string, text: string, credentialGeneration: string, deviceId: string | null): { created: boolean; item: SharedOutboxItem } {
+  #admit(target: OutboxTarget, id: string, text: string, credentialGeneration: string, deviceId: string | null, transfer = false): { created: boolean; item: SharedOutboxItem } {
     const existing = this.#row(target, id);
     if (existing) {
       if (existing.admission_hash !== fingerprint(text)) throw new OutboxError("outbox-intent-conflict", 409);
@@ -413,27 +488,71 @@ export class OutboxStore {
       if (terminal.admission_hash !== fingerprint(text)) throw new OutboxError("outbox-intent-conflict", 409);
       return { created: false, item: JSON.parse(terminal.value) as SharedOutboxItem };
     }
-    const pruned = this.#db.prepare("SELECT request_id, payload_hash, receipt FROM outbox_attempts WHERE scope=? AND intent_id=? ORDER BY rowid DESC LIMIT 1")
-      .get(key(target), id) as { request_id: string; payload_hash: string; receipt: string | null } | undefined;
-    if (pruned) {
-      if (pruned.payload_hash !== fingerprint(JSON.stringify([text, false]))) throw new OutboxError("outbox-intent-conflict", 409);
-      const receipt = pruned.receipt ? JSON.parse(pruned.receipt) as PromptReceipt : null;
-      const now = Date.now();
-      return { created: false, item: { id, text, session_incarnation: target.incarnation, state: receipt?.outcome === "pending" ? "sending" : receipt?.outcome ?? "unknown",
-        revision: 1, created_at: now, updated_at: now, request_id: pruned.request_id, receipt, edit_hold: null, error_code: receipt?.code ?? null } };
-    }
+    const pruned = this.#db.prepare("SELECT 1 FROM outbox_attempts WHERE scope=? AND intent_id=? LIMIT 1")
+      .get(key(target), id);
+    if (pruned) throw new OutboxError("outbox-admission-replay-pruned", 409);
     if (this.#lifecycleBlocked(target)) throw new OutboxError("outbox-lifecycle-pending", 409);
-    if (this.#rows(target).length >= SHARED_OUTBOX_MAX_ITEMS) this.#prune(key(target), SHARED_OUTBOX_MAX_ITEMS / 2);
+    if (!transfer && this.#rows(target).length >= SHARED_OUTBOX_MAX_ITEMS) this.#prune(key(target), SHARED_OUTBOX_MAX_ITEMS / 2);
     if (this.#count() >= STORE_MAX_ITEMS) this.#prune(null, STORE_MAX_ITEMS / 2);
-    if (this.#rows(target).length >= SHARED_OUTBOX_MAX_ITEMS || this.#count() >= STORE_MAX_ITEMS) throw new OutboxError("outbox-capacity", 507);
+    if ((!transfer && this.#rows(target).length >= SHARED_OUTBOX_MAX_ITEMS) || this.#count() >= STORE_MAX_ITEMS) throw new OutboxError("outbox-capacity", 507);
     this.#ensure(target);
     const now = Date.now();
     const value: SharedOutboxItem = { id, text, session_incarnation: target.incarnation, state: "queued", revision: 1,
       created_at: now, updated_at: now, request_id: null, receipt: null, edit_hold: null, error_code: null };
-    this.#db.prepare(`INSERT INTO outbox_items(scope,id,admission_hash,credential_generation,next_attempt_at,intent_json,native_handoff,device_id,queue_position)
+    this.#db.prepare(`INSERT INTO outbox_items(scope,id,admission_hash,credential_generation,next_attempt_at,intent_json,queue_eligible,device_id,queue_position)
       VALUES(?,?,?,?,?,?,1,?,(SELECT COALESCE(MAX(sequence),0)+1 FROM outbox_items))`)
       .run(key(target), id, fingerprint(text), credentialGeneration, 0, JSON.stringify(value), deviceId);
     this.#bump(target); return { created: true, item: value };
+  }
+  /** Atomically transfer a browser queue; historical attempts are lookup-only. */
+  transfer(target: OutboxTarget, entries: readonly { id: string; text: string; request_id: string | null }[],
+    credentialGeneration: string, deviceId: string | null = null): void {
+    this.#transaction(() => {
+      // Client and edge clocks do not prove ordering. Any retained prior claim
+      // makes a transferred unattempted row require an explicit choice.
+      const priorClaim = this.#db.prepare(`SELECT 1 FROM outbox_attempts AS attempts JOIN outbox_targets AS targets USING(scope)
+        WHERE json_extract(targets.target,'$.machine')=? AND json_extract(targets.target,'$.sessionId')=?
+          AND json_extract(targets.target,'$.incarnation')=? LIMIT 1`)
+        .get(target.machine, target.sessionId, target.incarnation);
+      const created: string[] = [];
+      for (const entry of entries) {
+        let admitted: ReturnType<OutboxStore["admit"]>;
+        try { admitted = this.#admit(target, entry.id, entry.text, credentialGeneration, deviceId, true); }
+        catch (error) {
+          if (error instanceof OutboxError && error.code === "outbox-admission-replay-pruned") continue;
+          throw error;
+        }
+        if (admitted.created) {
+          created.push(entry.id);
+          if (entry.request_id) {
+            const conflict = this.#db.prepare("SELECT scope,intent_id FROM outbox_attempts WHERE request_id=?").get(entry.request_id);
+            if (conflict) throw new OutboxError("outbox-intent-conflict", 409);
+            this.#db.prepare("INSERT INTO outbox_attempts(request_id,scope,intent_id,payload_hash,idle_boundary,unknown_since,blocker_id) VALUES(?,?,?,?,NULL,?,?)")
+              .run(entry.request_id, key(target), entry.id, fingerprint(JSON.stringify([entry.text, "historical"])), Date.now(), randomBytes(32).toString("hex"));
+            this.#write(target, { ...admitted.item, state: "unknown", request_id: entry.request_id,
+              receipt: { request_id: entry.request_id, session_id: target.sessionId, session_incarnation: target.incarnation,
+                outcome: "unknown", code: "structured-prompt-outcome-unknown" }, error_code: "structured-prompt-outcome-unknown" });
+          } else if (priorClaim) {
+            this.#write(target, { ...admitted.item, state: "refused", error_code: "outbox-transfer-overtaken" });
+          }
+        } else if (entry.request_id && this.intentForRequest(target, entry.request_id) !== entry.id) {
+          throw new OutboxError("outbox-intent-conflict", 409);
+        }
+      }
+      if (!created.length) return;
+      const rows = this.#db.prepare(`SELECT items.* FROM outbox_items AS items JOIN outbox_targets AS targets USING(scope)
+        WHERE json_extract(targets.target,'$.machine')=? AND json_extract(targets.target,'$.sessionId')=?
+          AND json_extract(targets.target,'$.incarnation')=? ORDER BY items.queue_position,items.sequence`)
+        .all(target.machine, target.sessionId, target.incarnation) as unknown as ItemRow[];
+      const moved = entries.flatMap(entry => {
+        const row = rows.find(row => row.scope === key(target) && row.id === entry.id);
+        return row ? [row] : [];
+      });
+      const ordered = [...moved, ...rows.filter(row => !moved.includes(row))];
+      const update = this.#db.prepare("UPDATE outbox_items SET queue_position=? WHERE scope=? AND id=?");
+      for (const [position, row] of ordered.entries()) update.run(position + 1, row.scope, row.id);
+      this.#bump(target);
+    });
   }
   actOnRefused(target: OutboxTarget, id: string, action: RefusedOutboxAction, credentialGeneration?: string, deviceId: string | null = null): SharedOutboxItem {
     return this.#transaction(() => {
@@ -447,11 +566,47 @@ export class OutboxStore {
       }
       if (!credentialGeneration) throw new OutboxError("outbox-authorization-changed", 403);
       if (this.#lifecycleBlocked(target)) throw new OutboxError("outbox-lifecycle-pending", 409);
-      this.#db.prepare("UPDATE outbox_items SET credential_generation=?,device_id=?,native_handoff=1,compaction_retry_until=0 WHERE scope=? AND id=?")
+      this.#db.prepare("UPDATE outbox_items SET credential_generation=?,device_id=?,queue_eligible=1,compaction_retry_until=0 WHERE scope=? AND id=?")
         .run(credentialGeneration, deviceId, key(target), id);
       // Prior attempt receipts remain in outbox_attempts. Claim allocates a new
       // request ID; replaying this action with its old revision cannot resend.
       return this.#write(target, { ...current, state: "queued", request_id: null, receipt: null, error_code: null, edit_hold: null });
+    });
+  }
+  /** Minimal blocker identities are opaque outside this store. */
+  queueBlockers(target: OutboxTarget): QueueBlocker[] {
+    const rows = this.#db.prepare(`SELECT items.*, targets.target FROM outbox_items AS items JOIN outbox_targets AS targets USING(scope)
+      WHERE json_extract(targets.target,'$.machine')=? AND json_extract(targets.target,'$.sessionId')=?
+        AND json_extract(targets.target,'$.incarnation')=? AND json_extract(items.intent_json,'$.state') IN ('unknown','sending')
+      ORDER BY items.queue_position,items.sequence`).all(target.machine, target.sessionId, target.incarnation) as unknown as (ItemRow & { target: string })[];
+    return rows.flatMap(row => {
+      const current = item(row);
+      if (!current.request_id || this.#db.prepare("SELECT 1 FROM outbox_queue_acknowledgements WHERE request_id=?").get(current.request_id)) return [];
+      const attempt = this.#db.prepare("SELECT pending_since,unknown_since,blocker_id FROM outbox_attempts WHERE request_id=?").get(current.request_id) as { pending_since: number | null; unknown_since: number | null; blocker_id: string } | undefined;
+      if (current.state === "sending" && (current.receipt?.outcome !== "pending" || attempt?.pending_since == null
+        || Date.now() - attempt.pending_since <= PENDING_RELEASE_GRACE_MS)) return [];
+      if (!attempt?.blocker_id || (current.state === "unknown" && attempt.unknown_since == null)) return [];
+      return [{ id: attempt.blocker_id, target: JSON.parse(row.target) as OutboxTarget, item: current,
+        since: current.state === "sending" ? attempt!.pending_since! : attempt!.unknown_since! }];
+    });
+  }
+  #acknowledgeUnknown(target: OutboxTarget, id: string, revision: number, actor: string): SharedOutboxItem {
+    const current = this.get(target, id);
+    if (!current) throw new OutboxError("outbox-intent-not-found", 404);
+    if (current.revision !== revision) throw new OutboxError("outbox-revision-conflict", 409);
+    if (!current.request_id || (current.state !== "unknown" && !(current.state === "sending" && current.receipt?.outcome === "pending")))
+      throw new OutboxError("outbox-not-unknown", 409);
+    if (this.#db.prepare("SELECT 1 FROM outbox_queue_acknowledgements WHERE request_id=?").get(current.request_id)) throw new OutboxError("outbox-revision-conflict", 409);
+    this.#db.prepare("INSERT INTO outbox_queue_acknowledgements(request_id,intent_id,principal_id,reason,acknowledged_at) VALUES(?,?,?,?,?)")
+      .run(current.request_id, current.id, actor, "acknowledged-unconfirmed-delivery", Date.now());
+    return this.#write(target, current);
+  }
+  releaseBlocker(target: OutboxTarget, blockerId: string, revision: number, privileged: boolean): void {
+    this.#transaction(() => {
+      const blocker = this.queueBlockers(target).find(value => value.id === blockerId);
+      if (!blocker) throw new OutboxError("outbox-intent-not-found", 404);
+      if (blocker.target.principalId !== target.principalId && !privileged) throw new OutboxError("outbox-authorization-changed", 403);
+      this.#acknowledgeUnknown(blocker.target, blocker.item.id, revision, target.principalId);
     });
   }
   /** Expire waiting rows even when the daemon is unavailable to observe. */
@@ -470,34 +625,44 @@ export class OutboxStore {
   }
   /** Caller authorizes this exact candidate after asynchronous daemon reads. Claim rechecks the transaction winner. */
   candidate(target: OutboxTarget, now = Date.now()): OutboxAttempt | undefined {
-    const rows = this.#rows(target);
-    // A distinct new intent never resolves or replays an earlier unknown.
-    // Native admission owns processing order; old holds cannot pause new input.
-    const row = rows.find(row => row.native_handoff === 1 && item(row).state === "queued"
-      && row.next_attempt_at <= now
-      && (!row.compaction_retry_until || now + SHARED_PROMPT_SUBMIT_TIMEOUT_MS <= row.compaction_retry_until));
+    const rows = this.#db.prepare(`SELECT items.* FROM outbox_items AS items JOIN outbox_targets AS targets USING(scope)
+      WHERE json_extract(targets.target,'$.machine')=? AND json_extract(targets.target,'$.sessionId')=?
+        AND json_extract(targets.target,'$.incarnation')=? ORDER BY items.queue_position,items.sequence`)
+      .all(target.machine, target.sessionId, target.incarnation) as unknown as ItemRow[];
+    const row = rows.find(row => {
+      const current = item(row);
+      if (current.state === "sending" || current.state === "unknown") return !this.#db.prepare("SELECT 1 FROM outbox_queue_acknowledgements WHERE request_id=?")
+        .get(current.request_id);
+      return current.state === "queued";
+    });
+    if (row && (row.scope !== key(target) || item(row).state !== "queued" || item(row).edit_hold !== null
+      || row.queue_eligible !== 1 || row.next_attempt_at > now
+      || (row.compaction_retry_until > 0 && now + SHARED_PROMPT_SUBMIT_TIMEOUT_MS > row.compaction_retry_until))) return undefined;
     if (!row) return undefined;
     const value = item(row);
     if (this.#lifecycleBlocked(target)) return undefined;
     const extension = this.#db.prepare("SELECT admission FROM outbox_extension_inputs WHERE scope=? AND intent_id=?")
       .get(row.scope, row.id) as { admission: string } | undefined;
-    return { target, item: value, credentialGeneration: row.credential_generation, deviceId: row.device_id,
+    return { target, item: value, credentialGeneration: row.credential_generation, deviceId: row.device_id, idleBoundary: null,
       ...(extension && { extensionGrant: (JSON.parse(extension.admission) as ExtensionOutboxInput).grant }) };
   }
-  claim(candidate: OutboxAttempt, now?: number): (OutboxAttempt & { readonly submitDeadlineAt: number }) | undefined {
+  claim(candidate: OutboxAttempt, boundary: string, now?: number): (OutboxAttempt & { readonly submitDeadlineAt: number }) | undefined {
     return this.#transaction(() => {
       const claimedAt = now ?? Date.now();
       const current = this.candidate(candidate.target, claimedAt);
       if (!current || current.item.id !== candidate.item.id || current.item.revision !== candidate.item.revision) return undefined;
-      // agent-session v1.46.1 replays a refused receipt for its original request
-      // ID. A confirmed no-paste refusal can retry the same intent with a new ID.
+      const used = this.#db.prepare(`SELECT 1 FROM outbox_attempts AS attempts JOIN outbox_targets AS targets USING(scope)
+        WHERE attempts.idle_boundary=? AND json_extract(targets.target,'$.machine')=?
+          AND json_extract(targets.target,'$.sessionId')=? AND json_extract(targets.target,'$.incarnation')=?`)
+        .get(boundary, current.target.machine, current.target.sessionId, current.target.incarnation);
+      if (used) return undefined;
       const requestId = randomUUID();
-      this.#db.prepare("INSERT INTO outbox_attempts(request_id,scope,intent_id,payload_hash) VALUES(?,?,?,?)")
-        .run(requestId, key(current.target), current.item.id, fingerprint(JSON.stringify([current.item.text, false])));
+      this.#db.prepare("INSERT INTO outbox_attempts(request_id,scope,intent_id,payload_hash,idle_boundary,blocker_id) VALUES(?,?,?,?,?,?)")
+        .run(requestId, key(current.target), current.item.id, fingerprint(JSON.stringify([current.item.text, true, boundary])), boundary, randomBytes(32).toString("hex"));
       const submitDeadlineAt = claimedAt + SHARED_PROMPT_SUBMIT_TIMEOUT_MS;
       const sending = this.#write(current.target, { ...current.item, state: "sending", request_id: requestId, receipt: null },
         submitDeadlineAt);
-      return { ...current, item: sending, submitDeadlineAt };
+      return { ...current, item: sending, idleBoundary: boundary, submitDeadlineAt };
     });
   }
   settle(attempt: OutboxAttempt, value: unknown, retryCompaction = false): void {
@@ -511,8 +676,15 @@ export class OutboxStore {
       if (value == null && current.receipt?.outcome === "pending") return;
       const receipt: PromptReceipt = normalizePromptReceipt(value, identity)
         ?? { ...identity, outcome: "unknown", code: "structured-prompt-outcome-unknown" };
-      if (current.state === "unknown" && JSON.stringify(current.receipt) === JSON.stringify(receipt)) return;
+      if ((current.state === "unknown" || (current.state === "sending" && receipt.outcome === "pending"))
+        && JSON.stringify(current.receipt) === JSON.stringify(receipt)) return;
       this.#db.prepare("UPDATE outbox_attempts SET receipt=? WHERE request_id=?").run(JSON.stringify(receipt), identity.request_id);
+      if (receipt.outcome === "unknown") this.#db.prepare("UPDATE outbox_attempts SET unknown_since=COALESCE(unknown_since,?) WHERE request_id=?")
+        .run(Date.now(), identity.request_id);
+      if (receipt.outcome === "refused" && (receipt.code === "busy" || receipt.code === "stale-idle-ready-boundary")) {
+        this.#write(attempt.target, { ...current, state: "queued", request_id: null, receipt, error_code: receipt.code }, Date.now() + COMPACTION_RETRY_DELAY_MS);
+        return;
+      }
       if (retryCompaction && receipt.outcome === "refused" && receipt.code === CLAUDE_COMPACTION_IN_PROGRESS) {
         const now = Date.now();
         // Keep a single budget from the first definite refusal, including across restarts.
@@ -527,6 +699,7 @@ export class OutboxStore {
       }
       // A v1.46.5 pending receipt remains eligible for same-key lookup.
       if (receipt.outcome === "pending") {
+        this.#db.prepare("UPDATE outbox_attempts SET pending_since=COALESCE(pending_since,?) WHERE request_id=?").run(Date.now(), identity.request_id);
         this.#write(attempt.target, { ...current, state: "sending", receipt, error_code: null });
         return;
       }
@@ -559,14 +732,18 @@ export class OutboxStore {
     this.#transaction(() => {
       for (const row of this.#rows(target)) {
         const current = item(row);
-        if (["submitted", "command_dispatched", "cancelled"].includes(current.state)) continue;
+        if (["sending", "unknown", "submitted", "command_dispatched", "cancelled"].includes(current.state)) continue;
         this.#write(target, { ...current, state: "cancelled", error_code: "outbox-session-changed", edit_hold: null });
       }
     });
   }
   uncertain(target: OutboxTarget, now = Date.now()): OutboxAttempt[] {
     return this.#rows(target).filter(row => row.next_attempt_at <= now && ["sending", "unknown"].includes(item(row).state))
-      .map(row => ({ target, item: item(row), credentialGeneration: row.credential_generation, deviceId: row.device_id }));
+      .map(row => {
+        const value = item(row);
+        const attempt = this.#db.prepare("SELECT idle_boundary FROM outbox_attempts WHERE request_id=?").get(value.request_id) as { idle_boundary: string | null } | undefined;
+        return { target, item: value, credentialGeneration: row.credential_generation, deviceId: row.device_id, idleBoundary: attempt?.idle_boundary ?? null };
+      });
   }
   targets(): OutboxTarget[] {
     return (this.#db.prepare("SELECT target FROM outbox_targets ORDER BY scope").all() as { target: string }[])

@@ -87,7 +87,7 @@ test("legacy queued rows do not stop the fence, and extension admission is block
   t.after(() => { first.close(); second.close(); });
   first.admit(target, "legacy", "message", "generation");
   const db = new DatabaseSync(path);
-  db.prepare("UPDATE outbox_items SET native_handoff=0 WHERE id=?").run("legacy");
+  db.prepare("UPDATE outbox_items SET queue_eligible=0 WHERE id=?").run("legacy");
   db.close();
   assert.deepEqual(second.beginStop(target, "operation-a", binding), { state: "pending" });
   const other = { ...target, principalId: "principal-b" };
@@ -124,7 +124,7 @@ test("stop and competing writers serialize across connections", async t => {
           else if (workerData.action === 'admit') result = store.admit(workerData.target, 'intent-a', 'message', 'generation');
           else if (workerData.action === 'retry') result = store.actOnRefused(workerData.target, 'intent-a',
             { operation: 'retry_refused', base_revision: store.get(workerData.target, 'intent-a').revision }, 'generation');
-          else if (workerData.action === 'claim') result = store.claim(candidate);
+          else if (workerData.action === 'claim') result = store.claim(candidate, crypto.randomUUID());
           else result = store.beginLifecycle(workerData.target.machine, workerData.target.sessionId, workerData.target.incarnation, workerData.action);
           parentPort.postMessage({ ok: Boolean(result) });
         } catch (error) { parentPort.postMessage({ ok: false, code: error.code }); }
@@ -191,7 +191,7 @@ test("unknown work of another principal prevents stop", t => {
   t.after(() => { first.close(); second.close(); });
   const other = { ...target, principalId: "principal-b" };
   first.admit(other, "intent-a", "message", "generation");
-  const attempt = first.claim(first.candidate(other)!)!;
+  const attempt = first.claim(first.candidate(other)!, crypto.randomUUID())!;
   first.settle(attempt, {});
   assert.equal(first.get(other, "intent-a")!.state, "unknown");
   assert.throws(() => second.beginStop(target, "operation-a", binding), /outbox-pending-replies/);
@@ -208,9 +208,9 @@ test("an active fence blocks claiming a different incarnation across connections
   const candidate = first.candidate(newer)!;
   assert.ok(candidate);
   second.beginStop(target, "operation-a", binding);
-  assert.equal(first.claim(candidate), undefined);
+  assert.equal(first.claim(candidate, crypto.randomUUID()), undefined);
   second.resolveStop(target, "operation-a", "refused", { code: "session-mailbox-not-empty" });
-  assert.equal(first.claim(candidate)?.item.state, "sending");
+  assert.equal(first.claim(candidate, crypto.randomUUID())?.item.state, "sending");
 });
 
 test("receipt access and operation replay bind exact issuer and target", t => {

@@ -1,0 +1,576 @@
+import { strict as assert } from "node:assert";
+import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { DatabaseSync } from "node:sqlite";
+import { OutboxStore } from "../src/outboxStore.ts";
+
+function releaseUnknown(store: OutboxStore, target: Parameters<OutboxStore["queueBlockers"]>[0], id: string, revision: number) {
+  const blocker = store.queueBlockers(target).find(value => value.item.id === id)!;
+  store.releaseBlocker(target, blocker.id, revision, false);
+  return store.get(target, id)!;
+}
+
+const target = { principalId: "owner", machine: "fixture", sessionId: "session-a", incarnation: "inc-a" };
+
+test("legacy transfer retains over-limit replies in order while new admissions remain bounded", () => {
+  const directory = mkdtempSync(join(tmpdir(), "outbox-legacy-capacity-"));
+  const store = new OutboxStore(join(directory, "state.sqlite"));
+  try {
+    const items = Array.from({ length: 257 }, (_, index) => ({ id: `legacy-${index}`, text: index === 0 ? "x".repeat(16_385) : `Reply ${index}`, request_id: null }));
+    store.transfer(target, items, "generation");
+    assert.deepEqual(store.snapshot(target).items.map(item => item.id), items.map(item => item.id));
+    assert.equal(store.snapshot(target).items[0]?.text, items[0]?.text);
+    assert.throws(() => store.admit(target, "new", "New reply", "generation"), /outbox-capacity/);
+  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("store capacity refuses a whole legacy batch without partial transfer", () => {
+  const directory = mkdtempSync(join(tmpdir(), "outbox-transfer-capacity-"));
+  const path = join(directory, "state.sqlite"), store = new OutboxStore(path), db = new DatabaseSync(path);
+  try {
+    db.exec(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<9999)
+      INSERT INTO outbox_items(scope,id,admission_hash,credential_generation,next_attempt_at,intent_json)
+      SELECT 'other', 'item-'||x, 'hash', 'generation', 0, '{"state":"queued"}' FROM n`);
+    assert.throws(() => store.transfer(target, [
+      { id: "first", text: "First", request_id: null }, { id: "second", text: "Second", request_id: null },
+    ], "generation"), /outbox-capacity/);
+    assert.deepEqual(store.snapshot(target).items, []);
+    assert.equal((db.prepare("SELECT COUNT(*) AS count FROM outbox_items").get() as { count: number }).count, 9999);
+  } finally { db.close(); store.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("an unknown earlier attempt blocks the next queued item after restart", () => {
+  const directory = mkdtempSync(join(tmpdir(), "outbox-fifo-"));
+  const path = join(directory, "state.sqlite");
+  let store = new OutboxStore(path);
+  try {
+    store.admit(target, "first", "First reply", "generation");
+    store.admit(target, "second", "Second reply", "generation");
+    const attempt = store.claim(store.candidate(target)!, crypto.randomUUID())!;
+    store.settle(attempt, null);
+    store.close(); store = new OutboxStore(path);
+    assert.equal(store.candidate(target), undefined, "an unknown earlier claim must pause FIFO dispatch");
+  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("acknowledging an unknown claim releases ordering without changing its receipt or retrying it", () => {
+  const directory = mkdtempSync(join(tmpdir(), "outbox-ack-"));
+  const path = join(directory, "state.sqlite");
+  let store = new OutboxStore(path);
+  try {
+    store.admit(target, "first", "First reply", "generation");
+    store.admit(target, "second", "Second reply", "generation");
+    const attempt = store.claim(store.candidate(target)!, crypto.randomUUID())!;
+    store.settle(attempt, null);
+    const unknown = store.get(target, "first")!;
+    const acknowledged = releaseUnknown(store, target, "first", unknown.revision);
+    assert.deepEqual(acknowledged.receipt, unknown.receipt);
+    store.close(); store = new OutboxStore(path);
+    assert.equal(store.candidate(target)?.item.id, "second");
+    assert.equal(store.uncertain(target)[0]?.item.request_id, attempt.item.request_id);
+    store.settle(store.uncertain(target)[0]!, { request_id: attempt.item.request_id, session_id: target.sessionId,
+      session_incarnation: target.incarnation, outcome: "pending", code: null });
+    assert.equal(store.candidate(target)?.item.id, "second", "a later pending receipt does not undo the release");
+    assert.throws(() => releaseUnknown(store, target, "first", unknown.revision));
+  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("a consumed idle boundary cannot claim another item after restart", () => {
+  const directory = mkdtempSync(join(tmpdir(), "outbox-boundary-"));
+  const path = join(directory, "state.sqlite");
+  const boundary = crypto.randomUUID();
+  let store = new OutboxStore(path);
+  try {
+    store.admit(target, "first", "First reply", "generation");
+    store.admit(target, "second", "Second reply", "generation");
+    const attempt = store.claim(store.candidate(target)!, boundary)!;
+    store.settle(attempt, { request_id: attempt.item.request_id, session_id: target.sessionId,
+      session_incarnation: target.incarnation, outcome: "submitted", code: null, delivery_kind: "idle_boundary" });
+    store.close(); store = new OutboxStore(path);
+    assert.equal(store.claim(store.candidate(target)!, boundary), undefined);
+    assert.equal(store.claim(store.candidate(target)!, crypto.randomUUID())?.item.id, "second");
+  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+import { createServer } from "node:http";
+import { SharedOutboxDispatcher, outboxCredentialGeneration } from "../src/sharedOutbox.ts";
+import { listenOnLoopback } from "./support.ts";
+
+test("dispatcher sends the FIFO head only with a fresh daemon idle boundary", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "outbox-fence-"));
+  const store = new OutboxStore(join(directory, "state.sqlite"));
+  let boundary: string | undefined, posts: Record<string, unknown>[] = [];
+  const daemon = createServer(async (request, response) => {
+    response.setHeader("content-type", "application/json");
+    if (request.url === "/sessions") return void response.end(JSON.stringify({ ok: true, data: { sessions: [{
+      id: target.sessionId, status: "running", agent: "codex", session_incarnation: target.incarnation,
+      capabilities: ["agent-session.reply-delivery.idle-boundary.v1"],
+      ...(boundary ? { idle_ready_boundary: { token: boundary, generation: "1" } } : {}),
+    }] } }));
+    let text = ""; for await (const chunk of request) text += String(chunk);
+    const body = JSON.parse(text) as Record<string, unknown>; posts.push(body);
+    response.end(JSON.stringify({ ok: true, data: { submitted: true, session_incarnation: target.incarnation,
+      receipt: { request_id: body.request_id, session_id: target.sessionId, session_incarnation: target.incarnation,
+        outcome: "submitted", code: null, delivery_kind: "idle_boundary" } } }));
+  });
+  const machine = { name: target.machine, url: (await listenOnLoopback(daemon)).base, token: "synthetic" };
+  const principal = { id: target.principalId, token: "synthetic", machines: [target.machine], permissions: [] };
+  const dispatcher = new SharedOutboxDispatcher({ store, access: () => ({ machine, principal }) });
+  try {
+    store.admit(target, "first", "First reply", outboxCredentialGeneration(principal, machine));
+    store.admit(target, "second", "Second reply", outboxCredentialGeneration(principal, machine));
+    await dispatcher.tick(); assert.equal(posts.length, 0);
+    boundary = crypto.randomUUID(); await dispatcher.tick();
+    assert.equal(posts.length, 1); assert.equal(posts[0]?.text, "First reply");
+    assert.equal(posts[0]?.require_idle, true); assert.equal(posts[0]?.expected_idle_ready_boundary, boundary);
+    await dispatcher.tick(); assert.equal(posts.length, 1);
+    boundary = crypto.randomUUID(); await dispatcher.tick();
+    assert.equal(posts.length, 2); assert.equal(posts[1]?.text, "Second reply");
+  } finally { dispatcher.stop(); await new Promise<void>(resolve => daemon.close(() => resolve())); store.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("historical transfer is idempotent, preserves source order and fences only its incarnation", () => {
+  const directory = mkdtempSync(join(tmpdir(), "outbox-transfer-"));
+  const store = new OutboxStore(join(directory, "state.sqlite"));
+  const newer = { ...target, incarnation: "inc-b" };
+  const entries = [
+    { id: "old-unknown", text: "Earlier attempt", request_id: "request-a" },
+    { id: "old-waiting", text: "Earlier waiting reply", request_id: null },
+  ];
+  try {
+    store.admit(target, "later", "Later reply", "generation");
+    store.transfer(target, entries, "generation");
+    store.transfer(target, entries, "generation");
+    assert.deepEqual(store.queueSnapshot(target).items.map(item => item.id), ["old-unknown", "old-waiting", "later"]);
+    assert.equal(store.candidate(target), undefined);
+    store.admit(newer, "new-incarnation", "New incarnation reply", "generation");
+    assert.equal(store.candidate(newer)?.item.id, "new-incarnation");
+    const unknown = store.get(target, "old-unknown")!;
+    assert.equal(unknown.request_id, "request-a");
+    releaseUnknown(store, target, unknown.id, unknown.revision);
+    assert.equal(store.candidate(target)?.item.id, "old-waiting");
+    assert.equal(store.uncertain(target)[0]?.item.request_id, "request-a");
+  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("a late unattempted transfer is held for explicit send or discard", () => {
+  const directory = mkdtempSync(join(tmpdir(), "outbox-late-transfer-"));
+  const store = new OutboxStore(join(directory, "state.sqlite"));
+  try {
+    store.admit(target, "claimed", "Already claimed", "generation");
+    const attempt = store.claim(store.candidate(target)!, crypto.randomUUID())!;
+    store.settle(attempt, { request_id: attempt.item.request_id, session_id: target.sessionId,
+      session_incarnation: target.incarnation, outcome: "submitted", code: null, delivery_kind: "idle_boundary" });
+    store.transfer(target, [{ id: "late-a", text: "Late first", request_id: null },
+      { id: "late-b", text: "Late second", request_id: null }], "generation");
+    const first = store.get(target, "late-a")!, second = store.get(target, "late-b")!;
+    assert.equal(first.state, "refused"); assert.equal(first.error_code, "outbox-transfer-overtaken");
+    assert.equal(store.candidate(target), undefined);
+    store.actOnRefused(target, second.id, { operation: "discard_refused", base_revision: second.revision, expected_session_incarnation: target.incarnation });
+    store.actOnRefused(target, first.id, { operation: "retry_refused", base_revision: first.revision, expected_session_incarnation: target.incarnation }, "generation");
+    assert.equal(store.candidate(target)?.item.id, "late-a");
+    assert.equal(store.get(target, "late-b")?.state, "cancelled");
+  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+import { createEdgeServer } from "../src/server.ts";
+import { loginCookie, makeEdgeConfig } from "./support.ts";
+
+test("edge transfers historical rows once and exposes authorized acknowledgement", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "outbox-transfer-api-"));
+  const daemon = createServer((_request, response) => {
+    response.setHeader("content-type", "application/json");
+    response.end(JSON.stringify({ ok: true, data: { sessions: [{ id: target.sessionId, status: "running", agent: "codex",
+      session_incarnation: target.incarnation }] } }));
+  });
+  const upstream = await listenOnLoopback(daemon);
+  const edge = createEdgeServer(makeEdgeConfig({ openAccess: false, clientToken: "synthetic", accessDbPath: join(directory, "state.sqlite"),
+    machines: [{ name: target.machine, url: upstream.base, token: "synthetic" }] }));
+  const { base } = await listenOnLoopback(edge), cookie = await loginCookie(base, "synthetic");
+  const path = `/api/sessions/${target.machine}/${target.sessionId}/outbox`;
+  const send = (suffix: string, method: string, body?: unknown) => fetch(`${base}${suffix === "/transfer" ? `${path}-transfer` : `${path}${suffix}`}`, { method,
+    headers: { cookie, origin: base, "x-console-expected-principal": "legacy", "content-type": "application/json" },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  try {
+    const body = { expected_session_incarnation: target.incarnation, items: [
+      { id: "old", text: "Earlier attempt", request_id: "original-request" },
+      { id: "waiting", text: "Waiting reply", request_id: null },
+    ] };
+    assert.equal((await send("/transfer", "POST", body)).status, 200);
+    assert.equal((await send("/transfer", "POST", body)).status, 200);
+    const list = await (await send(`?expected_session_incarnation=${target.incarnation}`, "GET")).json() as { data: { items: { id: string; revision: number; request_id: string | null }[] } };
+    assert.deepEqual(list.data.items.map(item => item.id), ["old", "waiting"]);
+    assert.equal(list.data.items[0]?.request_id, "original-request");
+    const blockers = await (await send(`-blockers?expected_session_incarnation=${target.incarnation}`, "GET")).json() as
+      { data: { blockers: { id: string; revision: number; own: boolean; can_release: boolean }[] } };
+    assert.equal(blockers.data.blockers.length, 1);
+    assert.equal(blockers.data.blockers[0]!.own, true); assert.equal(blockers.data.blockers[0]!.can_release, true);
+    const acknowledgement = await send(`-blockers/${blockers.data.blockers[0]!.id}`, "POST", { expected_session_incarnation: target.incarnation,
+      base_revision: blockers.data.blockers[0]!.revision });
+    assert.equal(acknowledgement.status, 200);
+    assert.equal((await acknowledgement.json() as { data: { released: boolean } }).data.released, true);
+  } finally {
+    edge.closeIdleConnections(); await new Promise<void>(resolve => edge.close(() => resolve()));
+    daemon.closeIdleConnections(); await new Promise<void>(resolve => daemon.close(() => resolve()));
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("a transfer can include an already admitted original ID without duplicating it", () => {
+  const directory = mkdtempSync(join(tmpdir(), "outbox-transfer-existing-"));
+  const store = new OutboxStore(join(directory, "state.sqlite"));
+  try {
+    store.admit(target, "old-a", "First reply", "generation");
+    store.admit(target, "later", "Later reply", "generation");
+    const entries = [{ id: "old-a", text: "First reply", request_id: null }, { id: "old-b", text: "Second reply", request_id: null }];
+    store.transfer(target, entries, "generation"); store.transfer(target, entries, "generation");
+    assert.deepEqual(store.queueSnapshot(target).items.map(item => item.id), ["old-a", "old-b", "later"]);
+  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("a definitive receipt resolves a transferred unknown without another POST", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "outbox-transfer-receipt-"));
+  const store = new OutboxStore(join(directory, "state.sqlite"));
+  let posts = 0, lookups = 0;
+  const daemon = createServer((request, response) => {
+    response.setHeader("content-type", "application/json");
+    if (request.url?.startsWith(`/sessions/${target.sessionId}/prompt/v2/receipts/`)) {
+      lookups++;
+      return void response.end(JSON.stringify({ ok: true, data: { receipt: { request_id: "old-request", session_id: target.sessionId,
+        session_incarnation: target.incarnation, outcome: "submitted", code: null } } }));
+    }
+    if (request.method === "POST") posts++;
+    response.end(JSON.stringify({ ok: true, data: { sessions: [{ id: target.sessionId, status: "running", agent: "codex", session_incarnation: target.incarnation }] } }));
+  });
+  const machine = { name: target.machine, url: (await listenOnLoopback(daemon)).base, token: "synthetic" };
+  const principal = { id: target.principalId, token: "synthetic", machines: [target.machine], permissions: [] };
+  const dispatcher = new SharedOutboxDispatcher({ store, access: () => ({ machine, principal }) });
+  try {
+    store.transfer(target, [{ id: "old", text: "Earlier reply", request_id: "old-request" },
+      { id: "waiting", text: "Waiting reply", request_id: null }], outboxCredentialGeneration(principal, machine));
+    await dispatcher.tick();
+    for (let i = 0; i < 100 && store.get(target, "old")?.state !== "submitted"; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(store.get(target, "old")?.state, "submitted");
+    assert.equal(store.candidate(target)?.item.id, "waiting");
+    assert.equal(posts, 0); assert.ok(lookups > 0);
+  } finally { dispatcher.stop(); daemon.closeIdleConnections(); await new Promise<void>(resolve => daemon.close(() => resolve())); store.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("hold and claim arbitrate on the same revision and block later rows", () => {
+  const directory = mkdtempSync(join(tmpdir(), "outbox-hold-race-"));
+  const store = new OutboxStore(join(directory, "state.sqlite"));
+  try {
+    const first = store.admit(target, "first", "First reply", "generation").item;
+    store.admit(target, "second", "Second reply", "generation");
+    const candidate = store.candidate(target)!;
+    const held = store.holdQueueItem(target, first.id, first.revision, "hold-a");
+    assert.equal(store.claim(candidate, crypto.randomUUID()), undefined);
+    assert.equal(store.candidate(target), undefined);
+    store.releaseQueueHold(target, held.id, held.revision, "hold-a");
+    const claim = store.claim(store.candidate(target)!, crypto.randomUUID())!;
+    assert.throws(() => store.holdQueueItem(target, claim.item.id, claim.item.revision, "hold-b"));
+    assert.throws(() => store.editQueueItem(target, claim.item.id, claim.item.revision, "hold-b", "Changed"));
+    assert.equal(store.candidate(target), undefined);
+  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("a definite busy refusal needs a new boundary and bounded delay", () => {
+  const directory = mkdtempSync(join(tmpdir(), "outbox-busy-retry-"));
+  const store = new OutboxStore(join(directory, "state.sqlite"));
+  try {
+    store.admit(target, "first", "First reply", "generation");
+    const boundary = crypto.randomUUID(), attempt = store.claim(store.candidate(target)!, boundary)!;
+    store.settle(attempt, { request_id: attempt.item.request_id, session_id: target.sessionId,
+      session_incarnation: target.incarnation, outcome: "refused", code: "busy" });
+    assert.equal(store.candidate(target), undefined);
+    const later = Date.now() + 3000, candidate = store.candidate(target, later)!;
+    assert.equal(store.claim(candidate, boundary, later), undefined);
+    const retry = store.claim(candidate, crypto.randomUUID(), later)!;
+    assert.notEqual(retry.item.request_id, attempt.item.request_id);
+    assert.throws(() => store.holdQueueItem(target, retry.item.id, retry.item.revision, "hold-a"));
+  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("replacing an incarnation retains an uncertain attempt and does not block the successor", () => {
+  const directory = mkdtempSync(join(tmpdir(), "outbox-incarnation-"));
+  const store = new OutboxStore(join(directory, "state.sqlite"));
+  const newer = { ...target, incarnation: "inc-b" };
+  try {
+    store.admit(target, "old", "Earlier reply", "generation");
+    const attempt = store.claim(store.candidate(target)!, crypto.randomUUID())!;
+    store.settle(attempt, null);
+    store.cancelUnconfirmed(target);
+    assert.equal(store.get(target, "old")?.state, "unknown");
+    assert.equal(store.uncertain(target)[0]?.item.request_id, attempt.item.request_id);
+    store.admit(newer, "new", "New session reply", "generation");
+    assert.equal(store.candidate(newer)?.item.id, "new");
+  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("a held queue item rejects cancellation with another hold", () => {
+  const directory = mkdtempSync(join(tmpdir(), "outbox-cancel-hold-"));
+  const store = new OutboxStore(join(directory, "state.sqlite"));
+  try {
+    const item = store.admit(target, "first", "A reply", "generation").item;
+    const held = store.holdQueueItem(target, item.id, item.revision, "hold-a");
+    assert.throws(() => store.cancelQueueItem(target, held.id, held.revision, "hold-b"));
+    assert.equal(store.get(target, item.id)?.state, "queued");
+    assert.equal(store.get(target, item.id)?.edit_hold, "hold-a");
+    store.releaseQueueHold(target, held.id, held.revision, "hold-a");
+    assert.equal(store.candidate(target)?.item.id, item.id);
+  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("a new admission follows reordered waiting items across restart", () => {
+  const directory = mkdtempSync(join(tmpdir(), "outbox-new-position-"));
+  const path = join(directory, "state.sqlite");
+  let store = new OutboxStore(path);
+  try {
+    store.admit(target, "first", "First reply", "generation");
+    store.admit(target, "second", "Second reply", "generation");
+    const snapshot = store.queueSnapshot(target);
+    store.reorderQueueItem(target, "second", snapshot.items[1]!.revision, snapshot.revision, "first");
+    store.admit(target, "third", "Third reply", "generation");
+    store.close(); store = new OutboxStore(path);
+    assert.deepEqual(store.queueSnapshot(target).items.map(item => item.id), ["second", "first", "third"]);
+  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("the first waiting reply can be moved to the end of the queue", () => {
+  const directory = mkdtempSync(join(tmpdir(), "outbox-order-end-"));
+  const store = new OutboxStore(join(directory, "state.sqlite"));
+  try {
+    store.admit(target, "first", "First reply", "generation");
+    store.admit(target, "second", "Second reply", "generation");
+    const snapshot = store.queueSnapshot(target);
+    store.reorderQueueItem(target, "first", snapshot.items[0]!.revision, snapshot.revision, null);
+    assert.deepEqual(store.queueSnapshot(target).items.map(item => item.id), ["second", "first"]);
+  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("migration preserves previously attempted queued rows as receipt-based outcomes", () => {
+  const directory = mkdtempSync(join(tmpdir(), "outbox-attempt-migration-")), path = join(directory, "state.sqlite");
+  const db = new DatabaseSync(path), scope = JSON.stringify([target.principalId, target.machine, target.sessionId, target.incarnation]);
+  db.exec(`CREATE TABLE outbox_targets (scope TEXT PRIMARY KEY, target TEXT NOT NULL, revision INTEGER NOT NULL, holds TEXT NOT NULL) STRICT;
+    CREATE TABLE outbox_items (sequence INTEGER PRIMARY KEY, scope TEXT NOT NULL, id TEXT NOT NULL, admission_hash TEXT NOT NULL,
+      credential_generation TEXT NOT NULL, next_attempt_at INTEGER NOT NULL, intent_json TEXT NOT NULL, native_handoff INTEGER NOT NULL,
+      device_id TEXT, compaction_retry_until INTEGER NOT NULL DEFAULT 0, queue_position INTEGER NOT NULL, UNIQUE(scope,id)) STRICT;
+    CREATE TABLE outbox_attempts (request_id TEXT PRIMARY KEY, scope TEXT NOT NULL, intent_id TEXT NOT NULL, payload_hash TEXT NOT NULL, receipt TEXT) STRICT;`);
+  db.prepare("INSERT INTO outbox_targets VALUES(?,?,1,'[]')").run(scope, JSON.stringify(target));
+  for (const [index, id] of ["refused", "uncertain", "waiting"].entries()) {
+    db.prepare("INSERT INTO outbox_items(scope,id,admission_hash,credential_generation,next_attempt_at,intent_json,native_handoff,queue_position) VALUES(?,?,?,?,?,?,?,?)")
+      .run(scope, id, `hash-${id}`, "generation", 0, JSON.stringify({ id, text: `Reply ${id}`, session_incarnation: target.incarnation,
+        state: "queued", revision: 1, created_at: index, updated_at: index, request_id: null, receipt: null, edit_hold: null, error_code: null }), 0, index + 1);
+  }
+  const receipt = { request_id: "refused-request", session_id: target.sessionId, session_incarnation: target.incarnation, outcome: "refused", code: "busy" };
+  db.prepare("INSERT INTO outbox_attempts VALUES(?,?,?,?,?)").run(receipt.request_id, scope, "refused", "hash", JSON.stringify(receipt));
+  db.prepare("INSERT INTO outbox_attempts VALUES(?,?,?,?,?)").run("uncertain-request", scope, "uncertain", "hash", null);
+  db.close();
+  let store = new OutboxStore(path);
+  try {
+    assert.equal(store.get(target, "refused")?.state, "refused");
+    assert.deepEqual(store.get(target, "refused")?.receipt, receipt);
+    assert.equal(store.get(target, "uncertain")?.state, "unknown");
+    assert.equal(store.get(target, "uncertain")?.request_id, "uncertain-request");
+    assert.equal(store.candidate(target), undefined, "an uncertain earlier attempt holds the waiting row");
+    store.close(); store = new OutboxStore(path);
+    assert.equal(store.get(target, "refused")?.state, "refused");
+    assert.equal(store.get(target, "uncertain")?.request_id, "uncertain-request");
+    const unknown = store.get(target, "uncertain")!;
+    releaseUnknown(store, target, unknown.id, unknown.revision);
+    assert.equal(store.candidate(target)?.item.id, "waiting");
+  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("an incomplete session observation never cancels waiting text", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "outbox-invalid-observation-"));
+  const store = new OutboxStore(join(directory, "state.sqlite"));
+  const daemon = createServer((_request, response) => {
+    response.setHeader("content-type", "application/json");
+    response.end(JSON.stringify({ ok: true, data: { sessions: [{ id: target.sessionId, status: "running", agent: "codex" }] } }));
+  });
+  const machine = { name: target.machine, url: (await listenOnLoopback(daemon)).base, token: "synthetic" };
+  const principal = { id: target.principalId, token: "synthetic", machines: [target.machine], permissions: [] };
+  const dispatcher = new SharedOutboxDispatcher({ store, access: () => ({ machine, principal }) });
+  try {
+    store.admit(target, "first", "Retain this reply", outboxCredentialGeneration(principal, machine));
+    await dispatcher.tick();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(store.get(target, "first")?.state, "queued");
+  } finally { dispatcher.stop(); daemon.closeIdleConnections(); await new Promise<void>(resolve => daemon.close(() => resolve())); store.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("one incarnation shares FIFO and uncertainty across principal views", () => {
+  const directory = mkdtempSync(join(tmpdir(), "outbox-principal-fifo-"));
+  const store = new OutboxStore(join(directory, "state.sqlite"));
+  const other = { ...target, principalId: "other" };
+  try {
+    store.admit(target, "first", "First reply", "generation");
+    store.admit(other, "second", "Second reply", "generation");
+    assert.equal(store.candidate(other), undefined);
+    const attempt = store.claim(store.candidate(target)!, crypto.randomUUID())!;
+    store.settle(attempt, null);
+    assert.equal(store.candidate(other), undefined);
+    const unknown = store.get(target, "first")!;
+    releaseUnknown(store, target, unknown.id, unknown.revision);
+    assert.equal(store.candidate(other)?.item.id, "second");
+  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("a transfer wins against a stale candidate before a later claim", () => {
+  const directory = mkdtempSync(join(tmpdir(), "outbox-transfer-race-"));
+  const store = new OutboxStore(join(directory, "state.sqlite"));
+  try {
+    store.admit(target, "later", "Later reply", "generation");
+    const stale = store.candidate(target)!;
+    store.transfer(target, [{ id: "earlier", text: "Earlier reply", request_id: null }], "generation");
+    assert.equal(store.claim(stale, crypto.randomUUID()), undefined);
+    assert.equal(store.candidate(target)?.item.id, "earlier");
+  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+import { AccessStore } from "../src/accessStore.ts";
+
+test("cross-principal blockers expose no reply content and restrict audited release", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "outbox-blocker-auth-")), path = join(directory, "state.sqlite");
+  const access = new AccessStore(path);
+  access.claimSession({ principalId: "owner", machine: target.machine, sessionId: target.sessionId, incarnation: target.incarnation }); access.close();
+  let providerPosts = 0;
+  const daemon = createServer((request, response) => {
+    if (request.method === "POST") providerPosts++;
+    response.setHeader("content-type", "application/json");
+    response.end(JSON.stringify({ ok: true, data: { sessions: [{ id: target.sessionId, status: "running", agent: "codex", session_incarnation: target.incarnation }] } }));
+  });
+  const upstream = await listenOnLoopback(daemon);
+  const edge = createEdgeServer(makeEdgeConfig({ openAccess: false, multiUser: true, accessDbPath: path,
+    principals: ["owner", "viewer-a", "viewer-b", "root"].map(id => ({ id, token: `synthetic-${id}`, machines: [target.machine], permissions: [] })),
+    machines: [{ name: target.machine, url: upstream.base, token: "synthetic" }],
+    ...{ crossOwnerSessionAccess: ["viewer-a", "viewer-b"].map(viewer => ({ owner: "owner", viewer,
+      sessions: [{ machine: target.machine, session_id: target.sessionId }] })) },
+  }), { outboxPollIntervalMs: 60_000 });
+  const { base } = await listenOnLoopback(edge), prefix = `/api/sessions/${target.machine}/${target.sessionId}`;
+  const call = (actor: string, path: string, method = "GET", body?: unknown) => fetch(`${base}${prefix}${path}`, { method,
+    headers: { authorization: `Bearer synthetic-${actor}`, "x-console-expected-principal": actor, "content-type": "application/json" },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+  const list = async (actor: string) => {
+    const response = await call(actor, `/outbox-blockers?expected_session_incarnation=${target.incarnation}`);
+    assert.equal(response.status, 200);
+    return (await response.json() as { data: { blockers: { id: string; since: number; revision: number; own: boolean; can_release: boolean }[] } }).data.blockers;
+  };
+  try {
+    const transferred = await call("viewer-a", "/outbox-transfer", "POST", { expected_session_incarnation: target.incarnation,
+      items: ["row-owner", "session-owner", "operator"].map(id => ({ id, text: `Private ${id} text`, request_id: `request-${id}` })) });
+    assert.equal(transferred.status, 200);
+    const visible = await list("viewer-b");
+    assert.equal(visible.length, 3);
+    assert.ok(visible.every(item => !item.own && !item.can_release));
+    assert.ok(visible.every(item => Object.keys(item).sort().join(",") === "can_release,id,own,revision,since"));
+    assert.doesNotMatch(JSON.stringify(visible), /Private|viewer-a|request-/);
+    const guessedScope = JSON.stringify(["viewer-a", target.machine, target.sessionId, target.incarnation]);
+    const predictable = createHash("sha256").update(JSON.stringify([guessedScope, "row-owner"])).digest("hex");
+    assert.notEqual(visible[0]!.id, predictable, "a blocker ID is not a hash of guessable identity fields");
+    assert.deepEqual((await list("viewer-b")).map(item => item.id), visible.map(item => item.id), "opaque IDs remain stable");
+    const release = (actor: string, blocker: typeof visible[number]) => call(actor, `/outbox-blockers/${blocker.id}`, "POST",
+      { expected_session_incarnation: target.incarnation, base_revision: blocker.revision });
+    assert.equal((await release("viewer-b", visible[0]!)).status, 403);
+    const own = await list("viewer-a"); assert.ok(own.every(item => item.own && item.can_release));
+    assert.equal((await release("viewer-a", own[0]!)).status, 200);
+    const ownerView = await list("owner"); assert.ok(ownerView.every(item => !item.own && item.can_release));
+    assert.equal((await release("owner", ownerView[0]!)).status, 200);
+    const operatorView = await list("root"); assert.equal(operatorView[0]?.can_release, true);
+    assert.equal((await release("root", operatorView[0]!)).status, 200);
+    assert.equal((await list("viewer-b")).length, 0);
+    assert.equal(providerPosts, 0, "release never sends the historical attempts");
+    const db = new DatabaseSync(path);
+    try {
+      const audit = db.prepare("SELECT intent_id,principal_id,reason FROM outbox_queue_acknowledgements ORDER BY rowid").all();
+      assert.deepEqual(audit.map(row => ({ ...row })), [
+        { intent_id: "row-owner", principal_id: "viewer-a", reason: "acknowledged-unconfirmed-delivery" },
+        { intent_id: "session-owner", principal_id: "owner", reason: "acknowledged-unconfirmed-delivery" },
+        { intent_id: "operator", principal_id: "root", reason: "acknowledged-unconfirmed-delivery" },
+      ]);
+    } finally { db.close(); }
+  } finally { edge.closeAllConnections(); await new Promise<void>(resolve => edge.close(() => resolve())); daemon.closeAllConnections();
+    await new Promise<void>(resolve => daemon.close(() => resolve())); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("a pending receipt can be released only after its durable grace and still reconciles", t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_900_000_000_000 });
+  const directory = mkdtempSync(join(tmpdir(), "outbox-pending-release-")), path = join(directory, "state.sqlite");
+  let store = new OutboxStore(path);
+  try {
+    store.admit(target, "first", "First reply", "generation");
+    store.admit(target, "second", "Second reply", "generation");
+    const attempt = store.claim(store.candidate(target)!, crypto.randomUUID())!;
+    assert.equal(store.queueBlockers(target).length, 0, "ordinary in-flight claims cannot be released");
+    assert.equal(store.queueBlockers(target).length, 0);
+    store.settle(attempt, { request_id: attempt.item.request_id, session_id: target.sessionId,
+      session_incarnation: target.incarnation, outcome: "pending", code: null });
+    const pendingRevision = store.get(target, "first")!.revision;
+    store.settle(store.uncertain(target)[0]!, { request_id: attempt.item.request_id, session_id: target.sessionId,
+      session_incarnation: target.incarnation, outcome: "pending", code: null });
+    assert.equal(store.get(target, "first")!.revision, pendingRevision, "unchanged pending receipts do not invalidate the release revision");
+    t.mock.timers.tick(30_000);
+    assert.equal(store.queueBlockers(target).length, 0, "pending at the grace boundary is not yet releasable");
+    store.close(); store = new OutboxStore(path);
+    t.mock.timers.tick(1);
+    const blocker = store.queueBlockers(target)[0]!;
+    assert.ok(blocker);
+    t.mock.timers.setTime(1_900_000_030_000);
+    assert.throws(() => store.releaseBlocker(target, blocker.id, pendingRevision, false), "a guessed blocker ID cannot bypass the grace");
+    t.mock.timers.setTime(1_900_000_030_001);
+    store.releaseBlocker(target, blocker.id, blocker.item.revision, false);
+    assert.equal(store.candidate(target)?.item.id, "second");
+    const pending = store.uncertain(target).find(value => value.item.id === "first")!;
+    assert.equal(pending.item.request_id, attempt.item.request_id);
+    store.settle(pending, { request_id: attempt.item.request_id, session_id: target.sessionId,
+      session_incarnation: target.incarnation, outcome: "submitted", code: null, delivery_kind: "idle_boundary" });
+    assert.equal(store.get(target, "first")?.state, "submitted");
+    const db = new DatabaseSync(path);
+    try {
+      const audit = db.prepare("SELECT intent_id,principal_id,reason FROM outbox_queue_acknowledgements").get();
+      assert.deepEqual({ ...audit }, { intent_id: "first", principal_id: target.principalId, reason: "acknowledged-unconfirmed-delivery" });
+    } finally { db.close(); }
+  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("unknown blocker time records the unconfirmed outcome, not admission time", t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_900_000_000_000 });
+  const directory = mkdtempSync(join(tmpdir(), "outbox-unknown-time-")), path = join(directory, "state.sqlite");
+  let store = new OutboxStore(path);
+  try {
+    store.admit(target, "first", "A reply", "generation");
+    const attempt = store.claim(store.candidate(target)!, crypto.randomUUID())!;
+    t.mock.timers.tick(60_000); const unknownAt = Date.now();
+    store.settle(attempt, null);
+    assert.equal(store.queueBlockers(target)[0]?.since, unknownAt);
+    store.close(); store = new OutboxStore(path);
+    assert.equal(store.queueBlockers(target)[0]?.since, unknownAt);
+  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("a pruned legacy attempt rejects admission replay without recreating a send", () => {
+  const directory = mkdtempSync(join(tmpdir(), "outbox-pruned-legacy-")), path = join(directory, "state.sqlite");
+  const store = new OutboxStore(path), scope = JSON.stringify([target.principalId, target.machine, target.sessionId, target.incarnation]);
+  try {
+    const seed = store.admit(target, "seed", "A seed reply", "generation").item;
+    store.cancelQueueItem(target, seed.id, seed.revision, null);
+    const db = new DatabaseSync(path);
+    try {
+      db.prepare("INSERT INTO outbox_attempts(request_id,scope,intent_id,payload_hash,blocker_id) VALUES(?,?,?,?,?)")
+        .run("old-request", scope, "pruned", "irreversible-old-hash", "a".repeat(64));
+    } finally { db.close(); }
+    assert.throws(() => store.admit(target, "pruned", "Original reply", "generation"), /outbox-admission-replay-pruned/);
+    assert.throws(() => store.admit(target, "pruned", "Changed reply", "generation"), /outbox-admission-replay-pruned/);
+    assert.equal(store.get(target, "pruned"), undefined);
+    assert.equal(store.candidate(target), undefined);
+    store.transfer(target, [{ id: "pruned", text: "Original reply", request_id: null },
+      { id: "waiting", text: "Another reply", request_id: null }], "generation");
+    assert.equal(store.get(target, "pruned"), undefined);
+    assert.equal(store.get(target, "waiting")?.error_code, "outbox-transfer-overtaken");
+    assert.equal(store.candidate(target), undefined);
+  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+});

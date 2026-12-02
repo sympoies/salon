@@ -6,7 +6,13 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { OutboxStore } from "../src/outboxStore.ts";
 
-test("old schema held and unknown rows survive direct-mode migration without becoming dispatch candidates", () => {
+function releaseUnknown(store: OutboxStore, target: Parameters<OutboxStore["queueBlockers"]>[0], id: string, revision: number) {
+  const blocker = store.queueBlockers(target).find(value => value.item.id === id)!;
+  store.releaseBlocker(target, blocker.id, revision, false);
+  return store.get(target, id)!;
+}
+
+test("old held and unknown rows pause the migrated FIFO until explicitly released", () => {
   const directory = mkdtempSync(join(tmpdir(), "console-outbox-migration-"));
   const path = join(directory, "state.sqlite");
   const target = { principalId: "owner", machine: "fixture", sessionId: "session-a", incarnation: "inc-a" };
@@ -30,15 +36,21 @@ test("old schema held and unknown rows survive direct-mode migration without bec
     assert.deepEqual(store.snapshot(target), { revision: 7, items: values, compose_holds: ["old-compose"] });
     assert.equal(store.candidate(target), undefined, "migration must not release or submit historical intentions");
     store.admit(target, "new-intent", "A new deliberate follow-up", "credentials");
+    assert.equal(store.candidate(target), undefined, "the held head pauses later input");
+    store.cancelQueueItem(target, "held", 7, "old-edit");
+    assert.equal(store.candidate(target), undefined, "the unknown attempt also pauses later input");
+    releaseUnknown(store, target, "uncertain", 7);
     const candidate = store.candidate(target)!;
-    assert.equal(candidate.item.id, "new-intent", "old unknown and holds cannot pause new input");
-    const attempt = store.claim(candidate)!;
+    assert.equal(candidate.item.id, "new-intent");
+    const attempt = store.claim(candidate, crypto.randomUUID())!;
     assert.ok(attempt.item.request_id);
-    assert.equal(store.claim(candidate), undefined, "a stale competing candidate cannot repeat the claim");
+    assert.equal(store.claim(candidate, crypto.randomUUID()), undefined, "a stale competing candidate cannot repeat the claim");
     store.settle(attempt, { request_id: attempt.item.request_id, session_id: target.sessionId,
       session_incarnation: target.incarnation, outcome: "submitted", code: null });
     store.close(); store = new OutboxStore(path);
-    assert.deepEqual(store.snapshot(target).items.slice(0, 2), values, "original content, state, holds and request identity survive restart");
+    assert.equal(store.get(target, "held")?.state, "cancelled");
+    assert.equal(store.get(target, "uncertain")?.request_id, "old-request");
+    assert.equal(store.queueBlockers(target).length, 0);
     assert.deepEqual(store.snapshot(target).compose_holds, ["old-compose"]);
     assert.equal(store.candidate(target), undefined, "neither historical intentions nor submitted input may replay");
   } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
@@ -65,16 +77,18 @@ test("archive and delete wait only for replies that may still be handed to the p
   const lifecycle = () => { try { const fence = store.beginLifecycle(target.machine, target.sessionId, target.incarnation, "archive"); store.releaseLifecycle(fence); return "open"; }
     catch (error) { return (error as { code?: string }).code; } };
   try {
-    assert.equal(lifecycle(), "open", "a migrated held row is never dispatched, so it cannot hold archive or delete");
+    assert.equal(lifecycle(), "outbox-pending-replies", "a held waiting row still protects archive or delete");
+    store.cancelQueueItem(target, "held", 1, "old-edit");
+    assert.equal(lifecycle(), "open");
     store.admit(target, "refused", "Refused by the provider", "credentials");
     assert.equal(lifecycle(), "outbox-pending-replies", "a reply waiting for handoff still holds the session");
-    const attempt = store.claim(store.candidate(target)!)!;
+    const attempt = store.claim(store.candidate(target)!, crypto.randomUUID())!;
     store.settle(attempt, { request_id: attempt.item.request_id, session_id: target.sessionId,
       session_incarnation: target.incarnation, outcome: "refused", code: "session-blocked" });
     assert.equal(store.get(target, "refused")?.state, "refused");
     assert.equal(lifecycle(), "open", "a definitely refused reply never reaches the provider, so archive and delete proceed");
     store.admit(target, "uncertain", "Outcome unknown", "credentials");
-    const sent = store.claim(store.candidate(target)!)!;
+    const sent = store.claim(store.candidate(target)!, crypto.randomUUID())!;
     store.settle(sent, { request_id: sent.item.request_id, session_id: target.sessionId,
       session_incarnation: target.incarnation, outcome: "unknown", code: "structured-prompt-outcome-unknown" });
     assert.equal(lifecycle(), "outbox-pending-replies", "an uncertain reply may still reach the provider");
@@ -119,6 +133,7 @@ test("queue metadata migration preserves every row state and is idempotent", () 
     const columns = (migrated.prepare("PRAGMA table_info(outbox_items)").all() as { name: string }[]).map(column => column.name);
     assert.ok(columns.includes("intent_json"));
     assert.ok(!columns.includes("value"), "the retired store format must not remain readable");
+    assert.ok(columns.includes("queue_eligible") && !columns.includes("native_handoff"));
     const attempts = migrated.prepare("SELECT request_id,receipt FROM outbox_attempts ORDER BY request_id").all() as { request_id: string; receipt: string }[];
     assert.deepEqual(attempts.map(row => [row.request_id, JSON.parse(row.receipt)]),
       values.filter(value => value.request_id).map(value => [value.request_id, value.receipt]));

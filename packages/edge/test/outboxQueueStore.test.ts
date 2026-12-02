@@ -41,7 +41,7 @@ test("an edited submitted item retains its original admission identity after pru
     const original = store.admit(target, "first", "Original reply", "generation").item;
     const held = store.holdQueueItem(target, "first", original.revision, "hold-a");
     store.editQueueItem(target, "first", held.revision, "hold-a", "Edited reply");
-    const attempt = store.claim(store.candidate(target)!)!;
+    const attempt = store.claim(store.candidate(target)!, crypto.randomUUID())!;
     store.settle(attempt, { request_id: attempt.item.request_id, session_id: target.sessionId,
       session_incarnation: target.incarnation, outcome: "submitted", code: null });
     for (let index = 0; index < 256; index++) store.admit(target, `item-${index}`, `Reply ${index}`, "generation");
