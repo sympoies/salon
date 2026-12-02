@@ -45,7 +45,7 @@ export function AgentBadge({ agent, decorative = false }: AgentBadgeProps) {
 
   if (decorative) {
     return (
-      <span className={`agent-badge ${badgeClass}`} aria-hidden="true" title={label}>
+      <span className={`agent-badge ${badgeClass}`} aria-hidden="true">
         <AgentIcon agent={agent} />
       </span>
     );

@@ -15,6 +15,7 @@ import { InlineTitleEditor } from "./InlineTitleEditor.tsx";
 import { sessionAccountChoices, type AccountInventoriesByProvider } from "./sessionAccounts.ts";
 import { isSessionResumeAvailable, sessionLabel, sessionRepoLabel } from "./format.ts";
 import { sessionKey } from "./layout.ts";
+import { sessionListHarnessLabel } from "./sessionListNavigation.ts";
 import type { MachineColorMap } from "./machineColors.ts";
 import { useSharedClock } from "./useSharedClock.ts";
 import { compactPromptPreview } from "./voicePrompt.ts";
@@ -165,6 +166,7 @@ export function MobileSessionList({
                   <IconButton preset="compact" type="button" className="agent-retitle-button" aria-label={`Retitle ${sessionLabel(session)}`} title={`Retitle ${sessionLabel(session)}`} onClick={() => onRetitle(session)}>
                     <AgentBadge agent={session.agent} decorative />
                   </IconButton>
+                  {session.agent === "agy" ? <span className="mobile-session-card-provider-label">{sessionListHarnessLabel(session.agent)}</span> : null}
                   <SessionAccountBadge
                     session={session}
                     accounts={sessionAccountChoices(session, accountsByProvider)}

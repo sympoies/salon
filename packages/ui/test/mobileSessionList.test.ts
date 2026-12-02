@@ -521,6 +521,6 @@ test("mobile session cards show an upload path as a short chip label", async () 
 test("the session list renders an agy session with its provider label", async () => {
   const html = await renderMobileSessions([makeSession({ id: "agy-session", agent: "agy", title: "Example", status: "stopped", resumable: true })]);
   assert.match(html, /Example/);
-  assert.match(html, /title="Agy"/);
+  assert.match(html, /mobile-session-card-provider-label[^>]*>Agy<\/span>/);
   assert.doesNotMatch(html, /Recover Example|Auto-resume/);
 });
