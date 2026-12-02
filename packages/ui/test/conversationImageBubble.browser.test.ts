@@ -57,8 +57,9 @@ test("image thumbnails retain their sizing and outgoing metadata stays beside th
           // The journal's own reload replaces its rows, so seed again once it has finished.
           const outbox=sharedOutboxClient();
           const seed=()=>outbox.rows.set('sent',{key:'sent',target:{machine:'fixture',id:'sample',incarnation:'inc'},
-            attachmentNames:{'/state/sessions/sample/attachments/stored.png':'Sent draft.png',
-              '/state/sessions/sample/attachments/second.png':'Sent over response.png','/state/sessions/sample/attachments/chart.png':'Review figure.png'},
+            attachmentNames:{'/state/sessions/sample/attachments/stored.png':{name:'Sent draft.png',createdAt:Date.now(),intentId:'first'},
+              '/state/sessions/sample/attachments/second.png':{name:'Sent over response.png',createdAt:Date.now(),intentId:'second'},
+              '/state/sessions/sample/attachments/chart.png':{name:'Review figure.png',createdAt:Date.now(),intentId:'document-image'}},
             snapshot:{items:[{id:'document-image',text:"'/state/sessions/sample/attachments/notes.txt'\\n'/state/sessions/sample/attachments/chart.png'"}]},
             submittedProofs:{'document-image':'sent-document-image'}});
           seed();outbox.ready.then(()=>{seed();outbox.changed()});
