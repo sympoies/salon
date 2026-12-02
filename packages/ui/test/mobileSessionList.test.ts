@@ -517,3 +517,10 @@ test("mobile session cards show an upload path as a short chip label", async () 
   assert.match(html, /class="mobile-session-card-prompt">\[Image shot\.png\] check it<\/span>/);
   assert.doesNotMatch(html, /\/state\/sessions/);
 });
+
+test("the session list renders an agy session with its provider label", async () => {
+  const html = await renderMobileSessions([makeSession({ id: "agy-session", agent: "agy", title: "Example", status: "stopped", resumable: true })]);
+  assert.match(html, /Example/);
+  assert.match(html, /title="Agy"/);
+  assert.doesNotMatch(html, /Recover Example|Auto-resume/);
+});

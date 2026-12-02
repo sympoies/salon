@@ -1,3 +1,4 @@
+import { isAccountProvider } from "@agent-console/shared/api";
 import { SessionWorkRefs } from "./SessionWorkRefs.tsx";
 import { IconButton } from "./IconButton.tsx";
 import { SessionModelBadge } from "./SessionModelBadge.tsx";
@@ -1216,6 +1217,7 @@ export function AutoResumeBadge({
   const nextEnabled = canCancel ? false : canEnable ? true : null;
   const sharedNow = useSharedClock(Boolean(clockActive && status?.state === "scheduled" && now === undefined));
   const effectiveNow = now ?? sharedNow;
+  if (!isAccountProvider(session.agent)) return null;
   const unavailable = !status || !status.supported || (contractUnknown && !status.enabled);
   let label = "Auto-resume unavailable";
   let statusDetail: string | null = null;

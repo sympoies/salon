@@ -15,7 +15,8 @@ export function sessionListHarnessLabel(harness: string): string {
   switch (harness) {
     case "codex": return "Codex";
     case "claude": return "Claude";
-    default: return harness;
+    case "agy": return "Agy";
+    default: return "Unknown agent";
   }
 }
 

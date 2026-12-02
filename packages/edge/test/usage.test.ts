@@ -388,3 +388,8 @@ test("normalizeProviders keeps one window per model when scoped windows carry no
   assert.deepEqual(entry!.windows.map((w) => w.scope?.model), ["Synthetic Alpha", "Synthetic Beta"]);
   assert.notEqual(entry!.windows[0]!.key, entry!.windows[1]!.key);
 });
+
+test("usage excludes unsupported providers", () => {
+  const providers = normalizeProviders({ providers: [{ provider: "agy" }, { provider: "codex" }] });
+  assert.deepEqual(providers.map(provider => provider.provider), ["codex"]);
+});

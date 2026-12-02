@@ -414,3 +414,8 @@ test("relativeEpochSeconds renders — for null and 'X ago' for a past epoch", (
   // A not-yet-past observation reads as "just now" (delegates to relativeTime).
   assert.equal(relativeEpochSeconds(NOW / 1000 + 30, NOW), "just now");
 });
+
+test("agy sessions do not offer resume commands", () => {
+  assert.equal(sessionCopyAction({ id: "s", agent: "agy", managed_resume_command_available: true,
+    provider_resume: { provider: "agy", session_id: "example" } }), null);
+});

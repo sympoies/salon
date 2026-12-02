@@ -1272,3 +1272,10 @@ test("unresponsive activity shows a quiet status", () => {
   assert.equal(activity.ripple, false);
   assert.equal(activity.attentionText, undefined);
 });
+
+test("agy does not advertise unsupported recovery", () => {
+  const session = makeSession({ agent: "agy", status: "stopped", resumable: true });
+  const activity = selectSessionActivity({ session, machineReachable: true, focused: false, nowMs: now });
+  assert.equal(activity.kind, "stopped");
+  assert.equal(activity.primaryText, "Stopped");
+});

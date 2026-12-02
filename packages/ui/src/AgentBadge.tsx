@@ -6,10 +6,11 @@ interface AgentBadgeProps {
 const AGENT_LABELS: Record<string, string> = {
   codex: "Codex",
   claude: "Claude",
+  agy: "Agy",
 };
 
 function fallbackInitial(agent: string): string {
-  return (AGENT_LABELS[agent] ?? agent).trim().slice(0, 1).toUpperCase() || "?";
+  return (Object.hasOwn(AGENT_LABELS, agent) ? AGENT_LABELS[agent]! : "?").trim().slice(0, 1).toUpperCase() || "?";
 }
 
 function AgentIcon({ agent }: AgentBadgeProps) {
@@ -39,12 +40,12 @@ function AgentIcon({ agent }: AgentBadgeProps) {
 }
 
 export function AgentBadge({ agent, decorative = false }: AgentBadgeProps) {
-  const label = (AGENT_LABELS[agent] ?? agent).trim() || "Unknown agent";
+  const label = (Object.hasOwn(AGENT_LABELS, agent) ? AGENT_LABELS[agent]! : "Unknown agent").trim() || "Unknown agent";
   const badgeClass = agent === "codex" || agent === "claude" ? agent : "unknown";
 
   if (decorative) {
     return (
-      <span className={`agent-badge ${badgeClass}`} aria-hidden="true">
+      <span className={`agent-badge ${badgeClass}`} aria-hidden="true" title={label}>
         <AgentIcon agent={agent} />
       </span>
     );

@@ -707,7 +707,7 @@ export function UsagePanel({ onExit, canResetRateLimits = false }: UsagePanelPro
   });
   // Present Claude before Codex (see orderUsageProviders); the reader payload's
   // order isn't guaranteed, so the page imposes its own.
-  const providers = orderUsageProviders(usageState.data);
+  const providers = orderUsageProviders(usageState.data).filter(entry => isAccountProvider(entry.provider));
   const selections = {
     codex: usageCardSelection("codex", defaults.codex),
     claude: usageCardSelection("claude", defaults.claude),

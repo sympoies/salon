@@ -13,15 +13,17 @@ export type SpecialKey =
   | "right"
   | "tab";
 
-export type AgentKind = "codex" | "claude";
-export const AGENT_KINDS: readonly AgentKind[] = ["codex", "claude"];
+import { ACCOUNT_PROVIDERS, isAccountProvider, type AgentProvider, type AccountProvider } from "@agent-console/shared/api";
+
+export type AgentKind = AgentProvider;
+export const AGENT_KINDS: readonly AgentKind[] = ACCOUNT_PROVIDERS;
 
 export const PROVIDER_PROMPT_CAPABILITY = "provider-prompt.v1";
 const PROVIDER_PROMPT_CAPABILITY_SCHEMA = "agent-session.attach.v1";
 const PROVIDER_PROMPT_EVENT_SCHEMA = "agent-session.attach.event.v1";
 const MAX_PROVIDER_PROMPT_TEXT_BYTES = 16_384;
 
-export type ProviderPromptProvider = "codex" | "claude";
+export type ProviderPromptProvider = AccountProvider;
 
 export interface ProviderPromptCapabilityFrame {
   readonly kind: "capability";
@@ -72,7 +74,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function provider(value: unknown): ProviderPromptProvider | null {
-  return value === "codex" || value === "claude" ? value : null;
+  return isAccountProvider(value) ? value : null;
 }
 
 function nonEmptyBoundedString(value: unknown, maxLength: number): value is string {

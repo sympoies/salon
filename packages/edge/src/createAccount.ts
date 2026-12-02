@@ -1,16 +1,16 @@
-import { normalizeAccountNickname } from "@agent-console/shared/api";
+import { ACCOUNT_PROVIDERS, isAccountProvider, normalizeAccountNickname } from "@agent-console/shared/api";
 import type { MachineConfig } from "./config.ts";
 import { aggregateSessions } from "./upstream.ts";
 
 export function accountConflict(body: Record<string, unknown>): boolean {
-  return body.account !== undefined && [body.codex_account, body.claude_account]
+  return body.account !== undefined && ACCOUNT_PROVIDERS.map(provider => body[`${provider}_account`])
     .some(value => value !== undefined && value !== body.account);
 }
 
 export function projectAccount(body: Record<string, unknown>, output: Record<string, unknown>): boolean {
   const provider = body.agent;
-  const oldKey = provider === "claude" || provider === "codex" ? `${provider}_account` : null;
-  if (["claude_account", "codex_account"].some(key => key !== oldKey && body[key] !== undefined)) return false;
+  const oldKey = isAccountProvider(provider) ? `${provider}_account` : null;
+  if (ACCOUNT_PROVIDERS.some(provider => { const key = `${provider}_account`; return key !== oldKey && body[key] !== undefined; })) return false;
   const value = body.account ?? (oldKey ? body[oldKey] : undefined);
   if (value === undefined) return true;
   const account = normalizeAccountNickname(value);
@@ -20,7 +20,7 @@ export function projectAccount(body: Record<string, unknown>, output: Record<str
 }
 
 export async function translateAccount(machine: MachineConfig, body: Record<string, unknown>): Promise<void> {
-  const key = body.agent === "claude" || body.agent === "codex" ? `${body.agent}_account` : "";
+  const key = isAccountProvider(body.agent) ? `${body.agent}_account` : "";
   if (!key || body[key] === undefined) return;
   const snapshot = await aggregateSessions([machine]);
   if (snapshot.machines[0]?.capabilities?.session_account_field === true) {

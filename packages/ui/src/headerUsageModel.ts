@@ -1,4 +1,4 @@
-import type { AccountProvider } from "@agent-console/shared/api";
+import { ACCOUNT_PROVIDERS, type AccountProvider } from "@agent-console/shared/api";
 import type { ProviderUsage, ProviderUsageReason, UsageWindow } from "./api.ts";
 import { formatResetCountdown, relativeEpochSeconds } from "./format.ts";
 
@@ -141,7 +141,7 @@ export function pickHeaderUsage(
   providers: readonly ProviderUsage[],
   defaults: Partial<Readonly<Record<AccountProvider, string | null>>> = {},
 ): ProviderUsage[] {
-  return (["claude", "codex"] as const).flatMap((provider) => {
+  return [...ACCOUNT_PROVIDERS].reverse().flatMap((provider) => {
     const entry = headerProviderEntry(providers, provider, defaults[provider] ?? null);
     return entry ? [entry] : [];
   });

@@ -1,9 +1,10 @@
+import { isAccountProvider, type AccountProvider } from "@agent-console/shared/api";
 import type { AgentKind } from "./frames.ts";
 
-export type ProviderResumeAgent = Extract<AgentKind, "codex" | "claude">;
+export type ProviderResumeAgent = AccountProvider;
 
 export function isProviderResumeAgent(agent: AgentKind): agent is ProviderResumeAgent {
-  return agent === "codex" || agent === "claude";
+  return isAccountProvider(agent);
 }
 
 export interface ParsedProviderResume {

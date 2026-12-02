@@ -1,4 +1,4 @@
-import { isAuthQuarantined } from "@agent-console/shared/api";
+import { isAccountProvider, isAuthQuarantined as hasAuthQuarantine } from "@agent-console/shared/api";
 import type { Session } from "./types.ts";
 
 /** The refusal code the daemon answers with while a session is auth quarantined. */
@@ -9,7 +9,9 @@ export const AUTH_QUARANTINE_REPLY_TEXT =
 export const AUTH_QUARANTINE_TERMINAL_TEXT =
   "This session is under authentication quarantine, so terminal input is not accepted. Re-verify the account to release it.";
 
-export { isAuthQuarantined };
+export function isAuthQuarantined(session: Session): boolean {
+  return isAccountProvider(session.agent) && hasAuthQuarantine(session);
+}
 
 /** The bound Claude account a Re-verify checks; other sessions show the cause only. */
 export function reverifyTarget(session: Session): { readonly account: string; readonly incarnation: string } | null {

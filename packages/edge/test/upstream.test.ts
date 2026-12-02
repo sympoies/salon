@@ -581,3 +581,11 @@ test("aggregateSessions passes normalized last_message only with the daemon capa
     assert.equal(out.machines[0]?.capabilities?.last_message, advertised ? true : undefined);
   }
 });
+
+test("aggregateSessions retains agy and unknown session agents", async () => {
+  globalThis.fetch = (async () => new Response(JSON.stringify({ ok: true, data: { sessions: [
+    { id: "a", agent: "agy", status: "running" }, { id: "b", agent: "unknown-provider", status: "running" },
+  ] } }), { status: 200 })) as typeof fetch;
+  const out = await aggregateSessions([m("fixture")]);
+  assert.deepEqual(out.sessions.map(session => session.agent), ["agy", "unknown-provider"]);
+});

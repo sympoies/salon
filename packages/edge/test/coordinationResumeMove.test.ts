@@ -508,3 +508,9 @@ test("concurrent submissions claim one start without replacing a foreign owner o
     assert.equal(f.store.sessionIncarnation(principalId, "target", sessionId), callerInc);
   }
 });
+
+test("resume-move rejects an agy provider", async () => {
+  const { parseResumeMoveRequest } = await import("../src/resumeMove.ts");
+  const bytes = new TextEncoder().encode(JSON.stringify({ ...request, session: { ...request.session, agent: "agy" } }));
+  assert.equal(parseResumeMoveRequest(bytes), null);
+});

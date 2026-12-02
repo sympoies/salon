@@ -651,3 +651,10 @@ test("public session records project only the frozen resume-move lineage", () =>
     { source_incarnation: "wrong" }, { provider: "unsupported" },
   ]) assert.equal(projectPublicAgentSession({ ...record, resume_move: { ...lineage, ...patch } }).resume_move, undefined);
 });
+
+test("agy is a recognized provider without account-provider capabilities", async () => {
+  const { AGENT_PROVIDERS, isAccountProvider, normalizeAgentLaunchProfiles } = await import("../src/api.ts");
+  assert.deepEqual(AGENT_PROVIDERS, ["codex", "claude", "agy"]);
+  assert.equal(isAccountProvider("agy"), false);
+  assert.equal(normalizeAgentLaunchProfiles([{ id: "agy", label: "Agy", agent: "agy" }])[0]?.agent, "agy");
+});
