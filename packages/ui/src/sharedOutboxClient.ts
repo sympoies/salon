@@ -23,7 +23,7 @@ export interface SharedClientTarget {
   /** Local display metadata and raster blobs, never sent in server admissions. */
   readonly attachments?: Readonly<Record<string, readonly OutgoingAttachment[]>>;
   /** Original filenames by stored upload path. They outlive delivery, since a Claude transcript carries no name (#784). */
-  readonly attachmentNames?: Readonly<Record<string, string>>;
+  readonly attachmentNames?: Readonly<Record<string, { readonly name: string; readonly createdAt: number; readonly intentId: string }>>;
   /** Recorded with the local intention, before any upload. Snapshots confer no ownership. */
   readonly localIntentIds?: readonly string[];
   /** Pre-ownership cached rows: preserve unresolved text without adopting new remote rows. */
@@ -36,6 +36,7 @@ export interface SharedClientTarget {
 /** How long after a reply's first attempt a user turn may still be that reply (#181). */
 const REPLY_PROOF_WINDOW_MS = 10 * 60_000;
 const MAX_ATTACHMENT_NAMES = 64;
+const ATTACHMENT_NAME_MAX_AGE_MS = 7 * 24 * 60 * 60_000;
 const emptySnapshot: SharedOutboxSnapshot = { revision: 0, items: [], compose_holds: [] };
 /** Attachment-only input is identified by its exact owned document paths and image count. */
 function attachmentReplyKey(text: string, owner: string, opaqueImages = 0): string | undefined {
@@ -50,6 +51,29 @@ function attachmentReplyKey(text: string, owner: string, opaqueImages = 0): stri
     if (images.length || remainder.match(labels)?.length !== opaqueImages || remainder.replace(labels, "").trim()) return undefined;
   } else if (remainder.trim()) return undefined;
   return JSON.stringify([documentPaths, imageCount]);
+}
+function migrateAttachmentNames(row: SharedClientTarget): SharedClientTarget {
+  const names = row.attachmentNames as Readonly<Record<string, unknown>> | undefined;
+  if (!names) return row;
+  const now = Date.now();
+  let changed = false;
+  const migrated: Record<string, { name: string; createdAt: number; intentId: string }> = {};
+  for (const [path, value] of Object.entries(names)) {
+    if (typeof value === "string") {
+      const intentId = Object.entries(row.attachments ?? {}).find(([, files]) => files.some(file => file.path === path))?.[0]
+        ?? row.snapshot.items.find(item => uploadedFilePaths(item.text, row.target.id).includes(path))?.id ?? "";
+      migrated[path] = { name: value, createdAt: now, intentId };
+      changed = true;
+    } else if (value !== null && typeof value === "object" && !Array.isArray(value)
+      && typeof (value as { name?: unknown }).name === "string"
+      && typeof (value as { createdAt?: unknown }).createdAt === "number"
+      && typeof (value as { intentId?: unknown }).intentId === "string") {
+      migrated[path] = value as { name: string; createdAt: number; intentId: string };
+    } else {
+      changed = true;
+    }
+  }
+  return changed ? { ...row, attachmentNames: migrated } : row;
 }
 function ownership(row: SharedClientTarget) {
   const localIntentIds = [...new Set([...(row.localIntentIds ?? []), ...row.admissions.map(item => item.id)])];
@@ -132,12 +156,19 @@ export class SharedOutboxClient {
     return [...this.rows.values()].filter(row => row.target.machine === session.machine && row.target.id === session.id);
   }
   /** A managed upload path identifies the sending row even when standalone History has no live session. */
-  attachmentName(session: { readonly machine: string; readonly id?: string }, path: string | undefined, turnId?: string): string | undefined {
+  attachmentName(session: { readonly machine: string; readonly id?: string; readonly session_incarnation?: string }, path: string | undefined, turnId?: string): string | undefined {
     if (path === undefined && (session.id === undefined || turnId === undefined)) return undefined;
     for (const row of this.rows.values()) {
-      if (row.target.machine !== session.machine || (session.id !== undefined && row.target.id !== session.id) || !row.attachmentNames) continue;
+      const incarnation = session.session_incarnation ?? this.currentSessions?.find(candidate =>
+        candidate.machine === row.target.machine && candidate.id === row.target.id)?.session_incarnation;
+      if (row.target.machine !== session.machine || (session.id !== undefined && row.target.id !== session.id)
+        || (incarnation && row.target.incarnation && row.target.incarnation !== incarnation) || !row.attachmentNames) continue;
+      const nameFor = (key: string) => {
+        const entry = row.attachmentNames?.[key];
+        return entry && typeof entry === "object" && Date.now() - entry.createdAt < ATTACHMENT_NAME_MAX_AGE_MS ? entry.name : undefined;
+      };
       if (path !== undefined) {
-        const name = row.attachmentNames[path];
+        const name = nameFor(path);
         if (name !== undefined) return name;
         continue;
       }
@@ -145,7 +176,7 @@ export class SharedOutboxClient {
       const replies = row.snapshot.items.filter(item => row.submittedProofs![item.id] === turnId);
       if (replies.length !== 1) continue;
       const paths = imageUploadPaths(uploadedFilePaths(replies[0]!.text, row.target.id));
-      const name = paths.length === 1 ? row.attachmentNames[paths[0]!] : undefined;
+      const name = paths.length === 1 ? nameFor(paths[0]!) : undefined;
       if (name !== undefined) return name;
     }
     return undefined;
@@ -168,7 +199,8 @@ export class SharedOutboxClient {
       if (!item || !this.canDismiss(row, item)) return row;
       dismissed = true;
       return { ...row, dismissedIds: [...(row.dismissedIds ?? []), id],
-        attachments: Object.fromEntries(Object.entries(row.attachments ?? {}).filter(([key]) => key !== id)) };
+        attachments: Object.fromEntries(Object.entries(row.attachments ?? {}).filter(([key]) => key !== id)),
+        attachmentNames: Object.fromEntries(Object.entries(row.attachmentNames ?? {}).filter(([, value]) => value.intentId !== id)) };
     });
     return dismissed;
   }
@@ -305,8 +337,16 @@ export class SharedOutboxClient {
   private async reload(): Promise<void> {
     const db = await this.db;
     const rows = await new Promise<SharedClientTarget[]>((resolve, reject) => {
-      const request = db.transaction("targets").objectStore("targets").index("namespace").getAll(this.namespace);
-      request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
+      const tx = db.transaction("targets", "readwrite"), store = tx.objectStore("targets");
+      const request = store.index("namespace").getAll(this.namespace);
+      let migrated: SharedClientTarget[] = [];
+      request.onsuccess = () => { migrated = request.result.map((row: SharedClientTarget) => {
+        const next = migrateAttachmentNames(row);
+        if (next !== row) store.put(next);
+        return next;
+      }); };
+      tx.oncomplete = () => resolve(migrated);
+      tx.onerror = tx.onabort = () => reject(tx.error);
     });
     if (!this.active()) return;
     this.rows = new Map(rows.map(row => [row.key, row])); this.changed();
@@ -325,7 +365,7 @@ export class SharedOutboxClient {
       request.onsuccess = () => {
         try {
           this.requireActive();
-          const current = request.result ?? this.initial(target);
+          const current = migrateAttachmentNames(request.result ?? this.initial(target));
           next = change({ ...current, ...ownership(current) }); store.put(next);
         }
         catch (error) { tx.abort(); reject(error); }
@@ -361,9 +401,9 @@ export class SharedOutboxClient {
     const attached = attachments.filter(file => paths.includes(file.path));
     const saved = await this.commit(target, row => {
       if (row.admissions.length >= 256) throw new Error("This device's reply queue is full. Your draft has been kept.");
-      const names = attached.flatMap(file => file.original_name ? [[file.path, file.original_name] as const] : []);
+      const names = attached.flatMap(file => file.original_name ? [[file.path, { name: file.original_name, createdAt: Date.now(), intentId: id }] as const] : []);
       return { ...row, attachments: { ...row.attachments, ...(attached.length ? { [id]: attached } : {}) },
-        attachmentNames: Object.fromEntries([...Object.entries(row.attachmentNames ?? {}), ...names].slice(-MAX_ATTACHMENT_NAMES)), localIntentIds: [...row.localIntentIds!, id],
+        attachmentNames: Object.fromEntries([...Object.entries(row.attachmentNames ?? {}).filter(([, value]) => typeof value === "object" && Date.now() - value.createdAt < ATTACHMENT_NAME_MAX_AGE_MS), ...names].slice(-MAX_ATTACHMENT_NAMES)), localIntentIds: [...row.localIntentIds!, id],
         admissions: [...row.admissions, { id, text, created_at: Date.now(), attempted: false }] };
     });
     // Once committed the intent is owned by the journal under this id. Rejecting
