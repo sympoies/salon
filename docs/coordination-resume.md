@@ -214,7 +214,11 @@ node --conditions=source packages/edge/scripts/import-owner.ts \
 ```
 
 The command refuses a missing or changed grant. Check the store afterward to confirm the
-grant is absent. Other session grants and retained history remain unchanged.
+grant is absent. Revocation removes the live session grant used for new reads and sends
+through that grant. It does not revoke provider or history grants: the principal may still
+read the transcript, resume from history, or create another session on the same provider
+conversation. An already-open terminal attachment also remains usable until disconnected.
+Full withdrawal is tracked separately in [#844](https://github.com/sympoies/salon/issues/844).
 
 [move-start]: https://github.com/sympoies/nils-cli/blob/77a6e22bd3a524716f24d81b243f95b0f8bf11f0/crates/agent-session/docs/specs/console-resume-move-v1.md
 [move-transport]: https://github.com/sympoies/nils-cli/blob/77a6e22bd3a524716f24d81b243f95b0f8bf11f0/crates/agent-session/docs/specs/console-resume-move-transport-v1.md

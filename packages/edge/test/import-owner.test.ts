@@ -434,6 +434,7 @@ test("exact session revocation checks identity and preserves unrelated grants an
   const store = new AccessStore(statePath);
   store.claimSession({ principalId: "tess", machine: "summit", sessionId: "target", incarnation: "inc-1" });
   store.claimSession({ principalId: "dana", machine: "summit", sessionId: "other", incarnation: "inc-2" });
+  store.claimProvider("tess", "summit", "codex", "provider-1");
   store.claimHistory("tess", "summit", "history", "codex", "provider-1");
   try {
     const { revokeSessionOwner } = await import("../scripts/import-owner.ts");
@@ -442,9 +443,19 @@ test("exact session revocation checks identity and preserves unrelated grants an
     assert.equal(store.ownsSession("tess", "summit", "target", "inc-1"), true);
     await assert.rejects(revokeSessionOwner(config, "dana", scope), /session ownership does not match/);
     await assert.rejects(revokeSessionOwner(config, "tess", { ...scope, expectedIncarnation: "old" }), /session ownership does not match/);
-    await revokeSessionOwner(config, "tess", scope);
+    await assert.rejects(revokeSessionOwner(config, "tess", { ...scope, machine: "other" }), /session ownership does not match/);
+    await assert.rejects(revokeSessionOwner(config, "tess", { ...scope, sessionId: "missing" }), /session ownership does not match/);
+    const cli = spawnSync(process.execPath, [new URL("../scripts/import-owner.ts", import.meta.url).pathname, ...flags], {
+      encoding: "utf8", env: { ...process.env, AGENT_CONSOLE_STATE_DB: statePath,
+        AGENT_CONSOLE_MACHINES: JSON.stringify([{ name: "summit", url: "http://localhost", token: "upstream" }]),
+        AGENT_CONSOLE_PRINCIPALS: JSON.stringify([{ id: "tess", token: "client", machines: ["summit"], permissions: [] }]),
+      },
+    });
+    assert.equal(cli.status, 0, cli.stderr);
+    assert.equal(JSON.parse(cli.stdout).data.repairMode, "apply");
     assert.equal(store.sessionGrant("summit", "target"), undefined);
     assert.equal(store.ownsSession("dana", "summit", "other", "inc-2"), true);
+    assert.equal(store.ownsProvider("tess", "summit", "codex", "provider-1"), true);
     assert.equal(store.ownsHistory("tess", "summit", "history"), true);
     await assert.rejects(revokeSessionOwner(config, "tess", scope), /session ownership does not match/);
   } finally { store.close(); }
