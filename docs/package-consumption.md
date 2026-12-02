@@ -218,10 +218,13 @@ checked-in SDK version is `0.1.120`. The publisher creates a GitHub prerelease w
 
 ### Changes retained in SDK 0.1.120
 
-Mailbox rows identify senders using available role labels or session titles and show
-full sender metadata when expanded (#829). Service board root filtering respects the
-service grant (#828). The repair confirmation can be dismissed from its backdrop
-(#831), and browser test profiles are cleaned up after use (#823).
+Mailbox rows name the sender by the extension role label, then the session title,
+then the first eight characters of the session id; the full id and machine appear
+when a row is expanded (#829). For service board callers, a hidden root now answers
+exactly like a root that does not exist (#828). The Repair confirmation closes on
+a backdrop click only while no repair is running (#831). Browser test fixtures stop
+each browser process group before deleting its profile; test code only (#823).
+No configuration field or database column is added.
 
 ### Changes retained in SDK 0.1.119
 
