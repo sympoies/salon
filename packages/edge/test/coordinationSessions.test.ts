@@ -111,7 +111,7 @@ function daemon(operatorToken: string, sessions: Array<Record<string, unknown>>)
   return { server, creates, sessions, state, history, listCalls: () => listCalls, listStarted: () => listStarted };
 }
 
-async function fixture(options: EdgeServerOptions = {}, attestedCreate = false, successionStop = false) {
+async function fixture(options: EdgeServerOptions = {}, attestedCreate = false, successionStop = false, resumeMove = false) {
   const ownerToken = "browser-tess";
   const otherMachine = "cedar";
   const dir = mkdtempSync(join(tmpdir(), "owned-create-test-"));
@@ -132,6 +132,7 @@ async function fixture(options: EdgeServerOptions = {}, attestedCreate = false, 
     openAccess: false, multiUser: true, accessDbPath: db,
     ...(attestedCreate ? { attestedCreateEnabled: true } : {}),
     ...(successionStop ? { successionStopEnabled: true } : {}),
+    ...(resumeMove ? { resumeMove: true } : {}),
     principals: [
       { id: "tess", token: ownerToken, machines: ["summit", otherMachine], permissions: [] },
       { id: "dana", token: "browser-dana", machines: ["summit", "maple"], permissions: [] },
@@ -162,7 +163,7 @@ async function fixture(options: EdgeServerOptions = {}, attestedCreate = false, 
 }
 
 test("coordination routes reject missing and duplicate relay authorization before parsing", async () => {
-  const f = await fixture({}, true, true);
+  const f = await fixture({}, true, true, true);
   try {
     const routes = [
       ["POST", "/api/coordination/sessions/v1"],
@@ -173,16 +174,18 @@ test("coordination routes reject missing and duplicate relay authorization befor
     ];
     for (const [method, path] of routes) {
       for (const headers of [[], ["Authorization", "Bearer source-relay", "authorization", "Bearer source-relay"]]) {
-        const status = await new Promise<number>((resolve, reject) => {
+        const result = await new Promise<{ status: number; body: string }>((resolve, reject) => {
           const req = request(`${f.base}${path}`, { method, headers: [...headers, "Host", "localhost", "Content-Length", "1"] }, res => {
-            res.resume();
-            res.on("end", () => { resolve(res.statusCode!); req.destroy(); });
+            const chunks: Buffer[] = [];
+            res.on("data", chunk => chunks.push(chunk));
+            res.on("end", () => { resolve({ status: res.statusCode!, body: Buffer.concat(chunks).toString() }); req.destroy(); });
           });
           req.on("error", reject);
           req.setTimeout(2000, () => req.destroy(new Error("response waited for request body")));
           req.flushHeaders();
         });
-        assert.equal(status, 401, `${method} ${path} with ${headers.length / 2} authorization headers`);
+        assert.equal(result.status, 401, `${method} ${path} with ${headers.length / 2} authorization headers`);
+        if (path === "/api/coordination/resume-move/v1") assert.equal(JSON.parse(result.body).error.code, "resume-move-unavailable");
       }
     }
   } finally { await f.cleanup(); }
