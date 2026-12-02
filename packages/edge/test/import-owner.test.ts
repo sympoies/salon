@@ -547,6 +547,11 @@ test("operator repair claims one unowned running session and audits only success
       { id: "pending", status: "running", session_incarnation: "inc-pending" },
       { id: "stopped", status: "stopped", session_incarnation: "inc-stopped" },
       { id: "conflict", status: "running", session_incarnation: "inc-conflict", provider_resume: { provider: "codex", session_id: "provider-owned" } },
+      { id: "attested", status: "running", session_incarnation: "inc-attested" },
+      { id: "move-example", status: "running", session_incarnation: "inc-move" },
+      { id: "audit-fail", status: "running", session_incarnation: "inc-audit" },
+      { id: "same-attested", status: "running", session_incarnation: "inc-same" },
+      { id: "move-same", status: "running", session_incarnation: "inc-same-move" },
     ] } }));
   });
   const address = await listenOnLoopback(daemon);
@@ -562,21 +567,44 @@ test("operator repair claims one unowned running session and audits only success
   const { DatabaseSync } = await import("node:sqlite");
   const db = new DatabaseSync(statePath);
   try {
+    db.prepare(`INSERT INTO attested_create_fence (machine, session_id, operation_id, origin_machine, caller_id, caller_incarnation, owner, digest, created_epoch)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run("summit", "attested", "attested-op", "summit", "caller", "caller-inc", "dana", "digest", Math.floor(Date.now() / 1000) - 90000);
+    db.prepare(`INSERT INTO attested_create_fence (machine, session_id, operation_id, origin_machine, caller_id, caller_incarnation, owner, digest, created_epoch)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run("summit", "same-attested", "same-op", "summit", "caller", "caller-inc", "tess", "digest", Math.floor(Date.now() / 1000));
+    db.prepare(`INSERT INTO resume_move_receipt (machine, move_id, signer, owner, digest, proof_expires_at)
+      VALUES (?, ?, ?, ?, ?, ?)`)
+      .run("summit", "example", "signer", "dana", "digest", null);
+    db.prepare(`INSERT INTO resume_move_receipt (machine, move_id, signer, owner, digest, proof_expires_at)
+      VALUES (?, ?, ?, ?, ?, ?)`)
+      .run("summit", "same", "signer", "tess", "digest", Math.floor(Date.now() / 1000) + 60);
     const { repairUnownedSession } = await import("../scripts/import-owner.ts");
     const scope = { machine: "summit", sessionId: "orphan", expectedIncarnation: "inc-1", operator: "operator-1" };
     await repairUnownedSession(config, "tess", { ...scope, checkOnly: true });
     assert.equal(store.sessionGrant("summit", "orphan"), undefined);
     assert.equal(db.prepare("SELECT count(*) AS n FROM ownership_repair_audit").get()?.n, 0);
+    await repairUnownedSession(config, "tess", { ...scope, sessionId: "same-attested", expectedIncarnation: "inc-same", checkOnly: true });
+    await repairUnownedSession(config, "tess", { ...scope, sessionId: "move-same", expectedIncarnation: "inc-same-move", checkOnly: true });
     for (const invalid of [
       { ...scope, sessionId: "owned", expectedIncarnation: "inc-owned" },
       { ...scope, sessionId: "pending", expectedIncarnation: "inc-pending" },
       { ...scope, sessionId: "conflict", expectedIncarnation: "inc-conflict" },
+      { ...scope, sessionId: "attested", expectedIncarnation: "inc-attested" },
+      { ...scope, sessionId: "move-example", expectedIncarnation: "inc-move" },
       { ...scope, sessionId: "stopped", expectedIncarnation: "inc-stopped" },
       { ...scope, expectedIncarnation: "stale" }, { ...scope, sessionId: "missing" },
       { ...scope, machine: "missing" }, { ...scope, operator: "bad\noperator" },
     ]) await assert.rejects(repairUnownedSession(config, "tess", invalid));
     assert.equal(db.prepare("SELECT count(*) AS n FROM ownership_repair_audit").get()?.n, 0);
     assert.equal(store.sessionGrant("summit", "conflict"), undefined);
+    assert.equal(store.sessionGrant("summit", "attested"), undefined);
+    assert.equal(store.sessionGrant("summit", "move-example"), undefined);
+    db.exec("CREATE TRIGGER fail_repair_audit BEFORE INSERT ON ownership_repair_audit BEGIN SELECT RAISE(ABORT, 'audit refused'); END");
+    await assert.rejects(repairUnownedSession(config, "tess", { ...scope, sessionId: "audit-fail", expectedIncarnation: "inc-audit" }));
+    assert.equal(store.sessionGrant("summit", "audit-fail"), undefined);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM ownership_repair_audit").get()?.n, 0);
+    db.exec("DROP TRIGGER fail_repair_audit");
     await repairUnownedSession(config, "tess", scope);
     assert.equal(store.ownsSession("tess", "summit", "orphan", "inc-1"), true);
     const rows = db.prepare("SELECT operator_id, principal_id, machine, session_id, old_incarnation, new_incarnation, result FROM ownership_repair_audit").all();

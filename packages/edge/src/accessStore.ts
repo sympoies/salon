@@ -1031,7 +1031,11 @@ export class AccessStore {
         const session = input.sessions[0];
         if (!session || input.sessions.length !== 1 || this.sessionGrant(session.machine, session.sessionId)
           || this.#db.prepare("SELECT 1 FROM pending_session_claim WHERE machine = ? AND session_id = ? AND expires_at > ?")
-            .get(session.machine, session.sessionId, Date.now())) {
+            .get(session.machine, session.sessionId, Date.now())
+          || this.#db.prepare("SELECT 1 FROM attested_create_fence WHERE machine = ? AND session_id = ? AND owner != ? AND outcome IS NULL")
+            .get(session.machine, session.sessionId, input.principalId)
+          || this.#db.prepare("SELECT 1 FROM resume_move_receipt WHERE machine = ? AND 'move-' || move_id = ? AND owner != ? AND outcome IS NULL")
+            .get(session.machine, session.sessionId, input.principalId)) {
           throw new Error("session is already owned or has pending intent");
         }
       }
