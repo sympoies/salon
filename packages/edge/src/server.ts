@@ -1306,9 +1306,8 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           const target: OutboxTarget = { principalId: _principal.id, machine: machine.name, sessionId, incarnation };
           assertRequestAuthorized();
           if (!outboxAccess(target, "dispatch")) throw new OutboxError("outbox-authorization-changed", 403);
-          const grant = accessStore?.sessionGrant(machine.name, sessionId);
           const privileged = !config.multiUser || isRootPrincipal(_principal)
-            || (grant?.principalId === _principal.id && grant.incarnation === incarnation);
+            || Boolean(accessStore?.ownsSession(_principal.id, machine.name, sessionId, incarnation));
           if (method === "GET") {
             const blockers = outboxStore.queueBlockers(target).map(blocker => ({ id: blocker.id, since: blocker.since,
               revision: blocker.item.revision, own: blocker.target.principalId === _principal.id,
