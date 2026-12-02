@@ -15,12 +15,13 @@ export function MailboxEventRow({ event, body, time, resolveSenderTitle }: { rea
     <details className="mailbox-event-disclosure" open={loadMailboxRowsExpanded()}>
       <summary aria-label={label} title={label}>
         <span className="session-notice-label">Mailbox</span>
-        <span className="mailbox-event-from">{shown} · {sender.machine}</span>
+        <span className="mailbox-event-from">{shown}</span>
         {event.category !== "uncategorized" && <span className={`mailbox-event-category is-${event.category}`}>{event.category}</span>}
         {event.state === "acknowledged" && <span className="mailbox-event-state" aria-hidden="true">✓</span>}
         {time}
       </summary>
       <div className="mailbox-event-body">
+        <div className="mailbox-event-metadata">{id} · {sender.machine}</div>
         {/* A body that began with a notice marker arrives behind one LF; it is shown as plain text, never as a nested notice. */}
         {event.body_prefix === "lf" ? <pre className="mailbox-event-plain">{body.startsWith("\n") ? body.slice(1) : body}</pre>
           : body.trim() ? <MessageMarkdown text={body} /> : <p>Message body unavailable</p>}

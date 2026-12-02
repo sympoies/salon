@@ -546,6 +546,12 @@
 .mailbox-event-category.is-decision { color: var(--accent); }
 .mailbox-event-state, .mailbox-event time, .mailbox-event .session-notice-label { flex: none; }
 
+.mailbox-event-metadata {
+  color: var(--conversation-meta);
+  font-size: 0.85em;
+  margin-bottom: var(--space-xs);
+}
+
 .mailbox-event-plain {
   margin: 0;
   white-space: pre-wrap;

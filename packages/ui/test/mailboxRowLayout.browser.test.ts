@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { hasHeadlessChrome, measureUiMarkup } from "./support/browserLayout.ts";
 
 test("mailbox sender truncates before other row details at 390px", { skip: !hasHeadlessChrome() }, () => {
-  const markup = `<div class="session-notice mailbox-event"><details class="mailbox-event-disclosure"><summary><span class="session-notice-label">Mailbox</span><span class="mailbox-event-from">A very long sender title that must be truncated · machine-a</span><span class="mailbox-event-category is-blocker">blocker</span><span class="mailbox-event-state">✓</span><time>12:34</time></summary></details></div>`;
+  const markup = `<div class="session-notice mailbox-event"><details class="mailbox-event-disclosure"><summary><span class="session-notice-label">Mailbox</span><span class="mailbox-event-from">A very long sender title that must be truncated</span><span class="mailbox-event-category is-blocker">blocker</span><span class="mailbox-event-state">✓</span><time>12:34</time></summary></details></div>`;
   const result = measureUiMarkup<{ oneLine: boolean; truncated: boolean; within: boolean }>(markup, 390, `
     const summary = document.querySelector('summary'); const sender = document.querySelector('.mailbox-event-from');
     const children = [...summary.children];

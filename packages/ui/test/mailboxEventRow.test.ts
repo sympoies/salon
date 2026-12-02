@@ -54,7 +54,8 @@ test("a mailbox read event is a boxless row at its timeline position with sender
   assertNoElement(row, ".history-bubble");
   const summary = row.querySelector("summary")!;
   assert.match(summary.textContent ?? "", /sender-1/);
-  assert.match(summary.textContent ?? "", /machine-a/);
+  assert.doesNotMatch(summary.textContent ?? "", /machine-a/);
+  assert.match(row.querySelector(".mailbox-event-body")?.textContent ?? "", /sender-1 · machine-a/);
   assert.match(summary.textContent ?? "", /handoff/);
   assert.ok(summary.querySelector("time"), "the event time is shown");
   assert.match(summary.getAttribute("aria-label") ?? "", /Read/);
@@ -141,6 +142,8 @@ test("sender titles are resolved per machine and full details remain accessible"
     const { container } = await mount(timeline({ text: eventText("Body"), mailbox: mailbox({ sender, category: "uncategorized" }) }), undefined, resolve);
     const summary = container.querySelector("summary")!;
     assert.match(summary.querySelector(".mailbox-event-from")!.textContent ?? "", new RegExp(visible));
+    assert.ok(!summary.textContent?.includes(sender.machine));
+    assert.ok(container.querySelector(".mailbox-event-body")?.textContent?.includes(`${sender.kind === "session" ? sender.session_id : sender.service_id} · ${sender.machine}`));
     const label = summary.getAttribute("aria-label") ?? "";
     assert.ok(label.includes(sender.kind === "session" ? sender.session_id : sender.service_id));
     assert.ok(label.includes(sender.machine));
