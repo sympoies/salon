@@ -4,7 +4,7 @@ import {normalizeSessionRole} from "@agent-console/shared/lineage";
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { OUTSIDE_COORDINATOR_TREE, type AccessStore, type SessionStartMark, type ResumeMoveReceiptKey } from "./accessStore.ts";
-import { bearerToken, timingSafeEqualStr } from "./auth.ts";
+import { singleBearerToken, timingSafeEqualStr } from "./auth.ts";
 import type { ConsoleStartServiceConfig, CoordinationRelayConfig, CrossOwnerMessagingRule, EdgeConfig, MachineConfig, MessagingSelector, PrincipalConfig, ServiceCapability } from "./config.ts";
 import { readJsonBody, readRawBody, sendJson } from "./http.ts";
 import { handleInboxRequest, readInboxJson } from "./companionInbox.ts";
@@ -586,12 +586,7 @@ export function assertResumeOwnership(store: AccessStore, principal: PrincipalCo
 }
 
 function relayForRequest(config: EdgeConfig, req: IncomingMessage) {
-  let authorizationCount = 0;
-  for (let i = 0; i < req.rawHeaders.length; i += 2) {
-    if (req.rawHeaders[i]!.toLowerCase() === "authorization") authorizationCount++;
-  }
-  if (authorizationCount !== 1) return undefined;
-  const token = bearerToken(req.headers.authorization);
+  const token = singleBearerToken(req);
   return token ? config.coordinationRelays?.find(relay => timingSafeEqualStr(relay.token, token)) : undefined;
 }
 

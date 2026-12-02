@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { AccessStore, SuccessionStopGrant, SuccessionStopIdentity } from "./accessStore.ts";
-import { bearerToken, timingSafeEqualStr } from "./auth.ts";
+import { singleBearerToken, timingSafeEqualStr } from "./auth.ts";
 import type { CoordinationRelayConfig, EdgeConfig, MachineConfig, PrincipalConfig } from "./config.ts";
 import { readRawBody } from "./http.ts";
 import { OutboxError, type OutboxStore, type OutboxTarget, type StopBinding, type StopOperation, type UnresolvedStop } from "./outboxStore.ts";
@@ -123,8 +123,8 @@ function secureDestination(machine: MachineConfig): boolean {
 // ---- grant issue and revoke -------------------------------------------------------------
 
 function issuerAuthorized(config: EdgeConfig, req: IncomingMessage): boolean {
-  const token = bearerToken(req.headers.authorization);
-  return !!config.successionStopIssuerToken && !!token && headerCount(req, "authorization") === 1 && timingSafeEqualStr(config.successionStopIssuerToken, token);
+  const token = singleBearerToken(req);
+  return !!config.successionStopIssuerToken && !!token && timingSafeEqualStr(config.successionStopIssuerToken, token);
 }
 
 export async function handleSuccessionStopGrant(ctx: SuccessionStopContext, req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {

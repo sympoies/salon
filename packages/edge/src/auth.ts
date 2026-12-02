@@ -1,3 +1,4 @@
+import type { IncomingMessage } from "node:http";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
 import { mkdirSync } from "node:fs";
@@ -25,6 +26,12 @@ export function bearerToken(header: string | undefined): string | undefined {
   }
   const m = /^Bearer[ \t]+(.+)$/i.exec(header.trim());
   return m ? m[1]!.trim() : undefined;
+}
+
+// Require exactly one wire-level Authorization header before parsing the bearer.
+export function singleBearerToken(req: IncomingMessage): string | undefined {
+  const count = req.rawHeaders.filter((name, index) => index % 2 === 0 && name.toLowerCase() === "authorization").length;
+  return count === 1 ? bearerToken(req.headers.authorization) : undefined;
 }
 
 // Extract the client token from a Sec-WebSocket-Protocol list (comma-separated),
