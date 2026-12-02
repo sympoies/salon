@@ -529,3 +529,58 @@ test("deleted ownership cleanup reports counts and preserves every present sessi
     assert.equal(store.ownsSession("tess", "summit", "racing", "new-inc"), true);
   } finally { store.close(); closeServers(daemon); }
 });
+
+test("operator repair claims one unowned running session and audits only successful apply", async () => {
+  const flags = ["--principal", "tess", "--machine", "summit", "--repair-unowned", "orphan", "--expected-incarnation", "inc-1", "--operator", "operator-1"];
+  let parsed: ReturnType<typeof parseImportArgs> | undefined;
+  assert.doesNotThrow(() => { parsed = parseImportArgs([...flags, "--check"]); });
+  assert.deepEqual(parsed, { principalId: "tess", unownedRepair: { machine: "summit", sessionId: "orphan", expectedIncarnation: "inc-1", operator: "operator-1", checkOnly: true } });
+  for (const operator of ["", " ", "bad\nvalue", "x".repeat(65)]) {
+    assert.throws(() => parseImportArgs([...flags.slice(0, -1), operator]));
+  }
+  assert.throws(() => parseImportArgs(flags.slice(0, -2)));
+  const daemon = createServer((_req, res) => {
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ ok: true, data: { sessions: [
+      { id: "orphan", status: "running", session_incarnation: "inc-1" },
+      { id: "owned", status: "running", session_incarnation: "inc-owned" },
+      { id: "pending", status: "running", session_incarnation: "inc-pending" },
+      { id: "stopped", status: "stopped", session_incarnation: "inc-stopped" },
+      { id: "conflict", status: "running", session_incarnation: "inc-conflict", provider_resume: { provider: "codex", session_id: "provider-owned" } },
+    ] } }));
+  });
+  const address = await listenOnLoopback(daemon);
+  const statePath = join(tempRoot, "operator-repair.sqlite");
+  const config = makeEdgeConfig({ openAccess: false, multiUser: true, accessDbPath: statePath,
+    machines: [{ name: "summit", url: address.base, token: "upstream" }],
+    principals: [{ id: "tess", token: "client", machines: ["summit"], permissions: [] }],
+  });
+  const store = new AccessStore(statePath);
+  store.claimSession({ principalId: "tess", machine: "summit", sessionId: "owned", incarnation: "inc-owned" });
+  store.claimProvider("dana", "summit", "codex", "provider-owned");
+  store.savePendingSessionClaim({ machine: "summit", sessionId: "pending", principalId: "tess", parentMachine: "summit", parentId: "parent", parentIncarnation: "parent-inc", operationId: "operation", startMark: {}, expiresAt: Date.now() + 60_000 });
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(statePath);
+  try {
+    const { repairUnownedSession } = await import("../scripts/import-owner.ts");
+    const scope = { machine: "summit", sessionId: "orphan", expectedIncarnation: "inc-1", operator: "operator-1" };
+    await repairUnownedSession(config, "tess", { ...scope, checkOnly: true });
+    assert.equal(store.sessionGrant("summit", "orphan"), undefined);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM ownership_repair_audit").get()?.n, 0);
+    for (const invalid of [
+      { ...scope, sessionId: "owned", expectedIncarnation: "inc-owned" },
+      { ...scope, sessionId: "pending", expectedIncarnation: "inc-pending" },
+      { ...scope, sessionId: "conflict", expectedIncarnation: "inc-conflict" },
+      { ...scope, sessionId: "stopped", expectedIncarnation: "inc-stopped" },
+      { ...scope, expectedIncarnation: "stale" }, { ...scope, sessionId: "missing" },
+      { ...scope, machine: "missing" }, { ...scope, operator: "bad\noperator" },
+    ]) await assert.rejects(repairUnownedSession(config, "tess", invalid));
+    assert.equal(db.prepare("SELECT count(*) AS n FROM ownership_repair_audit").get()?.n, 0);
+    assert.equal(store.sessionGrant("summit", "conflict"), undefined);
+    await repairUnownedSession(config, "tess", scope);
+    assert.equal(store.ownsSession("tess", "summit", "orphan", "inc-1"), true);
+    const rows = db.prepare("SELECT operator_id, principal_id, machine, session_id, old_incarnation, new_incarnation, result FROM ownership_repair_audit").all();
+    assert.equal(rows.length, 1);
+    assert.deepEqual({ ...rows[0] }, { operator_id: "operator-1", principal_id: "tess", machine: "summit", session_id: "orphan", old_incarnation: null, new_incarnation: "inc-1", result: "claimed" });
+  } finally { db.close(); store.close(); closeServers(daemon); }
+});
