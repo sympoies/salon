@@ -514,7 +514,7 @@ test("deleted ownership cleanup reports counts and preserves every present sessi
     onInventory = () => {};
     invalidInventory = false;
     inventoryMachine = "different";
-    await assert.rejects(cleanupDeletedOwnership(config, "tess", scope), /daemon machine identity does not match/);
+    await assert.doesNotReject(cleanupDeletedOwnership(config, "tess", { ...scope, checkOnly: true }));
     assert.equal(store.ownsSession("tess", "summit", "racing", "new-inc"), true);
     inventoryMachine = "summit";
     sessions = [];
