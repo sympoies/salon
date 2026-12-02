@@ -161,9 +161,8 @@ export class OutboxStore {
         }
         if (!columns.some(column => column.name === "queue_position")) {
           this.#db.exec("ALTER TABLE outbox_items ADD COLUMN queue_position INTEGER NOT NULL DEFAULT 0");
+          this.#db.exec("UPDATE outbox_items SET queue_position=sequence");
         }
-        // An older edge can insert rows after a rollback; assign only its new rows.
-        this.#db.exec("UPDATE outbox_items SET queue_position=sequence WHERE queue_position=0");
         if (!columns.some(column => column.name === "native_handoff")) {
           this.#db.exec("ALTER TABLE outbox_items ADD COLUMN native_handoff INTEGER NOT NULL DEFAULT 0");
         }
@@ -255,7 +254,7 @@ export class OutboxStore {
     this.#db.prepare("UPDATE outbox_targets SET revision=revision+1 WHERE scope=?").run(key(target));
   }
   #queueRevision(target: OutboxTarget): number {
-    // Existing target revisions also advance if an older edge writes after rollback.
+    // The queue revision covers all principal views of this session incarnation.
     const row = this.#db.prepare(`SELECT COALESCE(SUM(revision),0) AS revision FROM outbox_targets
       WHERE json_extract(target,'$.machine')=? AND json_extract(target,'$.sessionId')=?
         AND json_extract(target,'$.incarnation')=?`).get(target.machine, target.sessionId, target.incarnation) as { revision: number };
@@ -431,9 +430,9 @@ export class OutboxStore {
     const now = Date.now();
     const value: SharedOutboxItem = { id, text, session_incarnation: target.incarnation, state: "queued", revision: 1,
       created_at: now, updated_at: now, request_id: null, receipt: null, edit_hold: null, error_code: null };
-    this.#db.prepare("INSERT INTO outbox_items(scope,id,admission_hash,credential_generation,next_attempt_at,intent_json,native_handoff,device_id) VALUES(?,?,?,?,?,?,1,?)")
+    this.#db.prepare(`INSERT INTO outbox_items(scope,id,admission_hash,credential_generation,next_attempt_at,intent_json,native_handoff,device_id,queue_position)
+      VALUES(?,?,?,?,?,?,1,?,(SELECT COALESCE(MAX(sequence),0)+1 FROM outbox_items))`)
       .run(key(target), id, fingerprint(text), credentialGeneration, 0, JSON.stringify(value), deviceId);
-    this.#db.prepare("UPDATE outbox_items SET queue_position=sequence WHERE scope=? AND id=?").run(key(target), id);
     this.#bump(target); return { created: true, item: value };
   }
   actOnRefused(target: OutboxTarget, id: string, action: RefusedOutboxAction, credentialGeneration?: string, deviceId: string | null = null): SharedOutboxItem {
