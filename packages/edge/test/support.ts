@@ -72,3 +72,23 @@ export function closeServers(...servers: NetServer[]): void {
     server.close();
   }
 }
+
+// Wait for the handler to finish its response, even if the client disconnects first.
+export function responseEnded(server: HttpServer, path: string): Promise<void> {
+  return new Promise(resolve => {
+    server.prependListener("request", function observe(req, res) {
+      if (req.url !== path) return;
+      server.removeListener("request", observe);
+      const wrap = (next: typeof res.end): typeof res.end => function (...args: Parameters<typeof res.end>) {
+        try { return Reflect.apply(next, res, args); }
+        finally { resolve(); }
+      } as typeof res.end;
+      let end = wrap(res.end);
+      Object.defineProperty(res, "end", {
+        configurable: true,
+        get: () => end,
+        set(next: typeof res.end) { end = wrap(next); },
+      });
+    });
+  });
+}

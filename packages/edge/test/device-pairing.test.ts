@@ -11,7 +11,7 @@ import { AccessStore } from "../src/accessStore.ts";
 import { loadConfig } from "../src/config.ts";
 import { DeviceCredentialStore, credentialHash } from "../src/deviceCredentials.ts";
 import { createEdgeServer, type EdgeServerOptions } from "../src/server.ts";
-import { cookieFrom, listenOnLoopback, loginCookie } from "./support.ts";
+import { cookieFrom, listenOnLoopback, loginCookie, responseEnded } from "./support.ts";
 
 const DAY = 86_400_000;
 type Data = Record<string, any>;
@@ -66,7 +66,7 @@ async function fixture(multiUser = false, daemon?: string, options: EdgeServerOp
     assert.equal(result.status, 200);
     return { pair, bound, result, token: result.body.data.credential as string, id: result.body.data.id as string };
   };
-  return { get base() { return base; }, path, cookie, call, create, claim, approve, issue,
+  return { get base() { return base; }, get edge() { return edge; }, path, cookie, call, create, claim, approve, issue,
     async restart(main = "primary-fixture") {
       edge.closeAllConnections(); await new Promise<void>(resolve => edge.close(() => resolve()));
       edge = createEdgeServer({ ...config,
@@ -340,19 +340,25 @@ for (const target of ["layout", "extension"]) test(`revoking an authenticated sl
       await ctx.readJsonBody(); effects++; ctx.sendJson(200, { ok: true });
     }, }] }] });
   const db = new DatabaseSync(f.path);
+  let finish: (() => void) | undefined;
+  let result: Promise<void> | undefined;
+  let handled: Promise<void> | undefined;
   try {
     const { token, id } = await f.issue();
     const previous = (db.prepare("SELECT last_used FROM device_credentials WHERE id=?").get(id) as { last_used: number }).last_used;
     f.advance(1);
     const body = JSON.stringify({ order: ["fixture/session"], base_revision: 0 });
-    let finish!: () => void;
-    const result = new Promise<void>((resolve, reject) => {
-      const req = httpRequest(`${f.base}/api/${target === "layout" ? "layout" : "ext/fixture/write"}`, { method: "PUT", headers: {
+    const route = `/api/${target === "layout" ? "layout" : "ext/fixture/write"}`;
+    handled = responseEnded(f.edge, route);
+    result = new Promise<void>((resolve, reject) => {
+      const req = httpRequest(`${f.base}${route}`, { method: "PUT", headers: {
         authorization: `Bearer ${token}`, "content-type": "application/json", "content-length": Buffer.byteLength(body),
       } }, res => { res.resume(); res.on("end", resolve); res.on("error", resolve); });
       req.on("error", error => { if ((error as NodeJS.ErrnoException).code === "ECONNRESET") resolve(); else reject(error); });
       req.write(body.slice(0, 1)); finish = () => req.end(body.slice(1));
     });
+    // Attach a rejection handler immediately, including while revocation is pending.
+    void result.catch(() => {});
     // last_used is a real authentication barrier, before the unfinished body can be parsed.
     const deadline = Date.now() + 2000;
     while ((db.prepare("SELECT last_used FROM device_credentials WHERE id=?").get(id) as { last_used: number }).last_used === previous) {
@@ -360,12 +366,17 @@ for (const target of ["layout", "extension"]) test(`revoking an authenticated sl
       await new Promise(resolve => setTimeout(resolve, 5));
     }
     assert.equal((await f.call(`devices/${id}`, undefined, { cookie: f.cookie }, "DELETE")).status, 200);
-    finish(); await result;
+    finish?.(); finish = undefined; await result; await handled;
     assert.equal(effects, 0, "extension must not commit after its credential is revoked");
     const layout = new AccessStore(f.path);
     try { assert.equal(layout.readLayout("primary").revision, 0, "layout must not commit after revocation"); }
     finally { layout.close(); }
-  } finally { db.close(); await f.close(); }
+  } finally {
+    finish?.();
+    await result?.catch(() => {});
+    await handled;
+    db.close(); await f.close();
+  }
 });
 
 test("extension authorization can fence a side effect after its own asynchronous work", async () => {
