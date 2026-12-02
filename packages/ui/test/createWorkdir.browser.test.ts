@@ -1,11 +1,12 @@
 import { strict as assert } from "node:assert";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { build } from "vite";
 import react from "@vitejs/plugin-react";
+import { stopBrowser } from "./support/browserProfile.ts";
 import { hasHeadlessChrome } from "./support/browserLayout.ts";
 
 const explanation = "Review folder trust for /work/example before retrying.";
@@ -49,7 +50,7 @@ test("New session preserves typed directories and shows startup refusals at phon
   const temp = mkdtempSync(join(tmpdir(), "salon-create-workdir-"));
   const browser = spawn(process.env.CHROME_BIN ?? "google-chrome", [
     "--headless", "--disable-gpu", "--no-sandbox", "--hide-scrollbars", "--remote-debugging-port=0", `--user-data-dir=${temp}`, "about:blank",
-  ], { stdio: ["ignore", "ignore", "pipe"] });
+  ], { stdio: ["ignore", "ignore", "pipe"], detached: process.platform !== "win32" });
   let socket: WebSocket | undefined;
   const results: Array<{ width: number; cwd?: string; error: string; relativeError: string; relativeDisabled: boolean; count: number; overflow: number }> = [];
   try {
@@ -121,12 +122,7 @@ test("New session preserves typed directories and shows startup refusals at phon
     }
   } finally {
     socket?.close();
-    if (browser.exitCode === null && browser.signalCode === null) {
-      const exited = new Promise<void>(resolve => browser.once("exit", () => resolve()));
-      browser.kill();
-      await exited;
-    }
-    rmSync(temp, { recursive: true, force: true });
+    await stopBrowser(browser, temp, true);
   }
   for (const result of results) {
     await t.test(`${result.width}px dialog`, () => {

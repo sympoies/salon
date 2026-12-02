@@ -1,10 +1,11 @@
 import { strict as assert } from "node:assert";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { build } from "vite";
 import react from "@vitejs/plugin-react";
+import { stopBrowser } from "./support/browserProfile.ts";
 import { hasHeadlessChrome } from "./support/browserLayout.ts";
 
 test("composer attachments preserve the delivered text and restore as chips", async t => {
@@ -63,7 +64,7 @@ test("composer attachments preserve the delivered text and restore as chips", as
   const browser = spawn(process.env.CHROME_BIN ?? "google-chrome", [
     "--headless", "--disable-gpu", "--no-sandbox", "--remote-debugging-port=0",
     `--user-data-dir=${dir}/profile`, "about:blank",
-  ], { stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, TMPDIR: "/tmp" } });
+  ], { stdio: ["ignore", "ignore", "pipe"], detached: process.platform !== "win32", env: { ...process.env, TMPDIR: "/tmp" } });
   let socket: WebSocket | undefined;
   try {
     const endpoint = await new Promise<string>((resolve, reject) => {
@@ -153,10 +154,6 @@ test("composer attachments preserve the delivered text and restore as chips", as
 
   } finally {
     socket?.close();
-    if (browser.exitCode === null && browser.signalCode === null) {
-      const exited = new Promise<void>(resolve => browser.once("exit", () => resolve()));
-      browser.kill("SIGKILL"); await exited;
-    }
-    rmSync(dir, { recursive: true, force: true });
+    await stopBrowser(browser, dir, true);
   }
 });

@@ -1,11 +1,12 @@
 import { strict as assert } from "node:assert";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { build } from "vite";
+import { stopBrowser } from "./support/browserProfile.ts";
 import { hasHeadlessChrome } from "./support/browserLayout.ts";
 
 // Real xterm in a real browser: programs set only a background (ESC[40m..ESC[107m)
@@ -58,7 +59,7 @@ test("Paper terminal text stays readable on every ANSI background cell and on re
   const xtermCss = readFileSync(new URL("../node_modules/@xterm/xterm/css/xterm.css", import.meta.url), "utf8");
   const temp = mkdtempSync(join(tmpdir(), "terminal-paper-contrast-"));
   const chrome = spawn(process.env.CHROME_BIN ?? "google-chrome", ["--headless", "--disable-gpu", "--no-sandbox", "--no-first-run",
-    "--remote-debugging-port=0", `--user-data-dir=${join(temp, "profile")}`, "about:blank"], { stdio: ["ignore", "ignore", "pipe"], env: { ...process.env, TMPDIR: "/tmp" } });
+    "--remote-debugging-port=0", `--user-data-dir=${join(temp, "profile")}`, "about:blank"], { stdio: ["ignore", "ignore", "pipe"], detached: process.platform !== "win32", env: { ...process.env, TMPDIR: "/tmp" } });
   let socket: WebSocket | undefined;
   try {
     const file = join(temp, "fixture.html");
@@ -103,7 +104,6 @@ test("Paper terminal text stays readable on every ANSI background cell and on re
     }
   } finally {
     socket?.close();
-    if (chrome.exitCode === null && chrome.signalCode === null) { const exited = once(chrome, "exit"); chrome.kill("SIGTERM"); await exited; }
-    rmSync(temp, { recursive: true, force: true });
+    await stopBrowser(chrome, temp, true);
   }
 });
