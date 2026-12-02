@@ -2042,6 +2042,29 @@ test("#788 migrates stored names and retains standalone history without a live i
   } finally { restored?.close(); await h.close(); }
 });
 
+for (const [label, bad] of [["mixed legacy and null", null], ["current and null", null], ["partial object", { name: { unexpected: true }, createdAt: 1 }]] as const) {
+  test(`#788 malformed stored names: ${label}`, async t => {
+    for (const action of ["lookup", "enqueue", "dismiss"] as const) await t.test(action, async () => {
+      const factory = new IDBFactory(), h = await fixture(factory, false);
+      let restored: InstanceType<typeof h.module.SharedOutboxClient> | undefined;
+      try {
+        const validPath = stored("valid.png"), badPath = stored("bad.png"), id = "unknown-reply";
+        const valid = label === "mixed legacy and null" ? "Valid.png" : { name: "Valid.png", createdAt: Date.now(), intentId: "other" };
+        await h.cacheJournal({ ...h.client.state(h.target),
+          snapshot: { revision: 1, compose_holds: [], items: [sharedItem(id, "reply", "unknown", Date.now())] },
+          attachmentNames: { [validPath]: valid, [badPath]: bad } } as never);
+        h.online(false);
+        restored = new h.module.SharedOutboxClient(h.client.namespace, factory);
+        await restored.ready;
+        assert.equal(restored.attachmentName(session, validPath), "Valid.png");
+        if (action === "lookup") assert.equal(restored.attachmentName(session, badPath), undefined);
+        if (action === "enqueue") await assert.doesNotReject(restored.enqueue(session, "another reply"));
+        if (action === "dismiss") assert.equal(await restored.dismiss(h.target, id), true);
+      } finally { restored?.close(); await h.close(); }
+    });
+  });
+}
+
 test("#788 standalone history retains a name when no live incarnation is known", async () => {
   const h = await fixture(new IDBFactory(), false);
   try {

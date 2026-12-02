@@ -54,14 +54,26 @@ function attachmentReplyKey(text: string, owner: string, opaqueImages = 0): stri
 }
 function migrateAttachmentNames(row: SharedClientTarget): SharedClientTarget {
   const names = row.attachmentNames as Readonly<Record<string, unknown>> | undefined;
-  if (!names || !Object.values(names).some(value => typeof value === "string")) return row;
+  if (!names) return row;
   const now = Date.now();
-  return { ...row, attachmentNames: Object.fromEntries(Object.entries(names).map(([path, value]) => {
-    if (typeof value !== "string") return [path, value];
-    const intentId = Object.entries(row.attachments ?? {}).find(([, files]) => files.some(file => file.path === path))?.[0]
-      ?? row.snapshot.items.find(item => uploadedFilePaths(item.text, row.target.id).includes(path))?.id ?? "";
-    return [path, { name: value, createdAt: now, intentId }];
-  })) as SharedClientTarget["attachmentNames"] };
+  let changed = false;
+  const migrated: Record<string, { name: string; createdAt: number; intentId: string }> = {};
+  for (const [path, value] of Object.entries(names)) {
+    if (typeof value === "string") {
+      const intentId = Object.entries(row.attachments ?? {}).find(([, files]) => files.some(file => file.path === path))?.[0]
+        ?? row.snapshot.items.find(item => uploadedFilePaths(item.text, row.target.id).includes(path))?.id ?? "";
+      migrated[path] = { name: value, createdAt: now, intentId };
+      changed = true;
+    } else if (value !== null && typeof value === "object" && !Array.isArray(value)
+      && typeof (value as { name?: unknown }).name === "string"
+      && typeof (value as { createdAt?: unknown }).createdAt === "number"
+      && typeof (value as { intentId?: unknown }).intentId === "string") {
+      migrated[path] = value as { name: string; createdAt: number; intentId: string };
+    } else {
+      changed = true;
+    }
+  }
+  return changed ? { ...row, attachmentNames: migrated } : row;
 }
 function ownership(row: SharedClientTarget) {
   const localIntentIds = [...new Set([...(row.localIntentIds ?? []), ...row.admissions.map(item => item.id)])];
