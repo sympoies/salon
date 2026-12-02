@@ -68,6 +68,10 @@ test("light-dismiss requires a backdrop press and release and respects busy stat
       await mouse("mouseMoved", width / 2, 400, 1);
       await mouse("mouseReleased", width / 2, 400, 0);
       assert.equal(await evaluate("!!document.querySelector('.modal')"), true, "drag from backdrop into dialog keeps modal open");
+      await mouse("mousePressed", width / 2, 400, 1);
+      await mouse("mouseMoved", 10, 10, 1);
+      await mouse("mouseReleased", 10, 10, 0);
+      assert.equal(await evaluate("!!document.querySelector('.modal')"), true, "a later drag out still keeps the modal open");
       await evaluate(`(() => { window.pointerEvents = []; const backdrop = document.querySelector('.modal-backdrop');
         backdrop.style.touchAction = 'none';
         for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'click']) backdrop.addEventListener(type, event => {
@@ -84,7 +88,7 @@ test("light-dismiss requires a backdrop press and release and respects busy stat
       await send("Input.dispatchTouchEvent", {type:"touchCancel",touchPoints:[]});
       await send("Emulation.setTouchEmulationEnabled", {enabled:false});
       assert.deepEqual(await evaluate("window.pointerEvents"), ["pointerdown", "pointercancel"], "touch cancellation reaches backdrop");
-      await evaluate("document.querySelector('.modal-backdrop').click()");
+      await evaluate("document.querySelector('.modal-backdrop').dispatchEvent(new PointerEvent('pointerup', {bubbles:true})); document.querySelector('.modal-backdrop').click()");
       assert.equal(await evaluate("!!document.querySelector('.modal')"), true, "cancelled pointer cannot dismiss on a later synthetic click");
       await evaluate("window.setBusy(true)");
       await waitFor("document.querySelector('.modal').getAttribute('aria-busy') === 'true'");
