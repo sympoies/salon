@@ -67,6 +67,8 @@ export async function cleanupDeletedOwnership(config: EdgeConfig, principalId: s
     const grants = store.sessionGrantsForPrincipal(principalId, scope.machine);
     const data = daemonData(await daemonFetch(machine, "/sessions"));
     if (!Array.isArray(data.sessions)) throw new Error("daemon session inventory is invalid");
+    if (data.machine !== undefined && data.machine !== machine.name) throw new Error("daemon machine identity does not match");
+    if (!scope.checkOnly && grants.length > 0 && data.sessions.length === 0) throw new Error("daemon session inventory is empty");
     const present = new Set<string>();
     for (const value of data.sessions) {
       if (!value || typeof value !== "object" || Array.isArray(value)
@@ -86,7 +88,7 @@ export async function cleanupDeletedOwnership(config: EdgeConfig, principalId: s
   } finally { store.close(); }
 }
 
-export function importErrorMessage(error: unknown, mode: "repair" | "provider" | "claim" | "revoke" | "bulk"): string {
+export function importErrorMessage(error: unknown, mode: "repair" | "provider" | "claim" | "revoke" | "cleanup" | "bulk"): string {
   const safeRepairErrors = new Set([
     "multi-user state is not configured", "unknown principal",
     "exact old and current session identities are required", "machine is not allowed for principal",
@@ -111,7 +113,8 @@ export function importErrorMessage(error: unknown, mode: "repair" | "provider" |
     "provider is already owned by another principal",
   ]);
   const safeRevokeErrors = new Set(["multi-user state is not configured", "unknown principal", "exact session identity is required", "session ownership does not match"]);
-  const safe = { repair: safeRepairErrors, provider: safeProviderErrors, claim: safeClaimErrors, revoke: safeRevokeErrors, bulk: new Set<string>() }[mode];
+  const safeCleanupErrors = new Set(["multi-user state is not configured", "unknown principal", "machine is not allowed for principal", "machine is not configured", "daemon inventory request failed", "daemon session inventory is invalid", "daemon session inventory is empty", "daemon machine identity does not match"]);
+  const safe = { repair: safeRepairErrors, provider: safeProviderErrors, claim: safeClaimErrors, revoke: safeRevokeErrors, cleanup: safeCleanupErrors, bulk: new Set<string>() }[mode];
   if (error instanceof Error && safe.has(error.message)) return error.message;
   return mode === "repair" ? "ownership repair failed" : mode === "claim" ? "ownership claim failed" : mode === "revoke" ? "ownership revocation failed" : "ownership import failed";
 }
@@ -533,7 +536,7 @@ export async function runOwnershipCli(
       ok: false,
       error: importErrorMessage(
         error,
-        parsed.repair ? "repair" : parsed.providerImport ? "provider" : parsed.sessionClaim ? "claim" : parsed.sessionRevoke ? "revoke" : "bulk",
+        parsed.repair ? "repair" : parsed.providerImport ? "provider" : parsed.sessionClaim ? "claim" : parsed.sessionRevoke ? "revoke" : parsed.deletedCleanup ? "cleanup" : "bulk",
       ),
     }));
     process.exitCode = 1;

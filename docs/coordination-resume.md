@@ -227,6 +227,8 @@ below with the private configuration described above. Check mode reports only th
 examined, eligible and revoked; it makes no ownership changes. Repeat without `--check` to
 apply. Apply reads a fresh inventory and retains any grant whose session ID is present,
 including stopped sessions and sessions with a different incarnation.
+Apply refuses an empty inventory when grants exist. If the daemon identifies its machine,
+that identity must match the configured machine name.
 
 ```bash
 node --conditions=source packages/edge/scripts/import-owner.ts \

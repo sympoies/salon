@@ -466,6 +466,7 @@ test("deleted ownership cleanup reports counts and preserves every present sessi
   let parsed: ReturnType<typeof parseImportArgs> | undefined;
   assert.doesNotThrow(() => { parsed = parseImportArgs([...flags, "--check"]); });
   assert.deepEqual(parsed, { principalId: "tess", deletedCleanup: { machine: "summit", checkOnly: true } });
+  assert.equal(importErrorMessage(new Error("daemon session inventory is empty"), "cleanup"), "daemon session inventory is empty");
   let sessions = [
     { id: "live", status: "running", session_incarnation: "inc-live" },
     { id: "saved", status: "stopped", session_incarnation: "inc-saved" },
@@ -473,10 +474,11 @@ test("deleted ownership cleanup reports counts and preserves every present sessi
   ];
   let onInventory = () => {};
   let invalidInventory = false;
+  let inventoryMachine = "summit";
   const daemon = createServer((_req, res) => {
     onInventory();
     res.setHeader("content-type", "application/json");
-    res.end(JSON.stringify({ ok: true, data: { sessions: invalidInventory ? [{}] : sessions } }));
+    res.end(JSON.stringify({ ok: true, data: { machine: inventoryMachine, sessions: invalidInventory ? [{}] : sessions } }));
   });
   const address = await listenOnLoopback(daemon);
   const statePath = join(tempRoot, "deleted-cleanup.sqlite");
@@ -508,6 +510,16 @@ test("deleted ownership cleanup reports counts and preserves every present sessi
       store.claimSession({ principalId: "tess", machine: "summit", sessionId: "racing", incarnation: "new-inc" });
     };
     assert.deepEqual(await cleanupDeletedOwnership(config, "tess", scope), { checked: 4, eligible: 1, revoked: 0 });
+    assert.equal(store.ownsSession("tess", "summit", "racing", "new-inc"), true);
+    onInventory = () => {};
+    invalidInventory = false;
+    inventoryMachine = "different";
+    await assert.rejects(cleanupDeletedOwnership(config, "tess", scope), /daemon machine identity does not match/);
+    assert.equal(store.ownsSession("tess", "summit", "racing", "new-inc"), true);
+    inventoryMachine = "summit";
+    sessions = [];
+    assert.deepEqual(await cleanupDeletedOwnership(config, "tess", { ...scope, checkOnly: true }), { checked: 4, eligible: 4, revoked: 0 });
+    await assert.rejects(cleanupDeletedOwnership(config, "tess", scope), /daemon session inventory is empty/);
     assert.equal(store.ownsSession("tess", "summit", "racing", "new-inc"), true);
     onInventory = () => {};
     invalidInventory = true;
