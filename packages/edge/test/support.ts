@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { createServer, type Server as HttpServer } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse, type Server as HttpServer } from "node:http";
 import type { AddressInfo, Server as NetServer } from "node:net";
 import type { EdgeConfig } from "../src/config.ts";
 
@@ -74,21 +74,29 @@ export function closeServers(...servers: NetServer[]): void {
 }
 
 // Wait for the handler to finish its response, even if the client disconnects first.
-export function responseEnded(server: HttpServer, path: string): Promise<void> {
-  return new Promise(resolve => {
-    server.prependListener("request", function observe(req, res) {
-      if (req.url !== path) return;
-      server.removeListener("request", observe);
-      const wrap = (next: typeof res.end): typeof res.end => function (...args: Parameters<typeof res.end>) {
-        try { return Reflect.apply(next, res, args); }
-        finally { resolve(); }
-      } as typeof res.end;
-      let end = wrap(res.end);
-      Object.defineProperty(res, "end", {
-        configurable: true,
-        get: () => end,
-        set(next: typeof res.end) { end = wrap(next); },
-      });
+export function responseEnded(server: HttpServer, path: string): { settled: Promise<void>; cancelIfUnobserved: () => void } {
+  let observed = false;
+  let resolve!: () => void;
+  const settled = new Promise<void>(done => { resolve = done; });
+  function observe(req: IncomingMessage, res: ServerResponse) {
+    if (req.url !== path) return;
+    observed = true;
+    server.removeListener("request", observe);
+    const wrap = (next: typeof res.end): typeof res.end => function (...args: Parameters<typeof res.end>) {
+      try { return Reflect.apply(next, res, args); }
+      finally { resolve(); }
+    } as typeof res.end;
+    let end = wrap(res.end);
+    Object.defineProperty(res, "end", {
+      configurable: true,
+      get: () => end,
+      set(next: typeof res.end) { end = wrap(next); },
     });
-  });
+  }
+  server.prependListener("request", observe);
+  return { settled, cancelIfUnobserved() {
+    if (observed) return;
+    server.removeListener("request", observe);
+    resolve();
+  } };
 }

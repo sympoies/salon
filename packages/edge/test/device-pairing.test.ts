@@ -333,6 +333,36 @@ test("native anonymous pairing does not exempt cookie login or main-only operati
   } finally { await f.close(); }
 });
 
+test("response observation can cancel an unobserved request but waits for an active handler", async () => {
+  let release!: () => void;
+  let entered!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const server = createServer((_req, res) => { release = () => res.end(); entered(); });
+  const { base } = await listenOnLoopback(server);
+  try {
+    const absent = responseEnded(server, "/absent");
+    const request = httpRequest(`${base}/absent`, { method: "PUT" });
+    const rejected = new Promise<void>(resolve => request.on("error", () => resolve()));
+    request.destroy(new Error("fixture failure"));
+    await rejected;
+    absent.cancelIfUnobserved();
+    const outcome = await Promise.race([absent.settled.then(() => "settled"),
+      new Promise(resolve => setTimeout(() => resolve("timed out"), 1000))]);
+    assert.equal(outcome, "settled", "a request destroyed before writing must not hang cleanup");
+    const active = responseEnded(server, "/active");
+    const client = fetch(`${base}/active`);
+    await started;
+    active.cancelIfUnobserved();
+    let settled = false;
+    void active.settled.then(() => { settled = true; });
+    await Promise.resolve();
+    assert.equal(settled, false, "an observed handler must finish before cleanup");
+    release();
+    await active.settled;
+    assert.equal((await client).status, 200);
+  } finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); }
+});
+
 for (const target of ["layout", "extension"]) test(`revoking an authenticated slow-body request prevents ${target} side effects`, async () => {
   let effects = 0;
   const f = await fixture(true, undefined, { extensions: [{ id: "fixture", routes: [{ id: "write",
@@ -342,7 +372,15 @@ for (const target of ["layout", "extension"]) test(`revoking an authenticated sl
   const db = new DatabaseSync(f.path);
   let finish: (() => void) | undefined;
   let result: Promise<void> | undefined;
-  let handled: Promise<void> | undefined;
+  let handled: ReturnType<typeof responseEnded> | undefined;
+  const within = async (work: Promise<unknown>) => {
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([work, new Promise<never>((_resolve, reject) => {
+        timeout = setTimeout(() => reject(new Error("slow request cleanup timed out")), 5000);
+      })]);
+    } finally { if (timeout) clearTimeout(timeout); }
+  };
   try {
     const { token, id } = await f.issue();
     const previous = (db.prepare("SELECT last_used FROM device_credentials WHERE id=?").get(id) as { last_used: number }).last_used;
@@ -366,16 +404,20 @@ for (const target of ["layout", "extension"]) test(`revoking an authenticated sl
       await new Promise(resolve => setTimeout(resolve, 5));
     }
     assert.equal((await f.call(`devices/${id}`, undefined, { cookie: f.cookie }, "DELETE")).status, 200);
-    finish?.(); finish = undefined; await result; await handled;
+    finish?.(); finish = undefined; await within(result); await within(handled.settled);
     assert.equal(effects, 0, "extension must not commit after its credential is revoked");
     const layout = new AccessStore(f.path);
     try { assert.equal(layout.readLayout("primary").revision, 0, "layout must not commit after revocation"); }
     finally { layout.close(); }
   } finally {
     finish?.();
-    await result?.catch(() => {});
-    await handled;
-    db.close(); await f.close();
+    try {
+      await within((async () => {
+        await result?.catch(() => {});
+        handled?.cancelIfUnobserved();
+        await handled?.settled;
+      })());
+    } finally { db.close(); await f.close(); }
   }
 });
 
