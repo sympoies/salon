@@ -143,20 +143,23 @@ to 170 seconds after the first refusal. If another attempt cannot fit in that
 window, the reply shows **Not delivered** and you can use **Resend** to try again.
 
 **Checking delivery** means Salon could not yet confirm delivery and is comparing
-the reply with the session transcript. You can use **Resend**, but the reply may
-then arrive twice.
+the reply with the session transcript. When **Resend** is available, the reply
+may arrive twice if you use it. Resend submits the original text and attachments as a new
+request with a new attempt identity; Salon never resends an unknown attempt
+automatically.
 
 Once the session is idle, or a later turn has completed, Salon waits about 30
-seconds for the transcript to catch up. If it still has no matching message, the
-bubble changes to **Not delivered**. **Resend** then submits the original text and
+seconds for the transcript to catch up. If it still has no matching message and
+the checks below allow Resend, the bubble changes to **Not delivered**. **Resend** then submits the original text and
 attachments as a new request.
 
 If the matching message appears in the transcript, Salon treats the reply as
 delivered and removes the bubble and **Resend**. On a long conversation Salon
 reads older transcript pages for this, so a reply Claude read mid-turn is
 removed even when it is not on the newest page. Until that search ends, an unknown
-reply stays on **Checking delivery** without **Resend**. Use **Dismiss reply** to hide the
-bubble on this device.
+reply stays on **Checking delivery** without **Resend**. Resend also stays
+unavailable while transcript candidates are ambiguous, even after the bounded
+check, or an attachment-only reply targets a busy turn. Use **Dismiss reply** to hide the bubble on this device.
 
 **Refresh conversation** reloads this session’s history on this device and
 clears local echoes confirmed by the server or transcript. Unconfirmed replies
