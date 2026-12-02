@@ -2478,7 +2478,7 @@ export async function readQueueBlockers(target: SharedOutboxTarget): Promise<rea
   if (!Array.isArray(raw.blockers)) throw new SharedOutboxRequestError(0, "outbox-response-unconfirmed");
   const blockers = raw.blockers.map(value => {
     const item = sharedObject(value);
-    if (!item || typeof item.id !== "string" || !/^[a-f0-9]{64}$/.test(item.id) || (item.kind !== "hold" && item.kind !== "unconfirmed") || !sharedRevision(item.since)
+    if (!item || typeof item.id !== "string" || !/^[a-f0-9]{64}$/.test(item.id) || (item.kind !== "hold" && item.kind !== "orphaned_hold" && item.kind !== "unconfirmed") || !sharedRevision(item.since)
       || !sharedRevision(item.revision) || item.revision < 1 || typeof item.own !== "boolean" || typeof item.can_release !== "boolean"
       || Object.keys(item).some(key => !["id", "kind", "since", "revision", "own", "can_release"].includes(key))) return null;
     return { id: item.id, kind: item.kind, since: item.since, revision: item.revision, own: item.own, can_release: item.can_release };

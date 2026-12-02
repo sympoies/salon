@@ -111,7 +111,7 @@ export function normalizeOutboxTransfer(value: unknown): OutboxTransfer | null {
 
 export interface SharedQueueBlocker {
   readonly id: string;
-  readonly kind: "hold" | "unconfirmed";
+  readonly kind: "hold" | "orphaned_hold" | "unconfirmed";
   readonly since: number;
   readonly revision: number;
   readonly own: boolean;

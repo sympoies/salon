@@ -77,7 +77,7 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
   t.mock.timers.enable({ apis: ["Date"], now: 1_900_000_000_000 });
   const directory = mkdtempSync(join(tmpdir(), "console-shared-delivery-"));
   const statePath = join(directory, "state.sqlite");
-  const state = { incarnation, sessionPresent: true, sessionsAvailable: true, provider: "codex", phase: "working", revision: 1, mode: "refused", boundary: crypto.randomUUID(), posts: [] as Record<string, unknown>[],
+  const state = { incarnation, sessionPresent: true, sessionsAvailable: true, provider: "codex", phase: "working", revision: 1, mode: "refused", boundary: crypto.randomUUID(), posts: [] as Record<string, unknown>[], deleteCalls: 0,
     lookups: [] as string[], receipts: new Map<string, unknown>(), submitted: 0, lookup: "normal", observation: undefined as string | undefined, lookupWait: undefined as Promise<void> | undefined, postWait: undefined as Promise<void> | undefined };
   const compactionKeys = new Set<string>();
   const daemon = createServer(async (req, res) => {
@@ -131,6 +131,10 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
       const receipt = state.lookup === "missing" ? undefined : state.receipts.get(id);
       if (receipt) return void res.end(JSON.stringify({ ok: true, data: { receipt } }));
       res.writeHead(404); return void res.end(JSON.stringify({ ok: false, error: { code: "prompt-receipt-not-found" } }));
+    }
+    if (req.method === "DELETE" && req.url === "/sessions/session-a") {
+      state.deleteCalls++;
+      return void res.end(JSON.stringify({ ok: true, data: { deleted: { id: "session-a", deleted: true } } }));
     }
     res.writeHead(404); res.end(JSON.stringify({ ok: false, error: { code: "not-found" } }));
   });
@@ -204,6 +208,29 @@ test("an observed idle boundary forwards both supported providers with an idle g
     await f.list();
     assert.equal(f.state.posts.length, 1, "restart must not repeat native handoff");
   });
+});
+
+test("unguarded delete of a replacement ignores obsolete unknown attempts but preserves lookup evidence", async t => {
+  const f = await fixture(t, true);
+  f.state.mode = "lost"; f.state.lookup = "missing";
+  await f.admit();
+  await f.until(async () => (await f.list()).items[0]?.state === "unknown");
+  const original = (await f.list()).items[0]!.request_id;
+  const ownership = new AccessStore(f.statePath);
+  ownership.claimSession({ principalId: "alice", machine: "fixture", sessionId: "session-a", incarnation: "replacement" });
+  ownership.close();
+  f.state.incarnation = "replacement"; f.state.sessionsAvailable = false;
+  assert.ok((await f.lifecycle("", "DELETE")).status >= 400, "an unavailable observation must not retire an uncertain attempt");
+  assert.equal(f.state.deleteCalls, 0);
+  f.state.sessionsAvailable = true;
+  const deleted = await f.lifecycle("", "DELETE");
+  assert.equal(deleted.status, 200, "confirmed replacement permits the unguarded delete");
+  assert.equal(f.state.deleteCalls, 1);
+  const store = new OutboxStore(f.statePath);
+  try {
+    const scope = { principalId: "alice", machine: "fixture", sessionId: "session-a", incarnation };
+    assert.equal(store.uncertain(scope)[0]?.item.request_id, original, "the original attempt remains available for lookup");
+  } finally { store.close(); }
 });
 
 test("compaction reply delivers when the daemon answers after 30 seconds", { timeout: 40_000 }, async t => {

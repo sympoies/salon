@@ -61,7 +61,7 @@ interface ExtensionOutboxEntry extends ExtensionOutboxInput {
 }
 export interface QueueBlocker {
   readonly id: string;
-  readonly kind: "hold" | "unconfirmed";
+  readonly kind: "hold" | "orphaned_hold" | "unconfirmed";
   readonly target: OutboxTarget;
   readonly item: SharedOutboxItem;
   readonly since: number;
@@ -192,6 +192,9 @@ export class OutboxStore {
           this.#db.exec("ALTER TABLE outbox_items ADD COLUMN compaction_retry_until INTEGER NOT NULL DEFAULT 0");
         }
         const attempts = this.#db.prepare("PRAGMA table_info(outbox_attempts)").all() as { name: string }[];
+        if (!attempts.some(column => column.name === "obsolete")) {
+          this.#db.exec("ALTER TABLE outbox_attempts ADD COLUMN obsolete INTEGER NOT NULL DEFAULT 0");
+        }
         if (!attempts.some(column => column.name === "blocker_id")) {
           this.#db.exec("ALTER TABLE outbox_attempts ADD COLUMN blocker_id TEXT");
         }
@@ -647,7 +650,7 @@ export class OutboxStore {
       WHERE json_extract(targets.target,'$.machine')=? AND json_extract(targets.target,'$.sessionId')=?
         AND json_extract(targets.target,'$.incarnation')=? AND json_extract(items.intent_json,'$.edit_hold') IS NOT NULL
       ORDER BY items.queue_position,items.sequence`).all(target.machine, target.sessionId, target.incarnation) as unknown as (ItemRow & { target: string; blocker_id: string })[];
-    return [...uncertain, ...holds.map(row => ({ id: row.blocker_id, kind: "hold" as const,
+    return [...uncertain, ...holds.map(row => ({ id: row.blocker_id, kind: item(row).state === "refused" ? "orphaned_hold" as const : "hold" as const,
       target: JSON.parse(row.target) as OutboxTarget, item: item(row), since: item(row).updated_at }))];
   }
   #acknowledgeUnknown(target: OutboxTarget, id: string, revision: number, actor: string): SharedOutboxItem {
@@ -666,7 +669,7 @@ export class OutboxStore {
       const blocker = this.queueBlockers(target).find(value => value.id === blockerId);
       if (!blocker) throw new OutboxError("outbox-intent-not-found", 404);
       if (blocker.target.principalId !== target.principalId && !privileged) throw new OutboxError("outbox-authorization-changed", 403);
-      if (blocker.kind === "hold") {
+      if (blocker.kind === "hold" || blocker.kind === "orphaned_hold") {
         const current = this.get(blocker.target, blocker.item.id);
         if (!current || current.revision !== revision || !current.edit_hold) throw new OutboxError("outbox-revision-conflict", 409);
         this.#db.prepare("INSERT INTO outbox_queue_acknowledgements(request_id,intent_id,principal_id,reason,acknowledged_at) VALUES(?,?,?,?,?)")
@@ -751,7 +754,8 @@ export class OutboxStore {
       if (receipt.outcome === "unknown") this.#db.prepare("UPDATE outbox_attempts SET unknown_since=COALESCE(unknown_since,?) WHERE request_id=?")
         .run(Date.now(), identity.request_id);
       const acknowledged = this.#db.prepare("SELECT 1 FROM outbox_queue_acknowledgements WHERE request_id=?").get(identity.request_id);
-      const lookupOnly = attempt.idleBoundary === null || Boolean(acknowledged);
+      const storedAttempt = this.#db.prepare("SELECT obsolete FROM outbox_attempts WHERE request_id=?").get(identity.request_id) as { obsolete: number } | undefined;
+      const lookupOnly = attempt.idleBoundary === null || Boolean(acknowledged) || storedAttempt?.obsolete === 1;
       if (receipt.outcome === "refused" && (receipt.code === "busy" || receipt.code === "stale-idle-ready-boundary")) {
         this.#write(attempt.target, { ...current, state: lookupOnly ? "refused" : "queued", request_id: lookupOnly ? current.request_id : null,
           receipt, error_code: receipt.code }, lookupOnly ? 0 : Date.now() + COMPACTION_RETRY_DELAY_MS);
@@ -800,10 +804,13 @@ export class OutboxStore {
     });
   }
   /** Retire obsolete intentions without retracting a confirmed provider outcome. */
-  cancelUnconfirmed(target: OutboxTarget): void {
+  cancelUnconfirmed(target: OutboxTarget, replaced = false): void {
     this.#transaction(() => {
       for (const row of this.#rows(target)) {
         const current = item(row);
+        if (replaced && (current.state === "sending" || current.state === "unknown") && current.request_id) {
+          this.#db.prepare("UPDATE outbox_attempts SET obsolete=1 WHERE request_id=?").run(current.request_id);
+        }
         if (["sending", "unknown", "submitted", "command_dispatched", "cancelled"].includes(current.state)) continue;
         this.#write(target, { ...current, state: "cancelled", error_code: "outbox-session-changed", edit_hold: null });
       }
@@ -840,7 +847,9 @@ export class OutboxStore {
     const current = item(row);
     if (current.state === "queued") return row.queue_eligible === 1;
     if (current.state !== "sending" && current.state !== "unknown") return false;
-    return !current.request_id || !this.#db.prepare("SELECT 1 FROM outbox_queue_acknowledgements WHERE request_id=?").get(current.request_id);
+    if (!current.request_id) return true;
+    const attempt = this.#db.prepare("SELECT obsolete FROM outbox_attempts WHERE request_id=?").get(current.request_id) as { obsolete: number } | undefined;
+    return attempt?.obsolete !== 1 && !this.#db.prepare("SELECT 1 FROM outbox_queue_acknowledgements WHERE request_id=?").get(current.request_id);
   }
   lifecycle(machine: string, sessionId: string): OutboxLifecycle | undefined {
     const row = this.#db.prepare("SELECT incarnation,owner_token,operation FROM outbox_lifecycle WHERE machine=? AND session_id=?")

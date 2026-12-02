@@ -555,7 +555,17 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       }
     }
     assertRequestAuthorized();
-    for (const target of outboxStore?.targets() ?? []) {
+    const outboxTargets = (outboxStore?.targets() ?? []).filter(target => target.machine === machine.name && target.sessionId === sessionId);
+    if (incarnation === null && outboxTargets.some(target => outboxStore?.snapshot(target).items.some(item => item.state === "sending" || item.state === "unknown"))) {
+      const observed = await aggregateSessions([machine]);
+      assertRequestAuthorized();
+      const sessions = observed.sessions.filter(session => session.id === sessionId);
+      const current = sessions.length === 1 ? sessions[0]?.session_incarnation : undefined;
+      if (observed.machines.some(entry => entry.ok) && isPromptIncarnation(current)) {
+        for (const target of outboxTargets) if (target.incarnation !== current) outboxStore?.cancelUnconfirmed(target, true);
+      }
+    }
+    for (const target of outboxTargets) {
       if (target.machine === machine.name && target.sessionId === sessionId) outboxDispatcher?.sweepHolds(target);
     }
     const fence = outboxStore?.beginLifecycle(machine.name, sessionId, incarnation, operation);

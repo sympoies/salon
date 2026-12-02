@@ -129,7 +129,7 @@ export class SharedOutboxDispatcher {
         const session = observed.find(session => session.id === target.sessionId);
         if (!session) { store.cancelUnconfirmed(target); continue; }
         if (typeof session.session_incarnation !== "string" || !session.session_incarnation) continue;
-        if (session.session_incarnation !== target.incarnation) { store.cancelUnconfirmed(target); continue; }
+        if (session.session_incarnation !== target.incarnation) { store.cancelUnconfirmed(target, true); continue; }
         const current = access(target, "dispatch");
         if (!current || outboxCredentialGeneration(current.principal, current.machine) !== generation
           || !this.#credentialActive(candidate) || !this.#extensionGrantActive(candidate, current.principal)) {
@@ -198,8 +198,9 @@ export class SharedOutboxDispatcher {
         if (!current || outboxCredentialGeneration(current.principal, current.machine) !== generation) continue;
         if (!observed) continue;
         const session = observed.find(session => session.id === target.sessionId);
-        if (!session || (typeof session.session_incarnation === "string" && session.session_incarnation
-          && session.session_incarnation !== target.incarnation)) store.cancelUnconfirmed(target);
+        if (!session) store.cancelUnconfirmed(target);
+        else if (typeof session.session_incarnation === "string" && session.session_incarnation
+          && session.session_incarnation !== target.incarnation) store.cancelUnconfirmed(target, true);
       }
     } catch {
       // Failed cleanup leaves durable rows for a later successful observation.
