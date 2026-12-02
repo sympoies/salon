@@ -418,6 +418,13 @@ export class AccessStore {
     }
   }
 
+  sessionGrantsForPrincipal(principalId: string, machine: string): Array<{ sessionId: string; incarnation: string }> {
+    const rows = this.#db.prepare(`
+      SELECT session_id, incarnation FROM session_ownership WHERE principal_id = ? AND machine = ?
+    `).all(principalId, machine) as unknown as Array<{ session_id: string; incarnation: string }>;
+    return rows.map((row) => ({ sessionId: row.session_id, incarnation: row.incarnation }));
+  }
+
   sessionIncarnation(principalId: string, machine: string, sessionId: string): string | undefined {
     const row = this.#db.prepare(`
       SELECT principal_id, incarnation FROM session_ownership
