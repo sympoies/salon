@@ -401,6 +401,23 @@ export class AccessStore {
     return row?.principal_id === principalId;
   }
 
+  revokeSession(principalId: string, machine: string, sessionId: string, incarnation: string, checkOnly = false): boolean {
+    if (!principalId || !machine || !sessionId || !incarnation) return false;
+    if (checkOnly) this.#db.exec("SAVEPOINT ownership_revoke_check");
+    try {
+      const result = this.#db.prepare(`
+        DELETE FROM session_ownership
+        WHERE principal_id = ? AND machine = ? AND session_id = ? AND incarnation = ?
+      `).run(principalId, machine, sessionId, incarnation);
+      return result.changes === 1;
+    } finally {
+      if (checkOnly) {
+        this.#db.exec("ROLLBACK TO ownership_revoke_check");
+        this.#db.exec("RELEASE ownership_revoke_check");
+      }
+    }
+  }
+
   sessionIncarnation(principalId: string, machine: string, sessionId: string): string | undefined {
     const row = this.#db.prepare(`
       SELECT principal_id, incarnation FROM session_ownership

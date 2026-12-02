@@ -50,7 +50,7 @@ export interface ScopedProviderImport {
   readonly checkOnly?: boolean;
 }
 
-export function importErrorMessage(error: unknown, mode: "repair" | "provider" | "claim" | "bulk"): string {
+export function importErrorMessage(error: unknown, mode: "repair" | "provider" | "claim" | "revoke" | "bulk"): string {
   const safeRepairErrors = new Set([
     "multi-user state is not configured", "unknown principal",
     "exact old and current session identities are required", "machine is not allowed for principal",
@@ -74,9 +74,23 @@ export function importErrorMessage(error: unknown, mode: "repair" | "provider" |
     "daemon session runtime changed", "session is already owned by another principal",
     "provider is already owned by another principal",
   ]);
-  const safe = { repair: safeRepairErrors, provider: safeProviderErrors, claim: safeClaimErrors, bulk: new Set<string>() }[mode];
+  const safeRevokeErrors = new Set(["multi-user state is not configured", "unknown principal", "exact session identity is required", "session ownership does not match"]);
+  const safe = { repair: safeRepairErrors, provider: safeProviderErrors, claim: safeClaimErrors, revoke: safeRevokeErrors, bulk: new Set<string>() }[mode];
   if (error instanceof Error && safe.has(error.message)) return error.message;
-  return mode === "repair" ? "ownership repair failed" : mode === "claim" ? "ownership claim failed" : "ownership import failed";
+  return mode === "repair" ? "ownership repair failed" : mode === "claim" ? "ownership claim failed" : mode === "revoke" ? "ownership revocation failed" : "ownership import failed";
+}
+
+export async function revokeSessionOwner(config: EdgeConfig, principalId: string, scope: ScopedSessionClaim): Promise<OwnershipImportResult> {
+  if (!config.multiUser || !config.accessDbPath) throw new Error("multi-user state is not configured");
+  if (!config.principals.some((principal) => principal.id === principalId)) throw new Error("unknown principal");
+  if (!scope.machine || !scope.sessionId || !scope.expectedIncarnation) throw new Error("exact session identity is required");
+  const store = new AccessStore(config.accessDbPath);
+  try {
+    if (!store.revokeSession(principalId, scope.machine, scope.sessionId, scope.expectedIncarnation, scope.checkOnly)) {
+      throw new Error("session ownership does not match");
+    }
+  } finally { store.close(); }
+  return { principals: 1, machines: 1, liveSessions: 1, historySessions: 0, repairMode: scope.checkOnly ? "check" : "apply" };
 }
 
 // Grants one running session that has no owner, such as a session an agent
@@ -376,6 +390,7 @@ export function parseImportArgs(args: readonly string[]): {
   readonly repair?: ScopedOwnershipRepair;
   readonly providerImport?: ScopedProviderImport;
   readonly sessionClaim?: ScopedSessionClaim;
+  readonly sessionRevoke?: ScopedSessionClaim;
 } {
   const flags = new Map<string, string>();
   let checkOnly = false;
@@ -383,7 +398,7 @@ export function parseImportArgs(args: readonly string[]): {
     "--principal", "--repair-session", "--machine",
     "--expected-old-incarnation", "--expected-current-incarnation",
     "--import-provider", "--provider-session-id",
-    "--claim-session", "--expected-incarnation",
+    "--claim-session", "--revoke-session", "--expected-incarnation",
   ]);
   for (let index = 0; index < args.length; index += 1) {
     const flag = args[index];
@@ -412,15 +427,18 @@ export function parseImportArgs(args: readonly string[]): {
       providerSessionId: flags.get("--provider-session-id")!, checkOnly,
     } };
   }
-  if (flags.has("--claim-session")) {
-    const required = ["--principal", "--machine", "--claim-session", "--expected-incarnation"];
+  if (flags.has("--claim-session") || flags.has("--revoke-session")) {
+    const revoke = flags.has("--revoke-session");
+    const action = revoke ? "--revoke-session" : "--claim-session";
+    const required = ["--principal", "--machine", action, "--expected-incarnation"];
     if (flags.size !== required.length || !required.every((flag) => flags.has(flag))) {
       throw new Error("exact scoped repair arguments are required");
     }
-    return { principalId, sessionClaim: {
-      machine: flags.get("--machine")!, sessionId: flags.get("--claim-session")!,
+    const scope = {
+      machine: flags.get("--machine")!, sessionId: flags.get(action)!,
       expectedIncarnation: flags.get("--expected-incarnation")!, checkOnly,
-    } };
+    };
+    return revoke ? { principalId, sessionRevoke: scope } : { principalId, sessionClaim: scope };
   }
   const repairFlags = ["--principal", "--repair-session", "--machine",
     "--expected-old-incarnation", "--expected-current-incarnation"];
@@ -459,7 +477,9 @@ export async function runOwnershipCli(
   }
   try {
     const config = loadConfig(env, { extraPermissions: (options.extensions ?? []).flatMap((extension) => extension.permissions ?? []) });
-    const result = parsed.providerImport
+    const result = parsed.sessionRevoke
+      ? await revokeSessionOwner(config, parsed.principalId, parsed.sessionRevoke)
+      : parsed.providerImport
       ? await importProviderOwner(config, parsed.principalId, parsed.providerImport)
       : parsed.sessionClaim
         ? await claimSessionOwner(config, parsed.principalId, parsed.sessionClaim)
@@ -470,7 +490,7 @@ export async function runOwnershipCli(
       ok: false,
       error: importErrorMessage(
         error,
-        parsed.repair ? "repair" : parsed.providerImport ? "provider" : parsed.sessionClaim ? "claim" : "bulk",
+        parsed.repair ? "repair" : parsed.providerImport ? "provider" : parsed.sessionClaim ? "claim" : parsed.sessionRevoke ? "revoke" : "bulk",
       ),
     }));
     process.exitCode = 1;

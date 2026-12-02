@@ -200,6 +200,26 @@ The narrower `--repair-session` command requires the same provider conversation 
 unbound session); it cannot repair the changed conversation produced by clear then restart.
 This procedure adds no relay endpoint or automatic re-bind.
 
+### Revoke one session grant
+
+An owner database maintainer can withdraw a session grant without removing its provider
+or history grants. Verify the stored owner, machine, session ID and incarnation, then run
+the command below with the same private configuration described above. First add `--check`
+to verify the exact grant without committing a change; then repeat without it to revoke.
+
+```bash
+node --conditions=source packages/edge/scripts/import-owner.ts \
+  --principal "$OWNER" --machine "$MACHINE" \
+  --revoke-session "$SESSION_ID" --expected-incarnation "$CURRENT_INCARNATION" --check
+```
+
+The command refuses a missing or changed grant. Check the store afterward to confirm the
+grant is absent. Revocation removes the live session grant used for new reads and sends
+through that grant. It does not revoke provider or history grants: the principal may still
+read the transcript, resume from history, or create another session on the same provider
+conversation. An already-open terminal attachment also remains usable until disconnected.
+Full withdrawal is tracked separately in [#844](https://github.com/sympoies/salon/issues/844).
+
 [move-start]: https://github.com/sympoies/nils-cli/blob/77a6e22bd3a524716f24d81b243f95b0f8bf11f0/crates/agent-session/docs/specs/console-resume-move-v1.md
 [move-transport]: https://github.com/sympoies/nils-cli/blob/77a6e22bd3a524716f24d81b243f95b0f8bf11f0/crates/agent-session/docs/specs/console-resume-move-transport-v1.md
 
