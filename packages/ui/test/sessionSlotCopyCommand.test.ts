@@ -163,7 +163,7 @@ test("SessionSlot renders an old-daemon dsh session with the generic unknown bad
   assert.match(html, /agent-badge unknown/);
   assert.match(html, /agent-badge-fallback[^>]*>D<\/span>/);
   const { AgentBadge } = await ssr.loadModule<{ AgentBadge: ComponentType<{ agent: string }> }>("/src/AgentBadge.tsx");
-  assert.match(renderComponent(AgentBadge, { agent: "dsh" }), /aria-label="dsh"/);
+  assert.match(renderComponent(AgentBadge, { agent: "dsh" }), /aria-label="Unknown agent"/);
   assert.doesNotMatch(html, /DSH|dsh-mark|agent-badge dsh/);
   assert.match(renderSlot(SessionSlot, makeSession({ agent: "codex" })), /openai-mark/);
   assert.match(renderSlot(SessionSlot, makeSession({ agent: "claude" })), /claude-mark/);

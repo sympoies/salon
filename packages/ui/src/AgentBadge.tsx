@@ -10,7 +10,7 @@ const AGENT_LABELS: Record<string, string> = {
 };
 
 function fallbackInitial(agent: string): string {
-  return (Object.hasOwn(AGENT_LABELS, agent) ? AGENT_LABELS[agent]! : "?").trim().slice(0, 1).toUpperCase() || "?";
+  return (Object.hasOwn(AGENT_LABELS, agent) ? AGENT_LABELS[agent]! : agent).trim().slice(0, 1).toUpperCase() || "?";
 }
 
 function AgentIcon({ agent }: AgentBadgeProps) {

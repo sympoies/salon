@@ -51,7 +51,7 @@ test("AgentBadge renders fallback labels for non-icon providers", async () => {
   assert.match(unknown, /class="agent-badge unknown"/);
   assert.match(unknown, /aria-label="Unknown agent"/);
   assert.match(unknown, /title="Unknown agent"/);
-  assert.match(unknown, /class="agent-badge-fallback" aria-hidden="true">\?<\/span>/);
+  assert.match(unknown, /class="agent-badge-fallback" aria-hidden="true">O<\/span>/);
 
   const blank = renderAgentBadge(AgentBadge, "");
   assert.match(blank, /class="agent-badge unknown"/);
@@ -65,7 +65,7 @@ test("AgentBadge no longer carries a mark for the retired hermes kind", async ()
 
   const hermes = renderAgentBadge(AgentBadge, "hermes");
   assert.match(hermes, /class="agent-badge unknown"/);
-  assert.match(hermes, /class="agent-badge-fallback" aria-hidden="true">\?<\/span>/);
+  assert.match(hermes, /class="agent-badge-fallback" aria-hidden="true">H<\/span>/);
   assert.doesNotMatch(hermes, /hermes-mark/);
 });
 
