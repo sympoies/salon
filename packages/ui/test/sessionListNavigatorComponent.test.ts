@@ -311,12 +311,12 @@ for (const mobile of [false, true]) {
   const labels = () => [...dom.container.querySelectorAll(".session-filter-choice")].map(el=>el.textContent?.trim());
   assert.match(dom.container.querySelector('[data-filter-dimension="harnesses"] summary')!.textContent!,/All harnesses \(2\)/);
   assertNoElement(dom.container,'select[aria-label="Scope"]',"no Scope field is offered");
-  assert.deepEqual(labels(),["Lead (0)","Team B (0)","Team A (0)","Unassigned (2)","host-a (1)","host-b (1)","No role (1)","reviewer (1)","tester (0)","Codex (1)","Claude (1)"]);
+  assert.deepEqual(labels(),["Unassigned (2)","host-a (1)","host-b (1)","No role (1)","reviewer (1)","tester (0)","Codex (1)","Claude (1)"]);
   await pickHarness(dom,"claude");
-  assert.deepEqual(labels(),["Lead (0)","Team B (0)","Team A (0)","Unassigned (1)","host-a (0)","host-b (1)","No role (1)","reviewer (0)","tester (0)","Codex (1)","Claude (1)"]);
+  assert.deepEqual(labels(),["Unassigned (1)","host-a (0)","host-b (1)","No role (1)","reviewer (0)","tester (0)","Codex (1)","Claude (1)"]);
   await act(async()=>{dom.root.render(view({...props,records:[...rows,{...rows[1]!,session_id:"new"}]}));});
   assert.equal((dom.container.querySelector('[data-filter-dimension="harnesses"] input[value="claude"]') as HTMLInputElement).checked,true,"refresh preserves the unsaved draft");
-  assert.deepEqual(labels(),["Lead (0)","Team B (0)","Team A (0)","Unassigned (2)","host-a (0)","host-b (2)","No role (2)","reviewer (0)","tester (0)","Codex (1)","Claude (2)"]);
+  assert.deepEqual(labels(),["Unassigned (2)","host-a (0)","host-b (2)","No role (2)","reviewer (0)","tester (0)","Codex (1)","Claude (2)"]);
  });
 }
 

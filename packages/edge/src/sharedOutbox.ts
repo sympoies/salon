@@ -19,7 +19,9 @@ export function outboxReceipt(result: DaemonResult, attempt: OutboxAttempt, look
     session_incarnation: attempt.target.incarnation };
   const receipt = normalizePromptReceipt(lookup ? body?.data?.receipt : body?.data?.receipt ?? body?.error?.details?.receipt, expected);
   const success = result.status >= 200 && result.status < 300 && body?.ok === true;
-  if (!receipt || (receipt.outcome === "submitted" && attempt.idleBoundary !== null && receipt.delivery_kind !== "idle_boundary")) return null;
+  // Only a daemon-gated delivery reports how it was gated.
+  if (!receipt || (receipt.outcome === "submitted" && attempt.idleBoundary !== null && !attempt.observedIdleOnly
+    && receipt.delivery_kind !== "idle_boundary")) return null;
   if (lookup) return success ? receipt : null;
   // agent-session v1.46.5 returns 202 for a same-key attempt still waiting.
   if (receipt.outcome === "pending") return result.status === 202 && success && body?.data?.pending === true ? receipt : null;
@@ -44,13 +46,31 @@ async function queueSessions(machine: MachineConfig): Promise<Array<Record<strin
   if (new Set(sessions.map(session => session.id)).size !== sessions.length) return null;
   return sessions;
 }
+/** The daemon omits this for sessions it cannot gate, whatever the runtime. */
+const offersIdleBoundary = (session: Record<string, unknown>) =>
+  Array.isArray(session.capabilities) && session.capabilities.includes(IDLE_BOUNDARY_CAPABILITY);
 function idleBoundary(session: Record<string, unknown>): string | null {
   const boundary = session.idle_ready_boundary as { token?: unknown; generation?: unknown } | null | undefined;
-  return Array.isArray(session.capabilities) && session.capabilities.includes(IDLE_BOUNDARY_CAPABILITY)
+  return offersIdleBoundary(session)
     && typeof boundary?.token === "string" && IDLE_BOUNDARY_TOKEN.test(boundary.token)
     && typeof boundary.generation === "string" && /^(0|[1-9][0-9]*)$/.test(boundary.generation)
     ? boundary.token : null;
 }
+
+/**
+ * agent-session v1.46.8 refuses an inner newline on a Claude pane's guarded
+ * path (`send-text-multiline`); it ignores trailing line breaks.
+ */
+const hasInnerNewline = (text: string) => /[\r\n]/.test(text.replace(/[\r\n]+$/, ""));
+
+/** Older than this, a reply is never sent without the idle gate unless the owner retries it. */
+const UNGATED_MAX_WAIT_MS = 5 * 60_000;
+
+// Cleanup of old rows is spread over rounds so it can never occupy the event loop.
+const SWEEP_EVERY_ROUNDS = 15;
+const SWEEP_TARGETS = 32;
+const LOOKUPS_PER_PASS = 16;
+const LOOKUP_MAX_DELAY_ROUNDS = 150;
 
 interface DispatchAccess { readonly machine: MachineConfig; readonly principal: PrincipalConfig }
 export interface OutboxDispatchOptions {
@@ -71,6 +91,10 @@ export class SharedOutboxDispatcher {
   #reconciling = false;
   #sweeping = false;
   #stopped = false;
+  #round = 0;
+  #sweepCursor = 0;
+  /** Receipt lookups already made per request ID; restart simply looks up again. */
+  readonly #lookups = new Map<string, { tries: number; due: number }>();
   readonly #active = new Set<string>();
   constructor(options: OutboxDispatchOptions) { this.#options = options; }
   #credentialActive(attempt: OutboxAttempt): boolean {
@@ -78,6 +102,17 @@ export class SharedOutboxDispatcher {
   }
   #extensionGrantActive(attempt: OutboxAttempt, principal: PrincipalConfig): boolean {
     return !attempt.extensionGrant || this.#options.extensionGrantActive?.(attempt.target, attempt.extensionGrant, principal) === true;
+  }
+  /** One listing, remembering every session it shows as gateable, with or without waiting replies. */
+  async #observe(name: string, machine: MachineConfig): Promise<Array<Record<string, unknown>> | null> {
+    const sessions = await queueSessions(machine);
+    if (this.#stopped) return sessions;
+    for (const session of sessions ?? []) {
+      if (offersIdleBoundary(session) && typeof session.session_incarnation === "string" && session.session_incarnation) {
+        this.#options.store.noteGateable(name, session.id as string, session.session_incarnation);
+      }
+    }
+    return sessions;
   }
   start(): void {
     this.#timer = setInterval(() => void this.tick(), this.#options.intervalMs ?? 2_000);
@@ -101,10 +136,9 @@ export class SharedOutboxDispatcher {
       // One observation per machine per round; every target still checks its
       // current ownership/generation again after each asynchronous boundary.
       const observations = new Map<string, Array<Record<string, unknown>> | null>();
-      for (const target of store.targets()) {
+      for (const target of store.targetsWith(["queued", "sending", "unknown"])) {
         if (this.#stopped) return;
         this.sweepHolds(target);
-        if (store.snapshot(target).items.every(item => ["submitted", "command_dispatched", "cancelled"].includes(item.state))) continue;
         const allowed = access(target, "observe");
         if (!allowed) {
           for (const attempt of store.uncertain(target)) store.settle(attempt, null);
@@ -120,7 +154,10 @@ export class SharedOutboxDispatcher {
           || !this.#extensionGrantActive(candidate, allowed.principal)) {
           store.refuse(candidate, "outbox-authorization-changed"); continue;
         }
-        if (!observations.has(target.machine)) observations.set(target.machine, await queueSessions(allowed.machine));
+        // A multi-line reply may be sent on the edge's own observation, so never reuse an older one.
+        if (hasInnerNewline(candidate.item.text) || !observations.has(target.machine)) {
+          observations.set(target.machine, await this.#observe(target.machine, allowed.machine));
+        }
         const observed = observations.get(target.machine);
         if (this.#stopped) return;
         const observer = access(target, "observe");
@@ -139,9 +176,20 @@ export class SharedOutboxDispatcher {
         if (typeof provider !== "string" || !provider) continue;
         if (!isOutboxProvider(provider)) { store.refuse(candidate, "outbox-provider-changed"); continue; }
         if (session.status !== "running") continue;
+        // A session never seen with the capability cannot be gated: send once, ungated, and
+        // let the daemon deliver it or refuse it visibly. One that has shown it, even if this
+        // listing omits it, waits for a boundary.
+        const gateable = store.wasGateable(target);
         const boundary = idleBoundary(session);
-        if (!boundary) continue;
-        const attempt = store.claim(candidate, boundary);
+        if (gateable && !boundary) continue;
+        // Without a gate an old reply, possibly already re-sent by hand, would go out at once.
+        if (!gateable && Date.now() - store.waitingSince(candidate) > UNGATED_MAX_WAIT_MS) {
+          store.refuse(candidate, "outbox-reply-stale"); continue;
+        }
+        // Claude has no gated path for multi-line text. Send it only while a boundary is
+        // observed, and record it so one idle period releases one reply.
+        const observedIdleOnly = !gateable || (provider === "claude" && hasInnerNewline(candidate.item.text));
+        const attempt = store.claim(candidate, boundary, undefined, observedIdleOnly);
         if (!attempt) continue;
         this.#active.add(attempt.item.request_id!);
         try {
@@ -150,7 +198,8 @@ export class SharedOutboxDispatcher {
           const result = await daemonFetch(current.machine, `/sessions/${encodeURIComponent(target.sessionId)}/prompt/v2`, {
             method: "POST", timeoutMs,
             body: { text: attempt.item.text, expected_session_incarnation: target.incarnation,
-              request_id: attempt.item.request_id, require_idle: true, expected_idle_ready_boundary: boundary },
+              request_id: attempt.item.request_id,
+              ...(observedIdleOnly ? { require_idle: false } : { require_idle: true, expected_idle_ready_boundary: boundary }) },
           });
           if (this.#stopped) return;
           const after = access(target, "dispatch");
@@ -173,8 +222,9 @@ export class SharedOutboxDispatcher {
       // Do not log payloads, identities or upstream diagnostics.
     } finally {
       this.#running = false;
+      this.#round++;
       // Recovery I/O must never block a distinct new user input.
-      void this.#sweep();
+      if (this.#round % SWEEP_EVERY_ROUNDS === 1) void this.#sweep();
       void this.#reconcile();
     }
   }
@@ -185,13 +235,16 @@ export class SharedOutboxDispatcher {
     const { store, access } = this.#options;
     try {
       const observations = new Map<string, Array<Record<string, unknown>> | null>();
-      for (const target of store.targets()) {
+      const open = store.targetsWith(["queued", "sending", "unknown", "refused"]);
+      const start = this.#sweepCursor < open.length ? this.#sweepCursor : 0;
+      this.#sweepCursor = start + SWEEP_TARGETS;
+      for (const target of open.slice(start, this.#sweepCursor)) {
         if (this.#stopped) return;
-        if (store.candidate(target) || store.snapshot(target).items.every(item => ["submitted", "command_dispatched", "cancelled"].includes(item.state))) continue;
+        if (store.candidate(target)) continue;
         const allowed = access(target, "observe");
         if (!allowed) continue;
         const generation = outboxCredentialGeneration(allowed.principal, allowed.machine);
-        if (!observations.has(target.machine)) observations.set(target.machine, await queueSessions(allowed.machine));
+        if (!observations.has(target.machine)) observations.set(target.machine, await this.#observe(target.machine, allowed.machine));
         const observed = observations.get(target.machine);
         if (this.#stopped) return;
         const current = access(target, "observe");
@@ -211,25 +264,39 @@ export class SharedOutboxDispatcher {
     this.#reconciling = true;
     const { store, access } = this.#options;
     try {
-      for (const target of store.targets()) {
+      const pending: { attempt: OutboxAttempt; tries: number }[] = [];
+      const open = new Set<string>();
+      for (const target of store.targetsWith(["sending", "unknown"])) {
+        for (const attempt of store.uncertain(target)) {
+          const requestId = attempt.item.request_id!;
+          open.add(requestId);
+          const made = this.#lookups.get(requestId);
+          if (!this.#active.has(requestId) && (!made || made.due <= this.#round)) pending.push({ attempt, tries: made?.tries ?? 0 });
+        }
+      }
+      for (const requestId of this.#lookups.keys()) if (!open.has(requestId)) this.#lookups.delete(requestId);
+      // Fresh claims go first, so old unanswerable ones cannot delay them.
+      pending.sort((left, right) => left.tries - right.tries);
+      let remaining = LOOKUPS_PER_PASS;
+      for (const { attempt, tries } of pending) {
+        if (this.#stopped || remaining === 0) return;
+        const { target } = attempt;
         const allowed = access(target, "dispatch");
         if (!allowed) continue;
         const generation = outboxCredentialGeneration(allowed.principal, allowed.machine);
-        for (const attempt of store.uncertain(target)) {
-          if (this.#stopped) return;
-          if (this.#active.has(attempt.item.request_id!)) continue;
-          if (attempt.credentialGeneration !== generation || !this.#credentialActive(attempt)) { store.settle(attempt, null); continue; }
-          let receipt: PromptReceipt | null = null;
-          try {
-            const result = await daemonFetch(allowed.machine,
-              `/sessions/${encodeURIComponent(target.sessionId)}/prompt/v2/receipts/${encodeURIComponent(attempt.item.request_id!)}?expected_session_incarnation=${encodeURIComponent(target.incarnation)}`);
-            receipt = outboxReceipt(result, attempt, true);
-          } catch { /* Missing/unavailable claims stay unknown, never replay. */ }
-          if (this.#stopped) return;
-          const current = access(target, "dispatch");
-          if (current && outboxCredentialGeneration(current.principal, current.machine) === generation && this.#credentialActive(attempt)) {
-            store.settle(attempt, receipt, true);
-          }
+        if (attempt.credentialGeneration !== generation || !this.#credentialActive(attempt)) { store.settle(attempt, null); continue; }
+        remaining--;
+        this.#lookups.set(attempt.item.request_id!, { tries: tries + 1, due: this.#round + Math.min(2 ** tries, LOOKUP_MAX_DELAY_ROUNDS) });
+        let receipt: PromptReceipt | null = null;
+        try {
+          const result = await daemonFetch(allowed.machine,
+            `/sessions/${encodeURIComponent(target.sessionId)}/prompt/v2/receipts/${encodeURIComponent(attempt.item.request_id!)}?expected_session_incarnation=${encodeURIComponent(target.incarnation)}`);
+          receipt = outboxReceipt(result, attempt, true);
+        } catch { /* Missing/unavailable claims stay unknown, never replay. */ }
+        if (this.#stopped) return;
+        const current = access(target, "dispatch");
+        if (current && outboxCredentialGeneration(current.principal, current.machine) === generation && this.#credentialActive(attempt)) {
+          store.settle(attempt, receipt, true);
         }
       }
     } catch {

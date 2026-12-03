@@ -1,21 +1,41 @@
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import type { MailboxEvent } from "@agent-console/shared";
+import { parser, RuleType, type MarkdownToJSX } from "markdown-to-jsx";
 import { MessageMarkdown } from "./MessageMarkdown.tsx";
 import { loadMailboxRowsExpanded } from "./mailboxRowPreference.ts";
 
+function mailboxPreview(body: string): string {
+  const nodes = parser(body.slice(0, 2000).replace(/<!--[\s\S]*?-->|<\/?([A-Za-z][\w-]*)(?:\s[^>]*)?\s*\/?>/g, (_tag, name: string | undefined) =>
+    name && /^(?:p|div|br|li|h[1-6]|blockquote|pre|tr)$/i.test(name) ? " " : ""), { disableFrontmatter: true });
+  const text = (node: MarkdownToJSX.ASTNode): string => {
+    if (node.type === RuleType.text || node.type === RuleType.codeInline || node.type === RuleType.codeBlock) return node.text;
+    if (node.type === RuleType.image) return node.alt ?? "";
+    if ("children" in node && node.children) return node.children.map(text).join("");
+    if (node.type === RuleType.orderedList || node.type === RuleType.unorderedList) return node.items.map(item => item.map(text).join("")).join(" ");
+    if (node.type === RuleType.table) return [...node.header, ...node.cells.flat()].map(cell => cell.map(text).join("")).join(" ");
+    return " ";
+  };
+  return nodes.map(text).join(" ").replace(/\s+/g, " ").trim();
+}
+
+export interface SenderIdentity { readonly display: string; readonly accessible: string }
+
 /** A boxless row for the agent reading or acknowledging a mailbox message; the body is peer text, shown as Markdown only. */
-export function MailboxEventRow({ event, body, time, resolveSenderTitle }: { readonly event: MailboxEvent; readonly body: string; readonly time: ReactNode; readonly resolveSenderTitle: (machine: string, id: string) => string | undefined }) {
+export function MailboxEventRow({ event, body, time, resolveSenderTitle }: { readonly event: MailboxEvent; readonly body: string; readonly time: ReactNode; readonly resolveSenderTitle: (machine: string, id: string) => SenderIdentity | undefined }) {
   const state = event.state === "acknowledged" ? "Acknowledged" : "Read";
   const sender = event.sender;
   const id = sender.kind === "service" ? sender.service_id : sender.session_id;
-  const title = sender.kind === "session" ? resolveSenderTitle(sender.machine, id) : undefined;
-  const shown = title ?? (sender.kind === "service" ? id : id.slice(0, 8));
-  const label = `Mailbox ${title ? `${title}, ` : ""}${id}, ${sender.machine}, ${event.category}, ${state}`;
+  const identity = sender.kind === "session" ? resolveSenderTitle(sender.machine, id) : undefined;
+  const title = identity?.accessible;
+  const shown = identity?.display ?? (sender.kind === "service" ? id : id.slice(0, 8));
+  const preview = useMemo(() => mailboxPreview(body), [body]);
+  const label = `Mailbox ${title ? `${title}, ` : ""}${id}, ${sender.machine}, ${event.category}, ${state}${preview ? `, ${preview}` : ""}`;
   return <div className="session-notice mailbox-event">
     <details className="mailbox-event-disclosure" open={loadMailboxRowsExpanded()}>
       <summary aria-label={label} title={label}>
         <span className="session-notice-label">Mailbox</span>
         <span className="mailbox-event-from">{shown}</span>
+        {preview ? <span className="mailbox-event-preview" aria-hidden="true">{preview}</span> : null}
         {event.category !== "uncategorized" && <span className={`mailbox-event-category is-${event.category}`}>{event.category}</span>}
         {event.state === "acknowledged" && <span className="mailbox-event-state" aria-hidden="true">✓</span>}
         {time}

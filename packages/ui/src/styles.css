@@ -528,11 +528,23 @@
 }
 
 .mailbox-event-from {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.mailbox-event-preview {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.mailbox-event-disclosure[open] .mailbox-event-preview { display: none; }
 
 .mailbox-event-category {
   flex: none;
@@ -3802,7 +3814,8 @@ textarea {
   gap: var(--space-xs);
   width: 100%;
   min-height: 34px;
-  padding: var(--space-xs) var(--space-xs) var(--space-xs) var(--space-3xs);
+  margin-left: calc(var(--space-3xs) - var(--space-xs));
+  padding: var(--space-xs);
   border-radius: var(--r-sm);
   list-style: none;
 }
@@ -5366,7 +5379,9 @@ textarea {
     overflow: hidden;
   }
   :where(:root[data-phone-tier="true"]) .session-workspace.mobile.is-focused .terminal-slot.is-focused .slot-title-menu > summary.slot-title {
+    width: 100%;
     min-height: 32px;
+    margin-left: 0;
     padding: var(--space-2xs) var(--space-xs);
   }
   :where(:root[data-phone-tier="true"]) .session-workspace.mobile.is-focused .terminal-slot.is-focused .slot-back, :where(:root[data-phone-tier="true"]) .session-workspace.mobile.is-focused .terminal-slot.is-focused .slot-session-nav {
@@ -8194,3 +8209,6 @@ textarea {
 .composer-attachment-name { min-width:0; overflow-wrap:anywhere; }
 .composer-attachment-name small { display:block; opacity:.8; }
 .composer-attachment button { flex:none; border:0; background:transparent; color:inherit; cursor:pointer; font:inherit; font-size:var(--text-xl); }
+
+.session-model-badge { position: relative; cursor: default; }
+.session-model-popover { position: fixed; top: 0; right: auto; bottom: auto; left: 0; white-space: pre-line; }

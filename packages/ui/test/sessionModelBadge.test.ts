@@ -1,5 +1,7 @@
 import { strict as assert } from "node:assert";
 import { after, test } from "node:test";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import type { ComponentType } from "react";
 import { Window } from "happy-dom";
 import { sessionModelLabel, normalizeSessionModelSettings, type SessionModelSettings } from "@agent-console/shared/session-model";
@@ -53,7 +55,7 @@ test("session model row appends usage as plain text and hides it when unknown", 
   });
   const html = renderComponent(SessionModelBadge, { session });
   assert.equal(badgeText(html), "gpt-example · high · 24% 244k/1M");
-  assert.match(html, /Context usage: 244,000 \/ 1,000,000 tokens · codex-rollout/);
+  assert.doesNotMatch(html, / title=/);
   assert.ok(!renderComponent(SessionModelBadge, { session: makeSession({ context_usage: null }) }).includes("Context usage:"));
 });
 
@@ -77,4 +79,46 @@ test("stale context usage stays visible but dims only its text while working", a
   });
   const html = renderComponent(SessionModelBadge, { session });
   assert.match(html, /<span data-context-usage="true" style="[^"]*opacity:0\.55[^"]*"><span data-context-sep="true"> · <\/span>50%<span data-context-tokens="true"> 50\/100<\/span><\/span>/);
+});
+
+
+test("model details open on hover, focus and tap and dismiss on Escape, blur and outside tap", async () => {
+  const window = new Window({ url: "http://localhost" });
+  const previous = { window: globalThis.window, document: globalThis.document, HTMLElement: globalThis.HTMLElement,
+    Element: globalThis.Element, IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT };
+  Object.assign(globalThis, { window, document: window.document, HTMLElement: window.HTMLElement,
+    Element: window.Element, IS_REACT_ACT_ENVIRONMENT: true });
+  const container = window.document.createElement("div"); window.document.body.append(container);
+  const root = createRoot(container);
+  try {
+    const { SessionModelBadge } = await ssr.loadModule<{ SessionModelBadge: ComponentType<{ session: SessionModelSettings }> }>("/src/SessionModelBadge.tsx");
+    const session = makeSession({ model: "gpt-example", reasoning_effort: "high", context_usage: {
+      used_tokens: 244000, window_tokens: 1000000, source: "codex-rollout", observed_at: new Date().toISOString(),
+    } });
+    await act(async () => root.render(createElement(SessionModelBadge, { session })));
+    const badge = container.querySelector<HTMLElement>(".session-model-badge"); assert.ok(badge);
+    assert.equal(badge.hasAttribute("title"), false);
+    assert.match(badge.getAttribute("aria-label") ?? "", /gpt-example.*high/);
+    const tooltip = () => window.document.querySelector('[role="tooltip"]');
+    await act(async () => { badge.dispatchEvent(new window.PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); await new Promise(resolve => setTimeout(resolve, 300)); });
+    assert.match(tooltip()?.textContent ?? "", /Model · reasoning effort: gpt-example · high/);
+    assert.match(tooltip()?.textContent ?? "", /Context usage: 244,000 \/ 1,000,000 tokens · codex-rollout/);
+    assert.match(tooltip()?.textContent ?? "", /\d{4}-\d{2}-\d{2}T/);
+    await act(async () => badge.dispatchEvent(new window.PointerEvent("pointerout", { bubbles: true, pointerType: "mouse" })));
+    assert.equal(Boolean(tooltip()), false, "leaving closes details");
+    await act(async () => { badge.dispatchEvent(new window.PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" })); await new Promise(resolve => setTimeout(resolve, 300)); });
+    await act(async () => window.document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    assert.equal(Boolean(tooltip()), false);
+    await act(async () => { badge.focus(); await new Promise(resolve => setTimeout(resolve, 300)); });
+    assert.equal(Boolean(tooltip()), true, "focus reveals details");
+    await act(async () => { badge.blur(); await new Promise(resolve => setTimeout(resolve, 400)); });
+    assert.equal(Boolean(tooltip()), false, "blur closes details");
+    await act(async () => badge.dispatchEvent(new window.MouseEvent("click", { bubbles: true })));
+    assert.equal(Boolean(tooltip()), true, "tap reveals details");
+    await act(async () => window.document.body.dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true })));
+    assert.equal(Boolean(tooltip()), false, "outside tap closes details");
+  } finally {
+    await act(async () => root.unmount());
+    Object.assign(globalThis, previous); window.close();
+  }
 });

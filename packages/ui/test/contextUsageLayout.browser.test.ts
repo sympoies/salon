@@ -66,7 +66,7 @@ test("context usage stays visible inside phone and desktop session card rows", a
       const result = {text:badge.textContent,title:badge.getAttribute('title'),rowWidth:rowRect.width,rowScrollWidth:row.scrollWidth,cardRight:cardRect.right,badgeRight:badgeRect.right,badgeWidth:badgeRect.width,usageRight:usageRect.right};
     `);
     assert.ok(measurement.text.includes(`${model} · high · 24% 244k/1M`), `${width}px card renders the usage text after model/effort`);
-    assert.match(measurement.title ?? "", /Context usage: 244,000 \/ 1,000,000 tokens · codex-rollout/);
+    assert.equal(measurement.title, null, "the badge does not expose a native tooltip");
     assert.ok(measurement.badgeWidth > 0, `${width}px usage row stays visible`);
     assert.ok(measurement.badgeRight <= measurement.cardRight + 1, `${width}px usage text remains inside its card`);
     assert.ok(measurement.usageRight <= measurement.badgeRight + 2, `${width}px compact usage text is not clipped by model/effort: ${JSON.stringify(measurement)}`);

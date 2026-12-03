@@ -82,6 +82,8 @@ export interface OutboxAttempt {
   readonly deviceId: string | null;
   readonly extensionGrant?: ExtensionOutboxGrant;
   readonly idleBoundary: string | null;
+  /** The daemon was not asked to gate this attempt; any boundary was only observed by the edge. */
+  readonly observedIdleOnly: boolean;
 }
 interface ItemRow {
   sequence: number;
@@ -290,6 +292,27 @@ export class OutboxStore {
           this.#db.exec("ALTER TABLE outbox_lifecycle ADD COLUMN owner_token TEXT");
           this.#db.exec("ALTER TABLE outbox_lifecycle ADD COLUMN operation TEXT");
         }
+        if (!attempts.some(column => column.name === "observed_idle_only")) {
+          this.#db.exec("ALTER TABLE outbox_attempts ADD COLUMN observed_idle_only INTEGER NOT NULL DEFAULT 0");
+        }
+        if (!columns.some(column => column.name === "retried_at")) {
+          this.#db.exec("ALTER TABLE outbox_items ADD COLUMN retried_at INTEGER NOT NULL DEFAULT 0");
+        }
+        if (!this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE name='outbox_gateable_sessions'").get()) {
+          // An earlier attempt that carried an idle boundary proves its session was gateable.
+          this.#db.exec(`CREATE TABLE outbox_gateable_sessions (
+              machine TEXT NOT NULL, session_id TEXT NOT NULL, incarnation TEXT NOT NULL,
+              PRIMARY KEY(machine,session_id,incarnation)
+            ) STRICT;
+            INSERT OR IGNORE INTO outbox_gateable_sessions SELECT json_extract(targets.target,'$.machine'),
+              json_extract(targets.target,'$.sessionId'),json_extract(targets.target,'$.incarnation')
+              FROM outbox_attempts AS attempts JOIN outbox_targets AS targets USING(scope) WHERE attempts.idle_boundary IS NOT NULL`);
+        }
+        // Dispatch rounds find unsettled work through these indexes; settled history is never scanned.
+        this.#db.exec(`CREATE INDEX IF NOT EXISTS outbox_items_state ON outbox_items(json_extract(intent_json,'$.state'),scope);
+          CREATE INDEX IF NOT EXISTS outbox_targets_session ON outbox_targets(json_extract(target,'$.machine'),
+            json_extract(target,'$.sessionId'),json_extract(target,'$.incarnation'));
+          CREATE INDEX IF NOT EXISTS outbox_attempts_boundary ON outbox_attempts(idle_boundary)`);
         // Legacy rows gain identity, never guessed operation provenance.
         for (const row of this.#db.prepare("SELECT machine,session_id FROM outbox_lifecycle WHERE owner_token IS NULL").all() as { machine: string; session_id: string }[]) {
           this.#db.prepare("UPDATE outbox_lifecycle SET owner_token=? WHERE machine=? AND session_id=?")
@@ -650,8 +673,8 @@ export class OutboxStore {
       }
       if (!credentialGeneration) throw new OutboxError("outbox-authorization-changed", 403);
       if (this.#lifecycleBlocked(target)) throw new OutboxError("outbox-lifecycle-pending", 409);
-      this.#db.prepare("UPDATE outbox_items SET credential_generation=?,device_id=?,queue_eligible=1,compaction_retry_until=0 WHERE scope=? AND id=?")
-        .run(credentialGeneration, deviceId, key(target), id);
+      this.#db.prepare("UPDATE outbox_items SET credential_generation=?,device_id=?,queue_eligible=1,compaction_retry_until=0,retried_at=? WHERE scope=? AND id=?")
+        .run(credentialGeneration, deviceId, Date.now(), key(target), id);
       // Prior attempt receipts remain in outbox_attempts. Claim allocates a new
       // request ID; replaying this action with its old revision cannot resend.
       return this.#write(target, { ...current, state: "queued", request_id: null, receipt: null, error_code: null, edit_hold: null });
@@ -790,26 +813,37 @@ export class OutboxStore {
     if (this.#lifecycleBlocked(target)) return undefined;
     const extension = this.#db.prepare("SELECT admission FROM outbox_extension_inputs WHERE scope=? AND intent_id=?")
       .get(row.scope, row.id) as { admission: string } | undefined;
-    return { target, item: value, credentialGeneration: row.credential_generation, deviceId: row.device_id, idleBoundary: null,
+    return { target, item: value, credentialGeneration: row.credential_generation, deviceId: row.device_id, idleBoundary: null, observedIdleOnly: false,
       ...(extension && { extensionGrant: (JSON.parse(extension.admission) as ExtensionOutboxInput).grant }) };
   }
-  claim(candidate: OutboxAttempt, boundary: string, now?: number): (OutboxAttempt & { readonly submitDeadlineAt: number }) | undefined {
+  /** When this reply was admitted, or last explicitly retried. */
+  waitingSince(attempt: OutboxAttempt): number {
+    const row = this.#db.prepare("SELECT retried_at FROM outbox_items WHERE scope=? AND id=?")
+      .get(key(attempt.target), attempt.item.id) as { retried_at: number } | undefined;
+    return row?.retried_at || attempt.item.created_at;
+  }
+  claim(candidate: OutboxAttempt, boundary: string | null, now?: number, observedIdleOnly = false): (OutboxAttempt & { readonly submitDeadlineAt: number }) | undefined {
     return this.#transaction(() => {
       const claimedAt = now ?? Date.now();
       const current = this.candidate(candidate.target, claimedAt);
       if (!current || current.item.id !== candidate.item.id || current.item.revision !== candidate.item.revision) return undefined;
-      const used = this.#db.prepare(`SELECT 1 FROM outbox_attempts AS attempts JOIN outbox_targets AS targets USING(scope)
-        WHERE attempts.idle_boundary=? AND json_extract(targets.target,'$.machine')=?
+      // The daemon never spends a boundary on an ungated attempt, so a refused one, which
+      // delivered nothing, must not fence it either.
+      const used = boundary !== null && this.#db.prepare(`SELECT 1 FROM outbox_attempts AS attempts JOIN outbox_targets AS targets USING(scope)
+        WHERE NOT (attempts.observed_idle_only=1 AND COALESCE(json_extract(attempts.receipt,'$.outcome'),'')='refused')
+          AND attempts.idle_boundary=? AND json_extract(targets.target,'$.machine')=?
           AND json_extract(targets.target,'$.sessionId')=? AND json_extract(targets.target,'$.incarnation')=?`)
         .get(boundary, current.target.machine, current.target.sessionId, current.target.incarnation);
       if (used) return undefined;
       const requestId = randomUUID();
-      this.#db.prepare("INSERT INTO outbox_attempts(request_id,scope,intent_id,payload_hash,idle_boundary,blocker_id) VALUES(?,?,?,?,?,?)")
-        .run(requestId, key(current.target), current.item.id, fingerprint(JSON.stringify([current.item.text, true, boundary])), boundary, randomBytes(32).toString("hex"));
+      this.#db.prepare("INSERT INTO outbox_attempts(request_id,scope,intent_id,payload_hash,idle_boundary,blocker_id,observed_idle_only) VALUES(?,?,?,?,?,?,?)")
+        .run(requestId, key(current.target), current.item.id,
+          fingerprint(JSON.stringify(observedIdleOnly ? [current.item.text, false] : [current.item.text, true, boundary])),
+          boundary, randomBytes(32).toString("hex"), observedIdleOnly ? 1 : 0);
       const submitDeadlineAt = claimedAt + SHARED_PROMPT_SUBMIT_TIMEOUT_MS;
       const sending = this.#write(current.target, { ...current.item, state: "sending", request_id: requestId, receipt: null },
         submitDeadlineAt);
-      return { ...current, item: sending, idleBoundary: boundary, submitDeadlineAt };
+      return { ...current, item: sending, idleBoundary: boundary, observedIdleOnly, submitDeadlineAt };
     });
   }
   settle(attempt: OutboxAttempt, value: unknown, retryCompaction = false): void {
@@ -848,7 +882,8 @@ export class OutboxStore {
         .run(Date.now(), identity.request_id);
       const acknowledged = this.#db.prepare("SELECT 1 FROM outbox_queue_acknowledgements WHERE request_id=?").get(identity.request_id);
       const storedAttempt = this.#db.prepare("SELECT obsolete FROM outbox_attempts WHERE request_id=?").get(identity.request_id) as { obsolete: number } | undefined;
-      const lookupOnly = attempt.idleBoundary === null || Boolean(acknowledged) || storedAttempt?.obsolete === 1;
+      // No boundary and a gated send means a transferred historical claim.
+      const lookupOnly = (attempt.idleBoundary === null && !attempt.observedIdleOnly) || Boolean(acknowledged) || storedAttempt?.obsolete === 1;
       if (receipt.outcome === "refused" && (receipt.code === "busy" || receipt.code === "stale-idle-ready-boundary")) {
         this.#write(attempt.target, { ...current, state: lookupOnly ? "refused" : "queued", request_id: lookupOnly ? current.request_id : null,
           receipt, error_code: receipt.code }, lookupOnly ? 0 : Date.now() + COMPACTION_RETRY_DELAY_MS);
@@ -913,15 +948,17 @@ export class OutboxStore {
     return this.#rows(target).filter(row => row.next_attempt_at <= now && ["sending", "unknown"].includes(item(row).state))
       .map(row => {
         const value = item(row);
-        const attempt = this.#db.prepare("SELECT idle_boundary FROM outbox_attempts WHERE request_id=?").get(value.request_id) as { idle_boundary: string | null } | undefined;
-        return { target, item: value, credentialGeneration: row.credential_generation, deviceId: row.device_id, idleBoundary: attempt?.idle_boundary ?? null };
+        const attempt = this.#db.prepare("SELECT idle_boundary,observed_idle_only FROM outbox_attempts WHERE request_id=?")
+          .get(value.request_id) as { idle_boundary: string | null; observed_idle_only: number } | undefined;
+        return { target, item: value, credentialGeneration: row.credential_generation, deviceId: row.device_id,
+          idleBoundary: attempt?.idle_boundary ?? null, observedIdleOnly: attempt?.observed_idle_only === 1 };
       });
   }
   held(target: OutboxTarget): OutboxAttempt[] {
     return this.#rows(target).filter(row => item(row).state === "queued" && item(row).edit_hold !== null).map(row => {
       const extension = this.#db.prepare("SELECT admission FROM outbox_extension_inputs WHERE scope=? AND intent_id=?")
         .get(row.scope, row.id) as { admission: string } | undefined;
-      return { target, item: item(row), credentialGeneration: row.credential_generation, deviceId: row.device_id, idleBoundary: null,
+      return { target, item: item(row), credentialGeneration: row.credential_generation, deviceId: row.device_id, idleBoundary: null, observedIdleOnly: false,
         ...(extension && { extensionGrant: (JSON.parse(extension.admission) as ExtensionOutboxInput).grant }) };
     });
   }
@@ -935,6 +972,20 @@ export class OutboxStore {
   targets(): OutboxTarget[] {
     return (this.#db.prepare("SELECT target FROM outbox_targets ORDER BY scope").all() as { target: string }[])
       .map(row => JSON.parse(row.target) as OutboxTarget);
+  }
+  /** Targets holding at least one item in these states, without reading any other history. */
+  targetsWith(states: readonly SharedOutboxItem["state"][]): OutboxTarget[] {
+    return (this.#db.prepare(`SELECT target FROM outbox_targets WHERE scope IN
+      (SELECT scope FROM outbox_items WHERE json_extract(intent_json,'$.state') IN (${states.map(() => "?").join(",")})) ORDER BY scope`)
+      .all(...states) as { target: string }[]).map(row => JSON.parse(row.target) as OutboxTarget);
+  }
+  /** A listing offered the idle-boundary capability; remembered for the life of the incarnation. */
+  noteGateable(machine: string, sessionId: string, incarnation: string): void {
+    this.#db.prepare("INSERT OR IGNORE INTO outbox_gateable_sessions VALUES(?,?,?)").run(machine, sessionId, incarnation);
+  }
+  wasGateable(target: OutboxTarget): boolean {
+    return Boolean(this.#db.prepare("SELECT 1 FROM outbox_gateable_sessions WHERE machine=? AND session_id=? AND incarnation=?")
+      .get(target.machine, target.sessionId, target.incarnation));
   }
   #mayReachProvider(row: ItemRow): boolean {
     const current = item(row);

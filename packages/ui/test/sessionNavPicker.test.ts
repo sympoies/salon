@@ -193,7 +193,7 @@ test("each picker row carries the session's status-line harness segment", () => 
   // The pager and the title menu share one row; its harness segment reuses the
   // status line's agent mark and model badge, keyed on the row's own session.
   assert.match(sessionSlotSource, /<SessionMenuOption[\s\S]*?ordinal=\{\(sessionIndexByKey\.get\(candidateKey\)/);
-  assert.match(titleMenuSource, /<span className="session-harness">\s*<AgentBadge agent=\{session\.agent\} decorative \/>\s*<SessionAccountChip session=\{session\} \/>\s*<SessionModelBadge session=\{session\} \/>/);
+  assert.match(titleMenuSource, /<span className="session-harness">\s*<AgentBadge agent=\{session\.agent\} decorative \/>\s*<SessionAccountChip session=\{session\} \/>\s*<SessionModelBadge session=\{session\} interactive=\{false\} \/>/);
 });
 
 test("picker rows carry no host text", async () => {

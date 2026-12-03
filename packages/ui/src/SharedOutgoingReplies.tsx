@@ -8,6 +8,7 @@ import { OutgoingBubble } from "./OutgoingBubble.tsx";
 import { STRUCTURED_PROMPT_UNAVAILABLE_MESSAGE } from "./promptDelivery.ts";
 import { sharedOutboxTarget, useSharedOutbox, usesSharedOutbox } from "./sharedOutboxClient.ts";
 import type { HistoryMessage, Session } from "./types.ts";
+import { appendToReplyDraft, type ConversationReplyDrafts } from "./ConversationComposer.tsx";
 
 function refusalReason(item: SharedOutboxItem): string {
   switch (item.error_code ?? item.receipt?.code) {
@@ -33,8 +34,11 @@ function refusalReason(item: SharedOutboxItem): string {
       return "The session's current provider does not support replies.";
     case "structured-prompt-unavailable":
       return STRUCTURED_PROMPT_UNAVAILABLE_MESSAGE;
-    case "keyed-prompt-unsupported":
+    case "outbox-reply-stale":
+      return "This reply waited too long to be sent automatically. Retry to send it now.";
     case "structured-prompt-unsupported":
+      return "This session cannot receive queued replies.";
+    case "keyed-prompt-unsupported":
       return "This session does not support reply delivery.";
     case "request-id-conflict":
       return "This delivery attempt conflicts with another reply.";
@@ -54,7 +58,9 @@ export interface OlderHistory { readonly machine: string; readonly historyId: st
 
 interface OlderSearch { readonly key: string; readonly root: string | undefined; readonly messages: readonly HistoryMessage[]; readonly cursor: string | undefined; readonly pages: number; readonly failures: number }
 
-export function SharedOutgoingReplies({ session, messages: loaded = [], older, historyPending = false }: {
+export function SharedOutgoingReplies({ session, messages: loaded = [], older, historyPending = false, replyDrafts }: {
+  /** The composer's drafts, where a reply the session cannot receive can be edited. */
+  readonly replyDrafts?: ConversationReplyDrafts;
   readonly session: Session;
   readonly messages?: readonly HistoryMessage[];
   readonly older?: OlderHistory;
@@ -192,6 +198,11 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
               <p role="alert" className="history-outgoing-note">{refusalReason(item)}</p>
               <div className="history-outgoing-actions">
                 <button type="button" className="btn ghost" onClick={() => void client.actOnRefused(session, row.target, item, "discard_refused")}>Discard</button>
+                {row.current && replyDrafts && (item.error_code ?? item.receipt?.code) === "structured-prompt-unsupported"
+                  ? <button type="button" className="btn ghost" onClick={() => {
+                    appendToReplyDraft(replyDrafts, session, item.text);
+                    void client.actOnRefused(session, row.target, item, "discard_refused");
+                  }}>Edit</button> : null}
                 {row.current
                   ? <button type="button" className="btn ghost" onClick={() => void client.actOnRefused(session, row.target, item, "retry_refused")}>{item.error_code === "outbox-transfer-overtaken" ? "Send" : compactionRetryExhausted ? "Resend" : "Retry"}</button> : null}
               </div>
