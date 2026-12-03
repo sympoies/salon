@@ -108,7 +108,7 @@ The [source manifest](core-source-manifest.json) records baseline hashes and fin
 retained local adaptations across package metadata, owner command entrypoints, and existing
 license/comment/EOF adjustments. It records implementation input/final hashes for the image-toolbar
 files and preserves the original reviewed snapshot and completed downstream distribution-test
-transfer. The three package metadata adaptation hashes reflect the final 0.1.121 versions.
+transfer. The three package metadata adaptation hashes reflect the final 0.1.122 versions.
 The manifest also retains the upstream hashes and historical/input identities.
 
 No upstream Git history, private composition or environment files are imported.
@@ -214,7 +214,29 @@ continues to expire after ten minutes, as do windows without the opt-in.
 ## Publish and consume the public SDK
 
 Publication is reserved for the authorized publisher after designated review and merge. The
-checked-in SDK version is `0.1.121`. The publisher creates a GitHub prerelease with `latest=false`.
+checked-in SDK version is `0.1.122`. The publisher creates a GitHub prerelease with `latest=false`.
+
+### Changes retained in SDK 0.1.122
+
+Reply queue retention now removes delivered text when history is pruned, while
+retaining admission identities and receipt evidence. Senders or session owners
+can retire released or obsolete unconfirmed attempts to remove their saved text
+and free pending capacity. Retirement records remain subject to capacity limits;
+pruned admission replays return a conflict (#865).
+
+The forward-only SQLite migration compacts previously pruned deliveries and adds
+retirement records. Stop older edge writers and take a SQLite-consistent backup,
+including committed WAL data, before any new-version process opens the database.
+Rollback requires restoring that backup and reconciling subsequent queue changes.
+Previously deleted text can remain in free space until a later `VACUUM`; schedule
+it after the backup and allow space for the migration WAL.
+
+The relay forwards remote-message v3 `expect_label` envelopes. Upgrade receiving
+agent-session daemons to v1.46.6 or newer before relying on labeled sends;
+receivers v1.46.5 and older reject them and the sender retries until expiry without delivery (#867).
+Root-filtered console and relay boards scope candidates to the reader before loading
+rows (#861). Queue hold release persistence across restart has additional test
+coverage (#862).
 
 ### Changes retained in SDK 0.1.121
 
