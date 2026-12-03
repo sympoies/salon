@@ -223,7 +223,7 @@ test("failed queue migration rolls back its new table and column", () => {
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
 
-test("migration removes text from already-pruned deliveries without dropping receipt evidence", () => {
+test("migration removes text from already-pruned deliveries without dropping receipt evidence", t => {
   const directory = mkdtempSync(join(tmpdir(), "outbox-delivered-migration-"));
   const path = join(directory, "state.sqlite");
   const target = { principalId: "owner", machine: "fixture", sessionId: "session", incarnation: "inc" };
@@ -237,8 +237,22 @@ test("migration removes text from already-pruned deliveries without dropping rec
   db.prepare("INSERT INTO outbox_terminal_admissions VALUES(?,?,?,?)")
     .run(scope, "old-reply", createHash("sha256").update(text).digest("hex"), JSON.stringify({ text, receipt }));
   db.close();
+  const exec = DatabaseSync.prototype.exec;
+  let migrationConnection: DatabaseSync | undefined;
+  let secureDeleteDuringMigration: unknown;
+  const hook = t.mock.method(DatabaseSync.prototype, "exec", function (this: DatabaseSync, sql: string) {
+    if (sql.includes("UPDATE outbox_terminal_admissions SET value=json_remove")) {
+      migrationConnection = this;
+      secureDeleteDuringMigration = this.prepare("PRAGMA secure_delete").get()?.secure_delete;
+    }
+    return exec.call(this, sql);
+  });
   const store = new OutboxStore(path);
+  hook.mock.restore();
   try {
+    assert.equal(secureDeleteDuringMigration, 1, "secure deletion is enabled before rewriting stored text");
+    assert.equal(migrationConnection?.prepare("PRAGMA secure_delete").get()?.secure_delete, 1,
+      "secure deletion remains enabled on the outbox connection after open");
     const migrated = new DatabaseSync(path);
     try {
       const { value } = migrated.prepare("SELECT value FROM outbox_terminal_admissions").get() as { value: string };

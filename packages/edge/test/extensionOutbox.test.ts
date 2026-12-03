@@ -279,8 +279,10 @@ test("a late acknowledgement still resolves an extension receipt after obsolete 
     session_incarnation: target.incarnation, outcome: "submitted", code: null });
   store.close();
   store = new OutboxStore(path);
+  store.settle(attempt, { request_id: receiptRequestId, session_id: target.sessionId,
+    session_incarnation: target.incarnation, outcome: "refused", code: "session-blocked" });
   const retained = store.extensionInputForDelivery(identity.principalId, identity.extensionId, { receiptRequestId });
-  assert.equal(retained?.item.state, "submitted");
+  assert.equal(retained?.item.state, "submitted", "a later terminal acknowledgement cannot replace the retained receipt");
   assert.equal(retained?.item.receipt?.request_id, receiptRequestId);
   assert.equal(Object.hasOwn(retained!.item, "text"), false);
   assert.equal(store.get(target, attempt.item.id), undefined);

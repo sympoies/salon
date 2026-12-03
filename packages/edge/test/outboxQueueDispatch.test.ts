@@ -879,21 +879,26 @@ test("cross-principal blockers expose no reply content and restrict audited rele
     const release = (actor: string, blocker: typeof visible[number]) => call(actor, `/outbox-blockers/${blocker.id}`, "POST",
       { expected_session_incarnation: target.incarnation, base_revision: blocker.revision });
     assert.equal((await release("viewer-b", visible[0]!)).status, 403);
+    const retire = (actor: string, entry: SharedQueueStatus["retirements"][number], revision = entry.revision, incarnation = target.incarnation) =>
+      call(actor, `/outbox-blockers/${entry.id}`, "DELETE", { expected_session_incarnation: incarnation, base_revision: revision });
     const own = await list("viewer-a"); assert.ok(own.every(item => item.own && item.can_release));
+    assert.deepEqual((await status("viewer-a")).retirements, []);
+    assert.equal((await retire("viewer-a", own[0]!)).status, 404, "a still-blocking attempt cannot be retired");
+    assert.ok((await list("viewer-a")).some(blocker => blocker.id === own[0]!.id));
     assert.equal((await release("viewer-a", own[0]!)).status, 200);
     const ownerView = await list("owner"); assert.ok(ownerView.every(item => !item.own && item.can_release));
     assert.equal((await release("owner", ownerView[0]!)).status, 200);
     const operatorView = await list("root"); assert.equal(operatorView[0]?.can_release, true);
     assert.equal((await release("root", operatorView[0]!)).status, 200);
     assert.equal((await list("viewer-b")).length, 0);
-    const retire = (actor: string, entry: SharedQueueStatus["retirements"][number], revision = entry.revision, incarnation = target.incarnation) =>
-      call(actor, `/outbox-blockers/${entry.id}`, "DELETE", { expected_session_incarnation: incarnation, base_revision: revision });
     const retirements = (await status("owner")).retirements;
     assert.equal(retirements.length, 3);
     assert.ok(retirements.every(item => !item.own && Object.keys(item).sort().join(",") === "id,own,revision,since"));
     assert.doesNotMatch(JSON.stringify(retirements), /Private|viewer-a|request-/);
     assert.deepEqual((await status("viewer-b")).retirements, []);
     assert.equal((await retire("viewer-b", retirements[0]!)).status, 404);
+    assert.deepEqual((await status("root")).retirements, []);
+    assert.equal((await retire("root", retirements[0]!)).status, 404, "operator release access does not authorize foreign retirement");
     assert.equal((await retire("viewer-a", retirements[0]!, retirements[0]!.revision - 1)).status, 409);
     assert.equal((await retire("viewer-a", retirements[0]!)).status, 200);
     assert.equal((await retire("owner", retirements[1]!)).status, 200);

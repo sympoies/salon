@@ -128,7 +128,7 @@ export class OutboxStore {
     let db: DatabaseSync | undefined;
     try {
       this.#db = db = new DatabaseSync(path);
-      this.#db.exec(`PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL;
+      this.#db.exec(`PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;
         CREATE TABLE IF NOT EXISTS outbox_targets (
           scope TEXT PRIMARY KEY, target TEXT NOT NULL, revision INTEGER NOT NULL, holds TEXT NOT NULL
         ) STRICT;
