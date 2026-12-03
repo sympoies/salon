@@ -163,7 +163,7 @@ test("Dashboard insets the slot title outline without shifting its text", () => 
   const titleRule = cssRuleFor(".slot-title-menu > summary.slot-title");
   assert.match(titleRule, /padding: var\(--space-xs\);/);
   assert.match(titleRule, /margin-left: calc\(var\(--space-3xs\) - var\(--space-xs\)\);/);
-  assert.match(titleRule, /width: calc\(100% \+ var\(--space-xs\) - var\(--space-3xs\)\);/);
+  assert.match(titleRule, /width: 100%;/);
 });
 
 test("Dashboard keeps the full-width slot menu hit target stable while pressed", () => {

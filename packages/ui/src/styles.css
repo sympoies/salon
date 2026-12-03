@@ -3800,7 +3800,7 @@ textarea {
   display: flex;
   align-items: center;
   gap: var(--space-xs);
-  width: calc(100% + var(--space-xs) - var(--space-3xs));
+  width: 100%;
   min-height: 34px;
   margin-left: calc(var(--space-3xs) - var(--space-xs));
   padding: var(--space-xs);
