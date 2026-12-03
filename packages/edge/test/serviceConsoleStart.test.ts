@@ -375,6 +375,22 @@ test("an identical retry replays the session and never creates a second one", as
   } finally { await f.cleanup(); }
 });
 
+test("check-only ownership repair leaves the service anchor and ownership unchanged", () => {
+  const access = new AccessStore(":memory:");
+  try {
+    access.claimSession({ principalId: "tess", machine: "cedar", sessionId: "root", incarnation: "old", provider: "codex", providerSessionId: "conversation", runtimeStartedAt: "2030-01-01T00:00:00Z" });
+    access.claimProvider("tess", "cedar", "codex", "conversation");
+    access.beginServiceStart({ relayMachine: "summit", serviceId: "integration", operationId: "op", sessionId: "root", machine: "cedar", agent: "codex", fingerprint: "fixture" });
+    assert.equal(access.confirmServiceStart("summit", "integration", "op", "cedar", "root", "tess", "old"), true);
+    assert.equal(access.repairSessionIncarnation("tess", "cedar", "root", "old", "new", "codex", "conversation", false, true, "2030-01-02T00:00:00Z"), true);
+    assert.equal(access.sessionGrant("cedar", "root")?.incarnation, "old");
+    assert.equal(access.isConfirmedServiceRoot("summit", "integration", "cedar", "root", "tess"), true);
+    assert.equal(access.repairSessionIncarnation("tess", "cedar", "root", "old", "new", "codex", "conversation", false, false, "2030-01-02T00:00:00Z"), true);
+    assert.equal(access.sessionGrant("cedar", "root")?.incarnation, "new");
+    assert.equal(access.isConfirmedServiceRoot("summit", "integration", "cedar", "root", "tess"), true);
+  } finally { access.close(); }
+});
+
 test("service confirmation failure rolls back the ownership claim", () => {
   const access = new AccessStore(":memory:");
   try {
