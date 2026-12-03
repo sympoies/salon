@@ -81,7 +81,6 @@ const composedTitleHints = [
   'SessionFiltersBar.tsx button {chip.label}', // Full names in the filter panel.
   'SessionFiltersBar.tsx button {chip.label}',
   'SessionFiltersBar.tsx span {entry.label}',
-  'SessionModelBadge.tsx span {title}', // Runtime rows in the session activity popover.
   'SessionSlot.tsx button "Choose a session"', // Current position in the chooser name.
   'SessionSlot.tsx IconButton "Open session"', // Name includes the session.
   'SessionSlot.tsx summary {s ? "Open session menu" : "Open slot menu"}', // Trigger names.
