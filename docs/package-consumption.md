@@ -232,8 +232,8 @@ Previously deleted text can remain in free space until a later `VACUUM`; schedul
 it after the backup and allow space for the migration WAL.
 
 The relay forwards remote-message v3 `expect_label` envelopes. Upgrade receiving
-agent-session daemons to v1.46.7 before relying on labeled sends; receivers through
-v1.46.5 reject them and the sender retries until expiry without delivery (#867).
+agent-session daemons to v1.46.6 or newer before relying on labeled sends;
+receivers v1.46.5 and older reject them and the sender retries until expiry without delivery (#867).
 Root-filtered console and relay boards scope candidates to the reader before loading
 rows (#861). Queue hold release persistence across restart has additional test
 coverage (#862).
