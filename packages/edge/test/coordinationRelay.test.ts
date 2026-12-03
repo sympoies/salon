@@ -547,6 +547,50 @@ test("relay validates and preserves optional reply deadlines in both envelope ve
   } finally { await f.cleanup(); }
 });
 
+test("v3 delivers a labeled message unchanged", async () => {
+  const f = await fixture();
+  try {
+    const packet = { ...f.envelope, schema_version: "agent-session.remote-message.v3", expect_label: { key: "role", value: "reviewer" } };
+    const result = await send(f.base, packet);
+    assert.equal(result.status, 200);
+    assert.equal(result.body.state, "delivered");
+    assert.deepEqual(f.state.seen, packet);
+  } finally { await f.cleanup(); }
+});
+
+test("v3 passes a destination label refusal unchanged", async () => {
+  const f = await fixture();
+  try {
+    const packet = { ...f.envelope, schema_version: "agent-session.remote-message.v3", category: "progress", expect_label: { key: "role", value: "reviewer" } };
+    f.state.destinationError = "send-label-mismatch";
+    const result = await send(f.base, packet);
+    assert.equal(result.status, 409);
+    assert.equal((result.body.error as Record<string, unknown>).code, "send-label-mismatch");
+    assert.deepEqual(f.state.seen, packet);
+    assert.equal(f.state.writes, 0);
+  } finally { await f.cleanup(); }
+});
+
+test("v3 rejects malformed labels and derived messages before forwarding", async () => {
+  const f = await fixture();
+  try {
+    const packet = { ...f.envelope, schema_version: "agent-session.remote-message.v3", expect_label: { key: "role", value: "reviewer" } };
+    for (const label of [undefined, null, {}, { key: "Role", value: "x" }, { key: "a".repeat(65), value: "x" },
+      { key: "role", value: "" }, { key: "role", value: "é".repeat(129) }, { key: "role", value: "bad\nvalue" },
+      { key: "role", value: "x", extra: true }]) {
+      const result = await send(f.base, { ...packet, expect_label: label });
+      assert.equal(result.status, 400);
+      assert.equal((result.body.error as Record<string, unknown>).code, "remote-message-invalid");
+    }
+    for (const invalid of [ { ...packet, reply_to: "parent" }, { ...forwardedEnvelope(f.envelope), ...packet, forwarding: forwardedEnvelope(f.envelope).forwarding },
+      { ...packet, category: "invalid" }, { ...packet, unknown: true },
+      { ...packet, schema_version: "agent-session.remote-message.v2" }, { ...packet, schema_version: "agent-session.remote-message.v1" } ]) {
+      assert.equal((await send(f.base, invalid)).status, 400);
+    }
+    assert.equal(f.state.writes, 0);
+  } finally { await f.cleanup(); }
+});
+
 test("v2 relays every category and bounded forwarding provenance unchanged with historical origins", async () => {
   const f = await fixture();
   try {
