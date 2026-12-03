@@ -1,11 +1,11 @@
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import type { MailboxEvent } from "@agent-console/shared";
 import { parser, RuleType, type MarkdownToJSX } from "markdown-to-jsx";
 import { MessageMarkdown } from "./MessageMarkdown.tsx";
 import { loadMailboxRowsExpanded } from "./mailboxRowPreference.ts";
 
 function mailboxPreview(body: string): string {
-  const nodes = parser(body.replace(/<!--[\s\S]*?-->|<\/?[A-Za-z][^>]*>/g, ""), { disableFrontmatter: true });
+  const nodes = parser(body.slice(0, 2000).replace(/<!--[\s\S]*?-->|<\/?[A-Za-z][^>]*>/g, ""), { disableFrontmatter: true });
   const text = (node: MarkdownToJSX.ASTNode): string => {
     if (node.type === RuleType.text || node.type === RuleType.codeInline || node.type === RuleType.codeBlock) return node.text;
     if (node.type === RuleType.image) return node.alt ?? "";
@@ -27,7 +27,7 @@ export function MailboxEventRow({ event, body, time, resolveSenderTitle }: { rea
   const identity = sender.kind === "session" ? resolveSenderTitle(sender.machine, id) : undefined;
   const title = identity?.accessible;
   const shown = identity?.display ?? (sender.kind === "service" ? id : id.slice(0, 8));
-  const preview = mailboxPreview(body);
+  const preview = useMemo(() => mailboxPreview(body), [body]);
   const label = `Mailbox ${title ? `${title}, ` : ""}${id}, ${sender.machine}, ${event.category}, ${state}${preview ? `, ${preview}` : ""}`;
   return <div className="session-notice mailbox-event">
     <details className="mailbox-event-disclosure" open={loadMailboxRowsExpanded()}>

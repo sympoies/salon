@@ -198,6 +198,8 @@ test("collapsed mailbox preview strips markup and stays plain text", async () =>
   assert.equal(nested.container.querySelectorAll(".session-notice").length, 1);
   const comparison = await mount(timeline({ text: eventText("2 < 3 > 1"), mailbox: mailbox() }));
   assert.equal(comparison.container.querySelector(".mailbox-event-preview")?.textContent, "2 < 3 > 1");
+  const long = await mount(timeline({ text: eventText(`**Start** ${"long body ".repeat(1000)}`), mailbox: mailbox() }));
+  assert.match(long.container.querySelector(".mailbox-event-preview")?.textContent ?? "", /^Start long body/);
 });
 
 
