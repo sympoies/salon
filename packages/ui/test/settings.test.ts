@@ -165,10 +165,10 @@ test("Settings places extension panels in their requested sections", async () =>
   await act(async () => mounted.root.render(createElement(UiExtensionsProvider, { registry }, createElement(Settings, versionSettingsProps()))));
   const version = mounted.container.querySelector('[aria-label="Version information"]'); assert.ok(version);
   const versionPanel = version.querySelector('[data-testid="version-panel"]'); assert.ok(versionPanel);
-  assert.equal(version.lastElementChild, versionPanel, "the contribution follows the version content");
+  assert.equal(version.lastElementChild === versionPanel, true, "the contribution follows the version content");
   const preferencesPanel = mounted.container.querySelector('[data-testid="preferences-panel"]'); assert.ok(preferencesPanel);
   assert.equal(preferencesPanel.closest("section")?.querySelector("h2")?.textContent, "Sessions");
-  assert.equal(version.querySelector('[data-testid="preferences-panel"]'), null);
+  assertNoElement(version, '[data-testid="preferences-panel"]');
 });
 
 test("Settings keeps the Version markup unchanged without extensions", async () => {
