@@ -82,6 +82,8 @@ export interface OutboxAttempt {
   readonly deviceId: string | null;
   readonly extensionGrant?: ExtensionOutboxGrant;
   readonly idleBoundary: string | null;
+  /** The edge observed the boundary itself and the daemon was not asked to gate on it. */
+  readonly observedIdleOnly: boolean;
 }
 interface ItemRow {
   sequence: number;
@@ -290,6 +292,10 @@ export class OutboxStore {
           this.#db.exec("ALTER TABLE outbox_lifecycle ADD COLUMN owner_token TEXT");
           this.#db.exec("ALTER TABLE outbox_lifecycle ADD COLUMN operation TEXT");
         }
+        if (!attempts.some(column => column.name === "observed_idle_only")) {
+          this.#db.exec("ALTER TABLE outbox_attempts ADD COLUMN observed_idle_only INTEGER NOT NULL DEFAULT 0");
+        }
+        if (!this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE name='outbox_items_state'").get()) this.#refuseStrandedReplies();
         // Dispatch rounds find unsettled work through these indexes; settled history is never scanned.
         this.#db.exec(`CREATE INDEX IF NOT EXISTS outbox_items_state ON outbox_items(json_extract(intent_json,'$.state'),scope);
           CREATE INDEX IF NOT EXISTS outbox_targets_session ON outbox_targets(json_extract(target,'$.machine'),
@@ -304,6 +310,24 @@ export class OutboxStore {
     } catch {
       try { db?.close(); } catch { /* Preserve the fixed refusal. */ }
       throw new OutboxError("outbox-durability-unavailable", 503);
+    }
+  }
+  /**
+   * One-time upgrade: a reply left queued although its latest attempt was finally
+   * refused must not be sent late. The owner can still Retry it.
+   */
+  #refuseStrandedReplies(): void {
+    const rows = this.#db.prepare(`SELECT items.intent_json, targets.target, attempts.receipt FROM outbox_items AS items
+      JOIN outbox_targets AS targets USING(scope)
+      JOIN outbox_attempts AS attempts ON attempts.rowid=(SELECT MAX(history.rowid) FROM outbox_attempts AS history
+        WHERE history.scope=items.scope AND history.intent_id=items.id)
+      WHERE json_extract(items.intent_json,'$.state')='queued' AND json_extract(attempts.receipt,'$.outcome')='refused'
+        AND json_extract(attempts.receipt,'$.code') NOT IN ('busy','stale-idle-ready-boundary',?)`)
+      .all(CLAUDE_COMPACTION_IN_PROGRESS) as { intent_json: string; target: string; receipt: string }[];
+    for (const row of rows) {
+      const receipt = JSON.parse(row.receipt) as PromptReceipt;
+      this.#write(JSON.parse(row.target) as OutboxTarget, { ...JSON.parse(row.intent_json) as SharedOutboxItem,
+        state: "refused", request_id: receipt.request_id, receipt, error_code: receipt.code, edit_hold: null });
     }
   }
   close(): void { this.#db.close(); }
@@ -657,6 +681,9 @@ export class OutboxStore {
       if (this.#lifecycleBlocked(target)) throw new OutboxError("outbox-lifecycle-pending", 409);
       this.#db.prepare("UPDATE outbox_items SET credential_generation=?,device_id=?,queue_eligible=1,compaction_retry_until=0 WHERE scope=? AND id=?")
         .run(credentialGeneration, deviceId, key(target), id);
+      // A refused attempt delivered nothing, so it no longer fences its idle boundary.
+      this.#db.prepare("UPDATE outbox_attempts SET idle_boundary=NULL WHERE scope=? AND intent_id=? AND json_extract(receipt,'$.outcome')='refused'")
+        .run(key(target), id);
       // Prior attempt receipts remain in outbox_attempts. Claim allocates a new
       // request ID; replaying this action with its old revision cannot resend.
       return this.#write(target, { ...current, state: "queued", request_id: null, receipt: null, error_code: null, edit_hold: null });
@@ -795,10 +822,10 @@ export class OutboxStore {
     if (this.#lifecycleBlocked(target)) return undefined;
     const extension = this.#db.prepare("SELECT admission FROM outbox_extension_inputs WHERE scope=? AND intent_id=?")
       .get(row.scope, row.id) as { admission: string } | undefined;
-    return { target, item: value, credentialGeneration: row.credential_generation, deviceId: row.device_id, idleBoundary: null,
+    return { target, item: value, credentialGeneration: row.credential_generation, deviceId: row.device_id, idleBoundary: null, observedIdleOnly: false,
       ...(extension && { extensionGrant: (JSON.parse(extension.admission) as ExtensionOutboxInput).grant }) };
   }
-  claim(candidate: OutboxAttempt, boundary: string, now?: number): (OutboxAttempt & { readonly submitDeadlineAt: number }) | undefined {
+  claim(candidate: OutboxAttempt, boundary: string, now?: number, observedIdleOnly = false): (OutboxAttempt & { readonly submitDeadlineAt: number }) | undefined {
     return this.#transaction(() => {
       const claimedAt = now ?? Date.now();
       const current = this.candidate(candidate.target, claimedAt);
@@ -809,12 +836,14 @@ export class OutboxStore {
         .get(boundary, current.target.machine, current.target.sessionId, current.target.incarnation);
       if (used) return undefined;
       const requestId = randomUUID();
-      this.#db.prepare("INSERT INTO outbox_attempts(request_id,scope,intent_id,payload_hash,idle_boundary,blocker_id) VALUES(?,?,?,?,?,?)")
-        .run(requestId, key(current.target), current.item.id, fingerprint(JSON.stringify([current.item.text, true, boundary])), boundary, randomBytes(32).toString("hex"));
+      this.#db.prepare("INSERT INTO outbox_attempts(request_id,scope,intent_id,payload_hash,idle_boundary,blocker_id,observed_idle_only) VALUES(?,?,?,?,?,?,?)")
+        .run(requestId, key(current.target), current.item.id,
+          fingerprint(JSON.stringify(observedIdleOnly ? [current.item.text, false] : [current.item.text, true, boundary])),
+          boundary, randomBytes(32).toString("hex"), observedIdleOnly ? 1 : 0);
       const submitDeadlineAt = claimedAt + SHARED_PROMPT_SUBMIT_TIMEOUT_MS;
       const sending = this.#write(current.target, { ...current.item, state: "sending", request_id: requestId, receipt: null },
         submitDeadlineAt);
-      return { ...current, item: sending, idleBoundary: boundary, submitDeadlineAt };
+      return { ...current, item: sending, idleBoundary: boundary, observedIdleOnly, submitDeadlineAt };
     });
   }
   settle(attempt: OutboxAttempt, value: unknown, retryCompaction = false): void {
@@ -918,15 +947,17 @@ export class OutboxStore {
     return this.#rows(target).filter(row => row.next_attempt_at <= now && ["sending", "unknown"].includes(item(row).state))
       .map(row => {
         const value = item(row);
-        const attempt = this.#db.prepare("SELECT idle_boundary FROM outbox_attempts WHERE request_id=?").get(value.request_id) as { idle_boundary: string | null } | undefined;
-        return { target, item: value, credentialGeneration: row.credential_generation, deviceId: row.device_id, idleBoundary: attempt?.idle_boundary ?? null };
+        const attempt = this.#db.prepare("SELECT idle_boundary,observed_idle_only FROM outbox_attempts WHERE request_id=?")
+          .get(value.request_id) as { idle_boundary: string | null; observed_idle_only: number } | undefined;
+        return { target, item: value, credentialGeneration: row.credential_generation, deviceId: row.device_id,
+          idleBoundary: attempt?.idle_boundary ?? null, observedIdleOnly: attempt?.observed_idle_only === 1 };
       });
   }
   held(target: OutboxTarget): OutboxAttempt[] {
     return this.#rows(target).filter(row => item(row).state === "queued" && item(row).edit_hold !== null).map(row => {
       const extension = this.#db.prepare("SELECT admission FROM outbox_extension_inputs WHERE scope=? AND intent_id=?")
         .get(row.scope, row.id) as { admission: string } | undefined;
-      return { target, item: item(row), credentialGeneration: row.credential_generation, deviceId: row.device_id, idleBoundary: null,
+      return { target, item: item(row), credentialGeneration: row.credential_generation, deviceId: row.device_id, idleBoundary: null, observedIdleOnly: false,
         ...(extension && { extensionGrant: (JSON.parse(extension.admission) as ExtensionOutboxInput).grant }) };
     });
   }

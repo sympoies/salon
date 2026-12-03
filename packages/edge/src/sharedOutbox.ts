@@ -19,7 +19,9 @@ export function outboxReceipt(result: DaemonResult, attempt: OutboxAttempt, look
     session_incarnation: attempt.target.incarnation };
   const receipt = normalizePromptReceipt(lookup ? body?.data?.receipt : body?.data?.receipt ?? body?.error?.details?.receipt, expected);
   const success = result.status >= 200 && result.status < 300 && body?.ok === true;
-  if (!receipt || (receipt.outcome === "submitted" && attempt.idleBoundary !== null && receipt.delivery_kind !== "idle_boundary")) return null;
+  // Only a daemon-gated delivery reports how it was gated.
+  if (!receipt || (receipt.outcome === "submitted" && attempt.idleBoundary !== null && !attempt.observedIdleOnly
+    && receipt.delivery_kind !== "idle_boundary")) return null;
   if (lookup) return success ? receipt : null;
   // agent-session v1.46.5 returns 202 for a same-key attempt still waiting.
   if (receipt.outcome === "pending") return result.status === 202 && success && body?.data?.pending === true ? receipt : null;
@@ -51,6 +53,12 @@ function idleBoundary(session: Record<string, unknown>): string | null {
     && typeof boundary.generation === "string" && /^(0|[1-9][0-9]*)$/.test(boundary.generation)
     ? boundary.token : null;
 }
+
+/**
+ * agent-session v1.46.8 refuses an inner newline on a Claude pane's guarded
+ * path (`send-text-multiline`); it ignores trailing line breaks.
+ */
+const hasInnerNewline = (text: string) => /[\r\n]/.test(text.replace(/[\r\n]+$/, ""));
 
 // Cleanup of old rows is spread over rounds so it can never occupy the event loop.
 const SWEEP_EVERY_ROUNDS = 15;
@@ -129,7 +137,10 @@ export class SharedOutboxDispatcher {
           || !this.#extensionGrantActive(candidate, allowed.principal)) {
           store.refuse(candidate, "outbox-authorization-changed"); continue;
         }
-        if (!observations.has(target.machine)) observations.set(target.machine, await queueSessions(allowed.machine));
+        // A multi-line reply may be sent on the edge's own observation, so never reuse an older one.
+        if (hasInnerNewline(candidate.item.text) || !observations.has(target.machine)) {
+          observations.set(target.machine, await queueSessions(allowed.machine));
+        }
         const observed = observations.get(target.machine);
         if (this.#stopped) return;
         const observer = access(target, "observe");
@@ -150,7 +161,10 @@ export class SharedOutboxDispatcher {
         if (session.status !== "running") continue;
         const boundary = idleBoundary(session);
         if (!boundary) continue;
-        const attempt = store.claim(candidate, boundary);
+        // Claude has no gated path for these. Send only while a boundary is observed,
+        // and record it so one idle period releases one reply.
+        const observedIdleOnly = provider === "claude" && hasInnerNewline(candidate.item.text);
+        const attempt = store.claim(candidate, boundary, undefined, observedIdleOnly);
         if (!attempt) continue;
         this.#active.add(attempt.item.request_id!);
         try {
@@ -159,7 +173,8 @@ export class SharedOutboxDispatcher {
           const result = await daemonFetch(current.machine, `/sessions/${encodeURIComponent(target.sessionId)}/prompt/v2`, {
             method: "POST", timeoutMs,
             body: { text: attempt.item.text, expected_session_incarnation: target.incarnation,
-              request_id: attempt.item.request_id, require_idle: true, expected_idle_ready_boundary: boundary },
+              request_id: attempt.item.request_id,
+              ...(observedIdleOnly ? { require_idle: false } : { require_idle: true, expected_idle_ready_boundary: boundary }) },
           });
           if (this.#stopped) return;
           const after = access(target, "dispatch");
