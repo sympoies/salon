@@ -714,7 +714,8 @@ test("replacing an incarnation retains an uncertain attempt and does not block t
 
 test("a held queue item rejects cancellation with another hold", () => {
   const directory = mkdtempSync(join(tmpdir(), "outbox-cancel-hold-"));
-  const store = new OutboxStore(join(directory, "state.sqlite"));
+  const path = join(directory, "state.sqlite");
+  let store = new OutboxStore(path);
   try {
     const item = store.admit(target, "first", "A reply", "generation").item;
     const held = store.holdQueueItem(target, item.id, item.revision, "hold-a");
@@ -722,6 +723,8 @@ test("a held queue item rejects cancellation with another hold", () => {
     assert.equal(store.get(target, item.id)?.state, "queued");
     assert.equal(store.get(target, item.id)?.edit_hold, "hold-a");
     store.releaseQueueHold(target, held.id, held.revision, "hold-a");
+    store.close(); store = new OutboxStore(path);
+    assert.equal(store.get(target, item.id)?.edit_hold, null);
     assert.equal(store.candidate(target)?.item.id, item.id);
   } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
 });
