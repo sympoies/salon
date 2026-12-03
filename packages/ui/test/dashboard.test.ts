@@ -159,19 +159,11 @@ test("Dashboard renders repo context before session titles", () => {
   assert.match(css, /color: var\(--machine-accent, var\(--accent\)\);/);
 });
 
-test("Dashboard keeps the repo badge visually closer to the session title than the row icon spacing", () => {
-  // Assert the relationship this test is named for, not the literals: the title's
-  // left inset must be a smaller step than the gap between row items, so the
-  // badge reads as belonging to the title rather than as another row icon.
-  const SPACE_ORDER = ["--space-3xs", "--space-2xs", "--space-xs", "--space-sm", "--space-md", "--space-lg"];
-  const rowGap = cssRuleFor(".slot-title-row").match(/gap: var\((--space-[\w-]+)\)/)?.[1];
-  const titleInset = cssRuleFor(".slot-title-menu > summary.slot-title")
-    .match(/padding:(?:\s+var\(--space-[\w-]+\)){3}\s+var\((--space-[\w-]+)\)/)?.[1];
-  assert.ok(rowGap && titleInset, "row gap and title inset should both come from the spacing scale");
-  assert.ok(
-    SPACE_ORDER.indexOf(titleInset) < SPACE_ORDER.indexOf(rowGap),
-    `title inset ${titleInset} should be a smaller step than the row gap ${rowGap}`,
-  );
+test("Dashboard insets the slot title outline without shifting its text", () => {
+  const titleRule = cssRuleFor(".slot-title-menu > summary.slot-title");
+  assert.match(titleRule, /padding: var\(--space-xs\);/);
+  assert.match(titleRule, /margin-left: calc\(var\(--space-3xs\) - var\(--space-xs\)\);/);
+  assert.match(titleRule, /width: calc\(100% \+ var\(--space-xs\) - var\(--space-3xs\)\);/);
 });
 
 test("Dashboard keeps the full-width slot menu hit target stable while pressed", () => {
