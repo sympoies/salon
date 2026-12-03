@@ -616,7 +616,9 @@ export function Dashboard({
   const [machineFilter, setMachineFilter] = useState<string>(ALL);
   const machineFilterRef = useRef(machineFilter);
   machineFilterRef.current = machineFilter;
-  const { sessionRole: createSessionRole, onSessionList } = useUiExtensions();
+  const { workspaceLabels, sessionRole: createSessionRole, onSessionList } = useUiExtensions();
+  const workspaceLabelsRef = useRef(workspaceLabels);
+  workspaceLabelsRef.current = workspaceLabels;
   const workspacePreferencesLoadedRef = useRef(false);
   const [sessionFilters, setSessionFilters] = useState<SessionFilters>(() => ({ ...CLEAR_SESSION_FILTERS, ...loadWorkspacePreferences() }));
   const [sessionExtensions, setSessionExtensions] = useState<Readonly<Record<string, unknown>>>();
@@ -942,7 +944,7 @@ export function Dashboard({
       if (res.ok) {
         if (!workspacePreferencesLoadedRef.current && permitted.size > 0
           && [...permitted].every(name => res.machines.some(machine => machine.name === name && machine.ok))) {
-          const choices = sessionWorkspaceOptions(res.sessions, [...(sessionFiltersRef.current.workspaces ?? []), ...(sessionFiltersRef.current.excludedWorkspaces ?? [])]);
+          const choices = sessionWorkspaceOptions(res.sessions, [...(sessionFiltersRef.current.workspaces ?? []), ...(sessionFiltersRef.current.excludedWorkspaces ?? [])], workspaceLabelsRef.current.keys());
           const preference = loadWorkspacePreferences(choices, true);
           workspacePreferencesLoadedRef.current = true;
           setSessionFilters(current => ({ ...current, ...preference }));

@@ -68,6 +68,8 @@ test("missing and null workspace share Unassigned; no checked workspace means al
 test("workspace options retain visible and selected slugs; toggling follows inclusive facets", () => {
   const universe = sessionWorkspaceOptions([{ ...rows[0]!, workspace: "future-team" }], ["offline-team"]);
   assert.deepEqual(universe, ["future-team", "offline-team"]);
+  assert.deepEqual(sessionWorkspaceOptions([{ workspace: "team-a" }, { workspace: "future-team" }, { workspace: "team-b" }], null, LABELS.keys()),
+    ["team-b", "team-a", "future-team"], "labels order visible options without adding invisible ones");
   assert.deepEqual(sessionWorkspaceOptions([{ workspace: "team-a" }]), ["team-a"]);
   assert.deepEqual(sessionWorkspaceOptions([{ workspace: "team-a" }], ["offline-team"]), ["team-a", "offline-team"]);
   assert.deepEqual(sessionWorkspaceOptions([{ workspace: "team-a" }], [null]), ["team-a", null]);

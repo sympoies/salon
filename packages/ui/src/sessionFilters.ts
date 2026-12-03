@@ -107,8 +107,10 @@ export function workspaceLabel(workspace: string | null, labels: ReadonlyMap<str
   return workspace === null ? "Unassigned" : labels.get(workspace) ?? workspace;
 }
 /** Offer visible workspaces and selections retained across temporary absence. */
-export function sessionWorkspaceOptions(records: readonly Pick<FilterRecord, "workspace">[], selected: readonly (string | null)[] | null = null): readonly (string | null)[] {
+export function sessionWorkspaceOptions(records: readonly Pick<FilterRecord, "workspace">[], selected: readonly (string | null)[] | null = null,
+  order: Iterable<string> = []): readonly (string | null)[] {
   const values = [...records.map(row => row.workspace ?? null), ...(selected ?? [])];
   const slugs = new Set(values.filter((value): value is string => typeof value === "string"));
-  return values.includes(null) ? [...slugs, null] : [...slugs];
+  const ordered = [...order].filter(slug => slugs.delete(slug));
+  return values.includes(null) ? [...ordered, ...slugs, null] : [...ordered, ...slugs];
 }

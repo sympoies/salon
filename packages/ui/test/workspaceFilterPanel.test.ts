@@ -22,7 +22,7 @@ for (const mobile of [false, true]) for (const mode of ["default", "saved all", 
     const { createUiExtensionRegistry, UiExtensionsProvider } = await harness.loadModule<typeof import("../src/extensions.tsx")>("/src/extensions.tsx");
     const registry = createUiExtensionRegistry([{ id: "teams", workspaceLabels: { lead: "Lead", "team-b": "Team B", "team-a": "Team A" } }]);
     const legacy = mode === "legacy hide-all";
-    const allWorkspaces = ["team-a", "team-b", "future-team", null];
+    const allWorkspaces = ["team-b", "team-a", "future-team", null];
     let filters: SessionFilters = { ...CLEAR_SESSION_FILTERS, workspaces: mode === "saved all" ? allWorkspaces : null,
       excludedWorkspaces: legacy ? allWorkspaces : null }, open = true;
     const render = () => root.render(createElement(UiExtensionsProvider, { registry }, createElement(SessionFiltersBar, { filters, mobile, compactHeader: true, open, records,
@@ -44,6 +44,10 @@ for (const mobile of [false, true]) for (const mode of ["default", "saved all", 
     assert.match(choices().find(input => input.value === "future-team")!.parentElement!.textContent!, /future-team \(1\)/);
     await act(() => choices().find(input => input.value === "team-a")!.click());
     assert.equal(filterRecords(records, filters).length, legacy ? 0 : 7, "selection remains staged");
+    const removed = records.splice(0, 3);
+    await act(render);
+    assert.ok(choices().find(input => input.value === "team-a")?.checked, "a staged workspace stays available when its last session disappears");
+    records.unshift(...removed);
     await act(() => { filters = { ...filters }; render(); });
     assert.equal(choices().find(input => input.value === "team-a")!.checked, true, "poll preserves staged workspace");
     assert.equal(choices().filter(input => input.checked).length, 1, "first choice isolates that workspace");
