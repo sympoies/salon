@@ -830,7 +830,7 @@ export class AccessStore {
     if (!nextIncarnation || previousIncarnation === nextIncarnation) return false;
     const startedAt = normalizedRuntimeStartedAt(nextRuntimeStartedAt);
     if (!allowUnbound && !startedAt) return false;
-    if (checkOnly) this.#db.exec("SAVEPOINT ownership_repair_check");
+    this.#db.exec("SAVEPOINT ownership_repair_check");
     try {
       const result = this.#db.prepare(`
       UPDATE session_ownership SET
@@ -853,12 +853,14 @@ export class AccessStore {
         provider, providerSessionId, allowUnbound ? 1 : 0,
         machine, provider, providerSessionId, principalId,
       );
+      if (result.changes === 1) this.#db.prepare(`UPDATE service_start_confirmation SET incarnation = ?
+        WHERE machine = ? AND session_id = ? AND principal_id = ? AND incarnation = ?`).run(nextIncarnation, machine, sessionId, principalId, previousIncarnation);
+      if (checkOnly) this.#db.exec("ROLLBACK TO ownership_repair_check");
+      this.#db.exec("RELEASE ownership_repair_check");
       return result.changes === 1;
-    } finally {
-      if (checkOnly) {
-        this.#db.exec("ROLLBACK TO ownership_repair_check");
-        this.#db.exec("RELEASE ownership_repair_check");
-      }
+    } catch (error) {
+      this.#db.exec("ROLLBACK TO ownership_repair_check; RELEASE ownership_repair_check");
+      throw error;
     }
   }
 

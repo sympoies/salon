@@ -100,6 +100,7 @@ async function fixture() {
   const prompts: Row[] = [];
   const upgrades: string[] = [];
   const live = new Map<string, string>();
+  const starts = new Map<string, string>();
   const daemonFor = (machine: string) => createServer(async (req, res) => {
     res.setHeader("content-type", "application/json");
     if (req.url === "/sessions") {
@@ -108,7 +109,7 @@ async function fixture() {
       res.end(JSON.stringify({ ok: true, data: { sessions: ids.map(id => ({
         id, repo_name: "project", agent: "codex", status: "running",
         session_incarnation: live.get(id) ?? (id === "stale" ? "stale-moved" : `${id}-inc`),
-        runtime_started_at: "2030-01-01T00:00:00Z", capabilities: ["agent-session.reply-delivery.idle-boundary.v1"],
+        runtime_started_at: starts.get(id) ?? "2030-01-01T00:00:00Z", capabilities: ["agent-session.reply-delivery.idle-boundary.v1"],
         idle_ready_boundary: { token: crypto.randomUUID(), generation: "1" },
         // The viewer's own session reports no provider so its normal binding stays out of the snapshot.
         ...(id === "own" ? {} : { provider_resume: { provider: "codex", session_id: `provider-${id}` } }),
@@ -221,7 +222,7 @@ async function fixture() {
     assert.equal(res.status, 200);
     return (await res.json() as { data: { sessions: { id: string; machine: string }[] } }).data.sessions.map(s => `${s.machine}/${s.id}`).sort();
   };
-  return { dir, call, listed, principalsByKey, calls, upgrades, upgrade, prompts, cleanup: async () => {
+  return { dir, call, listed, principalsByKey, calls, upgrades, upgrade, prompts, live, starts, cleanup: async () => {
     await new Promise<void>(resolve => { edge.closeAllConnections(); edge.close(() => resolve()); });
     await Promise.all(daemons.map(d => new Promise<void>(resolve => { d.closeAllConnections(); d.close(() => resolve()); })));
     rmSync(dir, { recursive: true, force: true });
@@ -238,6 +239,18 @@ test("stable service anchor authorizes list, attach and write while denying unan
     assert.equal((await f.call("viewer-b", "/api/sessions/host-a/resident/attach-ticket", { method: "POST" })).status, 200);
     assert.equal((await f.call("viewer-b", "/api/sessions/host-a/resident/send", { method: "POST", body: JSON.stringify({ text: "hello" }) })).status, 200);
     assert.equal((await f.call("viewer-b", "/api/sessions/host-a/unselected/attach-ticket", { method: "POST" })).status, 404);
+  } finally { await f.cleanup(); }
+});
+
+for (const firstReader of ["owner-a", "viewer-b"]) test(`verified list repair retains service sharing (${firstReader} lists first)`, async () => {
+  const f = await fixture();
+  try {
+    assert.ok((await f.listed("viewer-b")).includes("host-a/resident"));
+    f.live.set("resident", "resident-new-inc");
+    f.starts.set("resident", "2030-01-02T00:00:00Z");
+    await f.listed(firstReader);
+    const visible = await f.listed("viewer-b");
+    for (const id of ["resident", "child", "grandchild", "launched"]) assert.ok(visible.includes(`host-a/${id}`), id);
   } finally { await f.cleanup(); }
 });
 
