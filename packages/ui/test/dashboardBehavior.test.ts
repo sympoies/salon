@@ -7564,6 +7564,26 @@ test("#987 Workspace selections save through Dashboard, survive remount and stay
   await mount(3);
 });
 
+test("a complete empty poll preserves a saved workspace when another appears later", async () => {
+  const mounted = installDom(); cleanupStack.push(mounted.cleanup);
+  const ssr = createUiSsrHarness([dashboardApiMockPlugin(), terminalPaneMockPlugin()]); cleanupStack.push(ssr.close);
+  mounted.window.localStorage.setItem("agent-console.workspaces.v2", '["team-a"]');
+  const sessions: ReturnType<typeof makeSession>[] = [];
+  let calls = 0;
+  globalThis.__agentConsoleDashboardBehaviorApiMock = { listSessions: async () => { calls++; return { ok: true, sessions, machines: [{ name: "fixture", ok: true }] }; } };
+  const { Dashboard } = await ssr.loadModule<typeof import("../src/Dashboard.tsx")>("/src/Dashboard.tsx");
+  const props = { active: true, machines: ["fixture"], enabledMachines: ["fixture"], machineColors: {}, onDebug() {}, onUsage() {}, onSettings() {} };
+  await act(async () => { mounted.root.render(createElement(Dashboard, props)); await flushPromises(); });
+  await waitForCondition(() => calls > 0, "empty session poll");
+  assert.equal(mounted.window.localStorage.getItem("agent-console.workspaces.v2"), '["team-a"]');
+  await act(async () => mounted.root.render(null));
+  sessions.push(makeSession({ id: "b", machine: "fixture", workspace: "team-b" }));
+  await act(async () => { mounted.root.render(createElement(Dashboard, props)); await flushPromises(); });
+  await waitForCondition(() => calls > 1, "later session poll");
+  assert.equal(Boolean(mounted.container.querySelector('.terminal-slot[data-slot-key="fixture/b"]')), false);
+  assert.equal(mounted.window.localStorage.getItem("agent-console.workspaces.v2"), '["team-a"]');
+});
+
 for (const [key, saved, expected] of [
   ["excluded-workspaces.v1", '["team-a"]', ["fixture/b", "fixture/legacy"]],
   ["excluded-workspaces.v1", "[]", ["fixture/a", "fixture/b", "fixture/legacy"]],

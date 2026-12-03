@@ -65,7 +65,7 @@ test("missing and null workspace share Unassigned; no checked workspace means al
   assert.equal(hasActiveSessionFilters({ ...CLEAR_SESSION_FILTERS, workspaces: [] }), false);
   assert.deepEqual(filterRecords([rows[5]!], CLEAR_SESSION_FILTERS), [rows[5]!]);
 });
-test("workspace options retain visible and selected slugs; toggling follows inclusive facets", () => {
+test("workspace options retain known, unknown and selected slugs; toggling follows inclusive facets", () => {
   const universe = sessionWorkspaceOptions([{ ...rows[0]!, workspace: "future-team" }], ["offline-team"]);
   assert.deepEqual(universe, ["future-team", "offline-team"]);
   assert.deepEqual(sessionWorkspaceOptions([{ workspace: "team-a" }, { workspace: "future-team" }, { workspace: "team-b" }], null, LABELS.keys()),
@@ -81,7 +81,7 @@ test("workspace options retain visible and selected slugs; toggling follows incl
   assert.equal(toggleFacetSelection(["future-team"], universe, "future-team"), null);
   assert.equal(toggleFacetSelection(universe.filter(value => value !== "future-team"), universe, "future-team"), null);
 });
-test("core alone names no workspace: labels do not add workspace options", () => {
+test("core alone names no workspace: labels and the fixed list come only from extensions (#895)", () => {
   assert.equal(workspaceLabel("team-a"), "team-a");
   assert.deepEqual(sessionWorkspaceOptions(rows), ["team-a", "team-b", null]);
   assert.deepEqual(sessionWorkspaceOptions([]), []);
@@ -95,6 +95,9 @@ test("workspace selections persist per principal, normalize saved all and migrat
     const all = { workspaces: null, excludedWorkspaces: null };
     assert.deepEqual(loadWorkspacePreferences(), all);
     saveWorkspacePreferences({ workspaces: ["team-a"] });
+    const emptyPollChoices = sessionWorkspaceOptions([]);
+    assert.deepEqual(loadWorkspacePreferences(emptyPollChoices, true), { workspaces: ["team-a"], excludedWorkspaces: null }, "an empty poll retains a saved restriction");
+    assert.deepEqual(filterRecords([{ ...rows[0]!, workspace: "team-b" }], { ...CLEAR_SESSION_FILTERS, ...loadWorkspacePreferences() }), [], "later unrelated workspace stays excluded");
     const preference = loadWorkspacePreferences();
     const future = { ...rows[0]!, session_id: "future", workspace: "future-team" };
     assert.deepEqual(filterRecords([...rows, future], { ...CLEAR_SESSION_FILTERS, ...preference }).map(row => row.session_id), ["root", "worker", "ideas"]);

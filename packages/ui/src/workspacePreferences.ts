@@ -29,7 +29,7 @@ export function loadWorkspacePreferences(choices?: readonly (string | null)[], c
     selected = universe.filter(value => !excluded.includes(value));
     if (!selected.length) return { workspaces: null, excludedWorkspaces: excluded };
     selected = normalizeFacetSelection(selected, universe);
-  } else if (choices && complete) {
+  } else if (choices && complete && selected?.every(value => choices.includes(value))) {
     selected = normalizeFacetSelection(selected, choices);
   }
   const preference = { workspaces: selected, excludedWorkspaces: null };
