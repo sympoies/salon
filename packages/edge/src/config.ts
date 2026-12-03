@@ -65,6 +65,7 @@ export interface ConsoleStartServiceConfig {
   readonly owners: readonly string[];
   readonly machines: readonly string[];
   readonly console_role?: "coordinator";
+  readonly session_role?: "coordinator" | "domain-coordinator";
 }
 
 export type ServiceCapability = "message" | "console-start";
@@ -313,14 +314,14 @@ export function parseCoordinationRelays(raw: string | undefined, machines: reado
 
 const SERVICE_SELECTOR = /^[A-Za-z0-9._-]{1,128}$/;
 const SERVICE_ADMISSION_KEYS = ["relay_machine", "service_id", "service_generation", "capabilities", "owners", "machines"];
-const SERVICE_ADMISSION_OPTIONAL_KEYS = ["console_role"];
+const SERVICE_ADMISSION_OPTIONAL_KEYS = ["console_role", "session_role"];
 
 export function parseConsoleStartServices(raw: string | undefined, machines: readonly MachineConfig[], principals: readonly PrincipalConfig[], relays: readonly CoordinationRelayConfig[]): ConsoleStartServiceConfig[] {
   if (!raw?.trim()) return [];
   const invalid = (): never => {
     throw new Error("AGENT_CONSOLE_CONSOLE_START_SERVICES must contain unique service admissions for a configured relay machine, "
       + "a nonempty capabilities array containing only message or console-start, nonempty configured non-root owners, "
-      + "nonempty configured machines and an optional console_role of coordinator");
+      + "nonempty configured machines and an optional coordinator role");
   };
   let entries: unknown;
   try { entries = JSON.parse(raw); } catch { return invalid(); }
@@ -332,6 +333,7 @@ export function parseConsoleStartServices(raw: string | undefined, machines: rea
     if (!SERVICE_ADMISSION_KEYS.every(key => Object.hasOwn(v, key))
       || !Object.keys(v).every(key => SERVICE_ADMISSION_KEYS.includes(key) || SERVICE_ADMISSION_OPTIONAL_KEYS.includes(key))
       || (Object.hasOwn(v, "console_role") && v.console_role !== "coordinator")
+      || (Object.hasOwn(v, "session_role") && v.session_role !== "coordinator" && v.session_role !== "domain-coordinator")
       || !relays.some(relay => relay.machine === v.relay_machine)
       || typeof v.service_id !== "string" || !SERVICE_SELECTOR.test(v.service_id)
       || typeof v.service_generation !== "string" || !SERVICE_SELECTOR.test(v.service_generation)

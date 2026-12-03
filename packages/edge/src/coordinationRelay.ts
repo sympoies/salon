@@ -483,14 +483,15 @@ function serviceMachineAllowed(admission: ConsoleStartServiceConfig, principal: 
 
 // Binds the selectors to an explicit admission for the authenticated relay
 // machine. Keep service refusals off 401, reserved for rejected relay credentials.
-function serviceAdmission(config: EdgeConfig, relayMachine: string, selectors: ServiceSelectors): { principal: PrincipalConfig; machine: MachineConfig; consoleRole?: "coordinator" } {
+function serviceAdmission(config: EdgeConfig, relayMachine: string, selectors: ServiceSelectors): { principal: PrincipalConfig; machine: MachineConfig; consoleRole?: "coordinator"; sessionRole?: "coordinator" | "domain-coordinator" } {
   const admission = findServiceAdmission(config, relayMachine, selectors.serviceId, selectors.generation, "console-start");
   if (!admission) return fail(403, "console-start-service-unauthorized", "the service is not admitted");
   const principal = config.principals.find(p => p.id === selectors.owner);
   if (!principal || !admission.owners.includes(principal.id)) return fail(422, "console-start-service-owner-denied", "the owner is not admitted for this service");
   const machine = config.machines.find(m => m.name === selectors.machine);
   if (!machine || !serviceMachineAllowed(admission, principal, machine.name)) return fail(422, "console-start-service-target-denied", "the machine is not admitted for this service");
-  return { principal, machine, ...(admission.console_role ? { consoleRole: admission.console_role } : {}) };
+  return { principal, machine, ...(admission.console_role ? { consoleRole: admission.console_role } : {}),
+    ...(admission.session_role ? { sessionRole: admission.session_role } : {}) };
 }
 
 function relayServiceAdmission(config: EdgeConfig, origin: ServiceOrigin): ConsoleStartServiceConfig {
@@ -526,7 +527,7 @@ async function serviceCreate(config: EdgeConfig, store: AccessStore, relayMachin
   if (!exactKeys(request, SERVICE_CREATE_KEYS) || !selectors || typeof operationId !== "string" || !UUID_V7.test(operationId)
     || !session || Object.keys(session).some(key => !SERVICE_SESSION_KEYS.includes(key))) return fail(400, "invalid-request", "invalid service create request");
   const lineage = serviceLineage(session);
-  const { principal, machine, consoleRole } = serviceAdmission(config, relayMachine, selectors);
+  const { principal, machine, consoleRole, sessionRole } = serviceAdmission(config, relayMachine, selectors);
   const fingerprint = createHash("sha256").update(JSON.stringify([selectors.owner, machine.name, session])).digest("hex");
   const reserve = (): string | null => {
     const sessionId = randomUUID();
@@ -540,13 +541,14 @@ async function serviceCreate(config: EdgeConfig, store: AccessStore, relayMachin
   };
   // A service is no session, so nothing launched or dispatched the root. Only
   // the admission decides the role, and a coordinator root sits at depth 0.
-  const ownership = consoleRole ? { consoleRole, treeDepth: 0 } : { treeDepth: OUTSIDE_COORDINATOR_TREE };
+  const ownership = consoleRole ? { consoleRole: "coordinator" as const, treeDepth: 0 } : { treeDepth: OUTSIDE_COORDINATOR_TREE };
   const confirm = (sessionId: string, incarnation: string) => {
     if (!store.confirmServiceStart(relayMachine, selectors.serviceId, operationId, machine.name, sessionId, principal.id, incarnation)) {
       throw new Error("service start confirmation failed");
     }
   };
-  if (!await createSession(principal, machine, session, async () => ownership, lineage, reserve, undefined, confirm)) return fail(400, "invalid-request", "invalid service create request");
+  if (!await createSession(principal, machine, session, async () => ownership,
+    { ...lineage, ...(sessionRole ? { role: sessionRole } : {}) }, reserve, undefined, confirm)) return fail(400, "invalid-request", "invalid service create request");
 }
 const RESUME_OR_IDENTITY_KEYS = ["id", "provider_resume_id", "resume_id"];
 

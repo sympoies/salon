@@ -40,11 +40,12 @@ authenticates with that relay's token. `owners` must be configured principals ot
 `root`, and `machines` must be configured machines. A request is admitted only when its
 target machine is also in the owner's own machine allowlist.
 
-An entry may also set `"console_role": "coordinator"`, the only accepted value. Roots
-that entry creates then carry the same role as a coordinator root started through Console,
-at coordinator tree depth 0, so cross-owner messaging rules that select `{"role":
-"coordinator"}` match them as sender or recipient. Without the field a root has no role.
-Only the admission entry decides the role: a create request cannot carry one.
+An entry may set `"console_role": "coordinator"` to give the root coordinator
+messaging identity and tree depth 0. Separately, `"session_role"` may be
+`"coordinator"` or `"domain-coordinator"`; the edge sends that admitted native
+role to the target daemon. With either field absent, its corresponding identity
+is absent. The admission alone decides both roles; a service create request
+cannot supply them.
 
 To rotate a generation without downtime, list both generations as separate entries, then
 remove the old one.
