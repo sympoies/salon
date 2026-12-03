@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
+import type { SharedQueueStatus } from "@agent-console/shared/shared-outbox";
 import { OutboxStore } from "../src/outboxStore.ts";
 
 function releaseUnknown(store: OutboxStore, target: Parameters<OutboxStore["queueBlockers"]>[0], id: string, revision: number) {
@@ -541,7 +542,7 @@ test("a late unattempted transfer is held for explicit send or discard", () => {
 import { createEdgeServer } from "../src/server.ts";
 import { loginCookie, makeEdgeConfig } from "./support.ts";
 
-for (const disposition of ["released", "obsolete"] as const) test(`${disposition} old attempts can exhaust the successor share`, async () => {
+for (const disposition of ["released", "obsolete"] as const) test(`${disposition} old attempts can free a full share by retiring one old attempt`, async () => {
   const directory = mkdtempSync(join(tmpdir(), "outbox-share-http-")), path = join(directory, "state.sqlite");
   const old = { ...target, principalId: "legacy" }, successor = { ...old, incarnation: "successor" };
   const store = new OutboxStore(path);
@@ -560,10 +561,19 @@ for (const disposition of ["released", "obsolete"] as const) test(`${disposition
     machines: [{ name: target.machine, url: upstream.base, token: "synthetic" }] }));
   const { base } = await listenOnLoopback(edge), cookie = await loginCookie(base, "synthetic");
   try {
-    const response = await fetch(`${base}/api/sessions/${target.machine}/${target.sessionId}/outbox/new`, { method: "PUT",
+    const send = (path: string, method: string, body?: unknown) => fetch(`${base}/api/sessions/${target.machine}/${target.sessionId}/${path}`, { method,
       headers: { cookie, origin: base, "x-console-expected-principal": "legacy", "content-type": "application/json" },
-      body: JSON.stringify({ text: "New reply", expected_session_incarnation: successor.incarnation }) });
-    assert.equal(response.status, 507);
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    const next = { text: "New reply", expected_session_incarnation: successor.incarnation };
+    assert.equal((await send("outbox/new", "PUT", next)).status, 507);
+    const listing = await send(`outbox-blockers?expected_session_incarnation=${successor.incarnation}`, "GET");
+    const { data } = await listing.json() as { data: { retirements?: { id: string; revision: number }[] } };
+    assert.equal(data.retirements?.length ?? 0, 128, "the sender can retire old released or obsolete attempts");
+    const retirement = data.retirements![0]!;
+    assert.equal((await send(`outbox-blockers/${retirement.id}`, "DELETE", {
+      expected_session_incarnation: successor.incarnation, base_revision: retirement.revision,
+    })).status, 200);
+    assert.equal((await send("outbox/new", "PUT", next)).status, 201);
   } finally {
     edge.closeIdleConnections(); await new Promise<void>(resolve => edge.close(() => resolve()));
     daemon.closeIdleConnections(); await new Promise<void>(resolve => daemon.close(() => resolve()));
@@ -830,11 +840,11 @@ test("cross-principal blockers expose no reply content and restrict audited rele
   const directory = mkdtempSync(join(tmpdir(), "outbox-blocker-auth-")), path = join(directory, "state.sqlite");
   const access = new AccessStore(path);
   access.claimSession({ principalId: "owner", machine: target.machine, sessionId: target.sessionId, incarnation: target.incarnation }); access.close();
-  let providerPosts = 0;
+  let providerPosts = 0, liveIncarnation = target.incarnation;
   const daemon = createServer((request, response) => {
     if (request.method === "POST") providerPosts++;
     response.setHeader("content-type", "application/json");
-    response.end(JSON.stringify({ ok: true, data: { sessions: [{ id: target.sessionId, status: "running", agent: "codex", session_incarnation: target.incarnation }] } }));
+    response.end(JSON.stringify({ ok: true, data: { sessions: [{ id: target.sessionId, status: "running", agent: "codex", session_incarnation: liveIncarnation }] } }));
   });
   const upstream = await listenOnLoopback(daemon);
   const edge = createEdgeServer(makeEdgeConfig({ openAccess: false, multiUser: true, accessDbPath: path,
@@ -847,11 +857,12 @@ test("cross-principal blockers expose no reply content and restrict audited rele
   const call = (actor: string, path: string, method = "GET", body?: unknown) => fetch(`${base}${prefix}${path}`, { method,
     headers: { authorization: `Bearer synthetic-${actor}`, "x-console-expected-principal": actor, "content-type": "application/json" },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-  const list = async (actor: string) => {
-    const response = await call(actor, `/outbox-blockers?expected_session_incarnation=${target.incarnation}`);
+  const status = async (actor: string, incarnation = target.incarnation) => {
+    const response = await call(actor, `/outbox-blockers?expected_session_incarnation=${incarnation}`);
     assert.equal(response.status, 200);
-    return (await response.json() as { data: { blockers: { id: string; kind: "hold" | "unconfirmed"; since: number; revision: number; own: boolean; can_release: boolean }[] } }).data.blockers;
+    return (await response.json() as { data: SharedQueueStatus }).data;
   };
+  const list = async (actor: string) => (await status(actor)).blockers;
   try {
     const transferred = await call("viewer-a", "/outbox-transfer", "POST", { expected_session_incarnation: target.incarnation,
       items: ["row-owner", "session-owner", "operator"].map(id => ({ id, text: `Private ${id} text`, request_id: `request-${id}` })) });
@@ -868,13 +879,30 @@ test("cross-principal blockers expose no reply content and restrict audited rele
     const release = (actor: string, blocker: typeof visible[number]) => call(actor, `/outbox-blockers/${blocker.id}`, "POST",
       { expected_session_incarnation: target.incarnation, base_revision: blocker.revision });
     assert.equal((await release("viewer-b", visible[0]!)).status, 403);
+    const retire = (actor: string, entry: SharedQueueStatus["retirements"][number], revision = entry.revision, incarnation = target.incarnation) =>
+      call(actor, `/outbox-blockers/${entry.id}`, "DELETE", { expected_session_incarnation: incarnation, base_revision: revision });
     const own = await list("viewer-a"); assert.ok(own.every(item => item.own && item.can_release));
+    assert.deepEqual((await status("viewer-a")).retirements, []);
+    assert.equal((await retire("viewer-a", own[0]!)).status, 404, "a still-blocking attempt cannot be retired");
+    assert.ok((await list("viewer-a")).some(blocker => blocker.id === own[0]!.id));
     assert.equal((await release("viewer-a", own[0]!)).status, 200);
     const ownerView = await list("owner"); assert.ok(ownerView.every(item => !item.own && item.can_release));
     assert.equal((await release("owner", ownerView[0]!)).status, 200);
     const operatorView = await list("root"); assert.equal(operatorView[0]?.can_release, true);
     assert.equal((await release("root", operatorView[0]!)).status, 200);
     assert.equal((await list("viewer-b")).length, 0);
+    const retirements = (await status("owner")).retirements;
+    assert.equal(retirements.length, 3);
+    assert.ok(retirements.every(item => !item.own && Object.keys(item).sort().join(",") === "id,own,revision,since"));
+    assert.doesNotMatch(JSON.stringify(retirements), /Private|viewer-a|request-/);
+    assert.deepEqual((await status("viewer-b")).retirements, []);
+    assert.equal((await retire("viewer-b", retirements[0]!)).status, 404);
+    assert.deepEqual((await status("root")).retirements, []);
+    assert.equal((await retire("root", retirements[0]!)).status, 404, "operator release access does not authorize foreign retirement");
+    assert.equal((await retire("viewer-a", retirements[0]!, retirements[0]!.revision - 1)).status, 409);
+    assert.equal((await retire("viewer-a", retirements[0]!)).status, 200);
+    assert.equal((await retire("owner", retirements[1]!)).status, 200);
+    assert.equal((await retire("owner", retirements[1]!)).status, 404);
     const admitted = await call("viewer-a", "/outbox/held-row", "PUT", { text: "Held private reply", expected_session_incarnation: target.incarnation });
     const heldItem = (await admitted.json() as { data: { item: { revision: number } } }).data.item;
     const held = await call("viewer-a", "/outbox/held-row", "PATCH", { operation: "hold", hold: "hold-token",
@@ -891,9 +919,30 @@ test("cross-principal blockers expose no reply content and restrict audited rele
     const operatorHold = (await list("root"))[0]!;
     assert.equal(operatorHold.kind, "hold"); assert.equal(operatorHold.can_release, true);
     assert.equal((await release("root", operatorHold)).status, 200);
-    assert.equal(providerPosts, 0, "release never sends the historical attempts");
+    const store = new OutboxStore(path);
+    try {
+      // The replacement can be observed after the historical sender has stopped using this session.
+      store.cancelUnconfirmed({ ...target, principalId: "viewer-a" }, true);
+    } finally { store.close(); }
+    liveIncarnation = "inc-next";
+    const replacement = new AccessStore(path);
+    try {
+      replacement.claimSession({ ...target, incarnation: "inc-next" });
+    } finally { replacement.close(); }
+    const previous = (await status("owner", "inc-next")).retirements[0]!;
+    assert.equal(previous.id, retirements[2]!.id);
+    assert.deepEqual((await status("viewer-b", "inc-next")).retirements, []);
+    assert.equal((await retire("viewer-b", previous, previous.revision, "inc-next")).status, 404);
+    assert.equal((await retire("owner", previous, previous.revision, "inc-next")).status, 200);
+    assert.equal(providerPosts, 0, "release and retirement never send the historical attempts");
     const db = new DatabaseSync(path);
     try {
+      const retired = db.prepare("SELECT request_id,principal_id,retired_by FROM outbox_retired_attempts ORDER BY rowid").all();
+      assert.deepEqual(retired.map(row => ({ ...row })), [
+        { request_id: "request-row-owner", principal_id: "viewer-a", retired_by: "viewer-a" },
+        { request_id: "request-session-owner", principal_id: "viewer-a", retired_by: "owner" },
+        { request_id: "request-operator", principal_id: "viewer-a", retired_by: "owner" },
+      ]);
       const audit = db.prepare("SELECT intent_id,principal_id,reason FROM outbox_queue_acknowledgements ORDER BY rowid").all();
       assert.deepEqual(audit.map(row => ({ ...row })), [
         { intent_id: "row-owner", principal_id: "viewer-a", reason: "acknowledged-unconfirmed-delivery" },

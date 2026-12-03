@@ -50,7 +50,8 @@ const boundary: Plugin = {
       let sharedItems=[];
       globalThis.__outboxSharedItems=sharedItems;
       export const readSharedOutbox=async()=>({revision:sharedItems.length,items:sharedItems,compose_holds:[]});
-      export const readQueueBlockers=async()=>[];
+      export const readQueueStatus=async()=>({blockers:[],retirements:[]});
+      export const retireQueueAttempt=async()=>{};
       export const releaseQueueBlocker=async()=>{};
       export const transferSharedOutbox=async()=>{if(!globalThis.__outboxTransferAvailable)throw new Error("Unavailable");};
       export const admitSharedOutbox=async(target,id,text)=>{

@@ -45,11 +45,8 @@ test("an edited submitted item retains its original admission identity after pru
     store.settle(attempt, { request_id: attempt.item.request_id, session_id: target.sessionId,
       session_incarnation: target.incarnation, outcome: "submitted", code: null });
     for (let index = 0; index < 256; index++) store.admit(target, `item-${index}`, `Reply ${index}`, "generation");
-    const replay = store.admit(target, "first", "Original reply", "generation");
-    assert.equal(replay.created, false);
-    assert.equal(replay.item.text, "Edited reply");
-    assert.equal(replay.item.state, "submitted");
-    assert.throws(() => store.admit(target, "first", "Edited reply", "generation"));
+    assert.throws(() => store.admit(target, "first", "Original reply", "generation"), /outbox-admission-replay-pruned/);
+    assert.throws(() => store.admit(target, "first", "Edited reply", "generation"), /outbox-intent-conflict/);
   } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
 });
 

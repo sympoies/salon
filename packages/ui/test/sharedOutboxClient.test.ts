@@ -62,7 +62,9 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
       const blockerId = (id: string) => createHash("sha256").update(id).digest("hex");
       if (method === "GET" && mode === "blocker-unavailable") return Response.json({ ok: false, error: { code: "outbox-target-unavailable" } }, { status: 503 });
       if (method === "GET") return Response.json({ ok: true, data: { blockers: [...foreignBlockers, ...snapshot.items.filter(item => item.state === "unknown" && !releasedBlockers.has(item.id))
-        .map(item => ({ id: blockerId(item.id), kind: "unconfirmed" as const, since: item.created_at, revision: item.revision, own: true, can_release: true }))] } });
+        .map(item => ({ id: blockerId(item.id), kind: "unconfirmed" as const, since: item.created_at, revision: item.revision, own: true, can_release: true }))],
+        retirements: snapshot.items.filter(item => item.state === "unknown" && releasedBlockers.has(item.id))
+          .map(item => ({ id: blockerId(item.id), since: item.updated_at, revision: item.revision, own: true })) } });
       const id = url.pathname.split("/").at(-1)!;
       const foreign = foreignBlockers.find(candidate => candidate.id === id);
       if (foreign && foreign.can_release && body.base_revision === foreign.revision) {
@@ -71,6 +73,11 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
       }
       const item = snapshot.items.find(candidate => blockerId(candidate.id) === id);
       if (!item || body.base_revision !== item.revision) return Response.json({ ok: false, error: { code: "outbox-revision-conflict" } }, { status: 409 });
+      if (method === "DELETE") {
+        assert.ok(releasedBlockers.has(item.id));
+        snapshot = { ...snapshot, revision: snapshot.revision + 1, items: snapshot.items.filter(candidate => candidate.id !== item.id) };
+        return Response.json({ ok: true, data: { retired: true } });
+      }
       blockerReleases.push(body); releasedBlockers.add(item.id);
       snapshot = { ...snapshot, revision: snapshot.revision + 1, items: snapshot.items.map(candidate => candidate.id === item.id
         ? { ...candidate, revision: candidate.revision + 1 } : candidate) };
@@ -2247,6 +2254,23 @@ test("an authorized owner can identify and release an edit hold", async () => {
     await act(async () => { release.click(); await h.settle(); });
     assert.equal(h.blockerReleases.length, 1);
     assert.ok(!h.container.textContent?.includes("Private reply"));
+  } finally { await h.close(); }
+});
+
+test("a released reply can be retired from the conversation without another admission", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const id = "retirable-reply";
+    await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, "Earlier reply", "unknown", Date.now())] });
+    await h.client.sync(h.target); await h.showReplies(session, []);
+    assert.ok(!button(h, "Retire attempt"));
+    await act(async () => { button(h, "Continue queue")!.click(); await h.settle(); });
+    assert.ok(button(h, "Retire attempt"));
+    await act(async () => { button(h, "Retire attempt")!.click(); await h.settle(); });
+    assert.ok(!button(h, "Retire attempt"));
+    assert.doesNotMatch(h.container.textContent ?? "", /Earlier reply/);
+    assert.equal(h.requests.filter(method => method === "DELETE").length, 1);
+    assert.equal(h.admissions.length, 0);
   } finally { await h.close(); }
 });
 

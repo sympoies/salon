@@ -6,7 +6,7 @@ export function sharedAdmissionFixture(persistExpression: string): string {
   return `
     let nextId=0;
     const client={
-      refreshConversation:async()=>{},targets:()=>[],retainedEdits:()=>[],error:()=>undefined,blockers:()=>[],blockerError:()=>false,
+      refreshConversation:async()=>{},targets:()=>[],retainedEdits:()=>[],error:()=>undefined,retirements:()=>[],blockers:()=>[],blockerError:()=>false,
       transferAdmissions:async()=>{},
       enqueue:async(session,text)=>{
         const result=await (${persistExpression})(session.machine,session.id,{text,expected_session_incarnation:session.session_incarnation});
