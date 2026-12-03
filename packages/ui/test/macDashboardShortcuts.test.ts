@@ -4,19 +4,36 @@ import { Window } from "happy-dom";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import type { Plugin } from "vite";
+import type { MachineStatus } from "@agent-console/shared/api";
+import type { CreateBody } from "../src/types.ts";
 import { createUiSsrHarness } from "./support/ssr.ts";
 import { makeSession } from "./support/fixtures.ts";
 import { jsonResponse, restoreFetch, setFetchMock } from "./fetchHelper.ts";
 
 const SESSIONS = Array.from({ length: 8 }, (_, index) => makeSession({ id: `s${index + 1}`, machine: "fixture", title: `Work ${index + 1}` }));
 
-const shortcutBoundary = (sessions: typeof SESSIONS, mockHttp: boolean): Plugin => ({
+const shortcutBoundary = (sessions: typeof SESSIONS, mockHttp: boolean, machine: MachineStatus, stagedPrompt?: string): Plugin => ({
   name: "mac-shortcut-boundaries", enforce: "pre",
   resolveId(id, importer) {
     if (importer?.includes("/src/") && id.endsWith("TerminalPane.tsx")) return "\0mac-shortcut-terminal";
+    if (stagedPrompt && importer?.includes("/src/") && id.endsWith("CreateDialog.tsx")) return "\0mac-shortcut-create";
   },
   load(id) {
     if (id === "\0mac-shortcut-terminal") return `import React from "react"; export function TerminalPane(){return React.createElement("div",{className:"terminal-pane"});}`;
+    if (id === "\0mac-shortcut-create") return `
+      import { createElement } from "react";
+      export function CreateDialog({ agentProfilesByMachine, onCreate }) {
+        const profile = agentProfilesByMachine.fixture?.find(profile => profile.agent === "agy");
+        return createElement("button", {
+          type: "button", disabled: !profile,
+          onClick: () => onCreate("fixture", {
+            agent: profile.agent,
+            agent_profile: profile.id,
+            prompt: ${JSON.stringify(stagedPrompt)},
+          }),
+        }, "Create with Agy");
+      }
+    `;
   },
   transform(code, id) {
     if (mockHttp && id.endsWith("/src/runtime.ts")) {
@@ -27,7 +44,7 @@ const shortcutBoundary = (sessions: typeof SESSIONS, mockHttp: boolean): Plugin 
     for (const name of ["listSessions", "usage", "fetchLayoutOrder", "listAccounts"])
       code = code.replace(`export async function ${name}(`, `export async function original${name}(`);
     return `${code}
-      export const listSessions = async () => ({ok:true,sessions:${JSON.stringify(sessions)},machines:[{name:"fixture",ok:true}]});
+      export const listSessions = async () => ({ok:true,sessions:${JSON.stringify(sessions)},machines:[${JSON.stringify(machine)}]});
       export const usage = async () => ({providers:[],reachable:false});
       export const fetchLayoutOrder = async () => ({order:[],revision:null,reachable:false,conflict:false});
       export const listAccounts = async () => ({accounts:[]});
@@ -35,7 +52,10 @@ const shortcutBoundary = (sessions: typeof SESSIONS, mockHttp: boolean): Plugin 
   },
 });
 
-async function mountDashboard(macTauri = true, sessions = SESSIONS, mockHttp = false) {
+async function mountDashboard(macTauri = true, sessions = SESSIONS, mockHttp = false, createFixture?: {
+  readonly machine: MachineStatus;
+  readonly stagedPrompt: string;
+}) {
   const window = new Window({ url: "http://localhost" });
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
   if (macTauri) Object.assign(window, { __TAURI_INTERNALS__: {} });
@@ -50,7 +70,9 @@ async function mountDashboard(macTauri = true, sessions = SESSIONS, mockHttp = f
   const container = window.document.createElement("div");
   window.document.body.append(container);
   const root = createRoot(container);
-  const ssr = createUiSsrHarness([shortcutBoundary(sessions, mockHttp)]);
+  const ssr = createUiSsrHarness([shortcutBoundary(
+    sessions, mockHttp, createFixture?.machine ?? { name: "fixture", ok: true }, createFixture?.stagedPrompt,
+  )]);
   const { Dashboard } = await ssr.loadModule<typeof import("../src/Dashboard.tsx")>("/src/Dashboard.tsx");
   await act(async () => root.render(createElement(Dashboard, {
     active: true, machines: ["fixture"], enabledMachines: ["fixture"], machineColors: {}, defaultAutoResume: false,
@@ -158,6 +180,47 @@ test("Command-T leaves the New session dialog open outside the macOS app", async
     await h.press(COMMAND_T, dialog(h)!.querySelector("input")!);
     assert.ok(dialog(h));
   } finally { await h.close(); }
+});
+
+test("a staged initial prompt for an advertised Agy profile requires idle", async () => {
+  const createRequests: CreateBody[] = [];
+  const promptRequests: unknown[] = [];
+  setFetchMock((path, init) => {
+    if (path === "/api/sessions/fixture" && init?.method === "POST") {
+      createRequests.push(JSON.parse(String(init.body)));
+      return jsonResponse({ ok: true, data: { session: { id: "created-agy", agent: "agy", session_incarnation: "created-runtime" } } });
+    }
+    if (path === "/api/sessions/fixture/created-agy/prompt/v2") {
+      promptRequests.push(JSON.parse(String(init?.body)));
+      return jsonResponse({ ok: false, error: { code: "busy", message: "The session is busy." } }, { status: 409 });
+    }
+    return jsonResponse({ ok: false }, { status: 404 });
+  });
+  let h: Awaited<ReturnType<typeof mountDashboard>> | undefined;
+  try {
+    h = await mountDashboard(true, SESSIONS, true, {
+      machine: { name: "fixture", ok: true, agent_profiles: [{ id: "restricted-agy", label: "Restricted Agy", agent: "agy" }] },
+      stagedPrompt: "Review the fixture",
+    });
+    const mounted = h;
+    await mounted.press(COMMAND_T);
+    const create = () => [...mounted.container.querySelectorAll("button")].find(button => button.textContent === "Create with Agy");
+    await mounted.settle(() => create()?.disabled === false, "the daemon profile did not reach the create dialog");
+    await act(async () => create()!.click());
+    await mounted.settle(() => createRequests.length > 0, "the create request was not submitted");
+    assert.deepEqual(createRequests.map(({ agent, agent_profile, prompt }) => ({ agent, agent_profile, prompt })), [
+      { agent: "agy", agent_profile: "restricted-agy", prompt: undefined },
+    ]);
+    await mounted.settle(() => promptRequests.length > 0, "the initial prompt was not submitted");
+    assert.deepEqual(promptRequests, [{
+      text: "Review the fixture",
+      expected_session_incarnation: "created-runtime",
+      require_idle: true,
+    }]);
+  } finally {
+    await h?.close();
+    restoreFetch();
+  }
 });
 
 const has = (h: Awaited<ReturnType<typeof mountDashboard>>, selector: string) => h.window.document.querySelector<HTMLElement>(selector);

@@ -1027,12 +1027,16 @@ test("an early daemon attachment rejection aborts the upstream request before cl
   }
 });
 
-for (const failure of ["connection drop", "timeout"] as const) {
+for (const failure of ["connection drop", "timeout", "missing provider"] as const) {
   test(`an attachment provider lookup ${failure} returns typed 503 before client EOF`, async () => {
     const daemonCalls: string[] = [];
-    const daemon = createHttpServer((req) => {
+    const daemon = createHttpServer((req, res) => {
       daemonCalls.push(`${req.method} ${req.url}`);
       if (failure === "connection drop") req.socket.destroy();
+      if (failure === "missing provider") {
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ ok: true, data: { sessions: [{ id: "s1", status: "running" }] } }));
+      }
     });
     const { port: daemonPort } = await listenOnLoopback(daemon);
     const edge = createEdgeServer({
