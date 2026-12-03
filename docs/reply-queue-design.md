@@ -127,15 +127,17 @@ only after another eligible observation, with bounded backoff to avoid polling
 input repeatedly. Other definite refusals expose Retry/Discard.
 
 One case cannot use the daemon gate. agent-session v1.46.8 refuses an inner
-newline on a Claude pane's guarded path (`send-text-multiline`). For a Claude
-reply with an inner newline, the edge reads the session list again, requires an
-offered idle boundary, records it on the claim and sends with `require_idle:
-false` and no boundary.
+newline on a Claude pane's guarded path (`send-text-multiline`). The edge still
+tries that path first for such a reply. The daemon checks for an idle session and
+an empty composer before it refuses the newline, so that refusal pastes nothing
+and shows the session was just idle. Only then does the edge send the reply with
+`require_idle: false`, under a new request ID. Busy, stale and unknown outcomes
+never fall back.
 
-This is best-effort idle: the boundary may be stale,
-because the daemon answers the list with its stored boundary and checks
-afterwards. The reply can join a turn that just started; it is delivered once,
-with its newlines.
+A turn can still start between the two requests. The reply can then join it; it
+is delivered once, with its newlines. A composer draft on an ungated send is
+retried with a delay that grows to 60 seconds.
+
 A refused ungated attempt delivered nothing, so it does not fence its boundary.
 Codex and single-line replies keep the daemon gate.
 

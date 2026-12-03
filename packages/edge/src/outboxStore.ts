@@ -113,6 +113,7 @@ const TRANSFER_SHARE_MAX_BYTES = 2 * 1024 * 1024;
 // Leave time for the pane to become ready and for acknowledgement after paste.
 const SHARED_PROMPT_SUBMIT_TIMEOUT_MS = 80_000;
 const COMPACTION_RETRY_DELAY_MS = 2_000;
+const DRAFT_RETRY_MAX_DELAY_MS = 60_000;
 const COMPACTION_RETRY_WINDOW_MS = 170_000;
 const PENDING_RELEASE_GRACE_MS = 30_000;
 const item = (row: ItemRow): SharedOutboxItem => JSON.parse(row.intent_json) as SharedOutboxItem;
@@ -827,10 +828,11 @@ export class OutboxStore {
       const claimedAt = now ?? Date.now();
       const current = this.candidate(candidate.target, claimedAt);
       if (!current || current.item.id !== candidate.item.id || current.item.revision !== candidate.item.revision) return undefined;
-      // The daemon never spends a boundary on an ungated attempt, so a refused one, which
-      // delivered nothing, must not fence it either.
+      // The daemon spends no boundary on an ungated attempt or on a multi-line refusal, so
+      // neither, having delivered nothing, may fence it.
       const used = boundary !== null && this.#db.prepare(`SELECT 1 FROM outbox_attempts AS attempts JOIN outbox_targets AS targets USING(scope)
-        WHERE NOT (attempts.observed_idle_only=1 AND COALESCE(json_extract(attempts.receipt,'$.outcome'),'')='refused')
+        WHERE NOT (COALESCE(json_extract(attempts.receipt,'$.outcome'),'')='refused'
+            AND (attempts.observed_idle_only=1 OR json_extract(attempts.receipt,'$.code')='send-text-multiline'))
           AND attempts.idle_boundary=? AND json_extract(targets.target,'$.machine')=?
           AND json_extract(targets.target,'$.sessionId')=? AND json_extract(targets.target,'$.incarnation')=?`)
         .get(boundary, current.target.machine, current.target.sessionId, current.target.incarnation);
@@ -846,7 +848,7 @@ export class OutboxStore {
       return { ...current, item: sending, idleBoundary: boundary, observedIdleOnly, submitDeadlineAt };
     });
   }
-  settle(attempt: OutboxAttempt, value: unknown, retryCompaction = false): void {
+  settle(attempt: OutboxAttempt, value: unknown, retryCompaction = false, gatedProbe = false): void {
     this.#transaction(() => {
       const row = this.#row(attempt.target, attempt.item.id);
       if (!row) {
@@ -887,6 +889,18 @@ export class OutboxStore {
       if (receipt.outcome === "refused" && (receipt.code === "busy" || receipt.code === "stale-idle-ready-boundary")) {
         this.#write(attempt.target, { ...current, state: lookupOnly ? "refused" : "queued", request_id: lookupOnly ? current.request_id : null,
           receipt, error_code: receipt.code }, lookupOnly ? 0 : Date.now() + COMPACTION_RETRY_DELAY_MS);
+        return;
+      }
+      if (!lookupOnly && gatedProbe && receipt.outcome === "refused" && receipt.code === "send-text-multiline") {
+        // The daemon saw an idle, empty composer and pasted nothing; the caller may now send ungated.
+        this.#write(attempt.target, { ...current, state: "queued", request_id: null, receipt, error_code: receipt.code });
+        return;
+      }
+      if (!lookupOnly && attempt.observedIdleOnly && receipt.outcome === "refused" && receipt.code === "composer-not-empty") {
+        const { drafts } = this.#db.prepare(`SELECT count(*) AS drafts FROM outbox_attempts WHERE scope=? AND intent_id=?
+          AND json_extract(receipt,'$.code')='composer-not-empty'`).get(key(attempt.target), attempt.item.id) as { drafts: number };
+        this.#write(attempt.target, { ...current, state: "queued", request_id: null, receipt, error_code: receipt.code },
+          Date.now() + Math.min(COMPACTION_RETRY_DELAY_MS * 2 ** (drafts - 1), DRAFT_RETRY_MAX_DELAY_MS));
         return;
       }
       if (!lookupOnly && retryCompaction && receipt.outcome === "refused" && receipt.code === CLAUDE_COMPACTION_IN_PROGRESS) {

@@ -154,8 +154,7 @@ export class SharedOutboxDispatcher {
           || !this.#extensionGrantActive(candidate, allowed.principal)) {
           store.refuse(candidate, "outbox-authorization-changed"); continue;
         }
-        // A multi-line reply may be sent on the edge's own observation, so never reuse an older one.
-        if (hasInnerNewline(candidate.item.text) || !observations.has(target.machine)) {
+        if (!observations.has(target.machine)) {
           observations.set(target.machine, await this.#observe(target.machine, allowed.machine));
         }
         const observed = observations.get(target.machine);
@@ -186,36 +185,19 @@ export class SharedOutboxDispatcher {
         if (!gateable && Date.now() - store.waitingSince(candidate) > UNGATED_MAX_WAIT_MS) {
           store.refuse(candidate, "outbox-reply-stale"); continue;
         }
-        // Claude has no gated path for multi-line text. Send it only while a boundary is
-        // observed, and record it so one idle period releases one reply.
-        const observedIdleOnly = !gateable || (provider === "claude" && hasInnerNewline(candidate.item.text));
-        const attempt = store.claim(candidate, boundary, undefined, observedIdleOnly);
+        // Claude cannot take multi-line text on the gated path. Still try it first: a
+        // `send-text-multiline` refusal comes only after the daemon saw the session idle
+        // with an empty composer (agent-session v1.46.8), so the ungated send follows a
+        // live check rather than the listed boundary, which may be stale.
+        const gatedProbe = gateable && provider === "claude" && hasInnerNewline(candidate.item.text);
+        const attempt = store.claim(candidate, boundary, undefined, !gateable);
         if (!attempt) continue;
-        this.#active.add(attempt.item.request_id!);
-        try {
-          const timeoutMs = attempt.submitDeadlineAt - Date.now();
-          if (timeoutMs <= 0) { store.settle(attempt, null); continue; }
-          const result = await daemonFetch(current.machine, `/sessions/${encodeURIComponent(target.sessionId)}/prompt/v2`, {
-            method: "POST", timeoutMs,
-            body: { text: attempt.item.text, expected_session_incarnation: target.incarnation,
-              request_id: attempt.item.request_id,
-              ...(observedIdleOnly ? { require_idle: false } : { require_idle: true, expected_idle_ready_boundary: boundary }) },
-          });
-          if (this.#stopped) return;
-          const after = access(target, "dispatch");
-          if (!after || outboxCredentialGeneration(after.principal, after.machine) !== generation
-            || !this.#credentialActive(attempt) || !this.#extensionGrantActive(attempt, after.principal)) {
-            store.settle(attempt, null); continue;
-          }
-          const envelope = result.body as { ok?: unknown; error?: { code?: unknown } } | undefined;
-          const errorCode = envelope?.error?.code;
-          if (result.status === 409 && errorCode === "request-id-conflict") store.refuse(attempt, "request-id-conflict");
-          else if (result.status === 400 && errorCode === "invalid-json-body") store.refuse(attempt, "keyed-prompt-unsupported");
-          else store.settle(attempt, outboxReceipt(result, attempt, false),
-            result.status === 409 && envelope?.ok === false && errorCode === CLAUDE_COMPACTION_IN_PROGRESS);
-        } catch {
-          if (!this.#stopped) store.settle(attempt, null);
-        } finally { this.#active.delete(attempt.item.request_id!); }
+        await this.#post(attempt, current.machine, generation, gatedProbe);
+        if (!gatedProbe || this.#stopped) continue;
+        const probed = store.candidate(target);
+        if (!probed || probed.item.id !== attempt.item.id || probed.item.error_code !== "send-text-multiline") continue;
+        const ungated = store.claim(probed, boundary, undefined, true);
+        if (ungated) await this.#post(ungated, current.machine, generation, false);
       }
     } catch {
       // Persistence/observation failure never acknowledges or retries a claim.
@@ -227,6 +209,38 @@ export class SharedOutboxDispatcher {
       if (this.#round % SWEEP_EVERY_ROUNDS === 1) void this.#sweep();
       void this.#reconcile();
     }
+  }
+  /** Send one claimed attempt and record its outcome. */
+  async #post(attempt: OutboxAttempt & { readonly submitDeadlineAt: number }, machine: MachineConfig, generation: string,
+    gatedProbe: boolean): Promise<void> {
+    const { store, access } = this.#options;
+    const { target } = attempt;
+    this.#active.add(attempt.item.request_id!);
+    try {
+      const timeoutMs = attempt.submitDeadlineAt - Date.now();
+      if (timeoutMs <= 0) { store.settle(attempt, null); return; }
+      // No boundary is sent when the daemon is not asked to gate.
+      const result = await daemonFetch(machine, `/sessions/${encodeURIComponent(target.sessionId)}/prompt/v2`, {
+        method: "POST", timeoutMs,
+        body: { text: attempt.item.text, expected_session_incarnation: target.incarnation,
+          request_id: attempt.item.request_id,
+          ...(attempt.observedIdleOnly ? { require_idle: false } : { require_idle: true, expected_idle_ready_boundary: attempt.idleBoundary }) },
+      });
+      if (this.#stopped) return;
+      const after = access(target, "dispatch");
+      if (!after || outboxCredentialGeneration(after.principal, after.machine) !== generation
+        || !this.#credentialActive(attempt) || !this.#extensionGrantActive(attempt, after.principal)) {
+        store.settle(attempt, null); return;
+      }
+      const envelope = result.body as { ok?: unknown; error?: { code?: unknown } } | undefined;
+      const errorCode = envelope?.error?.code;
+      if (result.status === 409 && errorCode === "request-id-conflict") store.refuse(attempt, "request-id-conflict");
+      else if (result.status === 400 && errorCode === "invalid-json-body") store.refuse(attempt, "keyed-prompt-unsupported");
+      else store.settle(attempt, outboxReceipt(result, attempt, false),
+        result.status === 409 && envelope?.ok === false && errorCode === CLAUDE_COMPACTION_IN_PROGRESS, gatedProbe);
+    } catch {
+      if (!this.#stopped) store.settle(attempt, null);
+    } finally { this.#active.delete(attempt.item.request_id!); }
   }
   /** Historical cleanup has its own bounded probes and never holds the dispatch guard. */
   async #sweep(): Promise<void> {
