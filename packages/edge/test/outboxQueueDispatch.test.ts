@@ -847,7 +847,8 @@ test("cross-principal blockers expose no reply content and restrict audited rele
   const daemon = createServer((request, response) => {
     if (request.method === "POST") providerPosts++;
     response.setHeader("content-type", "application/json");
-    response.end(JSON.stringify({ ok: true, data: { sessions: [{ id: target.sessionId, status: "running", agent: "codex", session_incarnation: liveIncarnation }] } }));
+    response.end(JSON.stringify({ ok: true, data: { sessions: [{ id: target.sessionId, status: "running", agent: "codex", session_incarnation: liveIncarnation,
+      capabilities: ["agent-session.reply-delivery.idle-boundary.v1"] }] } }));
   });
   const upstream = await listenOnLoopback(daemon);
   const edge = createEdgeServer(makeEdgeConfig({ openAccess: false, multiUser: true, accessDbPath: path,

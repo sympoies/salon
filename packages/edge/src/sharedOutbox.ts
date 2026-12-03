@@ -46,9 +46,12 @@ async function queueSessions(machine: MachineConfig): Promise<Array<Record<strin
   if (new Set(sessions.map(session => session.id)).size !== sessions.length) return null;
   return sessions;
 }
+/** The daemon omits this for sessions it cannot gate, whatever the runtime. */
+const offersIdleBoundary = (session: Record<string, unknown>) =>
+  Array.isArray(session.capabilities) && session.capabilities.includes(IDLE_BOUNDARY_CAPABILITY);
 function idleBoundary(session: Record<string, unknown>): string | null {
   const boundary = session.idle_ready_boundary as { token?: unknown; generation?: unknown } | null | undefined;
-  return Array.isArray(session.capabilities) && session.capabilities.includes(IDLE_BOUNDARY_CAPABILITY)
+  return offersIdleBoundary(session)
     && typeof boundary?.token === "string" && IDLE_BOUNDARY_TOKEN.test(boundary.token)
     && typeof boundary.generation === "string" && /^(0|[1-9][0-9]*)$/.test(boundary.generation)
     ? boundary.token : null;
@@ -59,6 +62,9 @@ function idleBoundary(session: Record<string, unknown>): string | null {
  * path (`send-text-multiline`); it ignores trailing line breaks.
  */
 const hasInnerNewline = (text: string) => /[\r\n]/.test(text.replace(/[\r\n]+$/, ""));
+
+/** Older than this, a reply is never sent without the idle gate unless the owner retries it. */
+const UNGATED_MAX_WAIT_MS = 5 * 60_000;
 
 // Cleanup of old rows is spread over rounds so it can never occupy the event loop.
 const SWEEP_EVERY_ROUNDS = 15;
@@ -96,6 +102,17 @@ export class SharedOutboxDispatcher {
   }
   #extensionGrantActive(attempt: OutboxAttempt, principal: PrincipalConfig): boolean {
     return !attempt.extensionGrant || this.#options.extensionGrantActive?.(attempt.target, attempt.extensionGrant, principal) === true;
+  }
+  /** One listing, remembering every session it shows as gateable, with or without waiting replies. */
+  async #observe(name: string, machine: MachineConfig): Promise<Array<Record<string, unknown>> | null> {
+    const sessions = await queueSessions(machine);
+    if (this.#stopped) return sessions;
+    for (const session of sessions ?? []) {
+      if (offersIdleBoundary(session) && typeof session.session_incarnation === "string" && session.session_incarnation) {
+        this.#options.store.noteGateable(name, session.id as string, session.session_incarnation);
+      }
+    }
+    return sessions;
   }
   start(): void {
     this.#timer = setInterval(() => void this.tick(), this.#options.intervalMs ?? 2_000);
@@ -139,7 +156,7 @@ export class SharedOutboxDispatcher {
         }
         // A multi-line reply may be sent on the edge's own observation, so never reuse an older one.
         if (hasInnerNewline(candidate.item.text) || !observations.has(target.machine)) {
-          observations.set(target.machine, await queueSessions(allowed.machine));
+          observations.set(target.machine, await this.#observe(target.machine, allowed.machine));
         }
         const observed = observations.get(target.machine);
         if (this.#stopped) return;
@@ -159,11 +176,19 @@ export class SharedOutboxDispatcher {
         if (typeof provider !== "string" || !provider) continue;
         if (!isOutboxProvider(provider)) { store.refuse(candidate, "outbox-provider-changed"); continue; }
         if (session.status !== "running") continue;
+        // A session never seen with the capability cannot be gated: send once, ungated, and
+        // let the daemon deliver it or refuse it visibly. One that has shown it, even if this
+        // listing omits it, waits for a boundary.
+        const gateable = store.wasGateable(target);
         const boundary = idleBoundary(session);
-        if (!boundary) continue;
-        // Claude has no gated path for these. Send only while a boundary is observed,
-        // and record it so one idle period releases one reply.
-        const observedIdleOnly = provider === "claude" && hasInnerNewline(candidate.item.text);
+        if (gateable && !boundary) continue;
+        // Without a gate an old reply, possibly already re-sent by hand, would go out at once.
+        if (!gateable && Date.now() - store.waitingSince(candidate) > UNGATED_MAX_WAIT_MS) {
+          store.refuse(candidate, "outbox-reply-stale"); continue;
+        }
+        // Claude has no gated path for multi-line text. Send it only while a boundary is
+        // observed, and record it so one idle period releases one reply.
+        const observedIdleOnly = !gateable || (provider === "claude" && hasInnerNewline(candidate.item.text));
         const attempt = store.claim(candidate, boundary, undefined, observedIdleOnly);
         if (!attempt) continue;
         this.#active.add(attempt.item.request_id!);
@@ -219,7 +244,7 @@ export class SharedOutboxDispatcher {
         const allowed = access(target, "observe");
         if (!allowed) continue;
         const generation = outboxCredentialGeneration(allowed.principal, allowed.machine);
-        if (!observations.has(target.machine)) observations.set(target.machine, await queueSessions(allowed.machine));
+        if (!observations.has(target.machine)) observations.set(target.machine, await this.#observe(target.machine, allowed.machine));
         const observed = observations.get(target.machine);
         if (this.#stopped) return;
         const current = access(target, "observe");

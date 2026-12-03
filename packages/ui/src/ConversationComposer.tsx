@@ -69,6 +69,15 @@ function publishDraft(drafts: ConversationReplyDrafts, key: string, draft: Conve
   if (becameEmpty) conversationOutbox().wake();
 }
 
+/** Put an unsent reply back into the composer, after anything already typed there. */
+export function appendToReplyDraft(drafts: ConversationReplyDrafts, session: Session, text: string) {
+  const key = sessionKey(session);
+  const before = drafts.get(key);
+  const occupied = Boolean(before?.text || before?.attachments?.length);
+  publishDraft(drafts, key, { ...before, text: (before?.text ?? "") + blockSeparator(before?.text ?? "") + text,
+    incarnation: occupied ? before!.incarnation : session.session_incarnation, error: "", outcomeUnknown: before?.outcomeUnknown ?? false });
+}
+
 export function ConversationComposer({ session, machineReachable, replyDrafts, messages = [], messagesReady = false, recovery, onTerminal, composerId = "conversation-composer", hidden = false, onBusyChange, onVoiceOpenChange }: {
   readonly session: Session;
   readonly machineReachable: boolean;

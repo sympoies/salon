@@ -26,6 +26,7 @@ test("two independently authenticated clients read the same durable admitted int
     if (req.url === "/sessions") {
       res.end(JSON.stringify({ ok: true, data: { sessions: [{ id: "session-a", status: "running", agent: "codex",
         session_incarnation: incarnation, provider_resume: { provider: "codex", session_id: "provider-a" },
+        capabilities: ["agent-session.reply-delivery.idle-boundary.v1"],
         turn_state: { schema_version: "agent-session.turn-state.v1", phase: "needs_input", revision: 1,
           phase_changed_at: "2030-01-01T00:00:00Z", source: { kind: "provider_hook", provider: "codex", confidence: "authoritative" },
           current_turn: { started_at: "2030-01-01T00:00:00Z",

@@ -133,7 +133,9 @@ The choice is saved on this device; text and attachments remain visible.
 Shared replies show **Uploading** while saved on this device, **Queued** after
 acceptance, **Sending** during an attempt, and **Sent** after confirmation.
 The server sends queued replies in order when the session reports a fresh idle
-boundary. A refused reply stays visible with its available recovery actions.
+boundary. A session that cannot report one gets them at once, unless a reply is
+more than 5 minutes old; that one waits for your Retry. A refused reply stays
+visible with its available recovery actions.
 
 **Delivery unconfirmed** means a reply may already have arrived. Salon does not
 send that attempt again, and later replies wait. An authorized sender can use
