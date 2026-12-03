@@ -210,8 +210,21 @@ test("an admission with a console role records it on the root, and an admission 
     const plain = grantOf(f.db, without.body.data.session.id);
     assert.equal(plain?.consoleRole, null);
     assert.equal(plain?.treeDepth, OUTSIDE_COORDINATOR_TREE);
-    // The role never reaches the target daemon: only admission decides it.
+    // Admission selects any daemon role; callers never send console_role.
     for (const body of f.cedar.creates) assert.equal(JSON.stringify(body).includes("console_role"), false);
+  } finally { await f.cleanup(); }
+});
+
+test("admitted domain coordinator reaches the daemon while a plain service carries no role", async () => {
+  const domain = { ...ADMISSION, console_role: "coordinator", session_role: "domain-coordinator" } as unknown as ConsoleStartServiceConfig;
+  const f = await fixture([domain, PLAIN_ADMISSION]);
+  try {
+    const result = await create(f.base, { ...SERVICE, session: SESSION });
+    assert.equal(result.status, 201);
+    assert.equal((await create(f.base, { ...PLAIN_SERVICE, session: SESSION }, SECOND_OPERATION)).status, 201);
+    assert.equal(f.cedar.creates[0]?.role, "domain-coordinator");
+    assert.equal(grantOf(f.db, result.body.data.session.id)?.consoleRole, "coordinator");
+    assert.equal(Object.hasOwn(f.cedar.creates[1]!, "role"), false);
   } finally { await f.cleanup(); }
 });
 
@@ -233,9 +246,11 @@ test("an idempotent replay keeps the role recorded by the first create", async (
 test("a root admitted with a console role matches coordinator selectors as sender and recipient", async () => {
   const toCoordinators = { from: "dana", to: "tess", recipients: [{ role: "coordinator" }] };
   const fromCoordinators = { from: "tess", to: "dana", senders: [{ role: "coordinator" }], recipients: [{ repo_name: "control" }] };
-  const f = await fixture([COORDINATOR_ADMISSION, PLAIN_ADMISSION], [toCoordinators, fromCoordinators]);
+  const domain = { ...COORDINATOR_ADMISSION, session_role: "domain-coordinator" } as ConsoleStartServiceConfig;
+  const f = await fixture([domain, PLAIN_ADMISSION], [toCoordinators, fromCoordinators]);
   try {
     const coordinator = (await create(f.base, { ...SERVICE, session: SESSION })).body.data.session;
+    assert.equal(f.cedar.creates[0]?.role, "domain-coordinator");
     const plain = (await create(f.base, { ...PLAIN_SERVICE, session: SESSION }, SECOND_OPERATION)).body.data.session;
     for (const session of f.cedar.sessions) Object.assign(session, { coordination_mode: "advisory", coordination_available: true });
     const access = new AccessStore(f.db);
@@ -561,6 +576,8 @@ test("service admissions require explicit capabilities and configured relays, ow
   assert.equal(load([entry, { ...entry, service_generation: "generation-2" }])?.length, 2);
   const coordinator = { ...entry, console_role: "coordinator" };
   assert.deepEqual(load([coordinator]), [coordinator]);
+  const domain = { ...entry, console_role: "coordinator", session_role: "domain-coordinator" };
+  assert.deepEqual(load([domain]), [domain]);
   for (const invalid of [
     {}, [{ ...entry, extra: 1 }], [entry, entry], [{ ...entry, relay_machine: "pine" }],
     [{ ...entry, service_id: "bad id" }], [{ ...entry, service_generation: "" }],
@@ -569,6 +586,7 @@ test("service admissions require explicit capabilities and configured relays, ow
     [{ ...entry, capabilities: [] }], [{ ...entry, capabilities: "message" }],
     [{ ...entry, capabilities: ["message", "unknown"] }],
     [{ ...entry, console_role: "worker" }], [{ ...entry, console_role: "domain-coordinator" }],
+    [{ ...entry, session_role: "worker" }], [{ ...entry, session_role: "" }], [{ ...entry, session_role: null }],
     [{ ...entry, console_role: "" }], [{ ...entry, console_role: null }], [{ ...entry, console_role: true }],
   ]) assert.throws(() => load(invalid), /CONSOLE_START_SERVICES/, JSON.stringify(invalid));
 });
