@@ -290,6 +290,11 @@ export class OutboxStore {
           this.#db.exec("ALTER TABLE outbox_lifecycle ADD COLUMN owner_token TEXT");
           this.#db.exec("ALTER TABLE outbox_lifecycle ADD COLUMN operation TEXT");
         }
+        // Dispatch rounds find unsettled work through these indexes; settled history is never scanned.
+        this.#db.exec(`CREATE INDEX IF NOT EXISTS outbox_items_state ON outbox_items(json_extract(intent_json,'$.state'),scope);
+          CREATE INDEX IF NOT EXISTS outbox_targets_session ON outbox_targets(json_extract(target,'$.machine'),
+            json_extract(target,'$.sessionId'),json_extract(target,'$.incarnation'));
+          CREATE INDEX IF NOT EXISTS outbox_attempts_boundary ON outbox_attempts(idle_boundary)`);
         // Legacy rows gain identity, never guessed operation provenance.
         for (const row of this.#db.prepare("SELECT machine,session_id FROM outbox_lifecycle WHERE owner_token IS NULL").all() as { machine: string; session_id: string }[]) {
           this.#db.prepare("UPDATE outbox_lifecycle SET owner_token=? WHERE machine=? AND session_id=?")
@@ -935,6 +940,12 @@ export class OutboxStore {
   targets(): OutboxTarget[] {
     return (this.#db.prepare("SELECT target FROM outbox_targets ORDER BY scope").all() as { target: string }[])
       .map(row => JSON.parse(row.target) as OutboxTarget);
+  }
+  /** Targets holding at least one item in these states, without reading any other history. */
+  targetsWith(states: readonly SharedOutboxItem["state"][]): OutboxTarget[] {
+    return (this.#db.prepare(`SELECT target FROM outbox_targets WHERE scope IN
+      (SELECT scope FROM outbox_items WHERE json_extract(intent_json,'$.state') IN (${states.map(() => "?").join(",")})) ORDER BY scope`)
+      .all(...states) as { target: string }[]).map(row => JSON.parse(row.target) as OutboxTarget);
   }
   #mayReachProvider(row: ItemRow): boolean {
     const current = item(row);
