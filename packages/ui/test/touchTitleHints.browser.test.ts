@@ -51,7 +51,7 @@ const fixture = `
     return h('header',{className:'dash-head workspace-head'},
       h('div',{className:'workspace-head-start'},
         h(BrandTitle),
-        h(SessionListNavigator,{mobile:true,filters,records:[],workspaceChoicesComplete:false,machines:['sample-host'],
+        h(SessionListNavigator,{mobile:true,filters,records:[],machines:['sample-host'],
           harnesses:[{id:'codex',label:'Codex'}],onChange:noop,resultCount:0,page:1,pageCount:2,onPageChange:noop,
           statusNotice:show ? h(StatusNotice,{inline:true,notice:{kind:'host-offline',message:${JSON.stringify(message)}},onDismiss:()=>setShow(false)}) : null})));
   }
