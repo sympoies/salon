@@ -154,6 +154,31 @@ test("Settings offers persistent session list display with Terminal as the defau
   assert.equal(mounted.container.querySelector<HTMLSelectElement>('select[aria-label="Session list display"]')?.value, "conversation");
 });
 
+test("Settings places extension panels in their requested sections", async () => {
+  const { Settings } = await ssr.loadModule<{ Settings: ComponentType<SettingsProps> }>("/src/Settings.tsx");
+  const { createUiExtensionRegistry, UiExtensionsProvider } = await ssr.loadModule<typeof import("../src/extensions.tsx")>("/src/extensions.tsx");
+  const mounted = installDom(); cleanupStack.push(mounted.cleanup);
+  const registry = createUiExtensionRegistry([{ id: "fixture", settingsPanels: [
+    { id: "preferences", render: () => createElement("p", { "data-testid": "preferences-panel" }, "Preferences panel") },
+    { id: "version", location: "version", render: () => createElement("p", { "data-testid": "version-panel" }, "Version panel") },
+  ] }]);
+  await act(async () => mounted.root.render(createElement(UiExtensionsProvider, { registry }, createElement(Settings, versionSettingsProps()))));
+  const version = mounted.container.querySelector('[aria-label="Version information"]'); assert.ok(version);
+  const versionPanel = version.querySelector('[data-testid="version-panel"]'); assert.ok(versionPanel);
+  assert.equal(version.lastElementChild === versionPanel, true, "the contribution follows the version content");
+  const preferencesPanel = mounted.container.querySelector('[data-testid="preferences-panel"]'); assert.ok(preferencesPanel);
+  assert.equal(preferencesPanel.closest("section")?.querySelector("h2")?.textContent, "Sessions");
+  assertNoElement(version, '[data-testid="preferences-panel"]');
+});
+
+test("Settings keeps the Version markup unchanged without extensions", async () => {
+  const { Settings } = await ssr.loadModule<{ Settings: ComponentType<SettingsProps> }>("/src/Settings.tsx");
+  const mounted = installDom(); cleanupStack.push(mounted.cleanup);
+  await act(async () => mounted.root.render(createElement(Settings, versionSettingsProps())));
+  const section = mounted.container.querySelector('[aria-label="Version information"]'); assert.ok(section);
+  assert.equal(section.innerHTML, '<h2 class="settings-section-title">Version</h2><p>Client version: Unavailable</p><p>Client build: Unavailable</p><p>Surface: web</p><p>Server version: Unavailable</p><p class="settings-hint">The server does not provide Console version metadata.</p><div class="settings-actions"><button class="btn ghost">Copy version information</button></div>');
+});
+
 test("Settings shows and copies injected client metadata while server version is unavailable", async () => {
   const copied: string[] = [];
   const globals = globalThis as typeof globalThis & Record<string, unknown>;
