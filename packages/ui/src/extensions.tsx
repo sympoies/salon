@@ -76,6 +76,8 @@ export interface SessionOrdering {
 
 export interface SettingsPanelSlot {
   readonly id: string;
+  /** Defaults to preferences; version panels appear below the version information. */
+  readonly location?: "preferences" | "version";
   render(): ReactNode;
 }
 
@@ -265,9 +267,9 @@ export function useSessionOrdering() {
   return { policy: sessionOrdering, fixed: sessionOrdering?.fixed() ?? false, revision };
 }
 
-export function ExtensionSettingsPanels() {
+export function ExtensionSettingsPanels({ location = "preferences" }: { readonly location?: "preferences" | "version" }) {
   const { settingsPanels } = useUiExtensions();
-  return <>{settingsPanels.map(slot => <Fragment key={slot.key}>{slot.render()}</Fragment>)}</>;
+  return <>{settingsPanels.filter(slot => (slot.location ?? "preferences") === location).map(slot => <Fragment key={slot.key}>{slot.render()}</Fragment>)}</>;
 }
 
 export function ExtensionAppProviders({ children, permissions }: { readonly children?: ReactNode; readonly permissions: ReadonlySet<string> }) {

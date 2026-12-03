@@ -384,6 +384,7 @@ export function Settings({
             }}>Copy version information</AsyncButton>
           </div>
           {versionCopyStatus ? <p className="settings-hint" role="status">{versionCopyStatus}</p> : null}
+          <ExtensionSettingsPanels location="version" />
         </section>
         {!openAccess ? <DeviceSettings key={getPrincipalStorageNamespace() ?? "anonymous"} onSignedOut={() => {
           if (native) void rejectNativeAuthentication(); else onSignedOut();
