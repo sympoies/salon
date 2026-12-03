@@ -295,7 +295,6 @@ export class OutboxStore {
         if (!attempts.some(column => column.name === "observed_idle_only")) {
           this.#db.exec("ALTER TABLE outbox_attempts ADD COLUMN observed_idle_only INTEGER NOT NULL DEFAULT 0");
         }
-        if (!this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE name='outbox_items_state'").get()) this.#refuseStrandedReplies();
         // Dispatch rounds find unsettled work through these indexes; settled history is never scanned.
         this.#db.exec(`CREATE INDEX IF NOT EXISTS outbox_items_state ON outbox_items(json_extract(intent_json,'$.state'),scope);
           CREATE INDEX IF NOT EXISTS outbox_targets_session ON outbox_targets(json_extract(target,'$.machine'),
@@ -310,24 +309,6 @@ export class OutboxStore {
     } catch {
       try { db?.close(); } catch { /* Preserve the fixed refusal. */ }
       throw new OutboxError("outbox-durability-unavailable", 503);
-    }
-  }
-  /**
-   * One-time upgrade: a reply left queued although its latest attempt was finally
-   * refused must not be sent late. The owner can still Retry it.
-   */
-  #refuseStrandedReplies(): void {
-    const rows = this.#db.prepare(`SELECT items.intent_json, targets.target, attempts.receipt FROM outbox_items AS items
-      JOIN outbox_targets AS targets USING(scope)
-      JOIN outbox_attempts AS attempts ON attempts.rowid=(SELECT MAX(history.rowid) FROM outbox_attempts AS history
-        WHERE history.scope=items.scope AND history.intent_id=items.id)
-      WHERE json_extract(items.intent_json,'$.state')='queued' AND json_extract(attempts.receipt,'$.outcome')='refused'
-        AND json_extract(attempts.receipt,'$.code') NOT IN ('busy','stale-idle-ready-boundary',?)`)
-      .all(CLAUDE_COMPACTION_IN_PROGRESS) as { intent_json: string; target: string; receipt: string }[];
-    for (const row of rows) {
-      const receipt = JSON.parse(row.receipt) as PromptReceipt;
-      this.#write(JSON.parse(row.target) as OutboxTarget, { ...JSON.parse(row.intent_json) as SharedOutboxItem,
-        state: "refused", request_id: receipt.request_id, receipt, error_code: receipt.code, edit_hold: null });
     }
   }
   close(): void { this.#db.close(); }
@@ -681,9 +662,6 @@ export class OutboxStore {
       if (this.#lifecycleBlocked(target)) throw new OutboxError("outbox-lifecycle-pending", 409);
       this.#db.prepare("UPDATE outbox_items SET credential_generation=?,device_id=?,queue_eligible=1,compaction_retry_until=0 WHERE scope=? AND id=?")
         .run(credentialGeneration, deviceId, key(target), id);
-      // A refused attempt delivered nothing, so it no longer fences its idle boundary.
-      this.#db.prepare("UPDATE outbox_attempts SET idle_boundary=NULL WHERE scope=? AND intent_id=? AND json_extract(receipt,'$.outcome')='refused'")
-        .run(key(target), id);
       // Prior attempt receipts remain in outbox_attempts. Claim allocates a new
       // request ID; replaying this action with its old revision cannot resend.
       return this.#write(target, { ...current, state: "queued", request_id: null, receipt: null, error_code: null, edit_hold: null });
@@ -830,8 +808,11 @@ export class OutboxStore {
       const claimedAt = now ?? Date.now();
       const current = this.candidate(candidate.target, claimedAt);
       if (!current || current.item.id !== candidate.item.id || current.item.revision !== candidate.item.revision) return undefined;
+      // The daemon never spends a boundary on an ungated attempt, so a refused one, which
+      // delivered nothing, must not fence it either.
       const used = this.#db.prepare(`SELECT 1 FROM outbox_attempts AS attempts JOIN outbox_targets AS targets USING(scope)
-        WHERE attempts.idle_boundary=? AND json_extract(targets.target,'$.machine')=?
+        WHERE NOT (attempts.observed_idle_only=1 AND COALESCE(json_extract(attempts.receipt,'$.outcome'),'')='refused')
+          AND attempts.idle_boundary=? AND json_extract(targets.target,'$.machine')=?
           AND json_extract(targets.target,'$.sessionId')=? AND json_extract(targets.target,'$.incarnation')=?`)
         .get(boundary, current.target.machine, current.target.sessionId, current.target.incarnation);
       if (used) return undefined;

@@ -4,7 +4,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { DatabaseSync } from "node:sqlite";
 import type { MachineConfig, PrincipalConfig } from "../src/config.ts";
 import { OutboxStore } from "../src/outboxStore.ts";
 import { outboxCredentialGeneration, SharedOutboxDispatcher } from "../src/sharedOutbox.ts";
@@ -76,7 +75,7 @@ async function fixture(t: TestContext, provider: "claude" | "codex" = "claude") 
     rmSync(directory, { recursive: true, force: true });
   });
   return {
-    daemon, path, generation,
+    daemon, generation,
     get store() { return current.store; },
     admit: (id: string, text: string) => current.store.admit(target, id, text, generation),
     state: (id: string) => current.store.get(target, id)!.state,
@@ -87,7 +86,7 @@ async function fixture(t: TestContext, provider: "claude" | "codex" = "claude") 
         await new Promise(resolve => setTimeout(resolve, 20));
       }
     },
-    restart(prepare?: () => void) { close(); prepare?.(); current = open(); },
+    restart() { close(); current = open(); },
     retry(id: string) {
       const item = current.store.get(target, id)!;
       current.store.actOnRefused(target, id, { operation: "retry_refused", base_revision: item.revision,
@@ -158,7 +157,7 @@ test("a refused multi-line reply stays refused after the condition clears, until
   assert.equal(f.daemon.posts.length, 1);
 });
 
-test("retrying a refusal that left the boundary unspent sends once in the same idle period", async t => {
+test("an explicit retry of an ungated refusal sends once in the same idle period", async t => {
   const f = await fixture(t);
   f.daemon.refusal = "composer-not-empty";
   f.admit("first", multiline);
@@ -170,22 +169,33 @@ test("retrying a refusal that left the boundary unspent sends once in the same i
   assert.equal(f.state("first"), "submitted");
 });
 
-test("upgrading turns a queued reply with a final refusal into a visible refusal and never sends it", async t => {
+test("a refusal that left the boundary unspent can be retried in the same idle period", async t => {
   const f = await fixture(t);
-  f.daemon.refusal = "send-text-multiline";
+  f.daemon.refusal = "claude-compaction-in-progress";
   f.admit("first", multiline);
   await f.rounds(1);
   f.daemon.refusal = null;
+  // The queue waits its own compaction delay before the automatic retry.
+  await new Promise(resolve => setTimeout(resolve, 2_100));
+  await f.rounds();
+  assert.deepEqual(f.daemon.delivered, [multiline]);
+  assert.equal(f.state("first"), "submitted");
+});
+
+test("refused, retried on a new boundary and refused again stays terminal and is never redispatched", async t => {
+  const f = await fixture(t);
+  f.daemon.refusal = "send-text-multiline";
+  f.admit("first", multiline);
+  await f.rounds();
   f.daemon.finishTurn();
-  // The persisted incident state under the previous schema: queued again, one refused attempt.
-  f.restart(() => {
-    const db = new DatabaseSync(f.path);
-    db.exec(`UPDATE outbox_items SET intent_json=json_set(intent_json,'$.state','queued','$.request_id',NULL,'$.receipt',NULL,'$.error_code',NULL);
-      DROP INDEX IF EXISTS outbox_items_state`);
-    db.close();
-  });
+  f.retry("first");
+  await f.rounds();
+  assert.equal(f.daemon.posts.length, 2);
+  f.daemon.refusal = null;
+  f.daemon.finishTurn();
+  f.restart();
   await f.rounds();
   assert.equal(f.state("first"), "refused");
   assert.equal(f.store.get(target, "first")!.error_code, "send-text-multiline");
-  assert.equal(f.daemon.posts.length, 1);
+  assert.equal(f.daemon.posts.length, 2);
 });
