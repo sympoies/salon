@@ -17,7 +17,6 @@ export interface SessionFiltersBarProps {
   readonly countRecords?: readonly FilterRecord[];
   readonly offlineCountMachines?: readonly OfflineCountMachine[];
   readonly countsAvailable?: boolean;
-  readonly workspaceChoicesComplete?: boolean;
   readonly onChange: (filters: SessionFilters) => void;
   readonly machines: readonly string[];
   readonly roles?: readonly string[];
@@ -66,7 +65,7 @@ function rebaseDraft(draft: SessionFilters, previous: SessionFilters, next: Sess
   };
 }
 export function SessionFiltersBar({ records, countRecords, offlineCountMachines = [], countsAvailable = records !== undefined,
-  workspaceChoicesComplete = countsAvailable && offlineCountMachines.length === 0, filters, onChange, machines, roles, harnesses, roleOf, resultCount,
+  filters, onChange, machines, roles, harnesses, roleOf, resultCount,
   statusCounts = { working: 0, waiting: 0, attention: 0, unknown: 0, stopped: 0 }, compactHeader = false, mobile, notice, migrationNotice, onDismissMigration, open: controlledOpen,
   onOpenChange, children, statusNotice, noticeInField = false, statusCountsTarget }: SessionFiltersBarProps) {
   const [internalOpen, setInternalOpen] = useState(false);
@@ -81,9 +80,11 @@ export function SessionFiltersBar({ records, countRecords, offlineCountMachines 
   const snapshot = countRecords ?? records ?? EMPTY_RECORDS;
   const { workspaceLabels } = useUiExtensions();
   const nameWorkspace = (workspace: string | null) => workspaceLabel(workspace, workspaceLabels);
-  const workspaceChoices = sessionWorkspaceOptions(snapshot, [...(filters.workspaces ?? []), ...(filters.excludedWorkspaces ?? [])], workspaceLabels.keys());
-  const normalizeWorkspaces = (value: SessionFilters["workspaces"]) => workspaceChoicesComplete
-    ? normalizeFacetSelection(value ?? null, workspaceChoices) : value?.length ? value : null;
+  const workspaceChoices = sessionWorkspaceOptions(snapshot, [
+    ...(filters.workspaces ?? []), ...(filters.excludedWorkspaces ?? []),
+    ...(open ? [...(draft.workspaces ?? []), ...(draft.excludedWorkspaces ?? [])] : []),
+  ], workspaceLabels.keys());
+  const normalizeWorkspaces = (value: SessionFilters["workspaces"]) => value?.length ? value : null;
   const selectedWorkspaces = normalizeWorkspaces(filters.workspaces);
   const draftWorkspaces = draft.excludedWorkspaces?.length
     ? workspaceChoices.filter(workspace => !draft.excludedWorkspaces!.includes(workspace)) : draft.workspaces ?? null;
@@ -213,7 +214,11 @@ export function SessionFiltersBar({ records, countRecords, offlineCountMachines 
           <summary>Workspace <span>{draftWorkspaces == null ? `All workspaces (${count({ workspaces: null, excludedWorkspaces: null })})` : `${draftWorkspaces.length} of ${workspaceChoices.length}`}</span></summary>
           <div className="session-filter-facet-body"><button type="button" className="btn ghost session-filter-facet-all" disabled={draftWorkspaces == null} onClick={() => update({ workspaces: null, excludedWorkspaces: null })}>All workspaces</button>
             <fieldset className="session-filter-options"><legend className="sr-only">Workspace</legend>{workspaceChoices.map(workspace => <label className="session-filter-choice" key={workspace ?? "unassigned"}>
-              <input type="checkbox" className="control-checkbox" value={workspace ?? ""} checked={draftWorkspaces?.includes(workspace) ?? false} onChange={() => update({ workspaces: toggleFacetSelection(draftWorkspaces, workspaceChoices, workspace), excludedWorkspaces: null })} />{nameWorkspace(workspace)} ({count({ workspaces: [workspace], excludedWorkspaces: null })})</label>)}</fieldset>
+              <input type="checkbox" className="control-checkbox" value={workspace ?? ""} checked={draftWorkspaces?.includes(workspace) ?? false} onChange={() => {
+                const selected = draftWorkspaces ?? [];
+                const next = selected.includes(workspace) ? selected.filter(item => item !== workspace) : [...selected, workspace];
+                update({ workspaces: next.length ? next : null, excludedWorkspaces: null });
+              }} />{nameWorkspace(workspace)} ({count({ workspaces: [workspace], excludedWorkspaces: null })})</label>)}</fieldset>
           </div>
         </details>
           <details open className="session-filter-multi-select" data-filter-dimension="hosts">

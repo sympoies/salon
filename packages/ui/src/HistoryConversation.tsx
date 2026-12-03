@@ -9,7 +9,7 @@ import { listHistoryMessages } from "./api.ts";
 import { AgentBadge } from "./AgentBadge.tsx";
 import { useUiExtensions, type ConversationRow, type ConversationRowPresentation } from "./extensions.tsx";
 import { SessionNotice } from "./SessionNotice.tsx";
-import { MailboxEventRow } from "./MailboxEventRow.tsx";
+import { MailboxEventRow, type SenderIdentity } from "./MailboxEventRow.tsx";
 import { boundHistoryMessages, mergeOlderHistoryMessages } from "./historyMessageWindow.ts";
 import { parseRuntimeCommand, parseSessionNotice } from "@agent-console/shared";
 import { hideUploadedImages, uploadedFilePaths } from "./attachmentPaths.ts";
@@ -19,15 +19,18 @@ import type { HistoryMessage, HistoryMessagesResponse, HistorySession, Session }
 import type { SessionRoleResolver } from "./sessionFilters.ts";
 
 export function createSenderLabelResolver(sessions: readonly Session[], roleOf?: SessionRoleResolver) {
-  return (machine: string, id: string): string | undefined => {
+  return (machine: string, id: string): SenderIdentity | undefined => {
     const session = sessions.find(candidate => candidate.machine === machine && candidate.id === id);
     if (!session) return undefined;
     const role = roleOf?.({ ...session, session_id: session.id, created_at: session.created_at ?? "", provider: session.agent });
-    return role?.trim() || session.title?.trim() || undefined;
+    const title = session.title?.trim();
+    const label = role?.trim() || title;
+    if (!label) return undefined;
+    return { display: role?.trim() ? `${label} · ${title || id.slice(0, 8)}` : label, accessible: label };
   };
 }
 
-export const SenderTitleContext = createContext<(machine: string, id: string) => string | undefined>(() => undefined);
+export const SenderTitleContext = createContext<(machine: string, id: string) => SenderIdentity | undefined>(() => undefined);
 
 const HISTORY_PAGE_SIZE = 300;
 const HISTORY_MESSAGE_WINDOW = 300;
@@ -374,7 +377,7 @@ export function HistoryConversationView({
   uploadSessionId,
   resolveSenderTitle,
 }: {
-  readonly resolveSenderTitle?: (machine: string, id: string) => string | undefined;
+  readonly resolveSenderTitle?: (machine: string, id: string) => SenderIdentity | undefined;
   readonly conversation: HistoryConversation;
   readonly onJumpToLatest: () => void;
   /** Show the agent's Working line at the end of the latest messages. */

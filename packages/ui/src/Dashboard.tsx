@@ -944,7 +944,7 @@ export function Dashboard({
       if (res.ok) {
         if (!workspacePreferencesLoadedRef.current && permitted.size > 0
           && [...permitted].every(name => res.machines.some(machine => machine.name === name && machine.ok))) {
-          const choices = sessionWorkspaceOptions(res.sessions, [...(sessionFiltersRef.current.workspaces ?? []), ...(sessionFiltersRef.current.excludedWorkspaces ?? [])], workspaceLabelsRef.current.keys());
+          const choices = sessionWorkspaceOptions(res.sessions, null, workspaceLabelsRef.current.keys());
           const preference = loadWorkspacePreferences(choices, true);
           workspacePreferencesLoadedRef.current = true;
           setSessionFilters(current => ({ ...current, ...preference }));
@@ -2983,8 +2983,6 @@ export function Dashboard({
               countRecords={overviewCountRecords}
               offlineCountMachines={headerCounts.offlineMachines}
               countsAvailable={countsAvailable}
-              workspaceChoicesComplete={permittedMachines.length > 0 && headerCounts.offlineMachines.length === 0
-                && permittedMachines.every(name => headerCounts.includedMachines.has(name))}
               filters={sessionFilters}
               onChange={changeSessionFilters}
               machines={machines}

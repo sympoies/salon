@@ -22,7 +22,7 @@ for (const mobile of [false, true]) for (const mode of ["default", "saved all", 
     const { createUiExtensionRegistry, UiExtensionsProvider } = await harness.loadModule<typeof import("../src/extensions.tsx")>("/src/extensions.tsx");
     const registry = createUiExtensionRegistry([{ id: "teams", workspaceLabels: { lead: "Lead", "team-b": "Team B", "team-a": "Team A" } }]);
     const legacy = mode === "legacy hide-all";
-    const allWorkspaces = ["lead", "team-b", "team-a", "future-team", null];
+    const allWorkspaces = ["team-b", "team-a", "future-team", null];
     let filters: SessionFilters = { ...CLEAR_SESSION_FILTERS, workspaces: mode === "saved all" ? allWorkspaces : null,
       excludedWorkspaces: legacy ? allWorkspaces : null }, open = true;
     const render = () => root.render(createElement(UiExtensionsProvider, { registry }, createElement(SessionFiltersBar, { filters, mobile, compactHeader: true, open, records,
@@ -30,9 +30,14 @@ for (const mobile of [false, true]) for (const mode of ["default", "saved all", 
       onOpenChange(value) { open = value; render(); }, onChange(next) { filters = next; render(); } })));
     await act(render);
     const choices = () => [...container.querySelectorAll<HTMLInputElement>('[data-filter-dimension="workspaces"] input')];
-    assert.equal(choices().length, 5);
-    assert.ok(choices().every(input => !input.checked), "no checked workspace means all, including saved all-checked filters");
+    assert.equal(choices().length, 4);
+    assert.equal(choices().some(input => input.value === "lead"), false, "a label alone does not create an option");
     const all = () => container.querySelector<HTMLButtonElement>('[data-filter-dimension="workspaces"] button')!;
+    if (mode === "saved all") {
+      assert.ok(choices().every(input => input.checked), "saved explicit choices remain selected");
+      await act(() => all().click());
+    }
+    assert.ok(choices().every(input => !input.checked), "no checked workspace means all");
     assert.equal(all().disabled, !legacy, "legacy hide-all is not silently displayed as All workspaces");
     if (legacy) {
       assert.equal(filterRecords(records, filters).length, 0);
@@ -43,6 +48,10 @@ for (const mobile of [false, true]) for (const mode of ["default", "saved all", 
     assert.match(choices().find(input => input.value === "future-team")!.parentElement!.textContent!, /future-team \(1\)/);
     await act(() => choices().find(input => input.value === "team-a")!.click());
     assert.equal(filterRecords(records, filters).length, legacy ? 0 : 7, "selection remains staged");
+    const removed = records.splice(0, 3);
+    await act(render);
+    assert.ok(choices().find(input => input.value === "team-a")?.checked, "a staged workspace stays available when its last session disappears");
+    records.unshift(...removed);
     await act(() => { filters = { ...filters }; render(); });
     assert.equal(choices().find(input => input.value === "team-a")!.checked, true, "poll preserves staged workspace");
     assert.equal(choices().filter(input => input.checked).length, 1, "first choice isolates that workspace");
@@ -73,6 +82,37 @@ for (const mobile of [false, true]) for (const mode of ["default", "saved all", 
     await act(() => [...container.querySelectorAll<HTMLButtonElement>('.session-filter-panel-actions button')].find(button => button.textContent === "Clear all")!.click());
     assert.equal(filters.workspaces, null);
     assert.equal(filterRecords(records, filters).length, 8);
+  } finally {
+    await act(() => root.unmount()); await harness.close(); await window.happyDOM.close();
+    for (const [key, descriptor] of previous) descriptor ? Object.defineProperty(globalThis, key, descriptor) : Reflect.deleteProperty(globalThis, key);
+  }
+});
+
+for (const initial of [["team-a"], ["team-a", "team-b"]]) test(`selecting every visible workspace remains explicit (${initial.length} options)`, async () => {
+  const window = new Window({ url: "http://localhost", width: 1500 });
+  const globals = { window, document: window.document, HTMLElement: window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true };
+  const previous = new Map(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { value, writable: true, configurable: true });
+  const { createRoot } = await import("react-dom/client");
+  const container = window.document.createElement("div"); window.document.body.append(container);
+  const root = createRoot(container), harness = createUiSsrHarness();
+  const records = initial.map((workspace, index) => ({ machine: "host-a", session_id: String(index), created_at: "2030-01-01T00:00:00Z", provider: "codex", workspace }));
+  try {
+    const { SessionFiltersBar } = await harness.loadModule<typeof import("../src/SessionFiltersBar.tsx")>("/src/SessionFiltersBar.tsx");
+    let filters: SessionFilters = { ...CLEAR_SESSION_FILTERS }, open = true;
+    const render = () => root.render(createElement(SessionFiltersBar, { filters, mobile: false, compactHeader: true, open, records,
+      machines: ["host-a"], roles: [], harnesses: [], resultCount: filterRecords(records, filters).length,
+      onOpenChange(value) { open = value; render(); }, onChange(next) { filters = next; render(); } }));
+    await act(render);
+    for (const workspace of initial) {
+      const choice = container.querySelector<HTMLInputElement>(`[data-filter-dimension="workspaces"] input[value="${workspace}"]`)!;
+      await act(() => choice.click());
+      assert.equal(choice.checked, true, `${workspace} remains selected`);
+    }
+    await act(() => container.querySelector<HTMLButtonElement>('.session-filter-panel-actions .primary')!.click());
+    assert.deepEqual(filters.workspaces, initial);
+    records.push({ ...records[0]!, session_id: "later", workspace: "later-team" });
+    assert.equal(filterRecords(records, filters).some(row => row.workspace === "later-team"), false);
   } finally {
     await act(() => root.unmount()); await harness.close(); await window.happyDOM.close();
     for (const [key, descriptor] of previous) descriptor ? Object.defineProperty(globalThis, key, descriptor) : Reflect.deleteProperty(globalThis, key);
