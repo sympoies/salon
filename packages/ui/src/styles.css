@@ -3814,7 +3814,8 @@ textarea {
   gap: var(--space-xs);
   width: 100%;
   min-height: 34px;
-  padding: var(--space-xs) var(--space-xs) var(--space-xs) var(--space-3xs);
+  margin-left: calc(var(--space-3xs) - var(--space-xs));
+  padding: var(--space-xs);
   border-radius: var(--r-sm);
   list-style: none;
 }
@@ -5378,7 +5379,9 @@ textarea {
     overflow: hidden;
   }
   :where(:root[data-phone-tier="true"]) .session-workspace.mobile.is-focused .terminal-slot.is-focused .slot-title-menu > summary.slot-title {
+    width: 100%;
     min-height: 32px;
+    margin-left: 0;
     padding: var(--space-2xs) var(--space-xs);
   }
   :where(:root[data-phone-tier="true"]) .session-workspace.mobile.is-focused .terminal-slot.is-focused .slot-back, :where(:root[data-phone-tier="true"]) .session-workspace.mobile.is-focused .terminal-slot.is-focused .slot-session-nav {
