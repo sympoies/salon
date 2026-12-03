@@ -106,10 +106,9 @@ const NO_WORKSPACE_LABELS: ReadonlyMap<string, string> = new Map();
 export function workspaceLabel(workspace: string | null, labels: ReadonlyMap<string, string> = NO_WORKSPACE_LABELS): string {
   return workspace === null ? "Unassigned" : labels.get(workspace) ?? workspace;
 }
-/** Registered workspaces first, so a named workspace is offered before any session carries it. */
-export function sessionWorkspaceOptions(records: readonly Pick<FilterRecord, "workspace">[], selected: readonly (string | null)[] | null = null,
-  known: Iterable<string> = []): readonly (string | null)[] {
-  const slugs = new Set([...known, ...records.map(row => row.workspace), ...(selected ?? [])]
-    .filter((value): value is string => typeof value === "string"));
-  return [...slugs, null];
+/** Offer visible workspaces and selections retained across temporary absence. */
+export function sessionWorkspaceOptions(records: readonly Pick<FilterRecord, "workspace">[], selected: readonly (string | null)[] | null = null): readonly (string | null)[] {
+  const values = [...records.map(row => row.workspace ?? null), ...(selected ?? [])];
+  const slugs = new Set(values.filter((value): value is string => typeof value === "string"));
+  return values.includes(null) ? [...slugs, null] : [...slugs];
 }

@@ -22,7 +22,7 @@ for (const mobile of [false, true]) for (const mode of ["default", "saved all", 
     const { createUiExtensionRegistry, UiExtensionsProvider } = await harness.loadModule<typeof import("../src/extensions.tsx")>("/src/extensions.tsx");
     const registry = createUiExtensionRegistry([{ id: "teams", workspaceLabels: { lead: "Lead", "team-b": "Team B", "team-a": "Team A" } }]);
     const legacy = mode === "legacy hide-all";
-    const allWorkspaces = ["lead", "team-b", "team-a", "future-team", null];
+    const allWorkspaces = ["team-a", "team-b", "future-team", null];
     let filters: SessionFilters = { ...CLEAR_SESSION_FILTERS, workspaces: mode === "saved all" ? allWorkspaces : null,
       excludedWorkspaces: legacy ? allWorkspaces : null }, open = true;
     const render = () => root.render(createElement(UiExtensionsProvider, { registry }, createElement(SessionFiltersBar, { filters, mobile, compactHeader: true, open, records,
@@ -30,7 +30,8 @@ for (const mobile of [false, true]) for (const mode of ["default", "saved all", 
       onOpenChange(value) { open = value; render(); }, onChange(next) { filters = next; render(); } })));
     await act(render);
     const choices = () => [...container.querySelectorAll<HTMLInputElement>('[data-filter-dimension="workspaces"] input')];
-    assert.equal(choices().length, 5);
+    assert.equal(choices().length, 4);
+    assert.equal(choices().some(input => input.value === "lead"), false, "a label alone does not create an option");
     assert.ok(choices().every(input => !input.checked), "no checked workspace means all, including saved all-checked filters");
     const all = () => container.querySelector<HTMLButtonElement>('[data-filter-dimension="workspaces"] button')!;
     assert.equal(all().disabled, !legacy, "legacy hide-all is not silently displayed as All workspaces");

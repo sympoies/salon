@@ -81,7 +81,7 @@ export function SessionFiltersBar({ records, countRecords, offlineCountMachines 
   const snapshot = countRecords ?? records ?? EMPTY_RECORDS;
   const { workspaceLabels } = useUiExtensions();
   const nameWorkspace = (workspace: string | null) => workspaceLabel(workspace, workspaceLabels);
-  const workspaceChoices = sessionWorkspaceOptions(snapshot, [...(filters.workspaces ?? []), ...(filters.excludedWorkspaces ?? [])], workspaceLabels.keys());
+  const workspaceChoices = sessionWorkspaceOptions(snapshot, [...(filters.workspaces ?? []), ...(filters.excludedWorkspaces ?? [])]);
   const normalizeWorkspaces = (value: SessionFilters["workspaces"]) => workspaceChoicesComplete
     ? normalizeFacetSelection(value ?? null, workspaceChoices) : value?.length ? value : null;
   const selectedWorkspaces = normalizeWorkspaces(filters.workspaces);

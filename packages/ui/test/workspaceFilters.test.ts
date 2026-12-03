@@ -65,21 +65,24 @@ test("missing and null workspace share Unassigned; no checked workspace means al
   assert.equal(hasActiveSessionFilters({ ...CLEAR_SESSION_FILTERS, workspaces: [] }), false);
   assert.deepEqual(filterRecords([rows[5]!], CLEAR_SESSION_FILTERS), [rows[5]!]);
 });
-test("workspace options retain known, unknown and selected slugs; toggling follows inclusive facets", () => {
-  const universe = sessionWorkspaceOptions([{ ...rows[0]!, workspace: "future-team" }], ["offline-team"], LABELS.keys());
-  assert.deepEqual(universe, ["lead", "team-b", "team-a", "future-team", "offline-team", null]);
+test("workspace options retain visible and selected slugs; toggling follows inclusive facets", () => {
+  const universe = sessionWorkspaceOptions([{ ...rows[0]!, workspace: "future-team" }], ["offline-team"]);
+  assert.deepEqual(universe, ["future-team", "offline-team"]);
+  assert.deepEqual(sessionWorkspaceOptions([{ workspace: "team-a" }]), ["team-a"]);
+  assert.deepEqual(sessionWorkspaceOptions([{ workspace: "team-a" }], ["offline-team"]), ["team-a", "offline-team"]);
+  assert.deepEqual(sessionWorkspaceOptions([{ workspace: "team-a" }], [null]), ["team-a", null]);
   assert.equal(workspaceLabel("future-team", LABELS), "future-team");
   assert.equal(workspaceLabel("constructor", LABELS), "constructor");
   assert.equal(workspaceLabel("team-a", LABELS), "Team A");
   assert.equal(workspaceLabel(null, LABELS), "Unassigned");
-  assert.deepEqual(toggleFacetSelection(null, universe, "team-a"), ["team-a"]);
-  assert.equal(toggleFacetSelection(["team-a"], universe, "team-a"), null);
-  assert.equal(toggleFacetSelection(universe.filter(value => value !== "team-a"), universe, "team-a"), null);
+  assert.deepEqual(toggleFacetSelection(null, universe, "future-team"), ["future-team"]);
+  assert.equal(toggleFacetSelection(["future-team"], universe, "future-team"), null);
+  assert.equal(toggleFacetSelection(universe.filter(value => value !== "future-team"), universe, "future-team"), null);
 });
-test("core alone names no workspace: labels and the fixed list come only from extensions (#895)", () => {
+test("core alone names no workspace: labels do not add workspace options", () => {
   assert.equal(workspaceLabel("team-a"), "team-a");
   assert.deepEqual(sessionWorkspaceOptions(rows), ["team-a", "team-b", null]);
-  assert.deepEqual(sessionWorkspaceOptions([]), [null]);
+  assert.deepEqual(sessionWorkspaceOptions([]), []);
 });
 test("workspace selections persist per principal, normalize saved all and migrate legacy exclusions", () => {
   const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
