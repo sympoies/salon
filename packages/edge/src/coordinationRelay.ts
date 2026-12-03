@@ -23,6 +23,7 @@ import {
 
 const MESSAGE_SCHEMA_V1 = "agent-session.remote-message.v1";
 const MESSAGE_SCHEMA_V2 = "agent-session.remote-message.v2";
+const MESSAGE_SCHEMA_V3 = "agent-session.remote-message.v3";
 const SERVICE_MESSAGE_SCHEMA_V1 = "agent-session.remote-service-message.v1";
 const SERVICE_MESSAGE_SCHEMA_V2 = "agent-session.remote-service-message.v2";
 const SERVICE_SELECTOR = /^[A-Za-z0-9._-]{1,128}$/;
@@ -37,7 +38,7 @@ const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 interface Identity { machine: string; session_id: string; session_incarnation: string }
 interface ServiceOrigin { machine: string; service_id: string; service_generation: string }
 interface Envelope {
-  schema_version: typeof MESSAGE_SCHEMA_V1 | typeof MESSAGE_SCHEMA_V2 | typeof SERVICE_MESSAGE_SCHEMA_V1 | typeof SERVICE_MESSAGE_SCHEMA_V2;
+  schema_version: typeof MESSAGE_SCHEMA_V1 | typeof MESSAGE_SCHEMA_V2 | typeof MESSAGE_SCHEMA_V3 | typeof SERVICE_MESSAGE_SCHEMA_V1 | typeof SERVICE_MESSAGE_SCHEMA_V2;
   message_id: string;
   from: Identity | ServiceOrigin;
   to: Identity;
@@ -151,12 +152,14 @@ function envelope(value: unknown): Envelope | null {
   const entry = object(value);
   if (!entry) return null;
   const service = entry.schema_version === SERVICE_MESSAGE_SCHEMA_V1 || entry.schema_version === SERVICE_MESSAGE_SCHEMA_V2;
+  const v3 = entry.schema_version === MESSAGE_SCHEMA_V3;
   const v2 = entry.schema_version === MESSAGE_SCHEMA_V2 || entry.schema_version === SERVICE_MESSAGE_SCHEMA_V2;
   const keys = ["schema_version", "message_id", "from", "to", "body", "body_sha256", "created_at_epoch", "expires_at_epoch", "reply_to", "reply_depth", "reply_by_epoch"];
-  if (v2) keys.push("category", "forwarding");
+  if (v2 || v3) keys.push("category", "forwarding");
+  if (v3) keys.push("expect_label");
   if (Object.keys(entry).some(key => !keys.includes(key))) return null;
   const now = Math.floor(Date.now() / 1000);
-  if ((entry.schema_version !== MESSAGE_SCHEMA_V1 && !v2 && !service) || typeof entry.message_id !== "string" || !UUID.test(entry.message_id)
+  if ((entry.schema_version !== MESSAGE_SCHEMA_V1 && !v2 && !v3 && !service) || typeof entry.message_id !== "string" || !UUID.test(entry.message_id)
     || !(service ? serviceOrigin(entry.from) : identity(entry.from)) || !identity(entry.to)
     || (service && (entry.reply_to != null || entry.reply_depth !== 0 || entry.forwarding != null))
     || typeof entry.body !== "string" || Buffer.byteLength(entry.body) > MAX_BODY_BYTES || entry.body.length === 0
@@ -170,9 +173,17 @@ function envelope(value: unknown): Envelope | null {
       || entry.reply_by_epoch - (entry.created_at_epoch as number) > MAX_TTL_SECONDS))
     || !Number.isInteger(entry.reply_depth) || (entry.reply_depth as number) < 0 || (entry.reply_depth as number) > 16
     || (entry.reply_to !== undefined && entry.reply_to !== null && (typeof entry.reply_to !== "string" || !SAFE_ID.test(entry.reply_to)))) return null;
-  if (v2 && ((entry.category == null && entry.forwarding == null)
+  if ((v2 || v3) && ((!v3 && entry.category == null && entry.forwarding == null)
     || (entry.category != null && (typeof entry.category !== "string" || !CATEGORIES.has(entry.category)))
     || (entry.forwarding != null && !validForwarding(entry.forwarding, entry, now)))) return null;
+  if (v3) {
+    const label = object(entry.expect_label);
+    if (!label || !exactKeys(label, ["key", "value"])
+      || typeof label.key !== "string" || !/^[a-z][a-z0-9._-]{0,63}$/.test(label.key)
+      || typeof label.value !== "string" || label.value.length === 0 || Buffer.byteLength(label.value) > 256
+      || /[\u0000-\u001f\u007f-\u009f]/u.test(label.value)
+      || entry.reply_to != null || entry.forwarding != null) return null;
+  }
   return entry as unknown as Envelope;
 }
 class RelayError extends Error {
