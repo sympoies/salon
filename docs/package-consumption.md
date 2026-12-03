@@ -108,7 +108,7 @@ The [source manifest](core-source-manifest.json) records baseline hashes and fin
 retained local adaptations across package metadata, owner command entrypoints, and existing
 license/comment/EOF adjustments. It records implementation input/final hashes for the image-toolbar
 files and preserves the original reviewed snapshot and completed downstream distribution-test
-transfer. The three package metadata adaptation hashes reflect the final 0.1.122 versions.
+transfer. The three package metadata adaptation hashes reflect the final 0.1.123 versions.
 The manifest also retains the upstream hashes and historical/input identities.
 
 No upstream Git history, private composition or environment files are imported.
@@ -214,7 +214,29 @@ continues to expire after ten minutes, as do windows without the opt-in.
 ## Publish and consume the public SDK
 
 Publication is reserved for the authorized publisher after designated review and merge. The
-checked-in SDK version is `0.1.122`. The publisher creates a GitHub prerelease with `latest=false`.
+checked-in SDK version is `0.1.123`. The publisher creates a GitHub prerelease with `latest=false`.
+
+### Changes retained in SDK 0.1.123
+
+The edge database migrates forward to add outbox columns and indexes, including
+`retried_at`, and an `outbox_gateable_sessions` table seeded from earlier attempts
+(#886, #889). Stop older edge writers and take a SQLite-consistent backup including
+committed WAL data before the new edge first opens the database. To roll back,
+restore the backup and reconcile subsequent queue changes; never open a migrated
+database with an older edge.
+
+Review queued replies before enabling the new edge: it dispatches existing queued
+items. Multi-line Claude replies on gateable sessions wait for the next observed
+idle boundary regardless of age. On sessions without the idle gate, replies are
+sent only within five minutes of admission or the last explicit Retry; older
+replies are refused as `outbox-reply-stale` and need Retry. The observed idle
+boundary for multi-line Claude replies is best effort (#886, #889).
+
+Mailbox rows show sender identity and a plain-text preview (#882). Model details
+use a themed popover accessible by hover, focus and touch (#878). Workspace filter
+options reflect visible sessions and current selections (#876), and slot titles
+have more space inside their focus outline (#879). UI extensions can place settings
+panels in the Version section (#873).
 
 ### Changes retained in SDK 0.1.122
 
