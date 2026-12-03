@@ -40,11 +40,12 @@ authenticates with that relay's token. `owners` must be configured principals ot
 `root`, and `machines` must be configured machines. A request is admitted only when its
 target machine is also in the owner's own machine allowlist.
 
-An entry may also set `"console_role": "coordinator"`, the only accepted value. Roots
-that entry creates then carry the same role as a coordinator root started through Console,
-at coordinator tree depth 0, so cross-owner messaging rules that select `{"role":
-"coordinator"}` match them as sender or recipient. Without the field a root has no role.
-Only the admission entry decides the role: a create request cannot carry one.
+An entry may set `"console_role": "coordinator"` to give the root coordinator
+messaging identity and tree depth 0. Separately, `"session_role"` may be
+`"coordinator"` or `"domain-coordinator"`; the edge sends that admitted native
+role to the target daemon. With either field absent, its corresponding identity
+is absent. The admission alone decides both roles; a service create request
+cannot supply them.
 
 To rotate a generation without downtime, list both generations as separate entries, then
 remove the old one.
@@ -172,3 +173,27 @@ A root filter matches a granted session by machine and session ID. It can
 return the matching record itself and descendants that reference that root, each
 within the grant and subject to the other filters. A root filter with no granted
 match returns HTTP 200 with an empty record list.
+
+## Cross-owner access to service roots
+
+`AGENT_CONSOLE_CROSS_OWNER_SESSION_ACCESS` grants an explicit viewer access to
+an owner's service-started roots and their same-owner recorded descendants.
+Each rule names an owner, a viewer and one or more admitted service selectors:
+
+```json
+[{"owner":"owner-a","viewer":"viewer-b","services":[{"relay_machine":"source","service_id":"resident","machine":"target"}]}]
+```
+
+Each selector must match a configured `console-start` admission for that owner
+and target. Use separate service identities for roots with different sharing
+policies. Service generation can rotate without changing a selector. The edge
+confirms a start against its ownership and incarnation before it can grant
+access; an unconfirmed reservation, different owner or replaced incarnation is
+not shared. Verified incarnation advancement retains the binding. Removing the
+rule revokes sharing without changing ownership.
+
+The former session-ID selector is no longer accepted. Migrate policy and
+callers together with the edge. Starts recorded before confirmation support have
+no binding and must be started again through an admitted service; do not infer
+bindings from old reservations. Coordinate the cutover and preserve the previous
+configuration and database backup for rollback.

@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { strict as assert } from "node:assert";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -156,11 +157,31 @@ test("an admitted service starts a root session owned by the named owner on the 
     assert.equal(f.cedar.creates[0].prompt, "run");
     const access = new AccessStore(f.db);
     const grant = access.sessionGrant("cedar", session.id);
+    assert.equal(access.isConfirmedServiceRoot("summit", "integration", "cedar", session.id, "tess"), true);
     access.close();
     assert.equal(grant?.principalId, "tess");
     assert.equal(grant?.incarnation, session.session_incarnation);
     assert.equal(grant?.launcher, null);
     assert.equal(grant?.dispatcher, null);
+  } finally { await f.cleanup(); }
+});
+
+test("service anchor follows verified incarnation advancement but not an unconfirmed replacement", async () => {
+  const f = await fixture();
+  try {
+    const result = await create(f.base, { ...SERVICE, session: SESSION });
+    assert.equal(result.status, 201);
+    const session = result.body.data.session;
+    const access = new AccessStore(f.db);
+    try {
+      assert.equal(access.isConfirmedServiceRoot("summit", "integration", "cedar", session.id, "tess"), true);
+      assert.equal(access.isConfirmedServiceRoot("summit", "other", "cedar", session.id, "tess"), false);
+      assert.equal(access.isConfirmedServiceRoot("summit", "integration", "cedar", session.id, "dana"), false);
+      assert.equal(access.advanceSessionIncarnation("tess", "cedar", session.id, session.session_incarnation, "verified-next"), true);
+      assert.equal(access.isConfirmedServiceRoot("summit", "integration", "cedar", session.id, "tess"), true);
+      access.claimSession({ principalId: "tess", machine: "cedar", sessionId: session.id, incarnation: "unconfirmed-next" });
+      assert.equal(access.isConfirmedServiceRoot("summit", "integration", "cedar", session.id, "tess"), false);
+    } finally { access.close(); }
   } finally { await f.cleanup(); }
 });
 
@@ -189,10 +210,42 @@ test("an admission with a console role records it on the root, and an admission 
     const plain = grantOf(f.db, without.body.data.session.id);
     assert.equal(plain?.consoleRole, null);
     assert.equal(plain?.treeDepth, OUTSIDE_COORDINATOR_TREE);
-    // The role never reaches the target daemon: only admission decides it.
+    // Admission selects any daemon role; callers never send console_role.
     for (const body of f.cedar.creates) assert.equal(JSON.stringify(body).includes("console_role"), false);
   } finally { await f.cleanup(); }
 });
+
+test("admitted domain coordinator reaches the daemon while a plain service carries no role", async () => {
+  const domain = { ...ADMISSION, console_role: "coordinator", session_role: "domain-coordinator" } as unknown as ConsoleStartServiceConfig;
+  const f = await fixture([domain, PLAIN_ADMISSION]);
+  try {
+    const result = await create(f.base, { ...SERVICE, session: SESSION });
+    assert.equal(result.status, 201);
+    assert.equal((await create(f.base, { ...PLAIN_SERVICE, session: SESSION }, SECOND_OPERATION)).status, 201);
+    assert.equal(f.cedar.creates[0]?.role, "domain-coordinator");
+    assert.equal(grantOf(f.db, result.body.data.session.id)?.consoleRole, "coordinator");
+    assert.equal(Object.hasOwn(f.cedar.creates[1]!, "role"), false);
+  } finally { await f.cleanup(); }
+});
+
+for (const [sessionRole, consoleRole] of [
+  [undefined, undefined], [undefined, "coordinator"], ["coordinator", undefined],
+  ["domain-coordinator", undefined], ["domain-coordinator", "coordinator"],
+] as const) {
+  test(`service native role ${sessionRole ?? "none"} and messaging role ${consoleRole ?? "none"} are independent`, async () => {
+    const admission = { ...ADMISSION, ...(sessionRole ? { session_role: sessionRole } : {}),
+      ...(consoleRole ? { console_role: consoleRole } : {}) } as ConsoleStartServiceConfig;
+    const f = await fixture([admission]);
+    try {
+      const result = await create(f.base, { ...SERVICE, session: SESSION });
+      assert.equal(result.status, 201);
+      assert.equal(f.cedar.creates[0]?.role, sessionRole);
+      const grant = grantOf(f.db, result.body.data.session.id);
+      assert.equal(grant?.consoleRole, consoleRole ?? null);
+      assert.equal(grant?.treeDepth, consoleRole ? 0 : OUTSIDE_COORDINATOR_TREE);
+    } finally { await f.cleanup(); }
+  });
+}
 
 test("an idempotent replay keeps the role recorded by the first create", async () => {
   const f = await fixture([COORDINATOR_ADMISSION]);
@@ -212,9 +265,12 @@ test("an idempotent replay keeps the role recorded by the first create", async (
 test("a root admitted with a console role matches coordinator selectors as sender and recipient", async () => {
   const toCoordinators = { from: "dana", to: "tess", recipients: [{ role: "coordinator" }] };
   const fromCoordinators = { from: "tess", to: "dana", senders: [{ role: "coordinator" }], recipients: [{ repo_name: "control" }] };
-  const f = await fixture([COORDINATOR_ADMISSION, PLAIN_ADMISSION], [toCoordinators, fromCoordinators]);
+  const domain = { ...COORDINATOR_ADMISSION, session_role: "domain-coordinator" } as ConsoleStartServiceConfig;
+  const nativeOnly = { ...PLAIN_ADMISSION, session_role: "domain-coordinator" } as ConsoleStartServiceConfig;
+  const f = await fixture([domain, nativeOnly], [toCoordinators, fromCoordinators]);
   try {
     const coordinator = (await create(f.base, { ...SERVICE, session: SESSION })).body.data.session;
+    assert.equal(f.cedar.creates[0]?.role, "domain-coordinator");
     const plain = (await create(f.base, { ...PLAIN_SERVICE, session: SESSION }, SECOND_OPERATION)).body.data.session;
     for (const session of f.cedar.sessions) Object.assign(session, { coordination_mode: "advisory", coordination_available: true });
     const access = new AccessStore(f.db);
@@ -351,6 +407,50 @@ test("an identical retry replays the session and never creates a second one", as
     assert.deepEqual(replay.body, { ok: true, data: { session: { id, agent, session_incarnation } } });
     assert.equal(f.cedar.creates.length, 1);
     assert.equal(new Set(f.cedar.creates.map(body => body.id)).size, 1);
+  } finally { await f.cleanup(); }
+});
+
+test("check-only ownership repair leaves the service anchor and ownership unchanged", () => {
+  const access = new AccessStore(":memory:");
+  try {
+    access.claimSession({ principalId: "tess", machine: "cedar", sessionId: "root", incarnation: "old", provider: "codex", providerSessionId: "conversation", runtimeStartedAt: "2030-01-01T00:00:00Z" });
+    access.claimProvider("tess", "cedar", "codex", "conversation");
+    access.beginServiceStart({ relayMachine: "summit", serviceId: "integration", operationId: "op", sessionId: "root", machine: "cedar", agent: "codex", fingerprint: "fixture" });
+    assert.equal(access.confirmServiceStart("summit", "integration", "op", "cedar", "root", "tess", "old"), true);
+    assert.equal(access.repairSessionIncarnation("tess", "cedar", "root", "old", "new", "codex", "conversation", false, true, "2030-01-02T00:00:00Z"), true);
+    assert.equal(access.sessionGrant("cedar", "root")?.incarnation, "old");
+    assert.equal(access.isConfirmedServiceRoot("summit", "integration", "cedar", "root", "tess"), true);
+    assert.equal(access.repairSessionIncarnation("tess", "cedar", "root", "old", "new", "codex", "conversation", false, false, "2030-01-02T00:00:00Z"), true);
+    assert.equal(access.sessionGrant("cedar", "root")?.incarnation, "new");
+    assert.equal(access.isConfirmedServiceRoot("summit", "integration", "cedar", "root", "tess"), true);
+  } finally { access.close(); }
+});
+
+test("service confirmation failure rolls back the ownership claim", () => {
+  const access = new AccessStore(":memory:");
+  try {
+    access.beginServiceStart({ relayMachine: "summit", serviceId: "integration", operationId: "op", sessionId: "root", machine: "cedar", agent: "codex", fingerprint: "fixture" });
+    assert.throws(() => access.claimImport({ principalId: "tess", sessions: [{ principalId: "tess", machine: "cedar", sessionId: "root", incarnation: "inc" }], providers: [], histories: [] }, false, undefined, () => {
+      assert.equal(access.confirmServiceStart("summit", "integration", "op", "cedar", "root", "tess", "inc"), true);
+      throw new Error("simulated interruption");
+    }), /simulated interruption/);
+    assert.equal(access.sessionGrant("cedar", "root"), undefined);
+    assert.equal(access.isConfirmedServiceRoot("summit", "integration", "cedar", "root", "tess"), false);
+  } finally { access.close(); }
+});
+
+test("a replay cannot report success when the service confirmation is missing", async () => {
+  const f = await fixture();
+  try {
+    const first = await create(f.base, { ...SERVICE, session: SESSION });
+    assert.equal(first.status, 201);
+    const db = new DatabaseSync(f.db);
+    try { db.prepare("DELETE FROM service_start_confirmation WHERE operation_id = ?").run(OPERATION); }
+    finally { db.close(); }
+    const replay = await create(f.base, { ...SERVICE, session: SESSION });
+    assert.equal(replay.status, 409);
+    assert.equal(replay.body.error.code, "console-start-unavailable");
+    assert.equal(f.cedar.creates.length, 1);
   } finally { await f.cleanup(); }
 });
 
@@ -496,6 +596,8 @@ test("service admissions require explicit capabilities and configured relays, ow
   assert.equal(load([entry, { ...entry, service_generation: "generation-2" }])?.length, 2);
   const coordinator = { ...entry, console_role: "coordinator" };
   assert.deepEqual(load([coordinator]), [coordinator]);
+  const domain = { ...entry, console_role: "coordinator", session_role: "domain-coordinator" };
+  assert.deepEqual(load([domain]), [domain]);
   for (const invalid of [
     {}, [{ ...entry, extra: 1 }], [entry, entry], [{ ...entry, relay_machine: "pine" }],
     [{ ...entry, service_id: "bad id" }], [{ ...entry, service_generation: "" }],
@@ -504,6 +606,7 @@ test("service admissions require explicit capabilities and configured relays, ow
     [{ ...entry, capabilities: [] }], [{ ...entry, capabilities: "message" }],
     [{ ...entry, capabilities: ["message", "unknown"] }],
     [{ ...entry, console_role: "worker" }], [{ ...entry, console_role: "domain-coordinator" }],
+    [{ ...entry, session_role: "worker" }], [{ ...entry, session_role: "" }], [{ ...entry, session_role: null }],
     [{ ...entry, console_role: "" }], [{ ...entry, console_role: null }], [{ ...entry, console_role: true }],
   ]) assert.throws(() => load(invalid), /CONSOLE_START_SERVICES/, JSON.stringify(invalid));
 });

@@ -21,6 +21,8 @@ test("owner history fields are confined to owners over HTTP and concurrent SSE s
   const access = new AccessStore(accessPath);
   access.claimSession({ principalId: "owner", machine: "fixture", sessionId: "live", incarnation: "inc", provider: "codex", providerSessionId: "provider" });
   access.claimHistory("owner", "fixture", "history", "codex", "provider");
+  access.beginServiceStart({ relayMachine: "fixture", serviceId: "fixture-service", operationId: "op", sessionId: "live", machine: "fixture", agent: "codex", fingerprint: "fixture" });
+  assert.equal(access.confirmServiceStart("fixture", "fixture-service", "op", "fixture", "live", "owner", "inc"), true);
   access.close();
   let requests = 0;
   const daemon = createServer((req, res) => {
@@ -36,8 +38,8 @@ test("owner history fields are confined to owners over HTTP and concurrent SSE s
     machines: [{ name: "fixture", url: upstream }],
     principals: ["owner", "viewer", "isolated", "root"].map(id => ({ id, token: `test-${id}`, machines: ["fixture"], permissions: [] })),
     crossOwnerSessionAccess: [
-      { owner: "owner", viewer: "viewer", sessions: [{ machine: "fixture", session_id: "live" }] },
-      { owner: "viewer", viewer: "owner", sessions: [{ machine: "fixture", session_id: "live" }] },
+      { owner: "owner", viewer: "viewer", services: [{ relay_machine: "fixture", service_id: "fixture-service", machine: "fixture" }] },
+      { owner: "viewer", viewer: "owner", services: [{ relay_machine: "fixture", service_id: "fixture-service", machine: "fixture" }] },
     ],
   }));
   const { base } = await listenOnLoopback(edge);
@@ -90,6 +92,7 @@ test("owner history fields are confined to owners over HTTP and concurrent SSE s
       for (const table of ["session_ownership", "history_ownership", "provider_ownership"]) {
         db.prepare(`UPDATE ${table} SET principal_id = ? WHERE principal_id = ?`).run("viewer", "owner");
       }
+      db.prepare("UPDATE service_start_confirmation SET principal_id = ? WHERE principal_id = ?").run("viewer", "owner");
       db.close();
       const cookie = await loginCookie(base, "test-owner");
       const query = new URLSearchParams({ conversations: JSON.stringify([{ machine: "fixture", id: "history" }]), conversation_snapshots: "1" });

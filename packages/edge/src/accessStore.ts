@@ -298,6 +298,11 @@ export class AccessStore {
         created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
         PRIMARY KEY (relay_machine, service_id, operation_id)
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS service_start_confirmation (
+        relay_machine TEXT NOT NULL, service_id TEXT NOT NULL, operation_id TEXT NOT NULL,
+        machine TEXT NOT NULL, session_id TEXT NOT NULL, principal_id TEXT NOT NULL, incarnation TEXT NOT NULL,
+        PRIMARY KEY (relay_machine, service_id, operation_id)
+      ) STRICT;
       CREATE TABLE IF NOT EXISTS attested_create_fence (
         machine TEXT NOT NULL, session_id TEXT NOT NULL,
         operation_id TEXT NOT NULL UNIQUE, origin_machine TEXT NOT NULL, caller_id TEXT NOT NULL,
@@ -694,6 +699,27 @@ export class AccessStore {
     } : undefined;
   }
 
+  /** Bind only a confirmed, currently owned result to its reserved service start. */
+  confirmServiceStart(relayMachine: string, serviceId: string, operationId: string, machine: string,
+    sessionId: string, principalId: string, incarnation: string): boolean {
+    const result = this.#db.prepare(`
+      INSERT INTO service_start_confirmation (relay_machine, service_id, operation_id, machine, session_id, principal_id, incarnation)
+      SELECT o.relay_machine, o.service_id, o.operation_id, o.machine, o.session_id, s.principal_id, s.incarnation
+      FROM service_start_operation o JOIN session_ownership s ON s.machine = o.machine AND s.session_id = o.session_id
+      WHERE o.relay_machine = ? AND o.service_id = ? AND o.operation_id = ? AND o.machine = ? AND o.session_id = ?
+        AND s.principal_id = ? AND s.incarnation = ? ON CONFLICT DO NOTHING
+    `).run(relayMachine, serviceId, operationId, machine, sessionId, principalId, incarnation);
+    return result.changes === 1;
+  }
+
+  isConfirmedServiceRoot(relayMachine: string, serviceId: string, machine: string, sessionId: string, principalId: string): boolean {
+    return Boolean(this.#db.prepare(`
+      SELECT 1 FROM service_start_confirmation c JOIN session_ownership s ON s.machine = c.machine AND s.session_id = c.session_id
+      WHERE c.relay_machine = ? AND c.service_id = ? AND c.machine = ? AND c.session_id = ? AND c.principal_id = ?
+        AND s.principal_id = c.principal_id AND s.incarnation = c.incarnation
+    `).get(relayMachine, serviceId, machine, sessionId, principalId));
+  }
+
   /**
    * The session's depth in a coordinator's tree: 0 for a coordinator, or the
    * depth recorded when it started. A session recorded as outside every tree
@@ -726,21 +752,33 @@ export class AccessStore {
     nextIncarnation: string,
   ): boolean {
     if (!nextIncarnation) return false;
-    const result = this.#db.prepare(`
-      UPDATE session_ownership SET incarnation = ?, updated_at = CURRENT_TIMESTAMP
-      WHERE machine = ? AND session_id = ? AND principal_id = ? AND incarnation = ?
-    `).run(nextIncarnation, machine, sessionId, principalId, previousIncarnation);
-    return result.changes === 1;
+    this.#db.exec("SAVEPOINT service_incarnation_advance");
+    try {
+      const result = this.#db.prepare(`
+        UPDATE session_ownership SET incarnation = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE machine = ? AND session_id = ? AND principal_id = ? AND incarnation = ?
+      `).run(nextIncarnation, machine, sessionId, principalId, previousIncarnation);
+      if (result.changes === 1) this.#db.prepare(`UPDATE service_start_confirmation SET incarnation = ?
+        WHERE machine = ? AND session_id = ? AND principal_id = ? AND incarnation = ?`).run(nextIncarnation, machine, sessionId, principalId, previousIncarnation);
+      this.#db.exec("RELEASE service_incarnation_advance");
+      return result.changes === 1;
+    } catch (error) { this.#db.exec("ROLLBACK TO service_incarnation_advance; RELEASE service_incarnation_advance"); throw error; }
   }
 
   advanceSessionContinuity(principalId: string, machine: string, sessionId: string,
     previousIncarnation: string, previousConversation: string, nextIncarnation: string, nextConversation: string): boolean {
     if (!nextIncarnation || !nextConversation) return false;
-    const result = this.#db.prepare(`
-      UPDATE session_ownership SET incarnation = ?, provider_session_id = ?, updated_at = CURRENT_TIMESTAMP
-      WHERE machine = ? AND session_id = ? AND principal_id = ? AND incarnation = ? AND provider_session_id = ?
-    `).run(nextIncarnation, nextConversation, machine, sessionId, principalId, previousIncarnation, previousConversation);
-    return result.changes === 1;
+    this.#db.exec("SAVEPOINT service_continuity_advance");
+    try {
+      const result = this.#db.prepare(`
+        UPDATE session_ownership SET incarnation = ?, provider_session_id = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE machine = ? AND session_id = ? AND principal_id = ? AND incarnation = ? AND provider_session_id = ?
+      `).run(nextIncarnation, nextConversation, machine, sessionId, principalId, previousIncarnation, previousConversation);
+      if (result.changes === 1) this.#db.prepare(`UPDATE service_start_confirmation SET incarnation = ?
+        WHERE machine = ? AND session_id = ? AND principal_id = ? AND incarnation = ?`).run(nextIncarnation, machine, sessionId, principalId, previousIncarnation);
+      this.#db.exec("RELEASE service_continuity_advance");
+      return result.changes === 1;
+    } catch (error) { this.#db.exec("ROLLBACK TO service_continuity_advance; RELEASE service_continuity_advance"); throw error; }
   }
 
   bindSessionProvider(
@@ -792,7 +830,7 @@ export class AccessStore {
     if (!nextIncarnation || previousIncarnation === nextIncarnation) return false;
     const startedAt = normalizedRuntimeStartedAt(nextRuntimeStartedAt);
     if (!allowUnbound && !startedAt) return false;
-    if (checkOnly) this.#db.exec("SAVEPOINT ownership_repair_check");
+    this.#db.exec("SAVEPOINT ownership_repair_check");
     try {
       const result = this.#db.prepare(`
       UPDATE session_ownership SET
@@ -815,12 +853,14 @@ export class AccessStore {
         provider, providerSessionId, allowUnbound ? 1 : 0,
         machine, provider, providerSessionId, principalId,
       );
+      if (result.changes === 1) this.#db.prepare(`UPDATE service_start_confirmation SET incarnation = ?
+        WHERE machine = ? AND session_id = ? AND principal_id = ? AND incarnation = ?`).run(nextIncarnation, machine, sessionId, principalId, previousIncarnation);
+      if (checkOnly) this.#db.exec("ROLLBACK TO ownership_repair_check");
+      this.#db.exec("RELEASE ownership_repair_check");
       return result.changes === 1;
-    } finally {
-      if (checkOnly) {
-        this.#db.exec("ROLLBACK TO ownership_repair_check");
-        this.#db.exec("RELEASE ownership_repair_check");
-      }
+    } catch (error) {
+      this.#db.exec("ROLLBACK TO ownership_repair_check; RELEASE ownership_repair_check");
+      throw error;
     }
   }
 
@@ -1024,7 +1064,7 @@ export class AccessStore {
     } catch (error) { this.#db.exec("ROLLBACK"); throw error; }
   }
 
-  claimImport(input: OwnershipImportInput, checkOnly = false, repairOperator?: string): void {
+  claimImport(input: OwnershipImportInput, checkOnly = false, repairOperator?: string, afterClaim?: () => void): void {
     this.#db.exec("BEGIN IMMEDIATE");
     try {
       if (repairOperator !== undefined) {
@@ -1064,6 +1104,7 @@ export class AccessStore {
           VALUES (?, ?, ?, ?, NULL, ?, 'claimed')`)
           .run(repairOperator, input.principalId, session.machine, session.sessionId, session.incarnation);
       }
+      afterClaim?.();
       this.#db.exec(checkOnly ? "ROLLBACK" : "COMMIT");
     } catch (error) {
       this.#db.exec("ROLLBACK");
