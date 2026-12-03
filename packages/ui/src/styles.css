@@ -528,11 +528,23 @@
 }
 
 .mailbox-event-from {
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+.mailbox-event-preview {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.mailbox-event-disclosure[open] .mailbox-event-preview { display: none; }
 
 .mailbox-event-category {
   flex: none;
