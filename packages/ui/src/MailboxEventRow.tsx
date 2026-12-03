@@ -5,7 +5,8 @@ import { MessageMarkdown } from "./MessageMarkdown.tsx";
 import { loadMailboxRowsExpanded } from "./mailboxRowPreference.ts";
 
 function mailboxPreview(body: string): string {
-  const nodes = parser(body.slice(0, 2000).replace(/<!--[\s\S]*?-->|<\/?[A-Za-z][^>]*>/g, ""), { disableFrontmatter: true });
+  const nodes = parser(body.slice(0, 2000).replace(/<!--[\s\S]*?-->|<\/?([A-Za-z][\w-]*)(?:\s[^>]*)?\s*\/?>/g, (_tag, name: string | undefined) =>
+    name && /^(?:p|div|br|li|h[1-6]|blockquote|pre|tr)$/i.test(name) ? " " : ""), { disableFrontmatter: true });
   const text = (node: MarkdownToJSX.ASTNode): string => {
     if (node.type === RuleType.text || node.type === RuleType.codeInline || node.type === RuleType.codeBlock) return node.text;
     if (node.type === RuleType.image) return node.alt ?? "";

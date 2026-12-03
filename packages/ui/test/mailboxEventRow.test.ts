@@ -202,6 +202,15 @@ test("collapsed mailbox preview strips markup and stays plain text", async () =>
   assert.match(long.container.querySelector(".mailbox-event-preview")?.textContent ?? "", /^Start long body/);
 });
 
+test("mailbox previews preserve autolinks and block boundaries", async () => {
+  for (const [body, expected] of [["See <https://example.test/path> now", "See https://example.test/path now"], ["<p>First update</p><p>Second update</p>", "First update Second update"]]) {
+    const { container } = await mount(timeline({ text: eventText(body), mailbox: mailbox() }));
+    const summary = container.querySelector("summary")!;
+    assert.equal(summary.querySelector(".mailbox-event-preview")?.textContent, expected);
+    assert.ok(summary.getAttribute("aria-label")?.includes(expected));
+  }
+});
+
 
 test("collapsed messages from sessions sharing a role show distinct identities", async () => {
   const ssr = createUiSsrHarness(); cleanups.push(() => ssr.close());
