@@ -100,6 +100,17 @@ export class SharedOutboxDispatcher {
   #extensionGrantActive(attempt: OutboxAttempt, principal: PrincipalConfig): boolean {
     return !attempt.extensionGrant || this.#options.extensionGrantActive?.(attempt.target, attempt.extensionGrant, principal) === true;
   }
+  /** One listing, remembering every session it shows as gateable, with or without waiting replies. */
+  async #observe(name: string, machine: MachineConfig): Promise<Array<Record<string, unknown>> | null> {
+    const sessions = await queueSessions(machine);
+    if (this.#stopped) return sessions;
+    for (const session of sessions ?? []) {
+      if (offersIdleBoundary(session) && typeof session.session_incarnation === "string" && session.session_incarnation) {
+        this.#options.store.noteGateable(name, session.id as string, session.session_incarnation);
+      }
+    }
+    return sessions;
+  }
   start(): void {
     this.#timer = setInterval(() => void this.tick(), this.#options.intervalMs ?? 2_000);
     this.#timer.unref();
@@ -142,7 +153,7 @@ export class SharedOutboxDispatcher {
         }
         // A multi-line reply may be sent on the edge's own observation, so never reuse an older one.
         if (hasInnerNewline(candidate.item.text) || !observations.has(target.machine)) {
-          observations.set(target.machine, await queueSessions(allowed.machine));
+          observations.set(target.machine, await this.#observe(target.machine, allowed.machine));
         }
         const observed = observations.get(target.machine);
         if (this.#stopped) return;
@@ -162,9 +173,10 @@ export class SharedOutboxDispatcher {
         if (typeof provider !== "string" || !provider) continue;
         if (!isOutboxProvider(provider)) { store.refuse(candidate, "outbox-provider-changed"); continue; }
         if (session.status !== "running") continue;
-        // A session without the capability can never be gated: send once, ungated, and let
-        // the daemon deliver it or refuse it visibly. A capable session waits for a boundary.
-        const gateable = offersIdleBoundary(session);
+        // A session never seen with the capability cannot be gated: send once, ungated, and
+        // let the daemon deliver it or refuse it visibly. One that has shown it, even if this
+        // listing omits it, waits for a boundary.
+        const gateable = store.wasGateable(target);
         const boundary = idleBoundary(session);
         if (gateable && !boundary) continue;
         // Claude has no gated path for multi-line text. Send it only while a boundary is
@@ -225,7 +237,7 @@ export class SharedOutboxDispatcher {
         const allowed = access(target, "observe");
         if (!allowed) continue;
         const generation = outboxCredentialGeneration(allowed.principal, allowed.machine);
-        if (!observations.has(target.machine)) observations.set(target.machine, await queueSessions(allowed.machine));
+        if (!observations.has(target.machine)) observations.set(target.machine, await this.#observe(target.machine, allowed.machine));
         const observed = observations.get(target.machine);
         if (this.#stopped) return;
         const current = access(target, "observe");

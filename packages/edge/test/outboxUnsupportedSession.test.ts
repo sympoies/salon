@@ -19,11 +19,13 @@ const target = { principalId: "owner", machine: "fixture", sessionId: "session-a
  */
 async function fixture(t: TestContext, structuredPrompts: boolean) {
   const directory = mkdtempSync(join(tmpdir(), "outbox-ungated-session-"));
-  const daemon = { posts: [] as Record<string, unknown>[], delivered: [] as string[], compacting: false };
+  const daemon = { posts: [] as Record<string, unknown>[], delivered: [] as string[], compacting: false, capable: false };
   const server = createServer(async (req, res) => {
     res.setHeader("content-type", "application/json");
     if (req.url === "/sessions") return void res.end(JSON.stringify({ ok: true, data: { sessions: [
-      { id: target.sessionId, status: "running", agent: "claude", session_incarnation: target.incarnation }] } }));
+      { id: target.sessionId, status: "running", agent: "claude", session_incarnation: target.incarnation,
+        // Busy: capable, with no boundary offered.
+        ...(daemon.capable ? { capabilities: ["agent-session.reply-delivery.idle-boundary.v1"] } : {}) }] } }));
     let raw = ""; for await (const chunk of req) raw += String(chunk);
     const body = JSON.parse(raw) as { text: string; request_id: string; require_idle: boolean };
     daemon.posts.push(body);
@@ -38,16 +40,22 @@ async function fixture(t: TestContext, structuredPrompts: boolean) {
   const machine = { name: "fixture", url: base, token: "synthetic-upstream" } as MachineConfig;
   const principal = { id: "owner", token: "synthetic-client" } as PrincipalConfig;
   const generation = outboxCredentialGeneration(principal, machine);
-  const store = new OutboxStore(join(directory, "state.sqlite"));
-  const dispatcher = new SharedOutboxDispatcher({ store, access: () => ({ machine, principal }) });
+  const open = () => {
+    const store = new OutboxStore(join(directory, "state.sqlite"));
+    return { store, dispatcher: new SharedOutboxDispatcher({ store, access: () => ({ machine, principal }) }) };
+  };
+  let current = open();
+  const close = () => { current.dispatcher.stop(); current.store.close(); };
   t.after(async () => {
-    dispatcher.stop(); store.close();
+    close();
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
     rmSync(directory, { recursive: true, force: true });
   });
-  return { daemon, store, dispatcher, admit: (id: string, text: string) => store.admit(target, id, text, generation),
-    state: (id: string) => store.get(target, id)!.state };
+  return { daemon, get store() { return current.store; }, get dispatcher() { return current.dispatcher; },
+    admit: (id: string, text: string) => current.store.admit(target, id, text, generation),
+    state: (id: string) => current.store.get(target, id)!.state,
+    restart() { close(); current = open(); } };
 }
 
 test("a session without the idle-boundary capability gets each reply once, in order, on the ungated path", async t => {
@@ -82,4 +90,18 @@ test("a session that cannot take structured prompts shows each reply refused and
   assert.equal(f.state("first"), "refused");
   assert.equal(f.store.get(target, "first")!.error_code, "structured-prompt-unsupported");
   assert.equal(f.daemon.posts.length, 1);
+});
+
+test("a session once seen with the capability is never sent ungated, also after an edge restart", async t => {
+  const f = await fixture(t, true);
+  f.daemon.capable = true;
+  f.admit("first", "First reply");
+  f.admit("multiline", "Second\nreply");
+  await f.dispatcher.tick();
+  f.daemon.capable = false;
+  await f.dispatcher.tick();
+  f.restart();
+  await f.dispatcher.tick();
+  assert.deepEqual(f.daemon.posts, []);
+  assert.equal(f.state("first"), "queued");
 });

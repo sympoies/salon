@@ -163,6 +163,10 @@ export class OutboxStore {
           machine TEXT NOT NULL, session_id TEXT NOT NULL, incarnation TEXT NOT NULL,
           operation_id TEXT NOT NULL, PRIMARY KEY(machine,session_id,incarnation)
         ) STRICT;
+        CREATE TABLE IF NOT EXISTS outbox_gateable_sessions (
+          machine TEXT NOT NULL, session_id TEXT NOT NULL, incarnation TEXT NOT NULL,
+          PRIMARY KEY(machine,session_id,incarnation)
+        ) STRICT;
         CREATE TABLE IF NOT EXISTS outbox_lifecycle (
           machine TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY(machine,session_id)
         ) STRICT;
@@ -959,6 +963,14 @@ export class OutboxStore {
     return (this.#db.prepare(`SELECT target FROM outbox_targets WHERE scope IN
       (SELECT scope FROM outbox_items WHERE json_extract(intent_json,'$.state') IN (${states.map(() => "?").join(",")})) ORDER BY scope`)
       .all(...states) as { target: string }[]).map(row => JSON.parse(row.target) as OutboxTarget);
+  }
+  /** A listing offered the idle-boundary capability; remembered for the life of the incarnation. */
+  noteGateable(machine: string, sessionId: string, incarnation: string): void {
+    this.#db.prepare("INSERT OR IGNORE INTO outbox_gateable_sessions VALUES(?,?,?)").run(machine, sessionId, incarnation);
+  }
+  wasGateable(target: OutboxTarget): boolean {
+    return Boolean(this.#db.prepare("SELECT 1 FROM outbox_gateable_sessions WHERE machine=? AND session_id=? AND incarnation=?")
+      .get(target.machine, target.sessionId, target.incarnation));
   }
   #mayReachProvider(row: ItemRow): boolean {
     const current = item(row);
