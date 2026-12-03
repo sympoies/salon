@@ -3114,11 +3114,11 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           const snapshot = await daemonFetch(machine, "/sessions", {
             timeoutMs: Math.min(attachmentUploadTimeoutMs, SESSION_SNAPSHOT_TIMEOUT_MS),
             debug: daemonDebug(requestId),
-          });
+          }).catch(() => undefined);
           if (req.destroyed || res.destroyed) return;
           assertRequestAuthorized();
-          const sessions = objectProp(objectProp(snapshot.body)?.data)?.sessions;
-          const targets = daemonSucceeded(snapshot) && Array.isArray(sessions)
+          const sessions = objectProp(objectProp(snapshot?.body)?.data)?.sessions;
+          const targets = snapshot && daemonSucceeded(snapshot) && Array.isArray(sessions)
             ? sessions.map(objectProp).filter((session) => session?.id === sessionId)
             : undefined;
           const target = targets?.length === 1 ? targets[0] : undefined;

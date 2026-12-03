@@ -1027,45 +1027,57 @@ test("an early daemon attachment rejection aborts the upstream request before cl
   }
 });
 
-test("a daemon connection failure terminates an attachment upload before client EOF", async () => {
-  const closedDaemon = createHttpServer();
-  const { port: closedPort } = await listenOnLoopback(closedDaemon);
-  await new Promise<void>((resolve, reject) => {
-    closedDaemon.close((error) => error ? reject(error) : resolve());
-  });
-  const edge = createEdgeServer({
-    ...config,
-    machines: [{ name: "maple", url: `http://127.0.0.1:${closedPort}`, token: "machine-secret" }],
-  });
-  const { base: edgeBase } = await listenOnLoopback(edge);
-  let upload: ClientRequest | undefined;
-  try {
-    const cookie = await loginCookie(edgeBase);
-    const response = new Promise<{ status: number; body: string }>((resolve, reject) => {
-      upload = createHttpRequest(
-        `${edgeBase}/api/sessions/maple/s1/attachments?filename=unreachable.mp4`,
-        { method: "POST", headers: { cookie, origin: edgeBase } },
-        (res) => {
-          const chunks: Buffer[] = [];
-          res.on("data", (chunk: Buffer) => chunks.push(chunk));
-          res.on("end", () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }));
-        },
-      );
-      upload.on("error", reject);
+for (const failure of ["connection drop", "timeout"] as const) {
+  test(`an attachment provider lookup ${failure} returns typed 503 before client EOF`, async () => {
+    const daemonCalls: string[] = [];
+    const daemon = createHttpServer((req) => {
+      daemonCalls.push(`${req.method} ${req.url}`);
+      if (failure === "connection drop") req.socket.destroy();
     });
-    upload.write("first chunk");
-    const result = await Promise.race([
-      response,
-      new Promise<never>((_, reject) => {
-        setTimeout(() => reject(new Error("edge did not terminate upload after daemon connection failure")), 500);
-      }),
-    ]);
-    assert.equal(result.status, 500, result.body);
-  } finally {
-    upload?.destroy();
-    edge.close();
-  }
-});
+    const { port: daemonPort } = await listenOnLoopback(daemon);
+    const edge = createEdgeServer({
+      ...config,
+      machines: [{ name: "maple", url: `http://127.0.0.1:${daemonPort}`, token: "machine-secret" }],
+    }, { attachmentUploadTimeoutMs: 100 });
+    const { base: edgeBase } = await listenOnLoopback(edge);
+    let upload: ClientRequest | undefined;
+    try {
+      const cookie = await loginCookie(edgeBase);
+      const response = new Promise<{ status: number; body: string }>((resolve, reject) => {
+        upload = createHttpRequest(
+          `${edgeBase}/api/sessions/maple/s1/attachments?filename=unreachable.mp4`,
+          { method: "POST", headers: { cookie, origin: edgeBase } },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on("data", (chunk: Buffer) => chunks.push(chunk));
+            res.on("end", () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }));
+          },
+        );
+        upload.on("error", reject);
+      });
+      upload.write("first chunk");
+      const result = await Promise.race([
+        response,
+        new Promise<never>((_, reject) => {
+          setTimeout(() => reject(new Error("edge did not terminate upload after the lookup failed")), 500);
+        }),
+      ]);
+      assert.equal(result.status, 503, result.body);
+      assert.deepEqual(JSON.parse(result.body), {
+        ok: false,
+        error: {
+          code: "attachment-target-unavailable",
+          message: "The session provider could not be verified. Try again.",
+        },
+      });
+      assert.deepEqual(daemonCalls, ["GET /sessions"]);
+    } finally {
+      upload?.destroy();
+      edge.close();
+      daemon.close();
+    }
+  });
+}
 
 test("a daemon timeout terminates an attachment upload before client EOF", async () => {
   let markFirstChunk: (() => void) | undefined;

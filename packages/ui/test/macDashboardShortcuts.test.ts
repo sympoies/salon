@@ -63,7 +63,7 @@ async function mountDashboard(macTauri = true, sessions = SESSIONS, mockHttp = f
     }
     assert.fail(`${label}; body: ${container.textContent?.slice(0, 300)}`);
   };
-  const press = async (init: { key: string; code: string; shiftKey?: boolean }, target: EventTarget = window.document.body) => {
+  const press = async (init: { key: string; code: string; shiftKey?: boolean; metaKey?: boolean }, target: EventTarget = window.document.body) => {
     await act(async () => {
       target.dispatchEvent(new window.KeyboardEvent("keydown", { metaKey: true, bubbles: true, cancelable: true, ...init }) as unknown as Event);
     });
@@ -196,7 +196,7 @@ test("Command-I closes the Voice prompt from inside it", async () => {
   } finally { await h.close(); }
 });
 
-test("Command-I submits a fenced idle-guarded voice prompt to a working Agy session", async () => {
+test("Command-I fences Agy dictation and requires acknowledgement before retrying an uncertain send", async () => {
   const now = new Date().toISOString();
   const sessions = SESSIONS.map((session, index) => index !== 1 ? session : {
     ...session,
@@ -211,6 +211,7 @@ test("Command-I submits a fenced idle-guarded voice prompt to a working Agy sess
     } as const,
   });
   const requests: unknown[] = [];
+  let loseReply = false;
   setFetchMock((path, init) => {
     if (path === "/api/speech/providers") {
       return jsonResponse({ ok: true, data: { providers: [
@@ -223,6 +224,7 @@ test("Command-I submits a fenced idle-guarded voice prompt to a working Agy sess
     if (path === "/api/sessions/fixture/s2/prompt/v2") {
       const body = JSON.parse(String(init?.body));
       requests.push(body);
+      if (loseReply) return jsonResponse({ ok: false }, { status: 500 });
       return body.require_idle === true
         ? jsonResponse({ ok: false, error: { code: "busy", message: "The session is busy." } }, { status: 409 })
         : jsonResponse({ ok: true, data: { submitted: true, session_incarnation: sessions[1]!.session_incarnation } });
@@ -278,6 +280,23 @@ test("Command-I submits a fenced idle-guarded voice prompt to a working Agy sess
     }], "the voice shortcut must require idle on the fenced request");
     assert.match(voice()?.querySelector('[role="alert"]')?.textContent ?? "", /session is busy/i);
     assert.equal(voice()?.querySelector("textarea")?.value, "Voice transcript");
+
+    loseReply = true;
+    await click("Send");
+    await mounted.settle(
+      () => /may have been sent/i.test(voice()?.querySelector('[role="alert"]')?.textContent ?? ""),
+      "The voice dialog did not report uncertain delivery",
+    );
+    assert.equal(requests.length, 2);
+    await mounted.press({ key: "Enter", code: "Enter", metaKey: false }, voice()!);
+    assert.equal(requests.length, 2, "Enter must not resend an uncertain Agy transcript");
+    assert.equal(voice()?.querySelector("textarea")?.value, "Voice transcript");
+    assert.ok([...(voice()?.querySelectorAll("button") ?? [])].every(button => button.textContent !== "Send" || button.disabled));
+
+    await click("I checked the session");
+    loseReply = false;
+    await click("Send");
+    assert.equal(requests.length, 3);
   } finally {
     await h?.close();
     if (navigatorDescriptor) Object.defineProperty(globalThis, "navigator", navigatorDescriptor);
