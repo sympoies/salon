@@ -50,7 +50,7 @@ export function SessionMenuOption({ session, ordinal, current, machineColors, on
         <span className="session-harness">
           <AgentBadge agent={session.agent} decorative />
           <SessionAccountChip session={session} />
-          <SessionModelBadge session={session} />
+          <SessionModelBadge session={session} interactive={false} />
         </span>
       </button>
       {onMoveHere && !current ? (

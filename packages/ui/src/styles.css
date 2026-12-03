@@ -8206,3 +8206,6 @@ textarea {
 .composer-attachment-name { min-width:0; overflow-wrap:anywhere; }
 .composer-attachment-name small { display:block; opacity:.8; }
 .composer-attachment button { flex:none; border:0; background:transparent; color:inherit; cursor:pointer; font:inherit; font-size:var(--text-xl); }
+
+.session-model-badge { position: relative; cursor: default; }
+.session-model-popover { position: fixed; top: 0; right: auto; bottom: auto; left: 0; white-space: pre-line; }
