@@ -228,6 +228,25 @@ test("admitted domain coordinator reaches the daemon while a plain service carri
   } finally { await f.cleanup(); }
 });
 
+for (const [sessionRole, consoleRole] of [
+  [undefined, undefined], [undefined, "coordinator"], ["coordinator", undefined],
+  ["domain-coordinator", undefined], ["domain-coordinator", "coordinator"],
+] as const) {
+  test(`service native role ${sessionRole ?? "none"} and messaging role ${consoleRole ?? "none"} are independent`, async () => {
+    const admission = { ...ADMISSION, ...(sessionRole ? { session_role: sessionRole } : {}),
+      ...(consoleRole ? { console_role: consoleRole } : {}) } as ConsoleStartServiceConfig;
+    const f = await fixture([admission]);
+    try {
+      const result = await create(f.base, { ...SERVICE, session: SESSION });
+      assert.equal(result.status, 201);
+      assert.equal(f.cedar.creates[0]?.role, sessionRole);
+      const grant = grantOf(f.db, result.body.data.session.id);
+      assert.equal(grant?.consoleRole, consoleRole ?? null);
+      assert.equal(grant?.treeDepth, consoleRole ? 0 : OUTSIDE_COORDINATOR_TREE);
+    } finally { await f.cleanup(); }
+  });
+}
+
 test("an idempotent replay keeps the role recorded by the first create", async () => {
   const f = await fixture([COORDINATOR_ADMISSION]);
   try {
@@ -247,7 +266,8 @@ test("a root admitted with a console role matches coordinator selectors as sende
   const toCoordinators = { from: "dana", to: "tess", recipients: [{ role: "coordinator" }] };
   const fromCoordinators = { from: "tess", to: "dana", senders: [{ role: "coordinator" }], recipients: [{ repo_name: "control" }] };
   const domain = { ...COORDINATOR_ADMISSION, session_role: "domain-coordinator" } as ConsoleStartServiceConfig;
-  const f = await fixture([domain, PLAIN_ADMISSION], [toCoordinators, fromCoordinators]);
+  const nativeOnly = { ...PLAIN_ADMISSION, session_role: "domain-coordinator" } as ConsoleStartServiceConfig;
+  const f = await fixture([domain, nativeOnly], [toCoordinators, fromCoordinators]);
   try {
     const coordinator = (await create(f.base, { ...SERVICE, session: SESSION })).body.data.session;
     assert.equal(f.cedar.creates[0]?.role, "domain-coordinator");
