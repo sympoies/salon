@@ -17,7 +17,6 @@ export interface SessionFiltersBarProps {
   readonly countRecords?: readonly FilterRecord[];
   readonly offlineCountMachines?: readonly OfflineCountMachine[];
   readonly countsAvailable?: boolean;
-  readonly workspaceChoicesComplete?: boolean;
   readonly onChange: (filters: SessionFilters) => void;
   readonly machines: readonly string[];
   readonly roles?: readonly string[];
@@ -66,7 +65,7 @@ function rebaseDraft(draft: SessionFilters, previous: SessionFilters, next: Sess
   };
 }
 export function SessionFiltersBar({ records, countRecords, offlineCountMachines = [], countsAvailable = records !== undefined,
-  workspaceChoicesComplete = countsAvailable && offlineCountMachines.length === 0, filters, onChange, machines, roles, harnesses, roleOf, resultCount,
+  filters, onChange, machines, roles, harnesses, roleOf, resultCount,
   statusCounts = { working: 0, waiting: 0, attention: 0, unknown: 0, stopped: 0 }, compactHeader = false, mobile, notice, migrationNotice, onDismissMigration, open: controlledOpen,
   onOpenChange, children, statusNotice, noticeInField = false, statusCountsTarget }: SessionFiltersBarProps) {
   const [internalOpen, setInternalOpen] = useState(false);
@@ -85,9 +84,7 @@ export function SessionFiltersBar({ records, countRecords, offlineCountMachines 
     ...(filters.workspaces ?? []), ...(filters.excludedWorkspaces ?? []),
     ...(open ? [...(draft.workspaces ?? []), ...(draft.excludedWorkspaces ?? [])] : []),
   ], workspaceLabels.keys());
-  const visibleWorkspaces = sessionWorkspaceOptions(snapshot);
-  const normalizeWorkspaces = (value: SessionFilters["workspaces"]) => workspaceChoicesComplete && value?.every(item => visibleWorkspaces.includes(item))
-    ? normalizeFacetSelection(value, visibleWorkspaces) : value?.length ? value : null;
+  const normalizeWorkspaces = (value: SessionFilters["workspaces"]) => value?.length ? value : null;
   const selectedWorkspaces = normalizeWorkspaces(filters.workspaces);
   const draftWorkspaces = draft.excludedWorkspaces?.length
     ? workspaceChoices.filter(workspace => !draft.excludedWorkspaces!.includes(workspace)) : draft.workspaces ?? null;

@@ -32,8 +32,12 @@ for (const mobile of [false, true]) for (const mode of ["default", "saved all", 
     const choices = () => [...container.querySelectorAll<HTMLInputElement>('[data-filter-dimension="workspaces"] input')];
     assert.equal(choices().length, 4);
     assert.equal(choices().some(input => input.value === "lead"), false, "a label alone does not create an option");
-    assert.ok(choices().every(input => !input.checked), "no checked workspace means all, including saved all-checked filters");
     const all = () => container.querySelector<HTMLButtonElement>('[data-filter-dimension="workspaces"] button')!;
+    if (mode === "saved all") {
+      assert.ok(choices().every(input => input.checked), "saved explicit choices remain selected");
+      await act(() => all().click());
+    }
+    assert.ok(choices().every(input => !input.checked), "no checked workspace means all");
     assert.equal(all().disabled, !legacy, "legacy hide-all is not silently displayed as All workspaces");
     if (legacy) {
       assert.equal(filterRecords(records, filters).length, 0);

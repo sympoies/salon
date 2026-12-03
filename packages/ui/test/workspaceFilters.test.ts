@@ -86,7 +86,7 @@ test("core alone names no workspace: labels and the fixed list come only from ex
   assert.deepEqual(sessionWorkspaceOptions(rows), ["team-a", "team-b", null]);
   assert.deepEqual(sessionWorkspaceOptions([]), []);
 });
-test("workspace selections persist per principal, normalize saved all and migrate legacy exclusions", () => {
+test("workspace selections persist per principal and migrate legacy exclusions", () => {
   const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
   const values = new Map<string, string>();
   Object.defineProperty(globalThis, "localStorage", { configurable: true, value: { getItem: (key: string) => values.get(key) ?? null, setItem: (key: string, value: string) => values.set(key, value) } });
@@ -98,15 +98,15 @@ test("workspace selections persist per principal, normalize saved all and migrat
     const emptyPollChoices = sessionWorkspaceOptions([]);
     assert.deepEqual(loadWorkspacePreferences(emptyPollChoices, true), { workspaces: ["team-a"], excludedWorkspaces: null }, "an empty poll retains a saved restriction");
     assert.deepEqual(filterRecords([{ ...rows[0]!, workspace: "team-b" }], { ...CLEAR_SESSION_FILTERS, ...loadWorkspacePreferences() }), [], "later unrelated workspace stays excluded");
+    assert.deepEqual(loadWorkspacePreferences(sessionWorkspaceOptions([{ workspace: "team-a" }]), true), { workspaces: ["team-a"], excludedWorkspaces: null }, "a temporarily single visible workspace stays restricted");
     const preference = loadWorkspacePreferences();
     const future = { ...rows[0]!, session_id: "future", workspace: "future-team" };
     assert.deepEqual(filterRecords([...rows, future], { ...CLEAR_SESSION_FILTERS, ...preference }).map(row => row.session_id), ["root", "worker", "ideas"]);
     setPrincipalStorageNamespace("second"); assert.deepEqual(loadWorkspacePreferences(), all);
     saveWorkspacePreferences({ workspaces: [null] }); assert.deepEqual(loadWorkspacePreferences(), { workspaces: [null], excludedWorkspaces: null });
     saveWorkspacePreferences({ workspaces: sessionWorkspaceOptions(rows) });
-    assert.deepEqual(loadWorkspacePreferences(sessionWorkspaceOptions(rows), true), all, "saved all-checked becomes canonical all after complete discovery");
-    assert.deepEqual(loadWorkspacePreferences(), all);
-    assert.equal(filterRecords([...rows, future], { ...CLEAR_SESSION_FILTERS, ...loadWorkspacePreferences() }).length, 7);
+    assert.deepEqual(loadWorkspacePreferences(sessionWorkspaceOptions(rows), true), { workspaces: sessionWorkspaceOptions(rows), excludedWorkspaces: null }, "saved selections remain explicit as the visible universe changes");
+    assert.equal(filterRecords([...rows, future], { ...CLEAR_SESSION_FILTERS, ...loadWorkspacePreferences() }).length, 6);
     setPrincipalStorageNamespace("legacy");
     values.set("agent-console.principal.legacy.agent-console.excluded-workspaces.v1", '["team-a"]');
     assert.deepEqual(loadWorkspacePreferences(), { workspaces: null, excludedWorkspaces: ["team-a"] }, "retain the restriction before discovery");

@@ -2983,8 +2983,6 @@ export function Dashboard({
               countRecords={overviewCountRecords}
               offlineCountMachines={headerCounts.offlineMachines}
               countsAvailable={countsAvailable}
-              workspaceChoicesComplete={permittedMachines.length > 0 && headerCounts.offlineMachines.length === 0
-                && permittedMachines.every(name => headerCounts.includedMachines.has(name))}
               filters={sessionFilters}
               onChange={changeSessionFilters}
               machines={machines}

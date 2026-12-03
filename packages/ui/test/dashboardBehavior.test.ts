@@ -7606,7 +7606,7 @@ for (const [key, saved, expected] of [
   await act(async () => { mounted.root.render(createElement(Dashboard, props)); await flushPromises(); });
   await waitForCondition(() => slotKeys(mounted.container).filter(Boolean).length === expected.length, "migrated matching slots");
   assert.deepEqual(slotKeys(mounted.container).filter(Boolean), [...expected]);
-  const canonical = saved === '["team-a"]' ? '["team-b",null]' : "null";
+  const canonical = saved === '["team-a"]' ? '["team-b",null]' : key === "workspaces.v2" ? saved : "null";
   assert.equal(mounted.window.localStorage.getItem("agent-console.workspaces.v2"), canonical);
   await act(async () => mounted.root.render(null));
   sessions.push(makeSession({ id: "c", machine: "fixture", workspace: "team-c" }));
@@ -7678,7 +7678,7 @@ for (const [key, saved] of [["excluded-workspaces.v1", '["team-b"]'], ["workspac
     "an excluded workspace must not become visible merely because its host recovers");
 });
 
-test("reviewer990-extra unrelated Apply retains deferred all-normalization false", async () => {
+test("reviewer990-extra unrelated Apply retains an explicit workspace restriction", async () => {
   const mounted = installDom(); cleanupStack.push(mounted.cleanup);
   Object.defineProperty(mounted.window, "innerWidth", { configurable: true, value: 1440 });
   const ssr = createUiSsrHarness([dashboardApiMockPlugin(), asyncPollMockPlugin(), terminalPaneMockPlugin()]);
@@ -7712,9 +7712,9 @@ test("reviewer990-extra unrelated Apply retains deferred all-normalization false
   await act(async () => { phase = 1; await globalThis.__agentConsoleDashboardPollTask?.(); await flushPromises(); });
   const afterComplete = mounted.window.localStorage.getItem("agent-console.workspaces.v2");
   await act(async () => { phase = 2; await globalThis.__agentConsoleDashboardPollTask?.(); await flushPromises(); });
-  assert.ok(mounted.container.querySelector('.terminal-slot[data-slot-key="host-b/b"]'),
-    "saved-all must normalize on complete discovery after unrelated Apply; v2=" + afterComplete);
-  assert.equal(afterComplete, "null");
+  assertNoElement(mounted.container, '.terminal-slot[data-slot-key="host-b/b"]',
+    "an explicit selection must continue excluding newly visible workspaces");
+  assert.equal(afterComplete, '["team-a",null]');
 });
 
 async function extendedDashboard(ssr: ReturnType<typeof createUiSsrHarness>, extension: Record<string, unknown>) {

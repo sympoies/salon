@@ -16,7 +16,7 @@ function parseSelection(raw: string | null): WorkspaceSelection {
     return value.length ? [...new Set(value as (string | null)[])] : null;
   } catch { return null; }
 }
-/** Only a complete host snapshot can establish that a saved selection means all. */
+/** Restore explicit workspace selections without inferring future visibility. */
 export function loadWorkspacePreferences(choices?: readonly (string | null)[], complete = false): WorkspacePreferences {
   const raw = localStorageGetItem(KEY);
   let selected = parseSelection(raw);
@@ -29,8 +29,6 @@ export function loadWorkspacePreferences(choices?: readonly (string | null)[], c
     selected = universe.filter(value => !excluded.includes(value));
     if (!selected.length) return { workspaces: null, excludedWorkspaces: excluded };
     selected = normalizeFacetSelection(selected, universe);
-  } else if (choices && complete && selected?.every(value => choices.includes(value))) {
-    selected = normalizeFacetSelection(selected, choices);
   }
   const preference = { workspaces: selected, excludedWorkspaces: null };
   if (choices && complete) saveWorkspacePreferences(preference);
