@@ -46,9 +46,12 @@ async function queueSessions(machine: MachineConfig): Promise<Array<Record<strin
   if (new Set(sessions.map(session => session.id)).size !== sessions.length) return null;
   return sessions;
 }
+/** The daemon omits this for sessions it cannot gate, whatever the runtime. */
+const offersIdleBoundary = (session: Record<string, unknown>) =>
+  Array.isArray(session.capabilities) && session.capabilities.includes(IDLE_BOUNDARY_CAPABILITY);
 function idleBoundary(session: Record<string, unknown>): string | null {
   const boundary = session.idle_ready_boundary as { token?: unknown; generation?: unknown } | null | undefined;
-  return Array.isArray(session.capabilities) && session.capabilities.includes(IDLE_BOUNDARY_CAPABILITY)
+  return offersIdleBoundary(session)
     && typeof boundary?.token === "string" && IDLE_BOUNDARY_TOKEN.test(boundary.token)
     && typeof boundary.generation === "string" && /^(0|[1-9][0-9]*)$/.test(boundary.generation)
     ? boundary.token : null;
@@ -159,11 +162,14 @@ export class SharedOutboxDispatcher {
         if (typeof provider !== "string" || !provider) continue;
         if (!isOutboxProvider(provider)) { store.refuse(candidate, "outbox-provider-changed"); continue; }
         if (session.status !== "running") continue;
+        // A session without the capability can never be gated: send once, ungated, and let
+        // the daemon deliver it or refuse it visibly. A capable session waits for a boundary.
+        const gateable = offersIdleBoundary(session);
         const boundary = idleBoundary(session);
-        if (!boundary) continue;
-        // Claude has no gated path for these. Send only while a boundary is observed,
-        // and record it so one idle period releases one reply.
-        const observedIdleOnly = provider === "claude" && hasInnerNewline(candidate.item.text);
+        if (gateable && !boundary) continue;
+        // Claude has no gated path for multi-line text. Send it only while a boundary is
+        // observed, and record it so one idle period releases one reply.
+        const observedIdleOnly = !gateable || (provider === "claude" && hasInnerNewline(candidate.item.text));
         const attempt = store.claim(candidate, boundary, undefined, observedIdleOnly);
         if (!attempt) continue;
         this.#active.add(attempt.item.request_id!);

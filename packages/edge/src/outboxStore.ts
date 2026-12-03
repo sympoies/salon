@@ -82,7 +82,7 @@ export interface OutboxAttempt {
   readonly deviceId: string | null;
   readonly extensionGrant?: ExtensionOutboxGrant;
   readonly idleBoundary: string | null;
-  /** The edge observed the boundary itself and the daemon was not asked to gate on it. */
+  /** The daemon was not asked to gate this attempt; any boundary was only observed by the edge. */
   readonly observedIdleOnly: boolean;
 }
 interface ItemRow {
@@ -803,14 +803,14 @@ export class OutboxStore {
     return { target, item: value, credentialGeneration: row.credential_generation, deviceId: row.device_id, idleBoundary: null, observedIdleOnly: false,
       ...(extension && { extensionGrant: (JSON.parse(extension.admission) as ExtensionOutboxInput).grant }) };
   }
-  claim(candidate: OutboxAttempt, boundary: string, now?: number, observedIdleOnly = false): (OutboxAttempt & { readonly submitDeadlineAt: number }) | undefined {
+  claim(candidate: OutboxAttempt, boundary: string | null, now?: number, observedIdleOnly = false): (OutboxAttempt & { readonly submitDeadlineAt: number }) | undefined {
     return this.#transaction(() => {
       const claimedAt = now ?? Date.now();
       const current = this.candidate(candidate.target, claimedAt);
       if (!current || current.item.id !== candidate.item.id || current.item.revision !== candidate.item.revision) return undefined;
       // The daemon never spends a boundary on an ungated attempt, so a refused one, which
       // delivered nothing, must not fence it either.
-      const used = this.#db.prepare(`SELECT 1 FROM outbox_attempts AS attempts JOIN outbox_targets AS targets USING(scope)
+      const used = boundary !== null && this.#db.prepare(`SELECT 1 FROM outbox_attempts AS attempts JOIN outbox_targets AS targets USING(scope)
         WHERE NOT (attempts.observed_idle_only=1 AND COALESCE(json_extract(attempts.receipt,'$.outcome'),'')='refused')
           AND attempts.idle_boundary=? AND json_extract(targets.target,'$.machine')=?
           AND json_extract(targets.target,'$.sessionId')=? AND json_extract(targets.target,'$.incarnation')=?`)
@@ -863,7 +863,8 @@ export class OutboxStore {
         .run(Date.now(), identity.request_id);
       const acknowledged = this.#db.prepare("SELECT 1 FROM outbox_queue_acknowledgements WHERE request_id=?").get(identity.request_id);
       const storedAttempt = this.#db.prepare("SELECT obsolete FROM outbox_attempts WHERE request_id=?").get(identity.request_id) as { obsolete: number } | undefined;
-      const lookupOnly = attempt.idleBoundary === null || Boolean(acknowledged) || storedAttempt?.obsolete === 1;
+      // No boundary and a gated send means a transferred historical claim.
+      const lookupOnly = (attempt.idleBoundary === null && !attempt.observedIdleOnly) || Boolean(acknowledged) || storedAttempt?.obsolete === 1;
       if (receipt.outcome === "refused" && (receipt.code === "busy" || receipt.code === "stale-idle-ready-boundary")) {
         this.#write(attempt.target, { ...current, state: lookupOnly ? "refused" : "queued", request_id: lookupOnly ? current.request_id : null,
           receipt, error_code: receipt.code }, lookupOnly ? 0 : Date.now() + COMPACTION_RETRY_DELAY_MS);

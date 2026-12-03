@@ -135,6 +135,11 @@ The reply is still delivered once with its newlines, but it can join that turn.
 A refused ungated attempt delivered nothing, so it does not fence its boundary.
 Codex and single-line replies keep the daemon gate.
 
+The daemon offers no idle-boundary capability to some sessions. Their replies are
+sent once with `require_idle: false` and no boundary, so nothing paces them to
+idle periods. The daemon delivers each reply or refuses it. A
+`structured-prompt-unsupported` refusal stays visible with Edit and Discard.
+
 Persist the consumed idle boundary with the claim. After submission, wait for
 its new turn to start and finish before releasing the next Queue item. Do not
 drain several items against the same stale idle snapshot. The runtime readiness

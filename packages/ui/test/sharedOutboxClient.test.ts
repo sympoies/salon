@@ -172,9 +172,9 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
       nextRead = async () => { const saved = snapshot; started(); await gate; return Response.json({ ok: true, data: saved }); };
       return { entered, release };
     },
-    async showReplies(shown = session, messages: readonly HistoryMessage[] = transcript, older?: { machine: string; historyId: string; cursor: string | undefined }) {
+    async showReplies(shown = session, messages: readonly HistoryMessage[] = transcript, older?: { machine: string; historyId: string; cursor: string | undefined }, replyDrafts?: Map<string, { text: string }>) {
       const { SharedOutgoingReplies } = await ssr.loadModule<typeof import("../src/SharedOutgoingReplies.tsx")>("/src/SharedOutgoingReplies.tsx");
-      await act(async () => root.render(createElement(SharedOutgoingReplies, { session: shown, messages, older }))); await settle();
+      await act(async () => root.render(createElement(SharedOutgoingReplies, { session: shown, messages, older, replyDrafts: replyDrafts as never }))); await settle();
     },
     async showConversation(messages: readonly HistoryMessage[], historyId = session.id, surface: "live" | "history" = "live") {
       const { HistoryConversationView } = await ssr.loadModule<typeof import("../src/HistoryConversation.tsx")>("/src/HistoryConversation.tsx");
@@ -341,6 +341,24 @@ for (const recovery of ["online", "focus", "visibilitychange"] as const) test(`$
     assert.equal(h.client.error(h.target), undefined);
     assert.equal(h.client.state(h.target).admissions.length, 0);
     assert.equal(h.admissions.length, 0);
+  } finally { await h.close(); }
+});
+
+test("a reply refused because the session cannot receive queued replies can be edited back into the composer", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    await h.ownServer({ revision: 2, compose_holds: [], items: [{ id: "unsupported", text: "First line\nsecond line", session_incarnation: "inc-1",
+      state: "refused", revision: 2, created_at: Date.now(), updated_at: Date.now(), request_id: null, receipt: null, edit_hold: null,
+      error_code: "structured-prompt-unsupported" }] });
+    await h.client.sync(h.target);
+    const drafts = new Map<string, { text: string }>();
+    await h.showReplies(session, [], undefined, drafts);
+    assert.match([...h.container.querySelectorAll("[role=alert]")].map(node => node.textContent).join(" "), /cannot receive queued replies/);
+    const edit = [...h.container.querySelectorAll("button")].find(button => button.textContent === "Edit")!;
+    assert.ok(edit, "the refusal offers Edit");
+    await act(async () => edit.click()); await h.settle();
+    assert.deepEqual([...drafts.values()].map(draft => draft.text), ["First line\nsecond line"]);
+    assert.equal((h.patches[0] as { operation?: string }).operation, "discard_refused");
   } finally { await h.close(); }
 });
 
