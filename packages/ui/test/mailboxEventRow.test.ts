@@ -25,7 +25,7 @@ const timeline = (event: Record<string, unknown>) => [
   { id: "a1", role: "assistant", text: "Reviewing now", timestamp: "2026-11-02T01:03:00.000Z" },
 ];
 
-async function mount(messages: unknown[], storage?: Record<string, string>, resolveSenderTitle?: (machine: string, id: string) => string | undefined) {
+async function mount(messages: unknown[], storage?: Record<string, string>, resolveSenderTitle?: (machine: string, id: string) => { display: string; accessible: string } | undefined) {
   const window = new Window({ url: "http://localhost" });
   const saved = { window: globalThis.window, document: globalThis.document, IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT };
   Object.assign(globalThis, { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true });
@@ -132,7 +132,7 @@ test("the mailbox row setting persists on the device and defaults to collapsed",
 });
 
 test("sender titles are resolved per machine and full details remain accessible", async () => {
-  const resolve = (machine: string, id: string) => machine === "machine-a" && id === "sender-123456" ? "Review coordinator" : undefined;
+  const resolve = (machine: string, id: string) => machine === "machine-a" && id === "sender-123456" ? { display: "Review coordinator", accessible: "Review coordinator" } : undefined;
   for (const [sender, visible] of [
     [{ kind: "session", machine: "machine-a", session_id: "sender-123456" }, "Review coordinator"],
     [{ kind: "session", machine: "machine-a", session_id: "unknown-123456" }, "unknown-"],
@@ -164,17 +164,63 @@ test("categories have compact tags and attention categories are distinct", async
   assert.notEqual(classes.get("blocker"), classes.get("progress"));
 });
 
-test("sender role from the extension takes precedence over title for the matching machine", async () => {
+test("sender role and title identify the matching session", async () => {
   const ssr = createUiSsrHarness();
   cleanups.push(() => ssr.close());
   const { createSenderLabelResolver } = await ssr.loadModule<typeof import("../src/HistoryConversation.tsx")>("/src/HistoryConversation.tsx");
   const sessions = [
     { id: "sender-123456", machine: "machine-a", agent: "sample", title: "Session title" },
     { id: "sender-123456", machine: "machine-b", agent: "sample", title: "Other title" },
+    { id: "sender-abcdef", machine: "machine-a", agent: "sample", title: "Another session" },
+    { id: "sender-untitled", machine: "machine-a", agent: "sample", title: "" },
   ];
   const resolve = createSenderLabelResolver(sessions, row => row.machine === "machine-a" ? "Reviewer" : null);
-  assert.equal(resolve("machine-a", "sender-123456"), "Reviewer");
-  assert.equal(resolve("machine-b", "sender-123456"), "Other title");
+  assert.deepEqual(resolve("machine-a", "sender-123456"), { display: "Reviewer · Session title", accessible: "Reviewer" });
+  assert.deepEqual(resolve("machine-a", "sender-abcdef"), { display: "Reviewer · Another session", accessible: "Reviewer" });
+  assert.deepEqual(resolve("machine-a", "sender-untitled"), { display: "Reviewer · sender-u", accessible: "Reviewer" });
+  assert.deepEqual(resolve("machine-b", "sender-123456"), { display: "Other title", accessible: "Other title" });
   assert.equal(resolve("machine-c", "sender-123456"), undefined);
-  assert.equal(createSenderLabelResolver(sessions)("machine-a", "sender-123456"), "Session title");
+  assert.deepEqual(createSenderLabelResolver(sessions)("machine-a", "sender-123456"), { display: "Session title", accessible: "Session title" });
+});
+
+
+test("collapsed mailbox preview strips markup and stays plain text", async () => {
+  const { container } = await mount(timeline({ text: eventText("**Review** [the change](https://example.test/path) <b>now</b>\n  next `step`"), mailbox: mailbox() }));
+  const summary = container.querySelector("summary")!;
+  const preview = summary.querySelector(".mailbox-event-preview"); assert.ok(preview);
+  assert.equal(preview.textContent, "Review the change now next step");
+  assertNoElement(preview, "a, b, strong, code");
+  assert.match(summary.getAttribute("aria-label") ?? "", /Review the change now next step/);
+  assert.equal(container.querySelectorAll(".session-notice").length, 1);
+  const nested = await mount(timeline({ text: eventText("\n<!-- agent-notice:v1 kind=mailbox -->\n**Nested** body"), mailbox: mailbox({ body_prefix: "lf" }) }));
+  const nestedPreview = nested.container.querySelector(".mailbox-event-preview");
+  assert.equal(nestedPreview?.textContent, "Nested body");
+  assert.equal(nested.container.querySelectorAll(".session-notice").length, 1);
+  const comparison = await mount(timeline({ text: eventText("2 < 3 > 1"), mailbox: mailbox() }));
+  assert.equal(comparison.container.querySelector(".mailbox-event-preview")?.textContent, "2 < 3 > 1");
+  const long = await mount(timeline({ text: eventText(`**Start** ${"long body ".repeat(1000)}`), mailbox: mailbox() }));
+  assert.match(long.container.querySelector(".mailbox-event-preview")?.textContent ?? "", /^Start long body/);
+});
+
+test("mailbox previews preserve autolinks and block boundaries", async () => {
+  for (const [body, expected] of [["See <https://example.test/path> now", "See https://example.test/path now"], ["<p>First update</p><p>Second update</p>", "First update Second update"]]) {
+    const { container } = await mount(timeline({ text: eventText(body), mailbox: mailbox() }));
+    const summary = container.querySelector("summary")!;
+    assert.equal(summary.querySelector(".mailbox-event-preview")?.textContent, expected);
+    assert.ok(summary.getAttribute("aria-label")?.includes(expected));
+  }
+});
+
+
+test("collapsed messages from sessions sharing a role show distinct identities", async () => {
+  const ssr = createUiSsrHarness(); cleanups.push(() => ssr.close());
+  const { createSenderLabelResolver } = await ssr.loadModule<typeof import("../src/HistoryConversation.tsx")>("/src/HistoryConversation.tsx");
+  const sessions = ["alpha", "beta", "gamma"].map(title => ({ id: `session-${title}`, machine: "fixture", agent: "sample", title }));
+  const resolve = createSenderLabelResolver(sessions, () => "lead");
+  const messages = sessions.map((session, index) => ({ id: `m-${index}`, role: "notice", text: eventText("Update"),
+    timestamp: "2026-11-02T01:02:03.456Z", mailbox: mailbox({ sender: { kind: "session", machine: session.machine, session_id: session.id } }) }));
+  const { container } = await mount(messages, undefined, resolve);
+  assert.deepEqual([...container.querySelectorAll(".mailbox-event-from")].map(node => node.textContent), ["lead · alpha", "lead · beta", "lead · gamma"]);
+  const label = container.querySelector("summary")?.getAttribute("aria-label") ?? "";
+  assert.match(label, /Mailbox lead, session-alpha, fixture, handoff, Read, Update/);
 });
