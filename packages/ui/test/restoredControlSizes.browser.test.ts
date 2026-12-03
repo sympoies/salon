@@ -44,7 +44,7 @@ test("expanded desktop panel Hosts/Roles keep reset and choices clickable", asyn
   const markup = await controlSizeFixture(1280, undefined, true);
   const m = measureUiMarkup<{ expanded: boolean; resetClickable: boolean; choicesClickable: boolean }>(markup, 1280, `
     const panel=document.querySelector('.session-filter-panel');
-    const sections=[...panel.querySelectorAll('details')];
+    const sections=[...panel.querySelectorAll('[data-filter-dimension=hosts], [data-filter-dimension=roles]')];
     const hit=e=>{const r=e.getBoundingClientRect(),h=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return h===e||e.contains(h)};
     const result={expanded:sections.every(e=>e.open),resetClickable:sections.every(e=>hit(e.querySelector('.session-filter-facet-all'))),choicesClickable:sections.every(e=>hit(e.querySelector('input[type="checkbox"]')))};
   `);
