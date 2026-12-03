@@ -126,6 +126,15 @@ A definite `busy` receipt returns the item to waiting. Retry with a new attempt
 only after another eligible observation, with bounded backoff to avoid polling
 input repeatedly. Other definite refusals expose Retry/Discard.
 
+One case cannot use the daemon gate. agent-session v1.46.8 refuses an inner
+newline on a Claude pane's guarded path (`send-text-multiline`). For a Claude
+reply with an inner newline, the edge reads the session list again, requires an
+offered idle boundary, records it on the claim and sends with `require_idle:
+false` and no boundary. A turn can start between that observation and the paste.
+The reply is still delivered once with its newlines, but it can join that turn.
+A refused ungated attempt delivered nothing, so it does not fence its boundary.
+Codex and single-line replies keep the daemon gate.
+
 Persist the consumed idle boundary with the claim. After submission, wait for
 its new turn to start and finish before releasing the next Queue item. Do not
 drain several items against the same stale idle snapshot. The runtime readiness
