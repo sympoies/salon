@@ -37,6 +37,7 @@ const fixture = `
   import { LayoutPicker } from '/src/LayoutPicker.tsx';
   import { Settings } from '/src/Settings.tsx';
   import { SessionActivityPopover } from '/src/SessionActivityPopover.tsx';
+  import { SessionModelBadge } from '/src/SessionModelBadge.tsx';
   import { makeSession } from '/test/support/fixtures.ts';
   import '/src/styles.css';
 
@@ -73,6 +74,8 @@ const fixture = `
       sessionIncarnation:'sample-launch',onExit:noop}),
     layout:h('div',{className:'workspace-head',style:{display:'flex',justifyContent:'flex-end'}},h('div',{className:'dash-create-actions'},
       h(LayoutPicker,{auto:true,mode:1,displayedMode:2,onToggleAuto:noop,onSelect:noop}))),
+    'model-desktop':h('div',{style:{position:'fixed',bottom:10,right:10,width:180,overflow:'hidden'}},h(SessionModelBadge,{session:makeSession({model:'example-model',reasoning_effort:'high',context_usage:{used_tokens:500,window_tokens:1000,source:'codex-rollout',observed_at:'2026-01-01T00:00:00Z'}})})),
+    model:h('div',{style:{position:'fixed',bottom:10,right:10,width:180,overflow:'hidden'}},h(SessionModelBadge,{session:makeSession({model:'example-model',reasoning_effort:'high',context_usage:{used_tokens:500,window_tokens:1000,source:'codex-rollout',observed_at:'2026-01-01T00:00:00Z'}})})),
     activity:h(SessionActivityPopover,{session:makeSession({model:${JSON.stringify(model)},reasoning_effort:'high',
       context_usage:{used_tokens:12345,window_tokens:200000,source:'codex-rollout',observed_at:'2026-01-01T12:00:00Z'}}),machineReachable:true,focused:false,nowMs:0}),
   };
@@ -262,6 +265,29 @@ test("full details are readable on a touch-width viewport", async t => {
       await wait(".layout-picker-option");
       await save(theme, "layout");
       assert.equal(await readable(".layout-picker-option-description", "Follows session count"), true);
+    });
+    await run("model", async () => {
+      await wait(".session-model-badge");
+      await tap(".session-model-badge");
+      await wait(".session-model-popover");
+      await save(theme, "model");
+      assert.equal(await readable(".session-model-popover", "500 / 1,000 tokens"), true, "details escape the clipped header and fit the viewport");
+      assert.equal(await page.evaluate("document.querySelector('.session-model-badge').hasAttribute('title')"), false);
+      assert.notEqual(await page.evaluate("getComputedStyle(document.querySelector('.session-model-badge')).cursor"), "pointer");
+      await page.pressEscape();
+      assert.equal(await page.evaluate("Boolean(document.querySelector('.session-model-popover'))"), false);
+    });
+    await run("model-desktop", async () => {
+      await page.setViewport(1280, 800, 1, false);
+      await page.evaluate("delete document.documentElement.dataset.phoneTier");
+      await wait(".session-model-badge");
+      await page.evaluate(`document.querySelector('.session-model-badge').dispatchEvent(new PointerEvent('pointerover',{bubbles:true,pointerType:'mouse'}))`);
+      await page.evaluate("new Promise(resolve => setTimeout(resolve, 300))");
+      assert.equal(await readable(".session-model-popover", "500 / 1,000 tokens"), true, "hover details fit despite clipped header");
+      await save(theme, "model-desktop");
+      await page.pressEscape();
+      assert.equal(await page.evaluate("Boolean(document.querySelector('.session-model-popover'))"), false);
+      await page.setViewport(390, 844, 1, true);
     });
     await run("activity", async () => {
       await wait(".session-activity-trigger");
