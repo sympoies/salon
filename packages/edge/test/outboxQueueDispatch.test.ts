@@ -842,7 +842,9 @@ import { AccessStore } from "../src/accessStore.ts";
 test("cross-principal blockers expose no reply content and restrict audited release", async () => {
   const directory = mkdtempSync(join(tmpdir(), "outbox-blocker-auth-")), path = join(directory, "state.sqlite");
   const access = new AccessStore(path);
-  access.claimSession({ principalId: "owner", machine: target.machine, sessionId: target.sessionId, incarnation: target.incarnation }); access.close();
+  access.claimSession({ principalId: "owner", machine: target.machine, sessionId: target.sessionId, incarnation: target.incarnation });
+  access.beginServiceStart({ relayMachine: target.machine, serviceId: "fixture-service", operationId: "op", sessionId: target.sessionId, machine: target.machine, agent: "codex", fingerprint: "fixture" });
+  assert.equal(access.confirmServiceStart(target.machine, "fixture-service", "op", target.machine, target.sessionId, "owner", target.incarnation), true); access.close();
   let providerPosts = 0, liveIncarnation = target.incarnation;
   const daemon = createServer((request, response) => {
     if (request.method === "POST") providerPosts++;
@@ -854,7 +856,7 @@ test("cross-principal blockers expose no reply content and restrict audited rele
     principals: ["owner", "viewer-a", "viewer-b", "root"].map(id => ({ id, token: `synthetic-${id}`, machines: [target.machine], permissions: [] })),
     machines: [{ name: target.machine, url: upstream.base, token: "synthetic" }],
     ...{ crossOwnerSessionAccess: ["viewer-a", "viewer-b"].map(viewer => ({ owner: "owner", viewer,
-      sessions: [{ machine: target.machine, session_id: target.sessionId }] })) },
+      services: [{ relay_machine: target.machine, service_id: "fixture-service", machine: target.machine }] })) },
   }), { outboxPollIntervalMs: 60_000 });
   const { base } = await listenOnLoopback(edge), prefix = `/api/sessions/${target.machine}/${target.sessionId}`;
   const call = (actor: string, path: string, method = "GET", body?: unknown) => fetch(`${base}${prefix}${path}`, { method,
@@ -934,7 +936,7 @@ test("cross-principal blockers expose no reply content and restrict audited rele
     } finally { replacement.close(); }
     const previous = (await status("owner", "inc-next")).retirements[0]!;
     assert.equal(previous.id, retirements[2]!.id);
-    assert.deepEqual((await status("viewer-b", "inc-next")).retirements, []);
+    assert.equal((await call("viewer-b", "/outbox-blockers?expected_session_incarnation=inc-next")).status, 404, "an unconfirmed replacement is not shared");
     assert.equal((await retire("viewer-b", previous, previous.revision, "inc-next")).status, 404);
     assert.equal((await retire("owner", previous, previous.revision, "inc-next")).status, 200);
     assert.equal(providerPosts, 0, "release and retirement never send the historical attempts");

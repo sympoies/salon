@@ -930,7 +930,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     // Daemon-only authentication is separate from browser/device auth, including
     // open-access mode. Relay traffic bypasses browser debug projections.
     if (isCoordinationRoute(path)) {
-      await handleCoordinationRelay(config, accessStore, req, res, url, board, async (principal, machine, body, startMark, lineage, reserve, recovery) => {
+      await handleCoordinationRelay(config, accessStore, req, res, url, board, async (principal, machine, body, startMark, lineage, reserve, recovery, onClaimed) => {
         if (accountConflict(body)) { sendJson(res, 400, { ok: false, error: { code: "account-conflict", message: "conflicting account fields" } }); return true; }
         const projectedBody = projectCreateSessionBody(body);
         if (!projectedBody) return false;
@@ -951,7 +951,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         // when the grant is recorded; it never rejects.
         const create = async () => {
           if (typeof projectedBody.resume === "string" && accessStore) assertResumeOwnership(accessStore, principal, machine, projectedBody);
-          await createClaimedSession(res, principal, machine, projectedBody, typeof projectedBody.resume === "string" ? projectedBody.resume : undefined, undefined, startMark(), sessionId, recovery);
+          await createClaimedSession(res, principal, machine, projectedBody, typeof projectedBody.resume === "string" ? projectedBody.resume : undefined, undefined, startMark(), sessionId, recovery, onClaimed);
         };
         if (typeof projectedBody.resume === "string") {
           await serializeSessionMutation(`${machine.name}\u0000provider\u0000${String(projectedBody.agent)}\u0000${projectedBody.resume}`, create);
@@ -3560,6 +3560,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     startMark?: Promise<SessionStartMark>,
     sessionId: string = randomUUID(),
     recovery?: { machine: string; session_id: string; session_incarnation: string; operationId: string },
+    onClaimed?: (sessionId: string, incarnation: string) => void,
   ): Promise<void> {
     const debug = requestId ? daemonDebug(requestId) : undefined;
     const requestBody = projectedBody;
@@ -3629,7 +3630,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       // failure response lets shutdown close that database.
       await startMark;
       if (await claimFailedCreate(
-        res, principal, machine, requestBody.id, expectedProvider, true, startMark, debug, undefined, pending,
+        res, principal, machine, requestBody.id, expectedProvider, true, startMark, debug, undefined, pending, onClaimed,
       )) return;
       throw error;
     }
@@ -3645,7 +3646,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     }
     if (!daemonSucceeded(daemonResult)
       && await claimFailedCreate(
-        res, principal, machine, requestBody.id, expectedProvider, false, startMark, debug, createDaemonRefusal(daemonResult), pending,
+        res, principal, machine, requestBody.id, expectedProvider, false, startMark, debug, createDaemonRefusal(daemonResult), pending, onClaimed,
       )) return;
     const refusal = objectProp(objectProp(daemonResult.body)?.error);
     const refusalCode = refusal?.code;
@@ -3664,7 +3665,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       assertRequestAuthorized();
       if (!claimCreatedDaemonSession(
         accessStore, principal.id, machine.name, daemonResult, requestBody.id,
-        expectedProvider, mark, pending,
+        expectedProvider, mark, pending, onClaimed,
       )) {
         sendJson(res, 502, { ok: false, error: { message: "session creation did not confirm ownership" } });
         return;
@@ -3692,6 +3693,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     debug: DaemonDebugContext | undefined,
     refusal?: ReturnType<typeof createDaemonRefusal>,
     pending?: PendingSessionClaim,
+    onClaimed?: (sessionId: string, incarnation: string) => void,
   ): Promise<boolean> {
     if (!config.multiUser || !accessStore || typeof sessionId !== "string") return false;
     const deadline = Date.now() + (poll ? failedCreateLookupMs : 0);
@@ -3705,7 +3707,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         if (!claimCreatedDaemonSession(
           accessStore, principal.id, machine.name,
           { status: 200, body: { ok: true, data: { session: created } } },
-          sessionId, expectedProvider, mark, pending,
+          sessionId, expectedProvider, mark, pending, onClaimed,
         )) return false;
         sendJson(res, 502, {
           ok: false,
@@ -4038,6 +4040,7 @@ function claimCreatedDaemonSession(
   expectedProvider?: { readonly provider: string; readonly sessionId: string },
   startMark?: SessionStartMark,
   pending?: PendingSessionClaim,
+  onClaimed?: (sessionId: string, incarnation: string) => void,
 ): boolean {
   const created = (result.body as {
     ok?: unknown;
@@ -4076,6 +4079,7 @@ function claimCreatedDaemonSession(
     histories: [],
   };
   if (pending) {
+    if (onClaimed) throw new Error("service start cannot use a pending child claim");
     const existing = store.sessionGrant(machine, created.id);
     if (existing) {
       const matches = existing.principalId === principalId && existing.incarnation === created.session_incarnation;
@@ -4084,7 +4088,7 @@ function claimCreatedDaemonSession(
     }
     return store.settlePendingSessionClaim(pending, input);
   }
-  store.claimImport(input);
+  store.claimImport(input, false, undefined, onClaimed ? () => onClaimed(created.id as string, created.session_incarnation as string) : undefined);
   return true;
 }
 

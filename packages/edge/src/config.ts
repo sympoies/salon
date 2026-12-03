@@ -40,14 +40,15 @@ export interface CrossOwnerMessagingRule {
 
 export interface CrossOwnerSessionSelector {
   readonly machine: string;
-  readonly session_id: string;
+  readonly relay_machine: string;
+  readonly service_id: string;
 }
 // Lets `viewer` see and message the `owner`'s selected sessions and every
 // session they dispatched or launched. Ownership never changes.
 export interface CrossOwnerSessionAccessRule {
   readonly owner: string;
   readonly viewer: string;
-  readonly sessions: readonly CrossOwnerSessionSelector[];
+  readonly services: readonly CrossOwnerSessionSelector[];
 }
 
 // Lets `service_id` at `service_generation`, submitted through the relay of
@@ -255,37 +256,37 @@ export function parseCrossOwnerMessaging(raw: string | undefined, principals: re
 
 export function parseCrossOwnerSessionAccess(
   raw: string | undefined, machines: readonly MachineConfig[], principals: readonly PrincipalConfig[],
+  services: readonly ConsoleStartServiceConfig[],
 ): CrossOwnerSessionAccessRule[] {
   if (!raw?.trim()) return [];
-  const invalid = (): never => { throw new Error("AGENT_CONSOLE_CROSS_OWNER_SESSION_ACCESS must contain unique configured owner and viewer pairs and explicit unique machine and session selectors"); };
+  const invalid = (): never => { throw new Error("AGENT_CONSOLE_CROSS_OWNER_SESSION_ACCESS must contain unique configured owner and viewer pairs and admitted service selectors"); };
   let entries: unknown;
   try { entries = JSON.parse(raw); } catch { return invalid(); }
   if (!Array.isArray(entries)) return invalid();
   const owners = new Set(principals.map(p => p.id));
-  const names = new Set(machines.map(m => m.name));
   const pairs = new Set<string>();
   return entries.map(entry => {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) return invalid();
     const v = entry as Record<string, unknown>;
-    if (Object.keys(v).some(key => !["owner", "viewer", "sessions"].includes(key)) || typeof v.owner !== "string" || typeof v.viewer !== "string"
-      || !owners.has(v.owner) || !owners.has(v.viewer) || v.owner === v.viewer
-      || !Array.isArray(v.sessions) || !v.sessions.length) return invalid();
+    if (Object.keys(v).some(key => !["owner", "viewer", "services"].includes(key)) || typeof v.owner !== "string" || typeof v.viewer !== "string"
+      || !owners.has(v.owner) || !owners.has(v.viewer) || v.owner === v.viewer || !Array.isArray(v.services) || !v.services.length) return invalid();
     const pair = JSON.stringify([v.owner, v.viewer]);
     if (pairs.has(pair)) return invalid();
     pairs.add(pair);
     const seen = new Set<string>();
-    const sessions = v.sessions.map((value): CrossOwnerSessionSelector => {
+    const selectors = v.services.map((value): CrossOwnerSessionSelector => {
       if (!value || typeof value !== "object" || Array.isArray(value)) return invalid();
       const selector = value as Record<string, unknown>;
-      if (Object.keys(selector).length !== 2 || typeof selector.machine !== "string" || !names.has(selector.machine)
-        || typeof selector.session_id !== "string" || selector.session_id.trim().length === 0
-        || selector.session_id.length > 256) return invalid();
-      const key = JSON.stringify([selector.machine, selector.session_id]);
+      if (Object.keys(selector).length !== 3 || typeof selector.relay_machine !== "string" || typeof selector.service_id !== "string"
+        || typeof selector.machine !== "string" || !machines.some(m => m.name === selector.machine)
+        || !services.some(service => service.relay_machine === selector.relay_machine && service.service_id === selector.service_id
+          && service.capabilities.includes("console-start") && service.owners.includes(v.owner as string) && service.machines.includes(selector.machine as string))) return invalid();
+      const key = JSON.stringify([selector.relay_machine, selector.service_id, selector.machine]);
       if (seen.has(key)) return invalid();
       seen.add(key);
-      return { machine: selector.machine, session_id: selector.session_id };
+      return { relay_machine: selector.relay_machine, service_id: selector.service_id, machine: selector.machine };
     });
-    return { owner: v.owner, viewer: v.viewer, sessions };
+    return { owner: v.owner, viewer: v.viewer, services: selectors };
   });
 }
 
@@ -739,6 +740,7 @@ export function loadConfig(env: Env, options: LoadConfigOptions = {}): EdgeConfi
   }
   const defaultUiDir = resolve(import.meta.dirname, "../../ui/dist");
   const coordinationRelays = parseCoordinationRelays(env.AGENT_CONSOLE_COORDINATION_RELAYS, machines, principals);
+  const consoleStartServices = parseConsoleStartServices(env.AGENT_CONSOLE_CONSOLE_START_SERVICES, machines, principals, coordinationRelays);
   const boardGrantKeys = new Set<string>();
   for (const principal of principals) for (const grant of principal.boardServiceGrants ?? []) {
     if (!grant.owners.every(owner => principals.some(p => p.id === owner && !isRootPrincipal(p)))
@@ -788,9 +790,9 @@ export function loadConfig(env: Env, options: LoadConfigOptions = {}): EdgeConfi
     ...attestedCreate,
     ...parseSuccessionStop(env, [...machines.map(machine => machine.token), ...coordinationRelays.flatMap(relay => [relay.token, relay.ingress_token]),
       ...principals.map(principal => principal.token), clientToken, ...Object.values(attestedCreate.attestedCreateCredentials ?? {})], machines),
-    consoleStartServices: parseConsoleStartServices(env.AGENT_CONSOLE_CONSOLE_START_SERVICES, machines, principals, coordinationRelays),
+    consoleStartServices,
     crossOwnerMessaging: parseCrossOwnerMessaging(env.AGENT_CONSOLE_CROSS_OWNER_MESSAGING, principals),
-    crossOwnerSessionAccess: parseCrossOwnerSessionAccess(env.AGENT_CONSOLE_CROSS_OWNER_SESSION_ACCESS, machines, principals),
+    crossOwnerSessionAccess: parseCrossOwnerSessionAccess(env.AGENT_CONSOLE_CROSS_OWNER_SESSION_ACCESS, machines, principals, consoleStartServices),
     speechProviders: parseSpeechProviders(env.AGENT_CONSOLE_SPEECH_PROVIDERS, machines),
     uiDir: env.AGENT_CONSOLE_UI_DIR ?? defaultUiDir,
     // Fail closed on cookie security: the deploy is HTTPS-only behind

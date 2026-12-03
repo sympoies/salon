@@ -172,3 +172,27 @@ A root filter matches a granted session by machine and session ID. It can
 return the matching record itself and descendants that reference that root, each
 within the grant and subject to the other filters. A root filter with no granted
 match returns HTTP 200 with an empty record list.
+
+## Cross-owner access to service roots
+
+`AGENT_CONSOLE_CROSS_OWNER_SESSION_ACCESS` grants an explicit viewer access to
+an owner's service-started roots and their same-owner recorded descendants.
+Each rule names an owner, a viewer and one or more admitted service selectors:
+
+```json
+[{"owner":"owner-a","viewer":"viewer-b","services":[{"relay_machine":"source","service_id":"resident","machine":"target"}]}]
+```
+
+Each selector must match a configured `console-start` admission for that owner
+and target. Use separate service identities for roots with different sharing
+policies. Service generation can rotate without changing a selector. The edge
+confirms a start against its ownership and incarnation before it can grant
+access; an unconfirmed reservation, different owner or replaced incarnation is
+not shared. Verified incarnation advancement retains the binding. Removing the
+rule revokes sharing without changing ownership.
+
+The former session-ID selector is no longer accepted. Migrate policy and
+callers together with the edge. Starts recorded before confirmation support have
+no binding and must be started again through an admitted service; do not infer
+bindings from old reservations. Coordinate the cutover and preserve the previous
+configuration and database backup for rollback.

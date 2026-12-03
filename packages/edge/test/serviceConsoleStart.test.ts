@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { strict as assert } from "node:assert";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -156,11 +157,31 @@ test("an admitted service starts a root session owned by the named owner on the 
     assert.equal(f.cedar.creates[0].prompt, "run");
     const access = new AccessStore(f.db);
     const grant = access.sessionGrant("cedar", session.id);
+    assert.equal(access.isConfirmedServiceRoot("summit", "integration", "cedar", session.id, "tess"), true);
     access.close();
     assert.equal(grant?.principalId, "tess");
     assert.equal(grant?.incarnation, session.session_incarnation);
     assert.equal(grant?.launcher, null);
     assert.equal(grant?.dispatcher, null);
+  } finally { await f.cleanup(); }
+});
+
+test("service anchor follows verified incarnation advancement but not an unconfirmed replacement", async () => {
+  const f = await fixture();
+  try {
+    const result = await create(f.base, { ...SERVICE, session: SESSION });
+    assert.equal(result.status, 201);
+    const session = result.body.data.session;
+    const access = new AccessStore(f.db);
+    try {
+      assert.equal(access.isConfirmedServiceRoot("summit", "integration", "cedar", session.id, "tess"), true);
+      assert.equal(access.isConfirmedServiceRoot("summit", "other", "cedar", session.id, "tess"), false);
+      assert.equal(access.isConfirmedServiceRoot("summit", "integration", "cedar", session.id, "dana"), false);
+      assert.equal(access.advanceSessionIncarnation("tess", "cedar", session.id, session.session_incarnation, "verified-next"), true);
+      assert.equal(access.isConfirmedServiceRoot("summit", "integration", "cedar", session.id, "tess"), true);
+      access.claimSession({ principalId: "tess", machine: "cedar", sessionId: session.id, incarnation: "unconfirmed-next" });
+      assert.equal(access.isConfirmedServiceRoot("summit", "integration", "cedar", session.id, "tess"), false);
+    } finally { access.close(); }
   } finally { await f.cleanup(); }
 });
 
@@ -351,6 +372,34 @@ test("an identical retry replays the session and never creates a second one", as
     assert.deepEqual(replay.body, { ok: true, data: { session: { id, agent, session_incarnation } } });
     assert.equal(f.cedar.creates.length, 1);
     assert.equal(new Set(f.cedar.creates.map(body => body.id)).size, 1);
+  } finally { await f.cleanup(); }
+});
+
+test("service confirmation failure rolls back the ownership claim", () => {
+  const access = new AccessStore(":memory:");
+  try {
+    access.beginServiceStart({ relayMachine: "summit", serviceId: "integration", operationId: "op", sessionId: "root", machine: "cedar", agent: "codex", fingerprint: "fixture" });
+    assert.throws(() => access.claimImport({ principalId: "tess", sessions: [{ principalId: "tess", machine: "cedar", sessionId: "root", incarnation: "inc" }], providers: [], histories: [] }, false, undefined, () => {
+      assert.equal(access.confirmServiceStart("summit", "integration", "op", "cedar", "root", "tess", "inc"), true);
+      throw new Error("simulated interruption");
+    }), /simulated interruption/);
+    assert.equal(access.sessionGrant("cedar", "root"), undefined);
+    assert.equal(access.isConfirmedServiceRoot("summit", "integration", "cedar", "root", "tess"), false);
+  } finally { access.close(); }
+});
+
+test("a replay cannot report success when the service confirmation is missing", async () => {
+  const f = await fixture();
+  try {
+    const first = await create(f.base, { ...SERVICE, session: SESSION });
+    assert.equal(first.status, 201);
+    const db = new DatabaseSync(f.db);
+    try { db.prepare("DELETE FROM service_start_confirmation WHERE operation_id = ?").run(OPERATION); }
+    finally { db.close(); }
+    const replay = await create(f.base, { ...SERVICE, session: SESSION });
+    assert.equal(replay.status, 409);
+    assert.equal(replay.body.error.code, "console-start-unavailable");
+    assert.equal(f.cedar.creates.length, 1);
   } finally { await f.cleanup(); }
 });
 

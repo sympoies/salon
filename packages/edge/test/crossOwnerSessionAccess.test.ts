@@ -14,30 +14,29 @@ import { createEdgeServer } from "../src/server.ts";
 import { listenOnLoopback, makeEdgeConfig } from "./support.ts";
 
 const NOW = Date.parse("2030-01-10T00:00:00Z");
-const rule = {
-  owner: "owner-a",
-  viewer: "viewer-b",
-  sessions: [{ machine: "host-a", session_id: "resident" }, { machine: "host-a", session_id: "selected" }],
-};
+const rule = { owner: "owner-a", viewer: "viewer-b", services: [{ relay_machine: "host-a", service_id: "resident-service", machine: "host-a" }] };
 const machines = ["host-a", "host-b"].map(name => ({ name, url: "https://daemon.example.test", token: name }));
 const principals = ["owner-a", "viewer-b", "other-c"].map(id => ({ id, token: id, machines: machines.map(m => m.name), permissions: [] }));
-const env = { AGENT_CONSOLE_MACHINES: JSON.stringify(machines), AGENT_CONSOLE_PRINCIPALS: JSON.stringify(principals), AGENT_CONSOLE_STATE_DB: "/private/access.sqlite" };
+const admission = { relay_machine: "host-a", service_id: "resident-service", service_generation: "one", capabilities: ["console-start"], owners: ["owner-a"], machines: ["host-a", "host-b"] };
+const env = { AGENT_CONSOLE_MACHINES: JSON.stringify(machines), AGENT_CONSOLE_PRINCIPALS: JSON.stringify(principals), AGENT_CONSOLE_STATE_DB: "/private/access.sqlite",
+  AGENT_CONSOLE_COORDINATION_RELAYS: JSON.stringify([{ machine: "host-a", token: "r".repeat(32), ingress_token: "i".repeat(32) }]),
+  AGENT_CONSOLE_CONSOLE_START_SERVICES: JSON.stringify([admission]) };
 const configured = (value: unknown) => loadConfig({ ...env, AGENT_CONSOLE_CROSS_OWNER_SESSION_ACCESS: JSON.stringify(value) });
+
+test("cross-owner access accepts a stable admitted service selector", () => {
+  assert.deepEqual(configured([rule]).crossOwnerSessionAccess, [rule]);
+});
 
 test("cross-owner session access config is opt-in and rejects ambiguous or unconfigured rules", () => {
   assert.deepEqual(loadConfig(env).crossOwnerSessionAccess, []);
-  assert.deepEqual(configured([rule]).crossOwnerSessionAccess, [rule]);
   for (const rules of [
     {}, [null], [{ ...rule, owner: "unknown" }], [{ ...rule, viewer: "unknown" }], [{ ...rule, viewer: rule.owner }],
-    [{ ...rule, sessions: [] }], [{ ...rule, sessions: {} }], [{ ...rule, sessions: [null] }],
-    [{ ...rule, sessions: [{ machine: "host-a" }] }], [{ ...rule, sessions: [{ session_id: "resident" }] }],
-    [{ ...rule, sessions: [{ repo_name: "project" }] }],
-    [{ ...rule, sessions: [{ machine: "host-a", session_id: "resident", repo_name: "project" }] }],
-    [{ ...rule, sessions: [{ machine: "unknown", session_id: "resident" }] }],
-    [{ ...rule, sessions: [{ machine: "host-a", session_id: " " }] }],
-    [{ ...rule, sessions: [{ machine: "host-a", session_id: "a".repeat(257) }] }],
-    [{ ...rule, sessions: [rule.sessions[0], rule.sessions[0]] }],
-    [{ ...rule, wildcard: true }], [rule, rule],
+    [{ ...rule, services: [] }], [{ ...rule, services: {} }], [{ ...rule, services: [null] }],
+    [{ ...rule, services: [{ machine: "host-a" }] }], [{ ...rule, services: [{ machine: "host-a", session_id: "resident" }] }],
+    [{ ...rule, services: [{ relay_machine: "host-a", service_id: "other", machine: "host-a" }] }],
+    [{ ...rule, services: [{ relay_machine: "host-a", service_id: "resident-service", machine: "unknown" }] }],
+    [{ ...rule, services: [rule.services[0], rule.services[0]] }], [{ ...rule, wildcard: true }], [rule, rule],
+    [{ owner: "owner-a", viewer: "viewer-b", sessions: [{ machine: "host-a", session_id: "resident" }] }],
   ]) assert.throws(() => configured(rules), /CROSS_OWNER_SESSION_ACCESS/);
 });
 
@@ -55,6 +54,8 @@ const ownedByA = [
   ["host-b", "resident", undefined, undefined],
   // Its id starts with a selected id, but it is neither selected nor a descendant.
   ["host-a", "resident-2", undefined, undefined],
+  ["host-a", "other-service", undefined, undefined], ["host-a", "unconfirmed", undefined, undefined],
+  ["host-a", "foreign-bridge-child", "foreign-child", undefined],
 ] as const;
 
 async function fixture() {
@@ -76,6 +77,9 @@ async function fixture() {
   access.claimSession({ principalId: "viewer-b", machine: "host-a", sessionId: "own", incarnation: "own-inc" });
   access.claimSession({ principalId: "other-c", machine: "host-a", sessionId: "foreign-child", incarnation: "foreign-child-inc",
     dispatcher: { machine: "host-a", sessionId: "resident" } });
+  for (const id of ["resident", "selected"]) access.beginServiceStart({ relayMachine: "host-a", serviceId: "resident-service", operationId: `op-${id}`, sessionId: id, machine: "host-a", agent: "codex", fingerprint: `fixture-${id}` });
+  for (const [id, serviceId] of [["other-service", "other-service"], ["unconfirmed", "resident-service"]]) access.beginServiceStart({ relayMachine: "host-a", serviceId, operationId: `op-${id}`, sessionId: id, machine: "host-a", agent: "codex", fingerprint: `fixture-${id}` });
+  for (const [id, serviceId] of [["resident", "resident-service"], ["selected", "resident-service"], ["other-service", "other-service"]]) assert.equal(access.confirmServiceStart("host-a", serviceId, `op-${id}`, "host-a", id, "owner-a", `${id}-inc`), true);
   access.close();
   const rawDb = new DatabaseSync(accessPath);
   rawDb.prepare("INSERT INTO history_ownership (machine, history_id, provider, provider_session_id, principal_id) VALUES (?, ?, ?, ?, ?)")
@@ -182,9 +186,9 @@ async function fixture() {
       { name: "offline", url: "http://127.0.0.1:9", token: "off" },
     ],
     board: { dbPath: boardPath, retention: "3d" },
-    ...{ crossOwnerSessionAccess: [{ owner: "owner-a", viewer: "viewer-b", sessions: [
-      { machine: "host-a", session_id: "resident" }, { machine: "host-a", session_id: "selected" },
-      { machine: "host-b", session_id: "resident" },
+    ...{ crossOwnerSessionAccess: [{ owner: "owner-a", viewer: "viewer-b", services: [
+      { relay_machine: "host-a", service_id: "resident-service", machine: "host-a" },
+      { relay_machine: "host-a", service_id: "resident-service", machine: "host-b" },
     ] }] },
   });
   const edge: Server = createEdgeServer(config, { board: { autoStart: false, now: () => NOW }, outboxPollIntervalMs: 10 });
@@ -223,6 +227,28 @@ async function fixture() {
     rmSync(dir, { recursive: true, force: true });
   } };
 }
+
+test("stable service anchor authorizes list, attach and write while denying unanchored roots", async () => {
+  const f = await fixture();
+  try {
+    const visible = await f.listed("viewer-b");
+    assert.ok(visible.includes("host-a/resident"));
+    assert.ok(visible.includes("host-a/selected"), "a successor with the same service is visible");
+    for (const id of ["unselected", "unconfirmed", "other-service", "foreign-child", "foreign-bridge-child"]) assert.ok(!visible.includes(`host-a/${id}`), id);
+    assert.equal((await f.call("viewer-b", "/api/sessions/host-a/resident/attach-ticket", { method: "POST" })).status, 200);
+    assert.equal((await f.call("viewer-b", "/api/sessions/host-a/resident/send", { method: "POST", body: JSON.stringify({ text: "hello" }) })).status, 200);
+    assert.equal((await f.call("viewer-b", "/api/sessions/host-a/unselected/attach-ticket", { method: "POST" })).status, 404);
+  } finally { await f.cleanup(); }
+});
+
+for (const [name, path, init] of [
+  ["attach", "/api/sessions/host-a/resident/attach-ticket", { method: "POST" }],
+  ["write", "/api/sessions/host-a/resident/send", { method: "POST", body: JSON.stringify({ text: "hello" }) }],
+] as const) test(`stable service anchor permits ${name}`, async () => {
+  const f = await fixture();
+  try { assert.equal((await f.call("viewer-b", path, init)).status, 200); }
+  finally { await f.cleanup(); }
+});
 
 test("viewer sees the selected sessions and their dispatch descendants, and nothing else of the owner", async () => {
   const f = await fixture();

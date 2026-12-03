@@ -394,7 +394,7 @@ function quotaDetails(value: unknown): Record<string, string | number> | undefin
 // members to forward in the daemon create body. The lookup never rejects.
 // `reserve`, called once the body is valid, supplies the session id, or answers
 // the request itself and returns null when no create may follow.
-export type OwnedSessionCreator = (principal: PrincipalConfig, machine: MachineConfig, session: Record<string, unknown>, startMark: () => Promise<SessionStartMark>, lineage: Record<string, unknown>, reserve?: () => string | null, recovery?: Identity & { operationId: string }) => Promise<boolean>;
+export type OwnedSessionCreator = (principal: PrincipalConfig, machine: MachineConfig, session: Record<string, unknown>, startMark: () => Promise<SessionStartMark>, lineage: Record<string, unknown>, reserve?: () => string | null, recovery?: Identity & { operationId: string }, onClaimed?: (sessionId: string, incarnation: string) => void) => Promise<boolean>;
 // Starter kinds whose lineage names a parent (session-lineage-work-v1).
 // Legacy starter values still require exact-parent authentication.
 const PARENTED_STARTERS = new Set(["session", "main-agent"]);
@@ -534,14 +534,19 @@ async function serviceCreate(config: EdgeConfig, store: AccessStore, relayMachin
     if (operation.fingerprint !== fingerprint) return fail(409, "console-start-operation-conflict", "the operation id belongs to a different request");
     if (operation.sessionId === sessionId) return sessionId;
     const grant = store.sessionGrant(operation.machine, operation.sessionId);
-    if (!grant) return fail(409, "console-start-unavailable", "the operation has no confirmed session; inspect Console before retrying");
+    if (!grant || !store.isConfirmedServiceRoot(relayMachine, selectors.serviceId, operation.machine, operation.sessionId, principal.id)) return fail(409, "console-start-unavailable", "the operation has no confirmed session; inspect Console before retrying");
     sendJson(res, 201, { ok: true, data: { session: { id: operation.sessionId, agent: operation.agent, session_incarnation: grant.incarnation } } });
     return null;
   };
   // A service is no session, so nothing launched or dispatched the root. Only
   // the admission decides the role, and a coordinator root sits at depth 0.
   const ownership = consoleRole ? { consoleRole, treeDepth: 0 } : { treeDepth: OUTSIDE_COORDINATOR_TREE };
-  if (!await createSession(principal, machine, session, async () => ownership, lineage, reserve)) return fail(400, "invalid-request", "invalid service create request");
+  const confirm = (sessionId: string, incarnation: string) => {
+    if (!store.confirmServiceStart(relayMachine, selectors.serviceId, operationId, machine.name, sessionId, principal.id, incarnation)) {
+      throw new Error("service start confirmation failed");
+    }
+  };
+  if (!await createSession(principal, machine, session, async () => ownership, lineage, reserve, undefined, confirm)) return fail(400, "invalid-request", "invalid service create request");
 }
 const RESUME_OR_IDENTITY_KEYS = ["id", "provider_resume_id", "resume_id"];
 

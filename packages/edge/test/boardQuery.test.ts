@@ -663,10 +663,12 @@ test("root candidate scope preserves owner, cross-owner viewer, and restricted r
     const ids = ["own", "selected", "unselected"];
     store.applySnapshot(machine, ids.map(id => row(machine, id, { lineage: treeLineage(id, "root", "root", 1) })), true, NOW);
     for (const id of ids) access.claimSession({ principalId: id === "own" ? "reader" : "owner", machine, sessionId: id, incarnation: `${id}-inc` });
+    access.beginServiceStart({ relayMachine: machine, serviceId: "fixture-service", operationId: "op-selected", sessionId: "selected", machine, agent: "codex", fingerprint: "fixture" });
+    assert.equal(access.confirmServiceStart(machine, "fixture-service", "op-selected", machine, "selected", "owner", "selected-inc"), true);
     const config = makeEdgeConfig({ multiUser: true,
       machines: [{ name: machine, url: "http://127.0.0.1:9", token: "machine-token" }],
       principals: [{ id: "reader", token: "reader-token", machines: [machine], permissions: [] }],
-      crossOwnerSessionAccess: [{ owner: "owner", viewer: "reader", sessions: [{ machine, session_id: "selected" }] }],
+      crossOwnerSessionAccess: [{ owner: "owner", viewer: "reader", services: [{ relay_machine: machine, service_id: "fixture-service", machine }] }],
     });
     const board = { store, retention: "3d", now: () => NOW } as BoardService;
     const viewer = sessionViewerAccess(config.crossOwnerSessionAccess, access, "reader");
