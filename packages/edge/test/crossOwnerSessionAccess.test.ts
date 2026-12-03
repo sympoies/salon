@@ -96,6 +96,7 @@ async function fixture() {
   const prompts: Row[] = [];
   const upgrades: string[] = [];
   const live = new Map<string, string>();
+  let replaceChildAfterSnapshot = false;
   const daemonFor = (machine: string) => createServer(async (req, res) => {
     res.setHeader("content-type", "application/json");
     if (req.url === "/sessions") {
@@ -109,6 +110,10 @@ async function fixture() {
         // The viewer's own session reports no provider so its normal binding stays out of the snapshot.
         ...(id === "own" ? {} : { provider_resume: { provider: "codex", session_id: `provider-${id}` } }),
       })) } }));
+      if (machine === "host-a" && replaceChildAfterSnapshot) {
+        replaceChildAfterSnapshot = false;
+        live.set("child", "child-replacement");
+      }
       return;
     }
     calls.push(`${machine} ${req.method} ${req.url}`);
@@ -217,11 +222,14 @@ async function fixture() {
     assert.equal(res.status, 200);
     return (await res.json() as { data: { sessions: { id: string; machine: string }[] } }).data.sessions.map(s => `${s.machine}/${s.id}`).sort();
   };
-  return { dir, call, listed, principalsByKey, calls, upgrades, upgrade, prompts, cleanup: async () => {
+  const cleanup = async () => {
     await new Promise<void>(resolve => { edge.closeAllConnections(); edge.close(() => resolve()); });
     await Promise.all(daemons.map(d => new Promise<void>(resolve => { d.closeAllConnections(); d.close(() => resolve()); })));
     rmSync(dir, { recursive: true, force: true });
-  } };
+  };
+  return { dir, call, listed, principalsByKey, calls, upgrades, upgrade, prompts, cleanup,
+    replaceChildAfterNextSnapshot: () => { replaceChildAfterSnapshot = true; },
+  };
 }
 
 test("viewer sees the selected sessions and their dispatch descendants, and nothing else of the owner", async () => {
@@ -238,6 +246,23 @@ test("viewer sees the selected sessions and their dispatch descendants, and noth
     // host-b is outside the viewer's machine scope even though its session is selected.
     const board = await (await f.call("viewer-b", "/api/board")).json() as { data: { board: { records: { session_id: string }[] } } };
     assert.deepEqual(board.data.board.records.map(r => r.session_id).sort(), ["child", "own", "resident"]);
+    const filtered = await (await f.call("viewer-b", "/api/board?root=child")).json() as { data: { board: { records: { session_id: string }[] } } };
+    assert.deepEqual(filtered.data.board.records.map(r => r.session_id), ["child"]);
+    const hidden = await (await f.call("viewer-b", "/api/board?root=unselected")).json() as { data: { board: { records: { session_id: string }[] } } };
+    assert.deepEqual(hidden.data.board.records, []);
+  } finally { await f.cleanup(); }
+});
+
+test("attachment admission refuses a replacement incarnation outside the viewer grant", async () => {
+  const f = await fixture();
+  try {
+    await f.listed("viewer-b");
+    f.replaceChildAfterNextSnapshot();
+    const response = await f.call("viewer-b", "/api/sessions/host-a/child/attachments?filename=note.txt", {
+      method: "POST", headers: { "content-type": "text/plain" }, body: "synthetic",
+    });
+    assert.equal(response.status, 404);
+    assert.equal(f.calls.some(call => call.startsWith("host-a POST /sessions/child/attachments")), false);
   } finally { await f.cleanup(); }
 });
 

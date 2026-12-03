@@ -5,7 +5,7 @@ import { sharedOutboxClient, useSharedOutbox, usesSharedOutbox } from "./sharedO
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ClipboardEvent, DragEvent } from "react";
 import { conversationOutbox, useConversationOutbox } from "./conversationOutbox.ts";
-import { uploadAttachment, fetchSavedDrafts, fetchSavedDraftText, discardSavedDraft, submitSessionPrompt } from "./api.ts";
+import { uploadAttachment, fetchSavedDrafts, fetchSavedDraftText, discardSavedDraft, submitGuardedSessionPrompt } from "./api.ts";
 import type { SavedDraft } from "@agent-console/shared";
 import { ConversationAttachIcon, ConversationMicIcon, ConversationSendIcon } from "./icons.tsx";
 import { shellQuotePathForTerminal } from "./shellQuote.ts";
@@ -351,10 +351,9 @@ export function ConversationComposer({ session, machineReachable, replyDrafts, m
     updateReply({ sending: true, error: "" });
     try {
       if (guardedReply && incarnation) {
-        const result = await submitSessionPrompt(session.machine, session.id, {
+        const result = await submitGuardedSessionPrompt(session.machine, session.id, {
           text: prompt,
           expected_session_incarnation: incarnation,
-          require_idle: true,
         });
         if (!result.ok) {
           updateReply({
@@ -459,7 +458,7 @@ export function ConversationComposer({ session, machineReachable, replyDrafts, m
           updateReply({ outcomeUnknown: false, error: "" });
         }}>I checked the session</button> : null}
       </div>
-      <SpeechComposer machine={session.machine} id={session.id} sessionIncarnation={draftIncarnation ?? session.session_incarnation ?? ""}
+      <SpeechComposer machine={session.machine} id={session.id} agent={session.agent} sessionIncarnation={draftIncarnation ?? session.session_incarnation ?? ""}
         targetLabel={sessionLabel(session)} showTrigger={false} openRequestToken={voiceToken}
         onBeforeOpen={() => {}} onOpenChange={onVoiceOpenChange}
         onTranscript={(text) => {

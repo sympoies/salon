@@ -6,10 +6,11 @@ import { createRoot } from "react-dom/client";
 import type { Plugin } from "vite";
 import { createUiSsrHarness } from "./support/ssr.ts";
 import { makeSession } from "./support/fixtures.ts";
+import { jsonResponse, restoreFetch, setFetchMock } from "./fetchHelper.ts";
 
 const SESSIONS = Array.from({ length: 8 }, (_, index) => makeSession({ id: `s${index + 1}`, machine: "fixture", title: `Work ${index + 1}` }));
 
-const boundary: Plugin = {
+const shortcutBoundary = (sessions: typeof SESSIONS, mockHttp: boolean): Plugin => ({
   name: "mac-shortcut-boundaries", enforce: "pre",
   resolveId(id, importer) {
     if (importer?.includes("/src/") && id.endsWith("TerminalPane.tsx")) return "\0mac-shortcut-terminal";
@@ -18,19 +19,23 @@ const boundary: Plugin = {
     if (id === "\0mac-shortcut-terminal") return `import React from "react"; export function TerminalPane(){return React.createElement("div",{className:"terminal-pane"});}`;
   },
   transform(code, id) {
+    if (mockHttp && id.endsWith("/src/runtime.ts")) {
+      return code.replace("export async function appFetch(", "export async function originalAppFetch(")
+        + "\nexport const appFetch = (path, init) => fetch(path, init);";
+    }
     if (!id.endsWith("/src/api.ts")) return;
     for (const name of ["listSessions", "usage", "fetchLayoutOrder", "listAccounts"])
       code = code.replace(`export async function ${name}(`, `export async function original${name}(`);
     return `${code}
-      export const listSessions = async () => ({ok:true,sessions:${JSON.stringify(SESSIONS)},machines:[{name:"fixture",ok:true}]});
+      export const listSessions = async () => ({ok:true,sessions:${JSON.stringify(sessions)},machines:[{name:"fixture",ok:true}]});
       export const usage = async () => ({providers:[],reachable:false});
       export const fetchLayoutOrder = async () => ({order:[],revision:null,reachable:false,conflict:false});
       export const listAccounts = async () => ({accounts:[]});
     `;
   },
-};
+});
 
-async function mountDashboard(macTauri = true) {
+async function mountDashboard(macTauri = true, sessions = SESSIONS, mockHttp = false) {
   const window = new Window({ url: "http://localhost" });
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
   if (macTauri) Object.assign(window, { __TAURI_INTERNALS__: {} });
@@ -45,7 +50,7 @@ async function mountDashboard(macTauri = true) {
   const container = window.document.createElement("div");
   window.document.body.append(container);
   const root = createRoot(container);
-  const ssr = createUiSsrHarness([boundary]);
+  const ssr = createUiSsrHarness([shortcutBoundary(sessions, mockHttp)]);
   const { Dashboard } = await ssr.loadModule<typeof import("../src/Dashboard.tsx")>("/src/Dashboard.tsx");
   await act(async () => root.render(createElement(Dashboard, {
     active: true, machines: ["fixture"], enabledMachines: ["fixture"], machineColors: {}, defaultAutoResume: false,
@@ -189,4 +194,96 @@ test("Command-I closes the Voice prompt from inside it", async () => {
     await h.press({ key: "i", code: "KeyI" }, has(h, '[aria-label="Voice prompt"] button')!);
     await h.settle(() => has(h, '[aria-label="Voice prompt"]') === null, "Command-I did not close the prompt");
   } finally { await h.close(); }
+});
+
+test("Command-I submits a fenced idle-guarded voice prompt to a working Agy session", async () => {
+  const now = new Date().toISOString();
+  const sessions = SESSIONS.map((session, index) => index !== 1 ? session : {
+    ...session,
+    agent: "agy",
+    turn_state: {
+      schema_version: "agent-session.turn-state.v1",
+      phase: "working",
+      phase_changed_at: now,
+      revision: 1,
+      source: { kind: "runtime", provider: "agy", confidence: "authoritative" },
+      current_turn: { started_at: now },
+    } as const,
+  });
+  const requests: unknown[] = [];
+  setFetchMock((path, init) => {
+    if (path === "/api/speech/providers") {
+      return jsonResponse({ ok: true, data: { providers: [
+        { id: "speech", label: "Example speech service", max_duration_seconds: 90, max_bytes: 1000 },
+      ] } });
+    }
+    if (path === "/api/speech/speech/transcriptions") {
+      return jsonResponse({ ok: true, data: { text: "Voice transcript", language: "English", provider: "speech" } });
+    }
+    if (path === "/api/sessions/fixture/s2/prompt/v2") {
+      const body = JSON.parse(String(init?.body));
+      requests.push(body);
+      return body.require_idle === true
+        ? jsonResponse({ ok: false, error: { code: "busy", message: "The session is busy." } }, { status: 409 })
+        : jsonResponse({ ok: true, data: { submitted: true, session_incarnation: sessions[1]!.session_incarnation } });
+    }
+    return jsonResponse({ ok: false }, { status: 404 });
+  });
+  const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const recorderDescriptor = Object.getOwnPropertyDescriptor(globalThis, "MediaRecorder");
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      userAgent: "Mozilla/5.0 (Macintosh)",
+      mediaDevices: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) },
+    },
+  });
+  Object.defineProperty(globalThis, "MediaRecorder", {
+    configurable: true,
+    value: class {
+      static isTypeSupported() { return true; }
+      state = "inactive";
+      mimeType = "audio/webm";
+      ondataavailable?: (event: { data: Blob }) => void;
+      onstop?: () => void;
+      start() { this.state = "recording"; }
+      stop() {
+        this.state = "inactive";
+        this.ondataavailable?.({ data: new Blob(["sample audio"], { type: "audio/webm" }) });
+        this.onstop?.();
+      }
+    },
+  });
+  let h: Awaited<ReturnType<typeof mountDashboard>> | undefined;
+  try {
+    h = await mountDashboard(true, sessions, true);
+    const mounted = h;
+    const voice = () => has(mounted, '[role="dialog"][aria-label="Voice prompt"]');
+    const click = async (label: string) => {
+      const button = () => [...(voice()?.querySelectorAll("button") ?? [])]
+        .find(candidate => candidate.textContent === label && !candidate.disabled);
+      await mounted.settle(() => Boolean(button()), `Voice action "${label}" was not available`);
+      await act(async () => button()!.click());
+    };
+    await mounted.press({ key: "2", code: "Digit2" });
+    await mounted.settle(() => /s2$/.test(mounted.focusedSlot() ?? ""), "Agy session was not focused");
+    await mounted.press({ key: "i", code: "KeyI" });
+    await click("Record");
+    await click("Stop recording");
+    await click("Send");
+    assert.deepEqual(requests, [{
+      text: "🎙️ Voice transcript",
+      expected_session_incarnation: sessions[1]!.session_incarnation,
+      require_idle: true,
+    }], "the voice shortcut must require idle on the fenced request");
+    assert.match(voice()?.querySelector('[role="alert"]')?.textContent ?? "", /session is busy/i);
+    assert.equal(voice()?.querySelector("textarea")?.value, "Voice transcript");
+  } finally {
+    await h?.close();
+    if (navigatorDescriptor) Object.defineProperty(globalThis, "navigator", navigatorDescriptor);
+    else Reflect.deleteProperty(globalThis, "navigator");
+    if (recorderDescriptor) Object.defineProperty(globalThis, "MediaRecorder", recorderDescriptor);
+    else Reflect.deleteProperty(globalThis, "MediaRecorder");
+    restoreFetch();
+  }
 });

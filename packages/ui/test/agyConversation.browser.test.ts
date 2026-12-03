@@ -52,6 +52,7 @@ const fixture = `
     });
     if (init?.method === "POST") window.fixtureRequests.push({ path, body: JSON.parse(init.body) });
     if (path === "/api/sessions/fixture/sample/prompt/v2") {
+      if (window.loseReply) throw new TypeError("Connection lost");
       if (window.refuseReply) return json({
         ok: false, error: { code: "session-incarnation-conflict", message: "The session changed. Refresh before sending a reply." },
       }, 409);
@@ -76,9 +77,9 @@ const fixture = `
 
   listSessions().then(({ sessions: [selected] }) => {
     const root = createRoot(document.querySelector("#root"));
-    window.showConversation = () => root.render(<>
+    window.showConversation = (incarnation = selected.session_incarnation) => root.render(<>
       <AgentBadge agent={selected.agent} />
-      <SessionConversationPane session={selected} machineReachable />
+      <SessionConversationPane session={{ ...selected, session_incarnation: incarnation }} machineReachable />
     </>);
     window.showTerminal = mode => {
       const session = mode === "read" ? selected : { ...selected, terminal_input: undefined };
@@ -137,14 +138,18 @@ test("agy conversation and the advertised read-only pane use the normal session 
   assert.match(await textOf(".history-working"), /Working/);
   assert.equal(await page.evaluate('!!document.querySelector(\'button[aria-label="Approve"],button[aria-label="Deny"]\')'), false);
 
-  await page.evaluate(`(() => {
-    window.refuseReply = true;
-    const input = document.querySelector('[aria-label="Reply to session"]');
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input, "A follow-up");
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-    input.focus();
-  })()`);
-  await wait('document.querySelector(\'[aria-label="Send reply"]\')');
+  assert.equal(await page.evaluate('!!document.querySelector(\'[aria-label="Attach files"], .conversation-file-input\')'), false);
+  const writeReply = async (reply: string) => {
+    await page.evaluate(`(() => {
+      const input = document.querySelector('[aria-label="Reply to session"]');
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input, ${JSON.stringify(reply)});
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.focus();
+    })()`);
+    await wait('document.querySelector(\'[aria-label="Send reply"]\')');
+  };
+  await page.evaluate("window.refuseReply = true");
+  await writeReply("A follow-up");
   await page.pressEnter();
   await wait('document.querySelector(".conversation-composer [role=alert]")');
   assert.match(await textOf(".conversation-composer [role=alert]"), /session changed/i);
@@ -160,6 +165,29 @@ test("agy conversation and the advertised read-only pane use the normal session 
   await wait('document.querySelector(\'[aria-label="Reply to session"]\').value === ""');
   assert.deepEqual(await page.evaluate("window.fixtureRequests"), [guardedRequest, guardedRequest]);
 
+  await writeReply("Draft for the original incarnation");
+  await page.evaluate('window.showConversation("runtime-2")');
+  await wait('document.querySelector(".conversation-hint")?.textContent.includes("This session restarted")');
+  assert.equal(await page.evaluate('document.querySelector(\'[aria-label="Send reply"]\').disabled'), true);
+  await page.pressEnter();
+  assert.deepEqual(await page.evaluate("window.fixtureRequests"), [guardedRequest, guardedRequest]);
+  await page.evaluate('[...document.querySelectorAll("button")].find(button => button.textContent === "Discard draft").click()');
+  await wait('document.querySelector(\'[aria-label="Reply to session"]\').value === ""');
+
+  await page.evaluate("window.loseReply = true");
+  await writeReply("Reply with a lost response");
+  await page.pressEnter();
+  await wait('document.querySelector(".conversation-composer [role=alert]")?.textContent.includes("may have been sent")');
+  assert.equal(await page.evaluate('document.querySelector(\'[aria-label="Reply to session"]\').value'), "Reply with a lost response");
+  assert.equal(await page.evaluate('document.querySelector(\'[aria-label="Send reply"]\').disabled'), true);
+  const lostRequest = {
+    path: guardedRequest.path,
+    body: { text: "Reply with a lost response", expected_session_incarnation: "runtime-2", require_idle: true },
+  };
+  await page.evaluate('window.loseReply = false; window.showConversation("runtime-2")');
+  await page.pressEnter();
+  assert.deepEqual(await page.evaluate("window.fixtureRequests"), [guardedRequest, guardedRequest, lostRequest]);
+
   await page.setViewport(390, 800, 1, true);
   await page.evaluate('window.showTerminal("read")');
   await wait('document.querySelector(".xterm-rows")?.textContent.includes("Attach fixture status")');
@@ -174,7 +202,7 @@ test("agy conversation and the advertised read-only pane use the normal session 
   })()`);
   await page.pressEnter();
   assert.deepEqual(await page.evaluate("window.fixtureFrames.filter(({frame}) => frame.text || frame.key)"), []);
-  assert.deepEqual(await page.evaluate("window.fixtureRequests"), [guardedRequest, guardedRequest]);
+  assert.deepEqual(await page.evaluate("window.fixtureRequests"), [guardedRequest, guardedRequest, lostRequest]);
 
   await page.evaluate('window.showTerminal("write")');
   await wait('document.querySelector(".with-key-bar .xterm-helper-textarea")');

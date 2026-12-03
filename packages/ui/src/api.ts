@@ -1832,6 +1832,21 @@ export async function submitSessionPrompt(
   }
 }
 
+/** Guarded replies always carry the runtime fence and require idle at the daemon. */
+export function submitGuardedSessionPrompt(
+  machine: string, id: string, body: SubmitSessionPromptBody, signal?: AbortSignal,
+): Promise<SubmitSessionPromptResult> {
+  const incarnation = body.expected_session_incarnation;
+  if (!incarnation?.trim()) {
+    return Promise.resolve({ ok: false, error: "This session cannot confirm a safe reply target." });
+  }
+  return submitSessionPrompt(machine, id, {
+    text: body.text,
+    expected_session_incarnation: incarnation,
+    require_idle: true,
+  }, signal);
+}
+
 export async function lookupSessionPromptReceipt(machine: string, id: string, requestId: string, incarnation: string): Promise<ApiResult & {readonly receipt?: PromptReceipt; readonly notFound?: boolean}> {
   try {
     const response = await req(`/api/sessions/${encodeURIComponent(machine)}/${encodeURIComponent(id)}/prompt/v2/receipts/${encodeURIComponent(requestId)}?expected_session_incarnation=${encodeURIComponent(incarnation)}`);

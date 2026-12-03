@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
+import { isGuardedReplyProvider } from "@agent-console/shared/api";
 import type { SpeechProviderSummary } from "@agent-console/shared/speech";
-import { getSpeechEngines, getSpeechProviders, submitSessionPrompt, transcribeSpeechAudio } from "./api.ts";
+import { getSpeechEngines, getSpeechProviders, submitGuardedSessionPrompt, submitSessionPrompt, transcribeSpeechAudio } from "./api.ts";
 import { Modal } from "./Modal.tsx";
 import { useShortcutClose } from "./useShortcutClose.ts";
 import { isAndroidTauri } from "./runtime.ts";
@@ -24,9 +25,10 @@ function recordingMimeType(): string | undefined {
     .find((type) => MediaRecorder.isTypeSupported(type));
 }
 
-export function SpeechComposer({ machine, id, sessionIncarnation, onBeforeOpen, openRequestToken = 0, showTrigger = true, targetLabel, onTranscript, onSendTranscript, onOpenChange }: {
+export function SpeechComposer({ machine, id, agent, sessionIncarnation, onBeforeOpen, openRequestToken = 0, showTrigger = true, targetLabel, onTranscript, onSendTranscript, onOpenChange }: {
   readonly machine: string;
   readonly id: string;
+  readonly agent: string | undefined;
   readonly sessionIncarnation: string;
   readonly onBeforeOpen: () => void;
   readonly openRequestToken?: number;
@@ -38,6 +40,10 @@ export function SpeechComposer({ machine, id, sessionIncarnation, onBeforeOpen, 
   readonly onSendTranscript?: (text: string, expectedSessionIncarnation: string) => Promise<boolean>;
   readonly onOpenChange?: (open: boolean) => void;
 }) {
+  const guardedReply = isGuardedReplyProvider(agent);
+  const unknownOutcome = guardedReply
+    ? "The reply may have been sent. Check the conversation before trying again."
+    : UNKNOWN_PROMPT_OUTCOME;
   const [open, setOpen] = useState(false);
   const [providers, setProviders] = useState<readonly SpeechProviderSummary[]>([]);
   const [loadingProviders, setLoadingProviders] = useState(false);
@@ -271,7 +277,9 @@ export function SpeechComposer({ machine, id, sessionIncarnation, onBeforeOpen, 
         else {
           setReplyRetained(true);
           setPhase("review");
-          setError("Reply was not sent. The transcript remains in your reply draft.");
+          setError(guardedReply
+            ? "The transcript remains in your reply draft. Check the conversation for delivery status."
+            : "Reply was not sent. The transcript remains in your reply draft.");
         }
       } catch (cause) {
         if (generation.current !== currentGeneration) return;
@@ -288,14 +296,15 @@ export function SpeechComposer({ machine, id, sessionIncarnation, onBeforeOpen, 
     setPhase("sending");
     setError("");
     try {
-      const result = await submitSessionPrompt(machine, id, {
+      const submit = guardedReply ? submitGuardedSessionPrompt : submitSessionPrompt;
+      const result = await submit(machine, id, {
         text: plainVoiceOnlyMessage(quoteVoiceTranscript(edited, label)),
         expected_session_incarnation: draftIncarnation.current,
       });
       if (generation.current !== currentGeneration) return;
       if (!result.ok) {
         setError(result.outcomeUnknown
-          ? UNKNOWN_PROMPT_OUTCOME
+          ? unknownOutcome
           : result.error ?? "The prompt was not sent.");
         setPhase("review");
         return;
@@ -307,7 +316,7 @@ export function SpeechComposer({ machine, id, sessionIncarnation, onBeforeOpen, 
     } catch {
       if (generation.current !== currentGeneration) return;
       setPhase("review");
-      setError(UNKNOWN_PROMPT_OUTCOME);
+      setError(unknownOutcome);
     }
   };
 

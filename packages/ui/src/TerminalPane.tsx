@@ -951,7 +951,7 @@ export function TerminalPane({
               </nav>
             ) : null}
             <nav className="key-bar" aria-label="Special keys">
-              {sessionIncarnation ? <SpeechComposer machine={machine} id={id} sessionIncarnation={sessionIncarnation} onBeforeOpen={blurTerminal} /> : null}
+              {sessionIncarnation ? <SpeechComposer machine={machine} id={id} agent={agent} sessionIncarnation={sessionIncarnation} onBeforeOpen={blurTerminal} /> : null}
               {agent !== "shell" ? <button
                 type="button"
                 className="control-key key upload-key"
