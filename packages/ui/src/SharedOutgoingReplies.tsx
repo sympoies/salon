@@ -34,6 +34,8 @@ function refusalReason(item: SharedOutboxItem): string {
       return "The session's current provider does not support replies.";
     case "structured-prompt-unavailable":
       return STRUCTURED_PROMPT_UNAVAILABLE_MESSAGE;
+    case "outbox-reply-stale":
+      return "This reply waited too long to be sent automatically. Retry to send it now.";
     case "structured-prompt-unsupported":
       return "This session cannot receive queued replies.";
     case "keyed-prompt-unsupported":

@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import type { MachineConfig, PrincipalConfig } from "../src/config.ts";
 import { OutboxStore } from "../src/outboxStore.ts";
 import { outboxCredentialGeneration, SharedOutboxDispatcher } from "../src/sharedOutbox.ts";
@@ -55,7 +56,15 @@ async function fixture(t: TestContext, structuredPrompts: boolean) {
   return { daemon, get store() { return current.store; }, get dispatcher() { return current.dispatcher; },
     admit: (id: string, text: string) => current.store.admit(target, id, text, generation),
     state: (id: string) => current.store.get(target, id)!.state,
-    restart() { close(); current = open(); } };
+    restart(prepare?: (db: DatabaseSync) => void) {
+      close();
+      if (prepare) { const db = new DatabaseSync(join(directory, "state.sqlite")); prepare(db); db.close(); }
+      current = open();
+    },
+    retry(id: string) {
+      current.store.actOnRefused(target, id, { operation: "retry_refused", base_revision: current.store.get(target, id)!.revision,
+        expected_session_incarnation: target.incarnation }, generation);
+    } };
 }
 
 test("a session without the idle-boundary capability gets each reply once, in order, on the ungated path", async t => {
@@ -104,4 +113,51 @@ test("a session once seen with the capability is never sent ungated, also after 
   await f.dispatcher.tick();
   assert.deepEqual(f.daemon.posts, []);
   assert.equal(f.state("first"), "queued");
+});
+
+const SIX_MINUTES = 6 * 60_000;
+const age = (db: DatabaseSync) => db.prepare("UPDATE outbox_items SET intent_json=json_set(intent_json,'$.created_at',?)")
+  .run(Date.now() - SIX_MINUTES);
+
+test("a reply that waited over five minutes is refused as stale, not sent ungated, until an explicit retry", async t => {
+  const f = await fixture(t, true);
+  f.admit("first", "First reply");
+  f.restart(age);
+  await f.dispatcher.tick();
+  await f.dispatcher.tick();
+  assert.deepEqual(f.daemon.posts, []);
+  assert.equal(f.state("first"), "refused");
+  assert.equal(f.store.get(target, "first")!.error_code, "outbox-reply-stale");
+  f.retry("first");
+  await f.dispatcher.tick();
+  assert.deepEqual(f.daemon.delivered, ["First reply"]);
+});
+
+/** The previous build had neither the capability memory nor the retry time. */
+const previousBuild = (db: DatabaseSync) => {
+  db.exec("DROP TABLE IF EXISTS outbox_gateable_sessions");
+  const columns = db.prepare("PRAGMA table_info(outbox_items)").all() as { name: string }[];
+  if (columns.some(column => column.name === "retried_at")) db.exec("ALTER TABLE outbox_items DROP COLUMN retried_at");
+};
+
+test("a reply left queued by the previous build is not delivered after the upgrade", async t => {
+  const f = await fixture(t, true);
+  f.admit("backlog", "Old reply");
+  f.restart(db => { age(db); previousBuild(db); });
+  await f.dispatcher.tick();
+  assert.deepEqual(f.daemon.posts, []);
+  assert.equal(f.store.get(target, "backlog")!.error_code, "outbox-reply-stale");
+});
+
+test("an upgrade remembers sessions that earlier attempts show were gateable", async t => {
+  const f = await fixture(t, true);
+  f.admit("earlier", "Earlier reply");
+  const attempt = f.store.claim(f.store.candidate(target)!, crypto.randomUUID())!;
+  f.store.settle(attempt, { request_id: attempt.item.request_id, session_id: target.sessionId,
+    session_incarnation: target.incarnation, outcome: "submitted", code: null, delivery_kind: "idle_boundary" });
+  f.admit("next", "Next reply");
+  f.restart(previousBuild);
+  await f.dispatcher.tick();
+  assert.deepEqual(f.daemon.posts, []);
+  assert.equal(f.state("next"), "queued");
 });

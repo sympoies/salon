@@ -63,6 +63,9 @@ function idleBoundary(session: Record<string, unknown>): string | null {
  */
 const hasInnerNewline = (text: string) => /[\r\n]/.test(text.replace(/[\r\n]+$/, ""));
 
+/** Older than this, a reply is never sent without the idle gate unless the owner retries it. */
+const UNGATED_MAX_WAIT_MS = 5 * 60_000;
+
 // Cleanup of old rows is spread over rounds so it can never occupy the event loop.
 const SWEEP_EVERY_ROUNDS = 15;
 const SWEEP_TARGETS = 32;
@@ -179,6 +182,10 @@ export class SharedOutboxDispatcher {
         const gateable = store.wasGateable(target);
         const boundary = idleBoundary(session);
         if (gateable && !boundary) continue;
+        // Without a gate an old reply, possibly already re-sent by hand, would go out at once.
+        if (!gateable && Date.now() - store.waitingSince(candidate) > UNGATED_MAX_WAIT_MS) {
+          store.refuse(candidate, "outbox-reply-stale"); continue;
+        }
         // Claude has no gated path for multi-line text. Send it only while a boundary is
         // observed, and record it so one idle period releases one reply.
         const observedIdleOnly = !gateable || (provider === "claude" && hasInnerNewline(candidate.item.text));

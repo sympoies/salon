@@ -163,10 +163,6 @@ export class OutboxStore {
           machine TEXT NOT NULL, session_id TEXT NOT NULL, incarnation TEXT NOT NULL,
           operation_id TEXT NOT NULL, PRIMARY KEY(machine,session_id,incarnation)
         ) STRICT;
-        CREATE TABLE IF NOT EXISTS outbox_gateable_sessions (
-          machine TEXT NOT NULL, session_id TEXT NOT NULL, incarnation TEXT NOT NULL,
-          PRIMARY KEY(machine,session_id,incarnation)
-        ) STRICT;
         CREATE TABLE IF NOT EXISTS outbox_lifecycle (
           machine TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY(machine,session_id)
         ) STRICT;
@@ -298,6 +294,19 @@ export class OutboxStore {
         }
         if (!attempts.some(column => column.name === "observed_idle_only")) {
           this.#db.exec("ALTER TABLE outbox_attempts ADD COLUMN observed_idle_only INTEGER NOT NULL DEFAULT 0");
+        }
+        if (!columns.some(column => column.name === "retried_at")) {
+          this.#db.exec("ALTER TABLE outbox_items ADD COLUMN retried_at INTEGER NOT NULL DEFAULT 0");
+        }
+        if (!this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE name='outbox_gateable_sessions'").get()) {
+          // An earlier attempt that carried an idle boundary proves its session was gateable.
+          this.#db.exec(`CREATE TABLE outbox_gateable_sessions (
+              machine TEXT NOT NULL, session_id TEXT NOT NULL, incarnation TEXT NOT NULL,
+              PRIMARY KEY(machine,session_id,incarnation)
+            ) STRICT;
+            INSERT OR IGNORE INTO outbox_gateable_sessions SELECT json_extract(targets.target,'$.machine'),
+              json_extract(targets.target,'$.sessionId'),json_extract(targets.target,'$.incarnation')
+              FROM outbox_attempts AS attempts JOIN outbox_targets AS targets USING(scope) WHERE attempts.idle_boundary IS NOT NULL`);
         }
         // Dispatch rounds find unsettled work through these indexes; settled history is never scanned.
         this.#db.exec(`CREATE INDEX IF NOT EXISTS outbox_items_state ON outbox_items(json_extract(intent_json,'$.state'),scope);
@@ -664,8 +673,8 @@ export class OutboxStore {
       }
       if (!credentialGeneration) throw new OutboxError("outbox-authorization-changed", 403);
       if (this.#lifecycleBlocked(target)) throw new OutboxError("outbox-lifecycle-pending", 409);
-      this.#db.prepare("UPDATE outbox_items SET credential_generation=?,device_id=?,queue_eligible=1,compaction_retry_until=0 WHERE scope=? AND id=?")
-        .run(credentialGeneration, deviceId, key(target), id);
+      this.#db.prepare("UPDATE outbox_items SET credential_generation=?,device_id=?,queue_eligible=1,compaction_retry_until=0,retried_at=? WHERE scope=? AND id=?")
+        .run(credentialGeneration, deviceId, Date.now(), key(target), id);
       // Prior attempt receipts remain in outbox_attempts. Claim allocates a new
       // request ID; replaying this action with its old revision cannot resend.
       return this.#write(target, { ...current, state: "queued", request_id: null, receipt: null, error_code: null, edit_hold: null });
@@ -806,6 +815,12 @@ export class OutboxStore {
       .get(row.scope, row.id) as { admission: string } | undefined;
     return { target, item: value, credentialGeneration: row.credential_generation, deviceId: row.device_id, idleBoundary: null, observedIdleOnly: false,
       ...(extension && { extensionGrant: (JSON.parse(extension.admission) as ExtensionOutboxInput).grant }) };
+  }
+  /** When this reply was admitted, or last explicitly retried. */
+  waitingSince(attempt: OutboxAttempt): number {
+    const row = this.#db.prepare("SELECT retried_at FROM outbox_items WHERE scope=? AND id=?")
+      .get(key(attempt.target), attempt.item.id) as { retried_at: number } | undefined;
+    return row?.retried_at || attempt.item.created_at;
   }
   claim(candidate: OutboxAttempt, boundary: string | null, now?: number, observedIdleOnly = false): (OutboxAttempt & { readonly submitDeadlineAt: number }) | undefined {
     return this.#transaction(() => {

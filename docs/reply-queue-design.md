@@ -147,6 +147,11 @@ sent once with `require_idle: false` and no boundary, so nothing paces them to
 idle periods. The daemon delivers each reply or refuses it. A
 `structured-prompt-unsupported` refusal stays visible with Edit and Discard.
 
+Such a send goes out only within 5 minutes of admission or of the last explicit
+Retry. An older reply is refused as stale, so a backlog from before an upgrade
+is not delivered on its own. The upgrade also records every session whose
+earlier attempts carried an idle boundary.
+
 Persist the consumed idle boundary with the claim. After submission, wait for
 its new turn to start and finish before releasing the next Queue item. Do not
 drain several items against the same stale idle snapshot. The runtime readiness
