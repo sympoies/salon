@@ -90,9 +90,9 @@ function adopt(row: SharedClientTarget, snapshot: SharedOutboxSnapshot, newer: b
   const kept = (id: string) => row.admissions.some(item => item.id === id) || Boolean(missing?.some(item => item.id === id));
   return { ...row, snapshot, missing,
     localIntentIds: newer
-      ? row.localIntentIds!.filter(id => row.admissions.some(item => item.id === id) || snapshot.items.some(item => item.id === id)) : row.localIntentIds,
+      ? row.localIntentIds!.filter(id => kept(id) || snapshot.items.some(item => item.id === id)) : row.localIntentIds,
     unattributedIntentIds: newer
-      ? row.unattributedIntentIds!.filter(id => snapshot.items.some(item => item.id === id)) : row.unattributedIntentIds,
+      ? row.unattributedIntentIds!.filter(id => kept(id) || snapshot.items.some(item => item.id === id)) : row.unattributedIntentIds,
     admissions: row.admissions.filter(admission => !snapshot.items.some(item => item.id === admission.id)),
     attachments: newer
       ? Object.fromEntries(Object.entries(row.attachments ?? {}).filter(([id]) =>
@@ -365,8 +365,10 @@ export class SharedOutboxClient {
   private async acceptSnapshot(target: SharedOutboxTarget, snapshot: SharedOutboxSnapshot) {
     // PUT can acknowledge an item before the local snapshot revision advances.
     // An equal-revision delayed read cannot revoke that known ownership.
-    return this.update(target, row => snapshot.revision < row.snapshot.revision ? row
+    const row = await this.update(target, row => snapshot.revision < row.snapshot.revision ? row
       : adopt(row, snapshot, snapshot.revision > row.snapshot.revision));
+    if (snapshot.revision >= row.snapshot.revision) this.behind.delete(this.key(target));
+    return row;
   }
   /**
    * A second consecutive lower revision means the server's state moved back, for
@@ -377,7 +379,7 @@ export class SharedOutboxClient {
     return this.update(target, row => {
       if (snapshot.revision >= row.snapshot.revision) return adopt(row, snapshot, snapshot.revision > row.snapshot.revision);
       const lost = this.outgoingItems(row).filter(item => (item.state === "queued" || item.state === "sending")
-        && !snapshot.items.some(other => other.id === item.id));
+        && !Object.hasOwn(row.submittedProofs ?? {}, item.id) && !snapshot.items.some(other => other.id === item.id));
       return adopt({ ...row, missing: [...(row.missing ?? []), ...lost] }, snapshot, true);
     });
   }
