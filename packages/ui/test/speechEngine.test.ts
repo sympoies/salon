@@ -66,7 +66,7 @@ function installMedia(window: Window) {
 }
 
 test("the stored engine is sent, a 400 keeps the audio retryable, and a different answering engine is shown", async () => {
-  const { SpeechComposer } = await ssr.loadModule<{ SpeechComposer: ComponentType<{ machine: string; id: string; sessionIncarnation: string; onBeforeOpen: () => void }> }>("/src/SpeechComposer.tsx");
+  const { SpeechComposer } = await ssr.loadModule<{ SpeechComposer: ComponentType<{ machine: string; id: string; agent: string; sessionIncarnation: string; onBeforeOpen: () => void }> }>("/src/SpeechComposer.tsx");
   const { saveSpeechEngine } = await ssr.loadModule<typeof import("../src/speechEngine.ts")>("/src/speechEngine.ts");
   const dom = installDom();
   installMedia(dom.window);
@@ -85,7 +85,7 @@ test("the stored engine is sent, a 400 keeps the audio retryable, and a differen
   });
   try {
     saveSpeechEngine("summit", "gpt-transcribe");
-    await act(async () => dom.root.render(createElement(SpeechComposer, { machine: "mesa", id: "s1", sessionIncarnation: "inc", onBeforeOpen: () => {} })));
+    await act(async () => dom.root.render(createElement(SpeechComposer, { machine: "mesa", id: "s1", agent: "claude", sessionIncarnation: "inc", onBeforeOpen: () => {} })));
     await dom.click("Voice");
     await dom.click("Record");
     const stopButton = () => [...dom.window.document.querySelectorAll("button")].find((b) => b.textContent === "Stop recording");
@@ -154,7 +154,7 @@ const TWO_PROVIDERS = { ok: true, data: { providers: [
 ] } };
 
 test("engine choices are bound to their own provider and retry follows the selected service", async () => {
-  const { SpeechComposer } = await ssr.loadModule<{ SpeechComposer: ComponentType<{ machine: string; id: string; sessionIncarnation: string; onBeforeOpen: () => void }> }>("/src/SpeechComposer.tsx");
+  const { SpeechComposer } = await ssr.loadModule<{ SpeechComposer: ComponentType<{ machine: string; id: string; agent: string; sessionIncarnation: string; onBeforeOpen: () => void }> }>("/src/SpeechComposer.tsx");
   const { SpeechEngineSettings } = await ssr.loadModule<{ SpeechEngineSettings: ComponentType }>("/src/SpeechEngineSettings.tsx");
   const store = await ssr.loadModule<typeof import("../src/speechEngine.ts")>("/src/speechEngine.ts");
   const dom = installDom();
@@ -181,7 +181,7 @@ test("engine choices are bound to their own provider and retry follows the selec
     assert.equal(store.loadSpeechEngine("summit"), "gpt-transcribe");
     assert.equal(dom.window.document.querySelectorAll('select[aria-label^="Speech engine"]').length, 2);
 
-    await act(async () => dom.root.render(createElement(SpeechComposer, { machine: "mesa", id: "s1", sessionIncarnation: "inc", onBeforeOpen: () => {} })));
+    await act(async () => dom.root.render(createElement(SpeechComposer, { machine: "mesa", id: "s1", agent: "claude", sessionIncarnation: "inc", onBeforeOpen: () => {} })));
     await dom.click("Voice");
     await dom.click("Record");
     const stopButton = () => [...dom.window.document.querySelectorAll("button")].find((b) => b.textContent === "Stop recording");
@@ -198,7 +198,7 @@ test("engine choices are bound to their own provider and retry follows the selec
 });
 
 test("a late engine-list reply for an earlier recording cannot change the latest answering-engine note", async () => {
-  const { SpeechComposer } = await ssr.loadModule<{ SpeechComposer: ComponentType<{ machine: string; id: string; sessionIncarnation: string; onBeforeOpen: () => void }> }>("/src/SpeechComposer.tsx");
+  const { SpeechComposer } = await ssr.loadModule<{ SpeechComposer: ComponentType<{ machine: string; id: string; agent: string; sessionIncarnation: string; onBeforeOpen: () => void }> }>("/src/SpeechComposer.tsx");
   const dom = installDom();
   installMedia(dom.window);
   let engineCalls = 0;
@@ -218,7 +218,7 @@ test("a late engine-list reply for an earlier recording cannot change the latest
     throw new Error(`unexpected URL ${url}`);
   });
   try {
-    await act(async () => dom.root.render(createElement(SpeechComposer, { machine: "mesa", id: "s1", sessionIncarnation: "inc", onBeforeOpen: () => {} })));
+    await act(async () => dom.root.render(createElement(SpeechComposer, { machine: "mesa", id: "s1", agent: "claude", sessionIncarnation: "inc", onBeforeOpen: () => {} })));
     await dom.click("Voice");
     await dom.click("Record");
     const stop = async () => act(async () => [...dom.window.document.querySelectorAll("button")].find((b) => b.textContent === "Stop recording")?.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true })));

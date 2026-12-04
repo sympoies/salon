@@ -6,6 +6,7 @@ import {
   request as createHttpRequest,
   type ClientRequest,
   type IncomingMessage,
+  type ServerResponse,
 } from "node:http";
 import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -522,6 +523,7 @@ test("issue 17 and durable-session routes proxy title, workdirs, repo URL, resum
       contentType: Array.isArray(rawType) ? rawType[0] : rawType,
       body,
     });
+    if (mockAttachmentSessionInventory(req, res)) return;
     res.setHeader("content-type", "application/json");
     if (req.method === "PATCH" && req.url === "/sessions/s1") {
       res.end(JSON.stringify({ ok: true, data: { session: { id: "s1", title: "Renamed" } } }));
@@ -629,6 +631,7 @@ test("issue 17 and durable-session routes proxy title, workdirs, repo URL, resum
         ["GET", `/repos/remote-url?cwd=${encodeURIComponent(repoCwd)}`, "Bearer machine-secret"],
         ["POST", "/sessions", "Bearer machine-secret"],
         ["POST", "/sessions/s1/resume", "Bearer machine-secret"],
+        ["GET", "/sessions", "Bearer machine-secret"],
         ["POST", "/sessions/s1/attachments?filename=clip.png", "Bearer machine-secret"],
       ],
     );
@@ -637,13 +640,57 @@ test("issue 17 and durable-session routes proxy title, workdirs, repo URL, resum
       provider_resume_id: "external-claude-id",
       lineage: CONSOLE_ROOT_LINEAGE,
     });
-    assert.equal(seen[5]?.contentType, "image/png");
-    assert.equal(seen[5]?.body.toString(), "png-bytes");
+    assert.equal(seen[6]?.contentType, "image/png");
+    assert.equal(seen[6]?.body.toString(), "png-bytes");
   } finally {
     edge.close();
     daemon.close();
   }
 });
+
+test("attachment uploads refuse a guarded-reply provider before forwarding the body", async () => {
+  const daemonCalls: string[] = [];
+  const daemon = createHttpServer((req, res) => {
+    daemonCalls.push(`${req.method} ${req.url}`);
+    res.setHeader("content-type", "application/json");
+    if (req.method === "GET" && req.url === "/sessions") {
+      res.end(JSON.stringify({ ok: true, data: { sessions: [{ id: "s1", agent: "agy", status: "running" }] } }));
+      return;
+    }
+    req.resume();
+    req.on("end", () => res.end(JSON.stringify({ ok: true, data: { attachment: { bytes: 4 } } })));
+  });
+  const { port: daemonPort } = await listenOnLoopback(daemon);
+  const edge = createEdgeServer({
+    ...config,
+    machines: [{ name: "maple", url: `http://127.0.0.1:${daemonPort}`, token: "machine-secret" }],
+  });
+  const { base: edgeBase } = await listenOnLoopback(edge);
+  try {
+    const cookie = await loginCookie(edgeBase);
+    const response = await fetch(`${edgeBase}/api/sessions/maple/s1/attachments?filename=note.txt`, {
+      method: "POST",
+      headers: { cookie, origin: edgeBase, "content-type": "text/plain" },
+      body: "note",
+    });
+    assert.equal(response.status, 409);
+    assert.deepEqual(await response.json(), {
+      ok: false,
+      error: { code: "attachment-provider-unsupported", message: "This session does not support file attachments." },
+    });
+    assert.deepEqual(daemonCalls, ["GET /sessions"]);
+  } finally {
+    edge.close();
+    daemon.close();
+  }
+});
+
+function mockAttachmentSessionInventory(req: IncomingMessage, res: ServerResponse): boolean {
+  if (req.method !== "GET" || req.url !== "/sessions") return false;
+  res.setHeader("content-type", "application/json");
+  res.end(JSON.stringify({ ok: true, data: { sessions: [{ id: "s1", agent: "codex", status: "running" }] } }));
+  return true;
+}
 
 test("attachment uploads reach the daemon before the client request completes", async () => {
   let markFirstChunk: (() => void) | undefined;
@@ -651,6 +698,7 @@ test("attachment uploads reach the daemon before the client request completes", 
     markFirstChunk = resolve;
   });
   const daemon = createHttpServer((req, res) => {
+    if (mockAttachmentSessionInventory(req, res)) return;
     let body = Buffer.alloc(0);
     req.on("data", (chunk: Buffer) => {
       body = Buffer.concat([body, chunk]);
@@ -718,6 +766,7 @@ test("attachment uploads reject declared and observed bytes above the configured
     markObservedClosed = resolve;
   });
   const daemon = createHttpServer((req, res) => {
+    if (mockAttachmentSessionInventory(req, res)) return;
     daemonRequests += 1;
     req.on("error", () => {});
     if (req.url?.includes("observed.bin")) {
@@ -874,7 +923,8 @@ test("a client-disconnected attachment upload promptly aborts the daemon request
   const daemonClosed = new Promise<void>((resolve) => {
     markDaemonClosed = resolve;
   });
-  const daemon = createHttpServer((req) => {
+  const daemon = createHttpServer((req, res) => {
+    if (mockAttachmentSessionInventory(req, res)) return;
     req.once("data", () => markFirstChunk?.());
     req.once("aborted", () => markDaemonClosed?.());
     req.once("close", () => {
@@ -921,6 +971,7 @@ test("an early daemon attachment rejection aborts the upstream request before cl
     markClientClosed = resolve;
   });
   const daemon = createHttpServer((req, res) => {
+    if (mockAttachmentSessionInventory(req, res)) return;
     req.once("data", () => {
       res.writeHead(413, { "content-type": "application/json" });
       res.end(JSON.stringify({ ok: false, error: { code: "attachment-too-large" } }));
@@ -976,45 +1027,61 @@ test("an early daemon attachment rejection aborts the upstream request before cl
   }
 });
 
-test("a daemon connection failure terminates an attachment upload before client EOF", async () => {
-  const closedDaemon = createHttpServer();
-  const { port: closedPort } = await listenOnLoopback(closedDaemon);
-  await new Promise<void>((resolve, reject) => {
-    closedDaemon.close((error) => error ? reject(error) : resolve());
-  });
-  const edge = createEdgeServer({
-    ...config,
-    machines: [{ name: "maple", url: `http://127.0.0.1:${closedPort}`, token: "machine-secret" }],
-  });
-  const { base: edgeBase } = await listenOnLoopback(edge);
-  let upload: ClientRequest | undefined;
-  try {
-    const cookie = await loginCookie(edgeBase);
-    const response = new Promise<{ status: number; body: string }>((resolve, reject) => {
-      upload = createHttpRequest(
-        `${edgeBase}/api/sessions/maple/s1/attachments?filename=unreachable.mp4`,
-        { method: "POST", headers: { cookie, origin: edgeBase } },
-        (res) => {
-          const chunks: Buffer[] = [];
-          res.on("data", (chunk: Buffer) => chunks.push(chunk));
-          res.on("end", () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }));
-        },
-      );
-      upload.on("error", reject);
+for (const failure of ["connection drop", "timeout", "missing provider"] as const) {
+  test(`an attachment provider lookup ${failure} returns typed 503 before client EOF`, async () => {
+    const daemonCalls: string[] = [];
+    const daemon = createHttpServer((req, res) => {
+      daemonCalls.push(`${req.method} ${req.url}`);
+      if (failure === "connection drop") req.socket.destroy();
+      if (failure === "missing provider") {
+        res.setHeader("content-type", "application/json");
+        res.end(JSON.stringify({ ok: true, data: { sessions: [{ id: "s1", status: "running" }] } }));
+      }
     });
-    upload.write("first chunk");
-    const result = await Promise.race([
-      response,
-      new Promise<never>((_, reject) => {
-        setTimeout(() => reject(new Error("edge did not terminate upload after daemon connection failure")), 500);
-      }),
-    ]);
-    assert.equal(result.status, 500, result.body);
-  } finally {
-    upload?.destroy();
-    edge.close();
-  }
-});
+    const { port: daemonPort } = await listenOnLoopback(daemon);
+    const edge = createEdgeServer({
+      ...config,
+      machines: [{ name: "maple", url: `http://127.0.0.1:${daemonPort}`, token: "machine-secret" }],
+    }, { attachmentUploadTimeoutMs: 100 });
+    const { base: edgeBase } = await listenOnLoopback(edge);
+    let upload: ClientRequest | undefined;
+    try {
+      const cookie = await loginCookie(edgeBase);
+      const response = new Promise<{ status: number; body: string }>((resolve, reject) => {
+        upload = createHttpRequest(
+          `${edgeBase}/api/sessions/maple/s1/attachments?filename=unreachable.mp4`,
+          { method: "POST", headers: { cookie, origin: edgeBase } },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on("data", (chunk: Buffer) => chunks.push(chunk));
+            res.on("end", () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }));
+          },
+        );
+        upload.on("error", reject);
+      });
+      upload.write("first chunk");
+      const result = await Promise.race([
+        response,
+        new Promise<never>((_, reject) => {
+          setTimeout(() => reject(new Error("edge did not terminate upload after the lookup failed")), 500);
+        }),
+      ]);
+      assert.equal(result.status, 503, result.body);
+      assert.deepEqual(JSON.parse(result.body), {
+        ok: false,
+        error: {
+          code: "attachment-target-unavailable",
+          message: "The session provider could not be verified. Try again.",
+        },
+      });
+      assert.deepEqual(daemonCalls, ["GET /sessions"]);
+    } finally {
+      upload?.destroy();
+      edge.close();
+      daemon.close();
+    }
+  });
+}
 
 test("a daemon timeout terminates an attachment upload before client EOF", async () => {
   let markFirstChunk: (() => void) | undefined;
@@ -1025,7 +1092,8 @@ test("a daemon timeout terminates an attachment upload before client EOF", async
   const daemonClosed = new Promise<void>((resolve) => {
     markDaemonClosed = resolve;
   });
-  const daemon = createHttpServer((req) => {
+  const daemon = createHttpServer((req, res) => {
+    if (mockAttachmentSessionInventory(req, res)) return;
     req.once("data", () => markFirstChunk?.());
     req.once("aborted", () => markDaemonClosed?.());
     req.once("close", () => markDaemonClosed?.());

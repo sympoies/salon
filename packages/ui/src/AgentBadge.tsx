@@ -9,6 +9,10 @@ const AGENT_LABELS: Record<string, string> = {
   agy: "Agy",
 };
 
+export function agentProviderLabel(agent: string): string {
+  return Object.hasOwn(AGENT_LABELS, agent) ? AGENT_LABELS[agent]! : "Unknown agent";
+}
+
 function fallbackInitial(agent: string): string {
   return (Object.hasOwn(AGENT_LABELS, agent) ? AGENT_LABELS[agent]! : agent).trim().slice(0, 1).toUpperCase() || "?";
 }
@@ -40,7 +44,7 @@ function AgentIcon({ agent }: AgentBadgeProps) {
 }
 
 export function AgentBadge({ agent, decorative = false }: AgentBadgeProps) {
-  const label = (Object.hasOwn(AGENT_LABELS, agent) ? AGENT_LABELS[agent]! : "Unknown agent").trim() || "Unknown agent";
+  const label = agentProviderLabel(agent);
   const badgeClass = agent === "codex" || agent === "claude" ? agent : "unknown";
 
   if (decorative) {
