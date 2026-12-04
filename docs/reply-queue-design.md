@@ -131,6 +131,10 @@ tries again after a delay that grows to 60 seconds. Other definite refusals expo
 Retry/Discard. The edge reads the session list again after each send, so a prompt
 that opened meanwhile is seen.
 
+The prompt wait is enforced by the daemon for Claude. For native Codex it is best
+effort from the edge's latest listing: a reply that lands while an approval is
+open arrives as input and does not answer it.
+
 An unclaimed reply is sent only within 5 minutes of admission or of the last
 explicit Retry. A reply that met a prompt within those 5 minutes may wait up to 15
 minutes, while the same edge process remembers it. An older reply is refused as
