@@ -135,8 +135,8 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
   }, [client, rows, messages, session.session_incarnation]);
   let count = 0;
   let newestRefused = false;
-  for (const { admissions, items } of visibleRows) {
-    count += admissions.length + items.length;
+  for (const { admissions, items, missing } of visibleRows) {
+    count += admissions.length + items.length + (missing?.length ?? 0);
     if (admissions.length || items.length) newestRefused = items.at(-1)?.state === "refused";
   }
   useLayoutEffect(() => {
@@ -179,6 +179,15 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
         <div className="history-outgoing-body">
           <OutgoingBubble text={item.text} uploadSessionId={session.id} attachments={row.attachments?.[item.id]} />
           {row.current ? <p role="status" className="history-outgoing-status">Uploading</p> : null}
+        </div>
+      </article>)}
+      {row.missing?.map(item => <article key={`missing:${item.id}`} className="history-message is-user history-outgoing-reply" data-status="refused">
+        <div className="history-outgoing-body">
+          <OutgoingBubble uploadSessionId={session.id} text={item.text} attachments={row.attachments?.[item.id]} />
+          <p role="alert" className="history-outgoing-note">Not on the server; it may have been sent.</p>
+          <div className="history-outgoing-actions">
+            <button type="button" className="btn ghost" onClick={() => void client.discardMissing(row.target, item.id)}>Discard</button>
+          </div>
         </div>
       </article>)}
       {row.items.map(item => {
