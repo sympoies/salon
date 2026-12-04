@@ -214,6 +214,8 @@ export class SharedOutboxDispatcher {
           if (!this.#stopped && store.get(target, attempt.item.id)?.error_code === "agent-blocked") this.#notePrompt(target);
         }
       }
+      // Classify replies that expired behind a blocker before releasing it.
+      if (!this.#stopped) store.acknowledgeExpiredBlockers();
     } catch {
       // Persistence/observation failure never acknowledges or retries a claim.
       // Do not log payloads, identities or upstream diagnostics.

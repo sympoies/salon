@@ -216,6 +216,23 @@ continues to expire after ten minutes, as do windows without the opt-in.
 Publication is reserved for the authorized publisher after designated review and merge. The
 checked-in SDK version is `0.1.125`. The publisher creates a GitHub prerelease with `latest=false`.
 
+### Reply queue recovery in the next SDK release
+
+Before upgrading from 0.1.120 or earlier, stop older edge writers and take a
+SQLite-consistent backup including committed WAL data. When the new edge first
+opens a database without queue acknowledgements, it records earlier unconfirmed
+attempts as acknowledged with reason `pre-queue-upgrade`. They stay in history
+as unconfirmed with their original recorded time. The edge sends only eligible
+newer replies.
+
+The edge automatically releases an unconfirmed attempt after ten minutes, on
+its next dispatch check, with reason `unconfirmed-delivery-timeout`. The
+attempt is never sent again automatically. The sender can use **Continue queue**
+to release it sooner. A reply that expires while an earlier attempt still
+blocks the queue is refused with `outbox-reply-blocked`. The UI explains the
+block and shows **Continue queue** while the sender can release it. Use
+**Retry** to requeue the expired reply.
+
 ### Changes in SDK 0.1.125
 
 Queued replies are sent immediately, including during a running turn, as before
