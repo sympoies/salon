@@ -219,11 +219,13 @@ checked-in SDK version is `0.1.125`. The publisher creates a GitHub prerelease w
 ### Changes in SDK 0.1.125
 
 Queued replies are sent immediately, including during a running turn, as before
-0.1.121 (#907). A reply to a session waiting on a permission prompt is held
-and refused as stale after 15 minutes if the edge observed the prompt, or after
-five minutes otherwise. Any reply that cannot be sent within five minutes of
-admission or Retry is refused as stale. Replies queued before upgrading are
-refused as stale rather than sent late.
+0.1.121 (#907). The Claude daemon enforces the permission prompt hold; for
+native Codex, the edge uses its latest session listing on a best-effort basis.
+A reply that encounters a prompt within five minutes of admission or Retry can
+wait up to 15 minutes while the edge remembers the prompt. Other replies that
+cannot be sent within five minutes of admission or Retry are refused as stale.
+After an upgrade, stale queued replies are refused; eligible replies still
+within the age limit can be sent.
 
 The idle-boundary wait, idle-round counter and no-boundary caps introduced in
 0.1.123 and 0.1.124 are removed. The historical descriptions below describe
