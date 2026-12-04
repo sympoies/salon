@@ -158,8 +158,8 @@ Retry. A working session, or one waiting on a permission prompt, keeps the reply
 queued. In any other unconfirmed state, nothing is sent and the reply is refused
 as stale 15 minutes after admission or Retry (#897).
 
-Replies to a session never seen with it are
-sent once with `require_idle: false` and no boundary, so nothing paces them to
+Replies to a session never seen with the
+capability are sent once with `require_idle: false` and no boundary, so nothing paces them to
 idle periods. The daemon delivers each reply or refuses it. A
 `structured-prompt-unsupported` refusal stays visible with Edit and Discard.
 
