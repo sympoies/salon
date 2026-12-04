@@ -62,6 +62,8 @@ export interface BoardView {
     readonly subtree?: { readonly live: number; readonly stopped: number };
   }>;
   readonly truncated: boolean;
+  readonly grant_complete?: boolean;
+  readonly excluded_owner_count?: number;
 }
 
 export class BoardQueryError extends Error {

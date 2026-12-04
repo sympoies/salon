@@ -179,6 +179,8 @@ interface View {
   machines: Array<{ machine: string; available: boolean; last_seen_at: string | null }>;
   records: Array<BoardRecord & { console_owner?: string | null }>;
   truncated: boolean;
+  grant_complete?: boolean;
+  excluded_owner_count?: number;
 }
 
 async function uiBoard(base: string, query = "", token = "browser-tess"): Promise<{ status: number; body: any }> {
@@ -545,6 +547,8 @@ test("service board requires a distinct grant and preserves federated freshness"
         assert.equal(result.body.error.code, "board-service-denied");
       } else {
         assert.equal(result.status, 200);
+        assert.equal(result.body.grant_complete, true);
+        assert.equal(result.body.excluded_owner_count, 0);
         assert.deepEqual(result.body.machines, [
           { machine: "host-a", available: true, last_seen_at: iso(NOW - 10_000) },
           { machine: "host-b", available: false, last_seen_at: iso(NOW - 2 * DAY) },
@@ -573,6 +577,9 @@ test("service board refuses out-of-scope selectors and filters records by owner"
     const query = "source_service_id=reader&source_service_generation=1";
     const view = await request(query);
     assert.equal(view.status, 200);
+    assert.equal(view.body.grant_complete, false);
+    assert.equal(view.body.excluded_owner_count, 1);
+    assert.ok(!JSON.stringify(view.body).includes('"tess"'));
     assert.deepEqual(view.body.records, []);
     for (const [suffix, token] of [["&machine=unknown", "host-a-relay-token"], ["", "host-b-relay-token"], ["&machines=%5B%22unknown%22%5D", "host-a-relay-token"]]) {
       const denied = await request(query + suffix, token);
@@ -611,6 +618,9 @@ test("service board excludes inactive and ungranted machines and unowned records
       const response = await fetch(`${f.base}/api/coordination/board/service/v1?source_service_id=reader&source_service_generation=1`, { headers: { authorization: "Bearer host-a-relay-token" } });
       const body = await response.json() as View;
       assert.equal(response.status, 200);
+      assert.equal(body.grant_complete, options.inactiveMachine === "host-b");
+      assert.equal(body.excluded_owner_count, 0);
+      if (options.serviceMachines) assert.ok(!JSON.stringify(body).includes('"host-b"'));
       assert.deepEqual(body.machines.map(item => item.machine), ["host-a"]);
       assert.ok(keys(body).includes("host-a/a-live"));
       assert.ok(keys(body).every(key => key.startsWith("host-a/") && key !== "host-a/unowned"));
