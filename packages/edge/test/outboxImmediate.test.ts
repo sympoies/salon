@@ -23,6 +23,7 @@ async function fixture(t: TestContext, provider: "claude" | "codex" = "claude", 
     refusal: null as string | null,
     status: "running",
     listing: true,
+    dropListing: false,
     /** A second session on the same machine, when set. */
     otherPhase: null as string | null,
     onPost: (_sessionId: string) => {},
@@ -42,6 +43,7 @@ async function fixture(t: TestContext, provider: "claude" | "codex" = "claude", 
   const server = createServer(async (req, res) => {
     res.setHeader("content-type", "application/json");
     if (req.url === "/sessions") {
+      if (daemon.dropListing) return void req.socket.destroy();
       if (!daemon.listing) { res.writeHead(503); return void res.end("{}"); }
       return void res.end(JSON.stringify({ ok: true, data: { sessions: [listed(target.sessionId, daemon.phase),
         ...(daemon.otherPhase ? [listed(other.sessionId, daemon.otherPhase)] : [])] } }));
@@ -181,19 +183,62 @@ test("an upgrade from 0.1.120 dispatches a new reply without replaying the uncer
     recorded);
 });
 
-test("reopening an already upgraded database restores the original blocker time", async t => {
+for (const [state, code, column] of [
+  ["unknown", "structured-prompt-outcome-unknown", "unknown_since"], ["pending", "pending", "pending_since"],
+] as const) {
+  test(`reopening an already upgraded database restores the original ${state} time`, async t => {
+    let now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    const f = await fixture(t);
+    f.daemon.refusal = code;
+    f.admit("uncertain", "Earlier reply");
+    await f.dispatcher.tick();
+    const earlier = f.item("uncertain");
+    using db = new DatabaseSync(f.path);
+    db.prepare(`UPDATE outbox_attempts SET ${column}=? WHERE request_id=?`)
+      .run(earlier.updated_at + 60_000, earlier.request_id);
+    now += 91_000;
+    const reopened = new OutboxStore(f.path);
+    try {
+      assert.equal(reopened.queueBlockers(target)[0]?.since, earlier.updated_at);
+    } finally { reopened.close(); }
+  });
+}
+
+test("automatic release proceeds during repeated listing transport failures", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
   const f = await fixture(t);
-  f.daemon.refusal = "structured-prompt-outcome-unknown";
-  f.admit("uncertain", "Earlier reply");
+  f.admit("first", "Reply on the first target");
+  f.store.transfer(other, [{ id: "uncertain", text: "Earlier reply", request_id: crypto.randomUUID() }], f.generation);
+  f.daemon.dropListing = true;
   await f.dispatcher.tick();
-  const earlier = f.item("uncertain");
-  using db = new DatabaseSync(f.path);
-  db.prepare("UPDATE outbox_attempts SET unknown_since=? WHERE request_id=?")
-    .run(earlier.updated_at + 60_000, earlier.request_id);
-  const reopened = new OutboxStore(f.path);
-  try {
-    assert.equal(reopened.queueBlockers(target)[0]?.since, earlier.updated_at);
-  } finally { reopened.close(); }
+  assert.equal(f.store.queueBlockers(other).length, 1);
+  now += 2 * 60_000;
+  await f.dispatcher.tick();
+  await f.dispatcher.tick();
+  assert.equal(f.store.queueBlockers(other).length, 0, "the listing failure cannot keep the other queue blocked");
+  assert.equal(f.item("uncertain", other).state, "unknown");
+});
+
+test("expiry stays attributed to its blocker when both deadlines cross during a later send", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const f = await fixture(t);
+  f.admit("expires", "Waiting reply");
+  now += 3 * 60_000 - 1_000;
+  f.store.transfer(target, [{ id: "uncertain", text: "Earlier reply", request_id: crypto.randomUUID() }], f.generation);
+  now += 2 * 60_000 - 1;
+  f.daemon.otherPhase = "working";
+  f.admit("later", "Reply on another target", other);
+  f.daemon.onPost = () => { now += 1_002; };
+  await f.dispatcher.tick();
+  assert.deepEqual(f.daemon.delivered, ["Reply on another target"]);
+
+  await f.dispatcher.tick();
+  assert.equal(f.item("expires").error_code, "outbox-reply-blocked");
+  assert.equal(f.item("expires").request_id, null);
+  assert.deepEqual(f.store.queueBlockers(target), []);
 });
 
 test("an expired reply names the queue blocker and Continue queue releases fresh replies", async t => {

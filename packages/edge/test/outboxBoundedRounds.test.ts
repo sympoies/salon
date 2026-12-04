@@ -68,3 +68,29 @@ test("cleanup of old refused and unconfirmed replies is bounded and not repeated
   assert.ok(first.size > 0 && first.size <= 32, `one cleanup pass reads at most 32 targets, read ${first.size}`);
   assert.deepEqual(await round(), [], "the next round does not start another cleanup pass");
 });
+
+test("candidate and blocker checks use the session index and scope-bound item lookups", t => {
+  const { path, store } = fixture(t);
+  seed(path, "other-unknown", 200, 5, "unknown");
+  seed(path, "other-waiting", 200, 5, "queued");
+  const wanted = target("wanted");
+  store.admit(wanted, "waiting", "Waiting reply", "generation");
+
+  const prepare = DatabaseSync.prototype.prepare;
+  const plans: string[][] = [];
+  const hook = t.mock.method(DatabaseSync.prototype, "prepare", function (this: DatabaseSync, sql: string) {
+    if (sql.includes("json_extract(targets.target,'$.incarnation')") && sql.includes("LIMIT 1")) {
+      const plan = prepare.call(this, `EXPLAIN QUERY PLAN ${sql}`).all(wanted.machine, wanted.sessionId, wanted.incarnation);
+      plans.push(plan.map(row => String(row.detail)));
+    }
+    return prepare.call(this, sql);
+  });
+  assert.equal(store.candidate(wanted)?.item.id, "waiting");
+  hook.mock.restore();
+
+  assert.equal(plans.length, 2);
+  for (const plan of plans) {
+    assert.match(plan[0]!, /SEARCH targets USING INDEX outbox_targets_session/);
+    assert.match(plan[1]!, /SEARCH items USING INDEX.*scope=\?/);
+  }
+});

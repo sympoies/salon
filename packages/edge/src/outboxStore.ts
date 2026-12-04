@@ -313,13 +313,15 @@ export class OutboxStore {
           CREATE INDEX IF NOT EXISTS outbox_targets_session ON outbox_targets(json_extract(target,'$.machine'),
             json_extract(target,'$.sessionId'),json_extract(target,'$.incarnation'));
           CREATE INDEX IF NOT EXISTS outbox_attempts_boundary ON outbox_attempts(idle_boundary)`);
-        // Earlier migrations could stamp an existing unknown row with their startup time.
-        this.#db.exec(`UPDATE outbox_attempts AS attempts SET unknown_since=json_extract(items.intent_json,'$.updated_at')
-          FROM outbox_items AS items
-          WHERE attempts.scope=items.scope AND attempts.intent_id=items.id
-            AND attempts.request_id=json_extract(items.intent_json,'$.request_id')
-            AND json_extract(items.intent_json,'$.state')='unknown'
-            AND attempts.unknown_since > json_extract(items.intent_json,'$.updated_at')`);
+        // Earlier migrations could stamp existing uncertainty with their startup time.
+        for (const [state, column] of [["unknown", "unknown_since"], ["sending", "pending_since"]] as const) {
+          this.#db.prepare(`UPDATE outbox_attempts AS attempts SET ${column}=json_extract(items.intent_json,'$.updated_at')
+            FROM outbox_items AS items
+            WHERE attempts.scope=items.scope AND attempts.intent_id=items.id
+              AND attempts.request_id=json_extract(items.intent_json,'$.request_id')
+              AND json_extract(items.intent_json,'$.state')=?
+              AND attempts.${column} > json_extract(items.intent_json,'$.updated_at')`).run(state);
+        }
         if (!this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE name='outbox_queue_acknowledgements'").get()) {
           this.#db.exec(`CREATE TABLE outbox_queue_acknowledgements (
             request_id TEXT PRIMARY KEY, intent_id TEXT NOT NULL, principal_id TEXT NOT NULL,
@@ -823,7 +825,7 @@ export class OutboxStore {
     });
   }
   #hasUnacknowledgedAttempt(target: OutboxTarget): boolean {
-    return Boolean(this.#db.prepare(`SELECT 1 FROM outbox_items AS items JOIN outbox_targets AS targets USING(scope)
+    return Boolean(this.#db.prepare(`SELECT 1 FROM outbox_targets AS targets CROSS JOIN outbox_items AS items USING(scope)
       LEFT JOIN outbox_queue_acknowledgements AS acknowledged ON acknowledged.request_id=json_extract(items.intent_json,'$.request_id')
       WHERE json_extract(targets.target,'$.machine')=? AND json_extract(targets.target,'$.sessionId')=?
         AND json_extract(targets.target,'$.incarnation')=?
@@ -853,7 +855,7 @@ export class OutboxStore {
   }
   /** Caller authorizes this exact candidate after asynchronous daemon reads. Claim rechecks the transaction winner. */
   candidate(target: OutboxTarget, now = Date.now()): OutboxAttempt | undefined {
-    const row = this.#db.prepare(`SELECT items.* FROM outbox_items AS items JOIN outbox_targets AS targets USING(scope)
+    const row = this.#db.prepare(`SELECT items.* FROM outbox_targets AS targets CROSS JOIN outbox_items AS items USING(scope)
       WHERE json_extract(targets.target,'$.machine')=? AND json_extract(targets.target,'$.sessionId')=?
         AND json_extract(targets.target,'$.incarnation')=? AND json_extract(items.intent_json,'$.state')='queued'
       ORDER BY items.queue_position,items.sequence LIMIT 1`)
