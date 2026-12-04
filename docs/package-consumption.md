@@ -221,13 +221,14 @@ checked-in SDK version is `0.1.124`. The publisher creates a GitHub prerelease w
 When the server revision moves back, for example after a database restore, the
 client recovers from the server snapshot. Queued or sending replies absent from
 that snapshot remain visible as "Not on the server; it may have been sent" with
-Discard; new replies show their server state (#894).
+Discard; new replies show their server state. Unacknowledged replies shown as
+"Uploading" are still uploaded again with their original ID, regardless of age (#894).
 
-For gateable Claude sessions without an idle boundary, the edge sends one reply
+For gateable Claude and Codex sessions without an idle boundary, the edge sends one reply
 ungated after five consecutive idle rounds, with at most one delivery per idle
 period. Without a boundary, a reply is refused as stale after five minutes from
 the later of admission or Retry and idle start, or after 15 minutes from admission
-or Retry.
+or Retry. The idle-round count and used idle period reset when the edge restarts.
 
 Unconfirmed turn states are never sent and become stale at 15 minutes. A working
 or permission-waiting session keeps the reply queued. A reply behind a
