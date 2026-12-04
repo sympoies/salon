@@ -136,17 +136,34 @@ never fall back.
 
 A turn can still start between the two requests. The reply can then join it; it
 is delivered once, with its newlines. A composer draft on an ungated send is
-retried with a delay that grows to 60 seconds.
+retried with a delay that grows to 60 seconds. Where the session offers no
+boundary, the age limits below also end those retries.
 
 A refused ungated attempt delivered nothing, so it does not fence its boundary.
 Codex and single-line replies keep the daemon gate.
 
 The daemon offers no idle-boundary capability to some sessions. The edge stores
-each machine, session and incarnation it has seen with the capability, and never
-sends such a session ungated, even when a later listing omits it or the edge
-restarts. Replies to a session never seen with it are
-sent once with `require_idle: false` and no boundary, so nothing paces them to
-idle periods. The daemon delivers each reply or refuses it. A
+each machine, session and incarnation it has seen with the capability. Such a
+session is not sent ungated while it is busy, even when a later listing omits the
+capability or the edge restarts.
+
+An idle session can also keep the capability and never offer a boundary (#895).
+When five consecutive dispatch rounds see the same idle period without one
+(`turn_state.phase` `waiting`, no current turn, not inferred), the edge sends the
+next reply once with `require_idle: false` and no boundary. It reads the session
+list again before each such decision, and one idle period releases at most one
+delivered reply. The count and that record start again after an edge restart.
+
+Two limits apply without a boundary. A reply is refused as stale when more than
+5 minutes have passed since the later of its admission or Retry and the start of
+the idle period (`phase_changed_at`), or more than 15 minutes since admission or
+Retry. A working session, or one waiting on a permission prompt, keeps the reply
+queued. In any other unconfirmed state, nothing is sent and the reply is refused
+as stale 15 minutes after admission or Retry (#897).
+
+Replies to a session never seen with the
+capability are sent once with `require_idle: false` and no boundary, so nothing
+paces them to idle periods. The daemon delivers each reply or refuses it. A
 `structured-prompt-unsupported` refusal stays visible with Edit and Discard.
 
 Such a send goes out only within 5 minutes of admission or of the last explicit

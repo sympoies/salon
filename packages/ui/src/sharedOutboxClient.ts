@@ -33,6 +33,8 @@ export interface SharedClientTarget {
   readonly submittedProofs?: Readonly<Record<string, string>>;
   /** Rows whose local echo the owner dismissed (#110). The server row is untouched. */
   readonly dismissedIds?: readonly string[];
+  /** Replies cached as waiting that a server with older state no longer has. Local only: never uploaded. */
+  readonly missing?: readonly SharedOutboxItem[];
 }
 /** How long after a reply's first attempt a user turn may still be that reply (#181). */
 const REPLY_PROOF_WINDOW_MS = 10 * 60_000;
@@ -81,6 +83,22 @@ function ownership(row: SharedClientTarget) {
   const unattributedIntentIds = row.unattributedIntentIds ?? (row.localIntentIds === undefined
     ? row.snapshot.items.filter(item => !localIntentIds.includes(item.id)).map(item => item.id) : []);
   return { localIntentIds, unattributedIntentIds };
+}
+/** Replace the cached snapshot. `newer` also retires local records of rows it no longer holds. */
+function adopt(row: SharedClientTarget, snapshot: SharedOutboxSnapshot, newer: boolean): SharedClientTarget {
+  const missing = row.missing?.filter(item => !snapshot.items.some(other => other.id === item.id));
+  const kept = (id: string) => row.admissions.some(item => item.id === id) || Boolean(missing?.some(item => item.id === id));
+  return { ...row, snapshot, missing,
+    localIntentIds: newer
+      ? row.localIntentIds!.filter(id => kept(id) || snapshot.items.some(item => item.id === id)) : row.localIntentIds,
+    unattributedIntentIds: newer
+      ? row.unattributedIntentIds!.filter(id => kept(id) || snapshot.items.some(item => item.id === id)) : row.unattributedIntentIds,
+    admissions: row.admissions.filter(admission => !snapshot.items.some(item => item.id === admission.id)),
+    attachments: newer
+      ? Object.fromEntries(Object.entries(row.attachments ?? {}).filter(([id]) =>
+        kept(id) || snapshot.items.some(item => item.id === id && item.state !== "cancelled" && item.state !== "command_dispatched"))) : row.attachments,
+    submittedProofs: Object.fromEntries(Object.entries(row.submittedProofs ?? {}).filter(([id]) => snapshot.items.some(item => item.id === id) || row.admissions.some(item => item.id === id))),
+    dismissedIds: row.dismissedIds?.filter(id => snapshot.items.some(item => item.id === id)) };
 }
 const databases = new WeakMap<IDBFactory, Promise<IDBDatabase>>();
 function database(factory: IDBFactory | undefined): Promise<IDBDatabase> {
@@ -143,6 +161,8 @@ export class SharedOutboxClient {
     this.db = database(factory);
     this.ready = this.reload().catch(() => { this.changed(); });
   }
+  /** Targets whose last synced read was older than the cache. */
+  private readonly behind = new Set<string>();
   readonly subscribe = (listener: () => void) => { this.listeners.add(listener); return () => this.listeners.delete(listener); };
   readonly snapshot = () => this.version;
   private changed() { this.version++; for (const listener of this.listeners) listener(); }
@@ -345,17 +365,29 @@ export class SharedOutboxClient {
   private async acceptSnapshot(target: SharedOutboxTarget, snapshot: SharedOutboxSnapshot) {
     // PUT can acknowledge an item before the local snapshot revision advances.
     // An equal-revision delayed read cannot revoke that known ownership.
-    return this.update(target, row => snapshot.revision < row.snapshot.revision ? row : { ...row, snapshot,
-      localIntentIds: snapshot.revision > row.snapshot.revision
-        ? row.localIntentIds!.filter(id => row.admissions.some(item => item.id === id) || snapshot.items.some(item => item.id === id)) : row.localIntentIds,
-      unattributedIntentIds: snapshot.revision > row.snapshot.revision
-        ? row.unattributedIntentIds!.filter(id => snapshot.items.some(item => item.id === id)) : row.unattributedIntentIds,
-      admissions: row.admissions.filter(admission => !snapshot.items.some(item => item.id === admission.id)),
-      attachments: snapshot.revision > row.snapshot.revision
-        ? Object.fromEntries(Object.entries(row.attachments ?? {}).filter(([id]) =>
-          row.admissions.some(item => item.id === id) || snapshot.items.some(item => item.id === id && item.state !== "cancelled" && item.state !== "command_dispatched"))) : row.attachments,
-      submittedProofs: Object.fromEntries(Object.entries(row.submittedProofs ?? {}).filter(([id]) => snapshot.items.some(item => item.id === id) || row.admissions.some(item => item.id === id))),
-      dismissedIds: row.dismissedIds?.filter(id => snapshot.items.some(item => item.id === id)) });
+    const row = await this.update(target, row => snapshot.revision < row.snapshot.revision ? row
+      : adopt(row, snapshot, snapshot.revision > row.snapshot.revision));
+    if (snapshot.revision >= row.snapshot.revision) this.behind.delete(this.key(target));
+    return row;
+  }
+  /**
+   * A second consecutive lower revision means the server's state moved back, for
+   * example after a restore, rather than one delayed read. Follow the server, and
+   * keep each waiting reply it lacks where the owner can see and discard it.
+   */
+  private async acceptRegression(target: SharedOutboxTarget, snapshot: SharedOutboxSnapshot) {
+    return this.update(target, row => {
+      if (snapshot.revision >= row.snapshot.revision) return adopt(row, snapshot, snapshot.revision > row.snapshot.revision);
+      const lost = this.outgoingItems(row).filter(item => (item.state === "queued" || item.state === "sending")
+        && !Object.hasOwn(row.submittedProofs ?? {}, item.id) && !snapshot.items.some(other => other.id === item.id));
+      return adopt({ ...row, missing: [...(row.missing ?? []), ...lost] }, snapshot, true);
+    });
+  }
+  /** Forget a reply the server does not have. Nothing is sent or changed on the server. */
+  async discardMissing(target: SharedOutboxTarget, id: string): Promise<void> {
+    await this.update(target, row => ({ ...row, missing: row.missing?.filter(item => item.id !== id),
+      attachments: Object.fromEntries(Object.entries(row.attachments ?? {}).filter(([key]) => key !== id)),
+      attachmentNames: Object.fromEntries(Object.entries(row.attachmentNames ?? {}).filter(([, value]) => value.intentId !== id)) }));
   }
   async enqueue(session: Session, text: string, attachments: readonly OutgoingAttachment[] = []): Promise<string> {
     this.requireActive();
@@ -470,7 +502,11 @@ export class SharedOutboxClient {
     // A write-capable queue must be able to retain the authoritative response
     // before contacting the server; ready also resolves after a storage failure.
     await this.ready; await this.db; this.requireActive();
-    let row = await this.acceptSnapshot(target, await readSharedOutbox(target)); this.requireActive();
+    const read = await readSharedOutbox(target); this.requireActive();
+    const key = this.key(target);
+    let row = this.behind.has(key) ? await this.acceptRegression(target, read) : await this.acceptSnapshot(target, read);
+    this.requireActive();
+    if (read.revision < row.snapshot.revision) this.behind.add(key); else this.behind.delete(key);
     try {
       const status = await readQueueStatus(target); this.requireActive();
       this.queueStatuses.set(this.key(target), status); this.blockerErrors.delete(this.key(target));
