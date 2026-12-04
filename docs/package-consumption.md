@@ -108,7 +108,7 @@ The [source manifest](core-source-manifest.json) records baseline hashes and fin
 retained local adaptations across package metadata, owner command entrypoints, and existing
 license/comment/EOF adjustments. It records implementation input/final hashes for the image-toolbar
 files and preserves the original reviewed snapshot and completed downstream distribution-test
-transfer. The three package metadata adaptation hashes reflect the final 0.1.123 versions.
+transfer. The three package metadata adaptation hashes reflect the final 0.1.124 versions.
 The manifest also retains the upstream hashes and historical/input identities.
 
 No upstream Git history, private composition or environment files are imported.
@@ -214,7 +214,27 @@ continues to expire after ten minutes, as do windows without the opt-in.
 ## Publish and consume the public SDK
 
 Publication is reserved for the authorized publisher after designated review and merge. The
-checked-in SDK version is `0.1.123`. The publisher creates a GitHub prerelease with `latest=false`.
+checked-in SDK version is `0.1.124`. The publisher creates a GitHub prerelease with `latest=false`.
+
+### Changes retained in SDK 0.1.124
+
+When the server revision moves back, for example after a database restore, the
+client recovers from the server snapshot. Queued or sending replies absent from
+that snapshot remain visible as "Not on the server; it may have been sent" with
+Discard; new replies show their server state (#894).
+
+For gateable Claude sessions without an idle boundary, the edge sends one reply
+ungated after five consecutive idle rounds, with at most one delivery per idle
+period. Without a boundary, a reply is refused as stale after five minutes from
+the later of admission or Retry and idle start, or after 15 minutes from admission
+or Retry. Unconfirmed turn states are never sent and become stale at 15 minutes;
+a working or permission-waiting session keeps the reply queued. A reply behind a
+turn longer than 15 minutes is refused as stale once idle and needs Retry on this
+path, until the daemon supplies idle boundaries again (#896; daemon follow-up
+[nils-cli#4461](https://github.com/sympoies/nils-cli/issues/4461)).
+
+This release adds no database migration beyond 0.1.123. Rollback to 0.1.120
+still requires restoring the backup taken before 0.1.123 first opened the database.
 
 ### Changes retained in SDK 0.1.123
 
