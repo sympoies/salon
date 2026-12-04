@@ -1037,7 +1037,10 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
         messagingMachines: new Set((config.coordinationRelays ?? []).map(entry => entry.machine)), nowMs: board.now(),
       }, query);
       const visibleRef = (ref: BoardSessionRef | null): BoardSessionRef | null => ref && permitted(ref) ? ref : null;
-      sendJson(res, 200, { ...view, records: view.records.map(record => ({ ...record,
+      const excludedOwnerCount = config.principals.filter(principal => principal.id !== "root" && !grant.owners.includes(principal.id)).length;
+      const grantComplete = excludedOwnerCount === 0 && config.machines.every(machine =>
+        machine.active === false || grant.machines.includes(machine.name));
+      sendJson(res, 200, { ...view, grant_complete: grantComplete, excluded_owner_count: excludedOwnerCount, records: view.records.map(record => ({ ...record,
         lineage: record.lineage && { ...record.lineage, parent: visibleRef(record.lineage.parent),
           effective_parent: visibleRef(record.lineage.effective_parent), root: visibleRef(record.lineage.root) },
       })) });

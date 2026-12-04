@@ -163,6 +163,13 @@ machines, without interactive viewer decorations. Each granted machine appears
 with `available` and `last_seen_at`; an unavailable machine indicates a partial
 view. Inactive machines are excluded.
 
+`truncated` reports whether the record limit was reached. Separately,
+`grant_complete` is true only when the grant covers all
+configured non-root owners and active machines, independent of query filters and
+availability. `excluded_owner_count` counts omitted owners without naming them;
+it can be zero when only a machine is omitted. A complete grant does not mean
+that the response is untruncated or every machine is available.
+
 Lineage parent, effective parent and root
 references outside the grant are null. Records include fields such as title,
 summary and working directory. The endpoint exposes no message bodies or write
