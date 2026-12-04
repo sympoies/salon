@@ -1,3 +1,4 @@
+import { normalizeActivityTurnState } from "@agent-console/shared/activity";
 import { isOutboxProvider } from "@agent-console/shared/api";
 import { createHash } from "node:crypto";
 import { normalizePromptReceipt, type PromptReceipt } from "@agent-console/shared/prompt-receipt";
@@ -63,8 +64,30 @@ function idleBoundary(session: Record<string, unknown>): string | null {
  */
 const hasInnerNewline = (text: string) => /[\r\n]/.test(text.replace(/[\r\n]+$/, ""));
 
+/**
+ * agent-session v1.46.8 can leave an idle session without a boundary for as long
+ * as it stays idle. This many rounds of one idle period without one is enough.
+ */
+const IDLE_ROUNDS_WITHOUT_BOUNDARY = 5;
+/**
+ * `busy` is a running turn or its prompt. `idle` marks one idle period the daemon
+ * saw rather than guessed. Neither means the state cannot be confirmed.
+ */
+function observedTurn(session: Record<string, unknown>): { readonly busy: boolean; readonly idle?: string } {
+  const turn = normalizeActivityTurnState(session.turn_state);
+  if (turn?.phase === "working" || turn?.phase === "needs_input") return { busy: true };
+  return turn?.phase === "waiting" && !turn.current_turn && turn.source.confidence !== "inferred"
+    ? { busy: false, idle: turn.phase_changed_at } : { busy: false };
+}
+
 /** Older than this, a reply is never sent without the idle gate unless the owner retries it. */
 const UNGATED_MAX_WAIT_MS = 5 * 60_000;
+/**
+ * A gateable session without a boundary counts the limit above from the later of
+ * admission and its idle period, so a reply can wait out a turn. This caps that
+ * wait, and the wait on a state that cannot be confirmed, from admission or Retry.
+ */
+const NO_BOUNDARY_MAX_AGE_MS = 15 * 60_000;
 
 // Cleanup of old rows is spread over rounds so it can never occupy the event loop.
 const SWEEP_EVERY_ROUNDS = 15;
@@ -96,6 +119,10 @@ export class SharedOutboxDispatcher {
   /** Receipt lookups already made per request ID; restart simply looks up again. */
   readonly #lookups = new Map<string, { tries: number; due: number }>();
   readonly #active = new Set<string>();
+  /** Consecutive rounds a target's next reply saw one idle period without a boundary; restart recounts. */
+  readonly #idle = new Map<string, { mark: string; rounds: number }>();
+  /** The idle period that already took one delivery on each target; a restart forgets it. */
+  readonly #released = new Map<string, string>();
   constructor(options: OutboxDispatchOptions) { this.#options = options; }
   #credentialActive(attempt: OutboxAttempt): boolean {
     return attempt.deviceId === null || this.#options.deviceActive?.(attempt.deviceId, attempt.target.principalId) === true;
@@ -113,6 +140,15 @@ export class SharedOutboxDispatcher {
       }
     }
     return sessions;
+  }
+  /** Whether the next reply has now seen enough of one idle period that offers no boundary. */
+  #idleWithoutBoundary(candidate: OutboxAttempt, since: string): boolean {
+    const key = JSON.stringify(candidate.target);
+    const mark = JSON.stringify([candidate.item.id, candidate.item.revision, since]);
+    const seen = this.#idle.get(key);
+    const rounds = seen?.mark === mark ? seen.rounds + 1 : 1;
+    this.#idle.set(key, { mark, rounds });
+    return rounds >= IDLE_ROUNDS_WITHOUT_BOUNDARY;
   }
   start(): void {
     this.#timer = setInterval(() => void this.tick(), this.#options.intervalMs ?? 2_000);
@@ -154,8 +190,11 @@ export class SharedOutboxDispatcher {
           || !this.#extensionGrantActive(candidate, allowed.principal)) {
           store.refuse(candidate, "outbox-authorization-changed"); continue;
         }
-        // A multi-line reply may be sent on the edge's own observation, so never reuse an older one.
-        if (hasInnerNewline(candidate.item.text) || !observations.has(target.machine)) {
+        // A send on the edge's own observation, for a multi-line reply or a gateable session
+        // with no boundary, never reuses a listing an earlier target's send may have outlived.
+        const listed = observations.get(target.machine)?.find(session => session.id === target.sessionId);
+        if (hasInnerNewline(candidate.item.text) || !observations.has(target.machine)
+          || (listed && !idleBoundary(listed) && store.wasGateable(target))) {
           observations.set(target.machine, await this.#observe(target.machine, allowed.machine));
         }
         const observed = observations.get(target.machine);
@@ -177,20 +216,37 @@ export class SharedOutboxDispatcher {
         if (!isOutboxProvider(provider)) { store.refuse(candidate, "outbox-provider-changed"); continue; }
         if (session.status !== "running") continue;
         // A session never seen with the capability cannot be gated: send once, ungated, and
-        // let the daemon deliver it or refuse it visibly. One that has shown it, even if this
-        // listing omits it, waits for a boundary.
+        // let the daemon deliver it or refuse it visibly. One that has shown it waits for a
+        // boundary while it is busy, but not for ever once it is idle.
         const gateable = store.wasGateable(target);
         const boundary = idleBoundary(session);
-        if (gateable && !boundary) continue;
-        // Without a gate an old reply, possibly already re-sent by hand, would go out at once.
-        if (!gateable && Date.now() - store.waitingSince(candidate) > UNGATED_MAX_WAIT_MS) {
-          store.refuse(candidate, "outbox-reply-stale"); continue;
+        const key = JSON.stringify(target);
+        const turn = observedTurn(session);
+        if (boundary || turn.idle === undefined) this.#idle.delete(key);
+        if (!boundary) {
+          // Without a gate an old reply, possibly already re-sent by hand, would go out at once.
+          const admitted = store.waitingSince(candidate);
+          let stale = Date.now() - admitted > UNGATED_MAX_WAIT_MS;
+          if (gateable) {
+            if (turn.busy) continue;
+            const aged = Date.now() - admitted > NO_BOUNDARY_MAX_AGE_MS;
+            if (turn.idle === undefined) {
+              if (aged) store.refuse(candidate, "outbox-reply-stale");
+              continue;
+            }
+            if (!this.#idleWithoutBoundary(candidate, turn.idle)) continue;
+            stale = aged || Date.now() - Math.max(admitted, Date.parse(turn.idle)) > UNGATED_MAX_WAIT_MS;
+          }
+          if (stale) { store.refuse(candidate, "outbox-reply-stale"); continue; }
+          // The daemon may not show the first reply's turn yet, and a second would join it.
+          if (gateable && this.#released.get(key) === turn.idle) continue;
         }
         // Claude has no gated path for multi-line text. Send it only while a boundary is
         // observed, and record it so one idle period releases one reply.
-        const observedIdleOnly = !gateable || (provider === "claude" && hasInnerNewline(candidate.item.text));
+        const observedIdleOnly = !boundary || (provider === "claude" && hasInnerNewline(candidate.item.text));
         const attempt = store.claim(candidate, boundary, undefined, observedIdleOnly);
         if (!attempt) continue;
+        this.#idle.delete(key);
         this.#active.add(attempt.item.request_id!);
         try {
           const timeoutMs = attempt.submitDeadlineAt - Date.now();
@@ -215,7 +271,12 @@ export class SharedOutboxDispatcher {
             result.status === 409 && envelope?.ok === false && errorCode === CLAUDE_COMPACTION_IN_PROGRESS);
         } catch {
           if (!this.#stopped) store.settle(attempt, null);
-        } finally { this.#active.delete(attempt.item.request_id!); }
+        } finally {
+          this.#active.delete(attempt.item.request_id!);
+          // A delivery starts the queue's own turn; a refusal or retry leaves the period unused.
+          const state = this.#stopped ? undefined : store.get(target, attempt.item.id)?.state;
+          if (turn.idle !== undefined && state !== "refused" && state !== "queued") this.#released.set(key, turn.idle);
+        }
       }
     } catch {
       // Persistence/observation failure never acknowledges or retries a claim.
