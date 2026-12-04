@@ -1,3 +1,4 @@
+import { normalizeActivityTurnState } from "@agent-console/shared/activity";
 import { isOutboxProvider } from "@agent-console/shared/api";
 import { createHash } from "node:crypto";
 import { normalizePromptReceipt, type PromptReceipt } from "@agent-console/shared/prompt-receipt";
@@ -63,6 +64,18 @@ function idleBoundary(session: Record<string, unknown>): string | null {
  */
 const hasInnerNewline = (text: string) => /[\r\n]/.test(text.replace(/[\r\n]+$/, ""));
 
+/**
+ * agent-session v1.46.8 can leave an idle session without a boundary for as long
+ * as it stays idle. This many rounds of one idle period without one is enough.
+ */
+const IDLE_ROUNDS_WITHOUT_BOUNDARY = 5;
+/** When the session's current idle period began, if the daemon saw it rather than guessed it. */
+function idleSince(session: Record<string, unknown>): string | null {
+  const turn = normalizeActivityTurnState(session.turn_state);
+  return turn?.phase === "waiting" && !turn.current_turn && turn.source.confidence !== "inferred"
+    ? turn.phase_changed_at : null;
+}
+
 /** Older than this, a reply is never sent without the idle gate unless the owner retries it. */
 const UNGATED_MAX_WAIT_MS = 5 * 60_000;
 
@@ -96,6 +109,8 @@ export class SharedOutboxDispatcher {
   /** Receipt lookups already made per request ID; restart simply looks up again. */
   readonly #lookups = new Map<string, { tries: number; due: number }>();
   readonly #active = new Set<string>();
+  /** Consecutive rounds a target's next reply saw one idle period without a boundary; restart recounts. */
+  readonly #idle = new Map<string, { mark: string; rounds: number }>();
   constructor(options: OutboxDispatchOptions) { this.#options = options; }
   #credentialActive(attempt: OutboxAttempt): boolean {
     return attempt.deviceId === null || this.#options.deviceActive?.(attempt.deviceId, attempt.target.principalId) === true;
@@ -113,6 +128,17 @@ export class SharedOutboxDispatcher {
       }
     }
     return sessions;
+  }
+  /** Whether the next reply has now seen enough of one idle period that offers no boundary. */
+  #idleWithoutBoundary(candidate: OutboxAttempt, session: Record<string, unknown>): boolean {
+    const key = JSON.stringify(candidate.target);
+    const since = idleSince(session);
+    if (since === null) { this.#idle.delete(key); return false; }
+    const mark = JSON.stringify([candidate.item.id, candidate.item.revision, since]);
+    const seen = this.#idle.get(key);
+    const rounds = seen?.mark === mark ? seen.rounds + 1 : 1;
+    this.#idle.set(key, { mark, rounds });
+    return rounds >= IDLE_ROUNDS_WITHOUT_BOUNDARY;
   }
   start(): void {
     this.#timer = setInterval(() => void this.tick(), this.#options.intervalMs ?? 2_000);
@@ -177,20 +203,22 @@ export class SharedOutboxDispatcher {
         if (!isOutboxProvider(provider)) { store.refuse(candidate, "outbox-provider-changed"); continue; }
         if (session.status !== "running") continue;
         // A session never seen with the capability cannot be gated: send once, ungated, and
-        // let the daemon deliver it or refuse it visibly. One that has shown it, even if this
-        // listing omits it, waits for a boundary.
+        // let the daemon deliver it or refuse it visibly. One that has shown it waits for a
+        // boundary while it is busy, but not for ever once it is idle.
         const gateable = store.wasGateable(target);
         const boundary = idleBoundary(session);
-        if (gateable && !boundary) continue;
+        if (boundary) this.#idle.delete(JSON.stringify(target));
+        else if (gateable && !this.#idleWithoutBoundary(candidate, session)) continue;
         // Without a gate an old reply, possibly already re-sent by hand, would go out at once.
-        if (!gateable && Date.now() - store.waitingSince(candidate) > UNGATED_MAX_WAIT_MS) {
+        if (!boundary && Date.now() - store.waitingSince(candidate) > UNGATED_MAX_WAIT_MS) {
           store.refuse(candidate, "outbox-reply-stale"); continue;
         }
         // Claude has no gated path for multi-line text. Send it only while a boundary is
         // observed, and record it so one idle period releases one reply.
-        const observedIdleOnly = !gateable || (provider === "claude" && hasInnerNewline(candidate.item.text));
+        const observedIdleOnly = !boundary || (provider === "claude" && hasInnerNewline(candidate.item.text));
         const attempt = store.claim(candidate, boundary, undefined, observedIdleOnly);
         if (!attempt) continue;
+        this.#idle.delete(JSON.stringify(target));
         this.#active.add(attempt.item.request_id!);
         try {
           const timeoutMs = attempt.submitDeadlineAt - Date.now();

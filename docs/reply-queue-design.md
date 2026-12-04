@@ -140,9 +140,17 @@ A refused ungated attempt delivered nothing, so it does not fence its boundary.
 Codex and single-line replies keep the daemon gate.
 
 The daemon offers no idle-boundary capability to some sessions. The edge stores
-each machine, session and incarnation it has seen with the capability, and never
-sends such a session ungated, even when a later listing omits it or the edge
-restarts. Replies to a session never seen with it are
+each machine, session and incarnation it has seen with the capability. Such a
+session is not sent ungated while it is busy, even when a later listing omits the
+capability or the edge restarts.
+
+An idle session can also keep the capability and never offer a boundary (#895).
+When five consecutive dispatch rounds see the same idle period without one
+(`turn_state.phase` `waiting`, no current turn, not inferred), the edge sends the
+next reply once with `require_idle: false` and no boundary, within the age limit
+below. The count starts again for each reply, idle period and edge restart.
+
+Replies to a session never seen with it are
 sent once with `require_idle: false` and no boundary, so nothing paces them to
 idle periods. The daemon delivers each reply or refuses it. A
 `structured-prompt-unsupported` refusal stays visible with Edit and Discard.
