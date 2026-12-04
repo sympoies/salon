@@ -128,6 +128,33 @@ test("an old reply to an idle session with no boundary is refused as stale inste
   assert.equal(f.item("first").error_code, "outbox-reply-stale");
 });
 
+test("a reply that waited out a long turn is sent once the session is idle", async t => {
+  const f = await fixture(t);
+  f.daemon.phase = "working";
+  f.admit("first", "Only line");
+  await f.rounds(2);
+  const turnEnd = Date.now() + 10 * 60_000;
+  t.mock.method(Date, "now", () => turnEnd);
+  f.daemon.phase = "waiting";
+  f.daemon.phaseChangedAt = new Date(turnEnd).toISOString();
+  await f.rounds(10);
+  assert.deepEqual(f.daemon.delivered, ["Only line"]);
+  assert.equal(f.item("first").state, "submitted");
+});
+
+test("a reply still undelivered five minutes into an idle period is refused as stale", async t => {
+  const f = await fixture(t);
+  f.daemon.phase = "working";
+  f.admit("first", "Only line");
+  const turnEnd = Date.now() + 10 * 60_000;
+  t.mock.method(Date, "now", () => turnEnd + 6 * 60_000);
+  f.daemon.phase = "waiting";
+  f.daemon.phaseChangedAt = new Date(turnEnd).toISOString();
+  await f.rounds(10);
+  assert.deepEqual(f.daemon.posts, []);
+  assert.equal(f.item("first").error_code, "outbox-reply-stale");
+});
+
 test("a boundary that appears keeps the guarded path", async t => {
   const f = await fixture(t);
   f.admit("first", "Only line");

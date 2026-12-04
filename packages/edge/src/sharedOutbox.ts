@@ -210,7 +210,11 @@ export class SharedOutboxDispatcher {
         if (boundary) this.#idle.delete(JSON.stringify(target));
         else if (gateable && !this.#idleWithoutBoundary(candidate, session)) continue;
         // Without a gate an old reply, possibly already re-sent by hand, would go out at once.
-        if (!boundary && Date.now() - store.waitingSince(candidate) > UNGATED_MAX_WAIT_MS) {
+        // One that waited out a turn is not old: a session that has been gateable counts
+        // only the time the reply has also spent in the current idle period.
+        const waitingFrom = gateable && !boundary
+          ? Math.max(store.waitingSince(candidate), Date.parse(idleSince(session)!)) : store.waitingSince(candidate);
+        if (!boundary && Date.now() - waitingFrom > UNGATED_MAX_WAIT_MS) {
           store.refuse(candidate, "outbox-reply-stale"); continue;
         }
         // Claude has no gated path for multi-line text. Send it only while a boundary is

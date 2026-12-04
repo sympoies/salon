@@ -147,8 +147,10 @@ capability or the edge restarts.
 An idle session can also keep the capability and never offer a boundary (#895).
 When five consecutive dispatch rounds see the same idle period without one
 (`turn_state.phase` `waiting`, no current turn, not inferred), the edge sends the
-next reply once with `require_idle: false` and no boundary, within the age limit
-below. The count starts again for each reply, idle period and edge restart.
+next reply once with `require_idle: false` and no boundary. The count starts
+again for each reply, idle period and edge restart. The five-minute limit below
+applies to the time the reply has waited inside that idle period, taken from
+`phase_changed_at`, so waiting for a long turn to finish does not count.
 
 Replies to a session never seen with it are
 sent once with `require_idle: false` and no boundary, so nothing paces them to
