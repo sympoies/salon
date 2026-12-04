@@ -118,63 +118,21 @@ payload and a fresh request ID durably **before** provider I/O. Edit/cancel and
 claim compete in the same transaction: the winner determines the outcome.
 A claimed row becomes immutable even if the process dies before its POST.
 
-For Queue, require a trustworthy idle observation with no attention, pending
-ingress, lifecycle operation or unresolved earlier queue attempt. Submit through
-`prompt/v2` with `require_idle: true`; the daemon rechecks actual provider idle
-and composer state under its existing fences. Cached UI state is only a hint.
-A definite `busy` receipt returns the item to waiting. Retry with a new attempt
-only after another eligible observation, with bounded backoff to avoid polling
-input repeatedly. Other definite refusals expose Retry/Discard.
+The dispatcher sends the head reply at once, whether or not a turn is running
+(#906). It submits through `prompt/v2` with `require_idle: false` and no idle
+boundary; the daemon owns input admission and real-composer protection, and the
+provider queues or takes typed input itself. One claim is in flight per target,
+and requires a running session of the exact incarnation.
 
-One case cannot use the daemon gate. agent-session v1.46.8 refuses an inner
-newline on a Claude pane's guarded path (`send-text-multiline`). For a Claude
-reply with an inner newline, the edge reads the session list again, requires an
-offered idle boundary, records it on the claim and sends with `require_idle:
-false` and no boundary.
+Two states hold a reply back. A session on a permission prompt (`turn_state.phase`
+`needs_input`) takes no input, so nothing is sent while it lasts. A
+`composer-not-empty` refusal delivered nothing, and the edge tries again after a
+delay that grows to 60 seconds. Other definite refusals expose Retry/Discard.
 
-This is best-effort idle: the boundary may be stale,
-because the daemon answers the list with its stored boundary and checks
-afterwards. The reply can join a turn that just started; it is delivered once,
-with its newlines.
-A refused ungated attempt delivered nothing, so it does not fence its boundary.
-Codex and single-line replies keep the daemon gate.
-
-The daemon offers no idle-boundary capability to some sessions. The edge stores
-each machine, session and incarnation it has seen with the capability. Such a
-session is not sent ungated while it is busy, even when a later listing omits the
-capability or the edge restarts.
-
-An idle session can also keep the capability and never offer a boundary (#895).
-When five consecutive dispatch rounds see the same idle period without one
-(`turn_state.phase` `waiting`, no current turn, not inferred), the edge sends the
-next reply once with `require_idle: false` and no boundary. It reads the session
-list again before each such decision, and one idle period releases at most one
-delivered reply. The count and that record start again after an edge restart.
-
-Two limits apply without a boundary. A reply is refused as stale when more than
-5 minutes have passed since the later of its admission or Retry and the start of
-the idle period (`phase_changed_at`), or more than 15 minutes since admission or
-Retry. A working session, or one waiting on a permission prompt, keeps the reply
-queued. In any other unconfirmed state, nothing is sent and the reply is refused
-as stale 15 minutes after admission or Retry (#897).
-
-Replies to a session never seen with the
-capability are sent once with `require_idle: false` and no boundary, so nothing paces them to
-idle periods. The daemon delivers each reply or refuses it. A
-`structured-prompt-unsupported` refusal stays visible with Edit and Discard.
-
-Such a send goes out only within 5 minutes of admission or of the last explicit
-Retry. An older reply is refused as stale, so a backlog from before an upgrade
-is not delivered on its own. The upgrade also records every session whose
-earlier attempts carried an idle boundary.
-
-Persist the consumed idle boundary with the claim. After submission, wait for
-its new turn to start and finish before releasing the next Queue item. Do not
-drain several items against the same stale idle snapshot. The runtime readiness
-contract below supplies a consumable boundary; a lost start/completion or an
-unhealthy activity stream pauses the queue until authoritative readiness returns.
-Failed or interrupted turns can release a new idle boundary only when the
-runtime independently proves readiness; attention never counts as completion.
+A reply goes out only within 5 minutes of admission or of the last explicit
+Retry, or within 15 minutes if the running edge saw it wait behind a permission
+prompt. An older reply is refused as stale, so a backlog from an outage or an
+upgrade is not delivered on its own.
 
 An unknown Queue attempt pauses later automatic Queue items to preserve order.
 A separate, deliberate Steer can overtake waiting items when its runtime fences
@@ -183,10 +141,10 @@ in the action menu. No elapsed timer turns uncertainty into permission to send.
 
 | Durable state at restart | Recovery |
 | --- | --- |
-| Waiting, unclaimed | Reload FIFO, revalidate ownership and incarnation, then wait for readiness. |
+| Waiting, unclaimed | Reload FIFO, revalidate ownership and incarnation, then send within the age limit. |
 | Claimed/sending, with or without a known POST | Mark uncertain and GET the original receipt; never dispatch that claim again. |
 | Submitted or command-dispatched | Retain terminal evidence; never resend. |
-| Definite refusal | Preserve the refusal; only the specified busy/fallback policy or explicit Retry makes a new attempt. |
+| Definite refusal | Preserve the refusal; only the composer and compaction retries or explicit Retry make a new attempt. |
 | Cancelled or pruned terminal row | Retained tombstone/attempt record answers late admissions without recreating input. |
 
 Keep attempt identities and cancellation fences beyond visible-row pruning.

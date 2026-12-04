@@ -35,8 +35,6 @@ export function outboxReceipt(result: DaemonResult, attempt: OutboxAttempt, look
   return success && body?.data?.submitted === true && body.data.session_incarnation === expected.session_incarnation ? receipt : null;
 }
 
-const IDLE_BOUNDARY_CAPABILITY = "agent-session.reply-delivery.idle-boundary.v1";
-const IDLE_BOUNDARY_TOKEN = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 async function queueSessions(machine: MachineConfig): Promise<Array<Record<string, unknown>> | null> {
   const response = await daemonFetch(machine, "/sessions", { timeoutMs: 3_000 });
   const body = response.body as { ok?: unknown; data?: { sessions?: unknown } } | undefined;
@@ -47,47 +45,10 @@ async function queueSessions(machine: MachineConfig): Promise<Array<Record<strin
   if (new Set(sessions.map(session => session.id)).size !== sessions.length) return null;
   return sessions;
 }
-/** The daemon omits this for sessions it cannot gate, whatever the runtime. */
-const offersIdleBoundary = (session: Record<string, unknown>) =>
-  Array.isArray(session.capabilities) && session.capabilities.includes(IDLE_BOUNDARY_CAPABILITY);
-function idleBoundary(session: Record<string, unknown>): string | null {
-  const boundary = session.idle_ready_boundary as { token?: unknown; generation?: unknown } | null | undefined;
-  return offersIdleBoundary(session)
-    && typeof boundary?.token === "string" && IDLE_BOUNDARY_TOKEN.test(boundary.token)
-    && typeof boundary.generation === "string" && /^(0|[1-9][0-9]*)$/.test(boundary.generation)
-    ? boundary.token : null;
-}
-
-/**
- * agent-session v1.46.8 refuses an inner newline on a Claude pane's guarded
- * path (`send-text-multiline`); it ignores trailing line breaks.
- */
-const hasInnerNewline = (text: string) => /[\r\n]/.test(text.replace(/[\r\n]+$/, ""));
-
-/**
- * agent-session v1.46.8 can leave an idle session without a boundary for as long
- * as it stays idle. This many rounds of one idle period without one is enough.
- */
-const IDLE_ROUNDS_WITHOUT_BOUNDARY = 5;
-/**
- * `busy` is a running turn or its prompt. `idle` marks one idle period the daemon
- * saw rather than guessed. Neither means the state cannot be confirmed.
- */
-function observedTurn(session: Record<string, unknown>): { readonly busy: boolean; readonly idle?: string } {
-  const turn = normalizeActivityTurnState(session.turn_state);
-  if (turn?.phase === "working" || turn?.phase === "needs_input") return { busy: true };
-  return turn?.phase === "waiting" && !turn.current_turn && turn.source.confidence !== "inferred"
-    ? { busy: false, idle: turn.phase_changed_at } : { busy: false };
-}
-
-/** Older than this, a reply is never sent without the idle gate unless the owner retries it. */
-const UNGATED_MAX_WAIT_MS = 5 * 60_000;
-/**
- * A gateable session without a boundary counts the limit above from the later of
- * admission and its idle period, so a reply can wait out a turn. This caps that
- * wait, and the wait on a state that cannot be confirmed, from admission or Retry.
- */
-const NO_BOUNDARY_MAX_AGE_MS = 15 * 60_000;
+/** A reply that could not be sent for this long goes out only after an explicit Retry. */
+const SEND_MAX_WAIT_MS = 5 * 60_000;
+/** The same limit for a reply that has waited behind a permission prompt. */
+const PROMPT_MAX_WAIT_MS = 15 * 60_000;
 
 // Cleanup of old rows is spread over rounds so it can never occupy the event loop.
 const SWEEP_EVERY_ROUNDS = 15;
@@ -119,36 +80,14 @@ export class SharedOutboxDispatcher {
   /** Receipt lookups already made per request ID; restart simply looks up again. */
   readonly #lookups = new Map<string, { tries: number; due: number }>();
   readonly #active = new Set<string>();
-  /** Consecutive rounds a target's next reply saw one idle period without a boundary; restart recounts. */
-  readonly #idle = new Map<string, { mark: string; rounds: number }>();
-  /** The idle period that already took one delivery on each target; a restart forgets it. */
-  readonly #released = new Map<string, string>();
+  /** Replies seen behind a permission prompt; after a restart the shorter limit applies. */
+  readonly #prompted = new Set<string>();
   constructor(options: OutboxDispatchOptions) { this.#options = options; }
   #credentialActive(attempt: OutboxAttempt): boolean {
     return attempt.deviceId === null || this.#options.deviceActive?.(attempt.deviceId, attempt.target.principalId) === true;
   }
   #extensionGrantActive(attempt: OutboxAttempt, principal: PrincipalConfig): boolean {
     return !attempt.extensionGrant || this.#options.extensionGrantActive?.(attempt.target, attempt.extensionGrant, principal) === true;
-  }
-  /** One listing, remembering every session it shows as gateable, with or without waiting replies. */
-  async #observe(name: string, machine: MachineConfig): Promise<Array<Record<string, unknown>> | null> {
-    const sessions = await queueSessions(machine);
-    if (this.#stopped) return sessions;
-    for (const session of sessions ?? []) {
-      if (offersIdleBoundary(session) && typeof session.session_incarnation === "string" && session.session_incarnation) {
-        this.#options.store.noteGateable(name, session.id as string, session.session_incarnation);
-      }
-    }
-    return sessions;
-  }
-  /** Whether the next reply has now seen enough of one idle period that offers no boundary. */
-  #idleWithoutBoundary(candidate: OutboxAttempt, since: string): boolean {
-    const key = JSON.stringify(candidate.target);
-    const mark = JSON.stringify([candidate.item.id, candidate.item.revision, since]);
-    const seen = this.#idle.get(key);
-    const rounds = seen?.mark === mark ? seen.rounds + 1 : 1;
-    this.#idle.set(key, { mark, rounds });
-    return rounds >= IDLE_ROUNDS_WITHOUT_BOUNDARY;
   }
   start(): void {
     this.#timer = setInterval(() => void this.tick(), this.#options.intervalMs ?? 2_000);
@@ -190,12 +129,9 @@ export class SharedOutboxDispatcher {
           || !this.#extensionGrantActive(candidate, allowed.principal)) {
           store.refuse(candidate, "outbox-authorization-changed"); continue;
         }
-        // A send on the edge's own observation, for a multi-line reply or a gateable session
-        // with no boundary, never reuses a listing an earlier target's send may have outlived.
-        const listed = observations.get(target.machine)?.find(session => session.id === target.sessionId);
-        if (hasInnerNewline(candidate.item.text) || !observations.has(target.machine)
-          || (listed && !idleBoundary(listed) && store.wasGateable(target))) {
-          observations.set(target.machine, await this.#observe(target.machine, allowed.machine));
+        // One observation per machine per round.
+        if (!observations.has(target.machine)) {
+          observations.set(target.machine, await queueSessions(allowed.machine));
         }
         const observed = observations.get(target.machine);
         if (this.#stopped) return;
@@ -215,38 +151,20 @@ export class SharedOutboxDispatcher {
         if (typeof provider !== "string" || !provider) continue;
         if (!isOutboxProvider(provider)) { store.refuse(candidate, "outbox-provider-changed"); continue; }
         if (session.status !== "running") continue;
-        // A session never seen with the capability cannot be gated: send once, ungated, and
-        // let the daemon deliver it or refuse it visibly. One that has shown it waits for a
-        // boundary while it is busy, but not for ever once it is idle.
-        const gateable = store.wasGateable(target);
-        const boundary = idleBoundary(session);
-        const key = JSON.stringify(target);
-        const turn = observedTurn(session);
-        if (boundary || turn.idle === undefined) this.#idle.delete(key);
-        if (!boundary) {
-          // Without a gate an old reply, possibly already re-sent by hand, would go out at once.
-          const admitted = store.waitingSince(candidate);
-          let stale = Date.now() - admitted > UNGATED_MAX_WAIT_MS;
-          if (gateable) {
-            if (turn.busy) continue;
-            const aged = Date.now() - admitted > NO_BOUNDARY_MAX_AGE_MS;
-            if (turn.idle === undefined) {
-              if (aged) store.refuse(candidate, "outbox-reply-stale");
-              continue;
-            }
-            if (!this.#idleWithoutBoundary(candidate, turn.idle)) continue;
-            stale = aged || Date.now() - Math.max(admitted, Date.parse(turn.idle)) > UNGATED_MAX_WAIT_MS;
-          }
-          if (stale) { store.refuse(candidate, "outbox-reply-stale"); continue; }
-          // The daemon may not show the first reply's turn yet, and a second would join it.
-          if (gateable && this.#released.get(key) === turn.idle) continue;
+        // Replies are sent at once, working turn or not; the daemon owns input admission and
+        // composer protection. It takes none at a permission prompt, so wait that one out.
+        // An old reply, possibly re-sent by hand, waits for an explicit Retry.
+        const since = store.waitingSince(candidate);
+        const waiting = JSON.stringify([target, candidate.item.id, since]);
+        const prompting = normalizeActivityTurnState(session.turn_state)?.phase === "needs_input";
+        if (prompting) this.#prompted.add(waiting);
+        if (Date.now() - since > (this.#prompted.has(waiting) ? PROMPT_MAX_WAIT_MS : SEND_MAX_WAIT_MS)) {
+          this.#prompted.delete(waiting);
+          store.refuse(candidate, "outbox-reply-stale"); continue;
         }
-        // Claude has no gated path for multi-line text. Send it only while a boundary is
-        // observed, and record it so one idle period releases one reply.
-        const observedIdleOnly = !boundary || (provider === "claude" && hasInnerNewline(candidate.item.text));
-        const attempt = store.claim(candidate, boundary, undefined, observedIdleOnly);
+        if (prompting) continue;
+        const attempt = store.claim(candidate, null, undefined, true);
         if (!attempt) continue;
-        this.#idle.delete(key);
         this.#active.add(attempt.item.request_id!);
         try {
           const timeoutMs = attempt.submitDeadlineAt - Date.now();
@@ -254,8 +172,7 @@ export class SharedOutboxDispatcher {
           const result = await daemonFetch(current.machine, `/sessions/${encodeURIComponent(target.sessionId)}/prompt/v2`, {
             method: "POST", timeoutMs,
             body: { text: attempt.item.text, expected_session_incarnation: target.incarnation,
-              request_id: attempt.item.request_id,
-              ...(observedIdleOnly ? { require_idle: false } : { require_idle: true, expected_idle_ready_boundary: boundary }) },
+              request_id: attempt.item.request_id, require_idle: false },
           });
           if (this.#stopped) return;
           const after = access(target, "dispatch");
@@ -273,9 +190,7 @@ export class SharedOutboxDispatcher {
           if (!this.#stopped) store.settle(attempt, null);
         } finally {
           this.#active.delete(attempt.item.request_id!);
-          // A delivery starts the queue's own turn; a refusal or retry leaves the period unused.
-          const state = this.#stopped ? undefined : store.get(target, attempt.item.id)?.state;
-          if (turn.idle !== undefined && state !== "refused" && state !== "queued") this.#released.set(key, turn.idle);
+          if (!this.#stopped && store.get(target, attempt.item.id)?.state !== "queued") this.#prompted.delete(waiting);
         }
       }
     } catch {
@@ -305,7 +220,7 @@ export class SharedOutboxDispatcher {
         const allowed = access(target, "observe");
         if (!allowed) continue;
         const generation = outboxCredentialGeneration(allowed.principal, allowed.machine);
-        if (!observations.has(target.machine)) observations.set(target.machine, await this.#observe(target.machine, allowed.machine));
+        if (!observations.has(target.machine)) observations.set(target.machine, await queueSessions(allowed.machine));
         const observed = observations.get(target.machine);
         if (this.#stopped) return;
         const current = access(target, "observe");

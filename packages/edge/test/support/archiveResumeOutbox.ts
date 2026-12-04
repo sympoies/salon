@@ -60,9 +60,9 @@ export async function archiveResumeOutbox(options: { deleteFailure?: { status: n
       let text = ""; for await (const chunk of req) text += String(chunk);
       const body = JSON.parse(text); posts++;
       res.writeHead(409);
-      return void res.end(JSON.stringify({ ok: false, error: { code: "composer-not-empty", details: { receipt: {
+      return void res.end(JSON.stringify({ ok: false, error: { code: "structured-prompt-unsupported", details: { receipt: {
         request_id: body.request_id, session_id: "shared-reply", session_incarnation: body.expected_session_incarnation,
-        outcome: "refused", code: "composer-not-empty",
+        outcome: "refused", code: "structured-prompt-unsupported",
       } } } }));
     }
     res.writeHead(404); res.end(JSON.stringify({ ok: false, error: { code: "not-found" } }));

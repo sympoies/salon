@@ -45,7 +45,8 @@ test("migration refuses legacy paused replies while native handoff stays eligibl
   db.prepare("INSERT INTO outbox_targets VALUES(?,?,1,'[]')").run(scope, JSON.stringify(target));
   for (const [id, native, hold] of [["plain", 0, null], ["held", 0, "edit"], ["native", 1, null]] as const) {
     const value = { id, text: id, session_incarnation: target.incarnation, state: "queued", revision: 1,
-      created_at: 1, updated_at: 1, request_id: null, receipt: null, edit_hold: hold, error_code: null };
+      // Only a recent reply may still be sent; the handoff keeps a current time.
+      created_at: native ? Date.now() : 1, updated_at: 1, request_id: null, receipt: null, edit_hold: hold, error_code: null };
     db.prepare("INSERT INTO outbox_items(scope,id,admission_hash,credential_generation,next_attempt_at,value,native_handoff) VALUES(?,?,?,?,?,?,?)")
       .run(scope, id, id, generation, 0, JSON.stringify(value), native);
   }
