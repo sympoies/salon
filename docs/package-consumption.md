@@ -227,8 +227,9 @@ For gateable Claude sessions without an idle boundary, the edge sends one reply
 ungated after five consecutive idle rounds, with at most one delivery per idle
 period. Without a boundary, a reply is refused as stale after five minutes from
 the later of admission or Retry and idle start, or after 15 minutes from admission
-or Retry. Unconfirmed turn states are never sent and become stale at 15 minutes;
-a working or permission-waiting session keeps the reply queued. A reply behind a
+or Retry.
+
+Unconfirmed turn states are never sent and become stale at 15 minutes; a working or permission-waiting session keeps the reply queued. A reply behind a
 turn longer than 15 minutes is refused as stale once idle and needs Retry on this
 path, until the daemon supplies idle boundaries again (#896; daemon follow-up
 [nils-cli#4461](https://github.com/sympoies/nils-cli/issues/4461)).
