@@ -126,13 +126,17 @@ and requires a running session of the exact incarnation.
 
 Two states hold a reply back. A session on a permission prompt (`turn_state.phase`
 `needs_input`) takes no input, so nothing is sent while it lasts. A
-`composer-not-empty` refusal delivered nothing, and the edge tries again after a
-delay that grows to 60 seconds. Other definite refusals expose Retry/Discard.
+`composer-not-empty` or `agent-blocked` refusal delivered nothing, and the edge
+tries again after a delay that grows to 60 seconds. Other definite refusals expose
+Retry/Discard. The edge reads the session list again after each send, so a prompt
+that opened meanwhile is seen.
 
-A reply goes out only within 5 minutes of admission or of the last explicit
-Retry, or within 15 minutes if the running edge saw it wait behind a permission
-prompt. An older reply is refused as stale, so a backlog from an outage or an
-upgrade is not delivered on its own.
+An unclaimed reply is sent only within 5 minutes of admission or of the last
+explicit Retry. A reply that met a prompt within those 5 minutes may wait up to 15
+minutes, while the same edge process remembers it. An older reply is refused as
+stale, also while the session cannot be listed or claimed, so a backlog from an
+outage or an upgrade is not delivered on its own. A reply held for editing does
+not expire while held.
 
 An unknown Queue attempt pauses later automatic Queue items to preserve order.
 A separate, deliberate Steer can overtake waiting items when its runtime fences

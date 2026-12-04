@@ -2,7 +2,7 @@ import { normalizeActivityTurnState } from "@agent-console/shared/activity";
 import { isOutboxProvider } from "@agent-console/shared/api";
 import { createHash } from "node:crypto";
 import { normalizePromptReceipt, type PromptReceipt } from "@agent-console/shared/prompt-receipt";
-import { CLAUDE_COMPACTION_IN_PROGRESS } from "@agent-console/shared/shared-outbox";
+import { CLAUDE_COMPACTION_IN_PROGRESS, type SharedOutboxItem } from "@agent-console/shared/shared-outbox";
 import type { MachineConfig, PrincipalConfig } from "./config.ts";
 import { daemonFetch, type DaemonResult } from "./upstream.ts";
 import { OutboxStore, type ExtensionOutboxGrant, type OutboxAttempt, type OutboxTarget } from "./outboxStore.ts";
@@ -80,14 +80,36 @@ export class SharedOutboxDispatcher {
   /** Receipt lookups already made per request ID; restart simply looks up again. */
   readonly #lookups = new Map<string, { tries: number; due: number }>();
   readonly #active = new Set<string>();
-  /** Replies seen behind a permission prompt; after a restart the shorter limit applies. */
-  readonly #prompted = new Set<string>();
+  /** Replies seen behind a prompt while still in time, by admission time; a restart forgets them. */
+  readonly #prompted = new Map<string, number>();
   constructor(options: OutboxDispatchOptions) { this.#options = options; }
   #credentialActive(attempt: OutboxAttempt): boolean {
     return attempt.deviceId === null || this.#options.deviceActive?.(attempt.deviceId, attempt.target.principalId) === true;
   }
   #extensionGrantActive(attempt: OutboxAttempt, principal: PrincipalConfig): boolean {
     return !attempt.extensionGrant || this.#options.extensionGrantActive?.(attempt.target, attempt.extensionGrant, principal) === true;
+  }
+  #waiting(target: OutboxTarget, item: SharedOutboxItem): { key: string; since: number } {
+    const since = this.#options.store.waitingSince({ target, item });
+    return { key: JSON.stringify([target, item.id, since]), since };
+  }
+  #overdue(target: OutboxTarget, item: SharedOutboxItem): boolean {
+    const { key, since } = this.#waiting(target, item);
+    return Date.now() - since > (this.#prompted.has(key) ? PROMPT_MAX_WAIT_MS : SEND_MAX_WAIT_MS);
+  }
+  /** Age out unclaimed replies, whether or not the session can be listed or claimed now. */
+  #expire(target: OutboxTarget): void {
+    const { store } = this.#options;
+    for (const item of store.queued(target)) {
+      if (!item.edit_hold && this.#overdue(target, item)) store.refuse({ target, item }, "outbox-reply-stale");
+    }
+  }
+  /** Only a reply that meets a prompt within the ordinary limit may wait the longer one. */
+  #notePrompt(target: OutboxTarget): void {
+    for (const item of this.#options.store.queued(target)) {
+      const { key, since } = this.#waiting(target, item);
+      if (Date.now() - since <= SEND_MAX_WAIT_MS) this.#prompted.set(key, since);
+    }
   }
   start(): void {
     this.#timer = setInterval(() => void this.tick(), this.#options.intervalMs ?? 2_000);
@@ -108,6 +130,7 @@ export class SharedOutboxDispatcher {
     const { store, access } = this.#options;
     try {
       store.expireCompactionRetries();
+      for (const [key, since] of this.#prompted) if (Date.now() - since > PROMPT_MAX_WAIT_MS) this.#prompted.delete(key);
       // One observation per machine per round; every target still checks its
       // current ownership/generation again after each asynchronous boundary.
       const observations = new Map<string, Array<Record<string, unknown>> | null>();
@@ -123,6 +146,7 @@ export class SharedOutboxDispatcher {
         }
         const generation = outboxCredentialGeneration(allowed.principal, allowed.machine);
         if (this.#stopped) return;
+        this.#expire(target);
         const candidate = store.candidate(target);
         if (!candidate) continue;
         if (candidate.credentialGeneration !== generation || !this.#credentialActive(candidate)
@@ -152,16 +176,11 @@ export class SharedOutboxDispatcher {
         if (!isOutboxProvider(provider)) { store.refuse(candidate, "outbox-provider-changed"); continue; }
         if (session.status !== "running") continue;
         // Replies are sent at once, working turn or not; the daemon owns input admission and
-        // composer protection. It takes none at a permission prompt, so wait that one out.
-        // An old reply, possibly re-sent by hand, waits for an explicit Retry.
-        const since = store.waitingSince(candidate);
-        const waiting = JSON.stringify([target, candidate.item.id, since]);
+        // composer protection. It takes none at a prompt, so wait that one out. An old
+        // reply, possibly re-sent by hand, waits for an explicit Retry.
         const prompting = normalizeActivityTurnState(session.turn_state)?.phase === "needs_input";
-        if (prompting) this.#prompted.add(waiting);
-        if (Date.now() - since > (this.#prompted.has(waiting) ? PROMPT_MAX_WAIT_MS : SEND_MAX_WAIT_MS)) {
-          this.#prompted.delete(waiting);
-          store.refuse(candidate, "outbox-reply-stale"); continue;
-        }
+        if (prompting) this.#notePrompt(target);
+        if (this.#overdue(target, candidate.item)) { store.refuse(candidate, "outbox-reply-stale"); continue; }
         if (prompting) continue;
         const attempt = store.claim(candidate, null, undefined, true);
         if (!attempt) continue;
@@ -190,7 +209,9 @@ export class SharedOutboxDispatcher {
           if (!this.#stopped) store.settle(attempt, null);
         } finally {
           this.#active.delete(attempt.item.request_id!);
-          if (!this.#stopped && store.get(target, attempt.item.id)?.state !== "queued") this.#prompted.delete(waiting);
+          // A send can take long enough for any session to reach a prompt; list again.
+          observations.clear();
+          if (!this.#stopped && store.get(target, attempt.item.id)?.error_code === "agent-blocked") this.#notePrompt(target);
         }
       }
     } catch {

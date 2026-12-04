@@ -818,7 +818,7 @@ export class OutboxStore {
       ...(extension && { extensionGrant: (JSON.parse(extension.admission) as ExtensionOutboxInput).grant }) };
   }
   /** When this reply was admitted, or last explicitly retried. */
-  waitingSince(attempt: OutboxAttempt): number {
+  waitingSince(attempt: Pick<OutboxAttempt, "target" | "item">): number {
     const row = this.#db.prepare("SELECT retried_at FROM outbox_items WHERE scope=? AND id=?")
       .get(key(attempt.target), attempt.item.id) as { retried_at: number } | undefined;
     return row?.retried_at || attempt.item.created_at;
@@ -890,10 +890,11 @@ export class OutboxStore {
           receipt, error_code: receipt.code }, lookupOnly ? 0 : Date.now() + COMPACTION_RETRY_DELAY_MS);
         return;
       }
-      if (!lookupOnly && attempt.observedIdleOnly && receipt.outcome === "refused" && receipt.code === "composer-not-empty") {
-        // Someone is typing: nothing was delivered, so try again later with a growing delay.
+      if (!lookupOnly && attempt.observedIdleOnly && receipt.outcome === "refused"
+        && (receipt.code === "composer-not-empty" || receipt.code === "agent-blocked")) {
+        // Someone is typing, or a prompt is open: nothing was delivered, so try again later.
         const { drafts } = this.#db.prepare(`SELECT count(*) AS drafts FROM outbox_attempts WHERE scope=? AND intent_id=?
-          AND json_extract(receipt,'$.code')='composer-not-empty'`).get(key(attempt.target), attempt.item.id) as { drafts: number };
+          AND json_extract(receipt,'$.code') IN ('composer-not-empty','agent-blocked')`).get(key(attempt.target), attempt.item.id) as { drafts: number };
         this.#write(attempt.target, { ...current, state: "queued", request_id: null, receipt, error_code: receipt.code },
           Date.now() + Math.min(COMPACTION_RETRY_DELAY_MS * 2 ** (drafts - 1), DRAFT_RETRY_MAX_DELAY_MS));
         return;
@@ -921,7 +922,7 @@ export class OutboxStore {
       this.#write(attempt.target, { ...current, state: receipt.outcome, receipt, error_code: receipt.code }, 0, retryUntil);
     });
   }
-  refuse(attempt: OutboxAttempt, code: string): void {
+  refuse(attempt: Pick<OutboxAttempt, "target" | "item">, code: string): void {
     this.#transaction(() => {
       const current = this.get(attempt.target, attempt.item.id);
       if (!current || current.revision !== attempt.item.revision) return;
@@ -981,6 +982,11 @@ export class OutboxStore {
   targets(): OutboxTarget[] {
     return (this.#db.prepare("SELECT target FROM outbox_targets ORDER BY scope").all() as { target: string }[])
       .map(row => JSON.parse(row.target) as OutboxTarget);
+  }
+  /** Replies not yet claimed, including those a backoff or an earlier row hides from dispatch. */
+  queued(target: OutboxTarget): SharedOutboxItem[] {
+    return (this.#db.prepare("SELECT * FROM outbox_items WHERE json_extract(intent_json,'$.state')='queued' AND scope=?")
+      .all(key(target)) as unknown as ItemRow[]).map(item);
   }
   /** Targets holding at least one item in these states, without reading any other history. */
   targetsWith(states: readonly SharedOutboxItem["state"][]): OutboxTarget[] {
