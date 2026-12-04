@@ -142,10 +142,13 @@ stale, also while the session cannot be listed or claimed, so a backlog from an
 outage or an upgrade is not delivered on its own. A reply held for editing does
 not expire while held.
 
-An unknown Queue attempt pauses later automatic Queue items to preserve order.
+An unconfirmed Queue attempt initially pauses later automatic Queue items.
+The current edge releases that blocker on a dispatch check after two minutes,
+without retrying or resolving the original attempt. A sender may also release it
+sooner; see [package consumption](package-consumption.md) for the current behavior.
 A separate, deliberate Steer can overtake waiting items when its runtime fences
 permit; it never retries or resolves that unknown. Explain this ordering choice
-in the action menu. No elapsed timer turns uncertainty into permission to send.
+in the action menu.
 
 | Durable state at restart | Recovery |
 | --- | --- |
