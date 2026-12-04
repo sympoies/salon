@@ -362,6 +362,71 @@ test("a reply refused because the session cannot receive queued replies can be e
   } finally { await h.close(); }
 });
 
+const cachedReply = (id: string, state: "queued" | "sending"): SharedOutboxItem => ({ id, text: `lost ${state} reply`, state,
+  session_incarnation: "inc-1", revision: 4, created_at: Date.now(), updated_at: Date.now(), request_id: state === "sending" ? `request-${id}` : null, receipt: null, edit_hold: null, error_code: null });
+const rowText = (container: HTMLElement) => [...container.querySelectorAll(".history-outgoing-reply")].map(node => node.textContent ?? "");
+
+test("cached replies a restored server lacks become discardable local rows after two lower reads, and nothing is sent", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    await h.ownServer({ revision: 198, compose_holds: [], items: [cachedReply("a", "queued"), cachedReply("b", "sending")] });
+    await h.client.sync(h.target);
+    assert.equal(h.client.state(h.target).snapshot.revision, 198);
+    h.server({ revision: 3, compose_holds: [], items: [] });
+    await h.client.sync(h.target); await h.client.sync(h.target);
+    await h.showReplies();
+    assert.deepEqual(rowText(h.container).map(text => /Not on the server; it may have been sent/.test(text)), [true, true]);
+    const buttons = [...h.container.querySelectorAll(".history-outgoing-reply button")].map(button => button.textContent);
+    assert.deepEqual(buttons.filter(label => label === "Retry" || label === "Edit"), []);
+    for (let left = 2; left > 0; left--) {
+      const discard = [...h.container.querySelectorAll("button")].find(button => button.textContent === "Discard")!;
+      await act(async () => discard.click()); await h.settle();
+    }
+    await h.client.sync(h.target); await h.settle();
+    assert.deepEqual(rowText(h.container), []);
+    assert.equal(h.admissions.length, 0, "a lost reply is never uploaded again");
+    assert.equal(h.patches.length, 0, "discarding is local");
+  } finally { await h.close(); }
+});
+
+test("a new reply after the server revision moved back shows its real server state", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    await h.ownServer({ revision: 198, compose_holds: [], items: [cachedReply("a", "sending")] });
+    await h.client.sync(h.target);
+    assert.equal(h.client.state(h.target).snapshot.revision, 198);
+    h.server({ revision: 3, compose_holds: [], items: [] });
+    await h.client.enqueue(session, "fresh reply");
+    await h.client.sync(h.target);
+    const fresh = h.admissions[0]!.id;
+    h.server({ revision: 6, compose_holds: [], items: [{ ...cachedReply(fresh, "queued"), text: "fresh reply", state: "refused", error_code: "agent-blocked" }] });
+    await h.client.sync(h.target); await h.client.sync(h.target);
+    await h.showReplies();
+    const rows = rowText(h.container);
+    assert.ok(rows.some(text => text.includes("fresh reply") && text.includes("Refused")), rows.join(" | "));
+    assert.equal(h.admissions.length, 1);
+  } finally { await h.close(); }
+});
+
+test("a single lower read changes nothing", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const cached = { revision: 198, compose_holds: [], items: [cachedReply("a", "queued")] };
+    await h.ownServer(cached);
+    await h.client.sync(h.target);
+    assert.equal(h.client.state(h.target).snapshot.revision, 198);
+    h.server({ revision: 3, compose_holds: [], items: [] });
+    await h.client.sync(h.target);
+    h.server(cached);
+    await h.client.sync(h.target);
+    h.server({ revision: 3, compose_holds: [], items: [] });
+    await h.client.sync(h.target);
+    const state = h.client.state(h.target);
+    assert.equal(state.snapshot.revision, 198);
+    assert.deepEqual(state.snapshot.items.map(item => item.id), ["a"]);
+  } finally { await h.close(); }
+});
+
 test("an admitted reply shows Queued without editing controls", async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
