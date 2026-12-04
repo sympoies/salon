@@ -98,8 +98,10 @@ A validation step that prints nothing for `VALIDATION_STALL_SECONDS` seconds (de
 `0` disables) is stopped, named on stderr and fails the gate with status 124; steps that
 keep printing are never stopped. A failed or killed step is named too.
 
-`UI_TEST_CONCURRENCY` (default 3) sets how many UI test files run at once; lower it in a
-tight memory scope.
+`UI_TEST_CONCURRENCY` (default 3) sets how many UI test files run at once. Set it to `2` in a
+tight memory scope. Do not use `1` or a value above `3` for a run that includes the UI unit
+tests: [the test command contract](packages/ui/test/uiTestScript.test.ts) requires
+overlapping workers, at most three, and fails otherwise.
 
 [VALIDATION.toml](VALIDATION.toml) declares the finish-line command and marker;
 [the pre-PR dispatcher](.agents/scripts/pre-pr.sh) invokes that command.
