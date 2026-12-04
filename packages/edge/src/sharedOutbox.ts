@@ -93,15 +93,15 @@ export class SharedOutboxDispatcher {
     const since = this.#options.store.waitingSince({ target, item });
     return { key: JSON.stringify([target, item.id, since]), since };
   }
-  #overdue(target: OutboxTarget, item: SharedOutboxItem): boolean {
+  #overdue(target: OutboxTarget, item: SharedOutboxItem, now = Date.now()): boolean {
     const { key, since } = this.#waiting(target, item);
-    return Date.now() - since > (this.#prompted.has(key) ? PROMPT_MAX_WAIT_MS : SEND_MAX_WAIT_MS);
+    return now - since > (this.#prompted.has(key) ? PROMPT_MAX_WAIT_MS : SEND_MAX_WAIT_MS);
   }
   /** Age out unclaimed replies, whether or not the session can be listed or claimed now. */
-  #expire(target: OutboxTarget): void {
+  #expire(target: OutboxTarget, now: number): void {
     const { store } = this.#options;
     for (const item of store.queued(target)) {
-      if (!item.edit_hold && this.#overdue(target, item)) store.refuse({ target, item }, "outbox-reply-stale");
+      if (!item.edit_hold && this.#overdue(target, item, now)) store.refuse({ target, item }, "outbox-reply-stale");
     }
   }
   /** Only a reply that meets a prompt within the ordinary limit may wait the longer one. */
@@ -129,8 +129,14 @@ export class SharedOutboxDispatcher {
     this.#running = true;
     const { store, access } = this.#options;
     try {
-      store.expireCompactionRetries();
-      for (const [key, since] of this.#prompted) if (Date.now() - since > PROMPT_MAX_WAIT_MS) this.#prompted.delete(key);
+      const now = Date.now();
+      store.expireCompactionRetries(now);
+      for (const [key, since] of this.#prompted) if (now - since > PROMPT_MAX_WAIT_MS) this.#prompted.delete(key);
+      // Classify expiry and release blockers at the same cutoff, before any daemon I/O.
+      for (const target of store.targetsWith(["queued"])) {
+        if (access(target, "observe")) this.#expire(target, now);
+      }
+      store.acknowledgeExpiredBlockers(now);
       // One observation per machine per round; every target still checks its
       // current ownership/generation again after each asynchronous boundary.
       const observations = new Map<string, Array<Record<string, unknown>> | null>();
@@ -146,7 +152,6 @@ export class SharedOutboxDispatcher {
         }
         const generation = outboxCredentialGeneration(allowed.principal, allowed.machine);
         if (this.#stopped) return;
-        this.#expire(target);
         const candidate = store.candidate(target);
         if (!candidate) continue;
         if (candidate.credentialGeneration !== generation || !this.#credentialActive(candidate)

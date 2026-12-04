@@ -10,12 +10,6 @@ import { OutboxStore } from "../src/outboxStore.ts";
 import { outboxCredentialGeneration, SharedOutboxDispatcher } from "../src/sharedOutbox.ts";
 import { listenOnLoopback } from "./support.ts";
 
-function releaseUnknown(store: OutboxStore, target: Parameters<OutboxStore["queueBlockers"]>[0], id: string, revision: number) {
-  const blocker = store.queueBlockers(target).find(value => value.item.id === id)!;
-  store.releaseBlocker(target, blocker.id, revision, false);
-  return store.get(target, id)!;
-}
-
 test("migration refuses legacy paused replies while native handoff stays eligible", async () => {
   const directory = mkdtempSync(join(tmpdir(), "outbox-paused-migration-"));
   const path = join(directory, "state.sqlite");
@@ -67,7 +61,7 @@ test("migration refuses legacy paused replies while native handoff stays eligibl
     store.close(); rmSync(directory, { recursive: true, force: true }); }
 });
 
-test("old held and unknown rows pause the migrated FIFO until explicitly released", () => {
+test("a migrated edit hold still pauses the FIFO after legacy uncertainty is acknowledged", () => {
   const directory = mkdtempSync(join(tmpdir(), "console-outbox-migration-"));
   const path = join(directory, "state.sqlite");
   const target = { principalId: "owner", machine: "fixture", sessionId: "session-a", incarnation: "inc-a" };
@@ -97,13 +91,11 @@ test("old held and unknown rows pause the migrated FIFO until explicitly release
     store.admit(target, "new-intent", "A new deliberate follow-up", "credentials");
     assert.equal(store.candidate(target), undefined, "the held head pauses later input");
     store.cancelQueueItem(target, "held", 7, "old-edit");
-    assert.equal(store.candidate(target), undefined, "the unknown attempt also pauses later input");
-    releaseUnknown(store, target, "uncertain", 7);
-    const candidate = store.candidate(target)!;
-    assert.equal(candidate.item.id, "new-intent");
-    const attempt = store.claim(candidate, crypto.randomUUID())!;
+    const candidate = store.candidate(target);
+    assert.equal(candidate?.item.id, "new-intent");
+    const attempt = store.claim(candidate!, crypto.randomUUID())!;
     assert.ok(attempt.item.request_id);
-    assert.equal(store.claim(candidate, crypto.randomUUID()), undefined, "a stale competing candidate cannot repeat the claim");
+    assert.equal(store.claim(candidate!, crypto.randomUUID()), undefined, "a stale competing candidate cannot repeat the claim");
     store.settle(attempt, { request_id: attempt.item.request_id, session_id: target.sessionId,
       session_incarnation: target.incarnation, outcome: "submitted", code: null });
     store.close(); store = new OutboxStore(path);
@@ -154,7 +146,7 @@ test("archive and delete wait only for replies that may still be handed to the p
   } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
 });
 
-test("queue metadata migration preserves every row state and is idempotent", () => {
+test("queue metadata migration preserves receipt evidence and is idempotent", () => {
   const directory = mkdtempSync(join(tmpdir(), "outbox-queue-migration-"));
   const path = join(directory, "state.sqlite");
   const target = { principalId: "owner", machine: "fixture", sessionId: "session-c", incarnation: "inc-c" };
@@ -185,9 +177,11 @@ test("queue metadata migration preserves every row state and is idempotent", () 
   db.close();
   let store = new OutboxStore(path);
   try {
-    assert.deepEqual(store.queueSnapshot(target).items, values);
+    assert.equal(store.candidate(target)?.item.id, "queued", "migrated uncertainty leaves eligible work dispatchable");
+    const items = store.queueSnapshot(target).items;
+    assert.deepEqual(items.filter(item => item.id !== "sending"), values.filter(value => value.id !== "sending"));
+    assert.equal(items.find(item => item.id === "sending")?.state, "unknown");
     assert.equal(store.intentForRequest(target, "request-3"), "unknown");
-    assert.equal(store.candidate(target), undefined, "a migrated uncertain attempt blocks all waiting rows");
     const migrated = new DatabaseSync(path);
     const columns = (migrated.prepare("PRAGMA table_info(outbox_items)").all() as { name: string }[]).map(column => column.name);
     assert.ok(columns.includes("intent_json"));
@@ -198,7 +192,7 @@ test("queue metadata migration preserves every row state and is idempotent", () 
       values.filter(value => value.request_id).map(value => [value.request_id, value.receipt]));
     migrated.close();
     store.close(); store = new OutboxStore(path);
-    assert.deepEqual(store.queueSnapshot(target).items, values, "reopening repeats no migration changes");
+    assert.deepEqual(store.queueSnapshot(target).items, items, "reopening repeats no migration changes");
     assert.equal(store.intentForRequest(target, "request-3"), "unknown");
   } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
 });

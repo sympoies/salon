@@ -747,12 +747,10 @@ test("migration preserves previously attempted queued rows as receipt-based outc
     assert.deepEqual(store.get(target, "refused")?.receipt, receipt);
     assert.equal(store.get(target, "uncertain")?.state, "unknown");
     assert.equal(store.get(target, "uncertain")?.request_id, "uncertain-request");
-    assert.equal(store.candidate(target), undefined, "an uncertain earlier attempt holds the waiting row");
+    assert.equal(store.candidate(target)?.item.id, "waiting", "migrated attempts remain history");
     store.close(); store = new OutboxStore(path);
     assert.equal(store.get(target, "refused")?.state, "refused");
     assert.equal(store.get(target, "uncertain")?.request_id, "uncertain-request");
-    const unknown = store.get(target, "uncertain")!;
-    releaseUnknown(store, target, unknown.id, unknown.revision);
     assert.equal(store.candidate(target)?.item.id, "waiting");
   } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
 });
