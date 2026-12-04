@@ -108,7 +108,7 @@ The [source manifest](core-source-manifest.json) records baseline hashes and fin
 retained local adaptations across package metadata, owner command entrypoints, and existing
 license/comment/EOF adjustments. It records implementation input/final hashes for the image-toolbar
 files and preserves the original reviewed snapshot and completed downstream distribution-test
-transfer. The three package metadata adaptation hashes reflect the final 0.1.125 versions.
+transfer. The three package metadata adaptation hashes reflect the final 0.1.126 versions.
 The manifest also retains the upstream hashes and historical/input identities.
 
 No upstream Git history, private composition or environment files are imported.
@@ -214,20 +214,23 @@ continues to expire after ten minutes, as do windows without the opt-in.
 ## Publish and consume the public SDK
 
 Publication is reserved for the authorized publisher after designated review and merge. The
-checked-in SDK version is `0.1.125`. The publisher creates a GitHub prerelease with `latest=false`.
+checked-in SDK version is `0.1.126`. The publisher creates a GitHub prerelease with `latest=false`.
 
-### Reply queue recovery in the next SDK release
+### Changes in SDK 0.1.126
+
+This release includes reply queue recovery (#910, closes #909).
 
 Before upgrading from 0.1.120 or earlier, stop older edge writers and take a
-SQLite-consistent backup including committed WAL data. When the new edge first
-opens a database without queue acknowledgements, it records earlier unconfirmed
-attempts as acknowledged with reason `pre-queue-upgrade`. They stay in history
-as unconfirmed with their original recorded time. The edge sends only eligible
-newer replies.
+SQLite-consistent backup including committed WAL data. Rollback requires restoring
+that backup. When the new edge first opens a database without queue
+acknowledgements, a forward migration records earlier unconfirmed attempts as
+acknowledged with reason `pre-queue-upgrade`. They stay in history as
+unconfirmed with their original recorded time and are never replayed. The edge
+sends only eligible newer replies.
 
 The edge automatically releases an unconfirmed attempt after two minutes, on
 its next dispatch check, with reason `unconfirmed-delivery-timeout`. The
-attempt is never sent again automatically. The sender can use **Continue queue**
+attempt is never resent. The sender can use **Continue queue**
 to release it sooner. A reply that expires while an earlier attempt still
 blocks the queue is refused with `outbox-reply-blocked`. The UI explains the
 block and shows **Continue queue** while the sender can release it. Use
