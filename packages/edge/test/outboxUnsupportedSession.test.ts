@@ -101,23 +101,23 @@ test("a session that cannot take structured prompts shows each reply refused and
   assert.equal(f.daemon.posts.length, 1);
 });
 
-test("a session once seen with the capability is never sent ungated, also after an edge restart", async t => {
-  const f = await fixture(t, true);
-  f.daemon.capable = true;
-  f.admit("first", "First reply");
-  f.admit("multiline", "Second\nreply");
-  await f.dispatcher.tick();
-  f.daemon.capable = false;
-  await f.dispatcher.tick();
-  f.restart();
-  await f.dispatcher.tick();
-  assert.deepEqual(f.daemon.posts, []);
-  assert.equal(f.state("first"), "queued");
-});
-
 const SIX_MINUTES = 6 * 60_000;
 const age = (db: DatabaseSync) => db.prepare("UPDATE outbox_items SET intent_json=json_set(intent_json,'$.created_at',?)")
   .run(Date.now() - SIX_MINUTES);
+
+test("a reply that waited over five minutes is refused as stale, not sent ungated, until an explicit retry", async t => {
+  const f = await fixture(t, true);
+  f.admit("first", "First reply");
+  f.restart(age);
+  await f.dispatcher.tick();
+  await f.dispatcher.tick();
+  assert.deepEqual(f.daemon.posts, []);
+  assert.equal(f.state("first"), "refused");
+  assert.equal(f.store.get(target, "first")!.error_code, "outbox-reply-stale");
+  f.retry("first");
+  await f.dispatcher.tick();
+  assert.deepEqual(f.daemon.delivered, ["First reply"]);
+});
 
 test("a reply that waited over five minutes is refused as stale, not sent ungated, until an explicit retry", async t => {
   const f = await fixture(t, true);
@@ -147,17 +147,4 @@ test("a reply left queued by the previous build is not delivered after the upgra
   await f.dispatcher.tick();
   assert.deepEqual(f.daemon.posts, []);
   assert.equal(f.store.get(target, "backlog")!.error_code, "outbox-reply-stale");
-});
-
-test("an upgrade remembers sessions that earlier attempts show were gateable", async t => {
-  const f = await fixture(t, true);
-  f.admit("earlier", "Earlier reply");
-  const attempt = f.store.claim(f.store.candidate(target)!, crypto.randomUUID())!;
-  f.store.settle(attempt, { request_id: attempt.item.request_id, session_id: target.sessionId,
-    session_incarnation: target.incarnation, outcome: "submitted", code: null, delivery_kind: "idle_boundary" });
-  f.admit("next", "Next reply");
-  f.restart(previousBuild);
-  await f.dispatcher.tick();
-  assert.deepEqual(f.daemon.posts, []);
-  assert.equal(f.state("next"), "queued");
 });

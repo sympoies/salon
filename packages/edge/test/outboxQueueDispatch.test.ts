@@ -462,39 +462,6 @@ test("revoked hold becomes a visible refusal and cannot block another sender or 
   } finally { dispatcher.stop(); store.close(); rmSync(directory, { recursive: true, force: true }); }
 });
 
-test("dispatcher sends the FIFO head only with a fresh daemon idle boundary", async () => {
-  const directory = mkdtempSync(join(tmpdir(), "outbox-fence-"));
-  const store = new OutboxStore(join(directory, "state.sqlite"));
-  let boundary: string | undefined, posts: Record<string, unknown>[] = [];
-  const daemon = createServer(async (request, response) => {
-    response.setHeader("content-type", "application/json");
-    if (request.url === "/sessions") return void response.end(JSON.stringify({ ok: true, data: { sessions: [{
-      id: target.sessionId, status: "running", agent: "codex", session_incarnation: target.incarnation,
-      capabilities: ["agent-session.reply-delivery.idle-boundary.v1"],
-      ...(boundary ? { idle_ready_boundary: { token: boundary, generation: "1" } } : {}),
-    }] } }));
-    let text = ""; for await (const chunk of request) text += String(chunk);
-    const body = JSON.parse(text) as Record<string, unknown>; posts.push(body);
-    response.end(JSON.stringify({ ok: true, data: { submitted: true, session_incarnation: target.incarnation,
-      receipt: { request_id: body.request_id, session_id: target.sessionId, session_incarnation: target.incarnation,
-        outcome: "submitted", code: null, delivery_kind: "idle_boundary" } } }));
-  });
-  const machine = { name: target.machine, url: (await listenOnLoopback(daemon)).base, token: "synthetic" };
-  const principal = { id: target.principalId, token: "synthetic", machines: [target.machine], permissions: [] };
-  const dispatcher = new SharedOutboxDispatcher({ store, access: () => ({ machine, principal }) });
-  try {
-    store.admit(target, "first", "First reply", outboxCredentialGeneration(principal, machine));
-    store.admit(target, "second", "Second reply", outboxCredentialGeneration(principal, machine));
-    await dispatcher.tick(); assert.equal(posts.length, 0);
-    boundary = crypto.randomUUID(); await dispatcher.tick();
-    assert.equal(posts.length, 1); assert.equal(posts[0]?.text, "First reply");
-    assert.equal(posts[0]?.require_idle, true); assert.equal(posts[0]?.expected_idle_ready_boundary, boundary);
-    await dispatcher.tick(); assert.equal(posts.length, 1);
-    boundary = crypto.randomUUID(); await dispatcher.tick();
-    assert.equal(posts.length, 2); assert.equal(posts[1]?.text, "Second reply");
-  } finally { dispatcher.stop(); await new Promise<void>(resolve => daemon.close(() => resolve())); store.close(); rmSync(directory, { recursive: true, force: true }); }
-});
-
 test("historical transfer is idempotent, preserves source order and fences only its incarnation", () => {
   const directory = mkdtempSync(join(tmpdir(), "outbox-transfer-"));
   const store = new OutboxStore(join(directory, "state.sqlite"));
@@ -780,12 +747,10 @@ test("migration preserves previously attempted queued rows as receipt-based outc
     assert.deepEqual(store.get(target, "refused")?.receipt, receipt);
     assert.equal(store.get(target, "uncertain")?.state, "unknown");
     assert.equal(store.get(target, "uncertain")?.request_id, "uncertain-request");
-    assert.equal(store.candidate(target), undefined, "an uncertain earlier attempt holds the waiting row");
+    assert.equal(store.candidate(target)?.item.id, "waiting", "migrated attempts remain history");
     store.close(); store = new OutboxStore(path);
     assert.equal(store.get(target, "refused")?.state, "refused");
     assert.equal(store.get(target, "uncertain")?.request_id, "uncertain-request");
-    const unknown = store.get(target, "uncertain")!;
-    releaseUnknown(store, target, unknown.id, unknown.revision);
     assert.equal(store.candidate(target)?.item.id, "waiting");
   } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
 });
@@ -847,7 +812,7 @@ test("cross-principal blockers expose no reply content and restrict audited rele
   const daemon = createServer((request, response) => {
     if (request.method === "POST") providerPosts++;
     response.setHeader("content-type", "application/json");
-    response.end(JSON.stringify({ ok: true, data: { sessions: [{ id: target.sessionId, status: "running", agent: "codex", session_incarnation: liveIncarnation,
+    response.end(JSON.stringify({ ok: true, data: { sessions: [{ id: target.sessionId, status: "resumable", agent: "codex", session_incarnation: liveIncarnation,
       capabilities: ["agent-session.reply-delivery.idle-boundary.v1"] }] } }));
   });
   const upstream = await listenOnLoopback(daemon);

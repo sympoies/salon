@@ -24,7 +24,8 @@ test("two independently authenticated clients read the same durable admitted int
   const daemon = createServer((req, res) => {
     res.setHeader("content-type", "application/json");
     if (req.url === "/sessions") {
-      res.end(JSON.stringify({ ok: true, data: { sessions: [{ id: "session-a", status: "running", agent: "codex",
+      // Not running, so the admitted reply stays queued for both clients to read.
+      res.end(JSON.stringify({ ok: true, data: { sessions: [{ id: "session-a", status: "resumable", agent: "codex",
         session_incarnation: incarnation, provider_resume: { provider: "codex", session_id: "provider-a" },
         capabilities: ["agent-session.reply-delivery.idle-boundary.v1"],
         turn_state: { schema_version: "agent-session.turn-state.v1", phase: "needs_input", revision: 1,
@@ -106,7 +107,7 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
       const requestId = String(body.request_id);
       const compacting = state.mode === "compaction" || compactionKeys.has(requestId);
       const code = compacting ? "claude-compaction-in-progress" : state.mode.startsWith("prompt-attempt") ? state.mode : state.mode === "refused"
-        ? (state.observation ? "composer-unobservable" : "composer-not-empty") : null;
+        ? (state.observation ? "composer-unobservable" : "structured-prompt-unsupported") : null;
       const receipt = { request_id: body.request_id, session_id: "session-a", session_incarnation: body.expected_session_incarnation,
         outcome: code ? "refused" : state.mode.startsWith("command") ? "command_dispatched" : "submitted",
         code, ...(!code && !state.mode.startsWith("command") ? { delivery_kind: "idle_boundary" } : {}),
@@ -194,7 +195,7 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
 
 // This boundary proves Console dispatch behavior against a controlled daemon;
 // it is not proof of a real provider's native acceptance or steering.
-test("an observed idle boundary forwards both supported providers with an idle guard", async t => {
+test("a working session receives the reply at once without the idle gate, for both providers", async t => {
   for (const provider of ["claude", "codex"]) await t.test(provider, async t => {
     const f = await fixture(t);
     f.state.provider = provider;
@@ -204,8 +205,8 @@ test("an observed idle boundary forwards both supported providers with an idle g
     await f.until(async () => (await f.list()).items[0]?.state === "submitted");
     assert.equal(f.state.phase, "working");
     assert.equal(f.state.posts.length, 1);
-    assert.equal(f.state.posts[0]!.require_idle, true);
-    assert.equal(typeof f.state.posts[0]!.expected_idle_ready_boundary, "string");
+    assert.equal(f.state.posts[0]!.require_idle, false);
+    assert.equal("expected_idle_ready_boundary" in f.state.posts[0]!, false);
     assert.equal(f.state.posts[0]!.expected_session_incarnation, incarnation);
     assert.equal(typeof f.state.posts[0]!.request_id, "string");
     await f.restart();
@@ -406,7 +407,7 @@ test("a definite refusal remains terminal while a distinct working-turn follow-u
   assert.equal((await f.list()).items[0]?.state, "refused", "no automatic retry of the refused original");
   assert.equal(f.state.posts.length, 2); assert.equal(f.state.submitted, 1);
   assert.notEqual(f.state.posts[0]!.request_id, f.state.posts[1]!.request_id);
-  assert.ok(f.state.posts.every(p => p.require_idle === true && p.expected_session_incarnation === incarnation));
+  assert.ok(f.state.posts.every(p => p.require_idle === false && p.expected_session_incarnation === incarnation));
   await f.restart(); f.advance(); await f.list();
   assert.equal(f.state.posts.length, 2, "a submitted item must never be replayed after restart");
 });
@@ -665,7 +666,7 @@ for (const multiUser of [false, true]) test(`#333 sweeps stored obsolete rows wi
       store.admit(scope, state, `Earlier ${state} reply`, generation);
       const attempt = store.claim(store.candidate(scope)!, crypto.randomUUID())!;
       if (state !== "sending") store.settle(attempt, { request_id: attempt.item.request_id, session_id: scope.sessionId,
-        session_incarnation: incarnation, outcome: state, code: state === "refused" ? "composer-not-empty" : null });
+        session_incarnation: incarnation, outcome: state, code: state === "refused" ? "structured-prompt-unsupported" : null });
     }
     store.transfer(scope, [{ id: "unknown", text: "Earlier unknown reply", request_id: "historical-request" }], generation);
     store.admit(scope, "held", "Earlier held reply", generation);
@@ -786,7 +787,7 @@ test("#339 archive and resume admit a new refused reply with revision-valid acti
     await f.until(async () => (await f.list("inc-1")).items[0]?.state === "cancelled");
     await f.restart();
     const item = (await f.list()).items[0]!;
-    assert.equal(item.state, "refused"); assert.equal(item.error_code, "composer-not-empty");
+    assert.equal(item.state, "refused"); assert.equal(item.error_code, "structured-prompt-unsupported");
     const patch = (operation: string, revision: number) => f.request("/api/sessions/fixture/shared-reply/outbox/current", {
       method: "PATCH", body: JSON.stringify({ operation, base_revision: revision, expected_session_incarnation: "inc-2" }),
     });

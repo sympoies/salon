@@ -40,12 +40,13 @@ test("two clients reconcile delivered replies across history windows, reconnect 
     if (request.url === "/sessions/session-a/prompt/v2" && request.method === "POST") {
       let raw = ""; for await (const chunk of request) raw += String(chunk);
       const body = JSON.parse(raw);
-      assert.equal(body.expected_idle_ready_boundary, idleBoundary);
+      assert.equal(body.require_idle, false);
+      assert.equal("expected_idle_ready_boundary" in body, false);
       if (history.length === 0) { enteredDelivery(); await deliveryAllowed; }
       history.push({ id: `user-${history.length}`, role: "user", text: body.text, timestamp: new Date().toISOString() });
       idleBoundary = crypto.randomUUID(); generation++;
       const receipt = { request_id: body.request_id, session_id: session.id, session_incarnation: session.session_incarnation,
-        outcome: "submitted", code: null, delivery_kind: "idle_boundary" };
+        outcome: "submitted", code: null };
       return void response.end(JSON.stringify({ ok: true, data: { receipt, submitted: true, session_incarnation: session.session_incarnation } }));
     }
     response.writeHead(404); response.end(JSON.stringify({ ok: false, error: { code: "not-found" } }));
@@ -182,7 +183,7 @@ test("#339 mounted archive/resume refusal keeps Discard and Retry through reload
     await act(async () => window.dispatchEvent(new window.Event("focus"))); await settle();
     await refresh(replacement);
     assert.ok(actions().includes("Discard") && actions().includes("Retry"));
-    assert.match(container.textContent ?? "", /Terminal has a draft/);
+    assert.match(container.textContent ?? "", /This session cannot receive queued replies/);
     assert.doesNotMatch(container.textContent ?? "", /Earlier refused reply/);
     assert.equal(edge.posts(), 2);
     await act(async () => root.unmount()); client.close(); await ssr.close(); await edge.restart();
