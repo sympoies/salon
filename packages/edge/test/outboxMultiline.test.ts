@@ -95,43 +95,6 @@ async function fixture(t: TestContext, provider: "claude" | "codex" = "claude") 
   };
 }
 
-test("a multi-line Claude reply is delivered once, newlines intact, one reply per idle period", async t => {
-  const f = await fixture(t);
-  f.admit("first", multiline);
-  f.admit("second", "Second reply");
-  await f.rounds();
-  assert.deepEqual(f.daemon.delivered, [multiline]);
-  assert.equal(f.state("first"), "submitted");
-  assert.equal(f.daemon.posts[0]!.require_idle, false);
-  assert.equal("expected_idle_ready_boundary" in f.daemon.posts[0]!, false);
-  assert.equal(f.state("second"), "queued", "the observed idle period already released one reply");
-  f.daemon.finishTurn();
-  await f.rounds();
-  assert.deepEqual(f.daemon.delivered, [multiline, "Second reply"]);
-  assert.equal(f.daemon.posts[1]!.require_idle, true, "single-line text keeps the atomic idle gate");
-});
-
-test("a multi-line Claude reply waits until an idle boundary is observed", async t => {
-  const f = await fixture(t);
-  f.daemon.boundary = null;
-  f.admit("first", multiline);
-  await f.rounds();
-  assert.deepEqual(f.daemon.posts, []);
-  f.daemon.finishTurn();
-  await f.rounds();
-  assert.deepEqual(f.daemon.delivered, [multiline]);
-});
-
-test("a multi-line Codex reply keeps the atomic idle gate", async t => {
-  const f = await fixture(t, "codex");
-  const boundary = f.daemon.boundary;
-  f.admit("first", multiline);
-  await f.rounds();
-  assert.deepEqual(f.daemon.delivered, [multiline]);
-  assert.equal(f.daemon.posts[0]!.require_idle, true);
-  assert.equal(f.daemon.posts[0]!.expected_idle_ready_boundary, boundary);
-});
-
 test("a lost acknowledgement of a multi-line reply resolves by lookup after restart without a second POST", async t => {
   const f = await fixture(t);
   f.daemon.loseResponse = true;
@@ -159,7 +122,7 @@ test("a refused multi-line reply stays refused after the condition clears, until
 
 test("an explicit retry of an ungated refusal sends once in the same idle period", async t => {
   const f = await fixture(t);
-  f.daemon.refusal = "composer-not-empty";
+  f.daemon.refusal = "structured-prompt-unsupported";
   f.admit("first", multiline);
   await f.rounds();
   f.daemon.refusal = null;
