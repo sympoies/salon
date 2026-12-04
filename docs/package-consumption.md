@@ -108,7 +108,7 @@ The [source manifest](core-source-manifest.json) records baseline hashes and fin
 retained local adaptations across package metadata, owner command entrypoints, and existing
 license/comment/EOF adjustments. It records implementation input/final hashes for the image-toolbar
 files and preserves the original reviewed snapshot and completed downstream distribution-test
-transfer. The three package metadata adaptation hashes reflect the final 0.1.124 versions.
+transfer. The three package metadata adaptation hashes reflect the final 0.1.125 versions.
 The manifest also retains the upstream hashes and historical/input identities.
 
 No upstream Git history, private composition or environment files are imported.
@@ -214,7 +214,27 @@ continues to expire after ten minutes, as do windows without the opt-in.
 ## Publish and consume the public SDK
 
 Publication is reserved for the authorized publisher after designated review and merge. The
-checked-in SDK version is `0.1.124`. The publisher creates a GitHub prerelease with `latest=false`.
+checked-in SDK version is `0.1.125`. The publisher creates a GitHub prerelease with `latest=false`.
+
+### Changes in SDK 0.1.125
+
+Queued replies are sent immediately, including during a running turn, as before
+0.1.121 (#907). The Claude daemon enforces the permission prompt hold; for
+native Codex, the edge uses its latest session listing on a best-effort basis.
+A reply that encounters a prompt within five minutes of admission or Retry can
+wait up to 15 minutes while the edge remembers the prompt. Other replies that
+cannot be sent within five minutes of admission or Retry are refused as stale.
+After an upgrade, stale queued replies are refused; eligible replies still
+within the age limit can be sent.
+
+The idle-boundary wait, idle-round counter and no-boundary caps introduced in
+0.1.123 and 0.1.124 are removed. The historical descriptions below describe
+those earlier releases, not the current dispatch behavior.
+
+This release adds no database migration beyond 0.1.123. Before the first
+0.1.123 or later edge opens the database, take a SQLite-consistent backup
+including committed WAL data. Rollback requires restoring that backup and
+reconciling subsequent queue changes.
 
 ### Changes retained in SDK 0.1.124
 
