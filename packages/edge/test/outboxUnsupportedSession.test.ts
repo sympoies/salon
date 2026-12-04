@@ -148,4 +148,3 @@ test("a reply left queued by the previous build is not delivered after the upgra
   assert.deepEqual(f.daemon.posts, []);
   assert.equal(f.store.get(target, "backlog")!.error_code, "outbox-reply-stale");
 });
-
