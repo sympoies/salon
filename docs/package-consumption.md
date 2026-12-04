@@ -225,7 +225,7 @@ attempts as acknowledged with reason `pre-queue-upgrade`. They stay in history
 as unconfirmed with their original recorded time. The edge sends only eligible
 newer replies.
 
-The edge automatically releases an unconfirmed attempt after ten minutes, on
+The edge automatically releases an unconfirmed attempt after two minutes, on
 its next dispatch check, with reason `unconfirmed-delivery-timeout`. The
 attempt is never sent again automatically. The sender can use **Continue queue**
 to release it sooner. A reply that expires while an earlier attempt still

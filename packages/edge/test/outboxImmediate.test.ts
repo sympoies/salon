@@ -83,7 +83,7 @@ async function fixture(t: TestContext, provider: "claude" | "codex" = "claude", 
     rmSync(directory, { recursive: true, force: true });
   });
   return {
-    daemon, store, path,
+    daemon, store, path, generation,
     get dispatcher() { return dispatcher; },
     /** A new edge process on the same state. */
     restart() { dispatcher.stop(); dispatcher = open(); },
@@ -200,12 +200,11 @@ test("an expired reply names the queue blocker and Continue queue releases fresh
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
   const f = await fixture(t);
-  f.daemon.refusal = "structured-prompt-outcome-unknown";
-  f.admit("uncertain", "Earlier reply");
-  await f.dispatcher.tick();
-  f.daemon.refusal = null;
   f.admit("expires", "Expired reply");
-  now += 5 * 60_000 + 1;
+  now += 5 * 60_000 - 1_000;
+  // A browser can transfer an uncertain attempt while an older reply waits.
+  f.store.transfer(target, [{ id: "uncertain", text: "Earlier reply", request_id: crypto.randomUUID() }], f.generation);
+  now += 1_001;
   await f.dispatcher.tick();
   assert.equal(f.item("expires").state, "refused");
   assert.equal(f.item("expires").error_code, "outbox-reply-blocked");
@@ -219,12 +218,12 @@ test("an expired reply names the queue blocker and Continue queue releases fresh
   f.store.releaseBlocker(target, blocker!.id, blocker!.item.revision, false);
   await f.dispatcher.tick();
   assert.deepEqual(f.daemon.delivered, ["Fresh reply"]);
-  assert.equal(f.daemon.posts.length, 2);
+  assert.equal(f.daemon.posts.length, 1);
   assert.equal(f.item("uncertain").state, "unknown");
 });
 
 for (const [state, code] of [["unknown", "structured-prompt-outcome-unknown"], ["sending", "pending"]] as const) {
-  test(`an unconfirmed ${state} attempt releases the queue at ten minutes without replay`, async t => {
+  test(`an unconfirmed ${state} attempt releases a queued follow-up at two minutes without replay`, async t => {
     let now = Date.now();
     t.mock.method(Date, "now", () => now);
     const f = await fixture(t);
@@ -233,8 +232,12 @@ for (const [state, code] of [["unknown", "structured-prompt-outcome-unknown"], [
     await f.dispatcher.tick();
     const recorded = now;
     f.daemon.refusal = null;
-    now += 10 * 60_000 - 1;
+    now += 10_000;
     f.admit("fresh", "Fresh reply");
+    await f.dispatcher.tick();
+    assert.equal(f.item("fresh").state, "queued");
+
+    now = recorded + 2 * 60_000 - 1;
     await f.dispatcher.tick();
     assert.equal(f.store.queueBlockers(target)[0]?.since, recorded);
     assert.equal(f.item("fresh").state, "queued");
@@ -244,6 +247,7 @@ for (const [state, code] of [["unknown", "structured-prompt-outcome-unknown"], [
     assert.deepEqual(f.store.queueBlockers(target), []);
     await f.dispatcher.tick();
     assert.deepEqual(f.daemon.delivered, ["Fresh reply"]);
+    assert.equal(f.item("fresh").state, "submitted");
     assert.equal(f.daemon.posts.length, 2);
     assert.equal(f.item("uncertain").state, state);
     assert.equal(f.store.queueRetirements(target, true)[0]?.since, recorded);

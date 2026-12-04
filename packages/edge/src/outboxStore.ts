@@ -116,7 +116,8 @@ const COMPACTION_RETRY_DELAY_MS = 2_000;
 const DRAFT_RETRY_MAX_DELAY_MS = 60_000;
 const COMPACTION_RETRY_WINDOW_MS = 170_000;
 const PENDING_RELEASE_GRACE_MS = 30_000;
-const UNCONFIRMED_QUEUE_MAX_WAIT_MS = 10 * 60_000;
+// Give an in-flight submit its full window and leave time for later replies to dispatch.
+const UNCONFIRMED_QUEUE_MAX_WAIT_MS = 2 * 60_000;
 const item = (row: ItemRow): SharedOutboxItem => JSON.parse(row.intent_json) as SharedOutboxItem;
 export class OutboxError extends Error {
   readonly code: string;
@@ -831,21 +832,22 @@ export class OutboxStore {
   }
   /** Release the queue without changing or replaying the earlier delivery attempt. */
   acknowledgeExpiredBlockers(now = Date.now()): void {
+    const targets = this.targetsWith(["sending", "unknown"]);
+    if (!targets.length) return;
     this.#transaction(() => {
-      const expired = this.#db.prepare(`SELECT targets.target, items.id, attempts.request_id FROM outbox_items AS items
-        JOIN outbox_targets AS targets USING(scope)
+      const expired = this.#db.prepare(`SELECT items.id, attempts.request_id FROM outbox_items AS items
         JOIN outbox_attempts AS attempts ON attempts.request_id=json_extract(items.intent_json,'$.request_id')
         LEFT JOIN outbox_queue_acknowledgements AS acknowledged ON acknowledged.request_id=attempts.request_id
-        WHERE json_extract(items.intent_json,'$.state') IN ('sending','unknown') AND acknowledged.request_id IS NULL
+        WHERE items.scope=? AND json_extract(items.intent_json,'$.state') IN ('sending','unknown')
+          AND acknowledged.request_id IS NULL
           AND MIN(COALESCE(attempts.pending_since,json_extract(items.intent_json,'$.updated_at')),
-            COALESCE(attempts.unknown_since,json_extract(items.intent_json,'$.updated_at'))) <= ?`)
-        .all(now - UNCONFIRMED_QUEUE_MAX_WAIT_MS) as { target: string; id: string; request_id: string }[];
+            COALESCE(attempts.unknown_since,json_extract(items.intent_json,'$.updated_at'))) <= ?`);
       const acknowledge = this.#db.prepare(`INSERT INTO outbox_queue_acknowledgements
         (request_id,intent_id,principal_id,reason,acknowledged_at) VALUES(?,?,?,'unconfirmed-delivery-timeout',?)`);
-      for (const { target: value, id, request_id } of expired) {
-        const target = JSON.parse(value) as OutboxTarget;
-        acknowledge.run(request_id, id, target.principalId, now);
-        this.#bump(target);
+      for (const target of targets) {
+        const rows = expired.all(key(target), now - UNCONFIRMED_QUEUE_MAX_WAIT_MS) as { id: string; request_id: string }[];
+        for (const { id, request_id } of rows) acknowledge.run(request_id, id, target.principalId, now);
+        if (rows.length) this.#bump(target);
       }
     });
   }
