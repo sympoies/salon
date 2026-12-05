@@ -61,7 +61,7 @@ export type EdgeOutboxError =
   | { readonly status: 401; readonly code: "unauthenticated" }
   | { readonly status: 403; readonly code: "forbidden" }
   | { readonly status: 404; readonly code: "input-not-found" }
-  | { readonly status: 409; readonly code: "input-id-conflict" | "session-changed" | "provider-unsupported" | "lifecycle-pending" }
+  | { readonly status: 409; readonly code: "input-id-conflict" | "session-changed" | "provider-unsupported" | "lifecycle-pending" | "outbox-principal-changed" }
   | { readonly status: 413; readonly code: "input-too-large" }
   | { readonly status: 503; readonly code: "target-unavailable" | "durability-unavailable" }
   | { readonly status: 507; readonly code: "capacity-exceeded" };

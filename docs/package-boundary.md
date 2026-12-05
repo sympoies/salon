@@ -194,9 +194,17 @@ const extension: EdgeExtension = {
     async handle(ctx) {
       const body = await ctx.readJsonBody() as { inputId?: unknown; target?: unknown; text?: unknown };
       // Validate the body, then admit the pane's scoped intent with a trusted source.
+      const target = body.target as { machine?: unknown; sessionId?: unknown; sessionIncarnation?: unknown } | undefined;
+      if (typeof body.inputId !== "string" || !target || typeof target.machine !== "string"
+        || typeof target.sessionId !== "string" || typeof target.sessionIncarnation !== "string"
+        || typeof body.text !== "string") {
+        ctx.sendJson(400, { ok: false, status: 400, error: { status: 400, code: "invalid-request" } });
+        return;
+      }
       const result = await ctx.outbox.admit({
-        inputId: String(body.inputId), target: body.target as EdgeOutboxTarget, text: String(body.text),
-        source: { channel: "pane", label: "Conversation pane", prefix: "" },
+        inputId: body.inputId,
+        target: { machine: target.machine, sessionId: target.sessionId, sessionIncarnation: target.sessionIncarnation },
+        text: body.text, source: { channel: "pane", label: "Conversation pane", prefix: "" },
       });
       ctx.sendJson(result.status, result);
     },

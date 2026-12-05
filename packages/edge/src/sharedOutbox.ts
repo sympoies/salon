@@ -71,7 +71,8 @@ export interface OutboxDispatchOptions {
    * `true` authorizes the dispatch, so a changed or unavailable scope refuses the queued
    * work in place instead of submitting it or choosing a replacement target. Already-claimed
    * uncertain attempts still reconcile against their original receipt; this gate never runs
-   * there. Absent when no installed extension declares a scope hook.
+   * there. The option is always wired; it resolves to `true` for an extension without a
+   * scope hook, which keeps the static checks alone.
    */
   readonly extensionScopeActive?: (target: OutboxTarget, grant: ExtensionOutboxGrant, principal: PrincipalConfig) => Promise<boolean>;
 }
@@ -203,6 +204,13 @@ export class SharedOutboxDispatcher {
           const active = await this.#options.extensionScopeActive(target, candidate.extensionGrant, current.principal);
           if (this.#stopped) return;
           if (active !== true) { store.refuse(candidate, "outbox-authorization-changed"); continue; }
+          // The scope await is an asynchronous boundary: re-verify the static dispatch fences
+          // before the durable claim, exactly as every other await in this loop does.
+          const rechecked = access(target, "dispatch");
+          if (!rechecked || outboxCredentialGeneration(rechecked.principal, rechecked.machine) !== generation
+            || !this.#credentialActive(candidate) || !this.#extensionGrantActive(candidate, rechecked.principal)) {
+            store.refuse(candidate, "outbox-authorization-changed"); continue;
+          }
         }
         const attempt = store.claim(candidate, null, undefined, true);
         if (!attempt) continue;

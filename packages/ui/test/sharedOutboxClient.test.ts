@@ -28,7 +28,7 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
   Object.defineProperty(window.navigator, "locks", { configurable: true, value: { request: async (_n: unknown, _o: unknown, cb: (v: object) => unknown) => cb({}) } });
   const admissions: { id: string; text: string }[] = [];
   const scopedAdmissions: { inputId: string; target: unknown; text: string; path: string }[] = [];
-  let scopedMode: "normal" | "refused" | "malformed" = "normal";
+  let scopedMode: "normal" | "refused" | "malformed" | "submitted-no-receipt" | "receipt-mismatch" = "normal";
   let mode: "normal" | "lost-put" | "malformed-put" | "lost-patch" | "lost-transfer" | "blocker-unavailable" | "pruned" = "normal";
   const patches: unknown[] = [];
   const blockerReleases: unknown[] = [];
@@ -102,6 +102,13 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
         outboxIntentId: intentId, state: "queued", revision: 1, createdAt: Date.now(), updatedAt: Date.now(),
         requestId: null, receipt: null, errorCode: null };
       if (scopedMode === "malformed") return Response.json({ ok: true, status: 201, record: { ...record, target: { machine: "wrong-machine" } } }, { status: 201 });
+      if (scopedMode === "submitted-no-receipt") return Response.json({ ok: true, status: 201,
+        record: { ...record, state: "submitted", requestId: `scoped-request-${inputId}` } }, { status: 201 });
+      if (scopedMode === "receipt-mismatch") return Response.json({ ok: true, status: 201,
+        record: { ...record, state: "submitted", requestId: `scoped-request-${inputId}`,
+          receipt: { request_id: `scoped-request-${inputId}`, session_id: session.id,
+            session_incarnation: (body.target as { sessionIncarnation: string }).sessionIncarnation,
+            outcome: "refused", code: "provider-refused" } } }, { status: 201 });
       const sessionIncarnation = (body.target as { sessionIncarnation: string }).sessionIncarnation;
       snapshot = { ...snapshot, revision: snapshot.revision + 1,
         items: [...snapshot.items.filter(item => item.id !== intentId), { id: intentId, text: body.text,
@@ -320,6 +327,21 @@ test("a registered conversation submission route admits the reply through the ex
   } finally { await h.close(); }
 });
 
+test("a scoped admission keeps the pane's ownership of its reply across the server intent ID", async () => {
+  const h = await fixture(new IDBFactory(), false, session, [], "/api/ext/fixture/conversation");
+  try {
+    const localId = await h.client.enqueue(session, "scoped reply");
+    await h.client.sync(h.target);
+    const item = h.client.state(h.target).snapshot.items.find(candidate => candidate.text === "scoped reply");
+    assert.ok(item, "the scoped admission queued the reply");
+    assert.notEqual(item!.id, localId, "the scoped route returned a server intent ID distinct from the journal ID");
+    assert.ok(h.client.state(h.target).localIntentIds?.includes(item!.id),
+      "the returned server intent ID is persisted as the local owner");
+    await h.showReplies();
+    assert.match(h.container.textContent ?? "", /scoped reply/, "the pane still displays the reply it owns after a scoped admission");
+  } finally { await h.close(); }
+});
+
 test("a refused scoped submission surfaces the refusal and keeps the reply in the journal", async () => {
   const h = await fixture(new IDBFactory(), false, session, [], "/api/ext/fixture/conversation");
   try {
@@ -345,6 +367,30 @@ test("a malformed scoped record is not confirmed and keeps the reply in the jour
   } finally { await h.close(); }
 });
 
+test("a scoped record claiming submission without a receipt is not confirmed", async () => {
+  const h = await fixture(new IDBFactory(), false, session, [], "/api/ext/fixture/conversation");
+  try {
+    h.scopedMode("submitted-no-receipt");
+    await h.client.enqueue(session, "scoped reply");
+    await h.client.sync(h.target);
+    assert.equal(h.scopedAdmissions.length, 1);
+    assert.equal(h.client.state(h.target).admissions.length, 1, "a submitted record without a receipt never replaces the local intent");
+    assert.match(h.client.error(h.target) ?? "", /Sync unconfirmed|text is kept/);
+  } finally { await h.close(); }
+});
+
+test("a scoped record with a mismatched receipt outcome is not confirmed", async () => {
+  const h = await fixture(new IDBFactory(), false, session, [], "/api/ext/fixture/conversation");
+  try {
+    h.scopedMode("receipt-mismatch");
+    await h.client.enqueue(session, "scoped reply");
+    await h.client.sync(h.target);
+    assert.equal(h.scopedAdmissions.length, 1);
+    assert.equal(h.client.state(h.target).admissions.length, 1, "a receipt whose outcome contradicts the state never confirms the reply");
+    assert.match(h.client.error(h.target) ?? "", /Sync unconfirmed|text is kept/);
+  } finally { await h.close(); }
+});
+
 test("without a registered route the pane admits through the core outbox route", async () => {
   const h = await fixture(new IDBFactory(), false, session, []);
   try {
@@ -353,6 +399,24 @@ test("without a registered route the pane admits through the core outbox route",
     assert.equal(h.admissions.length, 1, "the core outbox route admitted the reply");
     assert.equal(h.scopedAdmissions.length, 0, "no scoped route is registered");
     assert.equal(h.client.error(h.target), undefined);
+  } finally { await h.close(); }
+});
+
+test("conversation submission route registration guards invalid and conflicting routes", async () => {
+  // A fresh harness gives a fresh module registry, so the guard state starts unset.
+  const h = await fixture(new IDBFactory(), false, session, []);
+  try {
+    const api = await h.ssr.loadModule<typeof import("../src/api.ts")>("/src/api.ts");
+    assert.equal(api.conversationSubmissionRoute(), undefined, "no route is registered before opt-in");
+    assert.throws(() => api.registerConversationSubmissionRoute("/api/other/route"),
+      /must be an \/api\/ext/);
+    assert.throws(() => api.registerConversationSubmissionRoute("api/ext/fixture/conversation"),
+      /must be an \/api\/ext/);
+    api.registerConversationSubmissionRoute("/api/ext/fixture/conversation");
+    assert.throws(() => api.registerConversationSubmissionRoute("/api/ext/other/route"),
+      /already registered/);
+    api.registerConversationSubmissionRoute("/api/ext/fixture/conversation");
+    assert.equal(api.conversationSubmissionRoute(), "/api/ext/fixture/conversation", "re-registering the same route is idempotent");
   } finally { await h.close(); }
 });
 

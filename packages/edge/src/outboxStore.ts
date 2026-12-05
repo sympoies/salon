@@ -45,6 +45,13 @@ export interface ExtensionOutboxGrant {
   readonly permission: string;
   /** Present only for an on-behalf admission, whose target principal is the owner. */
   readonly callerPrincipalId?: string;
+  /**
+   * True when the admitting extension declared a `submissionScope` hook, so the intent is
+   * scope-bound. A scope-bound intent must keep resolving a scope: if the resolver is absent
+   * after a restart (the same route installed by an extension without the hook), the work is
+   * refused instead of silently accepted. Non-opt-in admissions leave this unset.
+   */
+  readonly scopeRequired?: boolean;
 }
 export interface ExtensionOutboxKey extends EdgeOutboxInputKey {
   readonly principalId: string;

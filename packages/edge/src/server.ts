@@ -536,20 +536,37 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
   };
   // Opt-in dynamic submission scope for an installed extension's owned intents. Authorization
   // stays server-side: only the extension's own hook decides, only a strict true authorizes, and
-  // a missing, false or throwing scope refuses the work. An extension without the hook is never
-  // gated, so non-opt-in consumers keep the static grant checks alone.
+  // a missing, false, throwing or slow scope refuses the work. An extension without the hook is
+  // never gated, so non-opt-in consumers keep the static grant checks alone.
+  // The lookup is bounded like every other await in this path: a never-settling hook fails
+  // closed instead of suspending the dispatcher or the admission request.
+  const SUBMISSION_SCOPE_TIMEOUT_MS = 3_000;
   const submissionScopeActive = async (target: OutboxTarget, grant: ExtensionOutboxGrant, principalId: string): Promise<boolean> => {
     const extension = extensions.extensions.find(candidate => grant.routeKey.split(":")[0] === candidate.id);
-    if (!extension?.submissionScope) return true;
+    // A scope-bound intent (admitted under a hook) must keep resolving one: an absent resolver
+    // after a restart refuses it. A non-opt-in intent keeps the static grant checks alone.
+    if (!extension?.submissionScope) return grant.scopeRequired !== true;
+    // Capture the hook before the bounded await: the closure cannot rely on the guard's
+    // property narrowing.
+    const scopeHook = extension.submissionScope;
+    const pending = (async () => {
+      try {
+        return (await scopeHook({ principalId,
+          target: { machine: target.machine, sessionId: target.sessionId, sessionIncarnation: target.incarnation },
+          grant: grant.callerPrincipalId === undefined
+            ? { routeKey: grant.routeKey, permission: grant.permission }
+            : { routeKey: grant.routeKey, permission: grant.permission, callerPrincipalId: grant.callerPrincipalId },
+        })) === true;
+      } catch {
+        return false;
+      }
+    })();
+    let timer: NodeJS.Timeout | undefined;
     try {
-      return (await extension.submissionScope({ principalId,
-        target: { machine: target.machine, sessionId: target.sessionId, sessionIncarnation: target.incarnation },
-        grant: grant.callerPrincipalId === undefined
-          ? { routeKey: grant.routeKey, permission: grant.permission }
-          : { routeKey: grant.routeKey, permission: grant.permission, callerPrincipalId: grant.callerPrincipalId },
-      })) === true;
-    } catch {
-      return false;
+      return await Promise.race([pending,
+        new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), SUBMISSION_SCOPE_TIMEOUT_MS); })]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
     }
   };
   const outboxDispatcher = outboxStore ? new SharedOutboxDispatcher({
@@ -1182,11 +1199,24 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       if (!active || res.writableEnded || res.destroyed || current.managedCredential
         || (config.multiUser && !current.permissions.includes(route.permission))
         || (write && (method === "GET" || !csrfExempt(req)))) return { status: 403, code: "forbidden" };
+      // A browser pane asserts the principal its journal belongs to, so an account change in
+      // another tab cannot admit under a different principal than the one the user sees. The
+      // assertion is a client identity check, never an authorization source: it is enforced when
+      // the client makes it, and a server-side adapter that calls the outbox directly sends no
+      // such header and keeps its existing behavior.
+      const expectedPrincipal = req.headers["x-console-expected-principal"];
+      if (write && expectedPrincipal !== undefined && expectedPrincipal !== principal.id)
+        return { status: 409, code: "outbox-principal-changed" };
       return undefined;
     };
     const outboxOptions: ExtensionOutboxOptions = {
       store: outboxStore, principalId: principal.id, extensionId: route.key.split(":")[0]!,
-      grant: { routeKey: route.key, permission: route.permission },
+      // A route whose extension declares a submissionScope hook admits scope-bound intents; the
+      // flag persists so a restart without the resolver refuses that work instead of accepting it.
+      // Non-opt-in routes keep the grant shape unchanged by omitting the flag.
+      grant: { routeKey: route.key, permission: route.permission,
+        ...(extensions.extensions.some(candidate => candidate.id === route.key.split(":")[0]
+          && candidate.submissionScope !== undefined) ? { scopeRequired: true } : {}) },
       ownerDispatch: route.outboxOwnerDispatch === true,
       submissionScopeActive,
       authorizeRequest,
@@ -1444,15 +1474,29 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             assertRequestAuthorized();
             // Route authorization and the principal-scoped target already fence
             // discard. It sends nothing and may retire an earlier incarnation.
-            const allowed = action.operation === "retry_refused" ? outboxAccess(target, "dispatch") : null;
+            let allowed = action.operation === "retry_refused" ? outboxAccess(target, "dispatch") : null;
             if (action.operation === "retry_refused" && !allowed) throw new OutboxError("outbox-authorization-changed", 403);
             if (action.operation === "retry_refused") {
               // Retrying a refused scoped intent is unattempted work: resolve the owning
               // extension's opt-in scope before requeuing it. A lost scope refuses without
               // dispatching or requeuing; a core-admitted intent has no grant and is unchanged.
               const grant = outboxStore.extensionGrantFor(target, intent);
-              if (grant && !await submissionScopeActive(target, grant, target.principalId))
-                throw new OutboxError("outbox-authorization-changed", 403);
+              if (grant) {
+                if (!await submissionScopeActive(target, grant, target.principalId))
+                  throw new OutboxError("outbox-authorization-changed", 403);
+                // The scope await is an asynchronous boundary: re-verify the request credential,
+                // the dispatch fence, the credential generation and the saved route grant before
+                // the durable requeue, as every other await in this path does. The saved-grant
+                // recheck validates the persisted route permission and session ownership, not
+                // only the dynamic scope, so a requeue cannot ride a stale route grant.
+                assertRequestAuthorized();
+                const rechecked = outboxAccess(target, "dispatch");
+                const previous = allowed ? outboxCredentialGeneration(allowed.principal, allowed.machine) : undefined;
+                if (!rechecked || outboxCredentialGeneration(rechecked.principal, rechecked.machine) !== previous
+                  || !extensionGrantActive(target, grant, rechecked.principal))
+                  throw new OutboxError("outbox-authorization-changed", 403);
+                allowed = rechecked;
+              }
             }
             const item = outboxStore.actOnRefused(target, intent, action,
               allowed ? outboxCredentialGeneration(allowed.principal, allowed.machine) : undefined,
