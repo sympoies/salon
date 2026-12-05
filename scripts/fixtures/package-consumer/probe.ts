@@ -88,11 +88,18 @@ const outboxInput: EdgeOutboxInput = {
 // disturbing the stopped-session fixture the receipt_not_submitted check relies on.
 const scopedSession = { id: "scoped-session", incarnation: "scoped-incarnation" };
 const scopedReceipts = new Map<string, Record<string, unknown>>();
+// Server-side controls for the synthetic upstream daemon. "lost" records a dispatch and then
+// destroys the response, leaving the attempt uncertain; running=false keeps the scoped session
+// stopped so admitted work stays queued and unattempted (delayed) until the session runs again.
+const upstreamState = { mode: "normal" as "normal" | "lost", running: true };
 // Server-side counters for the installed pane's scoped submissions: every admission attempt the
-// pane makes through the conversation route and every upstream dispatch the edge performs. They
-// let the probe assert a single submit per reply, idempotent intent replay, and no dispatch
-// while the dynamic scope is lost.
+// pane makes through the conversation route, every upstream dispatch the edge performs (by
+// request ID and by reply text), and every original-receipt lookup reconciliation performs.
+// They let the probe assert a single submit per reply, idempotent intent replay, no dispatch
+// while the dynamic scope is lost, and receipt-only recovery of an uncertain attempt.
 const promptDispatches: string[] = [];
+const promptDispatchTexts: string[] = [];
+const receiptLookups: string[] = [];
 const conversationAdmissions: { inputId: string; text: string }[] = [];
 const upstream = createServer((request, response) => {
   if (request.url?.includes("/images/")) {
@@ -103,16 +110,26 @@ const upstream = createServer((request, response) => {
     let raw = "";
     request.on("data", chunk => { raw += chunk; });
     request.on("end", () => {
-      const body = JSON.parse(raw) as { request_id?: string; expected_session_incarnation?: string };
+      const body = JSON.parse(raw) as { request_id?: string; expected_session_incarnation?: string; text?: string };
       promptDispatches.push(String(body.request_id));
+      promptDispatchTexts.push(String(body.text ?? ""));
       const receipt = { request_id: body.request_id, session_id: scopedSession.id,
         session_incarnation: body.expected_session_incarnation, outcome: "submitted", code: null };
       scopedReceipts.set(String(body.request_id), receipt);
+      // An uncertain attempt: the dispatch is recorded and the receipt stored, but the response
+      // never arrives. The edge must reconcile against the original receipt, never resubmit.
+      // Delay the connection teardown so the in-flight dispatch stays pending long enough for
+      // the probe to lose the scope deterministically before the outcome is lost.
+      if (upstreamState.mode === "lost") {
+        setTimeout(() => { try { request.socket.destroy(); } catch { /* the socket may already be gone */ } }, 400);
+        return;
+      }
       response.writeHead(200, { "content-type": "application/json" });
       response.end(JSON.stringify({ ok: true, data: { receipt, submitted: true, session_incarnation: body.expected_session_incarnation } }));
     });
   } else if (request.method === "GET" && request.url?.startsWith(`/sessions/${scopedSession.id}/prompt/v2/receipts/`)) {
     const id = request.url.split("/receipts/")[1]!.split("?")[0]!;
+    receiptLookups.push(id);
     const receipt = scopedReceipts.get(id);
     response.writeHead(receipt ? 200 : 404, { "content-type": "application/json" });
     response.end(JSON.stringify(receipt ? { ok: true, data: { receipt } } : { ok: false, error: { code: "prompt-receipt-not-found" } }));
@@ -121,7 +138,8 @@ const upstream = createServer((request, response) => {
     response.end(JSON.stringify({ ok: true, data: { sessions: [
       { id: outboxInput.target.sessionId, agent: "codex", status: "stopped",
         session_incarnation: outboxInput.target.sessionIncarnation },
-      { id: scopedSession.id, agent: "codex", status: "running", session_incarnation: scopedSession.incarnation,
+      { id: scopedSession.id, agent: "codex", status: upstreamState.running ? "running" : "stopped",
+        session_incarnation: scopedSession.incarnation,
         provider_resume: { provider: "codex", session_id: "scoped-thread" } },
     ] } }));
   }
@@ -183,12 +201,14 @@ const extension: EdgeExtension = {
   ],
 };
 const stateDirectory = mkdtempSync(join(tmpdir(), "packed-edge-state-"));
-const server = startEdge({
+const edgeEnv = {
   AGENT_CONSOLE_EDGE_HOST: "127.0.0.1", AGENT_CONSOLE_EDGE_PORT: "0",
   AGENT_CONSOLE_MACHINES: JSON.stringify([{ name: "fixture", url: `http://127.0.0.1:${upstreamAddress.port}`, token: "fixture-daemon-token" }]),
   AGENT_CONSOLE_STATE_DB: join(stateDirectory, "state.sqlite"),
   AGENT_CONSOLE_TOKEN: "fixture-token", AGENT_CONSOLE_UI_DIR: fileURLToPath(new URL("./dist", import.meta.url)),
-}, { extensions: [extension] });
+};
+// Reassigned when the installed edge restarts against the same durable store mid-probe.
+let server = startEdge(edgeEnv, { extensions: [extension] });
 
 async function checkSubmittedUi(base: string) {
   const profile = mkdtempSync(join(tmpdir(), "packed-ui-chrome-"));
@@ -339,7 +359,7 @@ async function checkSubmittedUi(base: string) {
     const scopedOutboxUrl = `/api/sessions/fixture/${scopedSession.id}/outbox?expected_session_incarnation=${scopedSession.incarnation}`;
     const scopedReadHeaders = { authorization: "Bearer fixture-token", "x-console-expected-principal": "legacy" };
     const readScopedItems = async () => ((await (await fetch(`${base}${scopedOutboxUrl}`, { headers: scopedReadHeaders })).json()) as
-      { ok: boolean; data?: { items?: Array<{ id: string; text: string; state: string; request_id?: string | null; receipt?: { outcome?: string; request_id?: string } | null }> } }).data?.items ?? [];
+      { ok: boolean; data?: { items?: Array<{ id: string; text: string; state: string; request_id?: string | null; error_code?: string | null; receipt?: { outcome?: string; request_id?: string } | null }> } }).data?.items ?? [];
     await rpc("Page.navigate", { url: `${base}/?scoped-pane-fixture` }, sessionId);
     const waitScoped = async (matches: (value: any) => boolean) => {
       const deadline = Date.now() + 30_000;
@@ -399,6 +419,95 @@ async function checkSubmittedUi(base: string) {
     assert.equal(recoveredItems[0]!.receipt?.outcome, "submitted");
     assert.equal(recoveredItems[0]!.request_id, recoveredItems[0]!.receipt?.request_id);
     assert.equal(promptDispatches.length, dispatchesBefore + 2, "the lost scope dispatched nothing; recovery dispatched once more");
+    type ScopedRecord = Awaited<ReturnType<typeof readScopedItems>>[number];
+    const waitForRecord = async (text: string, predicate: (item: ScopedRecord) => boolean) => {
+      const deadline = Date.now() + 30_000;
+      do {
+        let items: ScopedRecord[];
+        try {
+          items = await readScopedItems();
+        } catch (error) {
+          // The restart window can transiently kill an installed-edge connection while the
+          // pooled socket is reaped; only network-level failures are retried so a malformed
+          // response still fails the probe. The durable record survives every restart.
+          if (!(error instanceof TypeError)) throw error;
+          await new Promise(resolve => setTimeout(resolve, 100));
+          continue;
+        }
+        const item = items.find(candidate => candidate.text === text);
+        if (item && predicate(item)) return item;
+        await new Promise(resolve => setTimeout(resolve, 100));
+      } while (Date.now() < deadline);
+      return assert.fail(`durable outbox record never reached the expected state: ${JSON.stringify(text)}`);
+    };
+    // A delayed, unattempted reply survives a restart against the same durable store and is
+    // still refused in place once the scope is lost: the session stays stopped so the admitted
+    // work is never dispatched, and the refused work never reaches the upstream at all.
+    const delayedPaneText = "Delayed scoped pane reply";
+    upstreamState.running = false;
+    await evaluate(`window.scopedPaneFixture.send(${JSON.stringify(delayedPaneText)})`);
+    const delayedQueued = await waitForRecord(delayedPaneText, item => item.state === "queued");
+    assert.equal(promptDispatchTexts.filter(text => text === delayedPaneText).length, 0,
+      "the delayed reply stays unattempted while the session is stopped");
+    await waitScoped(value => value.items.some((item: { text: string }) => item.text === delayedPaneText));
+    // Restart the installed edge against the same durable store and the same origin, so the
+    // pane keeps its journal, its login and the pane's ownership of the delayed reply.
+    const restartAddress = server.address();
+    assert.ok(restartAddress && typeof restartAddress !== "string");
+    server.closeAllConnections();
+    await server.shutdown();
+    server = startEdge({ ...edgeEnv, AGENT_CONSOLE_EDGE_PORT: String(restartAddress.port) }, { extensions: [extension] });
+    if (!server.listening) await once(server, "listening");
+    const survivedRestart = await waitForRecord(delayedPaneText, item => item.state === "queued");
+    assert.equal(survivedRestart.id, delayedQueued.id, "the unattempted reply survives the restart as the same durable record");
+    submissionScopeState.active = false;
+    upstreamState.running = true;
+    const delayedRefused = await waitForRecord(delayedPaneText, item => item.state === "refused");
+    assert.equal(delayedRefused.error_code, "outbox-authorization-changed",
+      "the lost scope refuses the delayed work in place");
+    assert.equal(promptDispatchTexts.filter(text => text === delayedPaneText).length, 0,
+      "a restart never turns a lost-scope reply into an upstream submit");
+    assert.equal((await readScopedItems()).filter(item => item.text === delayedPaneText).length, 1,
+      "the in-place refusal kept exactly one durable record");
+    assert.equal(conversationAdmissions.filter(entry => entry.text === delayedPaneText).length, 1,
+      "the pane admitted the delayed reply exactly once and never re-admitted it");
+    await waitScoped(value => value.items.some((item: { text: string; state: string }) =>
+      item.text === delayedPaneText && item.state === "refused") && value.ready);
+    // An uncertain attempt reconciles against its original receipt: the dispatch response is
+    // lost after one submit, and reconciliation reads the receipt without submitting again,
+    // even while the scope is lost.
+    submissionScopeState.active = true;
+    upstreamState.mode = "lost";
+    const uncertainPaneText = "Uncertain scoped pane reply";
+    const lookupsBefore = receiptLookups.length;
+    const dispatchesBeforeUncertain = promptDispatches.length;
+    await evaluate(`window.scopedPaneFixture.send(${JSON.stringify(uncertainPaneText)})`);
+    // Wait until the upstream actually received the uncertain attempt; the lost-mode response is
+    // deliberately delayed, so the scope can be lost deterministically while the outcome is
+    // still in flight. Reconciliation must be unaffected by the scope loss.
+    const dispatchDeadline = Date.now() + 10_000;
+    while (!promptDispatchTexts.includes(uncertainPaneText)) {
+      if (Date.now() >= dispatchDeadline) assert.fail("the uncertain attempt was never dispatched upstream");
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    submissionScopeState.active = false;
+    const uncertainSettled = await waitForRecord(uncertainPaneText,
+      item => item.state === "submitted" && item.receipt?.outcome === "submitted");
+    assert.equal(uncertainSettled.request_id, uncertainSettled.receipt?.request_id,
+      "the uncertain attempt reconciles against its original receipt");
+    assert.equal(promptDispatchTexts.filter(text => text === uncertainPaneText).length, 1,
+      "reconciliation read the original receipt and never submitted again");
+    assert.equal(promptDispatches.length, dispatchesBeforeUncertain + 1,
+      "exactly one upstream submit carries the reconciled attempt");
+    assert.ok(receiptLookups.length > lookupsBefore, "reconciliation used the original receipt lookup");
+    await waitScoped(value => {
+      const item = value.items.find((candidate: { text: string }) => candidate.text === uncertainPaneText);
+      return item?.state === "submitted" && item.receipt?.outcome === "submitted"
+        && value.localIntentIds.includes(item.id) && value.admissions.length === 0
+        && value.submittedEchoTexts.some((text: string) => text.includes(uncertainPaneText));
+    });
+    upstreamState.mode = "normal";
+    submissionScopeState.active = true;
     await rpc("Page.navigate", { url: `${base}/?reorder-fixture` }, sessionId);
     const reorder = await new Promise<any>((resolve, reject) => {
       const deadline = Date.now() + 10_000;
