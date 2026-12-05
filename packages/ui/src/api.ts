@@ -2391,6 +2391,30 @@ export class SharedOutboxRequestError extends Error {
     super(code); this.status = status; this.code = code;
   }
 }
+/**
+ * The opt-in dynamic submission scope is resolved server-side; the pane only learns the exact
+ * route a distribution registered. An unset route keeps the core outbox behavior unchanged.
+ */
+let conversationSubmissionRouteValue: string | undefined;
+const CONVERSATION_SUBMISSION_ROUTE = /^\/api\/ext\/[a-z][a-z0-9-]*\/[a-z][a-z0-9-]*(?:\/[a-z][a-z0-9-]*)*$/;
+/**
+ * Opt in to the packaged scoped conversation submission contract. Register the PUT route a
+ * distribution's extension serves to admit scoped submissions; the pane then admits journal
+ * admissions through that extension route instead of the core outbox route. The route must be
+ * an `/api/ext/<extension id>/<route id>[/...]` path whose handler reads `{ inputId, target, text }`
+ * from the request body and admits via `context.outbox.admit`. Retry, receipt reads, transfer and
+ * blockers stay on the core routes. Registering a different route after one is set throws.
+ */
+export function registerConversationSubmissionRoute(route: string): void {
+  if (typeof route !== "string" || !CONVERSATION_SUBMISSION_ROUTE.test(route)) {
+    throw new Error("conversation submission route must be an /api/ext/<extension id>/<route id> path");
+  }
+  if (conversationSubmissionRouteValue !== undefined && conversationSubmissionRouteValue !== route) {
+    throw new Error("conversation submission route already registered");
+  }
+  conversationSubmissionRouteValue = route;
+}
+export function conversationSubmissionRoute(): string | undefined { return conversationSubmissionRouteValue; }
 function sharedOutboxPath(target: SharedOutboxTarget, intent?: string): string {
   return `/api/sessions/${encodeURIComponent(target.machine)}/${encodeURIComponent(target.id)}/outbox${intent ? `/${encodeURIComponent(intent)}` : ""}`;
 }
@@ -2450,7 +2474,57 @@ export async function readSharedOutbox(target: SharedOutboxTarget): Promise<Shar
   if (items.some(item => !item) || new Set(items.map(item => item?.id)).size !== items.length) throw new SharedOutboxRequestError(0, "outbox-response-unconfirmed");
   return { revision: raw.revision, items: items as SharedOutboxItem[], compose_holds: raw.compose_holds };
 }
+/**
+ * An extension record carries no text (the edge strips it from the wire); the pane keeps the
+ * journal echo it submitted. A pane-facing extension source should use an empty prefix so the
+ * echo and the later core snapshot read agree. The record is validated structurally because the
+ * UI package cannot import the edge types.
+ */
+function scopedItem(value: unknown, target: SharedOutboxTarget, id: string, text: string): SharedOutboxItem | null {
+  const raw = sharedObject(value);
+  const recordTarget = sharedObject(raw?.target);
+  if (!raw || !recordTarget || raw.inputId !== id || !isPromptRequestId(raw.outboxIntentId)
+    || recordTarget.machine !== target.machine || recordTarget.sessionId !== target.id
+    || recordTarget.sessionIncarnation !== target.incarnation
+    || !["queued", "sending", "submitted", "command_dispatched", "refused", "unknown", "cancelled"].includes(String(raw.state))
+    || !sharedRevision(raw.revision) || !sharedRevision(raw.createdAt) || !sharedRevision(raw.updatedAt)
+    || (raw.requestId !== null && !isPromptRequestId(raw.requestId))
+    || (raw.errorCode !== null && (typeof raw.errorCode !== "string" || !/^[a-z][a-z0-9-]{0,127}$/.test(raw.errorCode)))) return null;
+  const receiptRaw = sharedObject(raw.receipt);
+  const receipt = receiptRaw ? normalizePromptReceipt(receiptRaw, { request_id: String(raw.requestId ?? receiptRaw.request_id),
+    session_id: target.id, session_incarnation: target.incarnation }) : null;
+  if (raw.receipt !== null && !receipt) return null;
+  const state = raw.state as SharedOutboxItem["state"];
+  if ((state === "submitted" || state === "command_dispatched" || state === "unknown") && (receipt?.outcome !== state || !raw.requestId)) return null;
+  if (state === "sending" && !raw.requestId) return null;
+  return { id: raw.outboxIntentId as string, text, session_incarnation: target.incarnation,
+    state, revision: raw.revision, created_at: raw.createdAt, updated_at: raw.updatedAt,
+    request_id: raw.requestId as string | null, receipt, edit_hold: null, error_code: raw.errorCode as string | null };
+}
+async function scopedSharedOutboxAdmit(target: SharedOutboxTarget, id: string, text: string, route: string): Promise<SharedOutboxItem> {
+  const generation = nativeConnectionConfigGeneration();
+  // Capture before native transport loading or any other await, exactly as the core route does.
+  const principal = getPrincipalStorageNamespace();
+  if (!principal) throw new SharedOutboxRequestError(409, "outbox-principal-changed");
+  const result = await withRequestDeadline(signal => req(route, { method: "PUT", signal,
+    headers: { "x-console-expected-principal": principal, "content-type": "application/json" },
+    body: JSON.stringify({ inputId: id, target: { machine: target.machine, sessionId: target.id, sessionIncarnation: target.incarnation }, text }) }), 10_000);
+  if (generation !== nativeConnectionConfigGeneration()) throw new SharedOutboxRequestError(0, "outbox-connection-changed");
+  if (principal !== getPrincipalStorageNamespace()) throw new SharedOutboxRequestError(409, "outbox-principal-changed");
+  const envelope = sharedObject(result.body);
+  if (result.status < 200 || result.status >= 300 || envelope?.ok !== true) {
+    const error = sharedObject(envelope?.error);
+    const code = error && typeof error.code === "string" && /^[a-z][a-z0-9-]{0,127}$/.test(error.code) ? error.code : "outbox-request-failed";
+    const status = typeof envelope?.status === "number" ? envelope.status : result.status;
+    throw new SharedOutboxRequestError(status, code);
+  }
+  const item = scopedItem(envelope.record, target, id, text);
+  if (!item) throw new SharedOutboxRequestError(0, "outbox-response-unconfirmed");
+  return item;
+}
 export async function admitSharedOutbox(target: SharedOutboxTarget, id: string, text: string): Promise<SharedOutboxItem> {
+  const route = conversationSubmissionRoute();
+  if (route) return scopedSharedOutboxAdmit(target, id, text, route);
   const raw = await sharedOutboxRequest(target, "PUT", id, { text, expected_session_incarnation: target.incarnation });
   const item = sharedItem(raw.item, target, id);
   if (!item) throw new SharedOutboxRequestError(0, "outbox-response-unconfirmed");

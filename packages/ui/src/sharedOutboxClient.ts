@@ -539,9 +539,20 @@ export class SharedOutboxClient {
         continue;
       }
       this.requireActive();
-      await this.update(target, current => ({ ...current,
-        admissions: current.admissions.filter(value => value.id !== admission.id),
-        snapshot: { ...current.snapshot, items: [...current.snapshot.items.filter(value => value.id !== item.id), item] } }));
+      await this.update(target, current => {
+        // A scoped admission returns the server's intent ID, which displaces the journal's local
+        // ID. Carry the ownership and attachment metadata across so the pane still recognizes and
+        // displays its own reply; a core admission echoes the same ID and needs no remapping.
+        const owned = item.id === admission.id ? current : { ...current,
+          localIntentIds: [...new Set([...(current.localIntentIds ?? []), item.id])],
+          attachments: Object.fromEntries(Object.entries(current.attachments ?? {})
+            .map(([id, files]) => [id === admission.id ? item.id : id, files])),
+          attachmentNames: Object.fromEntries(Object.entries(current.attachmentNames ?? {})
+            .map(([path, value]) => [path, value.intentId === admission.id ? { ...value, intentId: item.id } : value])) };
+        return { ...owned,
+          admissions: owned.admissions.filter(value => value.id !== admission.id),
+          snapshot: { ...owned.snapshot, items: [...owned.snapshot.items.filter(value => value.id !== item.id), item] } };
+      });
     }
     await this.acceptSnapshot(target, await readSharedOutbox(target)); this.requireActive();
     this.errors.delete(this.key(target)); this.changed();

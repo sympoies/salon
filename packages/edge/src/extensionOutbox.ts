@@ -23,6 +23,14 @@ export interface ExtensionOutboxOptions {
   readonly ownerDispatch: boolean;
   authorizeRequest(write: boolean): EdgeOutboxError | undefined;
   authorizeTarget(target: OutboxTarget, grant: ExtensionOutboxGrant): TargetAccess | EdgeOutboxError;
+  /**
+   * Opt-in dynamic submission scope. Resolved only for a new scoped admission, after
+   * the exact-target and provider checks; only a strict `true` authorizes, so a changed
+   * or unavailable scope refuses the admission instead of creating durable work. The
+   * option is always wired; it resolves to `true` for an extension without a scope
+   * hook, which keeps the static checks alone.
+   */
+  readonly submissionScopeActive?: (target: OutboxTarget, grant: ExtensionOutboxGrant, principalId: string) => Promise<boolean>;
   dispatch(): void;
 }
 
@@ -80,6 +88,21 @@ export function createExtensionOutbox(options: ExtensionOutboxOptions): EdgeOutb
     if (operation === "admit") {
       const provider = (session.provider_resume as { provider?: unknown } | undefined)?.provider ?? session.agent;
       if (!isOutboxProvider(provider)) return failure({ status: 409, code: "provider-unsupported" });
+      // Resolve the opt-in dynamic scope after every exact-target and provider fence and
+      // before any durable work. A replay or read never re-resolves it.
+      if (options.submissionScopeActive) {
+        const active = await options.submissionScopeActive(target, targetGrant, target.principalId);
+        if (active !== true) return failure({ status: 403, code: "forbidden" });
+        // The scope await is an asynchronous boundary: re-run the request and target
+        // authorization and the credential-generation comparison before any durable work,
+        // propagating the recheck's own status so a revocation cannot admit under stale
+        // authority.
+        const recheckedRequest = options.authorizeRequest(true);
+        if (recheckedRequest) return failure(recheckedRequest);
+        const rechecked = options.authorizeTarget(target, targetGrant);
+        if ("code" in rechecked) return failure(rechecked);
+        if (rechecked.credentialGeneration !== current.credentialGeneration) return failure({ status: 403, code: "forbidden" });
+      }
     }
     return use(current, session.status === "running");
   }

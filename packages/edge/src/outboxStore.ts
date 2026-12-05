@@ -45,6 +45,13 @@ export interface ExtensionOutboxGrant {
   readonly permission: string;
   /** Present only for an on-behalf admission, whose target principal is the owner. */
   readonly callerPrincipalId?: string;
+  /**
+   * True when the admitting extension declared a `submissionScope` hook, so the intent is
+   * scope-bound. A scope-bound intent must keep resolving a scope: if the resolver is absent
+   * after a restart (the same route installed by an extension without the hook), the work is
+   * refused instead of silently accepted. Non-opt-in admissions leave this unset.
+   */
+  readonly scopeRequired?: boolean;
 }
 export interface ExtensionOutboxKey extends EdgeOutboxInputKey {
   readonly principalId: string;
@@ -541,6 +548,17 @@ export class OutboxStore {
       : this.#extensionInput(`principal_id=? AND extension_id=? AND (extension.scope,extension.intent_id)=
         (SELECT scope,intent_id FROM outbox_attempts WHERE request_id=?)`,
         principalId, extensionId, selector.receiptRequestId);
+  }
+
+  /**
+   * The persisted route grant of an extension-owned item, keyed by its exact target
+   * scope and intent. Returns undefined for a core-admitted item, so the retry
+   * authorization checkpoint only gates work an extension actually owns.
+   */
+  extensionGrantFor(target: OutboxTarget, intentId: string): ExtensionOutboxGrant | undefined {
+    const row = this.#db.prepare("SELECT admission FROM outbox_extension_inputs WHERE scope=? AND intent_id=?")
+      .get(key(target), intentId) as { admission: string } | undefined;
+    return row ? (JSON.parse(row.admission) as ExtensionOutboxInput).grant : undefined;
   }
 
   #extensionInput(where: string, ...parameters: string[]): ExtensionOutboxEntry | undefined {

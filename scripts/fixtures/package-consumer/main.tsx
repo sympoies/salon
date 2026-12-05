@@ -1,4 +1,5 @@
 import { mountApp } from "@agent-console/ui/app";
+import { registerConversationSubmissionRoute } from "@agent-console/ui/api";
 import { importPairingLink } from "@agent-console/ui/pairing";
 import type { UiExtension } from "@agent-console/ui/extensions";
 import { useState } from "react";
@@ -128,6 +129,62 @@ if (new URLSearchParams(location.search).has("reorder-fixture")) {
           .filter(node => node.getAttribute("data-history-message-id") === "matching-user-turn").length };
     },
   } });
+} else if (new URLSearchParams(location.search).has("scoped-pane-fixture")) {
+  // The installed pane opts into the packaged scoped conversation submission contract and
+  // talks to the installed synthetic edge over real HTTP: a cookie login, the registered
+  // extension route, and the client's own outbox reads. Nothing here simulates the server.
+  setPrincipalStorageNamespace("legacy");
+  void (async () => {
+    const login = await fetch("/api/auth/login", { method: "POST",
+      headers: { "content-type": "application/json" }, body: JSON.stringify({ token: "fixture-token" }) });
+    if (!login.ok) throw new Error("Scoped pane login failed");
+    registerConversationSubmissionRoute("/api/ext/fixture/conversation");
+    // No provider_resume: the pane never resolves history, so every confirmation below can
+    // only come from the server receipt the scoped route dispatches to.
+    const session = { id: "scoped-session", machine: "fixture", agent: "codex", status: "running",
+      title: "Scoped pane fixture", session_incarnation: "scoped-incarnation" } as Session;
+    createRoot(document.getElementById("root")!).render(<LiveConversationPanel session={session} machineReachable
+      onClose={() => {}} docked showComposer replyDrafts={new Map()} />);
+    Object.assign(window, { scopedPaneFixture: {
+      async send(text: string) {
+        const editor = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply to session"]')!;
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(editor, text);
+        editor.dispatchEvent(new Event("input", { bubbles: true }));
+        await new Promise(resolve => setTimeout(resolve, 0));
+        document.querySelector<HTMLButtonElement>('button[aria-label="Send reply"]')!.click();
+      },
+      async inspect() {
+        // Observation leaves schema creation to the production client.
+        const exists = (await indexedDB.databases()).some(database => database.name === "agent-console-shared-admissions");
+        const rows = exists ? await new Promise<Array<{ target: { id: string };
+          admissions?: Array<{ id: string; text: string; attempted: boolean }>; localIntentIds?: string[];
+          snapshot?: { items?: Array<{ id: string; text: string; state: string; request_id?: string | null;
+            receipt?: { outcome?: string } | null }> } }>>((resolve, reject) => {
+          const request = indexedDB.open("agent-console-shared-admissions", 1);
+          request.onerror = () => reject(request.error);
+          request.onsuccess = () => {
+            const db = request.result;
+            if (!db.objectStoreNames.contains("targets")) { db.close(); resolve([]); return; }
+            const tx = db.transaction("targets"), read = tx.objectStore("targets").getAll();
+            tx.oncomplete = () => { db.close(); resolve(read.result.filter((row: { target: { id: string } }) => row.target.id === session.id)); };
+            tx.onerror = () => { db.close(); reject(tx.error); };
+          };
+        }) : [];
+        const row = rows[0];
+        const echoTexts = (status: string) =>
+          [...document.querySelectorAll(`[aria-label="Shared replies"] article[data-status="${status}"]`)].map(node => node.textContent ?? "");
+        return {
+          ready: Boolean(document.querySelector('textarea[aria-label="Reply to session"]')),
+          admissions: row?.admissions ?? [],
+          items: row?.snapshot?.items ?? [],
+          localIntentIds: row?.localIntentIds ?? [],
+          errorNote: document.querySelector('[aria-label="Shared replies"] p[role="alert"].history-outgoing-note')?.textContent ?? null,
+          submittedEchoTexts: echoTexts("submitted"),
+          uploadingEchoTexts: echoTexts("uploading"),
+        };
+      },
+    } });
+  })();
 } else {
   if (typeof importPairingLink !== "function") throw new Error("Native pairing import entry unavailable");
   mountApp(document.getElementById("root"), { extensions: [extension], scanPairingLink: async () => null });
