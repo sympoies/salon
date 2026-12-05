@@ -84,25 +84,58 @@ const outboxInput: EdgeOutboxInput = {
   text: "Example reply",
   source: { channel: "companion", label: "Companion device", prefix: "(companion) " },
 };
+// A second, running session lets a scoped pane submission dispatch to a durable receipt without
+// disturbing the stopped-session fixture the receipt_not_submitted check relies on.
+const scopedSession = { id: "scoped-session", incarnation: "scoped-incarnation" };
+const scopedReceipts = new Map<string, Record<string, unknown>>();
+// Server-side counters for the installed pane's scoped submissions: every admission attempt the
+// pane makes through the conversation route and every upstream dispatch the edge performs. They
+// let the probe assert a single submit per reply, idempotent intent replay, and no dispatch
+// while the dynamic scope is lost.
+const promptDispatches: string[] = [];
+const conversationAdmissions: { inputId: string; text: string }[] = [];
 const upstream = createServer((request, response) => {
   if (request.url?.includes("/images/")) {
     imageCredentials.push(request.headers.authorization);
     response.writeHead(200, { "content-type": "image/png", "content-disposition": "inline; filename*=UTF-8''original%20plot.png", "set-cookie": "upstream=fixture" });
     response.end(png);
+  } else if (request.method === "POST" && request.url === `/sessions/${scopedSession.id}/prompt/v2`) {
+    let raw = "";
+    request.on("data", chunk => { raw += chunk; });
+    request.on("end", () => {
+      const body = JSON.parse(raw) as { request_id?: string; expected_session_incarnation?: string };
+      promptDispatches.push(String(body.request_id));
+      const receipt = { request_id: body.request_id, session_id: scopedSession.id,
+        session_incarnation: body.expected_session_incarnation, outcome: "submitted", code: null };
+      scopedReceipts.set(String(body.request_id), receipt);
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ ok: true, data: { receipt, submitted: true, session_incarnation: body.expected_session_incarnation } }));
+    });
+  } else if (request.method === "GET" && request.url?.startsWith(`/sessions/${scopedSession.id}/prompt/v2/receipts/`)) {
+    const id = request.url.split("/receipts/")[1]!.split("?")[0]!;
+    const receipt = scopedReceipts.get(id);
+    response.writeHead(receipt ? 200 : 404, { "content-type": "application/json" });
+    response.end(JSON.stringify(receipt ? { ok: true, data: { receipt } } : { ok: false, error: { code: "prompt-receipt-not-found" } }));
   } else {
     response.writeHead(200, { "content-type": "application/json" });
-    response.end(JSON.stringify({ ok: true, data: { sessions: [{
-      id: outboxInput.target.sessionId, agent: "codex", status: "stopped",
-      session_incarnation: outboxInput.target.sessionIncarnation,
-    }] } }));
+    response.end(JSON.stringify({ ok: true, data: { sessions: [
+      { id: outboxInput.target.sessionId, agent: "codex", status: "stopped",
+        session_incarnation: outboxInput.target.sessionIncarnation },
+      { id: scopedSession.id, agent: "codex", status: "running", session_incarnation: scopedSession.incarnation,
+        provider_resume: { provider: "codex", session_id: "scoped-thread" } },
+    ] } }));
   }
 });
 upstream.listen(0, "127.0.0.1");
 await once(upstream, "listening");
 const upstreamAddress = upstream.address();
 assert.ok(upstreamAddress && typeof upstreamAddress !== "string");
+// The opt-in dynamic submission scope. Only a strict true authorizes; the probe flips it to
+// demonstrate that a changed or unavailable scope refuses new scoped work server-side.
+const submissionScopeState = { active: true };
 const extension: EdgeExtension = {
   id: "fixture",
+  submissionScope: () => submissionScopeState.active,
   routes: [
     { id: "ping", pattern: "/api/ext/fixture/ping", methods: ["GET"], permission: "debug",
       handle: context => context.sendJson(200, { fixture: true }) },
@@ -121,6 +154,31 @@ const extension: EdgeExtension = {
           ? await context.outbox.admit(outboxInput)
           : await context.outbox.get({ inputId: outboxInput.inputId, channel: outboxInput.source.channel });
         context.sendJson(result.status, result);
+      } },
+    // The route a packed consumer registers with the conversation pane. It admits the pane's own
+    // scoped intent from the request body; the pane never chooses a target on its own.
+    { id: "conversation", pattern: "/api/ext/fixture/conversation", methods: ["PUT", "GET"], permission: "debug",
+      async handle(context) {
+        if (context.method === "PUT") {
+          const body = await context.readJsonBody() as { inputId?: unknown; target?: unknown; text?: unknown } | undefined;
+          const target = body?.target as Record<string, unknown> | undefined;
+          if (typeof body?.inputId !== "string" || !target || typeof target.machine !== "string"
+            || typeof target.sessionId !== "string" || typeof target.sessionIncarnation !== "string"
+            || typeof body.text !== "string") {
+            context.sendJson(400, { ok: false, status: 400, error: { status: 400, code: "invalid-request" } });
+            return;
+          }
+          conversationAdmissions.push({ inputId: body.inputId, text: body.text });
+          const result = await context.outbox.admit({ inputId: body.inputId,
+            target: { machine: target.machine, sessionId: target.sessionId, sessionIncarnation: target.sessionIncarnation },
+            text: body.text, source: { channel: "pane", label: "Conversation pane", prefix: "" } });
+          context.sendJson(result.status, result);
+        } else {
+          const inputId = context.url.searchParams.get("inputId");
+          if (!inputId) { context.sendJson(400, { ok: false, status: 400, error: { status: 400, code: "invalid-request" } }); return; }
+          const result = await context.outbox.get({ channel: "pane", inputId });
+          context.sendJson(result.status, result);
+        }
       } },
   ],
 };
@@ -271,6 +329,76 @@ async function checkSubmittedUi(base: string) {
     await rpc("Page.navigate", { url: `${base}/?submitted-fixture&association&later` }, sessionId);
     const associatedRemount = await wait(value => value.outboxReads > 0 && value.proofCount === 1);
     assert.equal(associatedRemount.visibleEchoes, 0, "associated handover survives an installed-consumer remount");
+    // The installed pane opts into the packaged scoped conversation submission contract and
+    // reconciles against the installed synthetic edge over real HTTP: one submit per reply,
+    // receipt-only confirmation, and a refused scoped admission kept locally until the scope
+    // returns and the same immutable intent replays to its original receipt.
+    const paneText = "Scoped pane reply from the installed consumer";
+    const refusedPaneText = "Refused scoped pane reply";
+    const dispatchesBefore = promptDispatches.length;
+    const scopedOutboxUrl = `/api/sessions/fixture/${scopedSession.id}/outbox?expected_session_incarnation=${scopedSession.incarnation}`;
+    const scopedReadHeaders = { authorization: "Bearer fixture-token", "x-console-expected-principal": "legacy" };
+    const readScopedItems = async () => ((await (await fetch(`${base}${scopedOutboxUrl}`, { headers: scopedReadHeaders })).json()) as
+      { ok: boolean; data?: { items?: Array<{ id: string; text: string; state: string; request_id?: string | null; receipt?: { outcome?: string; request_id?: string } | null }> } }).data?.items ?? [];
+    await rpc("Page.navigate", { url: `${base}/?scoped-pane-fixture` }, sessionId);
+    const waitScoped = async (matches: (value: any) => boolean) => {
+      const deadline = Date.now() + 30_000;
+      let value;
+      do {
+        value = await evaluate("window.scopedPaneFixture?.inspect()");
+        if (value?.ready && matches(value)) {
+          assert.deepEqual(await evaluate("window.fixtureErrors"), []);
+          return value;
+        }
+        await new Promise(resolve => setTimeout(resolve, 100));
+      } while (Date.now() < deadline);
+      const fixtureErrors = await evaluate("window.fixtureErrors");
+      assert.fail(`scoped pane did not reach expected state: ${JSON.stringify({ value, fixtureErrors })}`);
+    };
+    await waitScoped(value => value.ready);
+    await evaluate(`window.scopedPaneFixture.send(${JSON.stringify(paneText)})`);
+    const reconciled = await waitScoped(value => {
+      const item = value.items.find((candidate: { text: string }) => candidate.text === paneText);
+      return value.admissions.length === 0 && item?.state === "submitted" && item.receipt?.outcome === "submitted"
+        && value.localIntentIds.includes(item.id) && value.submittedEchoTexts.some((text: string) => text.includes(paneText));
+    });
+    assert.equal(conversationAdmissions.filter(entry => entry.text === paneText).length, 1,
+      "the installed pane submitted its scoped reply exactly once");
+    const paneItems = (await readScopedItems()).filter(item => item.text === paneText);
+    assert.equal(paneItems.length, 1, "the durable outbox holds exactly one record for the pane's reply");
+    assert.equal(paneItems[0]!.state, "submitted");
+    assert.equal(paneItems[0]!.receipt?.outcome, "submitted");
+    assert.equal(paneItems[0]!.request_id, paneItems[0]!.receipt?.request_id, "the durable record reconciles against its original receipt");
+    assert.equal(promptDispatches.length, dispatchesBefore + 1, "exactly one upstream dispatch carried the pane's reply");
+    // A changed dynamic scope refuses the pane's next scoped admission server-side; the journal
+    // keeps the reply and the refusal surfaces until the scope returns.
+    submissionScopeState.active = false;
+    await evaluate(`window.scopedPaneFixture.send(${JSON.stringify(refusedPaneText)})`);
+    const refused = await waitScoped(value => value.admissions.some((item: { text: string; attempted: boolean }) =>
+      item.text === refusedPaneText && item.attempted)
+      && value.errorNote?.includes("Access changed")
+      && value.uploadingEchoTexts.some((text: string) => text.includes(refusedPaneText)));
+    assert.equal(refused.admissions.length, 1, "the refused scoped admission stays the only journal admission");
+    assert.equal((await readScopedItems()).some(item => item.text === refusedPaneText), false,
+      "a refused scoped admission creates no durable record");
+    const refusedAdmissions = conversationAdmissions.filter(entry => entry.text === refusedPaneText);
+    assert.ok(refusedAdmissions.length >= 1, "the pane asked the extension route to admit the refused reply");
+    assert.equal(new Set(refusedAdmissions.map(entry => entry.inputId)).size, 1,
+      "every replayed attempt reuses the pane's original immutable intent ID");
+    // The scope returns: the same admission replays to one durable record and its receipt.
+    submissionScopeState.active = true;
+    const recovered = await waitScoped(value => {
+      const item = value.items.find((candidate: { text: string }) => candidate.text === refusedPaneText);
+      return value.admissions.length === 0 && item?.state === "submitted" && item.receipt?.outcome === "submitted"
+        && value.localIntentIds.includes(item.id) && !value.errorNote?.includes("Access changed")
+        && value.submittedEchoTexts.some((text: string) => text.includes(refusedPaneText));
+    });
+    const recoveredItems = (await readScopedItems()).filter(item => item.text === refusedPaneText);
+    assert.equal(recoveredItems.length, 1, "the replayed admission stayed a single durable record");
+    assert.equal(recoveredItems[0]!.state, "submitted");
+    assert.equal(recoveredItems[0]!.receipt?.outcome, "submitted");
+    assert.equal(recoveredItems[0]!.request_id, recoveredItems[0]!.receipt?.request_id);
+    assert.equal(promptDispatches.length, dispatchesBefore + 2, "the lost scope dispatched nothing; recovery dispatched once more");
     await rpc("Page.navigate", { url: `${base}/?reorder-fixture` }, sessionId);
     const reorder = await new Promise<any>((resolve, reject) => {
       const deadline = Date.now() + 10_000;
@@ -292,7 +420,9 @@ async function checkSubmittedUi(base: string) {
     });
     assert.deepEqual(reorder, { before: ["Planner", "Builder"], list: "none", display: "grid", after: ["Builder", "Planner"] },
       "the installed ReorderList renders two items with its own styles and reorders them");
-    console.log(`packed public UI: PASS ${JSON.stringify({ before, handed, remounted, reorder })}`);
+    console.log(`packed public UI: PASS ${JSON.stringify({ before, handed, remounted, reorder,
+      scopedPane: { submittedEchoes: reconciled.submittedEchoTexts.length, keptRefusal: refused.errorNote !== null,
+        recoveredEchoes: recovered.submittedEchoTexts.length } })}`);
   } finally {
     socket?.close();
     if (chrome.exitCode === null && chrome.signalCode === null) {
@@ -331,6 +461,42 @@ try {
   const reply = await fetch(`${base}/api/ext/fixture/reply/${admission.record.outboxIntentId}`, { headers });
   assert.equal(reply.status, 200);
   assert.deepEqual(await reply.json(), { status: "unavailable", reason: "receipt_not_submitted" });
+  // A packed consumer's scoped pane submission dispatches to a durable receipt on a running
+  // session, and a changed dynamic scope refuses new scoped work server-side without dispatch.
+  const conversationUrl = `${base}/api/ext/fixture/conversation`;
+  const scopedTarget = { machine: "fixture", sessionId: scopedSession.id, sessionIncarnation: scopedSession.incarnation };
+  const scopedAdmitted = await fetch(conversationUrl, { method: "PUT",
+    headers: { ...headers, "content-type": "application/json" },
+    body: JSON.stringify({ inputId: "scoped-pane-input", target: scopedTarget, text: "Scoped pane reply" }) });
+  assert.equal(scopedAdmitted.status, 201);
+  const scopedAdmission = await scopedAdmitted.json() as EdgeOutboxResult<200 | 201>;
+  assert.ok(scopedAdmission.ok);
+  assert.equal(scopedAdmission.record.state, "queued");
+  const scopedOutbox = `/api/sessions/fixture/${scopedSession.id}/outbox?expected_session_incarnation=${scopedSession.incarnation}`;
+  const scopedHeaders = { ...headers, "x-console-expected-principal": "legacy" };
+  const scopedDeadline = Date.now() + 20_000;
+  let scopedItem: { state: string; receipt?: { outcome?: string } | null } | undefined;
+  do {
+    const snapshot = await (await fetch(`${base}${scopedOutbox}`, { headers: scopedHeaders })).json() as
+      { ok: boolean; data?: { items?: Array<{ id: string; state: string; receipt?: { outcome?: string } | null }> } };
+    scopedItem = snapshot.data?.items?.find(item => item.id === scopedAdmission.record.outboxIntentId);
+    if (scopedItem?.state === "submitted" && scopedItem.receipt?.outcome === "submitted") break;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  } while (Date.now() < scopedDeadline);
+  assert.equal(scopedItem?.state, "submitted", "the scoped submission dispatches to a durable receipt");
+  assert.equal(scopedItem?.receipt?.outcome, "submitted");
+  // A changed dynamic scope refuses a new scoped admission without creating durable work.
+  submissionScopeState.active = false;
+  const refused = await fetch(conversationUrl, { method: "PUT",
+    headers: { ...headers, "content-type": "application/json" },
+    body: JSON.stringify({ inputId: "scoped-pane-refused", target: scopedTarget, text: "Refused scoped reply" }) });
+  assert.equal(refused.status, 403);
+  const refusedBody = await refused.json() as { ok: boolean; error?: { code?: string } };
+  assert.equal(refusedBody.ok, false);
+  assert.equal(refusedBody.error?.code, "forbidden");
+  const refusedRead = await fetch(`${conversationUrl}?inputId=scoped-pane-refused`, { headers });
+  assert.equal(refusedRead.status, 404, "a refused scoped admission creates no durable record");
+  submissionScopeState.active = true;
   const imageUrl = `${base}/api/history/sessions/fixture/history/images/${image.id}`;
   assert.equal((await fetch(imageUrl)).status, 401);
   assert.equal(imageCredentials.length, 0, "unauthenticated image reads never contact upstream");
