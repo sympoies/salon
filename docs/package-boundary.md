@@ -169,6 +169,66 @@ The outbox store keeps the caller in the existing admission record, so there is 
 change and no migration. Rolling back to a build without the capability leaves the item
 queued under the owner. That build refuses it unless the owner also holds the route permission.
 
+### Scoped conversation submissions
+
+A distribution can let the conversation pane submit through one of its own extension
+routes and bind each submission to a dynamic scope it controls. This is opt-in and
+server-side: the pane never chooses a target on its own, and only the extension's hook
+decides whether scoped work may proceed.
+
+The extension declares an optional `submissionScope` hook. Core resolves it before
+admitting scoped intent, before accepting a retry that would submit, and before
+dispatching unattempted work — always against the exact original target, never a
+replacement. Only a strict `true` authorizes; a missing, `false` or throwing scope
+refuses the work in place. An extension without the hook keeps the static grant checks
+alone, exactly as before.
+
+```ts
+const allowed = new Set(["example-session"]);
+const extension: EdgeExtension = {
+  id: "example",
+  submissionScope: context => allowed.has(context.target.sessionId),
+  routes: [{
+    id: "conversation", pattern: "/api/ext/example/conversation", methods: ["PUT"],
+    permission: "debug",
+    async handle(ctx) {
+      const body = await ctx.readJsonBody() as { inputId?: unknown; target?: unknown; text?: unknown };
+      // Validate the body, then admit the pane's scoped intent with a trusted source.
+      const result = await ctx.outbox.admit({
+        inputId: String(body.inputId), target: body.target as EdgeOutboxTarget, text: String(body.text),
+        source: { channel: "pane", label: "Conversation pane", prefix: "" },
+      });
+      ctx.sendJson(result.status, result);
+    },
+  }],
+};
+```
+
+The hook receives the principal the intent dispatches as, the exact original target,
+and the installed route grant. A refused admission returns `403 forbidden` and creates
+no durable work. A refused retry, or an unattempted queued item whose scope is lost,
+is refused with `outbox-authorization-changed` and is never submitted or re-targeted —
+including a delayed item and work queued across an edge restart. An already-attempted
+uncertain attempt still reconciles against its original receipt; the scope gate never
+runs there, so reconciliation cannot submit again.
+
+The pane opts in with `registerConversationSubmissionRoute` from `@agent-console/ui/api`.
+Register the PUT route the extension serves; the pane then admits journal admissions
+through that route instead of the core outbox route.
+
+```ts
+import { registerConversationSubmissionRoute } from "@agent-console/ui/api";
+
+registerConversationSubmissionRoute("/api/ext/example/conversation");
+```
+
+The route handler reads `{ inputId, target, text }` from the request body. Retry,
+receipt reads, transfer and queue blockers stay on the core outbox routes, so a scoped
+submission reconciles and retries through the same durable store as a core admission.
+A pane-facing source should use an empty prefix: the record omits text on the wire and
+the pane echoes the text it submitted, so an empty prefix keeps the echo and the later
+core read identical.
+
 See [package consumption](package-consumption.md) for the local producer and isolated
 installed-package check.
 

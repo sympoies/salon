@@ -534,10 +534,29 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     return !config.multiUser || (principal.permissions.includes(grant.permission)
       && principalMayUseSession(principal, target.machine, target.sessionId, target.incarnation));
   };
+  // Opt-in dynamic submission scope for an installed extension's owned intents. Authorization
+  // stays server-side: only the extension's own hook decides, only a strict true authorizes, and
+  // a missing, false or throwing scope refuses the work. An extension without the hook is never
+  // gated, so non-opt-in consumers keep the static grant checks alone.
+  const submissionScopeActive = async (target: OutboxTarget, grant: ExtensionOutboxGrant, principalId: string): Promise<boolean> => {
+    const extension = extensions.extensions.find(candidate => grant.routeKey.split(":")[0] === candidate.id);
+    if (!extension?.submissionScope) return true;
+    try {
+      return (await extension.submissionScope({ principalId,
+        target: { machine: target.machine, sessionId: target.sessionId, sessionIncarnation: target.incarnation },
+        grant: grant.callerPrincipalId === undefined
+          ? { routeKey: grant.routeKey, permission: grant.permission }
+          : { routeKey: grant.routeKey, permission: grant.permission, callerPrincipalId: grant.callerPrincipalId },
+      })) === true;
+    } catch {
+      return false;
+    }
+  };
   const outboxDispatcher = outboxStore ? new SharedOutboxDispatcher({
     store: outboxStore, access: outboxAccess, intervalMs: options.outboxPollIntervalMs,
     deviceActive: (id, principal) => deviceCredentials.activeDevice(id, principal),
     extensionGrantActive,
+    extensionScopeActive: (target, grant, principal) => submissionScopeActive(target, grant, principal.id),
   }) : null;
   const stopSuccessionStopReconciler = config.successionStopEnabled && outboxStore
     ? startSuccessionStopReconciler(config, outboxStore, options.successionStopReconcileIntervalMs ?? 60_000) : undefined;
@@ -1169,6 +1188,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       store: outboxStore, principalId: principal.id, extensionId: route.key.split(":")[0]!,
       grant: { routeKey: route.key, permission: route.permission },
       ownerDispatch: route.outboxOwnerDispatch === true,
+      submissionScopeActive,
       authorizeRequest,
       authorizeTarget(target, grant) {
         const allowed = outboxAccess(target, "dispatch");
@@ -1426,6 +1446,14 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             // discard. It sends nothing and may retire an earlier incarnation.
             const allowed = action.operation === "retry_refused" ? outboxAccess(target, "dispatch") : null;
             if (action.operation === "retry_refused" && !allowed) throw new OutboxError("outbox-authorization-changed", 403);
+            if (action.operation === "retry_refused") {
+              // Retrying a refused scoped intent is unattempted work: resolve the owning
+              // extension's opt-in scope before requeuing it. A lost scope refuses without
+              // dispatching or requeuing; a core-admitted intent has no grant and is unchanged.
+              const grant = outboxStore.extensionGrantFor(target, intent);
+              if (grant && !await submissionScopeActive(target, grant, target.principalId))
+                throw new OutboxError("outbox-authorization-changed", 403);
+            }
             const item = outboxStore.actOnRefused(target, intent, action,
               allowed ? outboxCredentialGeneration(allowed.principal, allowed.machine) : undefined,
               devicePrincipals.get(_principal)?.id ?? null);

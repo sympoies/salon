@@ -23,10 +23,12 @@ const session = makeSession({ machine: "fixture", id: "shared-reply", agent: "co
 
 // Only HTTP is simulated here. The production composer, runtime, API and IDB
 // admission journal run unchanged. Real edge/browser isolation is a separate test.
-async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComposer = true, activeSession = session, plugins: Plugin[] = []) {
+async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComposer = true, activeSession = session, plugins: Plugin[] = [], submissionRoute?: string) {
   const window = new Window({ url: "http://localhost" });
   Object.defineProperty(window.navigator, "locks", { configurable: true, value: { request: async (_n: unknown, _o: unknown, cb: (v: object) => unknown) => cb({}) } });
   const admissions: { id: string; text: string }[] = [];
+  const scopedAdmissions: { inputId: string; target: unknown; text: string; path: string }[] = [];
+  let scopedMode: "normal" | "refused" | "malformed" = "normal";
   let mode: "normal" | "lost-put" | "malformed-put" | "lost-patch" | "lost-transfer" | "blocker-unavailable" | "pruned" = "normal";
   const patches: unknown[] = [];
   const blockerReleases: unknown[] = [];
@@ -88,6 +90,24 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
       historyReads.push(cursor);
       const page = historyPages.get(cursor);
       return page ? Response.json({ ok: true, data: page }) : Response.json({ ok: false, error: { message: "no page" } }, { status: 404 });
+    }
+    if (submissionRoute !== undefined && url.pathname === submissionRoute && method === "PUT") {
+      // The synthetic extension route admits the pane's scoped intent and echoes a queued record;
+      // a later core read reports the dispatcher's durable receipt.
+      const inputId = body.inputId as string;
+      scopedAdmissions.push({ inputId, target: body.target, text: body.text as string, path: url.pathname });
+      if (scopedMode === "refused") return Response.json({ ok: false, status: 403, error: { status: 403, code: "forbidden" } }, { status: 403 });
+      const intentId = `scoped-intent-${inputId}`;
+      const record = { inputId, target: body.target, source: { channel: "pane", label: "Conversation pane", prefix: "" },
+        outboxIntentId: intentId, state: "queued", revision: 1, createdAt: Date.now(), updatedAt: Date.now(),
+        requestId: null, receipt: null, errorCode: null };
+      if (scopedMode === "malformed") return Response.json({ ok: true, status: 201, record: { ...record, target: { machine: "wrong-machine" } } }, { status: 201 });
+      const sessionIncarnation = (body.target as { sessionIncarnation: string }).sessionIncarnation;
+      snapshot = { ...snapshot, revision: snapshot.revision + 1,
+        items: [...snapshot.items.filter(item => item.id !== intentId), { id: intentId, text: body.text,
+          session_incarnation: sessionIncarnation, state: "queued", revision: 1,
+          created_at: Date.now(), updated_at: Date.now(), request_id: null, receipt: null, edit_hold: null, error_code: null }] };
+      return Response.json({ ok: true, status: 201, record }, { status: 201 });
     }
     if (!url.pathname.includes("/outbox")) throw new Error("Unexpected transport");
     if (method === "POST" && url.pathname.endsWith("/outbox-transfer")) {
@@ -155,6 +175,10 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
   try {
   const storage = await ssr.loadModule<typeof import("../src/storage.ts")>("/src/storage.ts");
   storage.setPrincipalStorageNamespace("alice");
+  if (submissionRoute !== undefined) {
+    const api = await ssr.loadModule<typeof import("../src/api.ts")>("/src/api.ts");
+    api.registerConversationSubmissionRoute(submissionRoute);
+  }
   const { ConversationComposer } = await ssr.loadModule<typeof import("../src/ConversationComposer.tsx")>("/src/ConversationComposer.tsx");
   const settle = async () => { await act(async () => { for (let i = 0; i < 30; i++) await new Promise<void>(resolve => setImmediate(resolve)); }); };
   if (renderComposer) await act(async () => root.render(createElement(ConversationComposer, { session: activeSession, machineReachable: true, onBusyChange() {}, onVoiceOpenChange() {} })));
@@ -163,7 +187,7 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
   const module = await ssr.loadModule<typeof import("../src/sharedOutboxClient.ts")>("/src/sharedOutboxClient.ts");
   const client = module.sharedOutboxClient(), target = module.sharedOutboxTarget(session);
   client.observe([activeSession]);
-  return { historyPages, historyReads, admissions, patches, blockerReleases, requests, blockers(value: typeof foreignBlockers) { foreignBlockers = value; }, principalHeaders, remotePrincipal(value: string) { remotePrincipal = value; }, ssr, container, editor, snapshot: () => snapshot, settle, client, target, module,
+  return { historyPages, historyReads, admissions, scopedAdmissions, scopedMode(value: typeof scopedMode) { scopedMode = value; }, patches, blockerReleases, requests, blockers(value: typeof foreignBlockers) { foreignBlockers = value; }, principalHeaders, remotePrincipal(value: string) { remotePrincipal = value; }, ssr, container, editor, snapshot: () => snapshot, settle, client, target, module,
     failRead() { nextRead = async () => { throw new TypeError("Synthetic read failure"); }; },
     /** Only the next read returns this; later reads see the server again. */
     readOnce(value: SharedOutboxSnapshot) { nextRead = async () => Response.json({ ok: true, data: value }); },
@@ -277,6 +301,77 @@ test("plain reply is admitted unchanged", async () => {
   try {
     await h.send("first line\nsecond line");
     assert.equal(h.admissions[0]?.text, "first line\nsecond line");
+  } finally { await h.close(); }
+});
+
+test("a registered conversation submission route admits the reply through the extension route", async () => {
+  const h = await fixture(new IDBFactory(), false, session, [], "/api/ext/fixture/conversation");
+  try {
+    await h.client.enqueue(session, "scoped reply");
+    await h.client.sync(h.target);
+    assert.equal(h.scopedAdmissions.length, 1, "the registered extension route received the admission");
+    assert.equal(h.scopedAdmissions[0]?.text, "scoped reply");
+    assert.deepEqual(h.scopedAdmissions[0]?.target, { machine: session.machine, sessionId: session.id,
+      sessionIncarnation: session.session_incarnation });
+    assert.equal(h.scopedAdmissions[0]?.path, "/api/ext/fixture/conversation");
+    assert.equal(h.admissions.length, 0, "the core outbox route is unused while a scoped route is registered");
+    assert.equal(h.client.state(h.target).admissions.length, 0, "the admitted reply leaves the journal");
+    assert.equal(h.client.error(h.target), undefined);
+  } finally { await h.close(); }
+});
+
+test("a refused scoped submission surfaces the refusal and keeps the reply in the journal", async () => {
+  const h = await fixture(new IDBFactory(), false, session, [], "/api/ext/fixture/conversation");
+  try {
+    h.scopedMode("refused");
+    await h.client.enqueue(session, "scoped reply");
+    await h.client.sync(h.target);
+    assert.equal(h.scopedAdmissions.length, 1, "the extension route was asked to admit");
+    assert.equal(h.admissions.length, 0, "the core outbox route is unused");
+    assert.equal(h.client.state(h.target).admissions.length, 1, "the refused reply stays in the journal for a later retry");
+    assert.match(h.client.error(h.target) ?? "", /Access changed|text is kept|Sync unconfirmed/);
+  } finally { await h.close(); }
+});
+
+test("a malformed scoped record is not confirmed and keeps the reply in the journal", async () => {
+  const h = await fixture(new IDBFactory(), false, session, [], "/api/ext/fixture/conversation");
+  try {
+    h.scopedMode("malformed");
+    await h.client.enqueue(session, "scoped reply");
+    await h.client.sync(h.target);
+    assert.equal(h.scopedAdmissions.length, 1);
+    assert.equal(h.client.state(h.target).admissions.length, 1, "an unparseable record never replaces the local intent");
+    assert.match(h.client.error(h.target) ?? "", /Sync unconfirmed|text is kept/);
+  } finally { await h.close(); }
+});
+
+test("without a registered route the pane admits through the core outbox route", async () => {
+  const h = await fixture(new IDBFactory(), false, session, []);
+  try {
+    await h.client.enqueue(session, "core reply");
+    await h.client.sync(h.target);
+    assert.equal(h.admissions.length, 1, "the core outbox route admitted the reply");
+    assert.equal(h.scopedAdmissions.length, 0, "no scoped route is registered");
+    assert.equal(h.client.error(h.target), undefined);
+  } finally { await h.close(); }
+});
+
+test("a scoped submission reconciles to a durable submitted receipt", async () => {
+  const h = await fixture(new IDBFactory(), false, session, [], "/api/ext/fixture/conversation");
+  try {
+    await h.client.enqueue(session, "scoped reply");
+    await h.client.sync(h.target);
+    const item = h.client.state(h.target).snapshot.items.find(candidate => candidate.text === "scoped reply");
+    assert.ok(item, "the scoped admission queued an echo");
+    assert.equal(item.state, "queued");
+    // The synthetic dispatcher delivered it; the next core read reports the durable receipt.
+    h.server({ revision: 2, compose_holds: [], items: [{ ...item, state: "submitted", revision: 2,
+      request_id: "scoped-request", receipt: { request_id: "scoped-request", session_id: session.id,
+        session_incarnation: session.session_incarnation!, outcome: "submitted", code: null } }] });
+    await h.client.sync(h.target);
+    const reconciled = h.client.state(h.target).snapshot.items.find(candidate => candidate.id === item.id);
+    assert.equal(reconciled?.state, "submitted");
+    assert.equal(reconciled?.receipt?.outcome, "submitted");
   } finally { await h.close(); }
 });
 

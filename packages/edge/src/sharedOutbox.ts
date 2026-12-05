@@ -65,6 +65,15 @@ export interface OutboxDispatchOptions {
   /** A public issuing-device identity is not an authorization credential. */
   readonly deviceActive?: (id: string, principal: string) => boolean;
   readonly extensionGrantActive?: (target: OutboxTarget, grant: ExtensionOutboxGrant, principal: PrincipalConfig) => boolean;
+  /**
+   * Opt-in dynamic submission scope for extension-owned unattempted work. Resolved right
+   * before a durable claim and only for a candidate an extension grant owns; only a strict
+   * `true` authorizes the dispatch, so a changed or unavailable scope refuses the queued
+   * work in place instead of submitting it or choosing a replacement target. Already-claimed
+   * uncertain attempts still reconcile against their original receipt; this gate never runs
+   * there. Absent when no installed extension declares a scope hook.
+   */
+  readonly extensionScopeActive?: (target: OutboxTarget, grant: ExtensionOutboxGrant, principal: PrincipalConfig) => Promise<boolean>;
 }
 
 /** A durable claim is never re-POSTed, even if the process died before POST. */
@@ -187,6 +196,14 @@ export class SharedOutboxDispatcher {
         if (prompting) this.#notePrompt(target);
         if (this.#overdue(target, candidate.item)) { store.refuse(candidate, "outbox-reply-stale"); continue; }
         if (prompting) continue;
+        // Resolve the opt-in dynamic scope after every static fence and immediately before
+        // the durable claim. Unattempted extension work is refused in place, never submitted
+        // against a replacement target; an already-claimed attempt reconciles unchanged.
+        if (candidate.extensionGrant && this.#options.extensionScopeActive) {
+          const active = await this.#options.extensionScopeActive(target, candidate.extensionGrant, current.principal);
+          if (this.#stopped) return;
+          if (active !== true) { store.refuse(candidate, "outbox-authorization-changed"); continue; }
+        }
         const attempt = store.claim(candidate, null, undefined, true);
         if (!attempt) continue;
         this.#active.add(attempt.item.request_id!);

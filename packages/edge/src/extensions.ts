@@ -82,6 +82,27 @@ export interface EdgeConversationTarget extends EdgeOutboxTarget {
   readonly sessionCreatedAt: string;
 }
 
+/**
+ * The exact scoped intent an extension-owned route is submitting. The dynamic
+ * submission scope resolves this before admission, before a retry that would
+ * submit, and before dispatching unattempted work; it never sees a replacement
+ * target. Only a strict `true` authorizes, so a changed or unavailable scope
+ * refuses the work instead of dispatching it.
+ */
+export interface EdgeSubmissionScopeContext {
+  /** The principal the scoped intent dispatches as (the owner for an on-behalf grant). */
+  readonly principalId: string;
+  /** The exact original target the intent is bound to. */
+  readonly target: EdgeOutboxTarget;
+  /** The installed route grant that produced this scope, exactly as persisted at admission. */
+  readonly grant: {
+    readonly routeKey: string;
+    readonly permission: string;
+    /** Present only for an on-behalf admission, whose target principal is the owner. */
+    readonly callerPrincipalId?: string;
+  };
+}
+
 export type EdgeFirstReplyQuery = { readonly target: EdgeConversationTarget } & (
   | { readonly outboxIntentId: string; readonly receiptRequestId?: never }
   | { readonly receiptRequestId: string; readonly outboxIntentId?: never }
@@ -188,6 +209,16 @@ export interface EdgeExtension {
   readonly routes?: readonly EdgeRoute[];
   /** Flags the session list's `capabilities` gains for this principal; a core flag of the same name wins. */
   sessionCapabilities?(ctx: EdgeCapabilityContext): Readonly<Record<string, unknown>> | undefined;
+  /**
+   * Opt-in dynamic submission scope for this extension's owned outbox intents. Core
+   * resolves it server-side before admitting scoped intent, before accepting a retry
+   * that would submit, and before dispatching unattempted work; an already-attempted
+   * uncertain attempt still reconciles against its original receipt unchanged. Only a
+   * strict `true` authorizes, so a changed or unavailable scope refuses the work without
+   * dispatching it or choosing a replacement target. An extension without this hook keeps
+   * the static grant checks alone, exactly as before.
+   */
+  submissionScope?(ctx: EdgeSubmissionScopeContext): boolean | Promise<boolean>;
 }
 
 export interface RegisteredEdgeRoute extends EdgeRoute {

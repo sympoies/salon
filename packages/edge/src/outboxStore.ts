@@ -543,6 +543,17 @@ export class OutboxStore {
         principalId, extensionId, selector.receiptRequestId);
   }
 
+  /**
+   * The persisted route grant of an extension-owned item, keyed by its exact target
+   * scope and intent. Returns undefined for a core-admitted item, so the retry
+   * authorization checkpoint only gates work an extension actually owns.
+   */
+  extensionGrantFor(target: OutboxTarget, intentId: string): ExtensionOutboxGrant | undefined {
+    const row = this.#db.prepare("SELECT admission FROM outbox_extension_inputs WHERE scope=? AND intent_id=?")
+      .get(key(target), intentId) as { admission: string } | undefined;
+    return row ? (JSON.parse(row.admission) as ExtensionOutboxInput).grant : undefined;
+  }
+
   #extensionInput(where: string, ...parameters: string[]): ExtensionOutboxEntry | undefined {
     const row = this.#db.prepare(`SELECT admission, extension.admission_hash, COALESCE(json_remove(items.intent_json,'$.text','$.edit_hold'),retired_item) AS item
       FROM outbox_extension_inputs AS extension LEFT JOIN outbox_items AS items
