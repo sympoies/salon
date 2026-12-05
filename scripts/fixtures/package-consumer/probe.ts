@@ -88,10 +88,11 @@ const outboxInput: EdgeOutboxInput = {
 // disturbing the stopped-session fixture the receipt_not_submitted check relies on.
 const scopedSession = { id: "scoped-session", incarnation: "scoped-incarnation" };
 const scopedReceipts = new Map<string, Record<string, unknown>>();
-// Server-side controls for the synthetic upstream daemon. "lost" records a dispatch and then
-// destroys the response, leaving the attempt uncertain; running=false keeps the scoped session
-// stopped so admitted work stays queued and unattempted (delayed) until the session runs again.
-const upstreamState = { mode: "normal" as "normal" | "lost", running: true };
+// Server-side controls for the synthetic upstream daemon. "lost" records a dispatch, stores the
+// receipt, then holds the response until the probe arms the drop, leaving the attempt uncertain;
+// running=false keeps the scoped session stopped so admitted work stays queued and unattempted
+// (delayed) until the session runs again.
+const upstreamState = { mode: "normal" as "normal" | "lost", running: true, dropArmed: false };
 // Server-side counters for the installed pane's scoped submissions: every admission attempt the
 // pane makes through the conversation route, every upstream dispatch the edge performs (by
 // request ID and by reply text), and every original-receipt lookup reconciliation performs.
@@ -99,7 +100,10 @@ const upstreamState = { mode: "normal" as "normal" | "lost", running: true };
 // while the dynamic scope is lost, and receipt-only recovery of an uncertain attempt.
 const promptDispatches: string[] = [];
 const promptDispatchTexts: string[] = [];
-const receiptLookups: string[] = [];
+// Each original-receipt lookup records the request ID it served and whether the dynamic scope
+// was still active at lookup time, so reconciliation under a revoked scope is distinguishable
+// from reconciliation under an active one.
+const receiptLookups: { requestId: string; scopeActive: boolean }[] = [];
 const conversationAdmissions: { inputId: string; text: string }[] = [];
 const upstream = createServer((request, response) => {
   if (request.url?.includes("/images/")) {
@@ -118,10 +122,18 @@ const upstream = createServer((request, response) => {
       scopedReceipts.set(String(body.request_id), receipt);
       // An uncertain attempt: the dispatch is recorded and the receipt stored, but the response
       // never arrives. The edge must reconcile against the original receipt, never resubmit.
-      // Delay the connection teardown so the in-flight dispatch stays pending long enough for
-      // the probe to lose the scope deterministically before the outcome is lost.
+      // Hold the response until the probe observes the submit and revokes the scope, then drop
+      // the connection: a fixed timer would let the receipt lookup race the revocation and
+      // complete while the scope is still active. The fallback deadline only exists so a
+      // stalled driver cannot hang the probe; the scenario assertions fail first.
       if (upstreamState.mode === "lost") {
-        setTimeout(() => { try { request.socket.destroy(); } catch { /* the socket may already be gone */ } }, 400);
+        void (async () => {
+          const deadline = Date.now() + 20_000;
+          while (!upstreamState.dropArmed && Date.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 10));
+          }
+          try { request.socket.destroy(); } catch { /* the socket may already be gone */ }
+        })();
         return;
       }
       response.writeHead(200, { "content-type": "application/json" });
@@ -129,7 +141,7 @@ const upstream = createServer((request, response) => {
     });
   } else if (request.method === "GET" && request.url?.startsWith(`/sessions/${scopedSession.id}/prompt/v2/receipts/`)) {
     const id = request.url.split("/receipts/")[1]!.split("?")[0]!;
-    receiptLookups.push(id);
+    receiptLookups.push({ requestId: id, scopeActive: submissionScopeState.active });
     const receipt = scopedReceipts.get(id);
     response.writeHead(receipt ? 200 : 404, { "content-type": "application/json" });
     response.end(JSON.stringify(receipt ? { ok: true, data: { receipt } } : { ok: false, error: { code: "prompt-receipt-not-found" } }));
@@ -483,23 +495,31 @@ async function checkSubmittedUi(base: string) {
     const dispatchesBeforeUncertain = promptDispatches.length;
     await evaluate(`window.scopedPaneFixture.send(${JSON.stringify(uncertainPaneText)})`);
     // Wait until the upstream actually received the uncertain attempt; the lost-mode response is
-    // deliberately delayed, so the scope can be lost deterministically while the outcome is
-    // still in flight. Reconciliation must be unaffected by the scope loss.
+    // held, so the scope can be revoked while the outcome is still in flight. Revoking before
+    // arming the drop makes the reconciliation lookup observe the revoked scope deterministically,
+    // and reconciliation must be unaffected by the scope loss.
     const dispatchDeadline = Date.now() + 10_000;
     while (!promptDispatchTexts.includes(uncertainPaneText)) {
       if (Date.now() >= dispatchDeadline) assert.fail("the uncertain attempt was never dispatched upstream");
       await new Promise(resolve => setTimeout(resolve, 10));
     }
+    const uncertainRequestId = promptDispatches[promptDispatchTexts.indexOf(uncertainPaneText)]!;
     submissionScopeState.active = false;
+    upstreamState.dropArmed = true;
     const uncertainSettled = await waitForRecord(uncertainPaneText,
       item => item.state === "submitted" && item.receipt?.outcome === "submitted");
     assert.equal(uncertainSettled.request_id, uncertainSettled.receipt?.request_id,
       "the uncertain attempt reconciles against its original receipt");
+    assert.equal(uncertainSettled.request_id, uncertainRequestId,
+      "the original POST and the settled receipt share one request ID");
     assert.equal(promptDispatchTexts.filter(text => text === uncertainPaneText).length, 1,
       "reconciliation read the original receipt and never submitted again");
     assert.equal(promptDispatches.length, dispatchesBeforeUncertain + 1,
       "exactly one upstream submit carries the reconciled attempt");
-    assert.ok(receiptLookups.length > lookupsBefore, "reconciliation used the original receipt lookup");
+    const uncertainLookups = receiptLookups.slice(lookupsBefore).filter(entry => entry.requestId === uncertainRequestId);
+    assert.ok(uncertainLookups.length >= 1, "reconciliation used the original receipt lookup");
+    assert.ok(uncertainLookups.every(entry => entry.scopeActive === false),
+      "the original receipt lookup observed the revoked scope");
     await waitScoped(value => {
       const item = value.items.find((candidate: { text: string }) => candidate.text === uncertainPaneText);
       return item?.state === "submitted" && item.receipt?.outcome === "submitted"
@@ -507,6 +527,7 @@ async function checkSubmittedUi(base: string) {
         && value.submittedEchoTexts.some((text: string) => text.includes(uncertainPaneText));
     });
     upstreamState.mode = "normal";
+    upstreamState.dropArmed = false;
     submissionScopeState.active = true;
     await rpc("Page.navigate", { url: `${base}/?reorder-fixture` }, sessionId);
     const reorder = await new Promise<any>((resolve, reject) => {
