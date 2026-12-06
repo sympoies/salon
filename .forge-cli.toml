@@ -7,4 +7,7 @@ stale_after = "15m"
 supervisors = [
   "sha256:211d54c7c84f6baf952381c24f915ad3f4cb3ed7c5fddea82fc5c10a2529c685", # delivery steward
   "sha256:dbc46968e0214b782d75501a70a115114f1045f5ce984652b0fdae7214842440", # delivery steward cover
+  "sha256:65ae447e81075bf74540d64e848ec92e6f229fdc55c00cbc40f2f35caaffa3f6", # delivery steward (2026-12-06)
+  "sha256:04c39dc84d8c9f763a835abe0f903a855216ca654e6f6eee73413d8147454122", # coordinator (2026-12-06)
+  "sha256:39e28ecfe6bbe0f6dd272245d3610bb7fc1af78c3b3c410923534a7bebe515ee", # salon lane steward (2026-12-06)
 ]
