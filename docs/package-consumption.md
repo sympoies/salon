@@ -108,7 +108,7 @@ The [source manifest](core-source-manifest.json) records baseline hashes and fin
 retained local adaptations across package metadata, owner command entrypoints, and existing
 license/comment/EOF adjustments. It records implementation input/final hashes for the image-toolbar
 files and preserves the original reviewed snapshot and completed downstream distribution-test
-transfer. The three package metadata adaptation hashes reflect the final 0.1.126 versions.
+transfer. The three package metadata adaptation hashes reflect the final 0.1.127 versions.
 The manifest also retains the upstream hashes and historical/input identities.
 
 No upstream Git history, private composition or environment files are imported.
@@ -214,7 +214,15 @@ continues to expire after ten minutes, as do windows without the opt-in.
 ## Publish and consume the public SDK
 
 Publication is reserved for the authorized publisher after designated review and merge. The
-checked-in SDK version is `0.1.126`. The publisher creates a GitHub prerelease with `latest=false`.
+checked-in SDK version is `0.1.127`. The publisher creates a GitHub prerelease with `latest=false`.
+
+### Changes in SDK 0.1.127
+
+This release includes opt-in scoped conversation submissions (pull #916,
+issue #915) plus service-board grant completeness reporting (pull #904).
+The scoped submission contract is additive and opt-in; consumers without
+the submission scope hook keep the existing generic pane and outbox
+behavior.
 
 ### Changes in SDK 0.1.126
 
