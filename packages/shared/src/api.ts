@@ -181,6 +181,12 @@ export type OutboxProvider = (typeof OUTBOX_PROVIDERS)[number];
 export function isOutboxProvider(value: unknown): value is OutboxProvider {
   return (OUTBOX_PROVIDERS as readonly unknown[]).includes(value);
 }
+export const GUARDED_REPLY_PROVIDERS = ["agy"] as const satisfies readonly AgentProvider[];
+export type GuardedReplyProvider = (typeof GUARDED_REPLY_PROVIDERS)[number];
+export function isGuardedReplyProvider(value: unknown): value is GuardedReplyProvider {
+  return (GUARDED_REPLY_PROVIDERS as readonly unknown[]).includes(value);
+}
+
 export const USAGE_PROVIDERS = ["codex", "claude"] as const satisfies readonly AgentProvider[];
 export type UsageProvider = (typeof USAGE_PROVIDERS)[number];
 export function isUsageProvider(value: unknown): value is UsageProvider {
@@ -544,6 +550,8 @@ export function projectPublicAgentSession(value: unknown): Record<string, unknow
   for (const field of ["resumable", "title_state_supported"] as const) {
     if (typeof raw[field] === "boolean") out[field] = raw[field];
   }
+  if (raw.terminal === "attachable") out.terminal = raw.terminal;
+  if (raw.terminal_input === "read_only") out.terminal_input = raw.terminal_input;
   if (raw.title_mode === "auto" || raw.title_mode === "pinned") out.title_mode = raw.title_mode;
   if (Number.isSafeInteger(raw.display_revision) && Number(raw.display_revision) >= 0) out.display_revision = Number(raw.display_revision);
   if (Number.isSafeInteger(raw.title_revision) && Number(raw.title_revision) >= 0) {

@@ -1,11 +1,11 @@
-import { isOutboxProvider } from "@agent-console/shared/api";
+import { isGuardedReplyProvider, isOutboxProvider } from "@agent-console/shared/api";
 import { CONVERSATION_IMAGE_TYPES } from "@agent-console/shared/conversation-images";
 import { extractUploadedFiles, type OutgoingAttachment } from "./attachmentPaths.ts";
 import { sharedOutboxClient, useSharedOutbox, usesSharedOutbox } from "./sharedOutboxClient.ts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ClipboardEvent, DragEvent } from "react";
 import { conversationOutbox, useConversationOutbox } from "./conversationOutbox.ts";
-import { uploadAttachment, fetchSavedDrafts, fetchSavedDraftText, discardSavedDraft } from "./api.ts";
+import { uploadAttachment, fetchSavedDrafts, fetchSavedDraftText, discardSavedDraft, submitGuardedSessionPrompt } from "./api.ts";
 import type { SavedDraft } from "@agent-console/shared";
 import { ConversationAttachIcon, ConversationMicIcon, ConversationSendIcon } from "./icons.tsx";
 import { shellQuotePathForTerminal } from "./shellQuote.ts";
@@ -106,6 +106,11 @@ export function ConversationComposer({ session, machineReachable, replyDrafts, m
   const reply = useSyncExternalStore(subscribe, readDraft, readDraft);
   const { text: draft, incarnation: draftIncarnation, error, outcomeUnknown } = reply;
   const sending = reply.sending ?? false;
+  const provider = session.provider_resume?.provider ?? session.agent;
+  const guardedReply = isGuardedReplyProvider(session.agent);
+  const unknownReplyOutcome = guardedReply
+    ? "The reply may have been sent. Check the conversation before trying again."
+    : UNKNOWN_REPLY_OUTCOME;
   const outbox = useConversationOutbox();
   const shared = useSharedOutbox(session);
   const sharedReply = usesSharedOutbox(session);
@@ -190,7 +195,7 @@ export function ConversationComposer({ session, machineReachable, replyDrafts, m
     }
     const linked = extractUploadedFiles(savedText, session.id);
     const text = linked.text;
-    updateReply({ text, attachments: linked.files.map(({ path }) => ({ path })), incarnation: session.session_incarnation, error: readDraft().outcomeUnknown ? UNKNOWN_REPLY_OUTCOME : "" });
+    updateReply({ text, attachments: linked.files.map(({ path }) => ({ path })), incarnation: session.session_incarnation, error: readDraft().outcomeUnknown ? unknownReplyOutcome : "" });
     savedRequest.current++; setSavedOpen(false); setSavedText(null);
   };
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -223,13 +228,12 @@ export function ConversationComposer({ session, machineReachable, replyDrafts, m
   useEffect(() => { onBusyChange(sending || queued.some(item => outbox.isSending(item.id))); }, [onBusyChange, sending, queued, outbox, outboxVersion]);
 
   const state = parseTurnStateV1(session.turn_state);
-  const provider = session.provider_resume?.provider ?? session.agent;
   const restarted = Boolean(draft || reply.attachments?.length) && draftIncarnation !== session.session_incarnation;
   const hint = restarted ? "This session restarted. Discard this draft before replying to the new session."
     : !machineReachable || session.status !== "running" ? "This session is unavailable. Return to the terminal to check it."
-    : !session.session_incarnation ? "This session cannot confirm a safe reply target. Use the terminal."
-    : !isOutboxProvider(provider) ? "Replies are unavailable for this provider. Use the terminal."
-    : state?.phase === "working" || state?.phase === "starting" ? BUSY_REPLY_HINT
+    : !session.session_incarnation ? (guardedReply ? "This session cannot confirm a safe reply target." : "This session cannot confirm a safe reply target. Use the terminal.")
+    : !guardedReply && !isOutboxProvider(provider) ? "Replies are unavailable for this provider. Use the terminal."
+    : !guardedReply && (state?.phase === "working" || state?.phase === "starting") ? BUSY_REPLY_HINT
     : "";
   // A stopped session the Dashboard can resume offers Recover here instead of
   // the terminal hint (#921); a failed startup keeps its own Retry there.
@@ -271,7 +275,7 @@ export function ConversationComposer({ session, machineReachable, replyDrafts, m
     return () => clearTimeout(timer);
   }, [hint, state?.phase, lastActivityAt, now]);
   // The resend waits for any tracked reply and for the draft, as a typed reply would.
-  const resendAction = stuck?.action && queued.length === 0 && !sharedPending && !draft && !reply.attachments?.length && !sending && !resending ? stuck.action : undefined;
+  const resendAction = !guardedReply && stuck?.action && queued.length === 0 && !sharedPending && !draft && !reply.attachments?.length && !sending && !resending ? stuck.action : undefined;
   const canSend = (!hint || hint === BUSY_REPLY_HINT) && !sending && !uploading && !outcomeUnknown && Boolean(draft.trim() || reply.attachments?.length);
   useEffect(() => {
     void outbox.reconcile(session, machineReachable).catch(() => {});
@@ -280,15 +284,15 @@ export function ConversationComposer({ session, machineReachable, replyDrafts, m
   }, [outbox, outboxVersion, session, machineReachable]);
 
   const updateDraft = (text: string) => {
-    updateReply({ text, incarnation: draft || readDraft().attachments?.length ? draftIncarnation : session.session_incarnation, error: outcomeUnknown ? UNKNOWN_REPLY_OUTCOME : "" });
+    updateReply({ text, incarnation: draft || readDraft().attachments?.length ? draftIncarnation : session.session_incarnation, error: outcomeUnknown ? unknownReplyOutcome : "" });
   };
   // Files go to the session host; their paths are added when the reply is sent.
   // An uncertain earlier reply keeps its notice, as typing and voice do.
-  const failed = (message: string) => updateReply({ error: readDraft().outcomeUnknown ? `${message} ${UNKNOWN_REPLY_OUTCOME}` : message });
+  const failed = (message: string) => updateReply({ error: readDraft().outcomeUnknown ? `${message} ${unknownReplyOutcome}` : message });
   const attach = async (files: readonly File[]) => {
-    if (files.length === 0) return;
+    if (guardedReply || files.length === 0) return;
     setUploading(files.length === 1 ? "Uploading file…" : `Uploading ${files.length} files…`);
-    updateReply({ error: readDraft().outcomeUnknown ? UNKNOWN_REPLY_OUTCOME : "" });
+    updateReply({ error: readDraft().outcomeUnknown ? unknownReplyOutcome : "" });
     const attachments: OutgoingAttachment[] = [];
     try {
       for (const file of files) {
@@ -310,7 +314,7 @@ export function ConversationComposer({ session, machineReachable, replyDrafts, m
       if (mounted.current) setUploading("");
     }
   };
-  const attachBlocked = sending || Boolean(uploading) || restarted || (Boolean(hint) && hint !== BUSY_REPLY_HINT);
+  const attachBlocked = guardedReply || sending || Boolean(uploading) || restarted || (Boolean(hint) && hint !== BUSY_REPLY_HINT);
   // Paste and drop take the terminal's file extraction and the same upload as the
   // paperclip. Files win over any path text beside them, so a client-local path
   // is never sent; plain text stays an ordinary textarea paste (#1049).
@@ -347,14 +351,34 @@ export function ConversationComposer({ session, machineReachable, replyDrafts, m
       && !sending && !uploading && !outcomeUnknown
       && !currentDraft.sending && !currentDraft.outcomeUnknown && Boolean(content.trim());
     if (!allowed) return false;
-    const incarnation = currentDraft.incarnation;
+    const incarnation = session.session_incarnation;
+    if (guardedReply && (!incarnation || paths)) {
+      if (paths) updateReply({ error: "Remove attachments before sending this reply." });
+      return false;
+    }
+    const prompt = plainVoiceOnlyMessage(content.trim());
     updateReply({ sending: true, error: "" });
     try {
-      await shared.enqueue(session, plainVoiceOnlyMessage(content.trim()), currentDraft.attachments);
-      if (currentIncarnation.current === incarnation) updateReply({ text: "", attachments: [], error: "", outcomeUnknown: false });
+      if (guardedReply && incarnation) {
+        const result = await submitGuardedSessionPrompt(session.machine, session.id, {
+          text: prompt,
+          expected_session_incarnation: incarnation,
+        });
+        if (!result.ok) {
+          updateReply({
+            error: result.outcomeUnknown ? unknownReplyOutcome : result.error ?? "The reply was refused.",
+            outcomeUnknown: result.outcomeUnknown === true,
+          });
+          return false;
+        }
+      } else {
+        await shared.enqueue(session, prompt, currentDraft.attachments);
+      }
+      if (currentIncarnation.current === currentDraft.incarnation) updateReply({ text: "", attachments: [], error: "", outcomeUnknown: false });
       return true;
     } catch (cause) {
-      updateReply({ error: cause instanceof Error ? cause.message : "Could not save the reply. Your draft has been kept." });
+      if (guardedReply) updateReply({ error: unknownReplyOutcome, outcomeUnknown: true });
+      else updateReply({ error: cause instanceof Error ? cause.message : "Could not save the reply. Your draft has been kept." });
       return false;
     } finally {
       updateReply({ sending: false });
@@ -403,15 +427,17 @@ export function ConversationComposer({ session, machineReachable, replyDrafts, m
         }} />)}
       </div> : null}
       <div className="conversation-composer-row">
-        <button type="button" className="conversation-attach" aria-label="Attach files" title="Attach files"
-          disabled={attachBlocked}
-          onClick={() => fileInputRef.current?.click()}><ConversationAttachIcon /></button>
-        <input ref={fileInputRef} type="file" multiple className="conversation-file-input" tabIndex={-1} aria-hidden="true"
-          onChange={(event) => {
-            const files = [...(event.currentTarget.files ?? [])];
-            event.currentTarget.value = "";
-            void attach(files);
-          }} />
+        {guardedReply ? null : <>
+          <button type="button" className="conversation-attach" aria-label="Attach files" title="Attach files"
+            disabled={attachBlocked}
+            onClick={() => fileInputRef.current?.click()}><ConversationAttachIcon /></button>
+          <input ref={fileInputRef} type="file" multiple className="conversation-file-input" tabIndex={-1} aria-hidden="true"
+            onChange={(event) => {
+              const files = [...(event.currentTarget.files ?? [])];
+              event.currentTarget.value = "";
+              void attach(files);
+            }} />
+        </>}
         <textarea ref={textareaRef} aria-label="Reply to session" placeholder="Reply to this session…" rows={1}
           value={draft} disabled={sending} onChange={(event) => updateDraft(event.target.value)} onPaste={onPaste}
           onKeyDown={(event) => {
@@ -441,19 +467,19 @@ export function ConversationComposer({ session, machineReachable, replyDrafts, m
           updateReply({ outcomeUnknown: false, error: "" });
         }}>I checked the session</button> : null}
       </div>
-      <SpeechComposer machine={session.machine} id={session.id} sessionIncarnation={draftIncarnation ?? session.session_incarnation ?? ""}
+      <SpeechComposer machine={session.machine} id={session.id} agent={session.agent} sessionIncarnation={draftIncarnation ?? session.session_incarnation ?? ""}
         targetLabel={sessionLabel(session)} showTrigger={false} openRequestToken={voiceToken}
         onBeforeOpen={() => {}} onOpenChange={onVoiceOpenChange}
         onTranscript={(text) => {
           const current = readDraft();
           const separator = blockSeparator(current.text);
-          updateReply({ text: `${current.text}${separator}${text}`, error: current.outcomeUnknown ? UNKNOWN_REPLY_OUTCOME : "" });
+          updateReply({ text: `${current.text}${separator}${text}`, error: current.outcomeUnknown ? unknownReplyOutcome : "" });
         }}
         onSendTranscript={(text, expectedIncarnation) => {
           const current = readDraft();
           const separator = blockSeparator(current.text);
           const content = `${current.text}${separator}${text}`;
-          updateReply({ text: content, incarnation: expectedIncarnation, error: current.outcomeUnknown ? UNKNOWN_REPLY_OUTCOME : "" });
+          updateReply({ text: content, incarnation: expectedIncarnation, error: current.outcomeUnknown ? unknownReplyOutcome : "" });
           return send(content, expectedIncarnation);
         }} />
     </footer>

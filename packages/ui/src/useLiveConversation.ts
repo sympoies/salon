@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { isResumeProvider } from "@agent-console/shared/api";
+import { agentProviderLabel } from "./AgentBadge.tsx";
+import { isAgentProvider } from "@agent-console/shared/api";
 import { listHistorySessions } from "./api.ts";
 import { findHistoryEntry, type HistoryEntryResolution } from "./historyResumeById.ts";
 import { useHistoryConversation } from "./HistoryConversation.tsx";
@@ -15,11 +16,6 @@ import type { Session } from "./types.ts";
  */
 const HISTORY_WAIT_MS = 60_000;
 
-function providerLabel(session: Session): string {
-  const provider = session.provider_resume?.provider ?? session.agent;
-  return provider === "codex" ? "Codex" : provider === "claude" ? "Claude" : provider === "agy" ? "Agy" : "Unknown agent";
-}
-
 /** Shared live-session history reader for the full panel and desktop tiles. */
 export function useLiveConversation(session: Session, {
   machineReachable = true, paused = false,
@@ -32,9 +28,10 @@ export function useLiveConversation(session: Session, {
   const conversation = useHistoryConversation(setError);
   const openConversation = conversation.open;
   const resetConversation = conversation.reset;
-  const provider = session.provider_resume?.provider ?? session.agent;
-  const providerSessionId = isResumeProvider(provider) ? session.provider_resume?.session_id : undefined;
-  const label = providerLabel(session);
+  const agent = session.provider_resume?.provider ?? session.agent;
+  const provider = isAgentProvider(agent) ? agent : undefined;
+  const providerSessionId = provider ? session.provider_resume?.session_id : undefined;
+  const label = agentProviderLabel(agent);
   const latestRef = useRef(conversation.refreshLatest);
   latestRef.current = conversation.refreshLatest;
   const refreshRef = useRef<() => Promise<void>>(async () => {});
@@ -60,7 +57,7 @@ export function useLiveConversation(session: Session, {
       searching = true;
       setResolving(true);
       try {
-        const found = await findHistoryEntry(session.machine, { providerSessionId, label }, listHistorySessions)
+        const found = await findHistoryEntry(session.machine, { providerSessionId, provider, label }, listHistorySessions)
           .catch((cause: Error): HistoryEntryResolution => ({ ok: false, error: cause.message }));
         if (cancelled) return;
         if (!found.ok) {
@@ -91,7 +88,7 @@ export function useLiveConversation(session: Session, {
       cancelled = true;
       resetConversation();
     };
-  }, [label, openConversation, resetConversation, providerSessionId, session.machine]);
+  }, [label, openConversation, resetConversation, provider, providerSessionId, session.machine]);
 
   // A panel can first render out of view. Discover history when it is shown,
   // including for stopped sessions that never start the live poll.

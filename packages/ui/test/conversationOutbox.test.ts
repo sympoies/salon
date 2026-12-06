@@ -61,8 +61,9 @@ const boundary: Plugin = {
       };
       export const lookupSessionPromptReceipt=(...args)=>globalThis.__outboxLookup(...args);
       export const sendSessionInput=(...args)=>globalThis.__outboxInput(...args);
-      export const listHistorySessions=async machine=>({ok:true,truncated:false,latestMessagePaging:true,sessions:[{id:"history",machine,provider:"claude",
-        provider_session_id:"fixture-thread",title:"Outbox work",cwd:"/workspace",created_at:"2030-01-01T00:00:00Z",updated_at:"2030-01-01T00:00:00Z",resumable:true}]});
+      export const listHistorySessions=async machine=>({ok:true,truncated:false,latestMessagePaging:true,
+        sessions:["codex","claude"].map(provider=>({id:"history-"+provider,machine,provider,
+          provider_session_id:"fixture-thread",title:"Outbox work",cwd:"/workspace",created_at:"2030-01-01T00:00:00Z",updated_at:"2030-01-01T00:00:00Z",resumable:true}))});
       export const listHistoryMessages=async()=>globalThis.__outboxHistoryRead?globalThis.__outboxHistoryRead():({ok:true,messages:globalThis.__outboxTranscript??[]});`;
     if (id === "\0outbox-resources") return 'export const RESOURCE_RECONCILE_MS=30000;export const resourceEvents={subscribe(_key,_change,health){health(false);return()=>{};}};';
     if (id === "\0outbox-speech") return 'export function SpeechComposer(){return null;}';

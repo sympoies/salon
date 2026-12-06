@@ -63,6 +63,7 @@ import {
   USAGE_PROVIDERS,
   isUsageProvider,
   isOutboxProvider,
+  isGuardedReplyProvider,
   ACCOUNT_SWITCH_TIMEOUT_MS,
   SESSION_LIST_REVISION_HEADER,
   TITLE_SUMMARY_PHASES,
@@ -189,7 +190,7 @@ const ORDINARY_REQUEST_TIMEOUT_MS = 5 * 60 * 1000;
 // create budget: the browser's 10 s and the agent-session CLI's 120 s total.
 const FAILED_CREATE_LOOKUP_MS = 5_000;
 const FAILED_CREATE_LOOKUP_INTERVAL_MS = 1_000;
-const FAILED_CREATE_LOOKUP_REQUEST_MS = 2_000;
+const SESSION_SNAPSHOT_TIMEOUT_MS = 2_000;
 const ATTACHMENT_UPLOAD_TIMEOUT_MS = 30 * 60 * 1000;
 // Let the daemon return its partial-result history contract instead of
 // aborting at the ordinary ten-second upstream default.
@@ -828,7 +829,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             || !accessStore.ownsSession(pending.principalId, pending.parentMachine, pending.parentId, pending.parentIncarnation)) continue;
           let snapshot = snapshots.get(machine.name);
           if (!snapshot) {
-            snapshot = daemonFetch(machine, "/sessions", { timeoutMs: FAILED_CREATE_LOOKUP_REQUEST_MS }).catch(() => null);
+            snapshot = daemonFetch(machine, "/sessions", { timeoutMs: SESSION_SNAPSHOT_TIMEOUT_MS }).catch(() => null);
             snapshots.set(machine.name, snapshot);
           }
           const result = await snapshot;
@@ -2707,7 +2708,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           const result=await daemonFetch(machine, `/sessions/${encodeURIComponent(sessionId)}/prompt/v2`, {
             method:"POST",body,debug:daemonDebug(requestId),
           });
-          forwardFencedStructuredPromptDaemon(res,result,body.expected_session_incarnation);
+          forwardFencedStructuredPromptDaemon(res, result, body.expected_session_incarnation, body.require_idle);
         });
         return;
       }
@@ -3185,8 +3186,54 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         const suffix = filename ? `?filename=${encodeURIComponent(filename)}` : "";
         const rawType = req.headers["content-type"];
         const uploadContentType = Array.isArray(rawType) ? rawType[0] : rawType;
-        const uploadBody = streamRequestBody(req, config.maxAttachmentBytes);
+        let uploadBody: ReturnType<typeof streamRequestBody> | undefined;
         try {
+          const snapshot = await daemonFetch(machine, "/sessions", {
+            timeoutMs: Math.min(attachmentUploadTimeoutMs, SESSION_SNAPSHOT_TIMEOUT_MS),
+            debug: daemonDebug(requestId),
+          }).catch(() => undefined);
+          if (req.destroyed || res.destroyed) return;
+          assertRequestAuthorized();
+          const sessions = objectProp(objectProp(snapshot?.body)?.data)?.sessions;
+          const targets = snapshot && daemonSucceeded(snapshot) && Array.isArray(sessions)
+            ? sessions.map(objectProp).filter((session) => session?.id === sessionId)
+            : undefined;
+          const target = targets?.length === 1 ? targets[0] : undefined;
+          if (targets?.length === 0) {
+            closeIncompleteUpload();
+            sendJson(res, 404, { ok: false, error: { message: "session not found" } });
+            return;
+          }
+          const agent = asString(target?.agent);
+          if (!agent) {
+            closeIncompleteUpload();
+            sendJson(res, 503, { ok: false, error: {
+              code: "attachment-target-unavailable",
+              message: "The session provider could not be verified. Try again.",
+            } });
+            return;
+          }
+          if (config.multiUser) {
+            // The provider lookup can observe a replacement after the route's initial access check.
+            const incarnation = asString(target?.session_incarnation);
+            const authorizedTarget = incarnation && (isRootPrincipal(_principal)
+              ? incarnation === rootSessionIncarnation
+              : principalMayUseSession(_principal, machineName, sessionId, incarnation));
+            if (!authorizedTarget) {
+              closeIncompleteUpload();
+              sendJson(res, 404, { ok: false, error: { message: "session not found" } });
+              return;
+            }
+          }
+          if (isGuardedReplyProvider(agent)) {
+            closeIncompleteUpload();
+            sendJson(res, 409, { ok: false, error: {
+              code: "attachment-provider-unsupported",
+              message: "This session does not support file attachments.",
+            } });
+            return;
+          }
+          uploadBody = streamRequestBody(req, config.maxAttachmentBytes);
           const daemonResult = await daemonFetch(
             machine,
             `/sessions/${encodeURIComponent(sessionId)}/attachments${suffix}`,
@@ -3209,7 +3256,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           } else forwardDaemon(res, daemonResult);
         } catch (err) {
           closeIncompleteUpload();
-          if (uploadBody.limitExceeded()) {
+          if (uploadBody?.limitExceeded()) {
             sendJson(res, 413, { ok: false, error: { message: "attachment exceeds the maximum allowed size" } });
             return;
           }
@@ -3802,7 +3849,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     debug: DaemonDebugContext | undefined,
   ): Promise<Record<string, unknown> | null | undefined> {
     let snapshot: DaemonResult;
-    try { snapshot = await daemonFetch(machine, "/sessions", { timeoutMs: FAILED_CREATE_LOOKUP_REQUEST_MS, debug }); }
+    try { snapshot = await daemonFetch(machine, "/sessions", { timeoutMs: SESSION_SNAPSHOT_TIMEOUT_MS, debug }); }
     catch { return null; }
     if (!daemonSucceeded(snapshot)) return undefined;
     const sessions = (snapshot.body as { data?: { sessions?: unknown } } | undefined)?.data?.sessions;

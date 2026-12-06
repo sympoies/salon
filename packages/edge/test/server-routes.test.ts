@@ -176,6 +176,7 @@ before(async () => {
     if (req.method === "GET" && req.url === "/sessions") {
       res.end(JSON.stringify({ ok: true, data: { sessions: [{
         id: "s1",
+        agent: "codex",
         title: "Main session",
         auth_incident: { status: "auth_failed", incident_id: "must-not-cross-edge", recovery: { token: "must-not-cross-edge" } },
         codex_account: {
@@ -279,6 +280,15 @@ before(async () => {
       res.end(JSON.stringify({
         ok: true,
         data: { submitted: true, session_incarnation: "replacement-runtime" },
+      }));
+      return;
+    }
+    const refusal = req.url?.match(/^\/sessions\/guard-refused-([a-z-]+)\/prompt\/v2$/)?.[1];
+    if (req.method === "POST" && refusal) {
+      res.writeHead(409);
+      res.end(JSON.stringify({
+        ok: false,
+        error: { code: refusal, message: "private runtime details", details: { path: "/private/runtime" } },
       }));
       return;
     }
@@ -998,6 +1008,7 @@ test("API route matrix exercises read-route success paths", async () => {
   const sessions = await bodyOf(await request({ path: "/api/sessions?machines=maple" }, authHeaders()));
   assert.deepEqual(sessions.data.sessions, [{
     id: "s1",
+    agent: "codex",
     title: "Main session",
     auth_incident: { status: "auth_failed" },
     codex_account: {
@@ -1286,6 +1297,7 @@ test("API route matrix exercises same-origin write-route success paths", async (
       ["PUT", "/sessions/s1/auto-resume", "Bearer machine-secret"],
       ["DELETE", "/sessions/s1/auto-resume", "Bearer machine-secret"],
       ["PUT", "/sessions/s1/account", "Bearer machine-secret"],
+      ["GET", "/sessions", "Bearer machine-secret"],
       ["POST", "/sessions/s1/attachments?filename=clip.txt", "Bearer machine-secret"],
       ["PATCH", "/sessions/s1", "Bearer machine-secret"],
       ["DELETE", "/sessions/s1", "Bearer machine-secret"],
@@ -1321,13 +1333,13 @@ test("API route matrix exercises same-origin write-route success paths", async (
     expected_session_incarnation: "launch-s1",
     supports_unbound_account_queue: true,
   });
-  assert.equal(daemonRequests[8]?.contentType, "text/plain");
-  assert.equal(daemonRequests[8]?.body.toString(), "clip bytes");
-  assert.equal(daemonRequests[9]?.contentType, "application/json");
-  assert.deepEqual(jsonRequestBody(9), { title: "Renamed" });
-  assert.equal(daemonRequests[10]?.body.length, 0);
-  assert.equal(daemonRequests[11]?.contentType, "application/json");
-  assert.deepEqual(jsonRequestBody(11), {
+  assert.equal(daemonRequests[9]?.contentType, "text/plain");
+  assert.equal(daemonRequests[9]?.body.toString(), "clip bytes");
+  assert.equal(daemonRequests[10]?.contentType, "application/json");
+  assert.deepEqual(jsonRequestBody(10), { title: "Renamed" });
+  assert.equal(daemonRequests[11]?.body.length, 0);
+  assert.equal(daemonRequests[12]?.contentType, "application/json");
+  assert.deepEqual(jsonRequestBody(12), {
     agent: "codex",
     lineage: CONSOLE_ROOT_LINEAGE,
     title: "Retitle rules #317",
@@ -1431,6 +1443,33 @@ test("fenced prompt route validates requests and projects daemon acknowledgement
     ok: false,
     error: { message: "provider prompt submission failed" },
   });
+});
+
+test("idle-guarded prompts preserve typed refusals and redact daemon details", async () => {
+  daemonRequests.length = 0;
+  const prompt = { text: "hello", expected_session_incarnation: "launch-expected", require_idle: true };
+  const refusals = {
+    "agent-blocked": "The agent is waiting for input.",
+    busy: "The session is busy. Wait until it is idle to send the reply.",
+    "send-native-command-unsupported": "This session cannot run provider slash commands as replies.",
+    "session-incarnation-conflict": "The session changed. Refresh before sending a reply.",
+    "structured-prompt-unavailable": "The runtime cannot safely submit a reply to this session.",
+  };
+  for (const [code, message] of Object.entries(refusals)) {
+    const id = `guard-refused-${code}`;
+    const response = await request({
+      method: "POST",
+      path: `/api/sessions/maple/${id}/prompt/v2`,
+      ...jsonBody(prompt),
+    }, authHeaders({ origin: base }));
+    assert.equal(response.status, 409);
+    assert.deepEqual(await bodyOf(response), { ok: false, error: { code, message } });
+
+    const forwarded = daemonRequests.filter(entry => entry.url === `/sessions/${id}/prompt/v2`);
+    assert.equal(forwarded.length, 1);
+    assert.equal(forwarded[0]?.method, "POST");
+    assert.deepEqual(JSON.parse(forwarded[0]!.body.toString()), prompt);
+  }
 });
 
 test("Codex account create and switch require sanitized matching bound confirmation", async () => {
