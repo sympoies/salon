@@ -56,7 +56,7 @@ import { terminalKeyBarLayout } from "./terminalKeyBar.ts";
 import { backgroundReconnectOffsetMs, type TerminalTransportController } from "./terminalTransport.ts";
 import { useTerminalClipboard } from "./useTerminalClipboard.ts";
 import { SpeechComposer } from "./SpeechComposer.tsx";
-import { createTerminalContextCommandGuard, isBracketedTerminalPaste } from "./terminalContextCommandGuard.ts";
+import { createTerminalContextCommandGuard, isBracketedTerminalPaste, type TerminalContextCommandGuard } from "./terminalContextCommandGuard.ts";
 import { AUTH_QUARANTINED_CODE, AUTH_QUARANTINE_TERMINAL_TEXT } from "./authQuarantine.ts";
 
 export type { TerminalConnectionStatus };
@@ -95,7 +95,16 @@ export interface TerminalPaneProps {
   readonly onSessionSwipe?: (direction: TerminalSessionSwipeDirection) => void;
   // Ask the app to regenerate this session's title via the LLM (terminal menu).
   readonly onRetitle?: () => void;
+  // The managed way out of a refused context command: start a new conversation.
+  // Without it the refusal offers no such button.
+  readonly onNewSession?: () => void;
+  // The owner released one Enter for a refused, uncertain draft. Carries no draft text.
+  readonly onSendAnyway?: (event: { readonly machine: string; readonly id: string; readonly agent: string | undefined }) => void;
 }
+
+type RefusalAction = "new-session" | "send-anyway" | null;
+const refusalActionOf = (guard: TerminalContextCommandGuard): RefusalAction =>
+  guard.refusalKind() === "context" ? "new-session" : guard.canSendAnyway() ? "send-anyway" : null;
 
 export function TerminalPane({
   machine,
@@ -123,6 +132,8 @@ export function TerminalPane({
   onTurnOutput,
   onSessionSwipe,
   onRetitle,
+  onNewSession,
+  onSendAnyway,
 }: TerminalPaneProps) {
   const resolvedRealtimeOutput = realtimeOutput ?? autoFocus;
   const paneRef = useRef<HTMLDivElement>(null);
@@ -169,7 +180,10 @@ export function TerminalPane({
   const onTurnOutputRef = useRef(onTurnOutput);
   const onSessionSwipeRef = useRef(onSessionSwipe);
   const promptCaptureRef = useRef(createTerminalPromptCapture());
-  const [contextCommandRefusal, setContextCommandRefusal] = useState<string | null>(null);
+  const [contextRefusal, setContextRefusal] = useState<{ message: string; action: RefusalAction } | null>(null);
+  const contextCommandRefusal = contextRefusal?.message ?? null;
+  const setContextCommandRefusal = (message: string | null, action: RefusalAction = null) =>
+    setContextRefusal(message === null ? null : { message, action });
   const contextCommandGuardRef = useRef(createTerminalContextCommandGuard(agent));
   useEffect(() => {
     contextCommandGuardRef.current = createTerminalContextCommandGuard(agent);
@@ -329,7 +343,7 @@ export function TerminalPane({
 
   const sendTextFrame = (text: string) => {
     const refusal = contextCommandGuardRef.current.acceptText(text);
-    if (refusal) { setContextCommandRefusal(refusal); return; }
+    if (refusal) { setContextCommandRefusal(refusal, refusalActionOf(contextCommandGuardRef.current)); return; }
     if (!isBracketedTerminalPaste(text) && /[\r\n]/.test(text)) {
       setContextCommandRefusal(null);
     }
@@ -348,9 +362,19 @@ export function TerminalPane({
     setContextCommandRefusal(clear.message ?? contextCommandGuardRef.current.uncertaintyMessage());
   };
 
+  // Releases one Enter for exactly the draft the warning is about. An edit
+  // since then re-arms the guard: nothing is sent and the next Enter is checked.
+  const sendContextDraftAnyway = () => {
+    setContextCommandRefusal(null);
+    if (!contextCommandGuardRef.current.sendAnyway()) return;
+    onSendAnyway?.({ machine, id, agent });
+    submitCapturedTurnPrompts(promptCaptureRef.current.acceptKey("enter"));
+    sendTransportInput({ keys: ["enter"] });
+  };
+
   const sendKeyFrame = (key: SpecialKey) => {
     const refusal = contextCommandGuardRef.current.acceptKey(key);
-    if (refusal) { setContextCommandRefusal(refusal); return; }
+    if (refusal) { setContextCommandRefusal(refusal, refusalActionOf(contextCommandGuardRef.current)); return; }
     if (key === "c-c" || key === "enter") {
       setContextCommandRefusal(contextCommandGuardRef.current.uncertaintyMessage());
     }
@@ -766,9 +790,16 @@ export function TerminalPane({
       {contextCommandRefusal ? (
         <div className="upload-status error context-command-refusal" role="alert">
           <span>{contextCommandRefusal}</span>
-          {authQuarantined || contextCommandRefusal === AUTH_QUARANTINE_TERMINAL_TEXT ? null
-            : <button type="button" className="btn ghost" onMouseDown={preventKeyBarMouseFocus}
-              onClick={clearContextDraft}>Clear draft</button>}
+          {authQuarantined || contextCommandRefusal === AUTH_QUARANTINE_TERMINAL_TEXT ? null : <>
+            {contextRefusal?.action === "new-session" && onNewSession
+              ? <button type="button" className="btn ghost" onMouseDown={preventKeyBarMouseFocus}
+                onClick={onNewSession}>New session</button> : null}
+            {contextRefusal?.action === "send-anyway"
+              ? <button type="button" className="btn ghost" onMouseDown={preventKeyBarMouseFocus}
+                onClick={sendContextDraftAnyway}>Send anyway</button> : null}
+            <button type="button" className="btn ghost" onMouseDown={preventKeyBarMouseFocus}
+              onClick={clearContextDraft}>Clear draft</button>
+          </>}
         </div>
       ) : uploadStatus ? <div className={`upload-status ${uploadStatus.kind}`}>{uploadStatus.message}</div> : null}
       {status === "closed" ? (

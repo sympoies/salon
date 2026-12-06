@@ -12,7 +12,19 @@ const CONTEXT_COMMANDS: Readonly<Record<string, readonly string[]>> = {
 // command descriptions (`/st` lists /clear), so any of its menu choices may be
 // a context command. Codex lists only commands whose names match (#1033).
 const MENU_MATCHES_DESCRIPTIONS = new Set(["claude"]);
+// Complete commands that never replace the provider conversation. A slash menu
+// choice whose typed token is already one of them needs no refusal (#922).
+const NON_CONTEXT_COMMANDS: readonly string[] = ["/model", "/status", "/effort"];
 const MAX_DRAFT_CHARS = 2048;
+
+/**
+ * Why Enter was refused. `context`: the draft is a known context command, so the
+ * managed lifecycle action is the way out. `uncertain`: the draft may be one (a
+ * menu choice, an edited or unverifiable draft) and the owner may release one
+ * Enter. `blocked`: rejected or unconfirmed input, or an auth quarantine.
+ */
+export type RefusalKind = "context" | "uncertain" | "blocked";
+interface Refusal { readonly message: string; readonly kind: RefusalKind }
 
 interface Draft {
   chars: string[];
@@ -28,10 +40,12 @@ interface Draft {
   completed: boolean;
   /** Tab or Up/Down chose an item in the slash menu; the typed text is unchanged. */
   selection: boolean;
+  /** Clear draft could not prove this draft empty; Enter stays blocked, never releasable. */
+  clearFailed: boolean;
 }
 interface DraftSnapshot { draft: Draft; inputUncertain: boolean }
 const emptyDraft = (): Draft => ({chars: [], cursor: 0, uncertain: false, slash: false,
-  leadingClassified: false, overflowed: false, unverifiable: false, multiline: false, completed: false, selection: false});
+  leadingClassified: false, overflowed: false, unverifiable: false, multiline: false, completed: false, selection: false, clearFailed: false});
 
 export function isBracketedTerminalPaste(text: string): boolean {
   return text.startsWith("\x1b[200~") && text.endsWith("\x1b[201~");
@@ -62,6 +76,15 @@ export interface TerminalContextCommandGuard {
   /** Restores the state from before the quarantine, so a draft accepted earlier stays guarded. */
   releaseQuarantine(): void;
   uncertaintyMessage(): string | null;
+  /** The kind of the latest refusal this guard returned, or null once Enter was accepted. */
+  refusalKind(): RefusalKind | null;
+  /** True while the latest refusal can release one Enter for the draft it refused. */
+  canSendAnyway(): boolean;
+  /**
+   * Releases one Enter for exactly the refused draft; the caller then sends it.
+   * Any edit since the refusal re-arms the guard and returns false.
+   */
+  sendAnyway(): boolean;
   confirmSubmission(submittedAt: string): boolean;
 }
 
@@ -111,32 +134,49 @@ export function createTerminalContextCommandGuard(agent: string | undefined): Te
     for (const char of command) if (char === token[matched]) matched++;
     return matched === token.length;
   });
-  const refusal = (next: Draft, uncertain = inputUncertain): string | null => {
+  const classify = (next: Draft, uncertain = inputUncertain): Refusal | null => {
     if (commands.length === 0) return null;
     const uncertainty = uncertaintyMessage(uncertain);
-    if (uncertainty) return uncertainty;
+    if (uncertainty) return {message: uncertainty, kind: "blocked"};
     const value = next.chars.join("").trimStart();
     const token = value.split(/\s/, 1)[0] ?? "";
     // A provider's slash menu may complete a prefix on Enter. Unknown edits in
     // such a menu cannot make a previously risky draft safe.
     const command = commands.find(c => c === token || (value === token && token.startsWith("/") && c.startsWith(token)));
-    const selected = next.selection && value === token && token.startsWith("/") && reachable(token.toLowerCase());
+    const selected = next.selection && value === token && token.startsWith("/") && reachable(token.toLowerCase())
+      && !NON_CONTEXT_COMMANDS.includes(token);
     if (!command && !selected && !(next.uncertain && (next.slash || next.unverifiable))) return null;
-    if (selected && !next.uncertain) {
-      return "The selected slash menu item may replace the managed session's provider thread. Enter was not sent. "
-        + "Type the command in full (for example /status) instead of choosing it from the menu, or use Clear draft.";
+    // A menu choice is not a known command; an exact typed context command, or
+    // a prefix Enter would complete, is.
+    if (selected && !next.uncertain && !commands.includes(token)) {
+      return {kind: "uncertain", message: "The selected slash menu item may replace the managed session's provider thread. Enter was not sent. "
+        + "Type the command in full (for example /status) instead of choosing it from the menu, use Send anyway, or use Clear draft."};
     }
     const subject = next.uncertain ? "This edited slash command" : command;
-    return `${subject} may replace the managed session's provider thread. Enter was not sent. `
+    // A tracked exact context command stays known when it was later edited in
+    // ways this guard cannot follow: the provider's draft may still be it.
+    const kind: RefusalKind = next.clearFailed ? "blocked"
+      : next.uncertain && !commands.includes(token) ? "uncertain" : "context";
+    return {kind, message: `${subject} may replace the managed session's provider thread. Enter was not sent. `
       + "Use Console's New session action or the managed role restart flow. "
-      + "Clear this draft before continuing; type safe commands in full.";
+      + "Clear this draft before continuing; type safe commands in full."};
   };
+  const refusal = (next: Draft, uncertain = inputUncertain): string | null => classify(next, uncertain)?.message ?? null;
   // A known refusal fences new submissions too, even before the prop refresh.
   // Keep the cause (and hidden Clear draft) until release or consumption proof.
-  const submissionRefusal = (next: Draft): string | null => {
-    const retained = beforeQuarantine && refusal(beforeQuarantine.draft, beforeQuarantine.inputUncertain);
-    const message = retained || refusal(next);
-    return beforeQuarantine && message ? AUTH_QUARANTINE_TERMINAL_TEXT : message;
+  const submissionRefusal = (next: Draft): Refusal | null => {
+    const retained = beforeQuarantine && classify(beforeQuarantine.draft, beforeQuarantine.inputUncertain);
+    const found = retained || classify(next);
+    return beforeQuarantine && found ? {message: AUTH_QUARANTINE_TERMINAL_TEXT, kind: "blocked"} : found;
+  };
+  // The latest refusal. `draft` is the exact draft Send anyway may release; it is
+  // null unless the refused Enter was for the tracked draft of an uncertain
+  // (not known, not blocked) refusal.
+  let lastRefusal: {kind: RefusalKind; draft: string | null} | null = null;
+  const signature = (state: Draft) => JSON.stringify(state);
+  const refuse = (found: Refusal, releasable: boolean) => {
+    lastRefusal = {kind: found.kind, draft: found.kind === "uncertain" && releasable ? signature(draft) : null};
+    return found.message;
   };
   const captureQuarantine = () => {
     if (beforeQuarantine) return;
@@ -213,8 +253,11 @@ export function createTerminalContextCommandGuard(agent: string | undefined): Te
         for (let index = 0; index < content.length; index++) {
           const char = content[index]!;
           if (char === "\r" || char === "\n") {
-            const message = submissionRefusal(next);
-            if (message) return message; // The entire unsent frame stays unsent.
+            const found = submissionRefusal(next);
+            // The entire unsent frame stays unsent; chars before the Enter never
+            // reached the provider, so only a leading Enter refuses the tracked draft.
+            if (found) return refuse(found, index === 0);
+            lastRefusal = null;
             Object.assign(next, emptyDraft());
           } else if (char === "\x7f" || char === "\b") backspace(next);
           else if (char === "\x03") Object.assign(next, emptyDraft());
@@ -260,8 +303,9 @@ export function createTerminalContextCommandGuard(agent: string | undefined): Te
       remember();
       if (commands.length === 0) return null;
       if (key === "enter") {
-        const message = submissionRefusal(draft);
-        if (message) return message;
+        const found = submissionRefusal(draft);
+        if (found) return refuse(found, true);
+        lastRefusal = null;
         draft = emptyDraft();
       } else if (key === "c-c") draft = emptyDraft();
       else if (key === "backspace") backspace(draft);
@@ -293,7 +337,7 @@ export function createTerminalContextCommandGuard(agent: string | undefined): Te
         draft = emptyDraft();
         return {text, cleared: true, message: null};
       }
-      draft = {...emptyDraft(), uncertain: true, slash: true, unverifiable: true, leadingClassified: true, multiline: true};
+      draft = {...emptyDraft(), uncertain: true, slash: true, unverifiable: true, leadingClassified: true, multiline: true, clearFailed: true};
       return {text: "\x05\x15", cleared: false, message: "Clear draft could not confirm that this multi-line draft is empty, "
         + "so Enter stays blocked. Use Console's New session action or the managed role restart flow."};
     },
@@ -301,6 +345,7 @@ export function createTerminalContextCommandGuard(agent: string | undefined): Te
     markInputUncertain() {
       inputUncertain = commands.length > 0;
       uncertainSince = Date.now();
+      lastRefusal = inputUncertain ? {kind: "blocked", draft: null} : null;
       return uncertaintyMessage();
     },
     // A quarantined session accepts no input, so what is typed under it never
@@ -329,5 +374,15 @@ export function createTerminalContextCommandGuard(agent: string | undefined): Te
       return true;
     },
     uncertaintyMessage,
+    refusalKind: () => lastRefusal?.kind ?? null,
+    canSendAnyway: () => lastRefusal?.draft != null,
+    sendAnyway() {
+      const released = lastRefusal?.draft === signature(draft) && !inputUncertain && !beforeQuarantine;
+      lastRefusal = null;
+      if (!released) return false;
+      remember();
+      draft = emptyDraft();
+      return true;
+    },
   };
 }
