@@ -1393,3 +1393,35 @@ for (const socket of [false, true]) {
     });
   });
 }
+
+// Review repairs for #922.
+for (const socket of [false, true]) {
+  test(`a failed multi-line Clear draft leaves Enter blocked without Send anyway over ${socket ? "socket" : "HTTP"}`, async () => {
+    await withPane("codex", socket, async p => {
+      await p.text(`\x1b[200~/model\n${"x".repeat(5_000)}\x1b[201~`, true);
+      await p.enter();
+      assert.match(buttons(p.html()).join(), /Send anyway/, "the unverified draft itself is releasable");
+      await p.click("Clear draft");
+      assert.match(p.notice(), /could not confirm/i);
+      const before = p.inputs.length;
+      await p.enter();
+      assert.equal(p.inputs.length, before, "Enter stays blocked");
+      assert.doesNotMatch(p.html(), /Send anyway/);
+    });
+  });
+}
+
+for (const [agent, command] of [["codex", "/new"], ["claude", "/clear"]] as const) for (const socket of [false, true]) {
+  test(`${agent}: a draft tracked as ${command} stays a known context command after an unverified edit over ${socket ? "socket" : "HTTP"}`, async () => {
+    await withPane(agent, socket, async p => {
+      await p.remount({onNewSession: () => {}});
+      await p.text(command);
+      await p.text("\x1b[3~"); // Delete: the provider's draft may differ from the tracked one
+      const before = p.inputs.length;
+      await p.enter();
+      assert.equal(p.inputs.length, before);
+      assert.deepEqual(buttons(p.html()).filter(label => /clear|new session|send anyway/i.test(label)),
+        ["New session", "Clear draft"], "the tracked context command offers no Send anyway");
+    });
+  });
+}

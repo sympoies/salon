@@ -40,10 +40,12 @@ interface Draft {
   completed: boolean;
   /** Tab or Up/Down chose an item in the slash menu; the typed text is unchanged. */
   selection: boolean;
+  /** Clear draft could not prove this draft empty; Enter stays blocked, never releasable. */
+  clearFailed: boolean;
 }
 interface DraftSnapshot { draft: Draft; inputUncertain: boolean }
 const emptyDraft = (): Draft => ({chars: [], cursor: 0, uncertain: false, slash: false,
-  leadingClassified: false, overflowed: false, unverifiable: false, multiline: false, completed: false, selection: false});
+  leadingClassified: false, overflowed: false, unverifiable: false, multiline: false, completed: false, selection: false, clearFailed: false});
 
 export function isBracketedTerminalPaste(text: string): boolean {
   return text.startsWith("\x1b[200~") && text.endsWith("\x1b[201~");
@@ -151,7 +153,11 @@ export function createTerminalContextCommandGuard(agent: string | undefined): Te
         + "Type the command in full (for example /status) instead of choosing it from the menu, use Send anyway, or use Clear draft."};
     }
     const subject = next.uncertain ? "This edited slash command" : command;
-    return {kind: next.uncertain ? "uncertain" : "context", message: `${subject} may replace the managed session's provider thread. Enter was not sent. `
+    // A tracked exact context command stays known when it was later edited in
+    // ways this guard cannot follow: the provider's draft may still be it.
+    const kind: RefusalKind = next.clearFailed ? "blocked"
+      : next.uncertain && !commands.includes(token) ? "uncertain" : "context";
+    return {kind, message: `${subject} may replace the managed session's provider thread. Enter was not sent. `
       + "Use Console's New session action or the managed role restart flow. "
       + "Clear this draft before continuing; type safe commands in full."};
   };
@@ -331,7 +337,7 @@ export function createTerminalContextCommandGuard(agent: string | undefined): Te
         draft = emptyDraft();
         return {text, cleared: true, message: null};
       }
-      draft = {...emptyDraft(), uncertain: true, slash: true, unverifiable: true, leadingClassified: true, multiline: true};
+      draft = {...emptyDraft(), uncertain: true, slash: true, unverifiable: true, leadingClassified: true, multiline: true, clearFailed: true};
       return {text: "\x05\x15", cleared: false, message: "Clear draft could not confirm that this multi-line draft is empty, "
         + "so Enter stays blocked. Use Console's New session action or the managed role restart flow."};
     },
