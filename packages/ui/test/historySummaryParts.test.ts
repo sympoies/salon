@@ -4,6 +4,7 @@ import { Window } from "happy-dom";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { createUiSsrHarness } from "./support/ssr.ts";
+import { normalizeHistoryTextParts } from "@agent-console/shared";
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { while (cleanups.length) await cleanups.pop()?.(); });
@@ -66,4 +67,21 @@ test("a history without presentation is unchanged", async () => {
   assert.equal(container.querySelectorAll("details").length, 0, "no reasoning rows appear");
   assert.equal(container.querySelectorAll(".history-bubble").length, 3);
   assert.equal(container.querySelectorAll("button.conversation-tool-toggle").length, 1, "tool disclosures keep their own rendering");
+});
+
+test("over-budget answer part falls back to the row text", async () => {
+  // A large reasoning part exhausts the 64 KiB serialized parts budget, so the
+  // normalizer drops the later answer part while the row text still carries it.
+  const summary = "思".repeat(15000);
+  const answer = "答".repeat(10000);
+  const normalized = normalizeHistoryTextParts([
+    { text: summary, presentation: "summary" },
+    { text: answer },
+  ]);
+  assert.equal(normalized.length, 1, "the parts budget drops the answer, keeping the reasoning");
+  assert.equal(normalized[0]?.presentation, "summary");
+  const container = await mount([{ id: "a1", role: "assistant", text: summary + answer, text_parts: normalized }]);
+  assert.equal(container.querySelectorAll("details.history-summary").length, 1, "the surviving reasoning part still renders");
+  const bubble = container.querySelector(".history-bubble");
+  assert.equal(bubble?.textContent, summary + answer, "the answer falls back to the row text instead of disappearing");
 });

@@ -455,7 +455,10 @@ export function HistoryConversationView({
           const showAvatar = !user && !suppressAvatar && (newDay || previous?.role !== message.role);
           // Reasoning parts collapse into their own rows; the remaining text parts are the answer.
           const summaryParts = message.role === "assistant" ? (message.text_parts ?? []).filter(part => part.presentation === "summary") : [];
-          const plainText = summaryParts.length ? (message.text_parts ?? []).filter(part => part.presentation !== "summary").map(part => part.text).join("\n") : undefined;
+          const joinedAnswer = summaryParts.length ? (message.text_parts ?? []).filter(part => part.presentation !== "summary").map(part => part.text).join("\n") : undefined;
+          // The parts budget can drop the answer parts while reasoning survives; fall back to
+          // the row text so the answer is not lost.
+          const plainText = joinedAnswer === "" ? message.text || "" : joinedAnswer;
           const originalCaption = imageCaption(userPresentation?.text ?? plainText ?? message.text, message.images?.length ?? 0);
           const caption = user ? hideUploadedImages(originalCaption, uploadSessionId, (message.images ?? []).filter(image => image.origin !== "tool_result").length) : originalCaption;
           const { bubble: bubbleImages, reread, tool: toolImages } = split[index]!;
