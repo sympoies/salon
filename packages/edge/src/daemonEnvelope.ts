@@ -1,6 +1,6 @@
 import { normalizePromptObservation, normalizePromptRequestBinding, type PromptRequestBinding } from "@agent-console/shared/prompt-receipt";
 import { normalizeConversationImages, normalizeConversationFiles } from "@agent-console/shared/conversation-images";
-import { normalizeHistoryRowClass, normalizeHistoryCompaction, normalizeHistoryToolParts, normalizeMailboxEvent, parseSessionNotice } from "@agent-console/shared";
+import { normalizeHistoryRowClass, normalizeHistoryCompaction, normalizeHistoryToolParts, normalizeHistoryTextParts, normalizeMailboxEvent, parseSessionNotice } from "@agent-console/shared";
 import type { ServerResponse } from "node:http";
 import { sendJson } from "./http.ts";
 import type { DaemonResult } from "./upstream.ts";
@@ -398,6 +398,17 @@ function projectHistoryToolParts(value: unknown, includeOwner: boolean) {
   }) : []);
 }
 
+// Reasoning blocks ride assistant rows as text parts with presentation "summary";
+// any other presentation value is dropped, and only text crosses the edge.
+function projectHistoryTextParts(value: unknown) {
+  return normalizeHistoryTextParts(Array.isArray(value) ? value.slice(0, 256).flatMap((part: unknown) => {
+    if (!part || typeof part !== "object" || Array.isArray(part)) return [];
+    const raw = part as Record<string, unknown>;
+    if (raw.kind !== "text" || typeof raw.text !== "string" || !raw.text) return [];
+    return [{ text: raw.text, ...(raw.presentation === "summary" ? { presentation: "summary" } : {}) }];
+  }) : []);
+}
+
 function projectHistoryMessage(value: unknown, resolveIntent?: (binding: PromptRequestBinding) => string | undefined, includeOwner = false): Record<string, unknown> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;
@@ -413,10 +424,11 @@ function projectHistoryMessage(value: unknown, resolveIntent?: (binding: PromptR
     : role === "user" && text === "" && !rowClass && !images.length && !files.length
       ? projectHistoryToolParts(raw.parts, includeOwner).filter(part => part.kind === "tool_result") : [];
   if (role === "user" && toolParts.length) role = "assistant";
+  const textParts = role === "assistant" ? projectHistoryTextParts(raw.parts) : [];
   const compaction = normalizeHistoryCompaction(raw.compaction, rowClass);
   if (!id || !role || text === undefined || (!text && !images.length && !toolParts.length && rowClass !== "compaction")) return null;
   if (role === "notice" && (images.length || (!rowClass && !parseSessionNotice(text)))) return null;
-  const projected: Record<string, unknown> = { id, role, text, ...(rowClass ? { row_class: rowClass } : {}), ...(compaction ? { compaction } : {}), ...(images.length ? { images } : {}), ...(files.length ? { files } : {}), ...(toolParts.length ? { tool_parts: toolParts } : {}) };
+  const projected: Record<string, unknown> = { id, role, text, ...(rowClass ? { row_class: rowClass } : {}), ...(compaction ? { compaction } : {}), ...(images.length ? { images } : {}), ...(files.length ? { files } : {}), ...(toolParts.length ? { tool_parts: toolParts } : {}), ...(textParts.length ? { text_parts: textParts } : {}) };
   const binding = role === "user" && !rowClass ? normalizePromptRequestBinding(raw.prompt_request) : undefined;
   if (binding) {
     // Never trust a producer-supplied local intent ID. Only the scoped durable

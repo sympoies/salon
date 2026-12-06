@@ -224,6 +224,37 @@ test("history projection preserves frozen classified rows and ignores unknown cl
     { messages: [...rows, ...notices, { id: "unknown", role: "user", text: "ordinary" }, { id: "ordinary", role: "user", text: "hello" }, { id: "invalid", role: "notice", text: "summary", row_class: "compaction" }] });
 });
 
+test("history projection keeps the allow-listed summary presentation on assistant text parts", () => {
+  // Reasoning arrives as text parts with presentation "summary"; other presentation
+  // values and non-text parts stay dropped. Text parts ride assistant rows only.
+  assert.deepEqual(projectHistoryMessagesDaemonData({
+    messages: [{
+      id: "a-parts", role: "assistant", text: "Reasoning\nAnswer",
+      parts: [
+        { kind: "text", id: "p1", text: "Reasoning", presentation: "summary" },
+        { kind: "text", id: "p2", text: "Answer", presentation: "detailed" },
+        { kind: "text", id: "p3", text: "Plain" },
+        { kind: "text", id: "p4", text: "", presentation: "summary" },
+        { kind: "text", id: "p5", text: "x".repeat(64 * 1024 + 1), presentation: "summary" },
+        { kind: "tool_call", id: "t1", name: "bash", input_summary: "ls" },
+        { kind: "future", id: "p6" },
+      ],
+    }],
+  }), { messages: [{
+    id: "a-parts", role: "assistant", text: "Reasoning\nAnswer",
+    text_parts: [
+      { text: "Reasoning", presentation: "summary" },
+      { text: "Answer" },
+      { text: "Plain" },
+    ],
+    tool_parts: [{ kind: "tool_call", id: "t1", name: "bash", input_summary: "ls" }],
+  }] });
+  assert.deepEqual(projectHistoryMessagesDaemonData({
+    messages: [{ id: "u-parts", role: "user", text: "hello",
+      parts: [{ kind: "text", id: "p1", text: "Reasoning", presentation: "summary" }] }],
+  }), { messages: [{ id: "u-parts", role: "user", text: "hello" }] });
+});
+
 test("history projection retains frozen file descriptors without extra producer fields", () => {
   const file = JSON.parse(readFileSync(new URL("../../shared/test/fixtures/history-file-part-v1.json", import.meta.url), "utf8"));
   const row = { id: "message", role: "user", text: "'/fixture/sessions/sample/attachments/stored.txt'" };

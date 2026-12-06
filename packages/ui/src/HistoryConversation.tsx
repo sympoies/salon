@@ -1,6 +1,7 @@
 import { useShowToolCalls } from "./toolCallPreference.ts";
 import { ConversationTools, ConversationToolGroup, conversationToolRows } from "./ConversationTools.tsx";
 import { imageCaption } from "./providerImageLabels.ts";
+import { SelectChevronIcon } from "./icons.tsx";
 import { ConversationImages } from "./ConversationImages.tsx";
 import { createContext, useContext, useCallback, useEffect, useLayoutEffect, useRef, useState, Fragment, type ReactNode, type RefObject } from "react";
 import type { ConversationSnapshot } from "@agent-console/shared/resources";
@@ -452,11 +453,16 @@ export function HistoryConversationView({
           const userPresentation = !notice && !plainNotice && user && presentation && "label" in presentation ? presentation : undefined;
           const noticePresentation = (notice || plainNotice) && presentation && "summary" in presentation ? presentation : undefined;
           const showAvatar = !user && !suppressAvatar && (newDay || previous?.role !== message.role);
-          const originalCaption = imageCaption(userPresentation?.text ?? message.text, message.images?.length ?? 0);
+          // Reasoning parts collapse into their own rows; the remaining text parts are the answer.
+          const summaryParts = message.role === "assistant" ? (message.text_parts ?? []).filter(part => part.presentation === "summary") : [];
+          const plainText = summaryParts.length ? (message.text_parts ?? []).filter(part => part.presentation !== "summary").map(part => part.text).join("\n") : undefined;
+          const originalCaption = imageCaption(userPresentation?.text ?? plainText ?? message.text, message.images?.length ?? 0);
           const caption = user ? hideUploadedImages(originalCaption, uploadSessionId, (message.images ?? []).filter(image => image.origin !== "tool_result").length) : originalCaption;
           const { bubble: bubbleImages, reread, tool: toolImages } = split[index]!;
           const imageOnly = Boolean(session && bubbleImages.length && !caption.trim() && message.role !== "goal");
           const toolOnly = Boolean((tools.length || session && (reread || toolImages.length)) && !bubbleImages.length && !caption.trim());
+          // With reasoning parts present, an empty answer leaves only the collapsed rows.
+          const hideBubble = toolOnly || (plainText !== undefined && !caption.trim() && !bubbleImages.length);
           const time = sentAt ? <time dateTime={message.timestamp}>{sentAt}</time> : null;
           return (
             <Fragment key={message.id}>
@@ -473,7 +479,15 @@ export function HistoryConversationView({
                 {showAvatar ? <AgentBadge agent={session?.provider ?? "unknown"} decorative /> : null}
                 {user ? time : null}
                 {userPresentation ? <span className="history-source-label">{userPresentation.label}</span> : null}
-                {toolOnly ? null : <div className={`history-bubble${imageOnly ? " is-image-only" : ""}`}
+                {summaryParts.map((part, index) => <details key={index} className="conversation-tool history-summary">
+                  <summary className="conversation-tool-toggle">
+                    <SelectChevronIcon className="conversation-tool-chevron" />
+                    <strong>Thinking</strong>
+                    <span className="conversation-tool-input">{[...part.text].length} chars</span>
+                  </summary>
+                  <div className="conversation-tool-body"><MessageMarkdown text={part.text} /></div>
+                </details>)}
+                {hideBubble ? null : <div className={`history-bubble${imageOnly ? " is-image-only" : ""}`}
                   onCopy={userPresentation ? event => { event.clipboardData.setData("text/plain", message.text); event.preventDefault(); } : undefined}>
                   {message.role === "goal" ? <span className="history-goal-label">Goal</span> : null}
                   <MessageMarkdown text={user ? stripPasteWrappers(caption) : caption} suppressImages={Boolean(message.images?.length)}

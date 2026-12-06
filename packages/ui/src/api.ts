@@ -1,6 +1,6 @@
 import { normalizeSavedDraft, normalizeSavedDraftInventory, type SavedDraft } from "@agent-console/shared";
 import { normalizeConversationImages, normalizeConversationFiles, sanitizeAttachmentName } from "@agent-console/shared/conversation-images";
-import { normalizeHistoryRowClass, normalizeHistoryCompaction, normalizeHistoryToolParts, normalizeMailboxEvent, parseSessionNotice } from "@agent-console/shared";
+import { normalizeHistoryRowClass, normalizeHistoryCompaction, normalizeHistoryToolParts, normalizeHistoryTextParts, normalizeMailboxEvent, parseSessionNotice } from "@agent-console/shared";
 import { getPrincipalStorageNamespace } from "./storage.ts";
 import { validStoredOutboxText, SHARED_OUTBOX_MAX_HOLDS, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot, type SharedQueueBlocker, type SharedQueueRetirement, type SharedQueueStatus } from "@agent-console/shared/shared-outbox";
 import { isPromptRequestId, normalizePromptReceipt, normalizePromptRequestBinding, type PromptReceipt } from "@agent-console/shared/prompt-receipt";
@@ -825,6 +825,7 @@ function normalizeHistoryMessage(value: unknown): HistoryMessage | undefined {
   const images = normalizeConversationImages(raw.images);
   const files = role === "user" ? normalizeConversationFiles(raw.files) : [];
   const toolParts = role === "assistant" ? normalizeHistoryToolParts(raw.tool_parts) : [];
+  const textParts = role === "assistant" ? normalizeHistoryTextParts(raw.text_parts) : [];
   const compaction = normalizeHistoryCompaction(raw.compaction, rowClass);
   if (!id || !role || text === undefined || (!text && !images.length && !toolParts.length && rowClass !== "compaction")) return undefined;
   if (role === "notice" && (images.length || (!rowClass && !parseSessionNotice(text)))) return undefined;
@@ -839,6 +840,7 @@ function normalizeHistoryMessage(value: unknown): HistoryMessage | undefined {
     ...(images.length ? { images } : {}),
     ...(files.length ? { files } : {}),
     ...(toolParts.length ? { tool_parts: toolParts } : {}),
+    ...(textParts.length ? { text_parts: textParts } : {}),
     ...(boundedString(raw.timestamp, 64) ? { timestamp: raw.timestamp as string } : {}),
     ...(mailbox ? { mailbox } : {}),
     ...(promptRequest ? { prompt_request: promptRequest } : {}),
