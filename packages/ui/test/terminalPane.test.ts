@@ -331,8 +331,8 @@ test("TerminalPane falls back to the send route when the attach WebSocket is not
   );
   assert.match(transportSource, /if \(!result\.ok && isMounted\(\)\) \{\s*onInputRejected\?\.\(\{/);
   assert.match(transportSource, /pendingSends === 0 && ws\?\.readyState === openState/);
-  assert.match(source, /const sendTextFrame = \(text: string\) => \{\s*const refusal = contextCommandGuardRef\.current\.acceptText\(text\);\s*if \(refusal\) \{ setContextCommandRefusal\(refusal\); return; \}[\s\S]*?submitCapturedTurnPrompts\(promptCaptureRef\.current\.acceptText\(text\)\);\s*sendTransportInput\(\{ text \}\);\s*\};/);
-  assert.match(source, /const sendKeyFrame = \(key: SpecialKey\) => \{\s*const refusal = contextCommandGuardRef\.current\.acceptKey\(key\);\s*if \(refusal\) \{ setContextCommandRefusal\(refusal\); return; \}[\s\S]*?submitCapturedTurnPrompts\(promptCaptureRef\.current\.acceptKey\(key\)\);\s*sendTransportInput\(\{ keys: \[key\] \}\);\s*\};/);
+  assert.match(source, /const sendTextFrame = \(text: string\) => \{\s*const refusal = contextCommandGuardRef\.current\.acceptText\(text\);\s*if \(refusal\) \{ setContextCommandRefusal\(refusal, refusalActionOf\(contextCommandGuardRef\.current\)\); return; \}[\s\S]*?submitCapturedTurnPrompts\(promptCaptureRef\.current\.acceptText\(text\)\);\s*sendTransportInput\(\{ text \}\);\s*\};/);
+  assert.match(source, /const sendKeyFrame = \(key: SpecialKey\) => \{\s*const refusal = contextCommandGuardRef\.current\.acceptKey\(key\);\s*if \(refusal\) \{ setContextCommandRefusal\(refusal, refusalActionOf\(contextCommandGuardRef\.current\)\); return; \}[\s\S]*?submitCapturedTurnPrompts\(promptCaptureRef\.current\.acceptKey\(key\)\);\s*sendTransportInput\(\{ keys: \[key\] \}\);\s*\};/);
   assert.match(source, /const sendKey = \(key: SpecialKey\) => \{/);
   assert.doesNotMatch(source, /term\.onData\(\(d\) => \{\s*if \(activeWs\?\.readyState === WebSocket\.OPEN\) \{\s*activeWs\.send\(textFrame\(d\)\);\s*\}\s*\}\);/);
 });

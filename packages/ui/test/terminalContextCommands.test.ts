@@ -1272,3 +1272,124 @@ for (const [agent, command] of [["claude", "/clear"], ["codex", "/new"]] as cons
     assert.notEqual(guard.acceptKey("enter"), null, "an unproven clear keeps Enter refused");
   });
 }
+
+// #922: the guard refuses only what it knows is a context command, and an
+// uncertain draft can be released once by the owner.
+const buttons = (html: string) => [...html.matchAll(/<button[^>]*>([^<]*)<\/button>/g)].map(match => match[1]);
+
+for (const socket of [false, true]) for (const choose of ["tab", "down"] as const) {
+  test(`claude: a complete safe command chosen from the slash menu sends over ${socket ? "socket" : "HTTP"} (${choose})`, async () => {
+    for (const command of ["/model", "/status", "/effort"]) {
+      await withPane("claude", socket, async p => {
+        await p.text(command);
+        await p.key(choose);
+        const before = p.inputs.length;
+        await p.enter();
+        assert.deepEqual(p.inputs.at(-1), {keys: ["enter"]}, command);
+        assert.equal(p.inputs.length, before + 1, command);
+        assert.equal(p.notice(), "", command);
+      });
+    }
+  });
+}
+
+for (const [agent, commands] of [
+  ["codex", ["/new", "/clear", "/resume", "/fork"]],
+  ["claude", ["/clear", "/new", "/reset", "/resume", "/branch", "/teleport", "/tp"]],
+] as const) for (const socket of [false, true]) {
+  test(`${agent}: a context command typed in full is refused with the managed action over ${socket ? "socket" : "HTTP"}`, async () => {
+    for (const command of commands) {
+      await withPane(agent, socket, async p => {
+        let started = 0;
+        await p.remount({onNewSession: () => { started++; }});
+        await p.text(command);
+        const before = p.inputs.length;
+        await p.enter();
+        assert.equal(p.inputs.length, before, command);
+        assert.deepEqual(buttons(p.html()).filter(label => /clear|new session|send anyway/i.test(label)),
+          ["New session", "Clear draft"], `${command} offers the managed action, never Send anyway`);
+        await p.click("New session");
+        assert.equal(started, 1, command);
+        assert.equal(p.inputs.length, before, "the managed action sends nothing to the provider");
+      });
+    }
+  });
+}
+
+test("the managed action button is hidden when the host wires no callback", async () => {
+  await withPane("claude", true, async p => {
+    await p.text("/clear");
+    await p.enter();
+    assert.match(p.notice(), /may replace/);
+    assert.deepEqual(buttons(p.html()).filter(label => /clear|new session|send anyway/i.test(label)), ["Clear draft"]);
+  });
+});
+
+for (const agent of ["codex", "claude"] as const) for (const socket of [false, true]) {
+  // Codex lists /rm only for a name match; Claude lists /clear under /st.
+  const token = agent === "codex" ? "/rm" : "/st";
+  const via = socket ? "socket" : "HTTP";
+  const refuse = async (p: Parameters<Parameters<typeof withPane>[2]>[0]) => {
+    await p.text(token);
+    await p.key("down");
+    const before = p.inputs.length;
+    await p.enter();
+    assert.equal(p.inputs.length, before, "the uncertain menu choice is refused first");
+    return before;
+  };
+  test(`${agent}: an uncertain draft offers Send anyway, and one press sends one Enter over ${via}`, async () => {
+    await withPane(agent, socket, async p => {
+      const sent: unknown[] = [];
+      let started = 0;
+      await p.remount({onNewSession: () => { started++; }, onSendAnyway: event => { sent.push(event); }});
+      const before = await refuse(p);
+      assert.deepEqual(buttons(p.html()).filter(label => /clear|new session|send anyway/i.test(label)),
+        ["Send anyway", "Clear draft"], "uncertain drafts offer no managed action");
+      await p.click("Send anyway");
+      assert.deepEqual(p.inputs.slice(before), [{keys: ["enter"]}], "exactly one Enter");
+      assert.equal(p.notice(), "");
+      assert.deepEqual(sent, [{machine: "fixture", id: "session-one", agent}], "the release is logged once, without the draft");
+      assert.equal(started, 0);
+      assert.doesNotMatch(p.html(), /Send anyway/);
+    });
+  });
+  test(`${agent}: editing after a refusal re-arms the guard over ${via}`, async () => {
+    await withPane(agent, socket, async p => {
+      const sent: unknown[] = [];
+      await p.remount({onSendAnyway: event => { sent.push(event); }});
+      const before = await refuse(p);
+      await p.text("\x01\x15"); // moves the cursor and deletes nothing: the menu choice stays guarded
+      await p.click("Send anyway");
+      assert.equal(p.inputs.length, before + 1, "only the edit reached the provider; the stale button sent no Enter");
+      assert.deepEqual(sent, []);
+      await p.enter();
+      assert.equal(p.inputs.length, before + 1, "the edited draft is still guarded");
+      assert.match(p.notice(), /may replace/);
+    });
+  });
+  test(`${agent}: a release covers one Enter, then the next uncertain draft is guarded again over ${via}`, async () => {
+    await withPane(agent, socket, async p => {
+      const before = await refuse(p);
+      await p.click("Send anyway");
+      assert.equal(p.inputs.length, before + 1);
+      await refuse(p); // asserts that the same uncertain draft typed again is refused again
+      assert.match(p.html(), /Send anyway/);
+    });
+  });
+}
+
+for (const socket of [false, true]) {
+  test(`rejected input keeps its block without Send anyway over ${socket ? "socket" : "HTTP"}`, async () => {
+    await withPane("claude", socket, async p => {
+      p.rejectNext();
+      await p.text("hello");
+      await p.text("\r");
+      assert.match(p.notice(), /uncertain.*rejected|unconfirmed/i);
+      assert.doesNotMatch(p.html(), /Send anyway/);
+      const before = p.inputs.length;
+      await p.enter();
+      assert.equal(p.inputs.length, before);
+      assert.doesNotMatch(p.html(), /Send anyway/);
+    });
+  });
+}

@@ -1061,6 +1061,8 @@ export function SessionSlot({
                 ? (direction) => direction === "previous" ? onFocusPrevious() : onFocusNext()
                 : undefined}
               onRetitle={() => onRetitle(s)}
+              onNewSession={() => onSlotSelect(slotAssignmentIndex, slot, newSessionValue)}
+              onSendAnyway={event => console.info("terminal context guard: Send anyway released one Enter", event)}
             />
           </div>
           </>
