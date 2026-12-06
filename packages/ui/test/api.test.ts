@@ -501,7 +501,13 @@ test("history APIs normalize bounded public fields and never project daemon path
         ok: true,
         data: {
           messages: [
-            { id: "m-1", role: "user", text: "hello", timestamp: "2026-08-31T00:00:00Z", path: "/private/transcript" },
+            { id: "m-1", role: "user", text: "hello", timestamp: "2026-08-31T00:00:00Z", path: "/private/transcript",
+              text_parts: [{ text: "Reasoning", presentation: "summary" }] },
+            { id: "a-1", role: "assistant", text: "Reasoning\nAnswer", text_parts: [
+              { text: "Reasoning", presentation: "summary" },
+              { text: "Answer", presentation: "detailed" },
+              { text: "Plain" },
+            ] },
             { id: "g-1", role: "goal", text: "Repair retitle", internal_context: "private" },
           ],
           next_cursor: "42",
@@ -559,6 +565,8 @@ test("history APIs normalize bounded public fields and never project daemon path
     ok: true,
     messages: [
       { id: "m-1", role: "user", text: "hello", timestamp: "2026-08-31T00:00:00Z" },
+      { id: "a-1", role: "assistant", text: "Reasoning\nAnswer",
+        text_parts: [{ text: "Reasoning", presentation: "summary" }, { text: "Answer" }, { text: "Plain" }] },
       { id: "g-1", role: "goal", text: "Repair retitle" },
     ],
     nextCursor: "42",

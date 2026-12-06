@@ -8177,6 +8177,11 @@ textarea {
 .conversation-tool-chevron { width: 14px; height: 14px; flex-shrink: 0; transform: rotate(-90deg); }
 .conversation-tool-toggle[aria-expanded="true"] > .conversation-tool-chevron { transform: none; }
 
+/* Reasoning summaries reuse the tool disclosure; details state drives the chevron. */
+.history-summary > summary { list-style: none; }
+.history-summary > summary::-webkit-details-marker { display: none; }
+.history-summary[open] > summary > .conversation-tool-chevron { transform: none; }
+
 /* Pairing secrets stay in the active flow; device credentials are never rendered. */
 .device-pairing { overflow-wrap: anywhere; }
 .device-pairing h1 { font-size: var(--text-2xl); margin: 1rem 0; }

@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { normalizeConversationSnapshot } from "../src/resources.ts";
+import { normalizeHistoryTextParts } from "../src/historyTextParts.ts";
 
 test("live resource snapshots retain bounded optional assistant tool parts", () => {
   const tool = { kind: "tool_call", id: "call", call_id: "tool-1", name: "exec_command", input_summary: "pnpm test", status: "ok" };
@@ -38,4 +39,32 @@ test("owner tool siblings are independently bounded and counted in the row budge
   const bounded = many?.messages[0]?.tool_parts;
   assert.equal((bounded?.length ?? 0) > 0, true);
   assert.equal(Buffer.byteLength(JSON.stringify(bounded)) <= 64 * 1024, true);
+});
+
+test("live resource snapshots retain bounded assistant text parts with the summary allow-list", () => {
+  const snapshot = normalizeConversationSnapshot({ messages: [
+    { id: "a", role: "assistant", text: "Reasoning\nAnswer", text_parts: [
+      { text: "Reasoning", presentation: "summary" },
+      { text: "Answer", presentation: "detailed" },
+      { text: "Plain" },
+      { text: "", presentation: "summary" },
+      { text: "x".repeat(64 * 1024 + 1) },
+      { kind: "future" },
+    ] },
+    { id: "u", role: "user", text: "Hello", text_parts: [{ text: "Reasoning", presentation: "summary" }] },
+  ] });
+  assert.deepEqual(snapshot?.messages[0]?.text_parts, [
+    { text: "Reasoning", presentation: "summary" },
+    { text: "Answer" },
+    { text: "Plain" },
+  ]);
+  assert.equal(snapshot?.messages[1]?.text_parts, undefined);
+});
+
+test("text parts drop malformed entries and stay within the row budget", () => {
+  assert.deepEqual(normalizeHistoryTextParts("not an array"), []);
+  assert.deepEqual(normalizeHistoryTextParts([null, 42, [], { text: 42 }, { text: "x".repeat(64 * 1024 + 1) }]), []);
+  const many = normalizeHistoryTextParts(Array.from({ length: 256 }, () => ({ text: "y".repeat(1000) })));
+  assert.equal(many.length > 0 && many.length < 256, true, "the row budget cuts the parts short");
+  assert.equal(Buffer.byteLength(JSON.stringify(many)) <= 64 * 1024, true);
 });
