@@ -69,7 +69,20 @@ test("a history without presentation is unchanged", async () => {
   assert.equal(container.querySelectorAll("button.conversation-tool-toggle").length, 1, "tool disclosures keep their own rendering");
 });
 
-test("over-budget answer part falls back to the row text", async () => {
+test("a reasoning-only row keeps the answer bubble hidden", async () => {
+  // A row whose parts are all reasoning (no answer part ever existed) is not
+  // truncated: the row text is exactly the reasoning, so no bubble may show it.
+  const container = await mount([{ id: "a1", role: "assistant", text: "**Reasoning** step\nSecond thought", text_parts: [
+    { text: "**Reasoning** step", presentation: "summary" },
+    { text: "Second thought", presentation: "summary" },
+  ] }]);
+  assert.equal(container.querySelectorAll("details.history-summary").length, 2, "both reasoning parts render collapsed");
+  // Primitive comparison only: inspecting a failed DOM element in an assertion
+  // message walks the whole window graph and exhausts memory.
+  assert.equal(container.querySelectorAll(".history-bubble").length, 0, "reasoning does not leak into an answer bubble");
+});
+
+test("over-budget answer part falls back to the text the budget dropped", async () => {
   // A large reasoning part exhausts the 64 KiB serialized parts budget, so the
   // normalizer drops the later answer part while the row text still carries it.
   const summary = "思".repeat(15000);
@@ -80,8 +93,8 @@ test("over-budget answer part falls back to the row text", async () => {
   ]);
   assert.equal(normalized.length, 1, "the parts budget drops the answer, keeping the reasoning");
   assert.equal(normalized[0]?.presentation, "summary");
-  const container = await mount([{ id: "a1", role: "assistant", text: summary + answer, text_parts: normalized }]);
+  const container = await mount([{ id: "a1", role: "assistant", text: summary + "\n" + answer, text_parts: normalized }]);
   assert.equal(container.querySelectorAll("details.history-summary").length, 1, "the surviving reasoning part still renders");
   const bubble = container.querySelector(".history-bubble");
-  assert.equal(bubble?.textContent, summary + answer, "the answer falls back to the row text instead of disappearing");
+  assert.equal(bubble?.textContent, answer, "the dropped answer is recovered without repeating the reasoning");
 });

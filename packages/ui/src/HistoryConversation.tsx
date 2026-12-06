@@ -454,11 +454,17 @@ export function HistoryConversationView({
           const noticePresentation = (notice || plainNotice) && presentation && "summary" in presentation ? presentation : undefined;
           const showAvatar = !user && !suppressAvatar && (newDay || previous?.role !== message.role);
           // Reasoning parts collapse into their own rows; the remaining text parts are the answer.
-          const summaryParts = message.role === "assistant" ? (message.text_parts ?? []).filter(part => part.presentation === "summary") : [];
-          const joinedAnswer = summaryParts.length ? (message.text_parts ?? []).filter(part => part.presentation !== "summary").map(part => part.text).join("\n") : undefined;
-          // The parts budget can drop the answer parts while reasoning survives; fall back to
-          // the row text so the answer is not lost.
-          const plainText = joinedAnswer === "" ? message.text || "" : joinedAnswer;
+          const textParts = message.role === "assistant" ? (message.text_parts ?? []) : [];
+          const summaryParts = textParts.filter(part => part.presentation === "summary");
+          const joinedAnswer = summaryParts.length ? textParts.filter(part => part.presentation !== "summary").map(part => part.text).join("\n") : undefined;
+          // The parts budget drops trailing parts while the row text keeps them; recover exactly
+          // that dropped tail so the answer is not lost and the reasoning is not repeated. A
+          // reasoning-only row has no dropped tail and keeps its bubble hidden.
+          const joinedParts = textParts.map(part => part.text).join("\n");
+          const rowText = message.text ?? "";
+          const plainText = joinedAnswer === "" && summaryParts.length && rowText.startsWith(joinedParts + "\n")
+            ? rowText.slice(joinedParts.length + 1)
+            : joinedAnswer;
           const originalCaption = imageCaption(userPresentation?.text ?? plainText ?? message.text, message.images?.length ?? 0);
           const caption = user ? hideUploadedImages(originalCaption, uploadSessionId, (message.images ?? []).filter(image => image.origin !== "tool_result").length) : originalCaption;
           const { bubble: bubbleImages, reread, tool: toolImages } = split[index]!;
