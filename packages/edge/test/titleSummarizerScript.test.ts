@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { strict as assert } from "node:assert";
 import test from "node:test";
-import { listenOnLoopback } from "./support.ts";
+import { listenOnLoopback, spawnChildEnv } from "./support.ts";
 
 function runScript(
   script: string,
@@ -12,7 +12,7 @@ function runScript(
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
   const child = spawn(process.execPath, [script], {
     cwd: new URL("..", import.meta.url),
-    env: { ...process.env, ...env },
+    env: spawnChildEnv(env),
     stdio: ["pipe", "pipe", "pipe"],
   });
   let stdout = "";

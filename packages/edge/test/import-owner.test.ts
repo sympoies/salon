@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { AccessStore } from "../src/accessStore.ts";
 import { claimSessionOwner, importErrorMessage, importOwner, importProviderOwner, parseImportArgs } from "../scripts/import-owner.ts";
-import { closeServers, listenOnLoopback, makeEdgeConfig } from "./support.ts";
+import { closeServers, listenOnLoopback, makeEdgeConfig, spawnChildEnv } from "./support.ts";
 
 const tempRoot = mkdtempSync(join(tmpdir(), "agent-console-import-owner-"));
 after(() => rmSync(tempRoot, { recursive: true, force: true }));
@@ -35,7 +35,7 @@ test("scoped repair flags require one exact value per identity and support check
   const invalidCli = spawnSync(process.execPath, [
     new URL("../scripts/import-owner.ts", import.meta.url).pathname,
     "--principal", "tess", "--check",
-  ], { encoding: "utf8" });
+  ], { encoding: "utf8", env: spawnChildEnv() });
   assert.equal(invalidCli.status, 2);
   assert.deepEqual(JSON.parse(invalidCli.stderr), {
     ok: false, error: "exact scoped repair arguments are required",
@@ -446,10 +446,11 @@ test("exact session revocation checks identity and preserves unrelated grants an
     await assert.rejects(revokeSessionOwner(config, "tess", { ...scope, machine: "other" }), /session ownership does not match/);
     await assert.rejects(revokeSessionOwner(config, "tess", { ...scope, sessionId: "missing" }), /session ownership does not match/);
     const cli = spawnSync(process.execPath, [new URL("../scripts/import-owner.ts", import.meta.url).pathname, ...flags], {
-      encoding: "utf8", env: { ...process.env, AGENT_CONSOLE_STATE_DB: statePath,
+      encoding: "utf8", env: spawnChildEnv({
+        AGENT_CONSOLE_STATE_DB: statePath,
         AGENT_CONSOLE_MACHINES: JSON.stringify([{ name: "summit", url: "http://localhost", token: "upstream" }]),
         AGENT_CONSOLE_PRINCIPALS: JSON.stringify([{ id: "tess", token: "client", machines: ["summit"], permissions: [] }]),
-      },
+      }),
     });
     assert.equal(cli.status, 0, cli.stderr);
     assert.equal(JSON.parse(cli.stdout).data.repairMode, "apply");
@@ -459,6 +460,40 @@ test("exact session revocation checks identity and preserves unrelated grants an
     assert.equal(store.ownsHistory("tess", "summit", "history"), true);
     await assert.rejects(revokeSessionOwner(config, "tess", scope), /session ownership does not match/);
   } finally { store.close(); }
+});
+
+test("spawned ownership CLI ignores ambient agent-console configuration env", () => {
+  // An ambient configuration variable that the config loader rejects when
+  // combined with the principals this test configures: a client token cannot
+  // be combined with principals. The spawn helper must strip it so the
+  // spawned CLI does not depend on unrelated ambient environment.
+  const previous = process.env.AGENT_CONSOLE_TOKEN;
+  process.env.AGENT_CONSOLE_TOKEN = "ambient-conflict";
+  const dir = mkdtempSync(join(tempRoot, "ambient-env-"));
+  const statePath = join(dir, "state.sqlite");
+  const store = new AccessStore(statePath);
+  store.claimSession({ principalId: "tess", machine: "summit", sessionId: "target", incarnation: "inc-1" });
+  try {
+    const cli = spawnSync(process.execPath, [
+      new URL("../scripts/import-owner.ts", import.meta.url).pathname,
+      "--principal", "tess", "--machine", "summit",
+      "--revoke-session", "target", "--expected-incarnation", "inc-1", "--check",
+    ], {
+      encoding: "utf8",
+      env: spawnChildEnv({
+        AGENT_CONSOLE_STATE_DB: statePath,
+        AGENT_CONSOLE_MACHINES: JSON.stringify([{ name: "summit", url: "http://localhost", token: "upstream" }]),
+        AGENT_CONSOLE_PRINCIPALS: JSON.stringify([{ id: "tess", token: "client", machines: ["summit"], permissions: [] }]),
+      }),
+    });
+    assert.equal(cli.status, 0, cli.stderr);
+    assert.equal(JSON.parse(cli.stdout).ok, true);
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+    if (previous === undefined) delete process.env.AGENT_CONSOLE_TOKEN;
+    else process.env.AGENT_CONSOLE_TOKEN = previous;
+  }
 });
 
 test("deleted ownership cleanup reports counts and preserves every present session", async () => {
