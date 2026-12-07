@@ -18,14 +18,24 @@ import { MessageMarkdown } from "./MessageMarkdown.tsx";
 import { stripPasteWrappers } from "./pastedContent.ts";
 import type { HistoryMessage, HistoryMessagesResponse, HistorySession, Session } from "./types.ts";
 import type { SessionRoleResolver } from "./sessionFilters.ts";
+import { formatSessionIdentity, type VisibleSessionIdentity } from "./sessionIdentity.ts";
 
 export function createSenderLabelResolver(sessions: readonly Session[], roleOf?: SessionRoleResolver) {
+  const visibleIdentities: readonly VisibleSessionIdentity[] = sessions.flatMap(session =>
+    session.identity ? [{ sessionId: session.id, identity: session.identity }] : []);
   return (machine: string, id: string): SenderIdentity | undefined => {
     const session = sessions.find(candidate => candidate.machine === machine && candidate.id === id);
     if (!session) return undefined;
     const role = roleOf?.({ ...session, session_id: session.id, created_at: session.created_at ?? "", provider: session.agent });
     const title = session.title?.trim();
     const label = role?.trim() || title;
+    // A consumer-supplied identity replaces the noisy title in the row while
+    // the full label stays accessible, so the aria text keeps the title detail.
+    if (session.identity) {
+      const display = formatSessionIdentity({ sessionId: session.id, identity: session.identity }, visibleIdentities);
+      const fullLabel = role?.trim() ? `${label} · ${title || id.slice(0, 8)}` : label;
+      return { display, accessible: fullLabel || display };
+    }
     if (!label) return undefined;
     return { display: role?.trim() ? `${label} · ${title || id.slice(0, 8)}` : label, accessible: label };
   };

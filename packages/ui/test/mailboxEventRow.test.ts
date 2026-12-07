@@ -152,6 +152,24 @@ test("sender titles are resolved per machine and full details remain accessible"
   }
 });
 
+test("a session identity row shows the compact label and keeps the full title accessible", async () => {
+  const ssr = createUiSsrHarness(); cleanups.push(() => ssr.close());
+  const { createSenderLabelResolver } = await ssr.loadModule<typeof import("../src/HistoryConversation.tsx")>("/src/HistoryConversation.tsx");
+  const sessions = [
+    { id: "sender-123456", machine: "machine-a", agent: "sample", title: "Long free-text title about the work", identity: { name: "steward #2" } },
+  ];
+  const resolve = createSenderLabelResolver(sessions, () => "Reviewer");
+  const { container } = await mount(timeline({ text: eventText("Body"), mailbox: mailbox({ sender: { kind: "session", machine: "machine-a", session_id: "sender-123456" } }) }), undefined, resolve);
+  const summary = container.querySelector("summary")!;
+  assert.equal(summary.querySelector(".mailbox-event-from")?.textContent, "steward #2");
+  const label = summary.getAttribute("aria-label") ?? "";
+  assert.ok(label.includes("Reviewer · Long free-text title about the work"), "the accessible text still carries the full title");
+  assert.ok(label.includes("sender-123456"));
+  assert.ok(label.includes("machine-a"));
+  assert.equal(summary.getAttribute("title"), label, "the row title text matches the aria text");
+  assert.match(container.querySelector(".mailbox-event-body")?.textContent ?? "", /sender-123456 · machine-a/);
+});
+
 test("categories have compact tags and attention categories are distinct", async () => {
   const classes = new Map<string, string>();
   for (const category of ["progress", "handoff", "blocker", "decision", "report"]) {
