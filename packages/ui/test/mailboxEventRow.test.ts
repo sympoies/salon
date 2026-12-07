@@ -152,7 +152,7 @@ test("sender titles are resolved per machine and full details remain accessible"
   }
 });
 
-test("a session identity row shows the compact label and keeps the full title accessible", async () => {
+test("a session identity row shows the compact label and keeps the name accessible and the title expanded", async () => {
   const ssr = createUiSsrHarness(); cleanups.push(() => ssr.close());
   const { createSenderLabelResolver } = await ssr.loadModule<typeof import("../src/HistoryConversation.tsx")>("/src/HistoryConversation.tsx");
   const sessions = [
@@ -163,11 +163,12 @@ test("a session identity row shows the compact label and keeps the full title ac
   const summary = container.querySelector("summary")!;
   assert.equal(summary.querySelector(".mailbox-event-from")?.textContent, "steward #2");
   const label = summary.getAttribute("aria-label") ?? "";
+  assert.ok(label.includes("steward #2"), "the accessible text carries the visible identity name");
   assert.ok(label.includes("Reviewer · Long free-text title about the work"), "the accessible text still carries the full title");
   assert.ok(label.includes("sender-123456"));
   assert.ok(label.includes("machine-a"));
   assert.equal(summary.getAttribute("title"), label, "the row title text matches the aria text");
-  assert.match(container.querySelector(".mailbox-event-body")?.textContent ?? "", /sender-123456 · machine-a/);
+  assert.match(container.querySelector(".mailbox-event-body")?.textContent ?? "", /Reviewer · Long free-text title about the work · sender-123456 · machine-a/, "the expanded metadata carries the role and full title with the id and machine");
 });
 
 test("categories have compact tags and attention categories are distinct", async () => {

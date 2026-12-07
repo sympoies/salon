@@ -18,7 +18,8 @@ function mailboxPreview(body: string): string {
   return nodes.map(text).join(" ").replace(/\s+/g, " ").trim();
 }
 
-export interface SenderIdentity { readonly display: string; readonly accessible: string }
+/** `details` carries the role and full title into the expanded metadata when an identity replaces the title in the row. */
+export interface SenderIdentity { readonly display: string; readonly accessible: string; readonly details?: string }
 
 /** A boxless row for the agent reading or acknowledging a mailbox message; the body is peer text, shown as Markdown only. */
 export function MailboxEventRow({ event, body, time, resolveSenderTitle }: { readonly event: MailboxEvent; readonly body: string; readonly time: ReactNode; readonly resolveSenderTitle: (machine: string, id: string) => SenderIdentity | undefined }) {
@@ -41,7 +42,7 @@ export function MailboxEventRow({ event, body, time, resolveSenderTitle }: { rea
         {time}
       </summary>
       <div className="mailbox-event-body">
-        <div className="mailbox-event-metadata">{id} · {sender.machine}</div>
+        <div className="mailbox-event-metadata">{identity?.details ? `${identity.details} · ` : ""}{id} · {sender.machine}</div>
         {/* A body that began with a notice marker arrives behind one LF; it is shown as plain text, never as a nested notice. */}
         {event.body_prefix === "lf" ? <pre className="mailbox-event-plain">{body.startsWith("\n") ? body.slice(1) : body}</pre>
           : body.trim() ? <MessageMarkdown text={body} /> : <p>Message body unavailable</p>}
