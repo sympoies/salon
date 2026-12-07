@@ -219,19 +219,21 @@ checked-in SDK version is `0.1.128`. The publisher creates a GitHub prerelease w
 ### Changes in SDK 0.1.128
 
 This release keeps reasoning-summary text parts in conversation history
-(pull #919, closes #914): the UI collapses them into one "Thinking" row
-instead of a reply bubble, the edge projects only parts with presentation
-"summary", and the shared normalizer caps parts at 256 per message and
-64 KiB in total, falling back to the message text when the answer is
-truncated.
+(pull #919, closes #914): the edge keeps assistant text parts and passes
+the summary presentation through; the UI renders each summary part as a
+collapsed "Thinking" row instead of a reply bubble; the shared normalizer
+caps parts at 256 per message and 64 KiB in total, and the UI recovers a
+truncated answer's tail from the message text.
 
 The terminal context-command guard is narrowed (pull #924, refs #922): a
 complete non-context command chosen from the slash menu (`/model`,
 `/status`, `/effort`) is no longer refused, an uncertain draft can offer
 "Send anyway" to release one Enter, and a known context command can offer
-an optional New session action. The new `TerminalPane` props
-`onNewSession` and `onSendAnyway` are optional; hosts that do not wire
-them keep the current guard without the new actions.
+an optional New session action. The new `TerminalPane` prop `onNewSession`
+is optional and gates the New session action. The Send anyway action is
+part of the pane and is offered for an uncertain draft in every host;
+`onSendAnyway` is an optional callback that reports the release. The
+narrowed guard applies to every host.
 
 ### Changes in SDK 0.1.127
 
