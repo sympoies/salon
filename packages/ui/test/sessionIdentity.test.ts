@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { afterEach, test } from "node:test";
-import { formatSessionIdentity, normalizeSessionIdentity, type VisibleSessionIdentity } from "../src/sessionIdentity.ts";
+import { formatSessionIdentity, normalizeSessionIdentity, type SessionIdentity, type VisibleSessionIdentity } from "../src/sessionIdentity.ts";
 import { createUiSsrHarness } from "./support/ssr.ts";
 
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -69,6 +69,31 @@ test("normalizeSessionIdentity trims name and scope and rejects a blank name", (
   assert.deepEqual(normalizeSessionIdentity({ name: "lead" }), { name: "lead" });
   assert.equal(normalizeSessionIdentity({ name: "   " }), undefined);
   assert.equal(normalizeSessionIdentity({ name: "" }), undefined);
+});
+
+test("normalizeSessionIdentity treats malformed records as no identity", () => {
+  assert.equal(normalizeSessionIdentity({} as SessionIdentity), undefined);
+  assert.equal(normalizeSessionIdentity({ name: null } as unknown as SessionIdentity), undefined);
+  assert.equal(normalizeSessionIdentity({ name: 7 } as unknown as SessionIdentity), undefined);
+  assert.equal(normalizeSessionIdentity("lead" as unknown as SessionIdentity), undefined);
+  // A non-string scope counts as absent, not as a rejected identity.
+  assert.deepEqual(normalizeSessionIdentity({ name: "lead", scope: 7 } as unknown as SessionIdentity), { name: "lead" });
+});
+
+test("normalizeSessionIdentity collapses inner whitespace runs, including the no-break space", () => {
+  assert.deepEqual(normalizeSessionIdentity({ name: "  Alice   Bob " }), { name: "Alice Bob" });
+  assert.deepEqual(normalizeSessionIdentity({ name: "Alice\u00a0Bob", scope: " web\u00a0 ops " }), { name: "Alice Bob", scope: "web ops" });
+});
+
+test("names that differ only by inner whitespace or a no-break space collide", () => {
+  const identities = [
+    visible("aaaa1111-2222-3333-4444-555555555555", "Alice  Bob"),
+    visible("bbbb2222-3333-4444-5555-666666666666", "Alice Bob"),
+    visible("cccc3333-4444-5555-6666-777777777777", "Alice\u00a0Bob"),
+  ];
+  assert.equal(formatSessionIdentity(identities[0]!, identities), "Alice Bob · aaaa1111");
+  assert.equal(formatSessionIdentity(identities[1]!, identities), "Alice Bob · bbbb2222");
+  assert.equal(formatSessionIdentity(identities[2]!, identities), "Alice Bob · cccc3333");
 });
 
 test("the resolver shows the identity label and keeps the full title accessible", async () => {
@@ -141,6 +166,21 @@ test("a blank identity name falls back to the previous rendering", async () => {
   // Without a role, the title-only rendering also survives.
   const withoutRole = createSenderLabelResolver(sessions);
   assert.deepEqual(withoutRole("machine-a", "aaaa1111-2222-3333-4444-555555555555"), { display: "First session", accessible: "First session" });
+});
+
+test("one malformed identity record does not break the other rows", async () => {
+  const ssr = createUiSsrHarness();
+  cleanups.push(() => ssr.close());
+  const { createSenderLabelResolver } = await ssr.loadModule<typeof import("../src/HistoryConversation.tsx")>("/src/HistoryConversation.tsx");
+  const sessions = [
+    { id: "bad-123456", machine: "machine-a", agent: "sample", title: "Bad record title", identity: { name: 7 } as unknown as SessionIdentity },
+    { id: "good-123456", machine: "machine-a", agent: "sample", title: "Good record title", identity: { name: "lead" } },
+  ];
+  const resolve = createSenderLabelResolver(sessions, () => "Reviewer");
+  // The malformed record falls back to the previous rendering instead of throwing.
+  assert.deepEqual(resolve("machine-a", "bad-123456"), { display: "Reviewer · Bad record title", accessible: "Reviewer" });
+  // The healthy row keeps its identity label despite the malformed sibling record.
+  assert.deepEqual(resolve("machine-a", "good-123456"), { display: "lead", accessible: "lead (Reviewer · Good record title)", details: "Reviewer · Good record title" });
 });
 
 test("the resolver trims identity fields and treats a blank scope as absent", async () => {
