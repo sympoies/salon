@@ -108,7 +108,7 @@ The [source manifest](core-source-manifest.json) records baseline hashes and fin
 retained local adaptations across package metadata, owner command entrypoints, and existing
 license/comment/EOF adjustments. It records implementation input/final hashes for the image-toolbar
 files and preserves the original reviewed snapshot and completed downstream distribution-test
-transfer. The three package metadata adaptation hashes reflect the final 0.1.127 versions.
+transfer. The three package metadata adaptation hashes reflect the final 0.1.128 versions.
 The manifest also retains the upstream hashes and historical/input identities.
 
 No upstream Git history, private composition or environment files are imported.
@@ -214,7 +214,26 @@ continues to expire after ten minutes, as do windows without the opt-in.
 ## Publish and consume the public SDK
 
 Publication is reserved for the authorized publisher after designated review and merge. The
-checked-in SDK version is `0.1.127`. The publisher creates a GitHub prerelease with `latest=false`.
+checked-in SDK version is `0.1.128`. The publisher creates a GitHub prerelease with `latest=false`.
+
+### Changes in SDK 0.1.128
+
+This release keeps reasoning-summary text parts in conversation history
+(pull #919, closes #914): the edge keeps assistant text parts and passes
+the summary presentation through; the UI renders each summary part as a
+collapsed "Thinking" row instead of a reply bubble; the shared normalizer
+caps parts at 256 per message and 64 KiB in total, and the UI recovers a
+truncated answer's tail from the message text.
+
+The terminal context-command guard is narrowed (pull #924, refs #922): a
+complete non-context command chosen from the slash menu (`/model`,
+`/status`, `/effort`) is no longer refused, an uncertain draft can offer
+"Send anyway" to release one Enter, and a known context command can offer
+an optional New session action. The new `TerminalPane` prop `onNewSession`
+is optional and gates the New session action. The Send anyway action is
+part of the pane and is offered for an uncertain draft in every host;
+`onSendAnyway` is an optional callback that reports the release. The
+narrowed guard applies to every host.
 
 ### Changes in SDK 0.1.127
 
