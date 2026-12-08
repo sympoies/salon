@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
@@ -135,6 +135,10 @@ function listTestFiles(): string[] {
 // scanned; they only contribute helper names.
 function listSupportFiles(): string[] {
   const supportDir = join(TEST_DIR, "support");
+  // This guard is also copied into throwaway fixture trees that have no
+  // ./support directory (see the uiTestScript tests); a missing directory
+  // simply means no support helpers contribute names.
+  if (!existsSync(supportDir)) return [];
   return readdirSync(supportDir, { recursive: true })
     .map((entry) => String(entry))
     .filter((name) => name.endsWith(".ts") && !name.endsWith(".d.ts"))
