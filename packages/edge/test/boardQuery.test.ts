@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { mkdtempSync, rmSync } from "node:fs";
-import type { Server } from "node:http";
+import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -453,6 +453,75 @@ test("the relay route authenticates relay credentials and returns the raw view",
     assert.equal(((await missingSource.json()) as any).error.code, "board-query-invalid");
   } finally {
     await f.cleanup();
+  }
+});
+
+// A clear keeps the incarnation but changes the conversation; an in-place
+// account switch then starts a new incarnation on that conversation. The
+// grant still names the pre-clear conversation, so only the daemon's
+// continuity chain proves the caller is the same session.
+const SWITCHED_SESSION = {
+  id: "a-live", status: "running", session_incarnation: "a-live-switched",
+  provider_resume: { provider: "claude", session_id: "conversation-b" },
+  provider_continuity: { schema_version: "agent-session.provider-continuity.v1", provider: "claude", links: [
+    { kind: "clear", from_incarnation: "a-live-inc", to_incarnation: "a-live-inc", from_conversation: "conversation-a", to_conversation: "conversation-b", at_epoch: 1 },
+    { kind: "resume", from_incarnation: "a-live-inc", to_incarnation: "a-live-switched", from_conversation: "conversation-b", to_conversation: "conversation-b", at_epoch: 2 },
+  ] },
+};
+
+test("the relay route advances a grant through the caller's proven continuity", async () => {
+  const dir = join(tempRoot, `case-${++counter}`);
+  const accessDb = join(dir, "access.sqlite");
+  const boardDb = join(dir, "board.sqlite");
+  let sessions: Array<Record<string, unknown>> = [SWITCHED_SESSION];
+  const daemon = createServer((req, res) => {
+    assert.equal(req.url, "/sessions");
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ ok: true, data: { coordination: { remote_messaging_supported: true }, sessions } }));
+  });
+  const { base: daemonBase } = await listenOnLoopback(daemon);
+  const access = new AccessStore(accessDb);
+  access.claimSession({ principalId: "tess", machine: "host-a", sessionId: "a-live", incarnation: "a-live-inc", provider: "claude", providerSessionId: "conversation-a" });
+  access.close();
+  const store = new BoardStore(boardDb);
+  store.applySnapshot("host-a", [row("host-a", "a-live", { session_incarnation: "a-live-switched" })], true, NOW - 10_000);
+  store.close();
+  const edge = createEdgeServer(makeEdgeConfig({
+    openAccess: false, multiUser: true, accessDbPath: accessDb,
+    principals: [{ id: "tess", token: "browser-tess", machines: ["host-a"], permissions: [] }],
+    machines: [{ name: "host-a", url: daemonBase, token: "a-operator" }],
+    coordinationRelays: [{ machine: "host-a", token: "host-a-relay-token", ingress_token: "host-a-ingress-token" }],
+    board: { dbPath: boardDb, retention: "3d" },
+  }), { board: { autoStart: false, now: () => NOW } });
+  const { base } = await listenOnLoopback(edge);
+  const read = async (incarnation: string) => {
+    const response = await fetch(`${base}/api/coordination/board/v1?source_session_id=a-live&source_incarnation=${incarnation}`,
+      { headers: { authorization: "Bearer host-a-relay-token" } });
+    return { status: response.status, body: await response.json() as any };
+  };
+  const grant = () => {
+    const reader = new AccessStore(accessDb);
+    try { return reader.sessionGrant("host-a", "a-live"); } finally { reader.close(); }
+  };
+  try {
+    const switched = await read("a-live-switched");
+    assert.equal(switched.status, 200);
+    assert.deepEqual(keys(switched.body as View), ["host-a/a-live"]);
+    assert.equal(grant()?.incarnation, "a-live-switched");
+    assert.equal(grant()?.providerSessionId, "conversation-b");
+
+    // Another conversation without a chain from the granted one stays refused.
+    sessions = [{ ...SWITCHED_SESSION, session_incarnation: "a-live-other",
+      provider_resume: { provider: "claude", session_id: "conversation-c" }, provider_continuity: undefined }];
+    const unproven = await read("a-live-other");
+    assert.equal(unproven.status, 409);
+    assert.equal(unproven.body.error.code, "session-incarnation-conflict");
+    assert.match(unproven.body.error.message, /board read, mailbox send or session refresh advances it .*import-owner --repair-session/);
+    assert.ok(Buffer.byteLength(unproven.body.error.message, "utf8") <= 256);
+    assert.equal(grant()?.incarnation, "a-live-switched");
+  } finally {
+    await Promise.all([edge, daemon].map(server => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); })));
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

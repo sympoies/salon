@@ -419,6 +419,45 @@ test("a restarted runtime is automatically restored only with its exact owned pr
   }
 });
 
+test("a switched runtime after an untracked clear stays visible through proven continuity", async () => {
+  // The clear changed the conversation without a new incarnation, so the
+  // grant kept the pre-clear conversation; the in-place switch then started
+  // a new incarnation on the cleared conversation.
+  const session = {
+    id: "switched-after-clear", agent: "claude", status: "running",
+    session_incarnation: "switched-new",
+    runtime_started_at: "2026-09-22T00:00:00Z",
+    provider_resume: { provider: "claude", session_id: "cleared-conversation" },
+    provider_continuity: { schema_version: "agent-session.provider-continuity.v1", provider: "claude", links: [
+      { kind: "clear", from_incarnation: "switched-old", to_incarnation: "switched-old", from_conversation: "first-conversation", to_conversation: "cleared-conversation", at_epoch: 1 },
+      { kind: "resume", from_incarnation: "switched-old", to_incarnation: "switched-new", from_conversation: "cleared-conversation", to_conversation: "cleared-conversation", at_epoch: 2 },
+    ] },
+  };
+  daemonSessions.push(session);
+  const access = new AccessStore(statePath);
+  access.claimSession({
+    principalId: "owner", machine: "hub", sessionId: session.id,
+    incarnation: "switched-old", provider: "claude", providerSessionId: "first-conversation",
+    runtimeStartedAt: "2026-09-21T00:00:00Z",
+  });
+  access.claimProvider("owner", "hub", "claude", "first-conversation");
+  access.close();
+  try {
+    const body = await (await api("/api/sessions?machines=hub", "owner-token")).json() as any;
+    const listed = body.data.sessions.find((entry: any) => entry.id === session.id);
+    assert.ok(listed);
+    assert.equal(Object.hasOwn(listed, "provider_continuity"), false);
+    const after = new AccessStore(statePath);
+    assert.equal(after.ownsSession("owner", "hub", session.id, "switched-new"), true);
+    assert.equal(after.sessionGrant("hub", session.id)?.providerSessionId, "cleared-conversation");
+    after.close();
+    const viewer = await (await api("/api/sessions?machines=hub", "viewer-token")).json() as any;
+    assert.equal(viewer.data.sessions.some((entry: any) => entry.id === session.id), false);
+  } finally {
+    daemonSessions.splice(daemonSessions.indexOf(session), 1);
+  }
+});
+
 test("an existing exact grant learns its provider before a later runtime replacement", async () => {
   const session = {
     id: "legacy-bound-later", agent: "codex", status: "running",
