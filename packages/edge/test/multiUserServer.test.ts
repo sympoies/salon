@@ -419,6 +419,94 @@ test("a restarted runtime is automatically restored only with its exact owned pr
   }
 });
 
+test("a switched runtime after an untracked clear stays visible through proven continuity", async () => {
+  // The clear changed the conversation without a new incarnation, so the
+  // grant kept the pre-clear conversation; the in-place switch then started
+  // a new incarnation on the cleared conversation.
+  const session = {
+    id: "switched-after-clear", agent: "claude", status: "running",
+    session_incarnation: "switched-new",
+    runtime_started_at: "2026-09-22T00:00:00Z",
+    provider_resume: { provider: "claude", session_id: "cleared-conversation" },
+    provider_continuity: { schema_version: "agent-session.provider-continuity.v1", provider: "claude", links: [
+      { kind: "clear", from_incarnation: "switched-old", to_incarnation: "switched-old", from_conversation: "first-conversation", to_conversation: "cleared-conversation", at_epoch: 1 },
+      { kind: "resume", from_incarnation: "switched-old", to_incarnation: "switched-new", from_conversation: "cleared-conversation", to_conversation: "cleared-conversation", at_epoch: 2 },
+    ] },
+  };
+  daemonSessions.push(session);
+  const access = new AccessStore(statePath);
+  access.claimSession({
+    principalId: "owner", machine: "hub", sessionId: session.id,
+    incarnation: "switched-old", provider: "claude", providerSessionId: "first-conversation",
+    runtimeStartedAt: "2026-09-21T00:00:00Z",
+  });
+  access.claimProvider("owner", "hub", "claude", "first-conversation");
+  access.close();
+  const grant = () => {
+    const reader = new AccessStore(statePath);
+    try { return reader.sessionGrant("hub", session.id); } finally { reader.close(); }
+  };
+  try {
+    // Another principal's list neither shows the session nor advances its grant.
+    const viewer = await (await api("/api/sessions?machines=hub", "viewer-token")).json() as any;
+    assert.equal(viewer.data.sessions.some((entry: any) => entry.id === session.id), false);
+    assert.equal(grant()?.incarnation, "switched-old");
+    assert.equal(grant()?.providerSessionId, "first-conversation");
+
+    const body = await (await api("/api/sessions?machines=hub", "owner-token")).json() as any;
+    const listed = body.data.sessions.find((entry: any) => entry.id === session.id);
+    assert.ok(listed);
+    assert.equal(Object.hasOwn(listed, "provider_continuity"), false);
+    assert.equal(grant()?.incarnation, "switched-new");
+    assert.equal(grant()?.providerSessionId, "cleared-conversation");
+  } finally {
+    daemonSessions.splice(daemonSessions.indexOf(session), 1);
+  }
+});
+
+test("a switched runtime without continuity from the granted conversation stays hidden", async () => {
+  const resumed = (from: string) => ({ kind: "resume", from_incarnation: "unproven-old", to_incarnation: "unproven-new",
+    from_conversation: from, to_conversation: from, at_epoch: 2 });
+  const cases = [
+    // The chain starts from a conversation the grant never held.
+    { id: "unproven-start", links: [
+      { kind: "clear", from_incarnation: "unproven-old", to_incarnation: "unproven-old", from_conversation: "other-conversation", to_conversation: "cleared-conversation", at_epoch: 1 },
+      resumed("cleared-conversation"),
+    ] },
+    { id: "unproven-empty", links: [] },
+  ];
+  const sessions = cases.map(({ id, links }) => ({
+    id, agent: "claude", status: "running",
+    session_incarnation: "unproven-new",
+    runtime_started_at: "2026-09-22T00:00:00Z",
+    provider_resume: { provider: "claude", session_id: "cleared-conversation" },
+    provider_continuity: { schema_version: "agent-session.provider-continuity.v1", provider: "claude", links },
+  }));
+  daemonSessions.push(...sessions);
+  const access = new AccessStore(statePath);
+  for (const session of sessions) {
+    access.claimSession({
+      principalId: "owner", machine: "hub", sessionId: session.id,
+      incarnation: "unproven-old", provider: "claude", providerSessionId: "first-conversation",
+      runtimeStartedAt: "2026-09-21T00:00:00Z",
+    });
+  }
+  access.close();
+  try {
+    const body = await (await api("/api/sessions?machines=hub", "owner-token")).json() as any;
+    const after = new AccessStore(statePath);
+    try {
+      for (const session of sessions) {
+        assert.equal(body.data.sessions.some((entry: any) => entry.id === session.id), false, session.id);
+        assert.equal(after.sessionGrant("hub", session.id)?.incarnation, "unproven-old", session.id);
+        assert.equal(after.sessionGrant("hub", session.id)?.providerSessionId, "first-conversation", session.id);
+      }
+    } finally { after.close(); }
+  } finally {
+    for (const session of sessions) daemonSessions.splice(daemonSessions.indexOf(session), 1);
+  }
+});
+
 test("an existing exact grant learns its provider before a later runtime replacement", async () => {
   const session = {
     id: "legacy-bound-later", agent: "codex", status: "running",

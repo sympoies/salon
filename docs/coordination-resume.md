@@ -139,8 +139,13 @@ lifecycle operations on the same managed session supply this evidence.
 
 When a valid chain connects the existing grant's incarnation and conversation
 to the current snapshot, the relay atomically advances both values for the same
-owner and selectors. Missing, malformed, inconsistent, or stale evidence is
-ignored and the existing refusal and recovery procedure still apply.
+owner and selectors. Mailbox routes, peer discovery and the relay board read
+(`GET /api/coordination/board/v1`) check the caller's own machine snapshot, and
+the owner's session list checks the listed snapshot, so a clear followed by an
+in-place runtime replacement recovers on the next of these reads. The session
+list never returns `provider_continuity`. Missing, malformed, inconsistent, or
+stale evidence is ignored and the existing refusal and recovery procedure still
+apply.
 
 Peer discovery (`GET /api/coordination/peers/v1`) returns authorized current identities in
 `peers` and a separate `excluded` array. A running recipient whose incarnation changed and

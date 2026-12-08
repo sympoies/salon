@@ -272,6 +272,15 @@ export async function machineAdvertisesAgentLaunchProfile(
   ));
 }
 
+// The daemon's provider continuity for a listed session. It proves ownership
+// advancement after a runtime replacement but is not part of the public
+// projection, so it travels beside the projected object and never reaches a
+// response.
+const listedContinuity = new WeakMap<Record<string, unknown>, unknown>();
+export function listedProviderContinuity(session: Record<string, unknown>): unknown {
+  return listedContinuity.get(session);
+}
+
 // Fan list out to every configured machine, tag each session with its machine,
 // and never let one machine being down fail the whole view (Task 3.1: keep the
 // multi-machine shape from the start).
@@ -329,12 +338,14 @@ export async function aggregateSessions(
               ? normalizeResumeBlockedReason(session.resume_blocked_reason)
               : undefined;
             delete session.resume_blocked_reason;
-            return {
+            const listed = {
               ...session,
               ...(resumeBlockedReason ? { resume_blocked_reason: resumeBlockedReason } : {}),
               machine: m.name,
               ...(observation ? { activity_observed_at: observation } : {}),
             };
+            if (s.provider_continuity !== undefined) listedContinuity.set(listed, s.provider_continuity);
+            return listed;
           }),
         };
       } catch (err) {

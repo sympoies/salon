@@ -263,7 +263,9 @@ function peerDiagnostics(snapshot: Snapshot, session: Record<string, unknown>) {
     ...(code ? { startup_failure_code: code } : {}) };
 }
 const OWNERSHIP_RECOVERY = "refresh sessions; if the conflict persists, ask the maintainer to recover session ownership with scoped import-owner --repair-session";
-function continuityConversation(session: Record<string, unknown>, provider: string, incarnation: string, conversation: string): string | null {
+// Kept within the 256 bytes a daemon forwards from an aggregator refusal.
+const CONTINUITY_RECOVERY = "a board read, mailbox send or session refresh advances it once the machine reports provider continuity; otherwise ask the maintainer to recover session ownership with scoped import-owner --repair-session";
+export function continuityConversation(session: Record<string, unknown>, provider: string, incarnation: string, conversation: string): string | null {
   const continuity = object(session.provider_continuity);
   const links = continuity?.links;
   if (continuity?.schema_version !== "agent-session.provider-continuity.v1" || continuity.provider !== provider
@@ -315,7 +317,7 @@ function grant(store: AccessStore, target: Identity, state?: Snapshot): string {
       : nextConversation && store.advanceSessionContinuity(grant.principalId, target.machine, target.session_id,
         grant.incarnation, grant.providerSessionId!, target.session_incarnation, nextConversation);
     if (!advanced) {
-      return fail(409, "session-incarnation-conflict", `session continuity is unproven; ${OWNERSHIP_RECOVERY}`);
+      return fail(409, "session-incarnation-conflict", `session continuity is unproven; ${CONTINUITY_RECOVERY}`);
     }
   }
   return grant.principalId;
@@ -1068,7 +1070,12 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
       }
       const caller = identity({ machine: relay.machine, session_id: url.searchParams.get("source_session_id"), session_incarnation: url.searchParams.get("source_incarnation") });
       if (!caller) return fail(400, "board-query-invalid", "source identity required");
-      const principal = principalFor(config, store, caller);
+      // A grant for another incarnation can only advance from the caller's
+      // own machine snapshot, as for the mailbox routes; an exact grant needs
+      // no daemon round trip.
+      const principal = store.sessionGrant(caller.machine, caller.session_id)?.incarnation === caller.session_incarnation
+        ? principalFor(config, store, caller)
+        : (await ownedRelaySender(config, store, caller, source)).principal;
       let view: unknown;
       try { view = decorateBoard(principal, boardViewForRequest(board, config, store, principal, url.searchParams, ["source_session_id", "source_incarnation"], false, disabledMachines(principal))); }
       catch (error) { if (error instanceof BoardQueryError) return fail(error.status, error.code, error.message); throw error; }
