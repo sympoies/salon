@@ -3,12 +3,18 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import type { CallExpression, Expression, Node, SourceFile } from "typescript/unstable/ast";
+import type { CallExpression, Expression, Node, PropertyName, SourceFile, TypeNode } from "typescript/unstable/ast";
 import {
+  isArrowFunction,
   isCallExpression,
+  isFunctionDeclaration,
+  isFunctionExpression,
   isIdentifier,
+  isMethodDeclaration,
   isPropertyAccessExpression,
+  isPropertyAssignment,
   isSpreadElement,
+  isStringLiteral,
   isVariableDeclaration,
 } from "typescript/unstable/ast/is";
 import { createVirtualFileSystem } from "typescript/unstable/fs";
@@ -51,10 +57,12 @@ import { API } from "typescript/unstable/sync";
 // loudly if a future minor moves/renames a subpath or changes an AST accessor, so
 // a silent detector break cannot slip through.
 //
-// Known residual gaps (intentionally not flagged; see the PR write-up):
-//   - a DOM node returned from a locally-defined helper function, e.g.
-//     `assert.equal(getNode(), null)`, where the node type is not visible at the
-//     call site.
+// Known residual gap (intentionally not flagged; see the PR write-up):
+//   - a DOM node returned from a helper function that carries NO DOM return-type
+//     annotation, e.g. `assert.equal(getNode(), null)` where `function getNode()`
+//     has no `: Element`-style annotation. Helpers annotated with a DOM
+//     node/collection return type ARE detected — locally defined and in
+//     ./support — so keep new element-returning helpers annotated.
 
 const TEST_DIR = fileURLToPath(new URL(".", import.meta.url));
 
@@ -99,6 +107,13 @@ const DOM_NODE_PROPERTIES = new Set([
   "lastChild",
 ]);
 
+// A return-type annotation naming a DOM node or live collection. A function
+// whose annotation matches is treated as element-returning, so a bare
+// `assert.equal(helper(...), null/undefined)` is flagged even though the node
+// type is not visible at the call site. The `\b` anchors keep compound
+// identifiers (e.g. `ElementLike`, `HTMLElementTagNameMap`) from matching.
+const DOM_RETURN_ANNOTATION = /\b(HTML[A-Za-z]*Element|Element|NodeList|HTMLCollection|Node)\b/;
+
 interface Violation {
   readonly file: string;
   readonly line: number;
@@ -110,6 +125,20 @@ function listTestFiles(): string[] {
     .map((entry) => String(entry))
     .filter((name) => name.endsWith(".test.ts") && !name.endsWith(SELF))
     .map((name) => join(TEST_DIR, name))
+    .sort();
+}
+
+// The shared ./support helpers are parsed too, for annotated element-returning
+// names: a test file that compares a support helper's result bare (e.g.
+// `assert.equal(replyMenuItem("Dismiss reply"), undefined)`) has the same
+// hazard shape as a local one. Support files are never themselves violation-
+// scanned; they only contribute helper names.
+function listSupportFiles(): string[] {
+  const supportDir = join(TEST_DIR, "support");
+  return readdirSync(supportDir, { recursive: true })
+    .map((entry) => String(entry))
+    .filter((name) => name.endsWith(".ts") && !name.endsWith(".d.ts"))
+    .map((name) => join(supportDir, name))
     .sort();
 }
 
@@ -129,13 +158,26 @@ function isComparisonAssert(call: CallExpression): boolean {
   return leftmostIdentifier(callee.expression) === "assert";
 }
 
-// A raw, un-projected DOM-node expression: a DOM lookup call or a DOM-node
-// property access. Projected forms (`x.querySelector(s)?.dataset.k ?? null`,
+// A raw, un-projected DOM-node expression: a DOM lookup call, a call to an
+// element-returning helper, or a DOM-node property access. Projected forms
+// (`x.querySelector(s)?.dataset.k ?? null`, `helper()?.tagName`,
 // `x.contains(node)`, `x.activeElement?.id`) resolve to a different outer node
 // and are not flagged.
-function isRawDomNode(node: Expression, rawNodeVars: ReadonlySet<string>): boolean {
+function isRawDomNode(
+  node: Expression,
+  rawNodeVars: ReadonlySet<string>,
+  elementHelpers: ReadonlySet<string>,
+): boolean {
   if (isCallExpression(node) && isPropertyAccessExpression(node.expression)) {
     if (DOM_LOOKUP_METHODS.has(node.expression.name.text)) return true;
+    // e.g. `h.button()` where the harness object's `button` member is annotated
+    // to return an element.
+    if (elementHelpers.has(node.expression.name.text)) return true;
+  }
+  if (isCallExpression(node) && isIdentifier(node.expression)) {
+    // e.g. `timeOf("x")` / `menuItem(h, "x")` / `replyMenuItem("x")` — a local
+    // or ./support helper annotated to return an element.
+    if (elementHelpers.has(node.expression.text)) return true;
   }
   if (isPropertyAccessExpression(node) && DOM_NODE_PROPERTIES.has(node.name.text)) {
     return true;
@@ -147,15 +189,16 @@ function isRawDomNode(node: Expression, rawNodeVars: ReadonlySet<string>): boole
 }
 
 // Collect local `const`/`let` names whose initializer is a raw, un-projected DOM
-// node, so a later bare comparison against that variable is still caught.
-function collectRawNodeVars(source: SourceFile): Set<string> {
+// node (or an element-returning helper call), so a later bare comparison against
+// that variable is still caught.
+function collectRawNodeVars(source: SourceFile, elementHelpers: ReadonlySet<string>): Set<string> {
   const names = new Set<string>();
   const visit = (node: Node): void => {
     if (
       isVariableDeclaration(node) &&
       isIdentifier(node.name) &&
       node.initializer !== undefined &&
-      isRawDomNode(node.initializer, names)
+      isRawDomNode(node.initializer, names, elementHelpers)
     ) {
       names.add(node.name.text);
     }
@@ -165,15 +208,60 @@ function collectRawNodeVars(source: SourceFile): Set<string> {
   return names;
 }
 
-function findViolations(file: string, source: SourceFile): Violation[] {
-  const rawNodeVars = collectRawNodeVars(source);
+// Collect names of element-returning helpers: function declarations, method
+// declarations and function-valued `const`/object-literal members whose return-
+// type annotation names a DOM node or live collection. A call to such a name
+// yields a raw DOM node at the call site, so a bare comparison against it is
+// the same hazard shape as comparing a `querySelector` result.
+function collectElementReturningNames(source: SourceFile): Set<string> {
+  const names = new Set<string>();
+  const annotate = (typeNode: TypeNode | undefined, owner: string | null): void => {
+    if (typeNode === undefined || owner === null) return;
+    if (DOM_RETURN_ANNOTATION.test(typeNode.getText(source))) names.add(owner);
+  };
+  const memberName = (name: PropertyName): string | null => {
+    if (isIdentifier(name) || isStringLiteral(name)) return name.text;
+    return null;
+  };
+  const visit = (node: Node): void => {
+    if (isFunctionDeclaration(node)) {
+      annotate(node.type, node.name === undefined ? null : node.name.text);
+    } else if (isMethodDeclaration(node)) {
+      annotate(node.type, memberName(node.name));
+    }
+    if (isVariableDeclaration(node) || isPropertyAssignment(node)) {
+      const initializer = node.initializer;
+      if (
+        initializer !== undefined &&
+        (isArrowFunction(initializer) || isFunctionExpression(initializer))
+      ) {
+        const owner = isVariableDeclaration(node)
+          ? (isIdentifier(node.name) ? node.name.text : null)
+          : memberName(node.name);
+        annotate(initializer.type, owner);
+      }
+    }
+    node.forEachChild(visit);
+  };
+  source.forEachChild(visit);
+  return names;
+}
+
+function findViolations(
+  file: string,
+  source: SourceFile,
+  supportHelpers: ReadonlySet<string>,
+): Violation[] {
+  const elementHelpers = new Set(collectElementReturningNames(source));
+  for (const name of supportHelpers) elementHelpers.add(name);
+  const rawNodeVars = collectRawNodeVars(source, elementHelpers);
   const violations: Violation[] = [];
   const visit = (node: Node): void => {
     if (isCallExpression(node) && isComparisonAssert(node)) {
       const operands = node.arguments.filter((arg) => !isSpreadElement(arg)) as Expression[];
       // The 3rd `node:assert` argument is a message string, never an operand.
       for (const operand of operands.slice(0, 2)) {
-        if (isRawDomNode(operand, rawNodeVars)) {
+        if (isRawDomNode(operand, rawNodeVars, elementHelpers)) {
           const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
           const snippet = node.getText(source).replace(/\s+/g, " ").slice(0, 120);
           violations.push({ file, line: line + 1, snippet });
@@ -247,14 +335,28 @@ function parseSources(entries: ReadonlyArray<{ id: string; text: string }>): Par
 }
 
 test("no UI test passes a raw Happy DOM object to a node:assert comparison", () => {
-  const files = listTestFiles();
-  assert.ok(files.length > 0, "expected to find UI test files to scan");
+  const testFiles = listTestFiles();
+  assert.ok(testFiles.length > 0, "expected to find UI test files to scan");
+  const supportFiles = listSupportFiles();
 
-  const { sources, close } = parseSources(files.map((file) => ({ id: file, text: readFileSync(file, "utf8") })));
+  const { sources, close } = parseSources([
+    ...testFiles.map((file) => ({ id: file, text: readFileSync(file, "utf8") })),
+    ...supportFiles.map((file) => ({ id: file, text: readFileSync(file, "utf8") })),
+  ]);
   const violations: Violation[] = [];
+  const supportHelpers = new Set<string>();
   try {
-    for (const [file, source] of sources) {
-      violations.push(...findViolations(file, source));
+    // Support files contribute annotated element-returning names only; the
+    // violation scan itself keeps its existing test-file scope.
+    for (const file of supportFiles) {
+      const source = sources.get(file);
+      assert.ok(source, `expected the scan project to parse ${file}`);
+      for (const name of collectElementReturningNames(source)) supportHelpers.add(name);
+    }
+    for (const file of testFiles) {
+      const source = sources.get(file);
+      assert.ok(source, `expected the scan project to parse ${file}`);
+      violations.push(...findViolations(file, source, supportHelpers));
     }
   } finally {
     close();
@@ -268,7 +370,7 @@ test("no UI test passes a raw Happy DOM object to a node:assert comparison", () 
     0,
     `Found ${violations.length} hazardous assertion(s) that pass a raw DOM node to node:assert.\n` +
       `On failure Node serializes the Happy DOM object graph and can OOM the host.\n` +
-      `Use assertNoElement / assertActiveElement from ./support/domAssert.ts, or project to a scalar first.\n` +
+      `Use assertNoElement / assertActiveElement / assertNoLookupResult from ./support/domAssert.ts, or project to a scalar first.\n` +
       report,
   );
 });
@@ -280,21 +382,26 @@ test("no UI test passes a raw Happy DOM object to a node:assert comparison", () 
 // pass vacuously and re-open the OOM hazard. This keeps the detector honest across
 // TypeScript upgrades.
 test("domAssertSafety guard still flags raw DOM operands (positive control)", () => {
+  const helper = "function makeRow(root: Element): HTMLElement | null { return root.querySelector('.row'); }";
   const hazard = [
     'import { strict as assert } from "node:assert";',
+    helper,
     "export function hazards(root: Element, el: Element): void {",
     '  assert.equal(root.querySelector(".x"), null);', // raw DOM lookup -> flag
     "  assert.strictEqual(document.activeElement, el);", // raw DOM property -> flag
     '  const found = root.getElementById("z");', // tracked raw-node local...
     "  assert.deepEqual(found, el);", // ...compared bare -> flag
+    "  assert.equal(makeRow(root), null);", // bare element-returning helper call -> flag
     "}",
   ].join("\n");
   const safe = [
     'import { strict as assert } from "node:assert";',
+    helper,
     "export function safe(root: Element): void {",
     '  assert.equal(root.querySelector(".x")?.getAttribute("data-k") ?? null, null);', // projected -> no flag
     '  assert.strictEqual(root.textContent, "hi");', // non-DOM property -> no flag
     '  assert.equal(root.children.length, 0, root.querySelector(".x"));', // raw node is the 3rd (message) arg -> no flag
+    '  assert.equal(makeRow(root)?.tagName, "DIV");', // projected helper result -> no flag
     "}",
   ].join("\n");
 
@@ -303,9 +410,9 @@ test("domAssertSafety guard still flags raw DOM operands (positive control)", ()
     { id: "safe", text: safe },
   ]);
   try {
-    const hazardHits = findViolations("hazard", sources.get("hazard") as SourceFile);
-    const safeHits = findViolations("safe", sources.get("safe") as SourceFile);
-    assert.equal(hazardHits.length, 3, `expected 3 hazards, got ${JSON.stringify(hazardHits)}`);
+    const hazardHits = findViolations("hazard", sources.get("hazard") as SourceFile, new Set());
+    const safeHits = findViolations("safe", sources.get("safe") as SourceFile, new Set());
+    assert.equal(hazardHits.length, 4, `expected 4 hazards, got ${JSON.stringify(hazardHits)}`);
     assert.equal(safeHits.length, 0, `expected 0 safe violations, got ${JSON.stringify(safeHits)}`);
   } finally {
     close();

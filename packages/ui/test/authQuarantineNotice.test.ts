@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client";
 import type { Plugin } from "vite";
 import type { SessionSlotProps } from "../src/SessionSlot.tsx";
 import type { Session } from "../src/types.ts";
+import { assertNoLookupResult } from "./support/domAssert.ts";
 import { makeSession, makeSessionSlotProps } from "./support/fixtures.ts";
 import { createUiSsrHarness } from "./support/ssr.ts";
 
@@ -51,7 +52,7 @@ async function mount(session: () => Session, onReverify: SessionSlotProps["onRev
   await render();
   return {
     container, render,
-    button: () => [...container.querySelectorAll<HTMLButtonElement>("button")].find(node => node.textContent === "Re-verify"),
+    button: (): HTMLButtonElement | undefined => [...container.querySelectorAll<HTMLButtonElement>("button")].find(node => node.textContent === "Re-verify"),
     notice: () => container.querySelector('[data-testid="auth-quarantine"]')?.textContent ?? "",
     async close() { await act(async () => root.unmount()); Object.assign(globalThis, previous); window.close(); },
   };
@@ -88,7 +89,7 @@ test("the notice disappears once the refreshed session carries no quarantining i
     await act(async () => h.button()!.click());
     await h.render();
     assert.equal(h.notice(), "");
-    assert.equal(h.button(), undefined);
+    assertNoLookupResult(h.button());
   } finally { await h.close(); }
 });
 
@@ -100,7 +101,7 @@ for (const [name, session] of [
     const h = await mount(() => session, async () => null, "terminal");
     try {
       assert.match(h.notice(), /authentication quarantine/i);
-      assert.equal(h.button(), undefined);
+      assertNoLookupResult(h.button());
     } finally { await h.close(); }
   });
 }
@@ -112,5 +113,5 @@ test("a session without a quarantining incident shows no notice", async () => {
 
 test("agy does not show an authentication quarantine notice", async () => {
   const h = await mount(() => makeSession({ agent: "agy", ...quarantined }), async () => null, "terminal");
-  try { assert.equal(h.notice(), ""); assert.equal(h.button(), undefined); } finally { await h.close(); }
+  try { assert.equal(h.notice(), ""); assertNoLookupResult(h.button()); } finally { await h.close(); }
 });

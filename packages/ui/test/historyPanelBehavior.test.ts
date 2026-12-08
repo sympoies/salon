@@ -6,7 +6,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { Plugin } from "vite";
 import type { HistoryMessagesResponse, HistorySessionsResponse } from "../src/types.ts";
-import { assertNoElement } from "./support/domAssert.ts";
+import { assertNoElement, assertNoLookupResult } from "./support/domAssert.ts";
 import { uiStyles } from "./support/source.ts";
 import { createUiSsrHarness } from "./support/ssr.ts";
 
@@ -488,13 +488,13 @@ test("HistoryPanel shows each message's local send time", async () => {
     await flush();
   });
 
-  const timeOf = (id: string) =>
+  const timeOf = (id: string): Element | null =>
     mounted.container.querySelector(`[data-history-message-id="${id}"] time`);
   assert.equal(timeOf("earlier")?.textContent, "13:45");
   assert.equal(timeOf("earlier")?.getAttribute("datetime"), "2026-09-01T13:45:36");
   assert.equal(timeOf("today")?.textContent, "09:05", "a message from today shows only its time");
-  assert.equal(timeOf("untimed"), null);
-  assert.equal(timeOf("invalid"), null);
+  assertNoLookupResult(timeOf("untimed"));
+  assertNoLookupResult(timeOf("invalid"));
   assertNoElement(mounted.container, '[data-history-message-id="earlier"] header');
   assert.deepEqual([...mounted.container.querySelectorAll('.history-day-separator')].map(day => day.textContent), ['2026/9/1', 'Today']);
 });

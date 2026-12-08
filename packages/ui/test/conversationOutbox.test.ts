@@ -10,7 +10,7 @@ import type { Plugin } from "vite";
 import type { HistoryMessagesResponse, Session } from "../src/types.ts";
 import { sessionKey } from "../src/layout.ts";
 import type { ConversationReplyDrafts } from "../src/ConversationComposer.tsx";
-import { assertNoElement } from "./support/domAssert.ts";
+import { assertNoElement, assertNoLookupResult } from "./support/domAssert.ts";
 import { makeSession } from "./support/fixtures.ts";
 import { closeReplyMenu, longPressReply, openReplyMenu, replyBubble, replyMenuItem, replyMenuItems } from "./support/replyMenu.ts";
 import { createUiSsrHarness } from "./support/ssr.ts";
@@ -699,7 +699,7 @@ test("#110 a fresh unproven echo is dismissed from its context menu with zero se
     ]);
     assert.equal(h.container.querySelectorAll('button[aria-label="Dismiss reply"]').length, 0, "no standing button");
     await openReplyMenu(h.container, "unsent echo");
-    assert.equal(replyMenuItem("Dismiss reply"), undefined, "an unsent reply has no dismiss action");
+    assertNoLookupResult(replyMenuItem("Dismiss reply"), "an unsent reply has no dismiss action");
     await closeReplyMenu(h.container);
     await openReplyMenu(h.container, "stuck echo");
     assert.equal(replyMenuItem("Dismiss reply")?.textContent, "Dismiss reply");

@@ -4,6 +4,7 @@ import { Window } from "happy-dom";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import type { Plugin } from "vite";
+import { assertNoLookupResult } from "./support/domAssert.ts";
 import { createUiSsrHarness } from "./support/ssr.ts";
 
 declare global { var __agentConsoleDisplayPrincipal: string | undefined; }
@@ -143,7 +144,7 @@ test("a phone hides its single-session count row from Settings, per device and a
   storage.setPrincipalStorageNamespace(null);
   globalThis.__agentConsoleDisplayPrincipal = "viewer-one";
   const shown = () => container.querySelector("[data-phone-focus-counts]")?.getAttribute("data-phone-focus-counts");
-  const toggle = () => container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Single-session count row"]');
+  const toggle = (): HTMLButtonElement | null => container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Single-session count row"]');
   try {
     const { default: App } = await ssr.loadModule<typeof import("../src/App.tsx")>("/src/App.tsx");
     const mount = async () => {
@@ -155,7 +156,7 @@ test("a phone hides its single-session count row from Settings, per device and a
     await mount();
     assert.equal(shown(), "true", "the row is shown by default");
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Open Settings"]')!.click());
-    assert.equal(toggle(), null, "desktop Settings has no phone row switch");
+    assertNoLookupResult(toggle(), "desktop Settings has no phone row switch");
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 412 });
     await act(async () => window.dispatchEvent(new window.Event("resize")));
     assert.ok(toggle(), "phone Settings offers the switch");
