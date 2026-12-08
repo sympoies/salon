@@ -10,7 +10,7 @@ export function ProviderCommandBar({ commands, onCommand, blockedReason }: {
 }) {
   if (commands.length === 0) return null;
   return (
-    <nav className="provider-command-bar" aria-label="Provider commands">
+    <nav className="provider-command-bar" aria-label="Provider command list">
       {commands.map((command) => {
         const reason = blockedReason?.(command) ?? null;
         return (

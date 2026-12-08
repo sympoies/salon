@@ -157,11 +157,9 @@ test("Dashboard renders agent providers as icon badges", () => {
   assert.match(source, /import \{ AgentBadge \} from "\.\/AgentBadge\.tsx";/);
   assert.match(source, /className="agent-retitle-button"/);
   assert.doesNotMatch(badgeButtonBlock, /onPointerDown=/);
-  // The badge stays a plain tap target: no retitle action or label of its own,
-  // and the non-decorative badge names the button through its content.
   assert.doesNotMatch(source, /onRetitle/);
-  assert.match(badgeButtonBlock, /<AgentBadge agent=\{s\.agent\} \/>/);
-  assert.doesNotMatch(badgeButtonBlock, /decorative/);
+  assert.match(badgeButtonBlock, /onClick=\{\(e\) => \{\s*e\.stopPropagation\(\);\s*setCommandBarKey\(commandBarOpen \? null : sessionKey\(s\)\);\s*\}\}/);
+  assert.match(badgeButtonBlock, /<AgentBadge[\s\S]*?agent=\{s\.agent\}[\s\S]*?decorative/);
   assert.match(source, /target\?\.closest\("button,input,textarea,select,a,\[role=dialog\],\[role=tooltip\]"\)/);
   assert.doesNotMatch(source, /<span className=\{`agent \$\{s\.agent\}`\}>\{s\.agent\}<\/span>/);
   assert.match(css, /\.agent-badge \{/);

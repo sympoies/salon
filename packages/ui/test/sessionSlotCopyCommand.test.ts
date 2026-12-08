@@ -44,6 +44,7 @@ function mockTerminalPanePlugin(): Plugin {
             "data-font-size": String(props.fontSize),
             "data-readable-fit": String(props.readableFit),
             "data-machine-reachable": String(props.machineReachable),
+            "data-command-bar-open": String(props.commandBarOpen),
           });
         }
       `;
@@ -343,7 +344,7 @@ test("desktop and phone headers keep identity/actions before ordered harness inf
   }
 });
 
-test("SessionSlot keeps the provider badge as an inert tap target", async () => {
+test("SessionSlot renders the provider badge as the command bar toggle", async () => {
   const SessionSlot = await loadSessionSlot();
   const html = renderSlot(
     SessionSlot,
@@ -357,8 +358,49 @@ test("SessionSlot keeps the provider badge as an inert tap target", async () => 
   // no action or label of its own; the non-decorative badge gives the button
   // its accessible name from content.
   assert.match(html, /class="[^"]*\bagent-retitle-button\b[^"]*"/);
+  assert.match(html, /aria-label="Provider commands"/);
+  assert.match(html, /title="Provider commands"/);
+  assert.match(html, /aria-pressed="false"/);
   assert.doesNotMatch(html, /Retitle/);
-  assert.match(html, /<span class="agent-badge codex" role="img" aria-label="Codex" title="Codex"/);
+  assert.match(html, /<span class="agent-badge codex" aria-hidden="true"/);
+  assert.doesNotMatch(html, /class="agent-badge codex" role="img"/);
+});
+
+test("the provider icon toggles the command bar, and a provider without commands cannot", async () => {
+  const SessionSlot = await loadSessionSlot();
+  const window = new Window({ url: "http://localhost" });
+  const previous = {
+    window: globalThis.window, document: globalThis.document, Element: globalThis.Element,
+    HTMLElement: globalThis.HTMLElement, Event: globalThis.Event, MouseEvent: globalThis.MouseEvent,
+    IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
+  };
+  Object.assign(globalThis, {
+    window, document: window.document, Element: window.Element, HTMLElement: window.HTMLElement,
+    Event: window.Event, MouseEvent: window.MouseEvent, IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  const container = window.document.createElement("div");
+  window.document.body.append(container);
+  const root = createRoot(container);
+  const mount = async (agent: string) => {
+    const session = makeSession({ agent, title: `${agent} session`, status: "running" });
+    await act(async () => root.render(createElement(SessionSlot, makeSessionSlotProps({ session, options: [session], focused: true }))));
+  };
+  const icon = () => container.querySelector<HTMLButtonElement>(".agent-retitle-button")!;
+  const barOpen = () => container.querySelector(".terminal-pane-mock")?.getAttribute("data-command-bar-open");
+  const click = () => act(async () => { icon().dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true })); });
+  try {
+    await mount("claude");
+    assert.equal(barOpen(), "false");
+    await click(); assert.equal(barOpen(), "true"); assert.equal(icon().getAttribute("aria-pressed"), "true");
+    await click(); assert.equal(barOpen(), "false");
+    await mount("shell");
+    assert.equal(icon().disabled, true, "no commands, nothing to toggle");
+    await click(); assert.equal(barOpen(), "false");
+  } finally {
+    await act(async () => root.unmount());
+    Object.assign(globalThis, previous);
+    window.close();
+  }
 });
 
 test("SessionSlot renders a retired claude-gpt session as plain Claude", async () => {

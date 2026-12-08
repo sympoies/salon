@@ -55,7 +55,7 @@ async function mount() {
   globalThis.__agentConsoleStatusSubmit = async (_machine, _id, body) => { calls++; sent = body.text; return response; };
   const textarea = () => container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply to session"]')!;
   const sendButton = () => container.querySelector<HTMLButtonElement>('[aria-label="Send reply"]')!;
-  const commands = () => [...container.querySelectorAll<HTMLButtonElement>('nav[aria-label="Provider commands"] button')];
+  const commands = () => [...container.querySelectorAll<HTMLButtonElement>('nav[aria-label="Provider command list"] button')];
   const lines = () => [...container.querySelectorAll('.conversation-composer [role="status"], .conversation-composer [role="alert"]')].map(node => node.textContent);
   const render = async (phase: string, overrides: Partial<Session> = {}, commandBarOpen = false) => {
     session = { ...session, ...overrides, turn_state: { schema_version: "agent-session.turn-state.v1", phase, revision: 1,
