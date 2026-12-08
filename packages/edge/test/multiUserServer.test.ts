@@ -442,19 +442,68 @@ test("a switched runtime after an untracked clear stays visible through proven c
   });
   access.claimProvider("owner", "hub", "claude", "first-conversation");
   access.close();
+  const grant = () => {
+    const reader = new AccessStore(statePath);
+    try { return reader.sessionGrant("hub", session.id); } finally { reader.close(); }
+  };
   try {
+    // Another principal's list neither shows the session nor advances its grant.
+    const viewer = await (await api("/api/sessions?machines=hub", "viewer-token")).json() as any;
+    assert.equal(viewer.data.sessions.some((entry: any) => entry.id === session.id), false);
+    assert.equal(grant()?.incarnation, "switched-old");
+    assert.equal(grant()?.providerSessionId, "first-conversation");
+
     const body = await (await api("/api/sessions?machines=hub", "owner-token")).json() as any;
     const listed = body.data.sessions.find((entry: any) => entry.id === session.id);
     assert.ok(listed);
     assert.equal(Object.hasOwn(listed, "provider_continuity"), false);
-    const after = new AccessStore(statePath);
-    assert.equal(after.ownsSession("owner", "hub", session.id, "switched-new"), true);
-    assert.equal(after.sessionGrant("hub", session.id)?.providerSessionId, "cleared-conversation");
-    after.close();
-    const viewer = await (await api("/api/sessions?machines=hub", "viewer-token")).json() as any;
-    assert.equal(viewer.data.sessions.some((entry: any) => entry.id === session.id), false);
+    assert.equal(grant()?.incarnation, "switched-new");
+    assert.equal(grant()?.providerSessionId, "cleared-conversation");
   } finally {
     daemonSessions.splice(daemonSessions.indexOf(session), 1);
+  }
+});
+
+test("a switched runtime without continuity from the granted conversation stays hidden", async () => {
+  const resumed = (from: string) => ({ kind: "resume", from_incarnation: "unproven-old", to_incarnation: "unproven-new",
+    from_conversation: from, to_conversation: from, at_epoch: 2 });
+  const cases = [
+    // The chain starts from a conversation the grant never held.
+    { id: "unproven-start", links: [
+      { kind: "clear", from_incarnation: "unproven-old", to_incarnation: "unproven-old", from_conversation: "other-conversation", to_conversation: "cleared-conversation", at_epoch: 1 },
+      resumed("cleared-conversation"),
+    ] },
+    { id: "unproven-empty", links: [] },
+  ];
+  const sessions = cases.map(({ id, links }) => ({
+    id, agent: "claude", status: "running",
+    session_incarnation: "unproven-new",
+    runtime_started_at: "2026-09-22T00:00:00Z",
+    provider_resume: { provider: "claude", session_id: "cleared-conversation" },
+    provider_continuity: { schema_version: "agent-session.provider-continuity.v1", provider: "claude", links },
+  }));
+  daemonSessions.push(...sessions);
+  const access = new AccessStore(statePath);
+  for (const session of sessions) {
+    access.claimSession({
+      principalId: "owner", machine: "hub", sessionId: session.id,
+      incarnation: "unproven-old", provider: "claude", providerSessionId: "first-conversation",
+      runtimeStartedAt: "2026-09-21T00:00:00Z",
+    });
+  }
+  access.close();
+  try {
+    const body = await (await api("/api/sessions?machines=hub", "owner-token")).json() as any;
+    const after = new AccessStore(statePath);
+    try {
+      for (const session of sessions) {
+        assert.equal(body.data.sessions.some((entry: any) => entry.id === session.id), false, session.id);
+        assert.equal(after.sessionGrant("hub", session.id)?.incarnation, "unproven-old", session.id);
+        assert.equal(after.sessionGrant("hub", session.id)?.providerSessionId, "first-conversation", session.id);
+      }
+    } finally { after.close(); }
+  } finally {
+    for (const session of sessions) daemonSessions.splice(daemonSessions.indexOf(session), 1);
   }
 });
 
