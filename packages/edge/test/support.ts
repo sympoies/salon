@@ -101,68 +101,17 @@ export function responseEnded(server: HttpServer, path: string): { settled: Prom
   } };
 }
 
-// The agent-console configuration variables that the config loader reads:
-// the direct reads and positive-integer reads in loadConfig (../src/config.ts)
-// plus the host-reader family it builds through ../src/hostReader.ts
-// (AGENT_CONSOLE_<prefix>_URL/_TOKEN/_PATH for the USAGE, CODEX_RESET,
-// CLAUDE_RESET and LAYOUT prefixes). Keep this list in sync with the loader.
-const CONFIG_ENV_NAMES: readonly string[] = [
-  "AGENT_CONSOLE_ATTESTED_CREATE",
-  "AGENT_CONSOLE_ATTESTED_CREATE_CREDENTIALS",
-  "AGENT_CONSOLE_ATTESTED_CREATE_GRANTS",
-  "AGENT_CONSOLE_BOARD_DB",
-  "AGENT_CONSOLE_BOARD_RETENTION",
-  "AGENT_CONSOLE_CLAUDE_RESET_PATH",
-  "AGENT_CONSOLE_CLAUDE_RESET_TOKEN",
-  "AGENT_CONSOLE_CLAUDE_RESET_URL",
-  "AGENT_CONSOLE_CODEX_RESET_PATH",
-  "AGENT_CONSOLE_CODEX_RESET_TOKEN",
-  "AGENT_CONSOLE_CODEX_RESET_URL",
-  "AGENT_CONSOLE_CONSOLE_START_SERVICES",
-  "AGENT_CONSOLE_COORDINATION_RELAYS",
-  "AGENT_CONSOLE_CROSS_OWNER_MESSAGING",
-  "AGENT_CONSOLE_CROSS_OWNER_SESSION_ACCESS",
-  "AGENT_CONSOLE_EDGE_HOST",
-  "AGENT_CONSOLE_EDGE_PORT",
-  "AGENT_CONSOLE_INSECURE_COOKIE",
-  "AGENT_CONSOLE_LAYOUT_TOKEN",
-  "AGENT_CONSOLE_LAYOUT_URL",
-  "AGENT_CONSOLE_MACHINES",
-  "AGENT_CONSOLE_MAX_ATTACHMENT_BYTES",
-  "AGENT_CONSOLE_NO_AUTH",
-  "AGENT_CONSOLE_PAIRING_TTL_SECONDS",
-  "AGENT_CONSOLE_PAIRING_TRUSTED_PROXY_PEERS",
-  "AGENT_CONSOLE_PRINCIPALS",
-  "AGENT_CONSOLE_REMOTE_IMAGE_ALLOW_LIST",
-  "AGENT_CONSOLE_REMOTE_IMAGE_CACHE_BYTES",
-  "AGENT_CONSOLE_REMOTE_IMAGE_CACHE_TTL_MS",
-  "AGENT_CONSOLE_REMOTE_IMAGE_GLOBAL_CONCURRENCY",
-  "AGENT_CONSOLE_REMOTE_IMAGE_MAX_BYTES",
-  "AGENT_CONSOLE_REMOTE_IMAGE_PRINCIPAL_CONCURRENCY",
-  "AGENT_CONSOLE_REMOTE_IMAGE_TIMEOUT_MS",
-  "AGENT_CONSOLE_RESUME_MOVE",
-  "AGENT_CONSOLE_SERVER_BUILD",
-  "AGENT_CONSOLE_SERVER_VERSION",
-  "AGENT_CONSOLE_SPEECH_PROVIDERS",
-  "AGENT_CONSOLE_STATE_DB",
-  "AGENT_CONSOLE_SUCCESSION_STOP",
-  "AGENT_CONSOLE_SUCCESSION_STOP_DESTINATIONS",
-  "AGENT_CONSOLE_SUCCESSION_STOP_ISSUER_TOKEN",
-  "AGENT_CONSOLE_TITLE_SUMMARIZER",
-  "AGENT_CONSOLE_TITLE_SUMMARIZER_TIMEOUT_MS",
-  "AGENT_CONSOLE_TOKEN",
-  "AGENT_CONSOLE_UI_DIR",
-  "AGENT_CONSOLE_USAGE_PATH",
-  "AGENT_CONSOLE_USAGE_TOKEN",
-  "AGENT_CONSOLE_USAGE_URL",
-];
-
 // Build the environment for a spawned test CLI: the parent environment minus
-// the agent-console configuration variables the config loader reads, then the
-// test's own overrides. Tests that spawn config-loading CLIs use this so an
+// every agent-console variable, then the test's own overrides. The config
+// loader (../src/config.ts) and the spawned helper scripts read
+// AGENT_CONSOLE_-prefixed names, so stripping the whole prefix keeps the
+// spawned process independent of any ambient agent-console export, including
+// names added later. Tests that spawn config-loading CLIs use this so an
 // unrelated ambient configuration export cannot leak into the spawned process.
 export function spawnChildEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
-  for (const name of CONFIG_ENV_NAMES) delete env[name];
+  for (const name of Object.keys(env)) {
+    if (name.startsWith("AGENT_CONSOLE_")) delete env[name];
+  }
   return { ...env, ...overrides };
 }

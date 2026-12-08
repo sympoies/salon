@@ -229,3 +229,51 @@ test("openai-compatible title summarizer script rejects an invalid slot id", asy
   assert.notEqual(result.code, 0);
   assert.match(result.stderr, /AGENT_CONSOLE_TITLE_SUMMARIZER_SLOT_ID/);
 });
+
+test("title summarizer script ignores ambient agent-console summarizer env", async () => {
+  // Ambient summarizer configuration the test does not override must not
+  // reach the spawned child: an exported API key, slot id, temperature or
+  // token budget would otherwise change the request the script sends.
+  const ambient = [
+    ["AGENT_CONSOLE_TITLE_SUMMARIZER_API_KEY", "ambient-key"],
+    ["AGENT_CONSOLE_TITLE_SUMMARIZER_MAX_TOKENS", "1"],
+    ["AGENT_CONSOLE_TITLE_SUMMARIZER_SLOT_ID", "7"],
+    ["AGENT_CONSOLE_TITLE_SUMMARIZER_TEMPERATURE", "0.9"],
+  ] as const;
+  const previous = ambient.map(([name]) => [name, process.env[name]] as const);
+  for (const [name, value] of ambient) process.env[name] = value;
+  let seenAuth: string | undefined;
+  let seenBody: Record<string, unknown> | undefined;
+  const server = createServer((req, res) => {
+    seenAuth = req.headers.authorization;
+    let raw = "";
+    req.on("data", (chunk) => {
+      raw += chunk.toString("utf8");
+    });
+    req.on("end", () => {
+      seenBody = JSON.parse(raw) as Record<string, unknown>;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ choices: [{ message: { content: " Ambient check" } }] }));
+    });
+  });
+  const { base } = await listenOnLoopback(server);
+
+  try {
+    const result = await runScript("scripts/title-summarizer-openai-compatible.ts", {
+      AGENT_CONSOLE_TITLE_SUMMARIZER_BASE_URL: `${base}/v1`,
+      AGENT_CONSOLE_TITLE_SUMMARIZER_MODEL: "tiny-title-model",
+    }, { prompt: "check ambient isolation" });
+
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(seenAuth, undefined);
+    assert.equal(seenBody?.max_tokens, 96);
+    assert.equal(seenBody?.temperature, 0.2);
+    assert.equal(Object.hasOwn(seenBody ?? {}, "id_slot"), false);
+  } finally {
+    server.close();
+    for (const [name, prior] of previous) {
+      if (prior === undefined) delete process.env[name];
+      else process.env[name] = prior;
+    }
+  }
+});
