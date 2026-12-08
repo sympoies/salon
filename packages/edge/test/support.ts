@@ -100,3 +100,18 @@ export function responseEnded(server: HttpServer, path: string): { settled: Prom
     resolve();
   } };
 }
+
+// Build the environment for a spawned test CLI: the parent environment minus
+// every agent-console variable, then the test's own overrides. The config
+// loader (../src/config.ts) and the spawned helper scripts read
+// AGENT_CONSOLE_-prefixed names, so stripping the whole prefix keeps the
+// spawned process independent of any ambient agent-console export, including
+// names added later. Tests that spawn config-loading CLIs use this so an
+// unrelated ambient configuration export cannot leak into the spawned process.
+export function spawnChildEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const name of Object.keys(env)) {
+    if (name.startsWith("AGENT_CONSOLE_")) delete env[name];
+  }
+  return { ...env, ...overrides };
+}
