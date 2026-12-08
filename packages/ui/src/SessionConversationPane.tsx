@@ -10,12 +10,14 @@ import type { Session } from "./types.ts";
 const ignoreBusyChange = () => {};
 
 /** Provider history and the same reply controls as the full conversation panel. */
-export function SessionConversationPane({ session, machineReachable, replyDrafts, recovery, active = true }: {
+export function SessionConversationPane({ session, machineReachable, replyDrafts, recovery, active = true, commandBarOpen = false }: {
   readonly session: Session;
   /** The Dashboard's resume of this session, for a stopped one (#921). */
   readonly recovery?: ConversationRecovery;
   readonly machineReachable: boolean;
   readonly active?: boolean;
+  /** The provider command bar is open. */
+  readonly commandBarOpen?: boolean;
   readonly replyDrafts?: ConversationReplyDrafts;
 }) {
   const composerId = useId();
@@ -48,7 +50,7 @@ export function SessionConversationPane({ session, machineReachable, replyDrafts
       </div>
       <ConversationComposer session={session} machineReachable={machineReachable} replyDrafts={replyDrafts} messages={conversation.messages}
         messagesReady={conversation.messagesLoaded && !resolving && !conversation.loading && !conversation.browsingOlder && conversation.messagePage === 0} recovery={recovery} composerId={composerId}
-        onBusyChange={ignoreBusyChange} onVoiceOpenChange={setVoiceOpen} />
+        commandBarOpen={commandBarOpen} onBusyChange={ignoreBusyChange} onVoiceOpenChange={setVoiceOpen} />
     </section>
   );
 }

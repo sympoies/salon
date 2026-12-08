@@ -55,13 +55,14 @@ async function mount() {
   globalThis.__agentConsoleStatusSubmit = async (_machine, _id, body) => { calls++; sent = body.text; return response; };
   const textarea = () => container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply to session"]')!;
   const sendButton = () => container.querySelector<HTMLButtonElement>('[aria-label="Send reply"]')!;
+  const commands = () => [...container.querySelectorAll<HTMLButtonElement>('nav[aria-label="Provider commands"] button')];
   const lines = () => [...container.querySelectorAll('.conversation-composer [role="status"], .conversation-composer [role="alert"]')].map(node => node.textContent);
-  const render = async (phase: string, overrides: Partial<Session> = {}) => {
+  const render = async (phase: string, overrides: Partial<Session> = {}, commandBarOpen = false) => {
     session = { ...session, ...overrides, turn_state: { schema_version: "agent-session.turn-state.v1", phase, revision: 1,
       phase_changed_at: "2030-01-01T00:00:00Z", ...(phase === "working" || phase === "starting" ? { current_turn: { started_at: "2030-01-01T00:00:00Z" } } : {}), source: { kind: "provider_hook", provider: "codex", confidence: "authoritative" } } as Session["turn_state"] };
-    await act(async () => root.render(createElement(ConversationComposer, { session, machineReachable: true, onBusyChange() {}, onVoiceOpenChange() {} })));
+    await act(async () => root.render(createElement(ConversationComposer, { session, machineReachable: true, commandBarOpen, onBusyChange() {}, onVoiceOpenChange() {} })));
   };
-  return { window, container, textarea, sendButton, lines, render, timers, calls: () => calls, sent: () => sent,
+  return { window, container, textarea, sendButton, commands, lines, render, timers, calls: () => calls, sent: () => sent,
     response(value: typeof response) { response = value; },
     async write(text: string) {
       const node = textarea();
@@ -320,5 +321,47 @@ test("unresponsive session does not show a busy hint", async () => {
   try {
     await h.render("unresponsive");
     assert.doesNotMatch(h.container.textContent ?? "", /busy|working/i);
+  } finally { await h.close(); }
+});
+
+test("the command bar shows only while open and lists the provider's commands", async () => {
+  const h = await mount();
+  try {
+    await h.render("idle"); assert.equal(h.commands().length, 0);
+    await h.render("idle", {}, true);
+    assert.deepEqual(h.commands().map(button => button.textContent), ["/clear", "/compact", "/model", "/effort", "/usage", "/context", "/status"]);
+    await h.render("idle", { agent: "shell", provider_resume: undefined }, true); assert.equal(h.commands().length, 0, "a provider without a list shows no bar");
+  } finally { await h.close(); }
+});
+
+test("a tapped command is sent as typed input and leaves the draft alone", async () => {
+  const h = await mount();
+  try {
+    await h.render("idle", {}, true); await h.write("half-written reply");
+    await act(async () => { h.commands()[0]!.click(); await Promise.resolve(); });
+    assert.equal(h.sent(), "/clear"); assert.equal(h.calls(), 1);
+    assert.equal(h.textarea().value, "half-written reply");
+    await h.render("working", {}, true);
+    await act(async () => { h.commands()[2]!.click(); await Promise.resolve(); });
+    assert.equal(h.sent(), "/model", "a working session queues the command like a reply");
+  } finally { await h.close(); }
+});
+
+test("Codex's key-press command is disabled with a reason and sends nothing", async () => {
+  const h = await mount();
+  try {
+    await h.render("idle", { agent: "codex", provider_resume: { provider: "codex", session_id: "fixture-thread" } }, true);
+    const answer = h.commands().at(-1)!;
+    assert.equal(answer.textContent, "Answer Q"); assert.equal(answer.disabled, true); assert.match(answer.title, /terminal/i);
+    await act(async () => { answer.click(); await Promise.resolve(); });
+    assert.equal(h.calls(), 0);
+  } finally { await h.close(); }
+});
+
+test("a command cannot be sent while the session is unavailable", async () => {
+  const h = await mount();
+  try {
+    await h.render("idle", { status: "stopped" }, true);
+    assert.ok(h.commands().every(button => button.disabled && button.title));
   } finally { await h.close(); }
 });
