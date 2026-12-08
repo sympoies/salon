@@ -128,20 +128,6 @@ test("machines list is namespaced under data and hides url/token", async () => {
   assert.equal(JSON.stringify(body).includes("machine-secret"), false);
 });
 
-test("title summary route returns an authenticated fallback title", async () => {
-  const cookie = await login();
-  const res = await fetch(`${base}/api/title-summary`, {
-    method: "POST",
-    headers: { "content-type": "application/json", cookie },
-    body: JSON.stringify({ baseTitle: "agent-console", prompt: "Fix auto titles\nwith more detail" }),
-  });
-  assert.equal(res.status, 200);
-  const body = await res.json();
-  assert.equal(body.data.title, "agent-console - Fix auto titles");
-  assert.equal(body.data.source, "fallback");
-  assert.equal(body.data.diagnosticReason, "fallback_not_configured");
-});
-
 test("retired clipboard model endpoint never forwards selected text upstream", async () => {
   let calls = 0;
   const daemon = createHttpServer((_req, res) => { calls++; res.writeHead(500); res.end(); });
@@ -159,85 +145,6 @@ test("retired clipboard model endpoint never forwards selected text upstream", a
   } finally {
     edge.close(); daemon.close();
   }
-});
-
-test("title summary route forwards expanded context through the summarizer contract", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "ac-title-route-"));
-  const routeUiDir = mkdtempSync(join(tmpdir(), "ac-srv-ui-"));
-  const captureFile = join(dir, "input.json");
-  const script = join(dir, "summary.mjs");
-  const routeServer = createEdgeServer({
-    ...config,
-    uiDir: routeUiDir,
-    titleSummarizer: { command: [process.execPath, script], timeoutMs: 8000 },
-  });
-  writeFileSync(join(routeUiDir, "index.html"), "<!doctype html><title>ac</title>");
-  writeFileSync(script, `
-import { writeFileSync } from "node:fs";
-let raw = "";
-process.stdin.on("data", (chunk) => { raw += chunk.toString("utf8"); });
-process.stdin.on("end", () => {
-  writeFileSync(${JSON.stringify(captureFile)}, raw);
-  console.log("Route summary");
-});
-`);
-  try {
-    const { base: routeBase } = await listenOnLoopback(routeServer);
-    const loginRes = await fetch(`${routeBase}/api/auth/login`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ token: "client-secret" }),
-    });
-    const cookie = cookieFrom(loginRes);
-    const res = await fetch(`${routeBase}/api/title-summary`, {
-      method: "POST",
-      headers: { "content-type": "application/json", cookie },
-      body: JSON.stringify({
-        baseTitle: "agent-console",
-        currentTitle: "DATABASE_URL=postgres://alice:hunter2@db/prod",
-        prompt: "please refresh the title after this turn",
-        recentOutput: "TOKEN=secret-value\nImplemented the route context.",
-        agent: "codex",
-        repoName: "example-org/agent-console",
-      }),
-    });
-    assert.equal(res.status, 200);
-    const body = await res.json();
-    assert.equal(body.data.title, "agent-console - Route summary");
-    assert.equal(body.data.source, "summarizer");
-    const childInput = JSON.parse(readFileSync(captureFile, "utf8"));
-    assert.equal(childInput.prompt, "please refresh the title after this turn");
-    assert.equal(childInput.base_title, "agent-console");
-    assert.equal(childInput.current_title, undefined);
-    assert.equal(childInput.recent_output, "Implemented the route context.");
-    assert.equal(childInput.agent, "codex");
-    assert.equal(childInput.repo_name, "example-org/agent-console");
-  } finally {
-    routeServer.close();
-    rmSync(dir, { recursive: true, force: true });
-    rmSync(routeUiDir, { recursive: true, force: true });
-  }
-});
-
-test("title summary route enforces auth, method, and prompt validation", async () => {
-  const unauth = await fetch(`${base}/api/title-summary`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ prompt: "Fix title" }),
-  });
-  assert.equal(unauth.status, 401);
-
-  const cookie = await login();
-  const wrongMethod = await fetch(`${base}/api/title-summary`, { headers: { cookie } });
-  assert.equal(wrongMethod.status, 405);
-
-  const blankPrompt = await fetch(`${base}/api/title-summary`, {
-    method: "POST",
-    headers: { "content-type": "application/json", cookie },
-    body: JSON.stringify({ prompt: "   " }),
-  });
-  assert.equal(blankPrompt.status, 422);
-  assert.equal((await blankPrompt.json()).error.message, "prompt is required");
 });
 
 test("aggregated list tolerates a down machine (never fails the whole view)", async () => {
@@ -1514,12 +1421,6 @@ test("open-access mode still enforces the same-origin gate on write routes (no d
       body: JSON.stringify({}),
     });
     assert.equal(evilResume.status, 403);
-    const evilTitleSummary = await fetch(`${openBase}/api/title-summary`, {
-      method: "POST",
-      headers: { "content-type": "application/json", origin: "http://evil.example" },
-      body: JSON.stringify({ prompt: "drive-by title" }),
-    });
-    assert.equal(evilTitleSummary.status, 403);
     const evilWs = await openUpgrade("/api/sessions/maple/x/attach", "Origin: http://evil.example\r\n");
     assert.match(evilWs, /403/);
     // A same-origin write (no cross-origin Origin) still passes the gate — reaches
@@ -1530,12 +1431,6 @@ test("open-access mode still enforces the same-origin gate on write routes (no d
       body: JSON.stringify({ data: "hi" }),
     });
     assert.notEqual(okSend.status, 403);
-    const okTitleSummary = await fetch(`${openBase}/api/title-summary`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ prompt: "same-origin title" }),
-    });
-    assert.equal(okTitleSummary.status, 200);
     // The headline open-access positive path: a same-origin, credential-less WS
     // attach must NOT be rejected (auth gate is dropped) — it proceeds to the down
     // fixture daemon. In default mode this exact request is a 401.

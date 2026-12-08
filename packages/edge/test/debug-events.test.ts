@@ -64,40 +64,6 @@ test("debug endpoint returns redacted edge and daemon events correlated by reque
     });
     assert.equal(sessions.status, 200);
 
-    const privatePrompt = "investigate private init title input";
-    const publicSessionId = `session @${"x".repeat(130)} ${["TOKEN", "private-value"].join("=")}`;
-    const titleSummary = await fetch(`${edgeBase}/api/title-summary`, {
-      method: "POST",
-      headers: { cookie, origin: edgeBase, "content-type": "application/json" },
-      body: JSON.stringify({
-        prompt: privatePrompt,
-        trace: {
-          attemptId: "title_opaque123",
-          machine: "build host@example",
-          sessionId: publicSessionId,
-          phase: "initial",
-          attempt: 1,
-        },
-      }),
-    });
-    assert.equal(titleSummary.status, 200);
-    assert.equal((await titleSummary.json()).data.diagnosticReason, "fallback_not_configured");
-    const untrustedTrace = await fetch(`${edgeBase}/api/title-summary`, {
-      method: "POST",
-      headers: { cookie, origin: edgeBase, "content-type": "application/json" },
-      body: JSON.stringify({
-        prompt: privatePrompt,
-        trace: {
-          attemptId: "title_unknown123",
-          machine: "unknown-machine",
-          sessionId: "fabricated-session",
-          phase: "initial",
-          attempt: 1,
-        },
-      }),
-    });
-    assert.equal(untrustedTrace.status, 200);
-
     const debugRes = await fetch(`${edgeBase}/api/debug/events`, { headers: { cookie } });
     assert.equal(debugRes.status, 200);
     const body = await debugRes.json();
@@ -105,22 +71,8 @@ test("debug endpoint returns redacted edge and daemon events correlated by reque
     assert.ok(events.some((event) => event.source === "edge" && event.route === "/api/sessions"));
     assert.ok(events.some((event) => event.source === "daemon" && event.route === "/sessions"));
     assert.ok(events.some((event) => event.request_id === requestId));
-    assert.ok(events.some((event) => (
-      event.route === "/title-lifecycle"
-      && event.operation === "title"
-      && event.phase === "initial"
-      && event.outcome === "fallback_not_configured"
-      && event.provenance === "client_supplied"
-      && event.ok === null
-      && event.attempt_id === "title_opaque123"
-      && event.attempt === 1
-    )));
-    assert.equal(events.some((event) => event.attempt_id === "title_unknown123"), false);
-    assert.ok(events.some((event) => /^trace_[a-f0-9]{16}$/.test(String(event.session_id))));
-    assert.equal(JSON.stringify(body).includes(publicSessionId), false);
     assert.equal(JSON.stringify(body).includes("client-secret"), false);
     assert.equal(JSON.stringify(body).includes("machine-secret"), false);
-    assert.equal(JSON.stringify(body).includes(privatePrompt), false);
     assert.equal(events.some((event) => event.route === "/api/debug/events"), false);
   } finally {
     edge.close();

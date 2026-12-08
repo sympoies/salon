@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { loadConfig, isRootPrincipal, principalCanAccessMachine, principalCanUseTerminal, parseCoordinationRelays, parseMachines, parsePrincipals, parseSpeechProviders, parseTitleSummarizer } from "../src/config.ts";
+import { loadConfig, isRootPrincipal, principalCanAccessMachine, principalCanUseTerminal, parseCoordinationRelays, parseMachines, parsePrincipals, parseSpeechProviders } from "../src/config.ts";
 
 test("machine activity is explicit and defaults to enabled", () => {
   const machine = { name: "fixture-retired", url: "https://daemon.example.test", token: "fixture-token" };
@@ -206,7 +206,6 @@ test("loadConfig applies defaults and reads machines", () => {
   assert.equal(cfg.usage, null); // unset -> usage panel disabled
   assert.equal(cfg.codexReset, null); // unset -> earned reset redemption disabled
   assert.equal(cfg.layout, null); // unset -> cross-device layout store disabled (UI falls back to localStorage)
-  assert.equal(cfg.titleSummarizer, null);
 });
 
 test("loadConfig bounds the attachment byte ceiling", () => {
@@ -223,31 +222,21 @@ test("loadConfig bounds the attachment byte ceiling", () => {
   assert.throws(() => loadConfig({ AGENT_CONSOLE_TOKEN: "t", AGENT_CONSOLE_MAX_ATTACHMENT_BYTES: "1.5" }));
 });
 
-test("parseTitleSummarizer parses a JSON argv command", () => {
-  assert.deepEqual(parseTitleSummarizer(undefined), null);
-  assert.deepEqual(parseTitleSummarizer("   "), null);
-  assert.deepEqual(parseTitleSummarizer('["codex","exec","-m","gpt-5.4-mini"]'), {
-    command: ["codex", "exec", "-m", "gpt-5.4-mini"],
-    timeoutMs: 8000,
-  });
-});
-
-test("parseTitleSummarizer rejects malformed or unsafe command config", () => {
-  assert.throws(() => parseTitleSummarizer("codex exec"));
-  assert.throws(() => parseTitleSummarizer("[]"));
-  assert.throws(() => parseTitleSummarizer('["codex", ""]'));
-});
-
-test("loadConfig threads the title summarizer command and timeout", () => {
+test("loadConfig starts normally and ignores the removed AGENT_CONSOLE_TITLE_SUMMARIZER variables", () => {
+  // An old deployment may still set the removed summarizer variables. The
+  // edge must start normally and ignore them, with well-formed or malformed
+  // values alike, instead of wiring a summarizer or failing at startup.
   const cfg = loadConfig({
     AGENT_CONSOLE_TOKEN: "t",
     AGENT_CONSOLE_TITLE_SUMMARIZER: '["codex","exec","-m","gpt-5.4-mini"]',
     AGENT_CONSOLE_TITLE_SUMMARIZER_TIMEOUT_MS: "12000",
   });
-  assert.deepEqual(cfg.titleSummarizer, {
-    command: ["codex", "exec", "-m", "gpt-5.4-mini"],
-    timeoutMs: 12000,
+  assert.equal("titleSummarizer" in cfg, false);
+  const malformed = loadConfig({
+    AGENT_CONSOLE_TOKEN: "t",
+    AGENT_CONSOLE_TITLE_SUMMARIZER: "not json",
   });
+  assert.equal("titleSummarizer" in malformed, false);
 });
 
 test("loadConfig wires the usage reader url (trailing slash stripped) and optional token", () => {

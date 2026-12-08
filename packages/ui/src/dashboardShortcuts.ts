@@ -10,7 +10,6 @@ export type DashboardShortcutAction =
   | "close"
   | "back"
   | "toggle-focus"
-  | "retitle"
   | "voice"
   | "conversation"
   | "shortcut-help"
@@ -56,7 +55,6 @@ const DASHBOARD_SHORTCUT_ACTIONS: Readonly<Record<string, DashboardShortcutActio
   l: "session-next",
   w: "close",
   f: "toggle-focus",
-  p: "retitle",
   i: "voice",
   // Safari's Show History key; opens the selected session's conversation.
   y: "conversation",

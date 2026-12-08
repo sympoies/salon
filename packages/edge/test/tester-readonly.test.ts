@@ -95,7 +95,7 @@ test("managed testers can view granted sessions but cannot invoke daemon, termin
     ["GET", "/api/ext/account-control/codex/default"], ["PUT", "/api/ext/account-control/codex/default"],
     ["PUT", "/api/ext/account-control/claude/default"],
     ["POST", "/api/codex/rate-limit-reset"], ["POST", "/api/claude/limit-reset"],
-    ["POST", "/api/title-summary"], ["POST", "/api/speech/fixture/transcriptions"],
+    ["POST", "/api/speech/fixture/transcriptions"],
     ["GET", "/api/usage"], ["GET", "/api/debug/events"],
     ["GET", "/api/machines/fixture/workdirs"],
     ["GET", "/api/machines/fixture/repo-url"],

@@ -44,7 +44,7 @@ async function mount(width: number, focused = false, stopped = false, noPrompt =
   function Harness() {
     const [menu, setMenu] = useState<string | null>(null), [editing, setEditing] = useState<string | null>(null);
     const callbacks = {
-      onRetitle: () => events.push("retitle"), onLineageMarker: () => events.push("role"),
+      onLineageMarker: () => events.push("role"),
       onAccount: async (_session: unknown, account: string) => { events.push(`account:${account}`); },
       onAutoResume: async (_session: unknown, enabled: boolean) => { events.push(`auto:${enabled}`); return true; },
       onResume: async () => { events.push("recover"); },
@@ -106,8 +106,8 @@ for (const width of [360, 384, 412, 1280]) {
   test(`${width}px: repository badge opens the repository without opening the session`, async () => {
     const dom = await mount(width); await dom.click(".repo-badge"); assert.deepEqual(dom.events, ["repo:https://github.com/example/card-fixture"]);
   });
-  test(`${width}px: harness icon retitles without opening the session`, async () => {
-    const dom = await mount(width); await dom.click(".agent-badge"); assert.deepEqual(dom.events, ["retitle"]);
+  test(`${width}px: harness icon stays inert and does not open the session`, async () => {
+    const dom = await mount(width); await dom.click(".agent-badge"); assert.deepEqual(dom.events, []);
   });
   test(`${width}px: role badge follows the coordinator action`, async () => {
     const dom = await mount(width); await dom.click(".fixture-marker"); assert.deepEqual(dom.events, ["role"]);

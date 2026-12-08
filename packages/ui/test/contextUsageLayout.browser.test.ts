@@ -35,7 +35,7 @@ test("context usage stays visible inside phone and desktop session card rows", a
   ]);
   const renderMobile = (session: ReturnType<typeof makeSession>) => renderComponent(mobileModule.MobileSessionList, {
     sessions: [session], options: [session], editingTitleKey: null,
-    beginTitleEdit() {}, saveTitleEdit: async () => {}, cancelTitleEdit() {}, onRetitle() {},
+    beginTitleEdit() {}, saveTitleEdit: async () => {}, cancelTitleEdit() {},
     onNewSession() {}, onSelectSession() {}, machineColors: {}, reachableMachineNames: new Set(["summit"]),
     activityDeliveryByMachine: new Map(), clockActive: false, resumingKey: null, autoResumePendingKey: null,
     accountPendingKey: null, accountsByProvider: { codex: {}, claude: {} }, initialScrollTop: 0,

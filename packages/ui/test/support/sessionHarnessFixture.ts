@@ -24,7 +24,7 @@ export function renderSessionHarnessFixture(view: "overview" | "focused", width:
       activityDeliveryByMachine: new Map(), clockActive: false, resumingKey: null, autoResumePendingKey: null,
       accountPendingKey: null, accountsByProvider: { codex: {}, claude: {} }, initialScrollTop: 0,
       onScrollTopChange() {}, onOpen() {}, editingTitleKey: null, beginTitleEdit() {}, saveTitleEdit: async () => {},
-      cancelTitleEdit() {}, onRetitle() {}, onNewSession() {}, onSelectSession() {}, onResume() {},
+      cancelTitleEdit() {}, onNewSession() {}, onSelectSession() {}, onResume() {},
       onAutoResume: async () => true, onAccount: async () => {},
     }));
   }

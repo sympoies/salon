@@ -21,7 +21,7 @@ import { SharedActivityStreams } from "./sharedActivity.ts";
 import { ResourceWatchRegistry, resourceFingerprint } from "./resourceWatch.ts";
 import { normalizeConversationSnapshot, resourceKey, type ResourceSubscription } from "@agent-console/shared/resources";
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type { Duplex } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import type { EdgeConfig, MachineConfig, PrincipalConfig, PrincipalPermission, SpeechProviderConfig } from "./config.ts";
@@ -59,14 +59,12 @@ import {
 } from "./codexReset.ts";
 import { normalizeClaudeResetRequest, resetClaudeLimit } from "./claudeReset.ts";
 import { fetchLayoutOrder, normalizeOrder, normalizeRevision, writeLayoutOrder } from "./layout.ts";
-import { summarizeTitleWithDiagnostics } from "./titleSummary.ts";
 import {
   USAGE_PROVIDERS,
   isUsageProvider,
   isOutboxProvider,
   ACCOUNT_SWITCH_TIMEOUT_MS,
   SESSION_LIST_REVISION_HEADER,
-  TITLE_SUMMARY_PHASES,
   createSessionTimeoutMs,
   isAccountProvider,
   normalizeAccountNickname,
@@ -74,7 +72,6 @@ import {
   normalizeSessionLaunchEnv,
   normalizeSessionWorkspace,
   type UsageProvider,
-  type TitleSummaryTrace,
 } from "@agent-console/shared/api";
 import { normalizeSessionTitleState } from "@agent-console/shared/title";
 import { projectPublicAgentSession, type SessionDispatchedBy } from "@agent-console/shared/api";
@@ -1742,80 +1739,6 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             sendJson(res, error.status, { ok: false, error: { code: error.code, message: error.message } });
           }
         }
-        return;
-      }
-
-      case "title-summary": {
-        if (!csrfExempt(req)) return forbidCrossOrigin(res);
-        const body = (await readJsonBody(req).catch(() => undefined)) as
-          | {
-              agent?: unknown;
-              baseTitle?: unknown;
-              titleState?: unknown;
-              currentTitle?: unknown;
-              prompt?: unknown;
-              recentOutput?: unknown;
-              repoName?: unknown;
-              trace?: unknown;
-            }
-          | undefined;
-        const prompt = typeof body?.prompt === "string" ? body.prompt : "";
-        if (prompt.trim() === "") {
-          sendJson(res, 422, { ok: false, error: { message: "prompt is required" } });
-          return;
-        }
-        const baseTitle = typeof body?.baseTitle === "string" ? body.baseTitle : null;
-        const titleState = normalizeSessionTitleState(body?.titleState);
-        const currentTitle = typeof body?.currentTitle === "string" ? body.currentTitle : null;
-        const recentOutput = typeof body?.recentOutput === "string" ? body.recentOutput : null;
-        const agent = typeof body?.agent === "string" ? body.agent : null;
-        const repoName = typeof body?.repoName === "string" ? body.repoName : null;
-        const trace = normalizeTitleSummaryTrace(body?.trace);
-        const trustedTrace = trace && byName.has(trace.machine) ? trace : undefined;
-        assertRequestAuthorized();
-        const evaluation = await summarizeTitleWithDiagnostics(config.titleSummarizer, {
-          agent,
-          baseTitle,
-          titleState,
-          currentTitle,
-          prompt,
-          recentOutput,
-          repoName,
-        });
-        if (trustedTrace) {
-          const traceSessionId = titleTraceSessionCorrelation(trustedTrace.sessionId);
-          const lifecycleEvent = {
-            source: "edge" as const,
-            request_id: requestId,
-            route: "/title-lifecycle",
-            ok: null,
-            machine: trustedTrace.machine,
-            session_id: traceSessionId,
-            operation: "title",
-            phase: trustedTrace.phase,
-            outcome: evaluation.reason,
-            provenance: "client_supplied",
-            attempt_id: trustedTrace.attemptId,
-            attempt: trustedTrace.attempt,
-          };
-          debugEvents.record(lifecycleEvent);
-          console.log(JSON.stringify({
-            event: "agent-console.title-lifecycle.v1",
-            request_id: requestId,
-            machine: trustedTrace.machine,
-            session_id: traceSessionId,
-            operation: "title",
-            phase: trustedTrace.phase,
-            outcome: evaluation.reason,
-            trace_provenance: "client_supplied",
-            attempt_id: trustedTrace.attemptId,
-            attempt: trustedTrace.attempt,
-          }));
-        }
-        sendJson(res, 200, {
-          ok: true,
-          data: { ...evaluation.result, diagnosticReason: evaluation.reason },
-        });
         return;
       }
 
@@ -4179,48 +4102,6 @@ function daemonSucceeded(result: DaemonResult): boolean {
   return result.status >= 200
     && result.status < 300
     && (result.body as { ok?: unknown } | undefined)?.ok !== false;
-}
-
-function normalizeTitleSummaryTrace(value: unknown): TitleSummaryTrace | undefined {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const raw = value as Record<string, unknown>;
-  const attemptId = raw.attemptId;
-  const machine = raw.machine;
-  const sessionId = raw.sessionId;
-  const phase = raw.phase;
-  const attempt = raw.attempt;
-  if (
-    typeof attemptId !== "string"
-    || !/^title_[A-Za-z0-9_-]{8,72}$/.test(attemptId)
-    || !safeTitleTraceIdentity(machine, 512)
-    || !safeTitleTraceIdentity(sessionId, 512)
-    || typeof phase !== "string"
-    || !TITLE_SUMMARY_PHASES.includes(phase as TitleSummaryTrace["phase"])
-    || typeof attempt !== "number"
-    || !Number.isSafeInteger(attempt)
-    || attempt < 1
-    || attempt > 100
-  ) {
-    return undefined;
-  }
-  return {
-    attemptId,
-    machine,
-    sessionId,
-    phase: phase as TitleSummaryTrace["phase"],
-    attempt,
-  };
-}
-
-function safeTitleTraceIdentity(value: unknown, maxLength: number): value is string {
-  return typeof value === "string"
-    && value.length > 0
-    && value.length <= maxLength
-    && !/[\u0000-\u001f\u007f]/.test(value);
-}
-
-function titleTraceSessionCorrelation(sessionId: string): string {
-  return `trace_${createHash("sha256").update(sessionId).digest("hex").slice(0, 16)}`;
 }
 
 // The create-request form of a root: the target daemon names the session

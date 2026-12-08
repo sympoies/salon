@@ -35,7 +35,6 @@ export interface MobileSessionListProps {
   readonly beginTitleEdit: (session: Session) => void;
   readonly saveTitleEdit: (session: Session, title: string | null) => Promise<void>;
   readonly cancelTitleEdit: () => void;
-  readonly onRetitle: (session: Session) => void;
   readonly historyMachineNames?: ReadonlySet<string>;
   readonly onConversation?: (session: Session) => void;
   readonly onNewSession: (session: Session) => void;
@@ -75,7 +74,6 @@ export function MobileSessionList({
   beginTitleEdit,
   saveTitleEdit,
   cancelTitleEdit,
-  onRetitle,
   onConversation,
   historyMachineNames,
   onNewSession,
@@ -163,8 +161,9 @@ export function MobileSessionList({
                   <SessionWorkRefs title={session.title} work={session.work} />
                 </div>
                 <div className="mobile-session-card-row-two">
-                  <IconButton preset="compact" type="button" className="agent-retitle-button" aria-label={`Retitle ${sessionLabel(session)}`} title={`Retitle ${sessionLabel(session)}`} onClick={() => onRetitle(session)}>
-                    <AgentBadge agent={session.agent} decorative />
+                  {/* The provider badge stays as the card's tap target; it carries no action of its own yet. */}
+                  <IconButton preset="compact" type="button" className="agent-retitle-button">
+                    <AgentBadge agent={session.agent} />
                   </IconButton>
                   {session.agent === "agy" ? <span className="mobile-session-card-provider-label">{sessionListHarnessLabel(session.agent)}</span> : null}
                   <SessionAccountBadge

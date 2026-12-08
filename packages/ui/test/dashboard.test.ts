@@ -14,7 +14,7 @@ const sessionActivityPopoverSource = uiSource("SessionActivityPopover.tsx");
 const layoutSyncSource = uiSource("useLayoutSync.ts");
 const slotDragSource = uiSource("useSlotDrag.ts");
 const keyboardSource = uiSource("useDashboardKeyboard.ts");
-const autoTitleControllerSource = uiSource("useAutoTitleController.ts");
+const manualTitleSource = uiSource("useManualSessionTitle.ts");
 const androidBackSource = uiSource("useAndroidBackEntry.ts");
 const source = [
   dashboardSource,
@@ -23,7 +23,6 @@ const source = [
   layoutSyncSource,
   slotDragSource,
   keyboardSource,
-  autoTitleControllerSource,
   androidBackSource,
 ].join("\n");
 const css = uiStyles();
@@ -41,10 +40,6 @@ function sourceBlock(start: string, end: string): string {
   return sourceBlockFrom(source, start, end);
 }
 
-function callBlock(callee: string): string {
-  return sourceBlock(`${callee}({`, "\n      });");
-}
-
 test("Dashboard uses the slot title as the only session picker trigger", () => {
   assert.match(source, /className="slot-title-menu"/);
   assert.doesNotMatch(source, /aria-label=\{`Session for slot \$\{index \+ 1\}`\}/);
@@ -57,50 +52,19 @@ test("Dashboard exposes title editing from the session picker menu", () => {
   assert.match(source, /title=\{s \? "Open session menu" : "Open slot menu"\}/);
 });
 
-test("Dashboard auto-updates titles from create prompts", () => {
-  assert.match(source, /prepareCreateSessionAutoTitle/);
-  assert.match(source, /applyCreatePromptAutoTitleSummary/);
-  assert.match(source, /applyTurnPromptAutoTitleSummary/);
-  assert.match(source, /readAutoTitleStates\(resolveLocalStorage\(\)\)/);
-  assert.match(source, /writeAutoTitleStates\(resolveLocalStorage\(\), autoTitleStates\)/);
-  assert.doesNotMatch(source, /onUserPrompt/);
-  assert.doesNotMatch(source, /terminalPromptCapture/);
-  assert.match(dashboardSource, /const result = await updateManualSessionTitle\(s, nextTitle\);/);
-  assert.match(
-    autoTitleControllerSource,
-    /baseTitle: canonicalTitle,[\s\S]*ownedTitle: canonicalTitle/,
-  );
-
-  const createBlock = callBlock("applyCreatePromptAutoTitleSummary");
-  assert.match(createBlock, /isDisabled: \(\) => isAutoTitleDisabled\(key\),/);
-  assert.match(
-    createBlock,
-    /expectedSessionIncarnation,\s+expectedSessionTitle: expectedCurrentTitle,\s+titleStateSupported: titleSnapshot\.title_state_supported === true,\s+titleCasSupported,/,
-  );
-});
-
-test("Dashboard records ownership for locally created blank placeholders", () => {
-  assert.match(dashboardSource, /const confirmedPrompt = submittedCreatedPrompt\(prompt, initializationResult\);/);
-  assert.match(
-    dashboardSource,
-    /createdSessionAutoTitleState\(\{[\s\S]*?prompt: confirmedPrompt,[\s\S]*?fallbackTitle,[\s\S]*?\}\)/,
-  );
-});
-
 test("Dashboard composes the Task 7.2 hook lifts and grouped slot props", () => {
   assert.match(layoutSyncSource, /export function useLayoutSync/);
   assert.match(slotDragSource, /export function useSlotDrag/);
   assert.match(keyboardSource, /export function useDashboardKeyboard/);
-  assert.match(autoTitleControllerSource, /export function useAutoTitleController/);
+  assert.match(manualTitleSource, /export function useManualSessionTitle/);
 
   assert.match(dashboardSource, /useLayoutSync\(\{/);
   assert.match(dashboardSource, /useSlotDrag\(\{/);
   assert.match(dashboardSource, /useDashboardKeyboard\(\{/);
-  assert.match(dashboardSource, /useAutoTitleController\(\{/);
+  assert.match(dashboardSource, /useManualSessionTitle\(\{/);
   assert.doesNotMatch(dashboardSource, /layoutPutTimerRef/);
   assert.doesNotMatch(dashboardSource, /dragIndexRef/);
   assert.doesNotMatch(dashboardSource, /pointerDragRef/);
-  assert.doesNotMatch(dashboardSource, /createTurnTitleIdleScheduler/);
   assert.doesNotMatch(dashboardSource, /window\.addEventListener\("keydown", onKeyDown\)/);
 
   assert.match(sessionSlotSource, /export interface SessionSlotProps \{/);
@@ -115,23 +79,6 @@ test("Dashboard composes the Task 7.2 hook lifts and grouped slot props", () => 
   assert.doesNotMatch(dashboardSource, /slotPointerDragIndex=\{/);
   assert.doesNotMatch(dashboardSource, /handleSlotDragOver=\{/);
   assert.doesNotMatch(dashboardSource, /rememberTerminalStatus=\{/);
-});
-
-test("Dashboard wires terminal turns into an idle title refresh", () => {
-  assert.match(source, /const TURN_TITLE_IDLE_MS = 12_000;/);
-  assert.match(source, /createTurnTitleIdleScheduler<PendingTurnTitleRefresh>/);
-  assert.match(
-    source,
-    /onTurnPromptSubmit=\{\(prompt, eventId, submittedAt\) => \([\s\S]*?noteTurnPromptSubmitted\(s, prompt, eventId, submittedAt\)/,
-  );
-  assert.match(source, /onTurnOutput=\{\(\) => noteTurnOutput\(s\)\}/);
-  assert.match(source, /turnTitleScheduler\.set\(key,/);
-  assert.match(source, /turnTitleScheduler\.bump\(sessionKey\(session\)\)/);
-  assert.match(source, /glance,/);
-
-  const turnBlock = callBlock("applyTurnPromptAutoTitleSummary");
-  assert.match(turnBlock, /isDisabled: \(\) => isAutoTitleDisabled\(key\),/);
-  assert.match(turnBlock, /pending\.session\.session_incarnation,[\s\S]*?expectedCurrentTitle \?\? null,/);
 });
 
 test("Dashboard passes the device terminal rendering mode to every live pane", () => {
@@ -210,8 +157,11 @@ test("Dashboard renders agent providers as icon badges", () => {
   assert.match(source, /import \{ AgentBadge \} from "\.\/AgentBadge\.tsx";/);
   assert.match(source, /className="agent-retitle-button"/);
   assert.doesNotMatch(badgeButtonBlock, /onPointerDown=/);
-  assert.match(badgeButtonBlock, /onClick=\{\(e\) => \{\s*e\.stopPropagation\(\);\s*onRetitle\(s\);\s*\}\}/);
-  assert.match(badgeButtonBlock, /<AgentBadge[\s\S]*?agent=\{s\.agent\}[\s\S]*?decorative/);
+  // The badge stays a plain tap target: no retitle action or label of its own,
+  // and the non-decorative badge names the button through its content.
+  assert.doesNotMatch(source, /onRetitle/);
+  assert.match(badgeButtonBlock, /<AgentBadge agent=\{s\.agent\} \/>/);
+  assert.doesNotMatch(badgeButtonBlock, /decorative/);
   assert.match(source, /target\?\.closest\("button,input,textarea,select,a,\[role=dialog\],\[role=tooltip\]"\)/);
   assert.doesNotMatch(source, /<span className=\{`agent \$\{s\.agent\}`\}>\{s\.agent\}<\/span>/);
   assert.match(css, /\.agent-badge \{/);
@@ -472,7 +422,6 @@ test("Dashboard handles shortcut actions", () => {
   assert.match(source, /case "usage":\s*onUsage\(\);/);
   assert.match(source, /case "close":\s*void closeFocusedSession\(\);/);
   assert.match(source, /case "toggle-focus":\s*toggleFocusList\(\);/);
-  assert.match(source, /case "retitle":\s*void retitleFocusedSession\(\);/);
   assert.match(source, /case "session-prev":\s*focusAdjacentSession\(-1\);/);
   assert.match(source, /case "session-next":\s*focusAdjacentSession\(1\);/);
   assert.match(dashboardSource, /autoDesktopMode: displayedDesktopMode,/);
@@ -524,16 +473,6 @@ test("Dashboard exposes focused-session previous and next controls around the or
   assert.match(css, /\.slot-session-nav-icon \{/);
 });
 
-test("Dashboard surfaces ⌘P retitle progress in the shared status layer", () => {
-  // Working state on trigger, resolved state from the summarizer result.
-  assert.match(autoTitleControllerSource, /const result = await applyManualRetitleSummary\(\{/);
-  assert.match(autoTitleControllerSource, /result === "updated"/);
-  // Shown in the shared top-right status layer, not inside the slot header (#254).
-  assert.match(dashboardSource, /useResultNotices\(statusNotice !== null,/);
-  assert.doesNotMatch(sessionSlotSource, /retitleState|retitle-feedback/);
-  assert.doesNotMatch(css, /\.retitle-feedback/);
-});
-
 test("Dashboard ⌘F toggles between the list and the selected session", () => {
   // Keeps overview selection separate from fullscreen focus.
   assert.match(source, /const lastFocusedKeyRef = useRef<string \| null>\(null\);/);
@@ -571,23 +510,6 @@ test("Dashboard ⌘F toggles between the list and the selected session", () => {
   assert.match(cmdFocusTargetOverlayRule, /border: 1px solid var\(--accent\);/);
   assert.match(cmdFocusTargetOverlayRule, /border-radius: inherit;/);
   assert.match(cmdFocusTargetOverlayRule, /background: transparent;/);
-});
-
-test("Dashboard ⌘P manually regenerates the session title via the LLM summarizer", () => {
-  assert.match(source, /const retitleFocusedSession = useCallback\(async \(\) => \{/);
-  assert.match(source, /const key = focusedKey \?\? activeTerminalSlotKey\(\);/);
-  // Uses a dedicated manual retitle flow so it does not send an empty prompt.
-  assert.match(source, /await applyManualRetitleSummary\(\{/);
-  const manualBlock = callBlock("applyManualRetitleSummary");
-  assert.match(
-    manualBlock,
-    /\.\.\.makeAutoTitleDeps\(key, \{[\s\S]*?token,[\s\S]*?expectedTitleRevision: titleRevisionsRef\.current\.get\(key\),[\s\S]*?expectedSessionIncarnation: session\.session_incarnation,[\s\S]*?expectedSessionTitle: session\.title \?\? null,[\s\S]*?\}\),/,
-  );
-  assert.doesNotMatch(manualBlock, /isDisabled/);
-  // The shared "refetch current title" helper is bundled into common auto-title deps.
-  assert.match(source, /const fetchLiveTitle = useCallback\(/);
-  assert.match(source, /const makeAutoTitleDeps = useCallback\(/);
-  assert.match(source, /currentTitle = \(\) => fetchLiveTitle\(key\),/);
 });
 
 test("Dashboard auto-layout sizes the desktop grid to the session count, off by default", () => {
@@ -748,7 +670,8 @@ test("Dashboard renders repair status as overlay so session panes do not resize"
 });
 
 test("Dashboard resolves rename shortcut from focused pane or active terminal", () => {
-  assert.match(source, /const key = focusedKey \?\? activeTerminalSlotKey\(\);/);
+  assert.match(source, /const key = sessionShortcutTarget\(\);/);
+  assert.match(source, /activeTerminalKey: activeTerminalSlotKey\(\)/);
   assert.match(source, /closest<HTMLElement>\("\.terminal-slot"\)\?\.dataset\.slotKey/);
   assert.match(source, /data-slot-key=\{slot \?\? undefined\}/);
 });
@@ -766,7 +689,7 @@ test("Dashboard close shortcut confirms with title and repo context", () => {
   assert.match(source, /const deleted = await closeSession\(session\);/);
   assert.match(source, /beginCloseSessionConfirm\(s\);/);
   assert.match(source, /const closeFocusedSession = useCallback\(async \(\) => \{/);
-  assert.match(source, /const key = focusedKey \?\? activeTerminalSlotKey\(\);/);
+  assert.match(source, /const key = sessionShortcutTarget\(\);/);
   assert.match(source, /beginCloseSessionConfirm\(session\);/);
   assert.match(source, /await killSession\(session\.machine, session\.id\);/);
   assert.doesNotMatch(source, /@tauri-apps\/plugin-dialog/);

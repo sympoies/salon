@@ -9,12 +9,10 @@ import {
   normalizeSessionRole,
   normalizeSessionWork,
 } from "./lineage.ts";
-import { normalizeSessionTitleState, type SessionTitleState } from "./title.ts";
+import { normalizeSessionTitleState } from "./title.ts";
 import type { SessionRetitleV3Receipts } from "./sessionRetitle.ts";
 
 export const SESSION_LIST_REVISION_HEADER = "x-agent-console-session-list-revision";
-
-export type TitleSummarySource = "summarizer" | "fallback";
 
 export const AGENT_CONSOLE_PERMISSIONS = [
   "debug",
@@ -67,51 +65,6 @@ export function normalizeAgentConsolePrincipal(value: unknown): AgentConsolePrin
     ...(defaultVisibleMachines === undefined ? {} : { defaultVisibleMachines }),
     ...(defaultCreateMachine === undefined ? {} : { defaultCreateMachine }),
   };
-}
-
-export const TITLE_SUMMARY_PHASES = ["initial", "turn", "completion", "manual"] as const;
-export type TitleSummaryPhase = (typeof TITLE_SUMMARY_PHASES)[number];
-
-export const TITLE_SUMMARY_DIAGNOSTIC_REASONS = [
-  "accepted",
-  "fallback_not_configured",
-  "fallback_unsafe_prompt",
-  "fallback_busy",
-  "fallback_timeout",
-  "fallback_command_error",
-  "fallback_invalid_output",
-  "fallback_unsafe_activity",
-  "fallback_invalid_topic",
-  "fallback_unapproved_reference",
-  "fallback_unknown",
-] as const;
-export type TitleSummaryDiagnosticReason = (typeof TITLE_SUMMARY_DIAGNOSTIC_REASONS)[number];
-
-export interface TitleSummaryTrace {
-  readonly attemptId: string;
-  readonly machine: string;
-  readonly sessionId: string;
-  readonly phase: TitleSummaryPhase;
-  readonly attempt: number;
-}
-
-export interface TitleSummaryRequest {
-  readonly baseTitle?: string | null;
-  readonly titleState?: SessionTitleState | null;
-  readonly prompt: string;
-  readonly currentTitle?: string | null;
-  readonly recentOutput?: string | null;
-  readonly agent?: string | null;
-  readonly repoName?: string | null;
-  /** Content-free correlation metadata. The edge never forwards this to the model. */
-  readonly trace?: TitleSummaryTrace;
-}
-
-export interface TitleSummaryResult {
-  readonly title: string | null;
-  readonly titleState?: SessionTitleState;
-  readonly source: TitleSummarySource;
-  readonly diagnosticReason?: TitleSummaryDiagnosticReason;
 }
 
 export interface MachineStatus {

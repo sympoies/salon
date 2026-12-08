@@ -20,7 +20,7 @@ test("phone Open action visibly focuses its preview and native Enter/Space open 
     const sessions = [makeSession({id:"first",title:"First session"}),makeSession({id:"second",title:"A long session title that must truncate within the remaining header space"})];
     createRoot(document.querySelector("#root")).render(React.createElement(MobileSessionList,{
       sessions, options:sessions, editingTitleKey:null, beginTitleEdit(){}, saveTitleEdit:async()=>{}, cancelTitleEdit(){},
-      onRetitle(){}, onNewSession(){}, onSelectSession(){}, machineColors:{}, reachableMachineNames:new Set(["summit"]),
+      onNewSession(){}, onSelectSession(){}, machineColors:{}, reachableMachineNames:new Set(["summit"]),
       activityDeliveryByMachine:new Map(), clockActive:false, resumingKey:null, autoResumePendingKey:null, accountPendingKey:null,
       accountsByProvider:{codex:{},claude:{}}, initialScrollTop:0, onScrollTopChange(){},
       onOpen:key=>window.opens.push(key), onResume(){}, onAutoResume:async()=>true, onAccount:async()=>{}

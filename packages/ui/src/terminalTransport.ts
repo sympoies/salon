@@ -235,9 +235,7 @@ export interface TerminalTransportControllerOptions<TTimer = number> extends Par
   readonly shouldReconnect: () => boolean;
   readonly isMounted?: () => boolean;
   readonly onOpen?: () => void;
-  readonly onOutputActivity?: () => void;
   readonly onMessageData?: (data: string | Uint8Array) => void;
-  readonly onProviderPromptCapability?: (mode: ProviderPromptCapabilityMode) => void;
   readonly onProviderPromptEvent?: (event: ProviderPromptSubmittedFrame) => void;
   readonly onInputRejected?: (rejection: TerminalInputRejection) => void;
   readonly onDebugEvent?: (event: DebugEventInput) => void;
@@ -257,9 +255,7 @@ export function createTerminalTransportController<TTimer = number>({
   shouldReconnect,
   isMounted = () => true,
   onOpen,
-  onOutputActivity,
   onMessageData,
-  onProviderPromptCapability,
   onProviderPromptEvent,
   onInputRejected,
   onDebugEvent,
@@ -297,7 +293,6 @@ export function createTerminalTransportController<TTimer = number>({
       return;
     }
     providerPromptMode = mode;
-    onProviderPromptCapability?.(mode);
   };
   const armProviderPromptTimeout = (attempt: number) => {
     clearProviderPromptTimer();
@@ -460,14 +455,8 @@ export function createTerminalTransportController<TTimer = number>({
             }
             return;
           }
-          if (ev.data.length > 0) {
-            onOutputActivity?.();
-          }
           onMessageData?.(ev.data);
         } else if (ev.data instanceof ArrayBuffer) {
-          if (ev.data.byteLength > 0) {
-            onOutputActivity?.();
-          }
           onMessageData?.(new Uint8Array(ev.data));
         }
       };

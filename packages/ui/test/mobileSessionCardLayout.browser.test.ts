@@ -34,7 +34,7 @@ for (const width of [360]) {
         activityDeliveryByMachine: new Map(), clockActive: false, resumingKey: null,
         autoResumePendingKey: null, accountPendingKey: null, accountsByProvider: { codex: {}, claude: {} },
         initialScrollTop: 0, onScrollTopChange() {}, onOpen() {}, editingTitleKey: null,
-        beginTitleEdit() {}, saveTitleEdit: async () => {}, cancelTitleEdit() {}, onRetitle() {},
+        beginTitleEdit() {}, saveTitleEdit: async () => {}, cancelTitleEdit() {},
         onNewSession() {}, onSelectSession() {}, onResume() {}, onAutoResume: async () => true,
         onAccount: async () => {},
       });
@@ -129,7 +129,7 @@ test("mobile session card layout stays aligned in headless Chrome at phone width
   const body = renderComponent(component.MobileSessionList, {
     sessions, options: sessions, editingTitleKey: null,
     beginTitleEdit: () => {}, saveTitleEdit: async () => {}, cancelTitleEdit: () => {},
-    onRetitle: () => {}, onNewSession: () => {}, onSelectSession: () => {},
+    onNewSession: () => {}, onSelectSession: () => {},
     machineColors: {}, reachableMachineNames: new Set(["summit"]), activityDeliveryByMachine: new Map(),
     clockActive: false, resumingKey: null, autoResumePendingKey: null, accountPendingKey: null,
     accountsByProvider: { codex: {}, claude: { summit: { accounts: [{ account: "alpha" }] } } }, initialScrollTop: 0, onScrollTopChange: () => {},
@@ -331,7 +331,7 @@ test("phone title menu keeps visible hit targets inside the card at 360 and 384p
   const body = renderComponent(MobileSessionList, {
     sessions, options: sessions, editingTitleKey: null,
     beginTitleEdit: () => {}, saveTitleEdit: async () => {}, cancelTitleEdit: () => {},
-    onRetitle: () => {}, onNewSession: () => {}, onSelectSession: () => {},
+    onNewSession: () => {}, onSelectSession: () => {},
     machineColors: {}, reachableMachineNames: new Set(["summit"]), activityDeliveryByMachine: new Map(), clockActive: false,
     resumingKey: null, autoResumePendingKey: null, accountPendingKey: null, accountsByProvider: { codex: {}, claude: {} },
     initialScrollTop: 0, onScrollTopChange: () => {}, onOpen: () => {}, onResume: () => {}, onAutoResume: async () => true, onAccount: async () => {},

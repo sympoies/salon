@@ -52,7 +52,7 @@ test("same-role icon controls share toolbar metrics in actual consumer contexts"
           assert.equal(control.height, expectedSize, `${control.label}: shared family height`);
           assert.equal(control.padding, "0px", `${control.label}: zero padding`);
           assert.equal(control.radius, "8px", `${control.label}: shared radius`);
-          if (control.glyph !== null) assert.equal(control.glyph, control.label?.startsWith("Retitle") ? 16 : 18, `${control.label}: family glyph`);
+          if (control.glyph !== null) assert.equal(control.glyph, control.classes.includes("agent-retitle-button") ? 16 : 18, `${control.label}: family glyph`);
         }
       });
     }

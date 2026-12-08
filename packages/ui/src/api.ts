@@ -15,8 +15,6 @@ import type {
   DebugDiagnosticResult,
   DebugEventsResult,
   LayoutDocument,
-  TitleSummaryResult as SharedTitleSummaryResult,
-  TitleSummaryRequest,
   UsageResult,
   StartupStatus,
   AgentLaunchProfileSummary,
@@ -36,7 +34,6 @@ import {
   SESSION_LIST_REVISION_HEADER,
   CLAUDE_LIMIT_RESET_OUTCOMES,
   CODEX_ACCOUNT_READINESS_SCHEMA_VERSION,
-  TITLE_SUMMARY_DIAGNOSTIC_REASONS,
   confirmsAccountSwitch,
   normalizeAccountStatus,
   normalizeAccountSummaries,
@@ -77,7 +74,6 @@ import {
 } from "@agent-console/shared/title";
 import type {
   CreateBody,
-  Glance,
   HistoryMessage,
   HistoryMessagesResponse,
   HistorySession,
@@ -93,25 +89,10 @@ import { createDebugRequestId, recordDebugEvent } from "./debugLog.ts";
 import { ANDROID_STARTUP_RECOVERY_DEADLINE_MS } from "./startupDeadline.ts";
 import { loadPerformanceCapture } from "./performanceSummary.ts";
 import {
-  normalizeSessionRetitleError,
-  normalizeSessionRetitleReadiness,
-  normalizeSessionRetitleRequest,
-  normalizeSessionRetitleResult,
-  normalizeSessionRetitleV3Readiness,
-  normalizeSessionRetitleV3Request,
   normalizeSessionRetitleV3Receipts,
-  normalizeSessionRetitleV3Result,
-  type SessionRetitleReadiness,
-  type SessionRetitleRequest,
-  type SessionRetitleResult,
-  type SessionRetitleErrorCode,
-  type SessionRetitleV3Readiness,
-  type SessionRetitleV3Request,
   type SessionRetitleV3Receipt,
   type SessionRetitleV3Receipts,
-  type SessionRetitleV3Result,
 } from "@agent-console/shared/session-retitle";
-import { sessionRetitlePath } from "./sessionRetitle.ts";
 
 import type { SpeechEngineList, SpeechProviderSummary, SpeechTranscription } from "@agent-console/shared/speech";
 
@@ -170,7 +151,6 @@ export type {
   ProviderUsage,
   ProviderUsageReason,
   Reachable,
-  TitleSummaryRequest,
   UsageResult,
   UsageWindow,
 } from "@agent-console/shared/api";
@@ -467,8 +447,6 @@ export async function listSessions(
   const lastMessage = b?.data?.capabilities?.last_message === true;
   const history = b?.data?.capabilities?.history === true;
   const archive = b?.data?.capabilities?.archive === true;
-  const sessionRetitleV2 = b?.data?.capabilities?.session_retitle_v2 === true;
-  const sessionRetitleV3 = b?.data?.capabilities?.session_retitle_v3 === true;
   const normalizedMachines = normalizeMachineStatuses(b?.data?.machines, profileResumeImport);
   const machineCapabilities = new Map(normalizedMachines.map((machine) => [machine.name, machine.capabilities]));
   const ext = b?.data?.ext && typeof b.data.ext === "object" && !Array.isArray(b.data.ext) ? b.data.ext : undefined;
@@ -515,10 +493,6 @@ export async function listSessions(
     } = session;
     const titleState = session.title_state;
     const daemonCapabilities = machineCapabilities.get(session.machine);
-    const retitlePath = sessionRetitlePath({
-      ...(sessionRetitleV2 ? { session_retitle_v2: true } : {}),
-      ...(sessionRetitleV3 ? { session_retitle_v3: true } : {}),
-    }, daemonCapabilities);
     const normalizedResumeBlockedReason = resumeBlockedReason
       && daemonCapabilities?.resume_blocked_reason === true
       ? session.resume_blocked_reason
@@ -582,7 +556,6 @@ export async function listSessions(
       ...(Object.hasOwn(session, "startup")
         ? { startup: session.startup }
         : {}),
-      retitle_path: retitlePath,
     };
   });
   return {
@@ -600,8 +573,6 @@ export async function listSessions(
       last_message: lastMessage,
       history,
       archive,
-      session_retitle_v2: sessionRetitleV2,
-      session_retitle_v3: sessionRetitleV3,
     },
   };
 }
@@ -918,21 +889,6 @@ export async function updateMachinePreference(name: string, enabled: boolean, re
   }));
 }
 
-export async function glance(machine: string, id: string, tail = 12): Promise<Glance | null> {
-  const r = await req(`/api/sessions/${encodeURIComponent(machine)}/${encodeURIComponent(id)}/glance?tail=${tail}`);
-  const data = (r.body as { data?: { glance?: Glance } } | undefined)?.data?.glance;
-  if (!data) {
-    return null;
-  }
-  const titleState = normalizeSessionTitleState(data.title_state);
-  const { title_state: _titleState, title_state_supported: _titleStateSupported, ...safeData } = data;
-  return {
-    ...safeData,
-    ...(titleState ? { title_state: titleState } : {}),
-    ...(data.title_state_supported === true ? { title_state_supported: true } : {}),
-  };
-}
-
 // Read the session's tmux paste buffer (what a mouse-selection-copying TUI like
 // Claude Code put there). Returns "" when there is no buffer / the read failed,
 // so callers can treat "nothing selected" and "unavailable" the same way.
@@ -1028,7 +984,6 @@ export interface CreatedSessionSnapshot {
   readonly display_revision?: number;
   readonly session_incarnation?: string;
   readonly created_at?: string;
-  readonly retitle_path?: import("@agent-console/shared/session-retitle").SessionRetitlePath;
   readonly codex_account?: AccountStatusByProvider["codex"] | null;
   readonly claude_account?: AccountStatusByProvider["claude"] | null;
 }
@@ -1290,202 +1245,6 @@ export async function updateSessionTitle(
     ...(titleRevision === undefined ? {} : { titleRevision }),
     ...(confirmedTitleState ? { titleState: confirmedTitleState } : {}),
   };
-}
-
-export type TitleSummaryResult = ApiResult & Partial<SharedTitleSummaryResult>;
-
-function titleSummarySource(value: unknown): SharedTitleSummaryResult["source"] | undefined {
-  return value === "summarizer" || value === "fallback" ? value : undefined;
-}
-
-function titleSummaryDiagnosticReason(
-  value: unknown,
-): SharedTitleSummaryResult["diagnosticReason"] | undefined {
-  return typeof value === "string"
-    && TITLE_SUMMARY_DIAGNOSTIC_REASONS.includes(
-      value as (typeof TITLE_SUMMARY_DIAGNOSTIC_REASONS)[number],
-    )
-    ? value as (typeof TITLE_SUMMARY_DIAGNOSTIC_REASONS)[number]
-    : undefined;
-}
-
-export async function summarizeSessionTitle(body: TitleSummaryRequest): Promise<TitleSummaryResult> {
-  const r = await postJson("/api/title-summary", body);
-  const result = resultOf(r);
-  if (!result.ok) {
-    return result;
-  }
-  const data = (
-    r.body as {
-      data?: { title?: unknown; titleState?: unknown; source?: unknown; diagnosticReason?: unknown };
-    } | undefined
-  )?.data;
-  const title = typeof data?.title === "string" || data?.title === null ? data.title : undefined;
-  const titleState = normalizeSessionTitleState(data?.titleState);
-  const diagnosticReason = titleSummaryDiagnosticReason(data?.diagnosticReason);
-  return {
-    ok: true,
-    title,
-    ...(titleState ? { titleState } : {}),
-    source: titleSummarySource(data?.source),
-    ...(diagnosticReason ? { diagnosticReason } : {}),
-  };
-}
-
-export interface SessionRetitleReadinessResult extends ApiResult {
-  readonly readiness?: SessionRetitleReadiness;
-}
-
-export interface SessionRetitleApiResult extends ApiResult {
-  readonly retitle?: SessionRetitleResult;
-  readonly errorCode?: SessionRetitleErrorCode;
-  readonly retryable?: boolean;
-  readonly nextAction?: import("@agent-console/shared/session-retitle").SessionRetitleErrorAction;
-}
-
-export async function fetchSessionRetitleReadiness(machine: string): Promise<SessionRetitleReadinessResult> {
-  const response = await req(`/api/machines/${encodeURIComponent(machine)}/retitle/readiness`);
-  const result = resultOf(response);
-  if (!result.ok) return result;
-  const data = (response.body as { data?: { machine?: unknown; retitle?: unknown } } | undefined)?.data;
-  const readiness = normalizeSessionRetitleReadiness(data?.retitle);
-  if (data?.machine !== machine || !readiness) {
-    return { ok: false, error: "invalid retitle readiness response" };
-  }
-  return { ok: true, readiness };
-}
-
-export async function requestSessionRetitle(
-  machine: string,
-  id: string,
-  request: SessionRetitleRequest,
-): Promise<SessionRetitleApiResult> {
-  const normalizedRequest = normalizeSessionRetitleRequest(request);
-  if (!normalizedRequest) return { ok: false, error: "invalid retitle request" };
-  const response = await postJson(
-    `/api/sessions/${encodeURIComponent(machine)}/${encodeURIComponent(id)}/retitle`,
-    normalizedRequest,
-  );
-  const body = response.body as {
-    data?: { machine?: unknown; retitle?: unknown };
-    error?: {
-      code?: unknown;
-      message?: unknown;
-      details?: { retryable?: unknown; next_action?: unknown };
-    };
-  } | undefined;
-  const result = resultOf(response);
-  if (!result.ok) {
-    const normalizedError = normalizeSessionRetitleError(body?.error);
-    return {
-      ...result,
-      ...(normalizedError ? { errorCode: normalizedError.code } : {}),
-      ...(normalizedError?.retryable === undefined ? {} : { retryable: normalizedError.retryable }),
-      ...(normalizedError?.next_action ? { nextAction: normalizedError.next_action } : {}),
-    };
-  }
-  const retitle = normalizeSessionRetitleResult(body?.data?.retitle);
-  if (body?.data?.machine !== machine || !retitle) {
-    return { ok: false, error: "invalid retitle response" };
-  }
-  if (
-    retitle.trigger !== normalizedRequest.trigger
-    || retitle.session.session_incarnation !== normalizedRequest.expected_session_incarnation
-    || retitle.session.title_revision < normalizedRequest.expected_title_revision
-  ) {
-    return { ok: false, error: "stale retitle response" };
-  }
-  return { ok: true, retitle };
-}
-
-export interface SessionRetitleV3ReadinessResult extends ApiResult {
-  readonly readiness?: SessionRetitleV3Readiness;
-}
-
-export interface SessionRetitleV3ApiResult extends ApiResult {
-  readonly retitle?: SessionRetitleV3Result;
-  readonly errorCode?: SessionRetitleErrorCode | "retitle-outcome-unknown";
-  readonly retryable?: boolean;
-}
-
-function retitleV3ApiResult(
-  response: Json,
-  machine: string,
-  expectedOperationHash?: string,
-): SessionRetitleV3ApiResult {
-  const body = response.body as {
-    data?: { machine?: unknown; retitle?: unknown };
-    error?: unknown;
-  } | undefined;
-  const result = resultOf(response);
-  if (!result.ok) {
-    const normalizedError = normalizeSessionRetitleError(body?.error);
-    const rawCode = (body?.error as { code?: unknown } | undefined)?.code;
-    return {
-      ...result,
-      ...(normalizedError ? { errorCode: normalizedError.code } : {}),
-      ...(!normalizedError && rawCode === "retitle-outcome-unknown" ? { errorCode: rawCode } : {}),
-      ...(normalizedError?.retryable === undefined ? {} : { retryable: normalizedError.retryable }),
-    };
-  }
-  const retitle = normalizeSessionRetitleV3Result(body?.data?.retitle);
-  if (
-    body?.data?.machine !== machine
-    || !retitle
-    || expectedOperationHash !== undefined && retitle.operation_hash !== expectedOperationHash
-  ) return { ok: false, error: "invalid retitle v3 response" };
-  return { ok: true, retitle };
-}
-
-export async function fetchSessionRetitleV3Readiness(
-  machine: string,
-  id: string,
-): Promise<SessionRetitleV3ReadinessResult> {
-  const response = await req(
-    `/api/sessions/${encodeURIComponent(machine)}/${encodeURIComponent(id)}/retitle-v3/readiness`,
-  );
-  const result = resultOf(response);
-  if (!result.ok) return result;
-  const data = (response.body as { data?: { machine?: unknown; retitle?: unknown } } | undefined)?.data;
-  const readiness = normalizeSessionRetitleV3Readiness(data?.retitle);
-  if (data?.machine !== machine || !readiness) return { ok: false, error: "invalid retitle v3 readiness response" };
-  return { ok: true, readiness };
-}
-
-export async function requestSessionRetitleV3(
-  machine: string,
-  id: string,
-  request: SessionRetitleV3Request,
-): Promise<SessionRetitleV3ApiResult> {
-  const normalized = normalizeSessionRetitleV3Request(request);
-  if (!normalized) return { ok: false, error: "invalid retitle v3 request" };
-  const response = await postJson(
-    `/api/sessions/${encodeURIComponent(machine)}/${encodeURIComponent(id)}/retitle-v3`,
-    normalized,
-  );
-  const result = retitleV3ApiResult(response, machine);
-  if (!result.ok || !result.retitle) return result;
-  const fence = result.retitle.admission_fence;
-  if (
-    fence.session_incarnation !== normalized.expected.session_incarnation
-    || fence.title_revision !== normalized.expected.title_revision
-    || fence.memory_revision !== normalized.expected.memory_revision
-  ) return { ok: false, error: "stale retitle v3 response" };
-  return result;
-}
-
-export async function fetchSessionRetitleV3Operation(
-  machine: string,
-  id: string,
-  operationHash: string,
-): Promise<SessionRetitleV3ApiResult> {
-  if (!/^sha256:[a-f0-9]{64}$/.test(operationHash)) {
-    return { ok: false, error: "invalid retitle v3 operation" };
-  }
-  const response = await req(
-    `/api/sessions/${encodeURIComponent(machine)}/${encodeURIComponent(id)}/retitle-v3/operations/${encodeURIComponent(operationHash)}`,
-  );
-  return retitleV3ApiResult(response, machine, operationHash);
 }
 
 export async function resumeSession(machine: string, id: string): Promise<ApiResult> {

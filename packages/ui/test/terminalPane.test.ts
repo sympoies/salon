@@ -331,8 +331,8 @@ test("TerminalPane falls back to the send route when the attach WebSocket is not
   );
   assert.match(transportSource, /if \(!result\.ok && isMounted\(\)\) \{\s*onInputRejected\?\.\(\{/);
   assert.match(transportSource, /pendingSends === 0 && ws\?\.readyState === openState/);
-  assert.match(source, /const sendTextFrame = \(text: string\) => \{\s*const refusal = contextCommandGuardRef\.current\.acceptText\(text\);\s*if \(refusal\) \{ setContextCommandRefusal\(refusal, refusalActionOf\(contextCommandGuardRef\.current\)\); return; \}[\s\S]*?submitCapturedTurnPrompts\(promptCaptureRef\.current\.acceptText\(text\)\);\s*sendTransportInput\(\{ text \}\);\s*\};/);
-  assert.match(source, /const sendKeyFrame = \(key: SpecialKey\) => \{\s*const refusal = contextCommandGuardRef\.current\.acceptKey\(key\);\s*if \(refusal\) \{ setContextCommandRefusal\(refusal, refusalActionOf\(contextCommandGuardRef\.current\)\); return; \}[\s\S]*?submitCapturedTurnPrompts\(promptCaptureRef\.current\.acceptKey\(key\)\);\s*sendTransportInput\(\{ keys: \[key\] \}\);\s*\};/);
+  assert.match(source, /const sendTextFrame = \(text: string\) => \{\s*const refusal = contextCommandGuardRef\.current\.acceptText\(text\);\s*if \(refusal\) \{ setContextCommandRefusal\(refusal, refusalActionOf\(contextCommandGuardRef\.current\)\); return; \}[\s\S]*?sendTransportInput\(\{ text \}\);\s*\};/);
+  assert.match(source, /const sendKeyFrame = \(key: SpecialKey\) => \{\s*const refusal = contextCommandGuardRef\.current\.acceptKey\(key\);\s*if \(refusal\) \{ setContextCommandRefusal\(refusal, refusalActionOf\(contextCommandGuardRef\.current\)\); return; \}[\s\S]*?sendTransportInput\(\{ keys: \[key\] \}\);\s*\};/);
   assert.match(source, /const sendKey = \(key: SpecialKey\) => \{/);
   assert.doesNotMatch(source, /term\.onData\(\(d\) => \{\s*if \(activeWs\?\.readyState === WebSocket\.OPEN\) \{\s*activeWs\.send\(textFrame\(d\)\);\s*\}\s*\}\);/);
 });
@@ -889,13 +889,10 @@ test("TerminalPane shows an Android-safe touch clipboard toolbar", () => {
   assert.match(source, /className="terminal-touch-menu"/);
   assert.match(terminalInstanceSource, /height: terminalTouchMenuHeight\(pane\)/);
   assert.doesNotMatch(source, /height:.*TERMINAL_TOUCH_MENU_HEIGHT/);
-  // Select all was retired; the menu is Copy · Copy link · Paste · Retitle · Done.
+  // Select all was retired; the menu is Copy · Copy link · Paste · Done.
   assert.doesNotMatch(source, />\s*Select all\s*<\/button>/);
   assert.match(source, /canCopyTerminalSelection \? "Copy" : "Copy last"/);
   assert.match(source, />\s*Paste\s*<\/button>/);
-  assert.match(source, /readonly onRetitle\?: \(\) => void;/);
-  assert.match(source, /onRetitle\(\);\s*setTerminalTouchMenu\(null\);/);
-  assert.match(source, />\s*Retitle\s*<\/button>/);
 });
 
 test("TerminalPane offers Copy link when the toolbar opens on a detected URL", () => {
@@ -1121,11 +1118,11 @@ test("TerminalPane dismisses the desktop clipboard toolbar on outside click or E
 test("TerminalPane binds the touch toolbar to the active terminal instance", () => {
   assert.match(terminalInstanceSource, /readonly key: string;/);
   assert.match(source, /const terminalInstanceKey = `\$\{machine\}\\u0000\$\{id\}\\u0000/);
+  // A reconnect or scrollback rebuild closes both transient overlays of the old instance.
   assert.match(
     source,
-    /setTerminalTouchMenu\(null\);[\s\S]{0,400}?promptCaptureRef\.current\.reset\(\);\s*promptTitleSourceRef\.current\?\.resetConnection\(\);/,
+    /setTerminalTouchMenu\(null\);[\s\S]{0,400}?setTerminalLinkPicker\(null\);/,
   );
-  assert.match(source, /return \(\) => \{\s*promptTitleSourceRef\.current\?\.resetConnection\(\);\s*\};\s*\}, \[terminalInstanceKey\]\);/);
   assert.match(terminalInstanceSource, /key: deps\.terminalInstanceKey,/);
   assert.match(useTerminalClipboardSource, /const visibleTouchMenu = terminalTouchMenu\?\.key === terminalInstanceKey \? terminalTouchMenu : null;/);
 });
@@ -1214,7 +1211,7 @@ test("TerminalPane sends overflow text or key sequences and collapses the row", 
     source,
     /keyBarLayout\.overflow\.map\([\s\S]*?entry\.kind === "text"[\s\S]*?sendTerminalText\(entry\.text\);[\s\S]*?sendTerminalSequence\(entry\.sequence\);[\s\S]*?setKeyBarOverflowOpen\(false\);/,
   );
-  assert.match(source, /const sendTerminalSequence = \(sequence: string\) => \{[\s\S]*?promptCaptureRef\.current\.invalidate\(\);\s*contextCommandGuardRef\.current\.noteNavigation\(\);\s*sendTransportInput\(\{ text: sequence \}\);/);
+  assert.match(source, /const sendTerminalSequence = \(sequence: string\) => \{[\s\S]*?contextCommandGuardRef\.current\.noteNavigation\(\);\s*sendTransportInput\(\{ text: sequence \}\);/);
 });
 
 test("TerminalPane only offers the overflow toggle when the agent has commands", () => {

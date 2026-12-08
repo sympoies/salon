@@ -202,7 +202,6 @@ export interface EdgeConfig {
   // AGENT_CONSOLE_LAYOUT_TOKEN). This is the first read-write member of the
   // host-reader pattern.
   readonly layout: HostReader | null;
-  readonly titleSummarizer: TitleSummarizerConfig | null;
   // Session board aggregation (board.sqlite). Unset keeps the board off.
   readonly board?: BoardConfig | null;
 }
@@ -210,11 +209,6 @@ export interface EdgeConfig {
 export interface BoardConfig {
   readonly dbPath: string;
   readonly retention: BoardRetention;
-}
-
-export interface TitleSummarizerConfig {
-  readonly command: readonly string[];
-  readonly timeoutMs: number;
 }
 
 type Env = Record<string, string | undefined>;
@@ -636,26 +630,6 @@ export function selectMachines(all: readonly MachineConfig[], param: string | nu
   return all.filter((m) => wanted.has(m.name));
 }
 
-export function parseTitleSummarizer(raw: string | undefined, timeoutRaw?: string): TitleSummarizerConfig | null {
-  if (raw === undefined || raw.trim() === "") {
-    return null;
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (err) {
-    throw new Error(`AGENT_CONSOLE_TITLE_SUMMARIZER must be a JSON argv array: ${(err as Error).message}`);
-  }
-  if (!Array.isArray(parsed) || parsed.length === 0 || !parsed.every(isNonEmptyString)) {
-    throw new Error("AGENT_CONSOLE_TITLE_SUMMARIZER must be a non-empty JSON array of non-empty strings");
-  }
-  const timeoutMs = Number(timeoutRaw ?? "8000");
-  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-    throw new Error("AGENT_CONSOLE_TITLE_SUMMARIZER_TIMEOUT_MS must be a positive number");
-  }
-  return { command: parsed, timeoutMs };
-}
-
 function truthy(v: string | undefined): boolean {
   return v === "1" || v === "true" || v === "yes";
 }
@@ -802,10 +776,6 @@ export function loadConfig(env: Env, options: LoadConfigOptions = {}): EdgeConfi
     codexReset: parseHostReaderWithPath(env, "CODEX_RESET"),
     claudeReset: parseHostReaderWithPath(env, "CLAUDE_RESET"),
     layout: parseHostReader(env, "LAYOUT"),
-    titleSummarizer: parseTitleSummarizer(
-      env.AGENT_CONSOLE_TITLE_SUMMARIZER,
-      env.AGENT_CONSOLE_TITLE_SUMMARIZER_TIMEOUT_MS,
-    ),
     board: parseBoard(env),
   };
 }

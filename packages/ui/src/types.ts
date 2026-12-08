@@ -13,7 +13,6 @@ import type { ActivityTurnState } from "@agent-console/shared/activity";
 import type { SessionTitleState } from "@agent-console/shared/title";
 import type { SessionCoordinatorTree, SessionDispatchedBy } from "@agent-console/shared/api";
 import type { SessionLineage, SessionRole } from "@agent-console/shared/lineage";
-import type { SessionRetitlePath } from "@agent-console/shared/session-retitle";
 import type { SessionIdentity } from "./sessionIdentity.ts";
 
 export interface ProviderResume {
@@ -105,8 +104,6 @@ export interface Session {
   readonly lineage?: SessionLineage;
   readonly work?: import("@agent-console/shared/lineage").SessionWork | null;
   readonly lineage_adoption?: import("@agent-console/shared/lineage").SessionLineageAdoption;
-  /** UI-owned rolling-upgrade selection; daemon v2 or the existing edge fallback. */
-  readonly retitle_path?: SessionRetitlePath;
   readonly machine: string;
 }
 
@@ -143,8 +140,6 @@ export interface SessionsResponse {
     readonly last_message?: boolean;
     readonly history?: boolean;
     readonly archive?: boolean;
-    readonly session_retitle_v2?: boolean;
-    readonly session_retitle_v3?: boolean;
   };
 }
 
@@ -208,26 +203,6 @@ export interface HistoryMessagesResponse {
   readonly nextCursor?: string;
   readonly olderCursor?: string;
   readonly error?: string;
-}
-
-export interface Glance {
-  readonly id: string;
-  readonly agent: string;
-  readonly title?: string | null;
-  readonly title_state?: SessionTitleState;
-  readonly title_state_supported?: boolean;
-  readonly title_revision?: number;
-  readonly status: string;
-  readonly resumable?: boolean;
-  readonly repo_name?: string | null;
-  readonly provider_resume?: ProviderResume | null;
-  readonly attach_command?: string | null;
-  readonly ssh_attach_command?: string | null;
-  readonly tail: string;
-  readonly updated_at?: string;
-  readonly last_terminal_activity_at?: string;
-  readonly runtime_started_at?: string;
-  readonly turn_state?: TurnState | null;
 }
 
 export interface CreateBody {

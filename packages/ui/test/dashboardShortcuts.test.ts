@@ -51,7 +51,8 @@ test("dashboard shortcut decision maps macOS app Cmd shortcuts", () => {
   assert.equal(resolveDashboardShortcutAction({ ...baseInput, key: "u" }), null);
   assert.equal(resolveDashboardShortcutAction({ ...baseInput, key: "w" }), "close");
   assert.equal(resolveDashboardShortcutAction({ ...baseInput, key: "f" }), "toggle-focus");
-  assert.equal(resolveDashboardShortcutAction({ ...baseInput, key: "p" }), "retitle");
+  // ⌘P is free again: the retitle action is gone.
+  assert.equal(resolveDashboardShortcutAction({ ...baseInput, key: "p" }), null);
   assert.equal(resolveDashboardShortcutAction({ ...baseInput, key: "i" }), "voice");
   assert.equal(resolveDashboardShortcutAction({ ...baseInput, key: "y" }), "conversation");
   assert.equal(resolveDashboardShortcutAction({ ...baseInput, key: "/", code: "Slash" }), "shortcut-help");

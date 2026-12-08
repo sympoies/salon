@@ -27,7 +27,6 @@ interface Fixture {
     sendTextFrame(text: string): void;
     sendKeyFrame(key: SpecialKey): void;
     terminalPasteInputRef: { current: boolean };
-    onProviderPromptCapability(mode: "fallback"): void;
     onProviderPromptEvent(event: ProviderPromptSubmittedFrame): void;
     onInputRejected(rejection: {message: string; code?: string; outcomeUnknown?: boolean}): void;
   };
@@ -72,7 +71,6 @@ async function withPane(agent: string, socket: boolean, run: (fixture: {
   enter(): Promise<void>;
   click(label: string): Promise<void>;
   confirmPrompt(submittedAt: string): Promise<void>;
-  prompts: string[];
   notice(): string;
   html(): string;
   remount(props: Partial<TerminalPaneProps>): Promise<void>;
@@ -110,14 +108,11 @@ async function withPane(agent: string, socket: boolean, run: (fixture: {
   const ssr = createUiSsrHarness([terminalAdapter]);
   try {
     const { TerminalPane } = await ssr.loadModule<typeof import("../src/TerminalPane.tsx")>("/src/TerminalPane.tsx");
-    const prompts: string[] = [];
-    let props: TerminalPaneProps = { machine: "fixture", id: "session-one", agent, showKeyBar: true,
-      onTurnPromptSubmit: prompt => { prompts.push(prompt); } };
+    let props: TerminalPaneProps = { machine: "fixture", id: "session-one", agent, showKeyBar: true };
     const remount = async (changes: Partial<TerminalPaneProps>) => {
       props = { ...props, ...changes };
       await act(async () => root.render(createElement(TerminalPane, props)));
       assert.ok(fixture.deps);
-      fixture.deps.onProviderPromptCapability("fallback");
     };
     await remount({});
     const click = async (label: string) => {
@@ -149,7 +144,6 @@ async function withPane(agent: string, socket: boolean, run: (fixture: {
       key: async key => { await act(async () => fixture.deps!.sendKeyFrame(key)); },
       enter: () => click("Enter"),
       click,
-      prompts,
       notice: () => host.querySelector(".upload-status.error")?.textContent ?? "",
       html: () => host.innerHTML,
       remount,
@@ -386,7 +380,6 @@ for (const [agent, command] of [["codex", "/new"], ["claude", "/clear"]] as cons
       assert.equal(p.notice(), "", "the refusal is gone");
       await p.text("ordinary prompt"); await p.enter();
       assert.deepEqual(p.inputs.at(-1), {keys: ["enter"]});
-      assert.deepEqual(p.prompts, ["ordinary prompt"], "the next prompt is captured for the title (#991 F2)");
       assert.equal(p.inputs.some(QUIT), false, "no quit key reaches the provider");
     });
   });
@@ -405,7 +398,7 @@ for (const [agent, command] of [["codex", "/new"], ["claude", "/clear"]] as cons
   });
 }
 
-test("Clear draft on an edited slash-menu draft empties it and keeps prompt capture (#991 F2)", async () => {
+test("Clear draft on an edited slash-menu draft empties it (#991 F2)", async () => {
   await withPane("codex", true, async p => {
     await p.text("/n"); await p.key("tab"); await p.enter();
     assert.equal(p.inputs.some(QUIT), false, "the guard must not inject cancellation automatically");
@@ -416,7 +409,6 @@ test("Clear draft on an edited slash-menu draft empties it and keeps prompt capt
     assert.doesNotMatch(p.notice(), /canceled|delivered|sent/i, "clearing does not prove remote delivery");
     await p.text("ordinary prompt"); await p.enter();
     assert.deepEqual(p.inputs.at(-1), {keys: ["enter"]});
-    assert.deepEqual(p.prompts, ["ordinary prompt"]);
     assert.equal(p.inputs.some(QUIT), false);
   });
 });

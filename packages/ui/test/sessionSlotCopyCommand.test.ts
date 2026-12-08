@@ -343,7 +343,7 @@ test("desktop and phone headers keep identity/actions before ordered harness inf
   }
 });
 
-test("SessionSlot renders the provider badge as a retitle action", async () => {
+test("SessionSlot keeps the provider badge as an inert tap target", async () => {
   const SessionSlot = await loadSessionSlot();
   const html = renderSlot(
     SessionSlot,
@@ -353,11 +353,12 @@ test("SessionSlot renders the provider badge as a retitle action", async () => {
     }),
   );
 
+  // The badge keeps its tap-target class for a future command bar, but carries
+  // no action or label of its own; the non-decorative badge gives the button
+  // its accessible name from content.
   assert.match(html, /class="[^"]*\bagent-retitle-button\b[^"]*"/);
-  assert.match(html, /aria-label="Retitle Codex session"/);
-  assert.match(html, /title="Retitle Codex session"/);
-  assert.match(html, /<span class="agent-badge codex" aria-hidden="true"/);
-  assert.doesNotMatch(html, /class="agent-badge codex" role="img"/);
+  assert.doesNotMatch(html, /Retitle/);
+  assert.match(html, /<span class="agent-badge codex" role="img" aria-label="Codex" title="Codex"/);
 });
 
 test("SessionSlot renders a retired claude-gpt session as plain Claude", async () => {
@@ -380,7 +381,7 @@ test("SessionSlot renders a retired claude-gpt session as plain Claude", async (
   assert.doesNotMatch(html, /agent-badge-fallback/);
 });
 
-test("SessionSlot keeps the repo badge in the title row and moves the provider retitle badge to row two", async () => {
+test("SessionSlot keeps the repo badge in the title row and moves the provider badge to row two", async () => {
   const SessionSlot = await loadSessionSlot();
   const html = renderSlot(
     SessionSlot,
