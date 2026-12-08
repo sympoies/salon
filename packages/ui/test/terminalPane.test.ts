@@ -331,8 +331,8 @@ test("TerminalPane falls back to the send route when the attach WebSocket is not
   );
   assert.match(transportSource, /if \(!result\.ok && isMounted\(\)\) \{\s*onInputRejected\?\.\(\{/);
   assert.match(transportSource, /pendingSends === 0 && ws\?\.readyState === openState/);
-  assert.match(source, /const sendTextFrame = \(text: string\) => \{\s*const refusal = contextCommandGuardRef\.current\.acceptText\(text\);\s*if \(refusal\) \{ setContextCommandRefusal\(refusal, refusalActionOf\(contextCommandGuardRef\.current\)\); return; \}[\s\S]*?sendTransportInput\(\{ text \}\);\s*\};/);
-  assert.match(source, /const sendKeyFrame = \(key: SpecialKey\) => \{\s*const refusal = contextCommandGuardRef\.current\.acceptKey\(key\);\s*if \(refusal\) \{ setContextCommandRefusal\(refusal, refusalActionOf\(contextCommandGuardRef\.current\)\); return; \}[\s\S]*?sendTransportInput\(\{ keys: \[key\] \}\);\s*\};/);
+  assert.match(source, /const sendTextFrame = \(text: string\) => {\s*sendTransportInput\(\{ text \}\);\s*\};/);
+  assert.match(source, /const sendKeyFrame = \(key: SpecialKey\) => {\s*sendTransportInput\(\{ keys: \[key\] \}\);\s*\};/);
   assert.match(source, /const sendKey = \(key: SpecialKey\) => \{/);
   assert.doesNotMatch(source, /term\.onData\(\(d\) => \{\s*if \(activeWs\?\.readyState === WebSocket\.OPEN\) \{\s*activeWs\.send\(textFrame\(d\)\);\s*\}\s*\}\);/);
 });
@@ -1181,104 +1181,59 @@ test("TerminalPane CSS disables native Android text callouts in the xterm text l
   assert.match(css, /\.term-host \.xterm-screen\s*\{[^}]*overflow: hidden;/s);
 });
 
-test("TerminalPane renders the key bar from the shared key-bar layout", () => {
-  // The bar's contents are agent-dependent, so the model lives in a pure module
-  // the tests can enumerate; the pane only renders it.
-  assert.match(source, /import \{ terminalKeyBarLayout \} from "\.\/terminalKeyBar\.ts";/);
-  assert.match(source, /const keyBarLayout = terminalKeyBarLayout\(agent\);/);
+test("TerminalPane renders the key bar from the shared key-bar list", () => {
+  // The keys live in a pure module the tests can enumerate; the pane only renders them.
+  assert.match(source, /import \{ TERMINAL_KEY_BAR \} from "\.\/terminalKeyBar\.ts";/);
   // No second, drifting copy of the list inside the component.
   assert.doesNotMatch(source, /const KEY_BAR:/);
 });
 
-test("TerminalPane keeps Upload leading the primary row", () => {
+test("TerminalPane keeps Upload leading the key row", () => {
   assert.match(
     source,
-    /className="key-bar" aria-label="Special keys"[\s\S]*?className="[^"]*key upload-key"[\s\S]*?keyBarLayout\.primary\.map/,
+    /className="key-bar" aria-label="Special keys"[\s\S]*?className="[^"]*key upload-key"[\s\S]*?TERMINAL_KEY_BAR\.map/,
   );
 });
 
-test("TerminalPane sends a primary entry as a special key", () => {
-  assert.match(
-    source,
-    /keyBarLayout\.primary\.map\([\s\S]*?onClick=\{\(\) => \{[\s\S]*?sendKey\(entry\.key\)/,
-  );
+test("TerminalPane sends a key bar entry as a special key", () => {
+  assert.match(source, /TERMINAL_KEY_BAR\.map\([\s\S]*?onClick=\{\(\) => \{[\s\S]*?sendKey\(entry\.key\)/);
 });
 
-test("TerminalPane sends overflow text or key sequences and collapses the row", () => {
+test("TerminalPane inserts a provider command's text without Enter and sends a key sequence as keys", () => {
   // Slash commands are prompt-line text; the Codex question action is a key
   // sequence. Both use the literal-input transport, without an extra Enter.
-  assert.match(
-    source,
-    /keyBarLayout\.overflow\.map\([\s\S]*?entry\.kind === "text"[\s\S]*?sendTerminalText\(entry\.text\);[\s\S]*?sendTerminalSequence\(entry\.sequence\);[\s\S]*?setKeyBarOverflowOpen\(false\);/,
-  );
-  assert.match(source, /const sendTerminalSequence = \(sequence: string\) => \{[\s\S]*?contextCommandGuardRef\.current\.noteNavigation\(\);\s*sendTransportInput\(\{ text: sequence \}\);/);
+  assert.match(source, /commandBarOpen \? \(\s*<ProviderCommandBar commands=\{providerCommands\(agent\)\}[\s\S]*?command\.kind === "text"\) sendTerminalText\(command\.text\);\s*else sendTerminalSequence\(command\.sequence\);/);
+  assert.match(source, /const sendTerminalSequence = \(sequence: string\) => \{[\s\S]*?sendTransportInput\(\{ text: sequence \}\);/);
 });
 
-test("TerminalPane only offers the overflow toggle when the agent has commands", () => {
-  assert.match(source, /keyBarLayout\.overflow\.length > 0 \? \([\s\S]*?className="[^"]*key key-bar-more"/);
-  assert.match(source, /aria-expanded=\{keyBarOverflowOpen\}/);
-  assert.match(source, /aria-controls=\{keyBarOverflowId\}/);
-  // The controlled row stays mounted and hidden so aria-controls always resolves.
-  assert.match(source, /className="key-bar key-bar-overflow"[\s\S]*?hidden=\{!keyBarOverflowOpen\}/);
+test("TerminalPane shows only the auth quarantine refusal, with no way to clear a draft", () => {
+  assert.match(source, /rejection\.code === AUTH_QUARANTINED_CODE\) \{\s*setAuthRefusal\(true\);\s*return;/);
+  assert.match(source, /\{authRefusal \? \([\s\S]*?<span>\{AUTH_QUARANTINE_TERMINAL_TEXT\}<\/span>\s*<\/div>/);
+  assert.doesNotMatch(source, /Clear draft|Send anyway|New session/);
 });
 
-test("TerminalPane collapses the overflow row when it stops applying", () => {
-  // Swapping the focused pane to an agent without commands empties the row; leaving it
-  // open would show an empty second bar over the terminal.
-  assert.match(
-    source,
-    /if \(keyBarLayout\.overflow\.length === 0\) \{\s*setKeyBarOverflowOpen\(false\);/,
-  );
-});
-
-test("TerminalPane collapses the overflow row when the desktop key bar auto-hides", () => {
-  // The overflow row is absolutely positioned above the primary row, so it is
-  // outside the group's translated height. Resetting the open state on leave
-  // prevents that extra row from remaining visible after the group hides.
-  assert.match(
-    source,
-    /className="key-bar-group"\s+onMouseLeave=\{\(\) => setKeyBarOverflowOpen\(false\)\}/,
-  );
-});
-
-test("TerminalPane collapses the overflow row before opening the file chooser", () => {
-  // The upload toast is positioned for a single-row bar, so the second row must
-  // be gone before an upload can raise it.
-  assert.match(
-    source,
-    /className="[^"]*key upload-key"[\s\S]*?onClick=\{\(\) => \{[\s\S]*?setKeyBarOverflowOpen\(false\);[\s\S]*?fileInputRef\.current\?\.click\(\);/,
-  );
-});
-
-test("the key bar rows share one group so the desktop reveal moves them together", () => {
+test("the command row and the keys share one group so the desktop reveal moves them together", () => {
   assert.match(source, /className="key-bar-group"/);
   const group = cssRuleFor(".key-bar-group");
   assert.match(group, /flex-direction: column;/);
   // The desktop hover overlay is keyed on the group, not the primary row, so an
-  // open overflow row rides along instead of being left behind off-screen.
+  // open command row rides along instead of being left behind off-screen.
   assert.match(css, /\.terminal-pane\.with-key-bar \.key-bar-group \{[\s\S]*?transform: translateY\(100%\);/);
   assert.match(css, /\.terminal-pane\.with-key-bar \.key-bar-hotzone:hover ~ \.key-bar-group,/);
   assert.doesNotMatch(css, /\.terminal-pane\.with-key-bar \.key-bar \{\s*position: absolute;/);
 });
 
-test("the overflow row does not repeat the primary row's bottom safe-area padding", () => {
-  // It sits above the pinned primary row, which still owns the screen edge.
-  const overflow = cssRuleFor(".key-bar-overflow");
-  assert.doesNotMatch(overflow, /--ac-safe-area-bottom/);
+test("the command row does not repeat the key row's bottom safe-area padding", () => {
+  // It sits above the pinned key row, which still owns the screen edge.
+  assert.doesNotMatch(cssRuleFor(".key-bar-group > .provider-command-bar"), /--ac-safe-area-bottom/);
 });
 
-test("the collapsed overflow row is actually hidden", () => {
-  // .key-bar sets display:flex from the author sheet, which outranks the UA
-  // [hidden] rule — the attribute alone leaves the row on screen.
-  assert.match(cssRuleFor(".key-bar-overflow[hidden]"), /display: none;/);
-});
-
-test("the overflow row overlays the terminal instead of shrinking it", () => {
+test("the command row overlays the terminal instead of shrinking it", () => {
   // .term-host carries a ResizeObserver that re-fits and resizes the remote pty,
   // so a row that took flow height would redraw the TUI on both open and close.
-  const overflow = cssRuleFor(".key-bar-overflow");
-  assert.match(overflow, /position: absolute;/);
-  assert.match(overflow, /bottom: 100%;/);
+  const row = cssRuleFor(".key-bar-group > .provider-command-bar");
+  assert.match(row, /position: absolute;/);
+  assert.match(row, /bottom: 100%;/);
   // Positioned against the group, so it rides the desktop reveal transform.
   assert.match(cssRuleFor(".key-bar-group"), /position: relative;/);
 });

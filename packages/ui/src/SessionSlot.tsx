@@ -1041,8 +1041,6 @@ export function SessionSlot({
               onSessionSwipe={focused && viewport.mobile && sessionCount > 1
                 ? (direction) => direction === "previous" ? onFocusPrevious() : onFocusNext()
                 : undefined}
-              onNewSession={() => onSlotSelect(slotAssignmentIndex, slot, newSessionValue)}
-              onSendAnyway={event => console.info("terminal context guard: Send anyway released one Enter", event)}
             />
           </div>
           </>
