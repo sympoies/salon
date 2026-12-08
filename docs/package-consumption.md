@@ -108,7 +108,7 @@ The [source manifest](core-source-manifest.json) records baseline hashes and fin
 retained local adaptations across package metadata, owner command entrypoints, and existing
 license/comment/EOF adjustments. It records implementation input/final hashes for the image-toolbar
 files and preserves the original reviewed snapshot and completed downstream distribution-test
-transfer. The three package metadata adaptation hashes reflect the final 0.1.128 versions.
+transfer. The three package metadata adaptation hashes reflect the final 0.1.129 versions.
 The manifest also retains the upstream hashes and historical/input identities.
 
 No upstream Git history, private composition or environment files are imported.
@@ -214,7 +214,31 @@ continues to expire after ten minutes, as do windows without the opt-in.
 ## Publish and consume the public SDK
 
 Publication is reserved for the authorized publisher after designated review and merge. The
-checked-in SDK version is `0.1.128`. The publisher creates a GitHub prerelease with `latest=false`.
+checked-in SDK version is `0.1.129`. The publisher creates a GitHub prerelease with `latest=false`.
+
+### Changes in SDK 0.1.129
+
+This release advances a continuity-proven ownership grant on the relay
+board read and the owner session list (pull #935, refs #931). After an
+out-of-band conversation clear followed by an in-place runtime replacement,
+the board read no longer answers `409 session-incarnation-conflict` and the
+owner's session list no longer hides the session, as long as the machine
+reports a valid `provider_continuity` chain from the granted incarnation.
+Unproven continuity is still refused. The continuity value stays internal
+to the edge and never appears in a response. The `session-incarnation-conflict`
+text now names the automatic recovery.
+
+Mailbox sender rows can show a compact session identity (pull #928,
+refs #927): a session may carry an optional `identity` `{name, scope?}` on its
+sender-label record. The row shows the name and widens to name plus scope,
+then to an 8-character session id prefix, only when names collide. The full
+role, title, session id and machine stay in the expanded metadata and the
+accessible label. Malformed or blank identities fall back to the previous
+rendering.
+
+Test-only changes: a root-exclusion test for service board completeness
+(pull #929, closes #913), and edge tests that spawn CLIs no longer inherit
+ambient `AGENT_CONSOLE_*` configuration (pull #930, closes #920).
 
 ### Changes in SDK 0.1.128
 
