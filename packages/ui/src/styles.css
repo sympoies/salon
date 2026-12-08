@@ -3038,36 +3038,10 @@ textarea {
   cursor: pointer;
   text-decoration: underline dotted;
 }
-.debug-receipts {
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--r-md);
-  background: var(--surface-card);
-  padding: var(--space-md);
-}
-.debug-receipts-head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-sm);
-  flex-wrap: wrap;
-}
-.debug-receipts-hint {
+.debug-performance-started {
   margin: 0;
   color: var(--muted);
   font-size: var(--text-md);
-}
-.debug-receipt-list {
-  list-style: none;
-  margin: var(--space-sm) 0 0;
-  padding: 0;
-  display: grid;
-  gap: var(--space-xs);
-}
-.debug-receipt {
-  border-top: 1px solid var(--border-subtle);
-  padding-top: var(--space-xs);
-}
-.debug-receipt.is-error .debug-route {
-  color: var(--err);
 }
 @media (max-width: 720px) {
   .debug-status {

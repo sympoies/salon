@@ -88,11 +88,6 @@ import { RequestCapacityError, withRequestDeadline } from "./requestDeadline.ts"
 import { createDebugRequestId, recordDebugEvent } from "./debugLog.ts";
 import { ANDROID_STARTUP_RECOVERY_DEADLINE_MS } from "./startupDeadline.ts";
 import { loadPerformanceCapture } from "./performanceSummary.ts";
-import {
-  normalizeSessionRetitleV3Receipts,
-  type SessionRetitleV3Receipt,
-  type SessionRetitleV3Receipts,
-} from "@agent-console/shared/session-retitle";
 
 import type { SpeechEngineList, SpeechProviderSummary, SpeechTranscription } from "@agent-console/shared/speech";
 
@@ -133,7 +128,6 @@ export function resetSessionPollRequests(): void {
   sessionPollSnapshot = undefined;
   readSessionList.reset();
 }
-export type { SessionRetitleV3Receipt, SessionRetitleV3Receipts };
 export type {
   DebugAgentBundle,
   DebugClientInfo,
@@ -1795,35 +1789,6 @@ export async function fetchEdgeDebugEvents(): Promise<DebugEventsResult> {
       ? { max_signal_events: b.data.max_signal_events }
       : {}),
   };
-}
-
-export interface SessionRetitleReceiptsResult {
-  readonly supported: boolean;
-  readonly receipts: SessionRetitleV3Receipts | null;
-}
-
-/** Reads the daemon's own retitle receipts for one session. A host whose
- * runtime predates the daemon route reports `supported: false` rather than an
- * error, so a mixed-version deployment stays legible. */
-export async function fetchSessionRetitleReceipts(
-  machine: string,
-  sessionId: string,
-): Promise<SessionRetitleReceiptsResult> {
-  const r = await req(
-    `/api/sessions/${encodeURIComponent(machine)}/${encodeURIComponent(sessionId)}/retitle-v3/operations`,
-  );
-  const b = r.body as {
-    ok?: boolean;
-    data?: { supported?: unknown; retitle?: unknown };
-    error?: { message?: string };
-  } | undefined;
-  if (r.status < 200 || r.status >= 300 || b?.ok === false) {
-    throw new Error(b?.error?.message ?? `retitle receipts failed (${r.status})`);
-  }
-  if (b?.data?.supported === false) return { supported: false, receipts: null };
-  const receipts = normalizeSessionRetitleV3Receipts(b?.data?.retitle);
-  if (!receipts) throw new Error("retitle receipts response was invalid");
-  return { supported: true, receipts };
 }
 
 const DEBUG_DIAGNOSTIC_PROBES = [

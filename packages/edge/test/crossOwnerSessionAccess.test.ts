@@ -366,7 +366,7 @@ test("viewer attaches, resumes, archives and deletes the selected sessions for t
       assert.match(await f.upgrade(`/api/sessions/host-a/${id}/attach?ticket=forged`), /40[134]/);
       for (const [method, suffix, body] of [
         ["POST", "resume", "{}"], ["POST", "archive", JSON.stringify({ expected_session_incarnation: `${id}-inc` })],
-        ["DELETE", "", undefined], ["POST", "attachments?filename=note.txt", "synthetic"], ["POST", "retitle", "{}"],
+        ["DELETE", "", undefined], ["POST", "attachments?filename=note.txt", "synthetic"],
         ["POST", "display-metadata", "{}"], ["PUT", "account", "{}"], ["PUT", "auto-resume", "{}"], ["POST", "refresh", "{}"],
       ] as const) {
         const res = await f.call("viewer-b", `/api/sessions/host-a/${id}${suffix ? `/${suffix}` : ""}`, { method, ...(body ? { body } : {}) });

@@ -515,14 +515,14 @@ test("debug rows are classified so failures and lifecycle outcomes get their own
   assert.equal(classifyDebugEvent({ ok: null }), "traffic");
   assert.equal(classifyDebugEvent({ ok: false }), "signal");
   assert.equal(classifyDebugEvent({ ok: null, operation: "title" }), "signal");
-  assert.equal(classifyDebugEvent({ ok: true, code: "retitle-v3-history-conflict" }), "signal");
+  assert.equal(classifyDebugEvent({ ok: true, code: "history-conflict" }), "signal");
 });
 
 test("debugRouteFamily groups a de-identified route into a filterable family", () => {
   assert.equal(debugRouteFamily("/api/sessions"), "sessions");
   assert.equal(debugRouteFamily("/api/sessions/:machine"), "sessions");
   assert.equal(debugRouteFamily("/api/sessions/:machine/:id"), "sessions");
-  assert.equal(debugRouteFamily("/api/sessions/:machine/:id/retitle-v3"), "sessions/retitle-v3");
+  assert.equal(debugRouteFamily("/api/sessions/:machine/:id/attachments"), "sessions/attachments");
   assert.equal(debugRouteFamily("/api/machines/:machine/workdirs"), "machines/workdirs");
   assert.equal(debugRouteFamily("/title-lifecycle"), "lifecycle");
   assert.equal(debugRouteFamily("/"), "other");
@@ -533,7 +533,7 @@ test("the failure envelope projection keeps bounded decisions and drops everythi
     normalizeDebugErrorEnvelope({
       ok: false,
       error: {
-        code: "retitle-v3-history-conflict",
+        code: "history-conflict",
         message: "The session history changed. Refresh and try again.",
         details: {
           retryable: true,
@@ -543,7 +543,7 @@ test("the failure envelope projection keeps bounded decisions and drops everythi
       },
     }),
     {
-      code: "retitle-v3-history-conflict",
+      code: "history-conflict",
       retryable: true,
       next_action: "refresh_session",
       recovery_strategy: "refresh_and_retry",

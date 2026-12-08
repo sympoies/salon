@@ -15,7 +15,6 @@ const apiMock: Plugin = {
   load(id) {
     if (id !== "\0debug-panel-api-mock") return null;
     return `export const fetchEdgeDebugEvents = async () => ({ events: [], max_events: 100 });
-      export const fetchSessionRetitleReceipts = async () => ({ supported: false });
       export let receivedProbes; export const runDebugDiagnostics = async probes => { receivedProbes = probes; return { ok: true, probes: [], generated_at: "2026-10-01T00:00:00Z" }; };`;
   },
 };

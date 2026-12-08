@@ -10,7 +10,6 @@ import {
   normalizeSessionWork,
 } from "./lineage.ts";
 import { normalizeSessionTitleState } from "./title.ts";
-import type { SessionRetitleV3Receipts } from "./sessionRetitle.ts";
 
 export const SESSION_LIST_REVISION_HEADER = "x-agent-console-session-list-revision";
 
@@ -166,8 +165,6 @@ export interface AgentSessionCapabilities {
   readonly history?: boolean;
   readonly archive?: boolean;
   readonly history_star?: boolean;
-  readonly session_retitle_v2?: boolean;
-  readonly session_retitle_v3?: boolean;
   readonly session_account_field?: boolean;
   /** The daemon binds Codex sessions to broker accounts (serve API `codex_account`). */
   readonly codex_account_switch?: boolean;
@@ -225,8 +222,6 @@ export function normalizeAgentSessionCapabilities(value: unknown): AgentSessionC
     ...(raw.history === true ? { history: true } : {}),
     ...(raw.archive === true ? { archive: true } : {}),
     ...(raw.history_star === true ? { history_star: true } : {}),
-    ...(raw.session_retitle_v2 === true ? { session_retitle_v2: true } : {}),
-    ...(raw.session_retitle_v3 === true ? { session_retitle_v3: true } : {}),
     ...(raw.session_account_field === true ? { session_account_field: true } : {}),
     ...(typeof raw.codex_account_switch === "boolean" ? { codex_account_switch: raw.codex_account_switch } : {}),
     ...(typeof raw.claude_account_switch === "boolean" ? { claude_account_switch: raw.claude_account_switch } : {}),
@@ -2077,9 +2072,6 @@ export interface DebugAgentBundle {
   /** The active event filter when the bundle was copied, so a reader can tell
    * a narrowed export from a complete one. Absent when nothing was filtered. */
   readonly filter?: string;
-  /** The daemon's own retitle receipts for the session under investigation,
-   * when they were loaded. Content-free by contract. */
-  readonly retitle_receipts?: SessionRetitleV3Receipts;
   readonly client_events: readonly DebugEvent[];
   readonly edge_events: readonly DebugEvent[];
 }

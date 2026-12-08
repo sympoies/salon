@@ -117,13 +117,7 @@ import {
   forwardMaintenancePreviewDaemon,
   forwardSessionDeleteDaemon,
   forwardSessionRefreshDaemon,
-  forwardSessionRetitleDaemon,
-  forwardSessionRetitleReadinessDaemon,
-  forwardSessionRetitleV3Daemon,
-  forwardSessionRetitleV3ReceiptsDaemon,
-  forwardSessionRetitleV3ReadinessDaemon,
   maintenancePreviewFromDaemon,
-  type SessionRetitleForwardSummary,
 } from "./daemonEnvelope.ts";
 import type { HostReader } from "./hostReader.ts";
 import { asNonNegativeInt, asString, objectProp } from "./normalize.ts";
@@ -152,11 +146,6 @@ import {
   readSpeechSynthesis, SPEECH_SYNTHESIS_CAPABILITIES, SPEECH_SYNTHESIS_CONTENT_TYPE, SpeechRequestError,
   SpeechSynthesisError, synthesizeSpeech, transcribeSpeech,
 } from "./speech.ts";
-import {
-  normalizeSessionRetitleRequest,
-  normalizeSessionRetitleV3Request,
-  sessionRetitleLifecycleOutcome,
-} from "@agent-console/shared/session-retitle";
 
 /**
  * A daemon that predates the successor maintenance contract rejects
@@ -192,9 +181,6 @@ const ATTACHMENT_UPLOAD_TIMEOUT_MS = 30 * 60 * 1000;
 // Let the daemon return its partial-result history contract instead of
 // aborting at the ordinary ten-second upstream default.
 const HISTORY_DAEMON_TIMEOUT_MS = 25_000;
-export const SESSION_RETITLE_PROVIDER_MAX_TIMEOUT_MS = 120_000;
-export const SESSION_RETITLE_TIMEOUT_MS = SESSION_RETITLE_PROVIDER_MAX_TIMEOUT_MS + 5_000;
-export const SESSION_RETITLE_READINESS_TIMEOUT_MS = 15_000;
 const MAX_PROVIDER_PROMPT_BYTES = 16 * 1024;
 const MAX_SESSION_INCARNATION_BYTES = 128;
 
@@ -1339,7 +1325,6 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     const permissionByRoute: Readonly<Record<string, PrincipalPermission | undefined>> = {
       debug: "debug",
       "runtime-health": "debug",
-      "session-retitle-v3-receipts": "debug",
       usage: "usage",
       // Named for Codex, the permission guards every provider's limit reset.
       "codex-rate-limit-reset": "codex_reset",
@@ -1742,37 +1727,6 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         return;
       }
 
-      case "retitle-readiness": {
-        const machineName = routeParam(route, "machine");
-        await withMachine(res, machineName, async (machine) => {
-          forwardSessionRetitleReadinessDaemon(
-            res,
-            await daemonFetch(machine, "/retitle/readiness", {
-              timeoutMs: SESSION_RETITLE_READINESS_TIMEOUT_MS,
-              debug: daemonDebug(requestId),
-            }),
-            machineName,
-          );
-        });
-        return;
-      }
-
-      case "retitle-v3-readiness": {
-        const machineName = routeParam(route, "machine");
-        const sessionId = routeParam(route, "id");
-        await withMachine(res, machineName, async (machine) => {
-          forwardSessionRetitleV3ReadinessDaemon(
-            res,
-            await daemonFetch(machine, `/sessions/${encodeURIComponent(sessionId)}/retitle-v3/readiness`, {
-              timeoutMs: SESSION_RETITLE_READINESS_TIMEOUT_MS,
-              debug: daemonDebug(requestId),
-            }),
-            machineName,
-          );
-        });
-        return;
-      }
-
       case "workdirs": {
         const machineName = routeParam(route, "machine");
         await withMachine(res, machineName, async (machine) => {
@@ -1866,8 +1820,6 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             history: true,
             extension_first_reply: Boolean(outboxStore && !config.openAccess && !_principal.managedCredential),
             archive: true,
-            session_retitle_v2: true,
-            session_retitle_v3: true,
             ...(board ? { session_board: true } : {}),
           },
         };
@@ -3217,149 +3169,6 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         return;
       }
 
-      case "session-retitle": {
-        if (!csrfExempt(req)) return forbidCrossOrigin(res);
-        const sessionId = routeParam(route, "id");
-        const request = normalizeSessionRetitleRequest(await readJsonBody(req).catch(() => undefined));
-        if (!request) {
-          sendJson(res, 422, {
-            ok: false,
-            error: { code: "invalid-retitle-request", message: "Session retitle request is invalid." },
-          });
-          return;
-        }
-        const machineName = routeParam(route, "machine");
-        await withMachine(res, machineName, async (machine) => {
-          await serializeSessionMutation(`${machine.name}\u0000${sessionId}`, async () => {
-            let daemonResult: DaemonResult;
-            try {
-              daemonResult = await daemonFetch(
-                machine,
-                `/sessions/${encodeURIComponent(sessionId)}/retitle`,
-                {
-                  method: "POST",
-                  body: request,
-                  timeoutMs: SESSION_RETITLE_TIMEOUT_MS,
-                  debug: daemonDebug(requestId),
-                },
-              );
-            } catch {
-              sendJson(res, 504, {
-                ok: false,
-                error: {
-                  code: "retitle-outcome-unknown",
-                  message: "The retitle outcome is unknown. Refresh the session before retrying.",
-                },
-              });
-              return;
-            }
-            recordRetitleLifecycle(
-              requestId,
-              machineName,
-              sessionId,
-              forwardSessionRetitleDaemon(res, daemonResult, machineName, request),
-            );
-          });
-        });
-        return;
-      }
-
-      case "session-retitle-v3": {
-        if (!csrfExempt(req)) return forbidCrossOrigin(res);
-        const sessionId = routeParam(route, "id");
-        const request = normalizeSessionRetitleV3Request(await readJsonBody(req).catch(() => undefined));
-        if (!request) {
-          sendJson(res, 422, {
-            ok: false,
-            error: { code: "invalid-retitle-request", message: "Session retitle request is invalid." },
-          });
-          return;
-        }
-        const machineName = routeParam(route, "machine");
-        await withMachine(res, machineName, async (machine) => {
-          await serializeSessionMutation(`${machine.name}\u0000${sessionId}`, async () => {
-            let daemonResult: DaemonResult;
-            try {
-              daemonResult = await daemonFetch(
-                machine,
-                `/sessions/${encodeURIComponent(sessionId)}/retitle-v3`,
-                {
-                  method: "POST",
-                  body: request,
-                  timeoutMs: SESSION_RETITLE_TIMEOUT_MS,
-                  debug: daemonDebug(requestId),
-                },
-              );
-            } catch {
-              sendJson(res, 504, {
-                ok: false,
-                error: {
-                  code: "retitle-outcome-unknown",
-                  message: "The retitle outcome is unknown. Refresh the session before retrying.",
-                },
-              });
-              return;
-            }
-            recordRetitleLifecycle(
-              requestId,
-              machineName,
-              sessionId,
-              forwardSessionRetitleV3Daemon(res, daemonResult, machineName, request),
-            );
-          });
-        });
-        return;
-      }
-
-      case "session-retitle-v3-receipts": {
-        const sessionId = routeParam(route, "id");
-        const machineName = routeParam(route, "machine");
-        await withMachine(res, machineName, async (machine) => {
-          forwardSessionRetitleV3ReceiptsDaemon(
-            res,
-            await daemonFetch(
-              machine,
-              `/sessions/${encodeURIComponent(sessionId)}/retitle-v3/operations`,
-              { timeoutMs: SESSION_RETITLE_READINESS_TIMEOUT_MS, debug: daemonDebug(requestId) },
-            ),
-            machineName,
-          );
-        });
-        return;
-      }
-
-      case "session-retitle-v3-operation": {
-        const sessionId = routeParam(route, "id");
-        const operationHash = routeParam(route, "operation");
-        if (!/^sha256:[a-f0-9]{64}$/.test(operationHash)) {
-          sendJson(res, 422, {
-            ok: false,
-            error: { code: "invalid-retitle-request", message: "Retitle operation identifier is invalid." },
-          });
-          return;
-        }
-        const machineName = routeParam(route, "machine");
-        await withMachine(res, machineName, async (machine) => {
-          recordRetitleLifecycle(
-            requestId,
-            machineName,
-            sessionId,
-            forwardSessionRetitleV3Daemon(
-              res,
-              await daemonFetch(
-                machine,
-                `/sessions/${encodeURIComponent(sessionId)}/retitle-v3/operations/${encodeURIComponent(operationHash)}`,
-                { timeoutMs: SESSION_RETITLE_READINESS_TIMEOUT_MS, debug: daemonDebug(requestId) },
-              ),
-              machineName,
-              undefined,
-              operationHash,
-            ),
-          );
-        });
-        return;
-      }
-
       case "create-session":
         if (!csrfExempt(req)) return forbidCrossOrigin(res);
         await withMachine(res, routeParam(route, "machine"), async (machine) => {
@@ -3421,52 +3230,6 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
 
   function daemonDebug(requestId: string) {
     return { requestId, record: debugEvents.record };
-  }
-
-  // Daemon-owned retitle work otherwise leaves no server-side trace: the HTTP
-  // exchange succeeds while the operation itself fails, so a failure is only
-  // ever visible in the browser. The bounded stable tokens the daemon already
-  // projects are retained here for the process log and the debug ring; an
-  // in-flight `accepted` poll is not an outcome and is skipped. The session id
-  // is the authenticated route parameter, not client-supplied trace metadata.
-  function recordRetitleLifecycle(
-    requestId: string,
-    machine: string,
-    sessionId: string,
-    summary: SessionRetitleForwardSummary,
-  ): void {
-    if (summary.outcome === "accepted") return;
-    debugEvents.record({
-      source: "edge",
-      request_id: requestId,
-      route: "/title-lifecycle",
-      ok: null,
-      machine,
-      session_id: sessionId,
-      operation: "title",
-      phase: summary.trigger ?? "manual",
-      outcome: sessionRetitleLifecycleOutcome(summary.path, summary.outcome, summary.failureClass),
-      provenance: "edge_observed",
-      failure_class: summary.failureClass,
-      failure_stage: summary.failureStage,
-      provider_kind: summary.providerKind,
-      duration_bucket: summary.durationBucket,
-    });
-    console.log(JSON.stringify({
-      event: "agent-console.title-lifecycle.v1",
-      request_id: requestId,
-      machine,
-      session_id: sessionId,
-      operation: "title",
-      path: summary.path,
-      trigger: summary.trigger ?? null,
-      outcome: summary.outcome,
-      failure_class: summary.failureClass ?? null,
-      failure_stage: summary.failureStage ?? null,
-      provider_kind: summary.providerKind ?? null,
-      duration_bucket: summary.durationBucket ?? null,
-      trace_provenance: "edge_observed",
-    }));
   }
 
   async function currentOwnedSessions(

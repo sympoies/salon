@@ -1013,8 +1013,6 @@ test("API route matrix exercises read-route success paths", async () => {
     history: true,
     extension_first_reply: false,
     archive: true,
-    session_retitle_v2: true,
-    session_retitle_v3: true,
   });
 
   const codexAccounts = await bodyOf(
