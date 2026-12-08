@@ -1,5 +1,4 @@
 import { SessionWorkRefs } from "./SessionWorkRefs.tsx";
-import { IconButton } from "./IconButton.tsx";
 import { SessionModelBadge } from "./SessionModelBadge.tsx";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { AgentBadge } from "./AgentBadge.tsx";
@@ -161,10 +160,9 @@ export function MobileSessionList({
                   <SessionWorkRefs title={session.title} work={session.work} />
                 </div>
                 <div className="mobile-session-card-row-two">
-                  {/* The provider badge stays as the card's tap target; it carries no action of its own yet. */}
-                  <IconButton preset="compact" type="button" className="agent-retitle-button">
-                    <AgentBadge agent={session.agent} />
-                  </IconButton>
+                  {/* The provider mark stays as card identity; the card has no retitle
+                      action, so the badge is not wrapped in an interactive control. */}
+                  <AgentBadge agent={session.agent} />
                   {session.agent === "agy" ? <span className="mobile-session-card-provider-label">{sessionListHarnessLabel(session.agent)}</span> : null}
                   <SessionAccountBadge
                     session={session}

@@ -58,7 +58,10 @@ export function measureSessionHarnessLayout() {
     const badge = card.querySelector<HTMLElement>(".session-model-badge")!;
     const usage = badge.querySelector<HTMLElement>("[data-context-usage]")!;
     const account = card.querySelector<HTMLElement>(".account-usage-root")!;
-    const provider = card.querySelector<HTMLElement>(".agent-retitle-button")!;
+    // Mobile overview cards carry the provider mark without the retitle button
+    // shell, so fall back to the badge itself for those cards.
+    const provider = card.querySelector<HTMLElement>(".agent-retitle-button")
+      ?? card.querySelector<HTMLElement>(".agent-badge")!;
     const row = card.querySelector<HTMLElement>(".slot-session-card-row-two,.mobile-session-card-row-two,.slot-focus-row-two") ?? card.querySelector<HTMLElement>(".slot-head")!;
     const label = badge.querySelector(".session-model-effort") ?? badge.firstElementChild!;
     // Measure the final visible glyphs of the effort, rather than the flex box
