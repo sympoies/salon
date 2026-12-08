@@ -14,6 +14,7 @@ import type { SessionTitleState } from "@agent-console/shared/title";
 import type { SessionCoordinatorTree, SessionDispatchedBy } from "@agent-console/shared/api";
 import type { SessionLineage, SessionRole } from "@agent-console/shared/lineage";
 import type { SessionRetitlePath } from "@agent-console/shared/session-retitle";
+import type { SessionIdentity } from "./sessionIdentity.ts";
 
 export interface ProviderResume {
   readonly provider?: string;
@@ -48,6 +49,8 @@ export interface Session {
   /** Monotonic daemon-owned token for optimistic title updates; absent on old daemons. */
   readonly title_revision?: number;
   readonly title_mode?: "auto" | "pinned";
+  /** Consumer-supplied compact identity for sender labels; absent rows keep the title label. */
+  readonly identity?: SessionIdentity;
   readonly display_revision?: number;
   /** Random daemon runtime identity for delete/recreate and resume ABA protection. */
   readonly session_incarnation?: string;

@@ -18,14 +18,31 @@ import { MessageMarkdown } from "./MessageMarkdown.tsx";
 import { stripPasteWrappers } from "./pastedContent.ts";
 import type { HistoryMessage, HistoryMessagesResponse, HistorySession, Session } from "./types.ts";
 import type { SessionRoleResolver } from "./sessionFilters.ts";
+import { formatSessionIdentity, normalizeSessionIdentity, type VisibleSessionIdentity } from "./sessionIdentity.ts";
 
 export function createSenderLabelResolver(sessions: readonly Session[], roleOf?: SessionRoleResolver) {
+  const visibleIdentities: readonly VisibleSessionIdentity[] = sessions.flatMap(session => {
+    const identity = session.identity ? normalizeSessionIdentity(session.identity) : undefined;
+    return identity ? [{ sessionId: session.id, identity }] : [];
+  });
   return (machine: string, id: string): SenderIdentity | undefined => {
     const session = sessions.find(candidate => candidate.machine === machine && candidate.id === id);
     if (!session) return undefined;
     const role = roleOf?.({ ...session, session_id: session.id, created_at: session.created_at ?? "", provider: session.agent });
     const title = session.title?.trim();
     const label = role?.trim() || title;
+    // A consumer-supplied identity replaces the noisy title in the row. The
+    // accessible text keeps the visible name plus the full role · title label,
+    // and the expanded metadata carries the role and full title with the id
+    // and machine, so no detail is lost. A name that is blank after trimming
+    // means no identity and keeps the previous rendering.
+    const identity = session.identity ? normalizeSessionIdentity(session.identity) : undefined;
+    if (identity) {
+      const display = formatSessionIdentity({ sessionId: session.id, identity }, visibleIdentities);
+      const details = [role?.trim(), title].filter((part): part is string => Boolean(part)).join(" · ");
+      const accessible = details ? `${display} (${details})` : display;
+      return details ? { display, accessible, details } : { display, accessible };
+    }
     if (!label) return undefined;
     return { display: role?.trim() ? `${label} · ${title || id.slice(0, 8)}` : label, accessible: label };
   };
