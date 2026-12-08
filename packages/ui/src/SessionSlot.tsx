@@ -649,7 +649,6 @@ export function SessionSlot({
       className="agent-retitle-button"
       type="button"
       aria-label="Provider commands"
-      title={hasProviderCommands ? "Provider commands" : "No provider commands"}
       aria-pressed={commandBarOpen}
       disabled={!hasProviderCommands}
       onClick={(e) => {

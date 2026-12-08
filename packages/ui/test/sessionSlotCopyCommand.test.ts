@@ -359,7 +359,6 @@ test("SessionSlot renders the provider badge as the command bar toggle", async (
   // its accessible name from content.
   assert.match(html, /class="[^"]*\bagent-retitle-button\b[^"]*"/);
   assert.match(html, /aria-label="Provider commands"/);
-  assert.match(html, /title="Provider commands"/);
   assert.match(html, /aria-pressed="false"/);
   assert.doesNotMatch(html, /Retitle/);
   assert.match(html, /<span class="agent-badge codex" aria-hidden="true"/);

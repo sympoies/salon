@@ -16,7 +16,7 @@ export function ProviderCommandBar({ commands, onCommand, blockedReason }: {
         return (
           <button key={command.id} type="button" className="control-key key command-key"
             aria-label={command.kind === "sequence" ? command.ariaLabel : undefined}
-            disabled={reason !== null} title={reason ?? undefined}
+            disabled={reason !== null} title={reason ?? undefined} aria-description={reason ?? undefined}
             onMouseDown={preventKeyBarMouseFocus} onClick={() => onCommand(command)}>
             {command.label}
           </button>
