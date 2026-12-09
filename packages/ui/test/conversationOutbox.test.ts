@@ -92,7 +92,7 @@ async function mount(factory = new IDBFactory()) {
   let lookup:typeof globalThis.__outboxLookup;
   globalThis.__outboxLookup=async(machine,id,requestId,incarnation)=>{lookups.push({machine,id,requestId,incarnation});return lookup?lookup(machine,id,requestId,incarnation):{ok:true,receipt:{request_id:requestId,session_id:id,session_incarnation:incarnation,outcome:"unknown",code:"structured-prompt-outcome-unknown"}};};
   globalThis.__outboxSubmit=async body=>{requests.push(body);return submit ? submit() : response;};
-  // #995: keys sent to the terminal input, such as Clear draft.
+  // #995: keys sent to the terminal input.
   const inputs:unknown[]=[];
   globalThis.__outboxInput=async(machine,id,body)=>{inputs.push({machine,id,body});return {ok:true};};
   const editor=()=>container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply to session"]')!;

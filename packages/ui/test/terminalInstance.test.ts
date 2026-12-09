@@ -6,6 +6,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { Plugin } from "vite";
 import type { TerminalPaneProps } from "../src/TerminalPane.tsx";
+import { AUTH_QUARANTINE_TERMINAL_TEXT } from "../src/authQuarantine.ts";
 import { assertNoElement } from "./support/domAssert.ts";
 import { createUiSsrHarness, type UiSsrHarness } from "./support/ssr.ts";
 
@@ -144,6 +145,7 @@ type HarnessState = {
   performanceWrites: Array<{ readonly mode: string; readonly reason: string; readonly frameCount: number }>;
   protocolChecks: number;
   fallbackInputs: unknown[];
+  sessionInputResponses: Array<{ ok: boolean; code?: string; error?: string }>;
   uploadedFiles: unknown[];
   uploadResponses: Array<{ ok: boolean; path?: string; error?: string; delayMs?: number }>;
   clipboardModelResponses: Array<{
@@ -312,6 +314,7 @@ function createHarnessState(): HarnessState {
     performanceWrites: [],
     protocolChecks: 0,
     fallbackInputs: [],
+    sessionInputResponses: [],
     uploadedFiles: [],
     uploadResponses: [],
     clipboardModelResponses: [],
@@ -618,7 +621,7 @@ function terminalPaneHarnessPlugin(): Plugin {
           }
           export async function sendSessionInput(machine, id, body) {
             harness().fallbackInputs.push({ machine, id, body });
-            return { ok: true };
+            return harness().sessionInputResponses.shift() ?? { ok: true };
           }
           export async function uploadAttachment(machine, id, file) {
             harness().uploadedFiles.push({ machine, id, name: file.name });
@@ -2951,3 +2954,67 @@ test("Shell terminal uses shell attach and local clipboard without agent fallbac
   assert.equal(mounted.clipboard.writes.length,1);
   await mounted.unmount(); assert.equal(transport.disposed,true);
 });
+
+// Auth quarantine and unguarded commands, rendered (#933). The context-command
+// guard is gone; the quarantine notice is the only input refusal left.
+const quarantineRejection = { code: "auth-quarantined", message: "quarantined", retryable: false };
+const alertText = (mounted: MountedPane) => mounted.container.querySelector('[role="alert"]')?.textContent ?? null;
+async function press(mounted: MountedPane, label: string) {
+  const button = buttonNamed(mounted.container, label);
+  await act(async () => {
+    button.dispatchEvent(new mounted.window.MouseEvent("click", { bubbles: true, cancelable: true }));
+    await flushAsync();
+  });
+}
+
+test("TerminalPane shows the quarantine notice for a rejection over the socket and over HTTP", async () => {
+  const socket = await mountTerminalPane({ agent: "claude" });
+  await act(async () => { socket.harness.transports[0]!.emitInputRejected(quarantineRejection); await flushAsync(); });
+  assert.equal(alertText(socket), AUTH_QUARANTINE_TERMINAL_TEXT);
+
+  // An inactive pane has no transport, so its input takes the HTTP path.
+  const http = await mountTerminalPane({ agent: "claude", active: false, showKeyBar: true });
+  http.harness.sessionInputResponses.push({ ok: false, code: "auth-quarantined", error: "quarantined" });
+  await press(http, "Enter");
+  assert.deepEqual(http.harness.fallbackInputs, [{ machine: "summit", id: "hs-1", body: { keys: ["enter"] } }]);
+  assert.equal(alertText(http), AUTH_QUARANTINE_TERMINAL_TEXT);
+});
+
+test("TerminalPane clears the quarantine notice on release and on an identity change", async () => {
+  const mounted = await mountTerminalPane({ agent: "claude", authQuarantined: true });
+  const transport = mounted.harness.transports[0]!;
+  await act(async () => { transport.emitInputRejected(quarantineRejection); await flushAsync(); });
+  assert.equal(alertText(mounted), AUTH_QUARANTINE_TERMINAL_TEXT);
+  await mounted.rerender({ authQuarantined: false });
+  assert.equal(alertText(mounted), null, "release clears the notice");
+
+  await act(async () => { mounted.harness.transports.at(-1)!.emitInputRejected(quarantineRejection); await flushAsync(); });
+  assert.equal(alertText(mounted), AUTH_QUARANTINE_TERMINAL_TEXT);
+  await mounted.rerender({ id: "hs-2" });
+  assert.equal(alertText(mounted), null, "another session starts without the notice");
+});
+
+test("TerminalPane ignores a quarantine rejection that arrives after an identity change", async () => {
+  const mounted = await mountTerminalPane({ agent: "claude" });
+  const stale = mounted.harness.transports[0]!;
+  await mounted.rerender({ id: "hs-2" });
+  await act(async () => { stale.emitInputRejected(quarantineRejection); await flushAsync(); });
+  assert.equal(alertText(mounted), null);
+});
+
+for (const agent of ["claude", "codex"]) {
+  test(`TerminalPane sends /clear and Enter to ${agent} unguarded`, async () => {
+    const typed = await mountTerminalPane({ agent });
+    const transport = typed.harness.transports[0]!;
+    typed.harness.terminals[0]!.emitData("/clear");
+    typed.harness.terminals[0]!.emitData("\r");
+    assert.deepEqual(transport.sentInputs, [{ text: "/clear" }, { keys: ["enter"] }]);
+    assert.equal(alertText(typed), null);
+
+    const tapped = await mountTerminalPane({ agent, showKeyBar: true, commandBarOpen: true });
+    await press(tapped, "/clear");
+    await press(tapped, "Enter");
+    assert.deepEqual(tapped.harness.transports[0]!.sentInputs, [{ text: "/clear" }, { keys: ["enter"] }]);
+    assert.equal(alertText(tapped), null);
+  });
+}

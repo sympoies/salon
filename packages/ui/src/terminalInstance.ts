@@ -140,7 +140,7 @@ interface TerminalInstanceDeps {
   readonly renderModeRef: MutableRef<TerminalRenderMode>;
   readonly onSessionSwipeRef: MutableRef<((direction: TerminalSessionSwipeDirection) => void) | undefined>;
   readonly onPromptFocusRef: MutableRef<(() => void) | undefined>;
-  readonly onProviderPromptEvent: (event: ProviderPromptSubmittedFrame) => void;
+  readonly onProviderPromptEvent?: (event: ProviderPromptSubmittedFrame) => void;
   readonly onInputRejected: (rejection: TerminalInputRejection) => void;
   readonly sendTextFrame: (text: string) => void;
   readonly sendKeyFrame: (key: SpecialKey) => void;

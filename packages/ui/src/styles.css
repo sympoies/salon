@@ -6958,14 +6958,10 @@ textarea {
   color: var(--ok);
   animation: upload-status-hide 0.2s ease-out 1.4s forwards;
 }
-.upload-status.context-command-refusal {
+.upload-status.auth-quarantine-refusal {
   white-space: normal;
   pointer-events: auto;
   animation: none;
-}
-.context-command-refusal .btn {
-  display: block;
-  margin-top: var(--space-xs);
 }
 @keyframes upload-status-hide {
   to {

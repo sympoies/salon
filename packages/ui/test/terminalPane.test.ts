@@ -400,7 +400,7 @@ test("TerminalPane handles macOS clipboard shortcuts without stealing Ctrl-C", (
   assert.match(useTerminalClipboardSource, /readClientText: readTerminalClipboardText,/);
   assert.match(useTerminalClipboardSource, /readNativeFiles: readMacosClipboardFiles,/);
   assert.match(useTerminalClipboardSource, /terminalClipboardActionErrorMessage\(action\)/);
-  assert.match(source, /onKeyDownCapture=\{handleTerminalPromptKeyDownCapture\}/);
+  assert.match(source, /onKeyDownCapture=\{handleTerminalKeyDownCapture\}/);
   assert.match(source, /handleTerminalKeyDownCapture\(event\);/);
 });
 

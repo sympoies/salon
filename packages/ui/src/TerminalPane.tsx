@@ -4,7 +4,6 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent,
   type TouchEvent as ReactTouchEvent,
 } from "react";
@@ -57,10 +56,6 @@ import { AUTH_QUARANTINED_CODE, AUTH_QUARANTINE_TERMINAL_TEXT } from "./authQuar
 
 export type { TerminalConnectionStatus };
 type UploadStatus = TerminalUploadStatus;
-
-function isTerminalFunctionKey(key: string): boolean {
-  return /^F(?:[1-9]|1\d|2[0-4])$/.test(key);
-}
 
 export interface TerminalPaneProps {
   readonly machine: string;
@@ -490,9 +485,6 @@ export function TerminalPane({
       renderModeRef,
       onSessionSwipeRef,
       onPromptFocusRef,
-      onProviderPromptEvent: (event) => {
-        if (epoch !== inputEpochRef.current) return;
-      },
       onInputRejected: (rejection) => {
         if (epoch === inputEpochRef.current) showInputRejection(rejection);
       },
@@ -564,15 +556,6 @@ export function TerminalPane({
     statusController,
     sendTerminalText,
   });
-
-  const handleTerminalPromptKeyDownCapture = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    // Some modified function keys share their encoded bytes with a terminal
-    // cursor-position report (for example Shift-F3 and CSI 1;2R). The DOM key
-    // event supplies the source context that the xterm onData bytes lack.
-    if (isTerminalFunctionKey(event.key)) {
-      }
-    handleTerminalKeyDownCapture(event);
-  };
 
   const beginSelectionHandleDrag = (which: "start" | "end") => (event: ReactTouchEvent<HTMLDivElement>) => {
     event.stopPropagation();
@@ -666,7 +649,7 @@ export function TerminalPane({
       onPasteCapture={handlePaste}
       onDragOver={handleDragOver}
       onDrop={handleDrop}
-      onKeyDownCapture={handleTerminalPromptKeyDownCapture}
+      onKeyDownCapture={handleTerminalKeyDownCapture}
     >
       <div
         ref={hostRef}
@@ -685,7 +668,7 @@ export function TerminalPane({
         }}
       />
       {authRefusal ? (
-        <div className="upload-status error context-command-refusal" role="alert">
+        <div className="upload-status error auth-quarantine-refusal" role="alert">
           <span>{AUTH_QUARANTINE_TERMINAL_TEXT}</span>
         </div>
       ) : uploadStatus ? <div className={`upload-status ${uploadStatus.kind}`}>{uploadStatus.message}</div> : null}

@@ -27,7 +27,7 @@ files=()
 for file in test/*.test.ts; do
   browser=false
   case "$file" in
-    *.browser.test.ts|test/headerCountAvailability.test.ts|test/terminalContextCommands.test.ts) browser=true ;;
+    *.browser.test.ts|test/headerCountAvailability.test.ts) browser=true ;;
   esac
   if [[ "$kind" == browser && "$browser" == true ]] || [[ "$kind" == unit && "$browser" == false ]]; then
     files+=("$file")
