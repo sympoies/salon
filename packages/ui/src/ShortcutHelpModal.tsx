@@ -12,7 +12,6 @@ const SHORTCUT_GROUPS = [
       ["⌘T", "New session / close"],
       ["⌘R", "Reconnect selected session"],
       ["⌘E", "Rename selected session"],
-      ["⌘P", "Regenerate selected title"],
       ["⌘W", "Close selected session"],
       ["⌘5", "Repair filtered sessions"],
     ],

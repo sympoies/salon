@@ -38,6 +38,8 @@ test("shortcut help lists voice and closes with Command-Slash or Escape", async 
     assert.match(dialog.textContent ?? "", /Voice prompt/);
     assert.match(dialog.textContent ?? "", /⌘I/);
     assert.match(dialog.textContent ?? "", /⌘\//);
+    assert.match(dialog.textContent ?? "", /Rename selected session/);
+    assert.doesNotMatch(dialog.textContent ?? "", /regenerate|retitle|⌘P/i);
     await act(async () => {
       dialog.dispatchEvent(new window.KeyboardEvent("keydown", {
         key: "/", code: "Slash", metaKey: true, bubbles: true, cancelable: true,
