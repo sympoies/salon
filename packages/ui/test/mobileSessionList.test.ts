@@ -69,7 +69,7 @@ async function renderMobileSessions(
   return renderComponent(module.MobileSessionList, {
     sessions, options: sessions, cardPreview, editingTitleKey: null,
     beginTitleEdit: () => {}, saveTitleEdit: async () => {}, cancelTitleEdit: () => {},
-    onRetitle: () => {}, onNewSession: () => {}, onSelectSession: () => {},
+    onNewSession: () => {}, onSelectSession: () => {},
     machineColors: {},
     reachableMachineNames: new Set(["summit"]),
     activityDeliveryByMachine: new Map(),

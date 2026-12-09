@@ -70,7 +70,7 @@ export function useHarnessCompact(
     const ResizeObserverConstructor = window.ResizeObserver;
     const resize = typeof ResizeObserverConstructor === "function" ? new ResizeObserverConstructor(update) : null;
     resize?.observe(root);
-    // Text such as a countdown or a retitle changes the space the title needs.
+    // Text such as a countdown or a title rename changes the space the title needs.
     const MutationObserverConstructor = window.MutationObserver;
     const mutations = typeof MutationObserverConstructor === "function" ? new MutationObserverConstructor(update) : null;
     mutations?.observe(root, { childList: true, subtree: true, characterData: true });

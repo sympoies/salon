@@ -180,7 +180,7 @@ test("phone session cards render registered badges", async () => {
       activityDeliveryByMachine: new Map(), clockActive: false, resumingKey: null, autoResumePendingKey: null,
       accountPendingKey: null, accountsByProvider: { codex: {}, claude: {} }, initialScrollTop: 0,
       onScrollTopChange() {}, onOpen() {}, editingTitleKey: null, beginTitleEdit() {}, saveTitleEdit: async () => {},
-      cancelTitleEdit() {}, onRetitle() {}, onNewSession() {}, onSelectSession() {}, onResume() {},
+      cancelTitleEdit() {}, onNewSession() {}, onSelectSession() {}, onResume() {},
       onAutoResume: async () => true, onAccount: async () => {}, onLineageMarker() {},
     })));
   assert.match(html, /data-probe="mobile-card:host-b:-:lineage"/);

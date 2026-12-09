@@ -26,7 +26,6 @@ export function makeEdgeConfig(overrides: Partial<EdgeConfig> = {}): EdgeConfig 
     codexReset: null,
     claudeReset: null,
     layout: null,
-    titleSummarizer: null,
     ...overrides,
   };
 }

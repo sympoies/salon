@@ -83,13 +83,13 @@ test("routine polling cannot evict a failure or a lifecycle row", () => {
   recordDebugEvent({
     source: "client",
     method: "POST",
-    route: "/api/sessions/:machine/:id/retitle-v3",
+    route: "/api/sessions/:machine/:id/attachments",
     status: 200,
     ok: false,
     errorEnvelope: {
       ok: false,
       error: {
-        code: "retitle-v3-history-conflict",
+        code: "history-conflict",
         message: "The session history changed.",
         details: {
           retryable: true,
@@ -105,7 +105,7 @@ test("routine polling cannot evict a failure or a lifecycle row", () => {
     ok: null,
     operation: "title",
     outcome: "daemon_v3_terminal_failure",
-    failure_class: "retitle-v3-history-conflict",
+    failure_class: "history-conflict",
   });
 
   // Far past the traffic ring's own capacity: under one ring these two rows
@@ -119,25 +119,25 @@ test("routine polling cannot evict a failure or a lifecycle row", () => {
   const lifecycle = kept.find((event) => event.operation === "title");
   assert.ok(failure, "the failed mutation was evicted by routine polling");
   assert.ok(lifecycle, "the lifecycle outcome was evicted by routine polling");
-  assert.equal(failure?.code, "retitle-v3-history-conflict");
+  assert.equal(failure?.code, "history-conflict");
   assert.equal(failure?.retryable, true);
   assert.equal(failure?.next_action, "refresh_session");
   assert.equal(failure?.recovery_strategy, "refresh_and_retry");
   assert.equal(failure?.recovery_safe_to_retry, true);
-  assert.equal(lifecycle?.failure_class, "retitle-v3-history-conflict");
+  assert.equal(lifecycle?.failure_class, "history-conflict");
   assert.equal(kept.filter((event) => event.route === "/api/sessions").length, 1000);
   // Sequence order still holds across the two populations.
   assert.deepEqual([...kept].sort((a, b) => a.seq - b.seq).map((e) => e.seq), kept.map((e) => e.seq));
 
   const markdown = debugEventsMarkdown(kept);
-  assert.match(markdown, /code=retitle-v3-history-conflict retryable=true next_action=refresh_session/);
-  assert.match(markdown, /failure_class=retitle-v3-history-conflict/);
+  assert.match(markdown, /code=history-conflict retryable=true next_action=refresh_session/);
+  assert.match(markdown, /failure_class=history-conflict/);
 });
 
 test("a free-text response body never reaches the ring through the failure envelope", () => {
   const event = recordDebugEvent({
     source: "client",
-    route: "/api/sessions/:machine/:id/retitle-v3",
+    route: "/api/sessions/:machine/:id/attachments",
     ok: false,
     errorEnvelope: {
       ok: false,

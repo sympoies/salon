@@ -3,11 +3,9 @@ import { FilterDisclosure } from "./FilterDisclosure.tsx";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   fetchEdgeDebugEvents,
-  fetchSessionRetitleReceipts,
   runDebugDiagnostics,
   type DebugDiagnosticResult,
   type DebugEvent,
-  type SessionRetitleV3Receipts,
 } from "./api.ts";
 import { AsyncButton } from "./AsyncButton.tsx";
 import { createDebugAgentBundle, debugAgentBundleMarkdown } from "./debugBundle.ts";
@@ -21,7 +19,6 @@ import {
   describeDebugFilter,
   filterDebugEvents,
   isDebugFilterActive,
-  splitDebugSessionKey,
   type DebugFilter,
   type DebugOutcomeFilter,
   type DebugSourceFilter,
@@ -60,12 +57,6 @@ async function copyText(text: string): Promise<void> {
   await navigator.clipboard.writeText(text);
 }
 
-interface ReceiptsState {
-  readonly key: string;
-  readonly supported: boolean;
-  readonly receipts: SessionRetitleV3Receipts | null;
-}
-
 export function DebugPanel({ onExit }: DebugPanelProps) {
   const { diagnosticProbes } = useUiExtensions();
   const [clientEvents, setClientEvents] = useState<readonly DebugEvent[]>(() => debugEvents());
@@ -74,7 +65,6 @@ export function DebugPanel({ onExit }: DebugPanelProps) {
   const [filter, setFilter] = useState<DebugFilter>(EMPTY_DEBUG_FILTER);
   const [status, setStatus] = useState<string>("");
   const [diagnosticsRunning, setDiagnosticsRunning] = useState(false);
-  const [receipts, setReceipts] = useState<ReceiptsState | null>(null);
   const [capture, setCapture] = useState(() => loadPerformanceCapture());
   const [scenario, setScenario] = useState<PerformanceScenario>(() => capture?.scenario ?? "normal");
 
@@ -121,9 +111,8 @@ export function DebugPanel({ onExit }: DebugPanelProps) {
         edgeEvents: filterDebugEvents(edgeEvents, filter),
         diagnostics,
         filter: describeDebugFilter(filter),
-        ...(receipts?.receipts ? { retitleReceipts: receipts.receipts } : {}),
       }),
-    [clientEvents, diagnostics, edgeEvents, filter, receipts],
+    [clientEvents, diagnostics, edgeEvents, filter],
   );
 
   const bundleJson = useMemo(() => JSON.stringify(agentBundle, null, 2), [agentBundle]);
@@ -190,28 +179,6 @@ export function DebugPanel({ onExit }: DebugPanelProps) {
     setCapture(null);
     setStatus("performance capture stopped");
   };
-
-  const loadReceipts = async (key: string) => {
-    const target = splitDebugSessionKey(key);
-    if (!target) {
-      setStatus("select a machine-scoped session first");
-      return;
-    }
-    try {
-      const result = await fetchSessionRetitleReceipts(target.machine, target.sessionId);
-      setReceipts({ key, supported: result.supported, receipts: result.receipts });
-      setStatus(
-        result.supported
-          ? `receipts ${result.receipts?.receipts.length ?? 0}`
-          : "host runtime does not expose retitle receipts",
-      );
-    } catch (err) {
-      setReceipts(null);
-      setStatus((err as Error).message);
-    }
-  };
-
-  const receiptSession = filter.session !== DEBUG_FILTER_ALL ? filter.session : null;
 
   return (
     <div className="dash debug-panel">
@@ -323,7 +290,7 @@ export function DebugPanel({ onExit }: DebugPanelProps) {
           </AppSelect>
           {capture ? (
             <>
-              <span className="debug-receipts-hint">Started {new Date(capture.started_at).toLocaleTimeString()}</span>
+              <span className="debug-performance-started">Started {new Date(capture.started_at).toLocaleTimeString()}</span>
               <button className="btn ghost" onClick={() => void copyPerformanceSummary()}>Copy Summary JSON</button>
               <button className="btn ghost" onClick={stopCapture}>Stop</button>
             </>
@@ -355,55 +322,6 @@ export function DebugPanel({ onExit }: DebugPanelProps) {
             </ol>
           </section>
         ) : null}
-
-        <section className="debug-receipts" aria-label="Retitle receipts">
-          <div className="debug-receipts-head">
-            <strong>Retitle receipts</strong>
-            {receiptSession ? (
-              <AsyncButton className="btn ghost" onClick={() => loadReceipts(receiptSession)}>
-                Load
-              </AsyncButton>
-            ) : (
-              <span className="debug-receipts-hint">Pick a session above to read the host&apos;s own receipts.</span>
-            )}
-          </div>
-          {receipts && receipts.key === receiptSession ? (
-            receipts.supported && receipts.receipts ? (
-              <ol className="debug-receipt-list">
-                {receipts.receipts.receipts.map((receipt) => (
-                  <li
-                    key={receipt.operation_hash}
-                    className={`debug-receipt ${receipt.outcome === "committed" || receipt.outcome === "unchanged" ? "" : "is-error"}`}
-                  >
-                    <div className="debug-event-main">
-                      <span className="debug-method">{receipt.trigger}</span>
-                      <span className="debug-route">{receipt.outcome ?? receipt.state}</span>
-                      <span className="debug-status-code">{receipt.duration_bucket}</span>
-                    </div>
-                    <div className="debug-event-meta">
-                      <span>{new Date(receipt.started_at).toLocaleTimeString()}</span>
-                      <span>rev {receipt.admission_fence.title_revision}→{receipt.result_fence?.title_revision ?? "-"}</span>
-                      <span>memory {receipt.admission_fence.memory_revision}→{receipt.result_fence?.memory_revision ?? "-"}</span>
-                      {receipt.result_is_current ? <span>current</span> : null}
-                      {receipt.execution_claim_held ? <span>claim held</span> : null}
-                      {receipt.failure_class ? <span className="debug-error">{receipt.failure_class}</span> : null}
-                      {receipt.failure_stage ? <span className="debug-error">stage {receipt.failure_stage}</span> : null}
-                      {receipt.provider_attempts.map((attempt, index) => (
-                        <span key={`${receipt.operation_hash}:${index}`}>
-                          {attempt.provider_kind} {attempt.outcome}
-                        </span>
-                      ))}
-                    </div>
-                  </li>
-                ))}
-              </ol>
-            ) : (
-              <p className="debug-receipts-hint">
-                This host&apos;s runtime does not expose retitle receipts yet.
-              </p>
-            )
-          ) : null}
-        </section>
 
         <ol className="debug-events">
           {merged.map((event) => {

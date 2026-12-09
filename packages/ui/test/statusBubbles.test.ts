@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { Window } from "happy-dom";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { resultStatusNotice, retitleStatusNotice, transientStatusNotice, type StatusNotice } from "../src/statusNoticeModel.ts";
+import { resultStatusNotice, transientStatusNotice, type StatusNotice } from "../src/statusNoticeModel.ts";
 import { TransientNoticeContext } from "../src/transientNotice.ts";
 import { SessionRefreshContext, useSessionRefresh, type SessionRefreshOutcome } from "../src/useSessionRefresh.ts";
 import { createUiSsrHarness, renderComponent } from "./support/ssr.ts";
@@ -42,17 +42,6 @@ test("a session refresh result goes to the shared top-right notice layer", async
   ]);
 });
 
-test("retitle progress and results become shared-layer notices, with the failure reason", () => {
-  assert.equal(retitleStatusNotice("working").message, "Retitling…");
-  assert.deepEqual(retitleStatusNotice("committed"), transientStatusNotice("Title updated", "ok"));
-  assert.equal(retitleStatusNotice("unchanged").message, "No change");
-  assert.equal(retitleStatusNotice("degraded_cached").message, "Cached title kept");
-  assert.deepEqual(retitleStatusNotice("terminal_failure", "The session history moved. Try again."), {
-    kind: "attention", message: "Retitle failed: The session history moved. Try again.",
-  });
-  assert.equal(retitleStatusNotice("failed").message, "Retitle failed");
-});
-
 test("the shared layer renders a transient notice politely with a readable label", async () => {
   const harness = createUiSsrHarness();
   try {
@@ -73,14 +62,12 @@ test("no transient result is rendered inside the session header; the dashboard o
   assert.match(dashboard, /useResultNotices\(statusNotice !== null, \(key\) => liveSessionKeys\.has\(key\)\)/);
 });
 
-test("a retitle still pending for a session that left the list leaves no stale progress behind", () => {
+test("a shortcut hint for a session that left the list is dropped", () => {
   const live = new Set(["host:a", "host:b"]);
-  const pick = (retitle: { key: string; state: "working" | "updated" } | null, shortcut: { key: string; text: string } | null) =>
-    resultStatusNotice({ transient: null, retitle, shortcut, isLive: key => live.has(key) });
-  assert.equal(pick({ key: "host:a", state: "working" }, null)?.message, "Retitling…");
+  const pick = (shortcut: { key: string; text: string } | null) =>
+    resultStatusNotice({ transient: null, shortcut, isLive: key => live.has(key) });
+  assert.equal(pick({ key: "host:a", text: "Open a session" })?.message, "Open a session");
   live.delete("host:a");
-  assert.equal(pick({ key: "host:a", state: "working" }, null), null, "the removed session's pending retitle is dropped");
-  assert.equal(pick({ key: "host:a", state: "working" }, { key: "host:b", text: "Open a session" })?.message, "Open a session", "the next notice is not masked");
-  assert.equal(pick({ key: "host:a", state: "updated" }, null), null, "a result resolving after removal shows nothing");
-  assert.equal(resultStatusNotice({ transient: transientStatusNotice("Session info updated", "ok"), retitle: { key: "host:a", state: "working" }, shortcut: null, isLive: () => false })?.message, "Session info updated");
+  assert.equal(pick({ key: "host:a", text: "Open a session" }), null, "the removed session's hint is dropped");
+  assert.equal(resultStatusNotice({ transient: transientStatusNotice("Session info updated", "ok"), shortcut: { key: "host:b", text: "Open a session" }, isLive: () => false })?.message, "Session info updated", "an announced result wins over the hint");
 });

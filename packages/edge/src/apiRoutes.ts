@@ -21,19 +21,6 @@ const API_ROUTES = [
   { id: "speech-engines", pattern: "/api/speech/:provider/engines", methods: ["GET"], params: ["provider"] },
   { id: "speech-transcription", pattern: "/api/speech/:provider/transcriptions", methods: ["POST"], params: ["provider"] },
   { id: "speech-synthesis", pattern: "/api/speech/v1/:provider/syntheses", methods: ["POST"], params: ["provider"] },
-  { id: "title-summary", pattern: "/api/title-summary", methods: ["POST"], params: [] },
-  {
-    id: "retitle-readiness",
-    pattern: "/api/machines/:machine/retitle/readiness",
-    methods: ["GET"],
-    params: ["machine"],
-  },
-  {
-    id: "retitle-v3-readiness",
-    pattern: "/api/sessions/:machine/:id/retitle-v3/readiness",
-    methods: ["GET"],
-    params: ["machine", "id"],
-  },
   { id: "workdirs", pattern: "/api/machines/:machine/workdirs", methods: ["GET"], params: ["machine"] },
   { id: "repo-url", pattern: "/api/machines/:machine/repo-url", methods: ["GET"], params: ["machine"] },
   // `:provider` is an account provider (`codex` or `claude`); others are 404.
@@ -143,30 +130,6 @@ const API_ROUTES = [
     pattern: "/api/sessions/:machine/:id/attachments",
     methods: ["POST"],
     params: ["machine", "id"],
-  },
-  {
-    id: "session-retitle",
-    pattern: "/api/sessions/:machine/:id/retitle",
-    methods: ["POST"],
-    params: ["machine", "id"],
-  },
-  {
-    id: "session-retitle-v3",
-    pattern: "/api/sessions/:machine/:id/retitle-v3",
-    methods: ["POST"],
-    params: ["machine", "id"],
-  },
-  {
-    id: "session-retitle-v3-receipts",
-    pattern: "/api/sessions/:machine/:id/retitle-v3/operations",
-    methods: ["GET"],
-    params: ["machine", "id"],
-  },
-  {
-    id: "session-retitle-v3-operation",
-    pattern: "/api/sessions/:machine/:id/retitle-v3/operations/:operation",
-    methods: ["GET"],
-    params: ["machine", "id", "operation"],
   },
   {
     id: "session-refresh",

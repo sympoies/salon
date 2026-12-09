@@ -59,7 +59,6 @@ export function makeSessionSlotProps(overrides: Partial<SessionSlotFixtureProps>
     terminalRenderMode: "realtime",
     terminalSelectedPaneRealtime: true,
     onReconnect: () => {},
-    onRetitle: () => {},
     repairingSessions: false,
     viewport: { mobile: false },
     slotAssignmentEnabled: true,
@@ -95,8 +94,6 @@ export function makeSessionSlotProps(overrides: Partial<SessionSlotFixtureProps>
     cancelTitleEdit: () => {},
     rememberTerminalStatus: () => {},
     onPromptFocus: () => {},
-    noteTurnPromptSubmitted: () => {},
-    noteTurnOutput: () => {},
     newSessionValue: "__new__",
     ...overrides,
   };
@@ -127,7 +124,6 @@ export function makeSessionSlotProps(overrides: Partial<SessionSlotFixtureProps>
       sessionNavGridKeys: props.sessionNavGridKeys,
       onFocusPrevious: props.onFocusPrevious,
       onFocusNext: props.onFocusNext,
-      onRetitle: props.onRetitle,
       repairingSessions: props.repairingSessions,
       viewport: props.viewport,
       slotAssignmentEnabled: props.slotAssignmentEnabled,
@@ -180,8 +176,6 @@ export function makeSessionSlotProps(overrides: Partial<SessionSlotFixtureProps>
       fontSize: props.fontSize,
       rememberTerminalStatus: props.rememberTerminalStatus,
       onPromptFocus: props.onPromptFocus,
-      noteTurnPromptSubmitted: props.noteTurnPromptSubmitted,
-      noteTurnOutput: props.noteTurnOutput,
     },
   };
 }

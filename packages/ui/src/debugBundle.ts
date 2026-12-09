@@ -6,7 +6,6 @@ import type {
   DebugEvent,
   SessionStartupFailureDiagnostic,
 } from "@agent-console/shared/api";
-import type { SessionRetitleV3Receipts } from "@agent-console/shared/session-retitle";
 import { isMacTauri, isTauri, loadServerUrl } from "./runtime.ts";
 import { debugLifecycleSuffix } from "./debugLog.ts";
 
@@ -21,7 +20,6 @@ export interface DebugAgentBundleInput {
   readonly edgeEvents: readonly DebugEvent[];
   readonly sessionStartupFailure?: SessionStartupFailureDiagnostic;
   readonly filter?: string;
-  readonly retitleReceipts?: SessionRetitleV3Receipts;
 }
 
 export function createDebugAgentBundle(input: DebugAgentBundleInput): DebugAgentBundle {
@@ -32,7 +30,6 @@ export function createDebugAgentBundle(input: DebugAgentBundleInput): DebugAgent
     diagnostics: input.diagnostics ?? null,
     ...(input.sessionStartupFailure ? { session_startup_failure: input.sessionStartupFailure } : {}),
     ...(input.filter ? { filter: input.filter } : {}),
-    ...(input.retitleReceipts ? { retitle_receipts: input.retitleReceipts } : {}),
     client_events: input.clientEvents,
     edge_events: input.edgeEvents,
   };
@@ -95,30 +92,8 @@ export function debugAgentBundleMarkdown(bundle: DebugAgentBundle): string {
     );
   }
 
-  if (bundle.retitle_receipts) {
-    lines.push("", "## Retitle Receipts", ...retitleReceiptLines(bundle.retitle_receipts));
-  }
-
   lines.push("", "## Client Events", ...debugEventLines(bundle.client_events), "", "## Edge Events", ...debugEventLines(bundle.edge_events));
   return lines.join("\n");
-}
-
-function retitleReceiptLines(receipts: SessionRetitleV3Receipts): string[] {
-  if (receipts.receipts.length === 0) return ["None"];
-  return receipts.receipts.map((receipt) => {
-    const outcome = receipt.outcome ?? receipt.state;
-    const result = receipt.result_fence
-      ? ` result=${receipt.result_fence.title_revision}/${receipt.result_fence.memory_revision}`
-      : "";
-    const failure = receipt.failure_class ? ` failure_class=${receipt.failure_class}` : "";
-    const stage = receipt.failure_stage ? ` failure_stage=${receipt.failure_stage}` : "";
-    const attempts = receipt.provider_attempts
-      .map((attempt) => ` attempt=${attempt.provider_kind}:${attempt.outcome}`)
-      .join("");
-    return `- ${receipt.started_at} ${receipt.trigger} ${outcome} duration=${receipt.duration_bucket}`
-      + ` admitted=${receipt.admission_fence.title_revision}/${receipt.admission_fence.memory_revision}`
-      + `${result} current=${receipt.result_is_current}${failure}${stage}${attempts}`;
-  });
 }
 
 function debugEventLines(events: readonly DebugEvent[]): string[] {

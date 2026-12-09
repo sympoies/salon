@@ -2,6 +2,12 @@ import type { AutoResumeMutationResult, SendSessionInputBody, SendSessionInputRe
 import type { StartupStatus } from "@agent-console/shared/api";
 import { CreateLifecycleDeadlineError } from "./createLifecycle.ts";
 import type { CreateBody, Session } from "./types.ts";
+import {
+  emptySessionTitleState,
+  oneLineTitle,
+  truncateTitle,
+  userSessionTitleState,
+} from "@agent-console/shared/title";
 
 type CreatedSessionTarget = Pick<Session, "machine" | "id">;
 
@@ -223,4 +229,43 @@ export async function initializeCreatedSession({
       submitSessionPrompt,
     );
   return { autoResume, prompt: promptResult };
+}
+
+export interface PreparedCreateBody {
+  readonly createBody: CreateBody;
+  readonly prompt: string | null;
+}
+
+// The create request carries the session placement plus an explicit,
+// user-chosen title; the initial prompt is staged for structured submission
+// after the session exists. A provider-resume create never seeds a title from
+// the request, and an absent title is left to the runtime default.
+export function prepareCreateBody(body: CreateBody): PreparedCreateBody {
+  const { prompt: initialPrompt, ...bodyWithoutPrompt } = body;
+  const prompt = initialPrompt?.trim() ? initialPrompt : null;
+  const oneLine = oneLineTitle(bodyWithoutPrompt.title);
+  const title = oneLine ? truncateTitle(oneLine) : null;
+  if (bodyWithoutPrompt.provider_resume_id !== undefined || !title) {
+    return { createBody: bodyWithoutPrompt, prompt };
+  }
+  return {
+    createBody: {
+      ...bodyWithoutPrompt,
+      title,
+      title_state: userSessionTitleState(title) ?? emptySessionTitleState(),
+    },
+    prompt,
+  };
+}
+
+export function resolveCreatedSession(
+  sessions: readonly Session[],
+  beforeKeys: ReadonlySet<string>,
+  created?: { readonly machine: string; readonly id: string },
+): Session | null {
+  if (created) {
+    return sessions.find((session) => session.machine === created.machine && session.id === created.id) ?? null;
+  }
+  const candidates = sessions.filter((session) => !beforeKeys.has(`${session.machine}/${session.id}`));
+  return candidates.length === 1 ? candidates[0] ?? null : null;
 }

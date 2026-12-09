@@ -384,7 +384,6 @@ interface SessionSlotView {
   readonly sessionNavGridKeys?: readonly string[];
   readonly onFocusPrevious: () => void;
   readonly onFocusNext: () => void;
-  readonly onRetitle: (session: Session) => void;
   readonly repairingSessions: boolean;
   readonly viewport: { readonly mobile: boolean };
   /** Slot replacement belongs to the authoritative fixed layout, not a filtered overview page. */
@@ -456,13 +455,6 @@ interface SessionSlotTerminal {
   readonly fontSize: number;
   readonly rememberTerminalStatus: (key: string, status: TerminalConnectionStatus) => void;
   readonly onPromptFocus: (key: string) => void;
-  readonly noteTurnPromptSubmitted: (
-    session: Session,
-    prompt: string,
-    eventId?: string,
-    submittedAt?: string,
-  ) => void;
-  readonly noteTurnOutput: (session: Session) => void;
 }
 
 export interface SessionSlotProps {
@@ -516,7 +508,6 @@ export function SessionSlot({
     sessionNavGridKeys = sessionNavList.map(sessionKey),
     onFocusPrevious,
     onFocusNext,
-    onRetitle,
     repairingSessions,
     activityDeliveryState,
     viewport,
@@ -574,8 +565,6 @@ export function SessionSlot({
     fontSize,
     rememberTerminalStatus,
     onPromptFocus,
-    noteTurnPromptSubmitted,
-    noteTurnOutput,
   } = terminal;
   const s = session;
   const mobileFocused = Boolean(s && focused && viewport.mobile);
@@ -650,18 +639,14 @@ export function SessionSlot({
   ]
     .filter(Boolean)
     .join(" ");
+  // The provider badge stays as the session header's tap target; it carries no
+  // action of its own yet.
   const agentRetitleButton = s ? (
     <IconButton preset="compact"
       className="agent-retitle-button"
       type="button"
-      aria-label={`Retitle ${sessionLabel(s)}`}
-      title={`Retitle ${sessionLabel(s)}`}
-      onClick={(e) => {
-        e.stopPropagation();
-        onRetitle(s);
-      }}
     >
-      <AgentBadge agent={s.agent} decorative />
+      <AgentBadge agent={s.agent} />
     </IconButton>
   ) : null;
   const openButton = s && s.status === "running" ? (
@@ -1053,14 +1038,9 @@ export function SessionSlot({
               machineReachable={machineReachable}
               onPromptFocus={() => slot && onPromptFocus(slot)}
               onStatusChange={(status) => rememberTerminalStatus(sessionKey(s), status)}
-              onTurnPromptSubmit={(prompt, eventId, submittedAt) => (
-                noteTurnPromptSubmitted(s, prompt, eventId, submittedAt)
-              )}
-              onTurnOutput={() => noteTurnOutput(s)}
               onSessionSwipe={focused && viewport.mobile && sessionCount > 1
                 ? (direction) => direction === "previous" ? onFocusPrevious() : onFocusNext()
                 : undefined}
-              onRetitle={() => onRetitle(s)}
               onNewSession={() => onSlotSelect(slotAssignmentIndex, slot, newSessionValue)}
               onSendAnyway={event => console.info("terminal context guard: Send anyway released one Enter", event)}
             />

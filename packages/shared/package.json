@@ -45,11 +45,6 @@
       "types": "./dist-package/sessionModel.d.ts",
       "default": "./dist-package/sessionModel.js"
     },
-    "./session-retitle": {
-      "source": "./src/sessionRetitle.ts",
-      "types": "./dist-package/sessionRetitle.d.ts",
-      "default": "./dist-package/sessionRetitle.js"
-    },
     "./sse": {
       "source": "./src/sse.ts",
       "types": "./dist-package/sse.d.ts",

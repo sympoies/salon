@@ -64,40 +64,6 @@ test("debug endpoint returns redacted edge and daemon events correlated by reque
     });
     assert.equal(sessions.status, 200);
 
-    const privatePrompt = "investigate private init title input";
-    const publicSessionId = `session @${"x".repeat(130)} ${["TOKEN", "private-value"].join("=")}`;
-    const titleSummary = await fetch(`${edgeBase}/api/title-summary`, {
-      method: "POST",
-      headers: { cookie, origin: edgeBase, "content-type": "application/json" },
-      body: JSON.stringify({
-        prompt: privatePrompt,
-        trace: {
-          attemptId: "title_opaque123",
-          machine: "build host@example",
-          sessionId: publicSessionId,
-          phase: "initial",
-          attempt: 1,
-        },
-      }),
-    });
-    assert.equal(titleSummary.status, 200);
-    assert.equal((await titleSummary.json()).data.diagnosticReason, "fallback_not_configured");
-    const untrustedTrace = await fetch(`${edgeBase}/api/title-summary`, {
-      method: "POST",
-      headers: { cookie, origin: edgeBase, "content-type": "application/json" },
-      body: JSON.stringify({
-        prompt: privatePrompt,
-        trace: {
-          attemptId: "title_unknown123",
-          machine: "unknown-machine",
-          sessionId: "fabricated-session",
-          phase: "initial",
-          attempt: 1,
-        },
-      }),
-    });
-    assert.equal(untrustedTrace.status, 200);
-
     const debugRes = await fetch(`${edgeBase}/api/debug/events`, { headers: { cookie } });
     assert.equal(debugRes.status, 200);
     const body = await debugRes.json();
@@ -105,22 +71,8 @@ test("debug endpoint returns redacted edge and daemon events correlated by reque
     assert.ok(events.some((event) => event.source === "edge" && event.route === "/api/sessions"));
     assert.ok(events.some((event) => event.source === "daemon" && event.route === "/sessions"));
     assert.ok(events.some((event) => event.request_id === requestId));
-    assert.ok(events.some((event) => (
-      event.route === "/title-lifecycle"
-      && event.operation === "title"
-      && event.phase === "initial"
-      && event.outcome === "fallback_not_configured"
-      && event.provenance === "client_supplied"
-      && event.ok === null
-      && event.attempt_id === "title_opaque123"
-      && event.attempt === 1
-    )));
-    assert.equal(events.some((event) => event.attempt_id === "title_unknown123"), false);
-    assert.ok(events.some((event) => /^trace_[a-f0-9]{16}$/.test(String(event.session_id))));
-    assert.equal(JSON.stringify(body).includes(publicSessionId), false);
     assert.equal(JSON.stringify(body).includes("client-secret"), false);
     assert.equal(JSON.stringify(body).includes("machine-secret"), false);
-    assert.equal(JSON.stringify(body).includes(privatePrompt), false);
     assert.equal(events.some((event) => event.route === "/api/debug/events"), false);
   } finally {
     edge.close();
@@ -154,14 +106,14 @@ test("a failed response keeps its projected envelope and survives routine pollin
     });
     const cookie = cookieFrom(login);
 
-    // A 200 carrying `ok:false`: the shape that made the retitle investigation
-    // hard, because the transport looked healthy.
-    const rejected = await fetch(`${edgeBase}/api/sessions/maple/s1/retitle-v3`, {
+    // A rejected mutation with a coded error envelope: the transport stayed
+    // healthy, so only the projected failure keeps it visible in the debug ring.
+    const rejected = await fetch(`${edgeBase}/api/sessions/maple/s1/drafts/draft.v1/discard`, {
       method: "POST",
       headers: { cookie, origin: edgeBase, "content-type": "application/json" },
       body: JSON.stringify({ nonsense: true }),
     });
-    assert.equal(rejected.status, 422);
+    assert.equal(rejected.status, 400);
 
     for (let i = 0; i < 1100; i += 1) {
       await fetch(`${edgeBase}/api/machines`, { headers: { cookie } });
@@ -171,16 +123,16 @@ test("a failed response keeps its projected envelope and survives routine pollin
     const body = await debugRes.json();
     const events = body.data.events as Array<Record<string, unknown>>;
     assert.equal(typeof body.data.max_signal_events, "number");
-    const failure = events.find((event) => event.route === "/api/sessions/:machine/:id/retitle-v3");
+    const failure = events.find((event) => event.route === "/api/sessions/:machine/:id/drafts/draft.v1/discard");
     assert.ok(failure, "the failed mutation was evicted by routine polling");
     assert.equal(failure?.ok, false);
-    assert.equal(failure?.code, "invalid-retitle-request");
+    assert.equal(failure?.code, "invalid-draft-id");
     assert.equal(
       events.filter((event) => event.route === "/api/machines").length,
       body.data.max_events,
     );
     assert.deepEqual(events.map((event) => event.seq), [...events].sort((a, b) => Number(a.seq) - Number(b.seq)).map((event) => event.seq));
-    assert.equal(JSON.stringify(body).includes("Session retitle request is invalid"), false);
+    assert.equal(JSON.stringify(body).includes("Invalid draft identifier."), false);
   } finally {
     edge.close();
     daemon.close();

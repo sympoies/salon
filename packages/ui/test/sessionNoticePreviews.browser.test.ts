@@ -31,7 +31,7 @@ for (const width of [360, 1440]) {
         sessions, cardPreview, machineColors: {}, reachableMachineNames: new Set(), activityDeliveryByMachine: new Map(),
         clockActive: false, resumingKey: null, autoResumePendingKey: null, accountPendingKey: null,
         accountsByProvider: { codex: {}, claude: {} }, initialScrollTop: 0, onScrollTopChange() {}, onOpen() {},
-        editingTitleKey: null, beginTitleEdit() {}, saveTitleEdit: async () => {}, cancelTitleEdit() {}, onRetitle() {},
+        editingTitleKey: null, beginTitleEdit() {}, saveTitleEdit: async () => {}, cancelTitleEdit() {},
         onNewSession() {}, onResume() {}, onAutoResume: async () => true, onAccount: async () => {},
       });
     }

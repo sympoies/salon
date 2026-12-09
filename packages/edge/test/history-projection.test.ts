@@ -51,8 +51,8 @@ test("history projections strip private and oversized daemon fields", () => {
     messages: [{ id: "m2", role: "assistant", text: "x".repeat(64 * 1024 + 1) }],
   }), { messages: [] });
   assert.deepEqual(projectHistoryMessagesDaemonData({
-    messages: [{ id: "g1", role: "goal", text: "Repair retitle", internal_context: "private" }],
-  }), { messages: [{ id: "g1", role: "goal", text: "Repair retitle" }] });
+    messages: [{ id: "g1", role: "goal", text: "Repair history", internal_context: "private" }],
+  }), { messages: [{ id: "g1", role: "goal", text: "Repair history" }] });
 });
 
 test("history projection admits the notice role only for a valid envelope without images", () => {

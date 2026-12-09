@@ -95,9 +95,7 @@ type FakeTransport = {
     reconnectDelayOffsetMs(): number;
     setStatus(status: string): void;
     onOpen?: () => void;
-    onOutputActivity?: () => void;
     onMessageData?: (data: string | Uint8Array) => void;
-    onProviderPromptCapability?: (capability: "pending" | "supported" | "fallback") => void;
     onProviderPromptEvent?: (event: {
       kind: "prompt_submitted";
       eventId: string;
@@ -123,7 +121,6 @@ type FakeTransport = {
   currentWebSocket(): null;
   emitOpen(): void;
   emitMessage(data: string | Uint8Array): void;
-  emitProviderPromptCapability(capability: "pending" | "supported" | "fallback"): void;
   emitProviderPromptEvent(event: {
     kind: "prompt_submitted";
     eventId: string;
@@ -573,9 +570,6 @@ function terminalPaneHarnessPlugin(): Plugin {
               emitMessage(data) {
                 options.onMessageData?.(data);
               },
-              emitProviderPromptCapability(capability) {
-                options.onProviderPromptCapability?.(capability);
-              },
               emitProviderPromptEvent(event) {
                 options.onProviderPromptEvent?.(event);
               },
@@ -679,7 +673,6 @@ async function mountTerminalPane(
     id: "hs-1",
     autoFocus: true,
     scrollback: 123,
-    onTurnOutput: () => undefined,
     ...props,
   };
   const renderCurrent = async (settleMs = 0) => {
@@ -774,8 +767,7 @@ function dispatchTerminalCopyShortcut(mounted: MountedPane, shiftKey: boolean): 
 }
 
 test("TerminalPane lifecycle creates one terminal, routes input/output, resizes, and tears down", async () => {
-  const outputEvents: string[] = [];
-  const mounted = await mountTerminalPane({ onTurnOutput: () => outputEvents.push("output") });
+  const mounted = await mountTerminalPane();
   const terminal = mounted.harness.terminals[0];
   const transport = mounted.harness.transports[0];
   assert.ok(terminal, "terminal was created");
@@ -798,9 +790,6 @@ test("TerminalPane lifecycle creates one terminal, routes input/output, resizes,
 
   terminal.emitData("pwd\n");
   assert.deepEqual(transport.sentInputs, [{ text: "pwd\n" }]);
-
-  transport.options.onOutputActivity?.();
-  assert.deepEqual(outputEvents, ["output"]);
 
   await act(async () => {
     transport.emitMessage("hello");
@@ -2217,27 +2206,6 @@ test("terminal touch prefers an OSC 8 target over a URL-shaped visible label on 
   assert.equal(touchEnd.defaultPrevented, true);
 });
 
-test("TerminalPane routes provider capability events through the public turn callback", async () => {
-  const prompts: Array<{ prompt: string; eventId?: string }> = [];
-  const mounted = await mountTerminalPane({
-    onTurnPromptSubmit: (prompt, eventId) => prompts.push({ prompt, eventId }),
-  });
-  const transport = mounted.harness.transports[0];
-  assert.ok(transport, "transport was created");
-
-  transport.emitProviderPromptCapability("supported");
-  transport.emitProviderPromptEvent({
-    kind: "prompt_submitted",
-    eventId: "pp-integration",
-    provider: "codex",
-    submittedAt: "2026-07-10T00:00:00Z",
-    text: "provider integration prompt",
-    truncated: false,
-  });
-
-  assert.deepEqual(prompts, [{ prompt: "provider integration prompt", eventId: "pp-integration" }]);
-});
-
 test("TerminalPane shows input rejection without presenting a reconnect", async () => {
   const mounted = await mountTerminalPane();
   const transport = mounted.harness.transports[0];
@@ -2282,35 +2250,6 @@ test("TerminalPane shows input rejection without presenting a reconnect", async 
     mounted.container.querySelector(".terminal-reconnect")?.textContent,
     "Reconnect",
   );
-});
-
-test("TerminalPane preserves terminal CPRs but rejects the same bytes from modified F3", async () => {
-  const prompts: Array<{ prompt: string; eventId?: string }> = [];
-  const mounted = await mountTerminalPane({
-    onTurnPromptSubmit: (prompt, eventId) => prompts.push({ prompt, eventId }),
-  });
-  const terminal = mounted.harness.terminals[0];
-  const transport = mounted.harness.transports[0];
-  assert.ok(terminal, "terminal was created");
-  assert.ok(transport, "transport was created");
-  transport.emitProviderPromptCapability("fallback");
-
-  terminal.emitData("terminal report prompt");
-  terminal.emitData("\x1b[2;1R");
-  terminal.emitData("\r");
-  assert.deepEqual(prompts, [{ prompt: "terminal report prompt", eventId: undefined }]);
-
-  terminal.emitData("modified function key prompt");
-  const pane = mounted.container.querySelector(".terminal-pane");
-  assert.ok(pane, "terminal pane was rendered");
-  pane.dispatchEvent(new mounted.window.KeyboardEvent("keydown", {
-    key: "F3",
-    shiftKey: true,
-    bubbles: true,
-  }));
-  terminal.emitData("\x1b[1;2R");
-  terminal.emitData("\r");
-  assert.deepEqual(prompts, [{ prompt: "terminal report prompt", eventId: undefined }]);
 });
 
 test("TerminalPane context menu copies a selection and pastes clipboard text into xterm", async () => {

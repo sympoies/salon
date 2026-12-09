@@ -1,7 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import type { AttachTarget, SendSessionInputBody } from "../src/api.ts";
-import { createProviderPromptTitleSource } from "../src/terminalTurnTitle.ts";
 import {
   backgroundReconnectOffsetMs,
   DEFAULT_RECONNECT_DELAYS_MS,
@@ -425,11 +424,9 @@ test("terminal transport controller opens attach target with protocols and repor
   const attachCalls: Array<{ machine: string; id: string }> = [];
   const sockets: FakeSocket[] = [];
   const messages: Array<string | Uint8Array> = [];
-  const capabilityStates: string[] = [];
   const providerEvents: Array<{ eventId: string; text: string }> = [];
   const inputRejections: Array<{ code?: string; retryable: boolean }> = [];
   let layoutSyncs = 0;
-  let outputActivity = 0;
   const controller = createTerminalTransportController({
     machine: "maple",
     id: "s1",
@@ -450,14 +447,8 @@ test("terminal transport controller opens attach target with protocols and repor
     onOpen: () => {
       layoutSyncs += 1;
     },
-    onOutputActivity: () => {
-      outputActivity += 1;
-    },
     onMessageData: (data) => {
       messages.push(data);
-    },
-    onProviderPromptCapability: (state) => {
-      capabilityStates.push(state);
     },
     onProviderPromptEvent: (event) => {
       providerEvents.push({ eventId: event.eventId, text: event.text });
@@ -483,7 +474,6 @@ test("terminal transport controller opens attach target with protocols and repor
   assert.equal(debugEvents[1]?.ok, true);
   assert.equal(layoutSyncs, 1);
   assert.deepEqual(sockets[0]?.sent, [JSON.stringify({ subscribe: ["provider-prompt.v1"] })]);
-  assert.deepEqual(capabilityStates, ["pending"]);
 
   sockets[0]?.onmessage?.({ data: JSON.stringify({
     schema_version: "agent-session.attach.v1",
@@ -515,10 +505,8 @@ test("terminal transport controller opens attach target with protocols and repor
   }) });
   sockets[0]?.onmessage?.({ data: "out" });
   sockets[0]?.onmessage?.({ data: new Uint8Array([1, 2]).buffer });
-  assert.equal(outputActivity, 2);
   assert.equal(messages[0], "out");
   assert.deepEqual(messages[1], new Uint8Array([1, 2]));
-  assert.deepEqual(capabilityStates, ["pending", "supported"]);
   assert.deepEqual(providerEvents, [{ eventId: "pp-transport", text: "provider prompt" }]);
   assert.deepEqual(inputRejections, [{
     code: "codex-account-next-pending",
@@ -535,12 +523,10 @@ test("terminal transport controller opens attach target with protocols and repor
   sockets[0]?.closeFromServer();
   assert.deepEqual(statuses, ["connecting", "open", "closed"]);
   assert.equal(debugEvents.some((event) => event.status === 1000 || event.route === "/api/sessions/:machine/:id/attach"), true);
-  assert.deepEqual(capabilityStates, ["pending", "supported", "fallback"]);
 
   await controller.connect();
   sockets[1]?.open();
   assert.deepEqual(statuses, ["connecting", "open", "closed", "connecting", "open"]);
-  assert.deepEqual(capabilityStates, ["pending", "supported", "fallback", "pending"]);
   assert.deepEqual(sockets[1]?.sent, [JSON.stringify({ subscribe: ["provider-prompt.v1"] })]);
   sockets[1]?.onmessage?.({ data: JSON.stringify({
     schema_version: "agent-session.attach.event.v1",
@@ -668,7 +654,6 @@ test("terminal transport controller cleans up sockets, reconnect timers, and lat
 test("provider prompt capability timeout still accepts late support on the same connection", async () => {
   type Timer = { callback: () => void; delayMs: number; cleared: boolean };
   const timers: Timer[] = [];
-  const states: string[] = [];
   const events: string[] = [];
   const socket = new FakeSocket();
   const controller = createTerminalTransportController<Timer>({
@@ -679,7 +664,6 @@ test("provider prompt capability timeout still accepts late support on the same 
     sendFallback: async () => ({ ok: true }),
     setStatus: () => undefined,
     shouldReconnect: () => false,
-    onProviderPromptCapability: (state) => states.push(state),
     onProviderPromptEvent: (event) => events.push(event.eventId),
     setTimeout: (callback, delayMs) => {
       const timer = { callback, delayMs, cleared: false };
@@ -693,12 +677,10 @@ test("provider prompt capability timeout still accepts late support on the same 
 
   await controller.connect();
   socket.open();
-  assert.deepEqual(states, ["pending"]);
   assert.equal(timers.length, 2);
   assert.equal(timers[1]?.cleared, true, "connection deadline clears on open");
   assert.ok(timers[0]!.delayMs > 0);
   timers[0]!.callback();
-  assert.deepEqual(states, ["pending", "fallback"]);
 
   socket.onmessage?.({ data: JSON.stringify({
     schema_version: "agent-session.attach.v1",
@@ -717,137 +699,9 @@ test("provider prompt capability timeout still accepts late support on the same 
     text: "late provider event",
     truncated: false,
   }) });
-  assert.deepEqual(states, ["pending", "fallback", "supported"]);
   assert.deepEqual(events, ["pp-late"]);
 
   controller.dispose();
-});
-
-test("unsupported capability and attach failure release queued title fallbacks", async () => {
-  const emitted: string[] = [];
-  const source = createProviderPromptTitleSource({ onPrompt: (prompt) => emitted.push(prompt) });
-  const socket = new FakeSocket();
-  const unsupported = createTerminalTransportController({
-    machine: "maple",
-    id: "s-unsupported",
-    attachTarget: async () => ({ url: "ws://unsupported" }),
-    createWebSocket: () => socket,
-    sendFallback: async () => ({ ok: true }),
-    setStatus: () => undefined,
-    shouldReconnect: () => false,
-    onProviderPromptCapability: (state) => source.setCapability(state),
-  });
-
-  source.acceptLocal(["queued unsupported prompt"]);
-  await unsupported.connect();
-  socket.open();
-  socket.onmessage?.({ data: JSON.stringify({
-    schema_version: "agent-session.attach.v1",
-    type: "capability",
-    capability: "provider-prompt.v1",
-    supported: false,
-    provider: null,
-    prompt_max_bytes: 16_384,
-  }) });
-  assert.deepEqual(emitted, ["queued unsupported prompt"]);
-  source.acceptLocal(["direct unsupported prompt"]);
-  assert.deepEqual(emitted, ["queued unsupported prompt", "direct unsupported prompt"]);
-  unsupported.dispose();
-
-  const failedEmitted: string[] = [];
-  const failedSource = createProviderPromptTitleSource({ onPrompt: (prompt) => failedEmitted.push(prompt) });
-  failedSource.acceptLocal(["queued attach failure"]);
-  const failed = createTerminalTransportController({
-    machine: "maple",
-    id: "s-failed",
-    attachTarget: async () => {
-      throw new Error("attach unavailable");
-    },
-    createWebSocket: () => new FakeSocket(),
-    sendFallback: async () => ({ ok: true }),
-    setStatus: () => undefined,
-    shouldReconnect: () => false,
-    onProviderPromptCapability: (state) => failedSource.setCapability(state),
-  });
-  await failed.connect();
-  assert.deepEqual(failedEmitted, ["queued attach failure"]);
-  failedSource.acceptLocal(["direct attach failure"]);
-  assert.deepEqual(failedEmitted, ["queued attach failure", "direct attach failure"]);
-  failed.dispose();
-});
-
-test("pre-open attach stalls select bounded title fallback", async () => {
-  type Timer = { callback: () => void; cleared: boolean };
-  const timers: Timer[] = [];
-  const emitted: string[] = [];
-  const fallbackBodies: SendSessionInputBody[] = [];
-  const source = createProviderPromptTitleSource({ onPrompt: (prompt) => emitted.push(prompt) });
-  let resolveAttach: ((target: AttachTarget) => void) | null = null;
-  const controller = createTerminalTransportController<Timer>({
-    machine: "maple",
-    id: "s-stalled-target",
-    attachTarget: async () => new Promise<AttachTarget>((resolve) => {
-      resolveAttach = resolve;
-    }),
-    createWebSocket: () => new FakeSocket(),
-    sendFallback: async (_machine, _id, body) => {
-      fallbackBodies.push(body);
-      return { ok: true };
-    },
-    setStatus: () => undefined,
-    shouldReconnect: () => false,
-    onProviderPromptCapability: (state) => source.setCapability(state),
-    setTimeout: (callback) => {
-      const timer = { callback, cleared: false };
-      timers.push(timer);
-      return timer;
-    },
-    clearTimeout: (timer) => {
-      timer.cleared = true;
-    },
-  });
-
-  const connect = controller.connect();
-  source.acceptLocal(["prompt while attach target stalls"]);
-  await controller.sendInput({ text: "prompt while attach target stalls\r" });
-  assert.deepEqual(fallbackBodies, [{ text: "prompt while attach target stalls\r" }]);
-  assert.equal(timers.length, 1, "the negotiation timeout starts before attach target resolves");
-  timers[0]!.callback();
-  assert.deepEqual(emitted, ["prompt while attach target stalls"]);
-
-  controller.dispose();
-  assert.ok(resolveAttach);
-  resolveAttach({ url: "ws://late-target" });
-  await connect;
-
-  const socketTimers: Timer[] = [];
-  const socketEmitted: string[] = [];
-  const socketSource = createProviderPromptTitleSource({ onPrompt: (prompt) => socketEmitted.push(prompt) });
-  const neverOpenSocket = new FakeSocket();
-  const neverOpen = createTerminalTransportController<Timer>({
-    machine: "maple",
-    id: "s-never-open",
-    attachTarget: async () => ({ url: "ws://never-open" }),
-    createWebSocket: () => neverOpenSocket,
-    sendFallback: async () => ({ ok: true }),
-    setStatus: () => undefined,
-    shouldReconnect: () => false,
-    onProviderPromptCapability: (state) => socketSource.setCapability(state),
-    setTimeout: (callback) => {
-      const timer = { callback, cleared: false };
-      socketTimers.push(timer);
-      return timer;
-    },
-    clearTimeout: (timer) => {
-      timer.cleared = true;
-    },
-  });
-  await neverOpen.connect();
-  socketSource.acceptLocal(["prompt while socket never opens"]);
-  assert.equal(socketTimers.length, 2);
-  socketTimers[0]!.callback();
-  assert.deepEqual(socketEmitted, ["prompt while socket never opens"]);
-  neverOpen.dispose();
 });
 
 test("stale socket close and error cannot mutate a newer attach attempt", async () => {
@@ -855,7 +709,6 @@ test("stale socket close and error cannot mutate a newer attach attempt", async 
   const timers: Timer[] = [];
   const sockets: FakeSocket[] = [];
   const statuses: TerminalTransportStatus[] = [];
-  const capabilities: string[] = [];
   const debugEvents: string[] = [];
   let attachCalls = 0;
   let resolveSecondAttach: ((target: AttachTarget) => void) | null = null;
@@ -879,7 +732,6 @@ test("stale socket close and error cannot mutate a newer attach attempt", async 
     sendFallback: async () => ({ ok: true }),
     setStatus: (status) => statuses.push(status),
     shouldReconnect: () => false,
-    onProviderPromptCapability: (state) => capabilities.push(state),
     onDebugEvent: (event) => debugEvents.push(`${event.ok}:${event.error ?? "none"}`),
     setTimeout: (callback) => {
       const timer = { callback, cleared: false };
@@ -895,26 +747,15 @@ test("stale socket close and error cannot mutate a newer attach attempt", async 
   const first = sockets[0];
   assert.ok(first);
   first.open();
-  first.onmessage?.({ data: JSON.stringify({
-    schema_version: "agent-session.attach.v1",
-    type: "capability",
-    capability: "provider-prompt.v1",
-    supported: true,
-    provider: "codex",
-    prompt_max_bytes: 16_384,
-  }) });
-  assert.deepEqual(capabilities, ["pending", "supported"]);
 
   const secondConnect = controller.connect();
   assert.ok(resolveSecondAttach, "second attach target should remain pending");
-  assert.deepEqual(capabilities, ["pending", "supported", "pending"]);
   const statusBeforeStale = [...statuses];
   const debugCountBeforeStale = debugEvents.length;
 
   first.errorFromServer();
   first.closeFromServer();
   assert.deepEqual(statuses, statusBeforeStale);
-  assert.deepEqual(capabilities, ["pending", "supported", "pending"]);
   assert.equal(debugEvents.length, debugCountBeforeStale);
 
   resolveSecondAttach({ url: "ws://second" });
@@ -922,15 +763,6 @@ test("stale socket close and error cannot mutate a newer attach attempt", async 
   const second = sockets[1];
   assert.ok(second);
   second.open();
-  second.onmessage?.({ data: JSON.stringify({
-    schema_version: "agent-session.attach.v1",
-    type: "capability",
-    capability: "provider-prompt.v1",
-    supported: true,
-    provider: "codex",
-    prompt_max_bytes: 16_384,
-  }) });
-  assert.deepEqual(capabilities, ["pending", "supported", "pending", "supported"]);
 
   controller.dispose();
 });

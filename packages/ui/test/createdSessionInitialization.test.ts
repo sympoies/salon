@@ -3,12 +3,15 @@ import { test } from "node:test";
 import {
   defaultAutoResumeForCreate,
   initializeCreatedSession,
+  prepareCreateBody,
   recoverableCreatedPrompt,
+  resolveCreatedSession,
   submittedCreatedPrompt,
   type DefaultAutoResumeInitialization,
 } from "../src/createdSessionInitialization.ts";
 import { CreateLifecycleDeadlineError } from "../src/createLifecycle.ts";
 import type { SendSessionInputBody } from "../src/api.ts";
+import { makeSession } from "./support/fixtures.ts";
 
 interface SendCall {
   readonly machine: string;
@@ -642,4 +645,78 @@ test("defaultAutoResumeForCreate centralizes fresh supported-session eligibility
     enabled: true,
     setSessionAutoResume: setter,
   });
+});
+
+test("prepareCreateBody stages the prompt separately and leaves an absent title to the runtime", () => {
+  assert.deepEqual(prepareCreateBody({ agent: "codex", prompt: "Fix the flow" }), {
+    createBody: { agent: "codex" },
+    prompt: "Fix the flow",
+  });
+  assert.deepEqual(prepareCreateBody({ agent: "codex", prompt: "   \n  " }), {
+    createBody: { agent: "codex" },
+    prompt: null,
+  });
+  // A whitespace title is not an explicit title: it passes through unchanged
+  // and never gains a seeded title_state.
+  assert.deepEqual(prepareCreateBody({ agent: "codex", title: "   ", prompt: "keep me" }), {
+    createBody: { agent: "codex", title: "   " },
+    prompt: "keep me",
+  });
+});
+
+test("prepareCreateBody seeds a normalized explicit title only for a fresh create", () => {
+  const seeded = prepareCreateBody({
+    agent: "codex",
+    cwd: "/workspace",
+    title: "  Ship   the release \nsecond line  ",
+    prompt: "do it",
+  });
+  assert.deepEqual(seeded, {
+    createBody: {
+      agent: "codex",
+      cwd: "/workspace",
+      title: "Ship the release",
+      title_state: { topic: "Ship the release", topic_source: "user", references: [], activity: null },
+    },
+    prompt: "do it",
+  });
+
+  const truncated = prepareCreateBody({ agent: "codex", title: "a".repeat(130) });
+  const truncatedTitle = `${"a".repeat(117)}...`;
+  assert.equal(truncated.createBody.title, truncatedTitle);
+  assert.deepEqual(truncated.createBody.title_state, {
+    topic: truncatedTitle,
+    topic_source: "user",
+    references: [],
+    activity: null,
+  });
+});
+
+test("prepareCreateBody never seeds a title for a provider-resume create", () => {
+  assert.deepEqual(prepareCreateBody({
+    agent: "codex",
+    title: "Resumed title",
+    provider_resume_id: "thread-1",
+  }), {
+    createBody: { agent: "codex", title: "Resumed title", provider_resume_id: "thread-1" },
+    prompt: null,
+  });
+});
+
+test("resolveCreatedSession prefers the authoritative create target and otherwise needs one new candidate", () => {
+  const existing = makeSession({ id: "existing", machine: "summit" });
+  const created = makeSession({ id: "created-1", machine: "maple" });
+  const before = new Set(["summit/existing"]);
+
+  assert.equal(
+    resolveCreatedSession([existing, created], before, { machine: "maple", id: "created-1" }),
+    created,
+  );
+  assert.equal(resolveCreatedSession([existing], before, { machine: "maple", id: "missing" }), null);
+  assert.equal(resolveCreatedSession([existing, created], before), created);
+  assert.equal(
+    resolveCreatedSession([existing, created, makeSession({ id: "created-2", machine: "maple" })], before),
+    null,
+  );
+  assert.equal(resolveCreatedSession([existing], before), null);
 });

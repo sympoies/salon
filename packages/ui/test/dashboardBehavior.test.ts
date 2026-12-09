@@ -19,7 +19,6 @@ import type {
   MaintenanceActionApiResult,
   MaintenancePreviewResult,
   SendSessionInputBody,
-  TitleSummaryResult,
 } from "../src/api.ts";
 import { resolveToggleFocusTarget } from "../src/dashboardShortcuts.ts";
 import { useDashboardKeyboard } from "../src/useDashboardKeyboard.ts";
@@ -656,7 +655,6 @@ interface DashboardBehaviorApiMock {
   }>;
   readonly fetchLayoutOrder?: () => Promise<LayoutOrderResult>;
   readonly fetchRepoRemoteUrl?: (machine: string, cwd?: string | null) => Promise<string>;
-  readonly glance?: (machine: string, id: string, tail?: number) => Promise<unknown>;
   readonly killSession?: (machine: string, id: string) => Promise<{
     readonly ok: boolean;
     readonly error?: string;
@@ -733,7 +731,6 @@ interface DashboardBehaviorApiMock {
     id: string,
     body: { readonly text: string; readonly expected_session_incarnation?: string },
   ) => Promise<{ readonly ok: boolean; readonly error?: string; readonly outcomeUnknown?: boolean }>;
-  readonly summarizeSessionTitle?: (body: unknown) => Promise<TitleSummaryResult>;
   readonly updateSessionTitle?: (
     machine: string,
     id: string,
@@ -945,7 +942,6 @@ function dashboardApiMockPlugin(): Plugin {
         export const createSession = (...args) => mock().createSession?.(...args) ?? ok();
         export const fetchLayoutOrder = (...args) => mock().fetchLayoutOrder?.(...args) ?? Promise.resolve(layout());
         export const fetchRepoRemoteUrl = (...args) => mock().fetchRepoRemoteUrl?.(...args) ?? Promise.resolve("");
-        export const glance = (...args) => mock().glance?.(...args) ?? Promise.resolve(null);
         export const killSession = (...args) => mock().killSession?.(...args) ?? ok();
         export const previewMainAgentGroupCleanup = (...args) => mock().previewMainAgentGroupCleanup?.(...args) ?? Promise.resolve({ ok: false, error: "group cleanup unavailable" });
         export const executeMainAgentGroupCleanup = (...args) => mock().executeMainAgentGroupCleanup?.(...args) ?? Promise.resolve({ ok: false, error: "group cleanup unavailable" });
@@ -968,7 +964,6 @@ function dashboardApiMockPlugin(): Plugin {
         export const searchWorkdirs = (...args) => mock().searchWorkdirs?.(...args) ?? Promise.resolve([]);
         export const sendSessionInput = (...args) => mock().sendSessionInput?.(...args) ?? ok();
         export const submitSessionPrompt = (...args) => mock().submitSessionPrompt?.(...args) ?? ok();
-        export const summarizeSessionTitle = (...args) => mock().summarizeSessionTitle?.(...args) ?? ok();
         export const updateSessionTitle = (...args) => mock().updateSessionTitle?.(...args) ?? ok();
         export const usage = (...args) => mock().usage?.(...args) ?? Promise.resolve({ providers: [], reachable: false });
       `;
@@ -1620,7 +1615,6 @@ function createHarness(SessionSlot: ComponentType<ReturnType<typeof makeSessionS
     reconnectFocusedSession: () => {},
     renameFocusedSession: () => {},
     repairSessions: async () => {},
-    retitleFocusedSession: async () => {},
     setAutoLayout: () => {},
     setFocusedKey,
     setLayoutMode: (() => {}) as Dispatch<SetStateAction<LayoutMode>>,
@@ -4575,10 +4569,6 @@ test("Dashboard turns a create-time startup failure into one durable session wit
       calls.push("submit");
       return { ok: true };
     },
-    summarizeSessionTitle: async () => {
-      calls.push("summarize");
-      return { ok: true, title: "Must not apply", source: "summarizer" };
-    },
     updateSessionTitle: async () => {
       calls.push("title");
       return { ok: true };
@@ -4615,7 +4605,7 @@ test("Dashboard turns a create-time startup failure into one durable session wit
   );
 });
 
-test("Dashboard submits multiline initialization through the structured route before deriving a title", async () => {
+test("Dashboard submits multiline initialization through the structured route", async () => {
   const prompt = "Inspect first line\nthen second line";
   const mounted = installDom();
   cleanupStack.push(mounted.cleanup);
@@ -4656,10 +4646,6 @@ test("Dashboard submits multiline initialization through the structured route be
       calls.push(`structured ${machine}/${id} ${body.text}`);
       return submission.promise;
     },
-    summarizeSessionTitle: async () => {
-      calls.push("summarize");
-      return { ok: true, title: "Inspect both lines", source: "summarizer" };
-    },
     updateSessionTitle: async () => {
       calls.push("title");
       return { ok: true, titleRevision: 1 };
@@ -4690,178 +4676,16 @@ test("Dashboard submits multiline initialization through the structured route be
   });
 
   assert.deepEqual(calls, ["create ", `structured summit/created-structured ${prompt}`]);
-  assert.equal(calls.includes("summarize"), false);
   assert.equal(calls.includes("unsafe-terminal-send"), false);
 
   await act(async () => {
     submission.resolve({ ok: true });
     await flushPromises();
   });
-  await waitForCondition(
-    () => calls.includes("title"),
-    "the multiline prompt title PATCH",
-  );
   assert.deepEqual(calls, [
     "create ",
     `structured summit/created-structured ${prompt}`,
-    "summarize",
-    "title",
   ]);
-  assertNoElement(mounted.container, ".create-prompt-recovery");
-});
-
-test("Dashboard submits the reported URL-leading Codex prompt and patches its title before reconciliation", async () => {
-  const prompt = "https://github.com/sampleRepo/agent-runtime-kit/issues/657 處理掉這個 issue 要考慮到 codex 的情況 反正有 .tera 能做不同版本的規則對吧";
-  const titlePrompt = "處理掉這個 issue 要考慮到 codex 的情況 反正有 .tera 能做不同版本的規則對吧";
-  const summarizedTitle = "Agent runtime kit #657 - Handle Codex issue";
-  const titleState = {
-    topic: "Agent runtime kit",
-    topic_source: "auto" as const,
-    references: ["#657"],
-    activity: "Handle Codex issue",
-  };
-  const mounted = installDom();
-  cleanupStack.push(mounted.cleanup);
-  const ssr = createUiSsrHarness([
-    dashboardApiMockPlugin(),
-    terminalPaneMockPlugin(),
-    stagedPromptCreateDialogMockPlugin(prompt),
-  ]);
-  cleanupStack.push(ssr.close);
-  const calls: string[] = [];
-  let created = false;
-  const reconciliation = deferred<SessionsResponse>();
-  const summary = deferred<{
-    readonly ok: true;
-    readonly title: string;
-    readonly titleState: typeof titleState;
-    readonly source: "summarizer";
-  }>();
-  const session = makeSession({
-    id: "created-url-prompt",
-    machine: "summit",
-    agent: "codex",
-    status: "running",
-    title: "New Codex session",
-    title_state: {
-      topic: null,
-      topic_source: "none",
-      references: [],
-      activity: null,
-    },
-    title_state_supported: true,
-    title_revision: 0,
-    session_incarnation: "created-url-prompt-incarnation",
-  });
-  globalThis.__agentConsoleDashboardBehaviorApiMock = {
-    createSession: async (_machine, body) => {
-      calls.push(`create ${body.prompt ?? ""}`);
-      created = true;
-      return { ok: true, id: session.id, session };
-    },
-    listSessions: async () => {
-      if (created) {
-        const result = await reconciliation.promise;
-        calls.push("reconciled");
-        return result;
-      }
-      return {
-        ok: true,
-        sessions: [],
-        machines: [{ name: "summit", ok: true }],
-      };
-    },
-    sendSessionInput: async () => {
-      calls.push("unsafe-terminal-send");
-      return { ok: true };
-    },
-    submitSessionPrompt: async (machine, id, body) => {
-      calls.push(
-        `structured ${machine}/${id} ${body.text} inc=${String(body.expected_session_incarnation)}`,
-      );
-      return { ok: true };
-    },
-    summarizeSessionTitle: async (body) => {
-      const request = body as { readonly prompt?: string };
-      calls.push(`summarize ${request.prompt ?? ""}`);
-      return summary.promise;
-    },
-    updateSessionTitle: async (
-      machine,
-      id,
-      title,
-      _signal,
-      expectedRevision,
-      expectedIncarnation,
-      expectedTitle,
-      updatedTitleState,
-    ) => {
-      calls.push(
-        `title ${machine}/${id} ${title ?? ""} rev=${String(expectedRevision)} inc=${String(expectedIncarnation)} observed=${String(expectedTitle)}`,
-      );
-      assert.deepEqual(updatedTitleState, titleState);
-      return { ok: true, titleRevision: 1 };
-    },
-  };
-
-  const { Dashboard } = await ssr.loadModule<typeof import("../src/Dashboard.tsx")>("/src/Dashboard.tsx");
-  await act(async () => {
-    mounted.root.render(createElement(Dashboard, {
-      active: true,
-      machines: ["summit"],
-      enabledMachines: ["summit"],
-      machineColors: {},
-      defaultAutoResume: false,
-      onDebug: () => {},
-      onUsage: () => {},
-      onSettings: () => {},
-    }));
-    await flushPromises();
-  });
-  await act(async () => {
-    findTextButton(mounted.container, "New").click();
-    await flushPromises();
-    findTextButton(mounted.container, "Create").click();
-    await flushPromises();
-  });
-  await waitForCondition(
-    () => calls.some((call) => call.startsWith("summarize ")),
-    "the create-response prompt summary",
-  );
-
-  assert.deepEqual(calls, [
-    "create ",
-    `structured summit/created-url-prompt ${prompt} inc=created-url-prompt-incarnation`,
-    `summarize ${titlePrompt}`,
-  ]);
-  await act(async () => {
-    summary.resolve({ ok: true, title: summarizedTitle, titleState, source: "summarizer" });
-    await flushPromises();
-  });
-  await waitForCondition(
-    () => calls.some((call) => call.startsWith("title summit/created-url-prompt")),
-    "the create-response title PATCH",
-  );
-
-  assert.deepEqual(calls, [
-    "create ",
-    `structured summit/created-url-prompt ${prompt} inc=created-url-prompt-incarnation`,
-    `summarize ${titlePrompt}`,
-    `title summit/created-url-prompt ${summarizedTitle} rev=0 inc=created-url-prompt-incarnation observed=New Codex session`,
-  ]);
-  await act(async () => {
-    reconciliation.resolve({
-      ok: true,
-      sessions: [session],
-      machines: [{ name: "summit", ok: true }],
-    });
-    await flushPromises();
-  });
-  await waitForCondition(
-    () => calls.includes("reconciled"),
-    "the deferred post-create reconciliation",
-  );
-  assert.equal(calls.filter((call) => call.startsWith("title ")).length, 1);
   assertNoElement(mounted.container, ".create-prompt-recovery");
 });
 
@@ -4887,10 +4711,6 @@ test("Dashboard retains multiline initialization when the structured endpoint is
     submitSessionPrompt: async () => {
       calls.push("structured");
       return { ok: false, error: "daemon status 404" };
-    },
-    summarizeSessionTitle: async () => {
-      calls.push("summarize");
-      return { ok: true, title: "Must not apply", source: "summarizer" };
     },
     updateSessionTitle: async () => {
       calls.push("title");
@@ -5047,7 +4867,7 @@ test("Dashboard isolates a shortcut-opened busy create modal from the focused te
   });
 });
 
-test("Dashboard recovers a failed authoritative prompt without prompt-derived retitling", async () => {
+test("Dashboard recovers a failed authoritative prompt", async () => {
   const mounted = installDom();
   cleanupStack.push(mounted.cleanup);
   const ssr = createUiSsrHarness([
@@ -5082,10 +4902,6 @@ test("Dashboard recovers a failed authoritative prompt without prompt-derived re
     submitSessionPrompt: async () => {
       calls.push("structured");
       return { ok: false, error: "send failed" };
-    },
-    summarizeSessionTitle: async () => {
-      calls.push("summarize");
-      return { ok: true, title: "Must not apply", source: "summarizer" };
     },
     updateSessionTitle: async () => {
       calls.push("title");
@@ -5373,10 +5189,6 @@ test("Dashboard retains an unknown creation prompt, blocks retry, and performs n
       calls.push("submit");
       return { ok: true };
     },
-    summarizeSessionTitle: async () => {
-      calls.push("summarize");
-      return { ok: true, title: "Must not apply", source: "summarizer" };
-    },
     updateSessionTitle: async () => {
       calls.push("title");
       return { ok: true };
@@ -5571,7 +5383,7 @@ test("Dashboard unlocks a new session after a post-incident refresh and explicit
   assert.deepEqual(calls, ["create", "reset-poll"]);
 });
 
-test("Dashboard retains an authoritative prompt with unknown send outcome and never retitles it", async () => {
+test("Dashboard retains an authoritative prompt with unknown send outcome", async () => {
   const mounted = installDom();
   cleanupStack.push(mounted.cleanup);
   const nativeSetTimeout = globalThis.setTimeout;
@@ -5604,10 +5416,6 @@ test("Dashboard retains an authoritative prompt with unknown send outcome and ne
     submitSessionPrompt: async () => {
       calls.push("structured");
       return new Promise(() => {});
-    },
-    summarizeSessionTitle: async () => {
-      calls.push("summarize");
-      return { ok: true, title: "Must not apply", source: "summarizer" };
     },
     updateSessionTitle: async () => {
       calls.push("title");
@@ -5691,10 +5499,6 @@ test("Dashboard refuses to initialize a no-id created session from an uncorrelat
     putLayoutOrder: async (order) => {
       calls.push("layout");
       return { order, revision: 1, reachable: true, conflict: false };
-    },
-    summarizeSessionTitle: async () => {
-      calls.push("summarize");
-      return { ok: true, title: "Unrelated retitle", source: "summarizer" };
     },
     updateSessionTitle: async () => {
       calls.push("title");
@@ -5844,7 +5648,7 @@ test("Dashboard surfaces an unsent staged prompt when no-id reconciliation fails
   assert.match(mounted.container.textContent ?? "", /initial prompt was not submitted/i);
 });
 
-test("Dashboard does not publish a failed manual rename as the retitle anchor", async () => {
+test("Dashboard keeps the title editor open after a rejected rename and retries on the next submit", async () => {
   const mounted = installDom();
   cleanupStack.push(mounted.cleanup);
   const ssr = createUiSsrHarness([dashboardApiMockPlugin(), terminalPaneMockPlugin()]);
@@ -5856,37 +5660,20 @@ test("Dashboard does not publish a failed manual rename as the retitle anchor", 
     title_revision: 0,
     created_at: "2026-07-08T00:00:00Z",
   });
-  mounted.window.localStorage.setItem(
-    "agent-console.auto-title.states.v1",
-    JSON.stringify({
-      "summit/rename-fail": {
-        baseTitle: "Existing intent",
-        baseTitleConfirmed: true,
-        disabled: false,
-        ownedTitle: session.title,
-      },
-    }),
-  );
   let titleUpdates = 0;
-  const renameUpdate = deferred<{ ok: false; error: string }>();
-  const rejectedRenameUpdate = deferred<{ ok: true }>();
-  const summaryRequests: Array<{ readonly baseTitle?: string | null }> = [];
+  const firstRename = deferred<{ ok: false; error: string }>();
+  const retryRename = deferred<{ ok: false; error: string }>();
   globalThis.__agentConsoleDashboardBehaviorApiMock = {
     listSessions: async () => ({
       ok: true,
       sessions: [session],
       machines: [{ name: "summit", ok: true }],
     }),
-    glance: async () => ({ ...session, tail: "Retitle after the rejected rename." }),
-    summarizeSessionTitle: async (body) => {
-      summaryRequests.push(body as { readonly baseTitle?: string | null });
-      return { ok: true, title: "Existing intent - Retitled", source: "summarizer" };
-    },
     updateSessionTitle: async () => {
       titleUpdates += 1;
-      if (titleUpdates === 1) return renameUpdate.promise;
-      if (titleUpdates === 2) return rejectedRenameUpdate.promise;
-      return { ok: true };
+      if (titleUpdates === 1) return firstRename.promise;
+      if (titleUpdates === 2) return retryRename.promise;
+      return { ok: true, titleRevision: 1 };
     },
   };
   const { Dashboard } = await ssr.loadModule<typeof import("../src/Dashboard.tsx")>("/src/Dashboard.tsx");
@@ -5915,9 +5702,7 @@ test("Dashboard does not publish a failed manual rename as the retitle anchor", 
     await flushPromises();
   });
   const input = mounted.container.querySelector<HTMLInputElement>(".slot-title-input");
-  const form = mounted.container.querySelector<HTMLFormElement>(".slot-title-form");
   assert.ok(input);
-  assert.ok(form);
   await act(async () => {
     const valueSetter = Object.getOwnPropertyDescriptor(
       mounted.window.HTMLInputElement.prototype,
@@ -5926,46 +5711,42 @@ test("Dashboard does not publish a failed manual rename as the retitle anchor", 
     assert.ok(valueSetter);
     valueSetter.call(input, "Rejected rename");
     input.dispatchEvent(new mounted.window.Event("input", { bubbles: true, cancelable: true }));
-    form.dispatchEvent(new mounted.window.Event("submit", { bubbles: true, cancelable: true }));
+    mounted.container.querySelector<HTMLFormElement>(".slot-title-form")
+      ?.dispatchEvent(new mounted.window.Event("submit", { bubbles: true, cancelable: true }));
+    await flushPromises();
     await flushPromises();
   });
-  assert.equal(
-    JSON.parse(
-      mounted.window.localStorage.getItem("agent-console.auto-title.states.v1") ?? "{}",
-    )["summit/rename-fail"]?.disabled,
-    true,
-  );
+  // The first rename is in flight; it will be rejected below.
+  assert.equal(titleUpdates, 1);
   await act(async () => {
-    renameUpdate.resolve({ ok: false, error: "title update was not confirmed" });
+    firstRename.resolve({ ok: false, error: "title update was not confirmed" });
+    await flushPromises();
     await flushPromises();
   });
   assert.equal(titleUpdates, 1);
-
-  await act(async () => {
-    form.dispatchEvent(new mounted.window.Event("submit", { bubbles: true, cancelable: true }));
-    await flushPromises();
-  });
-  assert.equal(
-    JSON.parse(
-      mounted.window.localStorage.getItem("agent-console.auto-title.states.v1") ?? "{}",
-    )["summit/rename-fail"]?.disabled,
-    true,
+  // A rejected rename keeps the editor mounted so the user can correct and retry.
+  assert.ok(
+    mounted.container.querySelector(".slot-title-form"),
+    "a rejected rename should keep the title editor open",
   );
+
+  // A second submit retries the rename from the same open editor.
   await act(async () => {
-    rejectedRenameUpdate.reject(new Error("rename network failed"));
+    mounted.container.querySelector<HTMLFormElement>(".slot-title-form")
+      ?.dispatchEvent(new mounted.window.Event("submit", { bubbles: true, cancelable: true }));
+    await flushPromises();
     await flushPromises();
   });
   assert.equal(titleUpdates, 2);
-
-  const retitle = mounted.container.querySelector<HTMLButtonElement>(".agent-retitle-button");
-  assert.ok(retitle);
   await act(async () => {
-    retitle.dispatchEvent(new mounted.window.MouseEvent("click", { bubbles: true, cancelable: true }));
+    retryRename.resolve({ ok: false, error: "title update was not confirmed" });
+    await flushPromises();
     await flushPromises();
   });
-
-  assert.equal(summaryRequests.length, 1);
-  assert.equal(summaryRequests[0]?.baseTitle, "Existing intent");
+  assert.ok(
+    mounted.container.querySelector(".slot-title-form"),
+    "a rejected retry should keep the title editor open",
+  );
 });
 
 test("Dashboard removes a producer-tombstoned card immediately and keeps cleanup pending maintenance-only", async () => {
@@ -7259,11 +7040,6 @@ async function mountOverviewShortcutDashboard() {
   }));
   globalThis.__agentConsoleDashboardBehaviorApiMock = {
     listSessions: async () => ({ ok: true, sessions, machines: [{ name: "summit", ok: true }] }),
-    glance: async (_machine, id) => {
-      calls.push(`retitle:${id}`);
-      return { ...sessions.find((session) => session.id === id), tail: "Working on overview shortcuts" };
-    },
-    summarizeSessionTitle: async () => ({ ok: true, title: "Overview shortcuts", source: "summarizer" }),
     updateSessionTitle: async (_machine, id) => { calls.push(`title:${id}`); return { ok: true }; },
     killSession: async (_machine, id) => { calls.push(`kill:${id}`); return { ok: true }; },
   };
@@ -7288,7 +7064,7 @@ async function mountOverviewShortcutDashboard() {
   return { ...mounted, calls, selectedSlot };
 }
 
-for (const key of ["e", "p", "r", "w"] as const) {
+for (const key of ["e", "r", "w"] as const) {
   test(`overview session shortcut ${key} retains selection after DOM focus leaves the terminal`, async () => {
     const mounted = await mountOverviewShortcutDashboard();
     const beforeReconnect = mounted.selectedSlot.querySelector<HTMLElement>(".terminal-pane")?.dataset.reconnectToken;
@@ -7301,9 +7077,6 @@ for (const key of ["e", "p", "r", "w"] as const) {
       const editor = mounted.selectedSlot.querySelector<HTMLInputElement>(".slot-title-input");
       assert.equal(editor?.value, "Session B");
       assertNoElement(mounted.container, '[data-slot-key="summit/a"] .slot-title-input');
-    } else if (key === "p") {
-      await waitForCondition(() => mounted.calls.includes("retitle:b"), "selected session retitle");
-      assert.ok(!mounted.calls.includes("retitle:a"));
     } else if (key === "r") {
       assert.equal(Number(mounted.selectedSlot.querySelector<HTMLElement>(".terminal-pane")?.dataset.reconnectToken), Number(beforeReconnect) + 1);
       assert.equal(mounted.container.querySelector<HTMLElement>('[data-slot-key="summit/a"] .terminal-pane')?.dataset.reconnectToken, "0");
@@ -7368,7 +7141,7 @@ test("overview session shortcuts cannot retain an invisible target in a narrow m
     await flushPromises();
   });
   await waitForCondition(() => Boolean(mounted.container.querySelector(".mobile-session-list")), "narrow overview cards");
-  for (const key of ["l", "e", "p", "r", "w"]) {
+  for (const key of ["l", "e", "r", "w"]) {
     await act(async () => {
       mounted.window.dispatchEvent(metaKey(mounted.window, key));
       await flushPromises();
@@ -7775,7 +7548,7 @@ test("non-macOS editable shortcut leaves the event and slot menus untouched", as
       isTerminalShortcutTarget: () => false, onUsage: () => {}, onPagePrevious: () => {}, onPageNext: () => {},
       onVoice: () => {}, onConversation: () => {}, onShortcutHelp: () => {}, openSessionByShortcutIndex: () => {},
       reconnectFocusedSession: () => {}, renameFocusedSession: () => {}, repairSessions: async () => {},
-      retitleFocusedSession: async () => {}, setAutoLayout: () => {}, setFocusedKey: () => {}, setLayoutMode: () => {},
+      setAutoLayout: () => {}, setFocusedKey: () => {}, setLayoutMode: () => {},
       setPendingSlot: () => {}, setShowCreate: () => {}, toggleFocusList: () => {},
     });
     return createElement("input");

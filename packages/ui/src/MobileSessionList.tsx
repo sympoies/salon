@@ -1,5 +1,4 @@
 import { SessionWorkRefs } from "./SessionWorkRefs.tsx";
-import { IconButton } from "./IconButton.tsx";
 import { SessionModelBadge } from "./SessionModelBadge.tsx";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { AgentBadge } from "./AgentBadge.tsx";
@@ -35,7 +34,6 @@ export interface MobileSessionListProps {
   readonly beginTitleEdit: (session: Session) => void;
   readonly saveTitleEdit: (session: Session, title: string | null) => Promise<void>;
   readonly cancelTitleEdit: () => void;
-  readonly onRetitle: (session: Session) => void;
   readonly historyMachineNames?: ReadonlySet<string>;
   readonly onConversation?: (session: Session) => void;
   readonly onNewSession: (session: Session) => void;
@@ -75,7 +73,6 @@ export function MobileSessionList({
   beginTitleEdit,
   saveTitleEdit,
   cancelTitleEdit,
-  onRetitle,
   onConversation,
   historyMachineNames,
   onNewSession,
@@ -163,9 +160,9 @@ export function MobileSessionList({
                   <SessionWorkRefs title={session.title} work={session.work} />
                 </div>
                 <div className="mobile-session-card-row-two">
-                  <IconButton preset="compact" type="button" className="agent-retitle-button" aria-label={`Retitle ${sessionLabel(session)}`} title={`Retitle ${sessionLabel(session)}`} onClick={() => onRetitle(session)}>
-                    <AgentBadge agent={session.agent} decorative />
-                  </IconButton>
+                  {/* The provider mark stays as card identity; the card has no retitle
+                      action, so the badge is not wrapped in an interactive control. */}
+                  <AgentBadge agent={session.agent} />
                   {session.agent === "agy" ? <span className="mobile-session-card-provider-label">{sessionListHarnessLabel(session.agent)}</span> : null}
                   <SessionAccountBadge
                     session={session}

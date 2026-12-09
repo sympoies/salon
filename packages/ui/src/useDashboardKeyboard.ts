@@ -28,7 +28,6 @@ interface UseDashboardKeyboardOptions {
   readonly reconnectFocusedSession: () => void;
   readonly renameFocusedSession: () => void;
   readonly repairSessions: () => Promise<void>;
-  readonly retitleFocusedSession: () => Promise<void>;
   readonly setAutoLayout: Dispatch<SetStateAction<boolean>>;
   readonly setFocusedKey: Dispatch<SetStateAction<string | null>>;
   readonly setLayoutMode: Dispatch<SetStateAction<LayoutMode>>;
@@ -56,7 +55,6 @@ export function useDashboardKeyboard({
   reconnectFocusedSession,
   renameFocusedSession,
   repairSessions,
-  retitleFocusedSession,
   setAutoLayout,
   setFocusedKey,
   setLayoutMode,
@@ -141,9 +139,6 @@ export function useDashboardKeyboard({
         case "toggle-focus":
           toggleFocusList();
           break;
-        case "retitle":
-          void retitleFocusedSession();
-          break;
         case "session-prev":
           focusAdjacentSession(-1);
           break;
@@ -174,7 +169,6 @@ export function useDashboardKeyboard({
     reconnectFocusedSession,
     renameFocusedSession,
     repairSessions,
-    retitleFocusedSession,
     setAutoLayout,
     setFocusedKey,
     setLayoutMode,

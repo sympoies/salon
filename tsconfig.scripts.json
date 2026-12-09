@@ -25,7 +25,6 @@
     "docker/*.ts",
     "apps/workspace/src/*.ts",
     "scripts/test/*.ts",
-    "packages/edge/scripts/title-summarizer-openai-compatible.ts",
     "packages/ui/src/vite-env.d.ts"
   ],
   "exclude": [

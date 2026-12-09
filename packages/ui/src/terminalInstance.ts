@@ -71,7 +71,6 @@ import {
 import {
   backgroundReconnectOffsetMs,
   createTerminalTransportController,
-  type ProviderPromptCapabilityMode,
   type TerminalInputRejection,
   type TerminalTransportController,
   type TerminalTransportStatus,
@@ -139,10 +138,8 @@ interface TerminalInstanceDeps {
   readonly handledFocusRequestTokenRef: MutableRef<number>;
   readonly realtimeOutputRef: MutableRef<boolean>;
   readonly renderModeRef: MutableRef<TerminalRenderMode>;
-  readonly onTurnOutputRef: MutableRef<(() => void) | undefined>;
   readonly onSessionSwipeRef: MutableRef<((direction: TerminalSessionSwipeDirection) => void) | undefined>;
   readonly onPromptFocusRef: MutableRef<(() => void) | undefined>;
-  readonly onProviderPromptCapability: (capability: ProviderPromptCapabilityMode) => void;
   readonly onProviderPromptEvent: (event: ProviderPromptSubmittedFrame) => void;
   readonly onInputRejected: (rejection: TerminalInputRejection) => void;
   readonly sendTextFrame: (text: string) => void;
@@ -877,9 +874,7 @@ export function createTerminalInstance(hostEl: HTMLDivElement, deps: TerminalIns
         : backgroundReconnectOffsetMs(deps.machine, deps.id),
       isMounted: () => deps.mountedRef.current,
       onOpen: forceTerminalLayoutSync,
-      onOutputActivity: () => deps.onTurnOutputRef.current?.(),
       onMessageData: receiveTerminalData,
-      onProviderPromptCapability: deps.onProviderPromptCapability,
       onProviderPromptEvent: deps.onProviderPromptEvent,
       onInputRejected: deps.onInputRejected,
       onDebugEvent: recordDebugEvent,
@@ -1239,9 +1234,7 @@ export function createTerminalInstance(hostEl: HTMLDivElement, deps: TerminalIns
       const linkUrl = linkUrlAtPoint(clientX, clientY, fromTouch);
       const links = linkRegistry.list();
       // Copy link is modelled as an alternative total and Links as an additive
-      // delta; Retitle is deliberately unbudgeted because this scope cannot see
-      // whether the pane was given an onRetitle handler. A new optional button
-      // should follow the additive form.
+      // delta. A new optional button should follow the additive form.
       const menuWidth =
         (linkUrl ? TERMINAL_TOUCH_MENU_LINK_WIDTH_PX : TERMINAL_TOUCH_MENU_WIDTH_PX) +
         TERMINAL_TOUCH_MENU_ONE_LINE_BUTTON_PX +

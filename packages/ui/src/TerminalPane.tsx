@@ -38,10 +38,6 @@ import {
 } from "./terminalViewport.ts";
 import type { TerminalRenderMode } from "./terminalRenderMode.ts";
 import {
-  createProviderPromptTitleSource,
-  createTerminalPromptCapture,
-} from "./terminalTurnTitle.ts";
-import {
   selectionRangeFromWordDrag,
   terminalCellFromPoint,
   type SelectionEndpoints,
@@ -90,11 +86,7 @@ export interface TerminalPaneProps {
   readonly machineReachable?: boolean;
   readonly onStatusChange?: (status: TerminalConnectionStatus) => void;
   readonly onPromptFocus?: () => void;
-  readonly onTurnPromptSubmit?: (prompt: string, eventId?: string, submittedAt?: string) => void;
-  readonly onTurnOutput?: () => void;
   readonly onSessionSwipe?: (direction: TerminalSessionSwipeDirection) => void;
-  // Ask the app to regenerate this session's title via the LLM (terminal menu).
-  readonly onRetitle?: () => void;
   // The managed way out of a refused context command: start a new conversation.
   // Without it the refusal offers no such button.
   readonly onNewSession?: () => void;
@@ -128,10 +120,7 @@ export function TerminalPane({
   machineReachable = true,
   onStatusChange,
   onPromptFocus,
-  onTurnPromptSubmit,
-  onTurnOutput,
   onSessionSwipe,
-  onRetitle,
   onNewSession,
   onSendAnyway,
 }: TerminalPaneProps) {
@@ -176,10 +165,7 @@ export function TerminalPane({
   const renderModeRef = useRef(renderMode);
   const onStatusChangeRef = useRef(onStatusChange);
   const onPromptFocusRef = useRef(onPromptFocus);
-  const onTurnPromptSubmitRef = useRef(onTurnPromptSubmit);
-  const onTurnOutputRef = useRef(onTurnOutput);
   const onSessionSwipeRef = useRef(onSessionSwipe);
-  const promptCaptureRef = useRef(createTerminalPromptCapture());
   const [contextRefusal, setContextRefusal] = useState<{ message: string; action: RefusalAction } | null>(null);
   const contextCommandRefusal = contextRefusal?.message ?? null;
   const setContextCommandRefusal = (message: string | null, action: RefusalAction = null) =>
@@ -189,12 +175,6 @@ export function TerminalPane({
     contextCommandGuardRef.current = createTerminalContextCommandGuard(agent);
     setContextCommandRefusal(null);
   }, [agent, id, machine, sessionIncarnation]);
-  const promptTitleSourceRef = useRef<ReturnType<typeof createProviderPromptTitleSource> | null>(null);
-  if (promptTitleSourceRef.current === null) {
-    promptTitleSourceRef.current = createProviderPromptTitleSource({
-      onPrompt: (prompt, eventId, submittedAt) => onTurnPromptSubmitRef.current?.(prompt, eventId, submittedAt),
-    });
-  }
   fontSizeRef.current = fontSize;
   readableFitRef.current = readableFit;
   autoFocusRef.current = autoFocus;
@@ -202,8 +182,6 @@ export function TerminalPane({
   realtimeOutputRef.current = resolvedRealtimeOutput;
   onStatusChangeRef.current = onStatusChange;
   onPromptFocusRef.current = onPromptFocus;
-  onTurnPromptSubmitRef.current = onTurnPromptSubmit;
-  onTurnOutputRef.current = onTurnOutput;
   onSessionSwipeRef.current = onSessionSwipe;
   // Draggable selection endpoints (pane-relative pixels); null when there is no
   // selection. The creation effect keeps this in sync via term.onSelectionChange.
@@ -347,17 +325,14 @@ export function TerminalPane({
     if (!isBracketedTerminalPaste(text) && /[\r\n]/.test(text)) {
       setContextCommandRefusal(null);
     }
-    submitCapturedTurnPrompts(promptCaptureRef.current.acceptText(text));
     sendTransportInput({ text });
   };
 
   // The refusal's clear action (#983): one edit-only frame, never the
-  // provider's quit key. A proven clear restarts prompt capture (#991).
+  // provider's quit key.
   const clearContextDraft = () => {
     const clear = contextCommandGuardRef.current.clearDraft();
     if (!clear) return;
-    if (clear.cleared) promptCaptureRef.current.reset();
-    else promptCaptureRef.current.invalidate();
     sendTransportInput({ text: clear.text });
     setContextCommandRefusal(clear.message ?? contextCommandGuardRef.current.uncertaintyMessage());
   };
@@ -368,7 +343,6 @@ export function TerminalPane({
     setContextCommandRefusal(null);
     if (!contextCommandGuardRef.current.sendAnyway()) return;
     onSendAnyway?.({ machine, id, agent });
-    submitCapturedTurnPrompts(promptCaptureRef.current.acceptKey("enter"));
     sendTransportInput({ keys: ["enter"] });
   };
 
@@ -378,7 +352,6 @@ export function TerminalPane({
     if (key === "c-c" || key === "enter") {
       setContextCommandRefusal(contextCommandGuardRef.current.uncertaintyMessage());
     }
-    submitCapturedTurnPrompts(promptCaptureRef.current.acceptKey(key));
     sendTransportInput({ keys: [key] });
   };
 
@@ -440,11 +413,6 @@ export function TerminalPane({
     // reconnect or scrollback rebuild disposes that registry, so the list would
     // otherwise stay open describing a terminal that no longer exists.
     setTerminalLinkPicker(null);
-    promptCaptureRef.current.reset();
-    promptTitleSourceRef.current?.resetConnection();
-    return () => {
-      promptTitleSourceRef.current?.resetConnection();
-    };
   }, [terminalInstanceKey]);
 
   // Desktop: dismiss the clipboard toolbar on an outside click or Escape. (Touch
@@ -482,10 +450,6 @@ export function TerminalPane({
       document.removeEventListener("keydown", closeOnEscape, true);
     };
   }, [terminalTouchMenu, terminalLinkPicker, terminalInstanceKey]);
-
-  const submitCapturedTurnPrompts = (prompts: readonly string[]) => {
-    promptTitleSourceRef.current?.acceptLocal(prompts);
-  };
 
   useEffect(() => {
     const pane = paneRef.current;
@@ -581,13 +545,10 @@ export function TerminalPane({
       handledFocusRequestTokenRef,
       realtimeOutputRef,
       renderModeRef,
-      onTurnOutputRef,
       onSessionSwipeRef,
       onPromptFocusRef,
-      onProviderPromptCapability: (capability) => promptTitleSourceRef.current?.setCapability(capability),
       onProviderPromptEvent: (event) => {
         if (inputGuard !== contextCommandGuardRef.current) return;
-        promptTitleSourceRef.current?.acceptProvider({ eventId: event.eventId, text: event.text, submittedAt: event.submittedAt });
         if (event.provider === agent && inputGuard.confirmSubmission(event.submittedAt)) {
           setContextCommandRefusal(null);
         }
@@ -632,7 +593,6 @@ export function TerminalPane({
   const sendTerminalSequence = (sequence: string) => {
     // This is a terminal key sequence, not prompt text. The daemon's literal
     // input path passes these bytes to tmux without a bracketed-paste wrapper.
-    promptCaptureRef.current.invalidate();
     contextCommandGuardRef.current.noteNavigation();
     sendTransportInput({ text: sequence });
   };
@@ -671,7 +631,6 @@ export function TerminalPane({
     // cursor-position report (for example Shift-F3 and CSI 1;2R). The DOM key
     // event supplies the source context that the xterm onData bytes lack.
     if (isTerminalFunctionKey(event.key)) {
-      promptCaptureRef.current.invalidate();
       contextCommandGuardRef.current.noteNavigation();
     }
     handleTerminalKeyDownCapture(event);
@@ -868,18 +827,6 @@ export function TerminalPane({
           <button className="control-menu" type="button" disabled={!canPasteTerminalClipboard} onClick={handleTouchMenuPaste}>
             Paste
           </button>
-          {onRetitle ? (
-            <button className="control-menu"
-              type="button"
-              aria-label="Regenerate session title"
-              onClick={() => {
-                onRetitle();
-                setTerminalTouchMenu(null);
-              }}
-            >
-              Retitle
-            </button>
-          ) : null}
           <button className="control-menu"
             type="button"
             onClick={() => {

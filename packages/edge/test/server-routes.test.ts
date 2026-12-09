@@ -855,7 +855,6 @@ test("API route matrix rejects unauthenticated requests before route handlers", 
     { label: "runtime health", path: "/api/machines/maple/runtime/health" },
     { label: "sessions", path: "/api/sessions" },
     { label: "activity events", path: "/api/activity/events" },
-    { label: "title summary", method: "POST", path: "/api/title-summary", ...jsonBody({ prompt: "title" }) },
     { label: "layout write", method: "PUT", path: "/api/layout", ...jsonBody({ order: ["maple/s1"] }) },
     { label: "session glance", path: "/api/sessions/maple/s1/glance" },
     { label: "structured prompt", method: "POST", path: "/api/sessions/maple/s1/prompt", ...jsonBody({ text: "hi" }) },
@@ -883,7 +882,6 @@ test("API route matrix rejects unauthenticated requests before route handlers", 
 test("API route matrix returns 405 for known routes with unsupported methods", async () => {
   for (const route of [
     { label: "machines", method: "POST", path: "/api/machines" },
-    { label: "title summary", method: "GET", path: "/api/title-summary" },
     { label: "workdirs", method: "POST", path: "/api/machines/maple/workdirs" },
     { label: "repo URL", method: "POST", path: "/api/machines/maple/repo-url?cwd=/repo/agent-console" },
     { label: "sessions", method: "PUT", path: "/api/sessions" },
@@ -916,13 +914,6 @@ test("API route matrix reports missing or invalid parameters as client errors", 
   const missingCwd = await request({ path: "/api/machines/maple/repo-url" }, authHeaders());
   assert.equal(missingCwd.status, 400);
   assert.equal((await bodyOf(missingCwd)).error.message, "missing cwd query parameter");
-
-  const blankTitlePrompt = await request(
-    { method: "POST", path: "/api/title-summary", ...jsonBody({ prompt: "   " }) },
-    authHeaders(),
-  );
-  assert.equal(blankTitlePrompt.status, 422);
-  assert.equal((await bodyOf(blankTitlePrompt)).error.message, "prompt is required");
 
   const malformedLayout = await request({ method: "PUT", path: "/api/layout", ...jsonBody({}) }, authHeaders());
   assert.equal(malformedLayout.status, 422);
@@ -1022,8 +1013,6 @@ test("API route matrix exercises read-route success paths", async () => {
     history: true,
     extension_first_reply: false,
     archive: true,
-    session_retitle_v2: true,
-    session_retitle_v3: true,
   });
 
   const codexAccounts = await bodyOf(
@@ -1121,11 +1110,6 @@ test("API route matrix rejects every cookie-backed write route from a foreign Or
 test("API route matrix exercises same-origin write-route success paths", async () => {
   daemonRequests.length = 0;
   const sameOriginHeaders = authHeaders({ origin: base });
-
-  const title = await bodyOf(
-    await request({ method: "POST", path: "/api/title-summary", ...jsonBody({ prompt: "Route table" }) }, sameOriginHeaders),
-  );
-  assert.equal(title.data.title, "Route table");
 
   const layout = await bodyOf(
     await request({ method: "PUT", path: "/api/layout", ...jsonBody({ order: ["maple/s1"] }) }, sameOriginHeaders),
@@ -2187,7 +2171,6 @@ function jsonBody(value: unknown): Pick<RouteCase, "headers" | "body"> {
 
 function writeRoutes(origin: string): RouteCase[] {
   return [
-    { label: "title summary", method: "POST", path: "/api/title-summary", ...jsonBody({ prompt: "Title" }) },
     { label: "layout", method: "PUT", path: "/api/layout", ...jsonBody({ order: ["maple/s1"] }) },
     { label: "attach ticket", method: "POST", path: "/api/sessions/maple/s1/attach-ticket", ...jsonBody({}) },
     { label: "send", method: "POST", path: "/api/sessions/maple/s1/send", ...jsonBody({ data: "hi" }) },

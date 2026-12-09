@@ -21,7 +21,6 @@ import {
 import {
   archiveSession,
   createSession,
-  type CreatedSessionSnapshot,
   cancelSessionAutoResume,
   killSession,
   inspectSessionMaintenance,
@@ -42,13 +41,6 @@ import { updateHeaderCompaction } from "./headerResponsive.ts";
 import { LayoutPicker } from "./LayoutPicker.tsx";
 import { isAndroidTauri, isMacTauri } from "./runtime.ts";
 import { isCoarsePointer, isPhoneHeader, isPhoneTier, setAndroidTileGrid, watchPhoneTier } from "./phoneTier.ts";
-import { pruneAutoTitleStates } from "./autoTitle.ts";
-import {
-  createdSessionAutoTitleState,
-  prepareCreateSessionAutoTitle,
-  resolveCreatedSession,
-  resolveCreateTitleSession,
-} from "./autoTitleFlow.ts";
 import {
   resolveToggleFocusTarget,
   resolveSessionShortcutTarget,
@@ -62,8 +54,9 @@ import {
 import {
   defaultAutoResumeForCreate,
   initializeCreatedSession,
+  prepareCreateBody,
   recoverableCreatedPrompt,
-  submittedCreatedPrompt,
+  resolveCreatedSession,
   type CreatedSessionInitializationResult,
 } from "./createdSessionInitialization.ts";
 import {
@@ -172,7 +165,7 @@ import {
 } from "./sessionRepair.ts";
 import { useAsyncAction } from "./useAsyncAction.ts";
 import { useAsyncPoll, type AsyncPollTick } from "./useAsyncPoll.ts";
-import { useAutoTitleController } from "./useAutoTitleController.ts";
+import { useManualSessionTitle } from "./useManualSessionTitle.ts";
 import { useDashboardKeyboard } from "./useDashboardKeyboard.ts";
 import { useAndroidBackEntry } from "./useAndroidBackEntry.ts";
 import { useExpiringValue } from "./useExpiringValue.ts";
@@ -753,10 +746,10 @@ export function Dashboard({
     show: showCopiedStartupDiagnosticsKey,
   } = useExpiringValue<string>(2000);
   const liveSessionKeys = useMemo(() => new Set(sessions.map(sessionKey)), [sessions]);
-  // Short-lived results (session refresh, retitle, shortcut hint) share the status layer at the top right, and
+  // Short-lived results (session refresh, shortcut hint) share the status layer at the top right, and
   // each one's display time starts only once it is the notice on screen (#262).
   const {
-    resultNotice, showTransient: showTransientNotice, setRetitleFeedback, showRetitleFeedback,
+    resultNotice, showTransient: showTransientNotice,
     showShortcutFeedback, dismissResults,
   } = useResultNotices(statusNotice !== null, (key) => liveSessionKeys.has(key));
   const transientNoticeControl = useMemo<TransientNoticeControl>(() => ({ show: showTransientNotice }), [showTransientNotice]);
@@ -791,7 +784,6 @@ export function Dashboard({
   // Remember their page only for post-create grid focus.
   const pendingCreatePageRef = useRef<number | null>(null);
   const pendingCreatedGridPageRef = useRef<number | null>(null);
-  const retitlePathByMachineRef = useRef<Map<string, NonNullable<Session["retitle_path"]>>>(new Map());
   const pendingCreatedFocusFulfilledRef = useRef(false);
   const nextTerminalFocusRequestTokenRef = useRef(0);
   const overviewRestorePromptTargetKeyRef = useRef<string | null>(null);
@@ -919,14 +911,6 @@ export function Dashboard({
       for (const machine of res.machines) if (permitted.has(machine.name)) retained.set(machine.name, machine);
       machineMetadataRef.current = retained;
       const machines = [...retained.values()];
-      retitlePathByMachineRef.current = new Map(machines.map((machine) => [
-        machine.name,
-        res.capabilities?.session_retitle_v3 === true && machine.capabilities?.session_retitle_v3 === true
-          ? "daemon_v3"
-          : res.capabilities?.session_retitle_v2 === true && machine.capabilities?.session_retitle_v2 === true
-            ? "daemon_v2"
-            : "legacy_edge",
-      ]));
       // A host whose poll failed keeps its last known history capability; a
       // retired host (active: false) loses it. Dropping it on every failure
       // would swap the phone Conversation for the terminal until the next poll,
@@ -1510,27 +1494,14 @@ export function Dashboard({
     });
   }, [focusedKey, overviewPage.sessionKeys, promptTargetKey, sessionsByKey, viewport.mobile]);
 
-  const {
-    updateAutoTitleStates,
-    updateManualSessionTitle,
-    applyCreatePromptSummary,
-    noteTurnPromptSubmitted,
-    noteTurnOutput,
-    retitleSession,
-    retitleFocusedSession,
-  } = useAutoTitleController({
+  const { updateManualSessionTitle } = useManualSessionTitle({
     applyLiveSessionList,
     enabledMachinesRef,
-    focusedKey,
     liveRef,
     liveSessionKeys,
     refresh: () => refreshRef.current?.() ?? Promise.resolve(),
     sessionsByKey,
-    setError,
-    setRetitleFeedback,
     setSessions,
-    showRetitleFeedback,
-    activeTerminalSlotKey: sessionShortcutTarget,
   });
 
   const refresh = useCallback(async (
@@ -1571,18 +1542,16 @@ export function Dashboard({
           pendingUsableListCaptureRef.current = captureStart;
         }
       }
-      const applied = applyLiveSessionList(res);
-      updateAutoTitleStates((prev) => pruneAutoTitleStates(prev, applied.sessions.map(sessionKey)));
+      applyLiveSessionList(res);
     } catch (err) {
       if (!isCurrent()) return;
       if (err instanceof DOMException && err.name === "AbortError") return;
       recordPoll(false);
-      const applied = applyLiveSessionList(
+      applyLiveSessionList(
         unavailableSessionList(targetMachines, err instanceof Error ? err.message : undefined, machineMetadataRef.current),
       );
-      updateAutoTitleStates((prev) => pruneAutoTitleStates(prev, applied.sessions.map(sessionKey)));
     }
-  }, [applyLiveSessionList, updateAutoTitleStates]);
+  }, [applyLiveSessionList]);
 
   useEffect(() => {
     refreshRef.current = refresh;
@@ -1851,13 +1820,7 @@ export function Dashboard({
     };
     try {
       const before = new Set(sessions.map(sessionKey));
-      const {
-        createBody,
-        prompt,
-        titlePrompt,
-        baseTitle,
-        fallbackTitle,
-      } = prepareCreateSessionAutoTitle(body);
+      const { createBody, prompt } = prepareCreateBody(body);
       const defaultAutoResumeInitialization = defaultAutoResumeForCreate(
         defaultAutoResume,
         createBody,
@@ -1949,38 +1912,6 @@ export function Dashboard({
           submissionOutcome: initializationResult.prompt.status === "unknown" ? "unknown" : "not-submitted",
         }]);
       }
-      const confirmedPrompt = submittedCreatedPrompt(prompt, initializationResult);
-      const initializeCreatedTitle = (createdSession: CreatedSessionSnapshot | null | undefined): boolean => {
-        const titleSession = createdSession
-          ? {
-              ...createdSession,
-              retitle_path: createdSession.retitle_path
-                ?? retitlePathByMachineRef.current.get(createdSession.machine)
-                ?? "legacy_edge",
-            }
-          : null;
-        const createdTitleState = createdSession
-          ? createdSessionAutoTitleState({
-              createBody,
-              createdSession: titleSession!,
-              prompt: confirmedPrompt,
-              baseTitle,
-              fallbackTitle,
-            })
-          : null;
-        if (!createdSession || !createdTitleState) {
-          return false;
-        }
-        updateAutoTitleStates((prev) => ({
-          ...prev,
-          [sessionKey(createdSession)]: createdTitleState,
-        }));
-        if (confirmedPrompt && titlePrompt && fallbackTitle) {
-          void applyCreatePromptSummary(titleSession!, titlePrompt, baseTitle, fallbackTitle);
-        }
-        return true;
-      };
-      const titleInitializedFromCreateResponse = initializeCreatedTitle(r.session);
       // If the create was launched from a slot's picker, drop the new session into
       // that slot instead of leaving placement to the reconcile pass.
       const res = await requestWithCreateLifecycleDeadline(
@@ -2000,7 +1931,6 @@ export function Dashboard({
       const reconciledCreatedSession = r.id
         ? resolveCreatedSession(res.sessions, before, { machine, id: r.id })
         : null;
-      const titleCreatedSession = resolveCreateTitleSession(r.session, reconciledCreatedSession);
       if (reconciledCreatedSession) {
         placeCreatedSession(targetSlot, sessionKey(reconciledCreatedSession), applied);
         if (!refusalMessage) openByPhonePreferenceRef.current(reconciledCreatedSession, false);
@@ -2008,9 +1938,6 @@ export function Dashboard({
         void refresh();
       }
       reportCreatedSessionInitialization(initializationResult);
-      if (!titleInitializedFromCreateResponse) {
-        initializeCreatedTitle(titleCreatedSession);
-      }
     } catch (err) {
       const message = err instanceof CreateLifecycleDeadlineError
         ? `${err.message}. Inspect the session list and retained prompt before retrying.`
@@ -2298,7 +2225,6 @@ export function Dashboard({
       for (const key of removedKeys) next.delete(key);
       return next.size === prev.size ? prev : next;
     });
-    updateAutoTitleStates((prev) => pruneAutoTitleStates(prev, nextSessions.map(sessionKey)));
     if (refreshAfter) void refresh();
   }, [
     cancelPendingCreatedFocus,
@@ -2307,7 +2233,6 @@ export function Dashboard({
     machines,
     persistLayoutLocalOrder,
     refresh,
-    updateAutoTitleStates,
   ]);
 
   const removeSessionLocally = useCallback((session: Session) => {
@@ -2854,7 +2779,6 @@ export function Dashboard({
     reconnectFocusedSession,
     repairSessions,
     renameFocusedSession,
-    retitleFocusedSession,
     setAutoLayout,
     setFocusedKey: (next) => { if (!phoneConversationLockedRef.current) setFocusedKeyFromUser(next); },
     setLayoutMode,
@@ -3188,7 +3112,6 @@ export function Dashboard({
           beginTitleEdit={beginTitleEdit}
           saveTitleEdit={saveTitleEdit}
           cancelTitleEdit={cancelTitleEdit}
-          onRetitle={retitleSession}
           onConversation={openConversation}
           historyMachineNames={historyMachineNames}
           onMoveSessionHere={fixedSessionOrder ? undefined : (session, selectedKey) => moveSessionHere(sessionKey(session), selectedKey)}
@@ -3304,7 +3227,6 @@ export function Dashboard({
                   sessionNavGridKeys,
                   onFocusPrevious: () => { if (!phoneConversationLocked) focusAdjacentSession(-1); },
                   onFocusNext: () => { if (!phoneConversationLocked) focusAdjacentSession(1); },
-                  onRetitle: retitleSession,
                   repairingSessions,
                   viewport,
                   slotAssignmentEnabled: slotAssignmentIndex >= 0,
@@ -3354,8 +3276,6 @@ export function Dashboard({
                   fontSize: terminalDisplay.fontSize,
                   rememberTerminalStatus,
                   onPromptFocus: notePromptTargetFocus,
-                  noteTurnPromptSubmitted,
-                  noteTurnOutput,
                 }}
               />
             );

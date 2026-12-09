@@ -12,7 +12,6 @@ import {
   fetchSessionBuffer,
   fetchSavedDraftText,
   discardSavedDraft,
-  glance,
   killSession,
   resultOf,
   listSessions,
@@ -42,12 +41,6 @@ import {
   cancelSessionAutoResume,
   sendSessionInput,
   submitSessionPrompt,
-  summarizeSessionTitle,
-  fetchSessionRetitleReadiness,
-  fetchSessionRetitleV3Operation,
-  fetchSessionRetitleV3Readiness,
-  requestSessionRetitle,
-  requestSessionRetitleV3,
   updateSessionTitle,
   updateSessionTitleMode,
   searchWorkdirs,
@@ -56,16 +49,6 @@ import {
   transcribeSpeechAudio,
 } from "../src/api.ts";
 import { saveServerUrl, saveToken } from "../src/runtime.ts";
-import {
-  SESSION_RETITLE_CAPABILITY,
-  SESSION_RETITLE_READINESS_SCHEMA_VERSION,
-  SESSION_RETITLE_REQUEST_SCHEMA_VERSION,
-  SESSION_RETITLE_SCHEMA_VERSION,
-  SESSION_RETITLE_V3_CAPABILITY,
-  SESSION_RETITLE_V3_READINESS_SCHEMA_VERSION,
-  SESSION_RETITLE_V3_REQUEST_SCHEMA_VERSION,
-  SESSION_RETITLE_V3_SCHEMA_VERSION,
-} from "@agent-console/shared/session-retitle";
 import { clearDebugEvents, debugEvents } from "../src/debugLog.ts";
 import { startPerformanceCapture, stopPerformanceCapture } from "../src/performanceSummary.ts";
 import { jsonResponse, restoreFetch, setFetchMock } from "./fetchHelper.ts";
@@ -508,7 +491,7 @@ test("history APIs normalize bounded public fields and never project daemon path
               { text: "Answer", presentation: "detailed" },
               { text: "Plain" },
             ] },
-            { id: "g-1", role: "goal", text: "Repair retitle", internal_context: "private" },
+            { id: "g-1", role: "goal", text: "Repair history", internal_context: "private" },
           ],
           next_cursor: "42",
           older_cursor: "21",
@@ -567,7 +550,7 @@ test("history APIs normalize bounded public fields and never project daemon path
       { id: "m-1", role: "user", text: "hello", timestamp: "2026-08-31T00:00:00Z" },
       { id: "a-1", role: "assistant", text: "Reasoning\nAnswer",
         text_parts: [{ text: "Reasoning", presentation: "summary" }, { text: "Answer" }, { text: "Plain" }] },
-      { id: "g-1", role: "goal", text: "Repair retitle" },
+      { id: "g-1", role: "goal", text: "Repair history" },
     ],
     nextCursor: "42",
     olderCursor: "21",
@@ -856,11 +839,11 @@ test("listSessions preserves absent/valid turn state and clears partial or futur
   canonicalMixedSession.turn_state.current_turn.attention.certainty = "conservative";
 
   assert.deepEqual(result.sessions, [
-    { ...sessions[0], retitle_path: "legacy_edge" },
-    { ...canonicalValidSession, retitle_path: "legacy_edge" },
-    { ...sessions[2], turn_state: null, retitle_path: "legacy_edge" },
-    { ...canonicalMixedSession, retitle_path: "legacy_edge" },
-    { ...sessions[4], turn_state: null, retitle_path: "legacy_edge" },
+    { ...sessions[0] },
+    { ...canonicalValidSession },
+    { ...sessions[2], turn_state: null },
+    { ...canonicalMixedSession },
+    { ...sessions[4], turn_state: null },
   ]);
 });
 
@@ -902,7 +885,6 @@ test("listSessions omits malformed title CAS capability fields", async () => {
     agent: "codex",
     status: "running",
     machine: "summit",
-    retitle_path: "legacy_edge",
   }]);
 });
 
@@ -971,42 +953,6 @@ test("listSessions preserves explicit structured-title capability without requir
   assert.equal(Object.hasOwn(sessions[2] ?? {}, "title_state"), false);
   assert.equal(Object.hasOwn(sessions[3] ?? {}, "title_state_supported"), false);
   assert.equal(Object.hasOwn(sessions[4] ?? {}, "title_state_supported"), false);
-});
-
-test("glance normalizes valid title state and drops malformed state without clearing capability", async () => {
-  const responses = [
-    {
-      id: "valid",
-      title_state_supported: true,
-      title_state: {
-        topic: "  Retitle   rules ",
-        topic_source: "auto",
-        references: ["#317", "#317"],
-        activity: " Implement contract ",
-      },
-    },
-    {
-      id: "invalid",
-      title_state_supported: true,
-      title_state: { topic: "Retitle rules", topic_source: "future", references: [], activity: null },
-    },
-  ];
-  setFetchMock(async () => jsonResponse({ ok: true, data: { glance: responses.shift() } }));
-
-  assert.deepEqual(await glance("maple", "valid"), {
-    id: "valid",
-    title_state_supported: true,
-    title_state: {
-      topic: "Retitle rules",
-      topic_source: "auto",
-      references: ["#317"],
-      activity: "Implement contract",
-    },
-  });
-  assert.deepEqual(await glance("maple", "invalid"), {
-    id: "invalid",
-    title_state_supported: true,
-  });
 });
 
 test("nils permission attention normalizes identically over poll and stream transports", async () => {
@@ -2144,319 +2090,6 @@ test("terminal input refused by auth quarantine keeps its error code", async () 
     ok: false,
     error: "session is quarantined",
     code: "auth-quarantined",
-  });
-});
-
-test("summarizeSessionTitle POSTs title summary context to the edge", async () => {
-  let seenPath = "";
-  let seenMethod = "";
-  let seenBody = "";
-  setFetchMock(async (url, init) => {
-    seenPath = url;
-    seenMethod = init?.method ?? "GET";
-    seenBody = String(init?.body ?? "");
-    return jsonResponse({
-      ok: true,
-      data: {
-        title: "agent-console - Fixed title",
-        source: "summarizer",
-        diagnosticReason: "accepted",
-      },
-    }, {
-      status: 200,
-    });
-  });
-  const result = await summarizeSessionTitle({
-    baseTitle: "agent-console",
-    currentTitle: "agent-console - Old title",
-    prompt: "please fix the title",
-    recentOutput: "done",
-    agent: "codex",
-    repoName: "exampleOrg/agent-console",
-    trace: {
-      attemptId: "title_opaque123",
-      machine: "maple",
-      sessionId: "session-1",
-      phase: "initial",
-      attempt: 1,
-    },
-  });
-  assert.deepEqual(result, {
-    ok: true,
-    title: "agent-console - Fixed title",
-    source: "summarizer",
-    diagnosticReason: "accepted",
-  });
-  assert.equal(seenPath, "/api/title-summary");
-  assert.equal(seenMethod, "POST");
-  assert.equal(seenBody, JSON.stringify({
-    baseTitle: "agent-console",
-    currentTitle: "agent-console - Old title",
-    prompt: "please fix the title",
-    recentOutput: "done",
-    agent: "codex",
-    repoName: "exampleOrg/agent-console",
-    trace: {
-      attemptId: "title_opaque123",
-      machine: "maple",
-      sessionId: "session-1",
-      phase: "initial",
-      attempt: 1,
-    },
-  }));
-});
-
-test("listSessions negotiates v3, v2, and legacy paths from both capability surfaces", async () => {
-  setFetchMock(async () => jsonResponse({
-    ok: true,
-    data: {
-      sessions: [
-        { id: "v3", agent: "codex", status: "running", machine: "m3" },
-        { id: "v2", agent: "codex", status: "running", machine: "maple" },
-        { id: "old", agent: "codex", status: "running", machine: "m2" },
-      ],
-      machines: [
-        { name: "m3", ok: true, capabilities: { session_retitle_v2: true, session_retitle_v3: true } },
-        { name: "maple", ok: true, capabilities: { session_retitle_v2: true } },
-        { name: "m2", ok: true },
-      ],
-      capabilities: { session_retitle_v2: true, session_retitle_v3: true },
-    },
-  }));
-  const result = await listSessions();
-  assert.equal(result.sessions[0]?.retitle_path, "daemon_v3");
-  assert.equal(result.sessions[1]?.retitle_path, "daemon_v2");
-  assert.equal(result.sessions[2]?.retitle_path, "legacy_edge");
-  assert.equal(result.capabilities?.session_retitle_v2, true);
-  assert.equal(result.capabilities?.session_retitle_v3, true);
-});
-
-test("retitle v2 API sends no context and normalizes readiness and result", async () => {
-  const requests: Array<{ url: string; body?: string }> = [];
-  setFetchMock(async (input, init) => {
-    const url = String(input);
-    requests.push({ url, ...(init?.body ? { body: String(init.body) } : {}) });
-    if (url.endsWith("/readiness")) {
-      return jsonResponse({
-        ok: true,
-        data: {
-          machine: "maple",
-          retitle: {
-            schema_version: SESSION_RETITLE_READINESS_SCHEMA_VERSION,
-            capability: SESSION_RETITLE_CAPABILITY,
-            status: "ready",
-            reason_code: "ready",
-            next_action: "none",
-            provider_kind: "openai_compatible",
-            model_label: "deepseek-chat",
-            context_capabilities: {
-              codex: "provider_transcript",
-              claude: "provider_transcript",
-            },
-            api_key: "secret",
-          },
-        },
-      });
-    }
-    return jsonResponse({
-      ok: true,
-      data: {
-        machine: "maple",
-        retitle: {
-          schema_version: SESSION_RETITLE_SCHEMA_VERSION,
-          outcome: "committed",
-          changed: true,
-          trigger: "manual",
-          provider_kind: "openai_compatible",
-          diagnostic_code: "accepted",
-          coverage: { source: "provider_transcript", complete: true, truncated: false, turn_count: 3 },
-          session: {
-            title: "Durable title",
-            title_state: { topic: "Durable title", topic_source: "auto", references: [], activity: null },
-            title_revision: 5,
-            session_incarnation: "launch-s1",
-          },
-          model_output: "secret response",
-          processed_turn_id_hash: null,
-        },
-      },
-    });
-  });
-
-  const readiness = await fetchSessionRetitleReadiness("maple");
-  assert.equal(readiness.ok, true);
-  assert.equal(readiness.readiness?.model_label, "deepseek-chat");
-  assert.equal(JSON.stringify(readiness).includes("api_key"), false);
-
-  const request = {
-    schema_version: SESSION_RETITLE_REQUEST_SCHEMA_VERSION,
-    trigger: "manual",
-    idempotency_key: "console-manual-1234",
-    expected_session_incarnation: "launch-s1",
-    expected_title_revision: 4,
-  } as const;
-  const result = await requestSessionRetitle("maple", "s1", request);
-  assert.equal(result.ok, true);
-  assert.equal(result.retitle?.session.title, "Durable title");
-  assert.equal(Object.hasOwn(result.retitle!, "processed_turn_id_hash"), false);
-  assert.equal(JSON.stringify(result).includes("model_output"), false);
-  assert.deepEqual(JSON.parse(requests[1]?.body ?? "null"), request);
-  assert.equal(requests[1]?.body?.includes("prompt"), false);
-
-  setFetchMock(async () => jsonResponse({
-    ok: true,
-    data: {
-      machine: "maple",
-      retitle: {
-        ...result.retitle,
-        session: { ...result.retitle?.session, session_incarnation: "replacement-launch" },
-      },
-    },
-  }));
-  assert.deepEqual(await requestSessionRetitle("maple", "s1", request), {
-    ok: false,
-    error: "stale retitle response",
-  });
-
-  const producerErrorCodes = [
-    "invalid-retitle-request",
-    "retitle-provider-not-configured",
-    "retitle-config-invalid",
-    "retitle-queue-saturated",
-    "retitle-context-unavailable",
-    "retitle-account-missing",
-    "retitle-api-key-missing",
-    "retitle-provider-timeout",
-    "retitle-provider-unavailable",
-    "retitle-provider-rate-limited",
-    "retitle-provider-quota-exceeded",
-    "retitle-provider-malformed-response",
-    "idempotency-key-reused",
-    "session-incarnation-conflict",
-    "title-revision-conflict",
-    "retitle-turn-conflict",
-    "retitle-state-conflict",
-    "retitle-worker-failed",
-    "title-revision-overflow",
-  ] as const;
-  for (const code of producerErrorCodes) {
-    setFetchMock(async () => jsonResponse({
-      ok: false,
-      error: {
-        code,
-        message: "safe edge message",
-        details: {
-          retryable: true,
-          next_action: "retry",
-          recovery: { strategy: "retry_provider", safe_to_retry: true },
-        },
-      },
-    }, { status: 409 }));
-    assert.deepEqual(await requestSessionRetitle("maple", "s1", request), {
-      ok: false,
-      error: "safe edge message",
-      errorCode: code,
-      retryable: true,
-      nextAction: "retry",
-    });
-  }
-});
-
-test("retitle v3 API sends only fences and reconciles an accepted operation", async () => {
-  const requests: Array<{ url: string; body?: string }> = [];
-  const operationHash = `sha256:${"b".repeat(64)}`;
-  const baseResult = {
-    schema_version: SESSION_RETITLE_V3_SCHEMA_VERSION,
-    capability: SESSION_RETITLE_V3_CAPABILITY,
-    provider_attempts: [],
-    operation_hash: operationHash,
-    memory_revision: 9,
-    title_revision: 3,
-    session_incarnation: "launch-v3",
-    readiness: "ready",
-    title: "Durable objective - Verify UI",
-    admission_fence: { session_incarnation: "launch-v3", title_revision: 2, memory_revision: 8 },
-    current_fence: { session_incarnation: "launch-v3", title_revision: 3, memory_revision: 9 },
-    result_is_current: true,
-    started_at: "2026-09-10T00:00:00Z",
-    duration_bucket: "50_249_ms",
-  };
-  setFetchMock(async (input, init) => {
-    const url = String(input);
-    requests.push({ url, ...(init?.body ? { body: String(init.body) } : {}) });
-    if (url.endsWith("/readiness")) {
-      return jsonResponse({
-        ok: true,
-        data: {
-          machine: "maple",
-          retitle: {
-            schema_version: SESSION_RETITLE_V3_READINESS_SCHEMA_VERSION,
-            capability: SESSION_RETITLE_V3_CAPABILITY,
-            status: "ready",
-            provider_status: "ready",
-            context_status: "ready",
-            title_status: "current",
-            reason_code: "ready",
-            next_action: "none",
-            memory_revision: 8,
-            usable_memory: true,
-            pending_operation: false,
-            semantic_memory: "must-not-cross",
-          },
-        },
-      });
-    }
-    if (url.includes("/operations/")) {
-      return jsonResponse({
-        ok: true,
-        data: {
-          machine: "maple",
-          retitle: {
-            ...baseResult,
-            status: "terminal",
-            outcome: "committed",
-            changed: true,
-            result_fence: { session_incarnation: "launch-v3", title_revision: 3, memory_revision: 9 },
-            finished_at: "2026-09-10T00:00:01Z",
-            provider_output: "must-not-cross",
-          },
-        },
-      });
-    }
-    return jsonResponse({
-      ok: true,
-      data: { machine: "maple", retitle: { ...baseResult, status: "accepted" } },
-    }, { status: 202 });
-  });
-
-  const readiness = await fetchSessionRetitleV3Readiness("maple", "s1");
-  assert.equal(readiness.readiness?.memory_revision, 8);
-  assert.equal(JSON.stringify(readiness).includes("semantic_memory"), false);
-  const request = {
-    schema_version: SESSION_RETITLE_V3_REQUEST_SCHEMA_VERSION,
-    trigger: "manual",
-    idempotency_key: "console-manual-v3-1234",
-    expected: { session_incarnation: "launch-v3", title_revision: 2, memory_revision: 8 },
-  } as const;
-  const accepted = await requestSessionRetitleV3("maple", "s1", request);
-  assert.equal(accepted.retitle?.status, "accepted");
-  assert.deepEqual(JSON.parse(requests[1]?.body ?? "null"), request);
-  assert.equal(requests[1]?.body?.includes("prompt"), false);
-  const terminal = await fetchSessionRetitleV3Operation("maple", "s1", operationHash);
-  assert.equal(terminal.retitle?.outcome, "committed");
-  assert.equal(JSON.stringify(terminal).includes("provider_output"), false);
-});
-
-test("summarizeSessionTitle drops unknown diagnostic reasons", async () => {
-  setFetchMock(async () => jsonResponse({
-    ok: true,
-    data: { title: "Safe title", source: "summarizer", diagnosticReason: "prompt contents" },
-  }));
-
-  assert.deepEqual(await summarizeSessionTitle({ prompt: "private prompt" }), {
-    ok: true,
-    title: "Safe title",
-    source: "summarizer",
   });
 });
 

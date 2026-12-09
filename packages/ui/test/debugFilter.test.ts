@@ -34,13 +34,13 @@ function event(overrides: Partial<DebugEvent> = {}): DebugEvent {
 const poll = event({ seq: 1, route: "/api/sessions", machine: null, session_id: null });
 const failure = event({
   seq: 2,
-  route: "/api/sessions/:machine/:id/retitle-v3",
+  route: "/api/sessions/:machine/:id/attachments",
   method: "POST",
   status: 200,
   ok: false,
   machine: "summit",
   session_id: "hs-codex-1",
-  code: "retitle-v3-history-conflict",
+  code: "history-conflict",
 });
 const lifecycle = event({
   seq: 3,
@@ -58,7 +58,7 @@ const other = event({ seq: 4, route: "/api/usage", machine: null });
 const all = [poll, failure, lifecycle, other];
 
 test("route families and session keys are derived from the rows actually present", () => {
-  assert.deepEqual(debugRouteFamilies(all), ["lifecycle", "sessions", "sessions/retitle-v3", "usage"]);
+  assert.deepEqual(debugRouteFamilies(all), ["lifecycle", "sessions", "sessions/attachments", "usage"]);
   assert.deepEqual(debugSessionKeys(all), ["summit/hs-codex-1"]);
   assert.equal(debugSessionKey(poll), null);
   assert.deepEqual(splitDebugSessionKey("summit/hs-codex-1"), {
@@ -79,7 +79,7 @@ test("the outcome filter separates failures, lifecycle rows, and both together",
 
 test("route, session, source, and free text narrow the list together", () => {
   assert.deepEqual(
-    filterDebugEvents(all, { ...EMPTY_DEBUG_FILTER, family: "sessions/retitle-v3" }).map((e) => e.seq),
+    filterDebugEvents(all, { ...EMPTY_DEBUG_FILTER, family: "sessions/attachments" }).map((e) => e.seq),
     [2],
   );
   assert.deepEqual(
@@ -111,7 +111,7 @@ test("an active filter is reported so a copied bundle can say what it excluded",
   assert.equal(describeDebugFilter(EMPTY_DEBUG_FILTER), undefined);
   const filter = {
     source: "edge" as const,
-    family: "sessions/retitle-v3",
+    family: "sessions/attachments",
     outcome: "failures" as const,
     session: "summit/hs-codex-1",
     text: " conflict ",
@@ -119,7 +119,7 @@ test("an active filter is reported so a copied bundle can say what it excluded",
   assert.equal(isDebugFilterActive(filter), true);
   assert.equal(
     describeDebugFilter(filter),
-    "source=edge route=sessions/retitle-v3 outcome=failures session=summit/hs-codex-1 text=conflict",
+    "source=edge route=sessions/attachments outcome=failures session=summit/hs-codex-1 text=conflict",
   );
   assert.equal(EMPTY_DEBUG_FILTER.family, DEBUG_FILTER_ALL);
 });
