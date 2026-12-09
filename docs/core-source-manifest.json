@@ -626,7 +626,7 @@
   "adaptedFiles": {
     "packages/edge/package.json": {
       "upstreamSha256": "d82a9e32d4f81d79a55a7a44f89af8a965816df6058f5329aba16c93ad87cb1f",
-      "importedSha256": "551db804d1d532637ddffaccce755c08aa6c91d09a93b4ab2ae508e0dd12d2b9"
+      "importedSha256": "fe6e9cc90fc02e1e1bde21b2e5a4d23594ae4fcd751b3cccb55f06fe9b2d4547"
     },
     "packages/edge/scripts/test-credential.ts": {
       "upstreamSha256": "6aa6702c19b3dcb2a3ade9d639c7606a6cf4f2b29e9106df1c2af706826347f4",
@@ -650,7 +650,7 @@
     },
     "packages/shared/package.json": {
       "upstreamSha256": "cc30b019d2887dddab4ada98dda0ac791444f55f81fb7dde56d469d897191b61",
-      "importedSha256": "28d7557ed81d5a3c6dc6e90b67dfa7cc142ca44a8b99e68e89d98379412f319b"
+      "importedSha256": "5eecf64298d2dbc941ef1bcf030c2ed849e955f52e3fde0650c18ee88f2b69f8"
     },
     "packages/shared/src/sse.ts": {
       "upstreamSha256": "f9076276454f584749e895df9049cd1d24e181bec46c9bda2a2b4d851f9752ac",
@@ -658,7 +658,7 @@
     },
     "packages/ui/package.json": {
       "upstreamSha256": "879df3dda266feb2d41574e164b7846c5c44e2d4e5ac5f452925af6f3978538a",
-      "importedSha256": "39f78cc4cd2510430176e57ca55f91f9bd2754c15059a474320d67131dc2e492"
+      "importedSha256": "8b9d8ada6e36194d56096d843ad92361e2004ef11515bb2399e24ea5143c74d8"
     },
     "packages/ui/src/extensions.tsx": {
       "upstreamSha256": "d74f36fb4a5dff7fd66f7f0c3a1ce739403fd36af2ab9a41ac9fc29ed193c1b1",

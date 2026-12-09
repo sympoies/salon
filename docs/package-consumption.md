@@ -108,7 +108,7 @@ The [source manifest](core-source-manifest.json) records baseline hashes and fin
 retained local adaptations across package metadata, owner command entrypoints, and existing
 license/comment/EOF adjustments. It records implementation input/final hashes for the image-toolbar
 files and preserves the original reviewed snapshot and completed downstream distribution-test
-transfer. The three package metadata adaptation hashes reflect the final 0.1.129 versions.
+transfer. The three package metadata adaptation hashes reflect the final 0.1.130 versions.
 The manifest also retains the upstream hashes and historical/input identities.
 
 No upstream Git history, private composition or environment files are imported.
@@ -214,7 +214,51 @@ continues to expire after ten minutes, as do windows without the opt-in.
 ## Publish and consume the public SDK
 
 Publication is reserved for the authorized publisher after designated review and merge. The
-checked-in SDK version is `0.1.129`. The publisher creates a GitHub prerelease with `latest=false`.
+checked-in SDK version is `0.1.130`. The publisher creates a GitHub prerelease with `latest=false`.
+
+### Changes in SDK 0.1.130
+
+Session retitling is removed (pull #944, closes #932). The `@agent-console/shared/session-retitle`
+export and its helpers and types are gone, as are the edge retitle and
+retitle-v3 proxy routes, the title-summary route and the
+`AGENT_CONSOLE_TITLE_SUMMARIZER_*` configuration. Deployments that still set
+those variables start normally and ignore them. The edge no longer reports the
+`session_retitle_v2` and `session_retitle_v3` capability flags or the
+`retitle_receipts` debug-bundle field, and the client ignores any retitle
+capability a runtime still advertises. Manual rename through the title menu is
+unchanged. Consumers that import the removed shared export or call the removed
+routes must stop before upgrading.
+
+The provider icon in the session header toggles a per-provider command bar in
+both the terminal view and the conversation view (pull #936, refs #933). In the
+terminal view a tap inserts the command without Enter; in the conversation view
+it sends the command through the composer's reply path. The terminal
+context-command guard is removed: Enter after `/clear`, `/new`, `/resume` and
+similar commands reaches the provider unchanged, the `onNewSession` and
+`onSendAnyway` terminal pane props are gone, and the slash-command overflow row
+of the terminal key bar moves into the command bar. The auth-quarantine refusal
+is unchanged.
+
+The Usage page orders account cards within each provider by the weekly window's
+reset time, soonest first (pull #946, refs #945). Provider grouping is
+unchanged, and accounts without a known weekly reset sort last in payload order.
+
+`import-owner --repair-session` can move one same-owner session grant to the
+session's current incarnation and a changed provider conversation when no
+continuity chain exists (pull #941, refs #939). The maintainer names the
+conversation with `--expected-current-provider-session-id`; ownership of the
+earlier conversation, an unchanged provider and the absence of another owner of
+the new conversation are all required, and a refusal writes nothing. `--check`
+reports the planned `change` without writing. The automatic repair path is
+unchanged.
+
+A "Context compacted" row without summary text renders as a plain notice with
+no expand control (pull #948, refs #947). A row with summary text still expands
+to its Markdown summary.
+
+Dependency-only change: the UI test DOM dependency `happy-dom` moves to 21.0.4
+and the lockfile floors `ws` at 8.23.1 (pull #943, closes #942). Neither ships
+in the packed packages.
 
 ### Changes in SDK 0.1.129
 
