@@ -642,7 +642,11 @@ test("desktop popovers stay inside the viewport and recompute after resize", asy
   mounted.window.getComputedStyle = ((element: Element) => {
     const style = originalComputedStyle(element);
     if (element.classList.contains("session-activity-popover")) {
-      Object.defineProperty(style, "position", { value: position });
+      // happy-dom 21 makes computed style declarations read-only, so return a
+      // view that overrides position instead of mutating the declaration.
+      return new Proxy(style, {
+        get: (target, property) => (property === "position" ? position : Reflect.get(target, property)),
+      });
     }
     return style;
   }) as typeof mounted.window.getComputedStyle;

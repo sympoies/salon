@@ -1,3 +1,8 @@
 packages:
   - "packages/*"
   - "apps/*"
+
+# ws arrives transitively through happy-dom (a UI devDependency), whose declared
+# range still admits versions with open advisories; keep the resolved floor patched.
+overrides:
+  ws: ^8.23.0
