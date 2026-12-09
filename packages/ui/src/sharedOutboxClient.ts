@@ -2,7 +2,7 @@ import { isOutboxProvider } from "@agent-console/shared/api";
 import { extractUploadedFiles, imageUploadPaths, uploadedFilePaths, type OutgoingAttachment } from "./attachmentPaths.ts";
 import { useEffect, useSyncExternalStore } from "react";
 import { SHARED_OUTBOX_MAX_TEXT_BYTES, validOutboxText, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot, type SharedQueueBlocker, type SharedQueueRetirement, type SharedQueueStatus } from "@agent-console/shared/shared-outbox";
-import { readQueueStatus, releaseQueueBlocker, retireQueueAttempt, transferSharedOutbox, actOnRefusedSharedOutbox, admitSharedOutbox, readSharedOutbox, SharedOutboxRequestError, type SharedOutboxTarget } from "./api.ts";
+import { confirmQueueDelivery, readQueueStatus, releaseQueueBlocker, retireQueueAttempt, transferSharedOutbox, actOnRefusedSharedOutbox, admitSharedOutbox, readSharedOutbox, SharedOutboxRequestError, type SharedOutboxTarget } from "./api.ts";
 import { apiBase, nativeConnectionConfigGeneration, nativePrincipalIsActive } from "./runtime.ts";
 import { getPrincipalStorageNamespace } from "./storage.ts";
 import { transcriptProof } from "./conversationOutbox.ts";
@@ -455,6 +455,23 @@ export class SharedOutboxClient {
       if (this.active()) { this.errors.set(key, errorText(error)); this.changed(); }
     }
   }
+  /** The transcript shows the reply arrived: the server keeps it as submitted and continues the queue. */
+  async confirmDelivered(session: Session, target: SharedOutboxTarget, attempt: SharedQueueRetirement): Promise<void> {
+    const key = this.key(target);
+    try {
+      this.requireActive();
+      if (target.machine !== session.machine || target.id !== session.id || target.incarnation !== session.session_incarnation)
+        throw new SharedOutboxRequestError(409, "outbox-session-changed");
+      await confirmQueueDelivery(target, attempt); this.requireActive();
+      this.queueStatuses.set(key, { blockers: this.blockers(target).filter(item => item.id !== attempt.id), retirements: this.retirements(target).filter(item => item.id !== attempt.id) });
+      this.changed();
+      // A read already in flight began before the change; read again once it ends.
+      await this.working.get(key)?.catch(() => {});
+      await this.sync(target);
+    } catch {
+      // Automatic and silent: a lost race or an outage leaves the banner and its button for the user.
+    }
+  }
   async retireAttempt(session: Session, target: SharedOutboxTarget, attempt: SharedQueueRetirement): Promise<void> {
     const key = this.key(target);
     try {
@@ -462,7 +479,7 @@ export class SharedOutboxClient {
       if (target.machine !== session.machine || target.id !== session.id || target.incarnation !== session.session_incarnation)
         throw new SharedOutboxRequestError(409, "outbox-session-changed");
       await retireQueueAttempt(target, attempt); this.requireActive();
-      this.queueStatuses.set(key, { blockers: this.blockers(target), retirements: this.retirements(target).filter(item => item.id !== attempt.id) });
+      this.queueStatuses.set(key, { blockers: this.blockers(target).filter(item => item.id !== attempt.id), retirements: this.retirements(target).filter(item => item.id !== attempt.id) });
       this.changed();
       for (const row of this.targets(session)) await this.sync(row.target);
     } catch (error) {

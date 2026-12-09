@@ -120,6 +120,8 @@ export interface SharedQueueBlocker {
 
 export interface SharedQueueRetirement {
   readonly id: string;
+  /** The sender's own reply this attempt belongs to; never sent for another sender's attempt. */
+  readonly intent_id?: string;
   readonly since: number;
   readonly revision: number;
   readonly own: boolean;

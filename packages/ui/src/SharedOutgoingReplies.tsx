@@ -135,6 +135,18 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
       void client.confirmSubmitted(row.target, messages).catch(() => {});
     }
   }, [client, rows, messages, session.session_incarnation]);
+  // The transcript already shows the user's own reply: the server records it as delivered, with no banner or press (#951).
+  // One attempt per identity; a failed attempt leaves the button for the user.
+  const resolved = useRef(new Set<string>());
+  useEffect(() => {
+    if (!queueTarget) return;
+    for (const attempt of retirements) {
+      if (!attempt.own || !attempt.intent_id || resolved.current.has(attempt.id)) continue;
+      if (!visibleRows.some(row => row.current && Object.hasOwn(row.proven, attempt.intent_id!))) continue;
+      resolved.current.add(attempt.id);
+      void client.confirmDelivered(session, queueTarget, attempt);
+    }
+  });
   let count = 0;
   let newestRefused = false;
   for (const { admissions, items, missing } of visibleRows) {
@@ -160,15 +172,15 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
   if (!usesSharedOutbox(session) || (count === 0 && blockers.length === 0 && retirements.length === 0 && !blockerError && retainedEdits.length === 0 && rows.every(row => !client.error(row.target)))) return null;
   return <section ref={section} className="history-outgoing history-shared-outgoing" aria-label="Shared replies">
     {blockerError ? <p role="status" className="history-outgoing-note">Queue status is unavailable. Reconnect to check it.</p> : null}
-    {queueTarget ? blockers.map(blocker => <div key={blocker.id} className="history-outgoing-body queue-blocker">
+    {queueTarget ? blockers.filter(blocker => blocker.kind === "hold" || !retirements.some(attempt => attempt.id === blocker.id)).map(blocker => <div key={blocker.id} className="history-outgoing-body queue-blocker">
       <p role="alert" className="history-outgoing-note">{blocker.kind === "hold"
         ? `An edit hold has paused the queue since ${new Date(blocker.since).toLocaleString()}.`
         : `${blocker.own ? "Your earlier reply" : "An earlier reply"} has unconfirmed delivery, recorded ${new Date(blocker.since).toLocaleString()}. It may already have arrived.`}</p>
       {blocker.can_release ? <button type="button" className="btn ghost" onClick={() => void client.releaseBlocker(session, queueTarget, blocker)}>{blocker.kind === "hold" ? "Release hold" : "Continue queue"}</button> : null}
     </div>) : null}
     {queueTarget ? retirements.map(attempt => <div key={attempt.id} className="history-outgoing-body queue-blocker">
-      <p className="history-outgoing-note">{attempt.own ? "Your earlier reply" : "An earlier reply"} from {new Date(attempt.since).toLocaleString()} still has unconfirmed delivery. Retiring it removes its saved text.</p>
-      <button type="button" className="btn ghost" onClick={() => void client.retireAttempt(session, queueTarget, attempt)}>Retire attempt</button>
+      <p role="alert" className="history-outgoing-note">{attempt.own ? "Your earlier reply" : "An earlier reply"} from {new Date(attempt.since).toLocaleString()} may already have arrived. Mark as sent to continue the queue and remove its saved text; nothing is resent.</p>
+      <button type="button" className="btn ghost" onClick={() => void client.retireAttempt(session, queueTarget, attempt)}>Mark as sent</button>
     </div>) : null}
     {retainedEdits.map(draft => <div key={draft.id} className="history-outgoing-body">
       <p role="alert" className="history-outgoing-note">An earlier edit was not confirmed. Its text is preserved below.</p>
@@ -217,9 +229,6 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
                 {row.current
                   ? <button type="button" className="btn ghost" onClick={() => void client.actOnRefused(session, row.target, item, "retry_refused")}>{item.error_code === "outbox-transfer-overtaken" ? "Send" : compactionRetryExhausted ? "Resend" : "Retry"}</button> : null}
               </div>
-            </> : null}
-            {item.state === "unknown" && row.current ? <>
-              <p role="alert" className="history-outgoing-note">This reply may already have arrived. Continuing the queue does not resend it.</p>
             </> : null}
             {item.edit_hold ? <p role="alert" className="history-outgoing-note">This reply is paused for editing and has not been sent.</p> : null}
             {!row.current ? <p role="alert" className="history-outgoing-note">This message belongs to the previous session.</p> : null}

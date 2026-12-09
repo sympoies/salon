@@ -2291,17 +2291,26 @@ export async function readQueueStatus(target: SharedOutboxTarget): Promise<Share
   });
   const retirements = raw.retirements.map(value => {
     const item = sharedObject(value);
-    return item && Object.keys(item).length === 4 ? reference(value) : null;
+    const entry = reference(value);
+    // An unconfirmed attempt is listed as a blocker and as a retirement under one identity.
+    if (!item || !entry || Object.keys(item).some(key => !["id", "since", "revision", "own", "intent_id"].includes(key))
+      || (item.intent_id !== undefined && (typeof item.intent_id !== "string" || !item.intent_id || !entry.own))) return null;
+    return item.intent_id === undefined ? entry : { ...entry, intent_id: item.intent_id };
   });
-  const entries = [...blockers, ...retirements];
-  if (entries.some(item => !item) || new Set(entries.map(item => item?.id)).size !== entries.length)
-    throw new SharedOutboxRequestError(0, "outbox-response-unconfirmed");
+  for (const list of [blockers, retirements])
+    if (list.some(item => !item) || new Set(list.map(item => item?.id)).size !== list.length)
+      throw new SharedOutboxRequestError(0, "outbox-response-unconfirmed");
   return { blockers: blockers as SharedQueueBlocker[], retirements: retirements as SharedQueueRetirement[] };
 }
 export async function releaseQueueBlocker(target: SharedOutboxTarget, blocker: SharedQueueBlocker): Promise<void> {
   const raw = await sharedOutboxRequest(target, "POST", blocker.id,
     { expected_session_incarnation: target.incarnation, base_revision: blocker.revision }, "blockers");
   if (raw.released !== true) throw new SharedOutboxRequestError(0, "outbox-response-unconfirmed");
+}
+export async function confirmQueueDelivery(target: SharedOutboxTarget, attempt: SharedQueueRetirement): Promise<void> {
+  const raw = await sharedOutboxRequest(target, "PUT", attempt.id,
+    { expected_session_incarnation: target.incarnation, base_revision: attempt.revision }, "blockers");
+  if (raw.delivered !== true) throw new SharedOutboxRequestError(0, "outbox-response-unconfirmed");
 }
 export async function retireQueueAttempt(target: SharedOutboxTarget, attempt: SharedQueueRetirement): Promise<void> {
   const raw = await sharedOutboxRequest(target, "DELETE", attempt.id,

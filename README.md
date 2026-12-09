@@ -138,16 +138,17 @@ more than 5 minutes old; that one waits for your Retry. A refused reply stays
 visible with its available recovery actions.
 
 **Delivery unconfirmed** means a reply may already have arrived. Salon does not
-send that attempt again, and later replies wait. An authorized sender can use
-**Continue queue** after checking the session; this does not resend the earlier
-reply. A pending receipt must age for 30 seconds before the queue can continue.
-The transcript can confirm a reply and remove its duplicate bubble.
+send that attempt again, and later replies wait. When the transcript shows the
+reply, Salon records it as delivered by itself and the notice disappears.
 
-After the queue continues or the session is replaced, the sender or session
-owner can use **Retire attempt** to remove a released or obsolete reply's saved
-text and free its pending share. Salon keeps its request identity for receipt
-lookup. Delivered replies also lose their saved text when they leave the
-bounded queue history.
+Until then, the sender or session owner can press **Mark as sent** once after
+checking the session. That continues the queue and removes the attempt's saved
+text and its pending share; nothing is resent. Another sender's attempt stays
+guarded: only that sender or the session owner can mark it. A pending receipt
+must age for 30 seconds before the queue can continue.
+
+Salon keeps the request identity for receipt lookup. Delivered replies also lose
+their saved text when they leave the bounded queue history.
 
 **Refresh conversation** reloads this session's history on this device and
 clears local echoes confirmed by the server or transcript. Right-click,
