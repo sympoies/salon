@@ -26,6 +26,12 @@ function usageWindow(over: Partial<UsageWindow>): UsageWindow {
   return { key: "5h", label: "5h", used_percent: null, window_minutes: null, resets_at: null, ...over };
 }
 
+// The weekly window carries the same stable key the UI labels it by; its
+// resets_at is the value the Weekly bar renders as "resets in …".
+function weeklyWindow(resetsAt: number | null): UsageWindow {
+  return usageWindow({ key: "weekly", label: "Weekly", resets_at: resetsAt });
+}
+
 const componentSource = uiSource("HeaderUsage.tsx");
 const dashboardSource = uiSource("Dashboard.tsx");
 const css = uiStyles();
@@ -134,6 +140,77 @@ test("orderUsageProviders tolerates reserved-word provider names without poisoni
   assert.deepEqual(
     ordered.map((p) => p.provider),
     ["claude", "codex", "toString"],
+  );
+});
+
+test("orderUsageProviders orders accounts within a provider by soonest weekly reset", () => {
+  const later = provider({ provider: "claude", label: "Claude", account: "acct-later", windows: [weeklyWindow(3000)] });
+  const soonest = provider({ provider: "claude", label: "Claude", account: "acct-soonest", windows: [weeklyWindow(1000)] });
+  const middle = provider({ provider: "claude", label: "Claude", account: "acct-middle", windows: [weeklyWindow(2000)] });
+  const ordered = orderUsageProviders([later, soonest, middle]);
+  assert.deepEqual(
+    ordered.map((p) => p.account),
+    ["acct-soonest", "acct-middle", "acct-later"],
+  );
+});
+
+test("orderUsageProviders keeps provider grouping ahead of the weekly-reset order", () => {
+  // Claude has the latest weekly reset yet must still come first; Codex and
+  // other-provider accounts keep their rank and order among themselves by
+  // weekly reset.
+  const claude = provider({ provider: "claude", label: "Claude", account: "acct-claude", windows: [weeklyWindow(9000)] });
+  const codexSoon = provider({ account: "acct-codex-soon", windows: [weeklyWindow(1000)] });
+  const codexLater = provider({ account: "acct-codex-later", windows: [weeklyWindow(5000)] });
+  const other = provider({ provider: "gemini", label: "Gemini", account: "acct-other", windows: [weeklyWindow(500)] });
+  const ordered = orderUsageProviders([codexLater, other, claude, codexSoon]);
+  assert.deepEqual(
+    ordered.map((p) => `${p.provider}:${p.account ?? ""}`),
+    ["claude:acct-claude", "codex:acct-codex-soon", "codex:acct-codex-later", "gemini:acct-other"],
+  );
+});
+
+test("orderUsageProviders puts accounts without a known weekly reset last within their provider", () => {
+  const known = provider({ provider: "claude", label: "Claude", account: "acct-known", windows: [weeklyWindow(2000)] });
+  // A 5h reset does not stand in for the weekly window.
+  const noWeeklyWindow = provider({ provider: "claude", label: "Claude", account: "acct-no-weekly", windows: [usageWindow({ resets_at: 500 })] });
+  const nullReset = provider({ provider: "claude", label: "Claude", account: "acct-null-reset", windows: [weeklyWindow(null)] });
+  const ordered = orderUsageProviders([noWeeklyWindow, nullReset, known]);
+  assert.deepEqual(
+    ordered.map((p) => p.account),
+    ["acct-known", "acct-no-weekly", "acct-null-reset"],
+  );
+});
+
+test("orderUsageProviders keeps payload order when weekly resets tie", () => {
+  const first = provider({ provider: "claude", label: "Claude", account: "acct-first", windows: [weeklyWindow(1000)] });
+  const second = provider({ provider: "claude", label: "Claude", account: "acct-second", windows: [weeklyWindow(1000)] });
+  const third = provider({ provider: "claude", label: "Claude", account: "acct-third", windows: [weeklyWindow(1000)] });
+  const ordered = orderUsageProviders([third, first, second]);
+  assert.deepEqual(
+    ordered.map((p) => p.account),
+    ["acct-third", "acct-first", "acct-second"],
+  );
+});
+
+test("orderUsageProviders ignores the 5h window when ordering accounts", () => {
+  // acct-a's 5h window resets sooner, but its weekly window resets later, so
+  // acct-b (earlier weekly reset) must come first.
+  const acctA = provider({
+    provider: "claude",
+    label: "Claude",
+    account: "acct-a",
+    windows: [usageWindow({ key: "5h", label: "5h", resets_at: 100 }), weeklyWindow(9000)],
+  });
+  const acctB = provider({
+    provider: "claude",
+    label: "Claude",
+    account: "acct-b",
+    windows: [usageWindow({ key: "5h", label: "5h", resets_at: 8000 }), weeklyWindow(2000)],
+  });
+  const ordered = orderUsageProviders([acctA, acctB]);
+  assert.deepEqual(
+    ordered.map((p) => p.account),
+    ["acct-b", "acct-a"],
   );
 });
 
