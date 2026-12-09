@@ -962,8 +962,8 @@ kind icon, a one-line name that keeps its extension, kind and size, and a copy a
 
 In multi-user mode a principal receives the authoritative turn state of its own sessions on the
 activity stream (#320). An auth-quarantined session names the quarantine, offers Re-verify for bound
-Claude sessions, and the terminal keeps a refused context-command draft and blocks Enter until
-release (#265).
+Claude sessions, and the terminal refuses input and shows the quarantine notice until release
+(#265).
 
 Conversation images share a bounded in-memory cache, keep loaded thumbnails while scrolled out of
 view, and load through a visible-first queue with per-image progress, distinct transient and

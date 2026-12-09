@@ -20,7 +20,7 @@ class PartitionTest(unittest.TestCase):
             test_dir = root / "packages/ui/test"
             test_dir.mkdir(parents=True)
             names = ["domAssertSafety.test.ts", "worker.test.ts", "layout.browser.test.ts",
-                     "headerCountAvailability.test.ts", "terminalContextCommands.test.ts"]
+                     "headerCountAvailability.test.ts"]
             for name in names:
                 (test_dir / name).touch()
             (root / "bin").mkdir()
@@ -146,8 +146,7 @@ exec node "$@"
             test_dir = root / "packages/ui/test"
             test_dir.mkdir(parents=True)
             names = ["domAssertSafety.test.ts", "worker.test.ts", "other.test.ts",
-                     "layout.browser.test.ts", "headerCountAvailability.test.ts",
-                     "terminalContextCommands.test.ts", "panel.browser.test.ts"]
+                     "layout.browser.test.ts", "headerCountAvailability.test.ts", "panel.browser.test.ts"]
             for name in names:
                 (test_dir / name).write_text(f'import {{ test }} from "node:test"; test("{name}", () => {{}});\n')
 

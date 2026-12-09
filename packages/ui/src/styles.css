@@ -6958,14 +6958,10 @@ textarea {
   color: var(--ok);
   animation: upload-status-hide 0.2s ease-out 1.4s forwards;
 }
-.upload-status.context-command-refusal {
+.upload-status.auth-quarantine-refusal {
   white-space: normal;
   pointer-events: auto;
   animation: none;
-}
-.context-command-refusal .btn {
-  display: block;
-  margin-top: var(--space-xs);
 }
 @keyframes upload-status-hide {
   to {
@@ -7102,23 +7098,25 @@ textarea {
     display: none;
   }
 }
-.key-bar-overflow {
-  /* Overlays the terminal above the primary row rather than stacking in flow. A
+.provider-command-bar {
+  display: flex;
+  gap: var(--space-xs);
+  padding: var(--space-xs) var(--space-sm);
+  overflow-x: auto;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+}
+.key-bar-group > .provider-command-bar {
+  /* Overlays the terminal above the key row rather than stacking in flow. A
      flow row would shrink .term-host, and the ResizeObserver on that element
-     re-fits and resizes the remote pty — so opening and closing this row would
+     re-fits and resizes the remote pty, so opening and closing this row would
      redraw the TUI twice for one command insert.
-     It also sits above the pinned primary row, which still owns the screen edge,
+     It also sits above the pinned key row, which still owns the screen edge,
      so it must not repeat that row's bottom safe-area padding. */
   position: absolute;
   left: 0;
   right: 0;
   bottom: 100%;
-  padding-bottom: var(--space-xs);
-}
-.key-bar-overflow[hidden] {
-  /* `.key-bar`'s author-sheet `display: flex` outranks the UA `[hidden]` rule,
-     so without this the collapsed row stays on screen. */
-  display: none;
 }
 .key {
   flex: none;

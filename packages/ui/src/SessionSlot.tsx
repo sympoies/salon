@@ -19,6 +19,7 @@ import {
 } from "react";
 import type { AccountSummary } from "@agent-console/shared/api";
 import { AgentBadge } from "./AgentBadge.tsx";
+import { providerCommands } from "./providerCommands.ts";
 import { AsyncButton } from "./AsyncButton.tsx";
 import { fetchRepoRemoteUrl } from "./api.ts";
 import {
@@ -639,14 +640,23 @@ export function SessionSlot({
   ]
     .filter(Boolean)
     .join(" ");
-  // The provider badge stays as the session header's tap target; it carries no
-  // action of its own yet.
+  // The provider icon toggles the command bar, in the terminal and the conversation view alike.
+  const [commandBarKey, setCommandBarKey] = useState<string | null>(null);
+  const hasProviderCommands = s ? providerCommands(s.agent).length > 0 : false;
+  const commandBarOpen = s !== undefined && hasProviderCommands && commandBarKey === sessionKey(s);
   const agentRetitleButton = s ? (
     <IconButton preset="compact"
       className="agent-retitle-button"
       type="button"
+      aria-label="Provider commands"
+      aria-pressed={commandBarOpen}
+      disabled={!hasProviderCommands}
+      onClick={(e) => {
+        e.stopPropagation();
+        setCommandBarKey(commandBarOpen ? null : sessionKey(s));
+      }}
     >
-      <AgentBadge agent={s.agent} />
+      <AgentBadge agent={s.agent} decorative />
     </IconButton>
   ) : null;
   const openButton = s && s.status === "running" ? (
@@ -996,11 +1006,11 @@ export function SessionSlot({
             session={s} machineReachable={machineReachable} active={contentActive} replyDrafts={conversationReplyDrafts} recovery={conversationRecovery}
             onTerminal={onTerminal ? () => onTerminal(s) : undefined} swipeEnabled={sessionCount > 1}
             onSwipe={(direction) => (direction === "previous" ? onFocusPrevious() : onFocusNext())}
-            onBusyChange={onConversationBusyChange} refreshRef={conversationRefreshRef} />
+            onBusyChange={onConversationBusyChange} refreshRef={conversationRefreshRef} commandBarOpen={commandBarOpen} />
         ) : conversationTile ? (
           <SessionConversationPane key={`${sessionKey(s)}:${s.provider_resume?.session_id ?? ""}`}
             session={s} machineReachable={machineReachable} active={contentActive && conversationActive} replyDrafts={conversationReplyDrafts}
-            recovery={conversationRecovery} />
+            recovery={conversationRecovery} commandBarOpen={commandBarOpen} />
         ) : s.status === "running" ? (
           <>
           {runtimeFallbackNotice}
@@ -1032,6 +1042,7 @@ export function SessionSlot({
               realtimeOutput={focused || (terminalSelectedPaneRealtime && cmdFocusTarget)}
               renderMode={terminalRenderMode}
               showKeyBar={focused}
+              commandBarOpen={commandBarOpen}
               layoutSyncKey={terminalLayoutKey}
               reconnectToken={reconnectToken}
               focusRequestToken={focusRequestToken}
@@ -1041,8 +1052,6 @@ export function SessionSlot({
               onSessionSwipe={focused && viewport.mobile && sessionCount > 1
                 ? (direction) => direction === "previous" ? onFocusPrevious() : onFocusNext()
                 : undefined}
-              onNewSession={() => onSlotSelect(slotAssignmentIndex, slot, newSessionValue)}
-              onSendAnyway={event => console.info("terminal context guard: Send anyway released one Enter", event)}
             />
           </div>
           </>

@@ -1,11 +1,9 @@
 import {
   useCallback,
   useEffect,
-  useId,
   useLayoutEffect,
   useRef,
   useState,
-  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent,
   type TouchEvent as ReactTouchEvent,
 } from "react";
@@ -48,26 +46,23 @@ import {
   type TerminalStatusController,
   type TerminalUploadStatus,
 } from "./terminalUploadStatus.ts";
-import { terminalKeyBarLayout } from "./terminalKeyBar.ts";
+import { TERMINAL_KEY_BAR } from "./terminalKeyBar.ts";
+import { ProviderCommandBar } from "./ProviderCommandBar.tsx";
+import { providerCommands } from "./providerCommands.ts";
 import { backgroundReconnectOffsetMs, type TerminalTransportController } from "./terminalTransport.ts";
 import { useTerminalClipboard } from "./useTerminalClipboard.ts";
 import { SpeechComposer } from "./SpeechComposer.tsx";
-import { createTerminalContextCommandGuard, isBracketedTerminalPaste, type TerminalContextCommandGuard } from "./terminalContextCommandGuard.ts";
 import { AUTH_QUARANTINED_CODE, AUTH_QUARANTINE_TERMINAL_TEXT } from "./authQuarantine.ts";
 
 export type { TerminalConnectionStatus };
 type UploadStatus = TerminalUploadStatus;
-
-function isTerminalFunctionKey(key: string): boolean {
-  return /^F(?:[1-9]|1\d|2[0-4])$/.test(key);
-}
 
 export interface TerminalPaneProps {
   readonly machine: string;
   readonly id: string;
   readonly sessionIncarnation?: string;
   readonly agent?: string;
-  /** The session is under auth quarantine: Clear draft is no way out of it. */
+  /** The session is under auth quarantine: input is refused until it is released. */
   readonly authQuarantined?: boolean;
   readonly className?: string;
   readonly autoFocus?: boolean;
@@ -87,16 +82,9 @@ export interface TerminalPaneProps {
   readonly onStatusChange?: (status: TerminalConnectionStatus) => void;
   readonly onPromptFocus?: () => void;
   readonly onSessionSwipe?: (direction: TerminalSessionSwipeDirection) => void;
-  // The managed way out of a refused context command: start a new conversation.
-  // Without it the refusal offers no such button.
-  readonly onNewSession?: () => void;
-  // The owner released one Enter for a refused, uncertain draft. Carries no draft text.
-  readonly onSendAnyway?: (event: { readonly machine: string; readonly id: string; readonly agent: string | undefined }) => void;
+  /** The provider command bar is open (toggled by the session header's provider icon). */
+  readonly commandBarOpen?: boolean;
 }
-
-type RefusalAction = "new-session" | "send-anyway" | null;
-const refusalActionOf = (guard: TerminalContextCommandGuard): RefusalAction =>
-  guard.refusalKind() === "context" ? "new-session" : guard.canSendAnyway() ? "send-anyway" : null;
 
 export function TerminalPane({
   machine,
@@ -121,8 +109,7 @@ export function TerminalPane({
   onStatusChange,
   onPromptFocus,
   onSessionSwipe,
-  onNewSession,
-  onSendAnyway,
+  commandBarOpen = false,
 }: TerminalPaneProps) {
   const resolvedRealtimeOutput = realtimeOutput ?? autoFocus;
   const paneRef = useRef<HTMLDivElement>(null);
@@ -166,14 +153,12 @@ export function TerminalPane({
   const onStatusChangeRef = useRef(onStatusChange);
   const onPromptFocusRef = useRef(onPromptFocus);
   const onSessionSwipeRef = useRef(onSessionSwipe);
-  const [contextRefusal, setContextRefusal] = useState<{ message: string; action: RefusalAction } | null>(null);
-  const contextCommandRefusal = contextRefusal?.message ?? null;
-  const setContextCommandRefusal = (message: string | null, action: RefusalAction = null) =>
-    setContextRefusal(message === null ? null : { message, action });
-  const contextCommandGuardRef = useRef(createTerminalContextCommandGuard(agent));
+  const [authRefusal, setAuthRefusal] = useState(false);
+  // Replaced when the session changes, so a late rejection of old input is not shown for the new one.
+  const inputEpochRef = useRef<object>({});
   useEffect(() => {
-    contextCommandGuardRef.current = createTerminalContextCommandGuard(agent);
-    setContextCommandRefusal(null);
+    inputEpochRef.current = {};
+    setAuthRefusal(false);
   }, [agent, id, machine, sessionIncarnation]);
   fontSizeRef.current = fontSize;
   readableFitRef.current = readableFit;
@@ -192,16 +177,6 @@ export function TerminalPane({
   const [status, setStatus] = useState<TerminalConnectionStatus>("connecting");
   const [localReconnect, setLocalReconnect] = useState(0);
   const [uploadStatus, setUploadStatus] = useState<UploadStatus>(null);
-  const keyBarLayout = terminalKeyBarLayout(agent);
-  const keyBarOverflowId = useId();
-  const [keyBarOverflowOpen, setKeyBarOverflowOpen] = useState(false);
-  useEffect(() => {
-    // Focusing a pane without commands empties the row; leaving it open
-    // would hang an empty second bar over the terminal.
-    if (keyBarLayout.overflow.length === 0) {
-      setKeyBarOverflowOpen(false);
-    }
-  }, [keyBarLayout.overflow.length]);
   // Single owner of the upload/clipboard status lifecycle: every busy/ok/error
   // transition (and its auto-dismiss) goes through this so errors clear like
   // success and a stale result can't overwrite a newer state.
@@ -219,12 +194,9 @@ export function TerminalPane({
     readonly outcomeUnknown?: boolean;
   }) => {
     if (rejection.code === AUTH_QUARANTINED_CODE) {
-      contextCommandGuardRef.current.refusedByQuarantine();
-      setContextCommandRefusal(AUTH_QUARANTINE_TERMINAL_TEXT);
+      setAuthRefusal(true);
       return;
     }
-    const uncertainty = contextCommandGuardRef.current.markInputUncertain();
-    if (uncertainty) setContextCommandRefusal(uncertainty);
     const message = rejection.outcomeUnknown
       ? "Terminal input may have been sent. Check the session before retrying."
       : rejection.code === "codex-account-next-pending"
@@ -284,14 +256,8 @@ export function TerminalPane({
   }, [id, machine, machineReachable]);
 
   // A confirmed release: the refused input never reached the provider.
-  const wasQuarantinedRef = useRef(authQuarantined);
   useEffect(() => {
-    if (authQuarantined) contextCommandGuardRef.current.enterQuarantine();
-    if (wasQuarantinedRef.current && !authQuarantined) {
-      contextCommandGuardRef.current.releaseQuarantine();
-      setContextCommandRefusal(null);
-    }
-    wasQuarantinedRef.current = authQuarantined;
+    if (!authQuarantined) setAuthRefusal(false);
   }, [authQuarantined]);
 
   const sendTransportInput = (body: Parameters<TerminalTransportController["sendInput"]>[0]) => {
@@ -301,10 +267,10 @@ export function TerminalPane({
       return;
     }
     if (agent === "shell") { showInputRejection({ message: "Shell is disconnected. Reconnect before typing." }); return; }
-    const inputGuard = contextCommandGuardRef.current;
+    const epoch = inputEpochRef.current;
     void sendSessionInput(machine, id, body)
       .then((result) => {
-        if (!result.ok && mountedRef.current && inputGuard === contextCommandGuardRef.current) {
+        if (!result.ok && mountedRef.current && epoch === inputEpochRef.current) {
           showInputRejection({
             ...(result.code ? { code: result.code } : {}),
             message: result.error,
@@ -313,45 +279,17 @@ export function TerminalPane({
         }
       })
       .catch(() => {
-        if (mountedRef.current && inputGuard === contextCommandGuardRef.current) {
+        if (mountedRef.current && epoch === inputEpochRef.current) {
           showInputRejection({ message: "Terminal input failed. Retry shortly." });
         }
       });
   };
 
   const sendTextFrame = (text: string) => {
-    const refusal = contextCommandGuardRef.current.acceptText(text);
-    if (refusal) { setContextCommandRefusal(refusal, refusalActionOf(contextCommandGuardRef.current)); return; }
-    if (!isBracketedTerminalPaste(text) && /[\r\n]/.test(text)) {
-      setContextCommandRefusal(null);
-    }
     sendTransportInput({ text });
   };
 
-  // The refusal's clear action (#983): one edit-only frame, never the
-  // provider's quit key.
-  const clearContextDraft = () => {
-    const clear = contextCommandGuardRef.current.clearDraft();
-    if (!clear) return;
-    sendTransportInput({ text: clear.text });
-    setContextCommandRefusal(clear.message ?? contextCommandGuardRef.current.uncertaintyMessage());
-  };
-
-  // Releases one Enter for exactly the draft the warning is about. An edit
-  // since then re-arms the guard: nothing is sent and the next Enter is checked.
-  const sendContextDraftAnyway = () => {
-    setContextCommandRefusal(null);
-    if (!contextCommandGuardRef.current.sendAnyway()) return;
-    onSendAnyway?.({ machine, id, agent });
-    sendTransportInput({ keys: ["enter"] });
-  };
-
   const sendKeyFrame = (key: SpecialKey) => {
-    const refusal = contextCommandGuardRef.current.acceptKey(key);
-    if (refusal) { setContextCommandRefusal(refusal, refusalActionOf(contextCommandGuardRef.current)); return; }
-    if (key === "c-c" || key === "enter") {
-      setContextCommandRefusal(contextCommandGuardRef.current.uncertaintyMessage());
-    }
     sendTransportInput({ keys: [key] });
   };
 
@@ -517,7 +455,7 @@ export function TerminalPane({
     if (!el) {
       return;
     }
-    const inputGuard = contextCommandGuardRef.current;
+    const epoch = inputEpochRef.current;
     return createTerminalInstance(el, {
       machine,
       id,
@@ -547,14 +485,8 @@ export function TerminalPane({
       renderModeRef,
       onSessionSwipeRef,
       onPromptFocusRef,
-      onProviderPromptEvent: (event) => {
-        if (inputGuard !== contextCommandGuardRef.current) return;
-        if (event.provider === agent && inputGuard.confirmSubmission(event.submittedAt)) {
-          setContextCommandRefusal(null);
-        }
-      },
       onInputRejected: (rejection) => {
-        if (inputGuard === contextCommandGuardRef.current) showInputRejection(rejection);
+        if (epoch === inputEpochRef.current) showInputRejection(rejection);
       },
       sendTextFrame,
       sendKeyFrame,
@@ -593,7 +525,6 @@ export function TerminalPane({
   const sendTerminalSequence = (sequence: string) => {
     // This is a terminal key sequence, not prompt text. The daemon's literal
     // input path passes these bytes to tmux without a bracketed-paste wrapper.
-    contextCommandGuardRef.current.noteNavigation();
     sendTransportInput({ text: sequence });
   };
 
@@ -625,16 +556,6 @@ export function TerminalPane({
     statusController,
     sendTerminalText,
   });
-
-  const handleTerminalPromptKeyDownCapture = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    // Some modified function keys share their encoded bytes with a terminal
-    // cursor-position report (for example Shift-F3 and CSI 1;2R). The DOM key
-    // event supplies the source context that the xterm onData bytes lack.
-    if (isTerminalFunctionKey(event.key)) {
-      contextCommandGuardRef.current.noteNavigation();
-    }
-    handleTerminalKeyDownCapture(event);
-  };
 
   const beginSelectionHandleDrag = (which: "start" | "end") => (event: ReactTouchEvent<HTMLDivElement>) => {
     event.stopPropagation();
@@ -728,7 +649,7 @@ export function TerminalPane({
       onPasteCapture={handlePaste}
       onDragOver={handleDragOver}
       onDrop={handleDrop}
-      onKeyDownCapture={handleTerminalPromptKeyDownCapture}
+      onKeyDownCapture={handleTerminalKeyDownCapture}
     >
       <div
         ref={hostRef}
@@ -746,19 +667,9 @@ export function TerminalPane({
           void handleFiles(files);
         }}
       />
-      {contextCommandRefusal ? (
-        <div className="upload-status error context-command-refusal" role="alert">
-          <span>{contextCommandRefusal}</span>
-          {authQuarantined || contextCommandRefusal === AUTH_QUARANTINE_TERMINAL_TEXT ? null : <>
-            {contextRefusal?.action === "new-session" && onNewSession
-              ? <button type="button" className="btn ghost" onMouseDown={preventKeyBarMouseFocus}
-                onClick={onNewSession}>New session</button> : null}
-            {contextRefusal?.action === "send-anyway"
-              ? <button type="button" className="btn ghost" onMouseDown={preventKeyBarMouseFocus}
-                onClick={sendContextDraftAnyway}>Send anyway</button> : null}
-            <button type="button" className="btn ghost" onMouseDown={preventKeyBarMouseFocus}
-              onClick={clearContextDraft}>Clear draft</button>
-          </>}
+      {authRefusal ? (
+        <div className="upload-status error auth-quarantine-refusal" role="alert">
+          <span>{AUTH_QUARANTINE_TERMINAL_TEXT}</span>
         </div>
       ) : uploadStatus ? <div className={`upload-status ${uploadStatus.kind}`}>{uploadStatus.message}</div> : null}
       {status === "closed" ? (
@@ -884,37 +795,15 @@ export function TerminalPane({
               (pointer: fine)` block in styles.css. On coarse-pointer devices the
               hotzone is display:none and the bar stays pinned as before. */}
           <div className="key-bar-hotzone" aria-hidden="true" onMouseDown={preventKeyBarMouseFocus} />
-          {/* Both rows share one group so the desktop hover reveal moves them
-              together; revealing only the primary row would strand an open
-              overflow row off-screen. */}
-          <div className="key-bar-group" onMouseLeave={() => setKeyBarOverflowOpen(false)}>
-            {keyBarLayout.overflow.length > 0 ? (
-              <nav
-                className="key-bar key-bar-overflow"
-                id={keyBarOverflowId}
-                aria-label="Agent actions"
-                hidden={!keyBarOverflowOpen}
-              >
-                {keyBarLayout.overflow.map((entry) => (
-                  <button
-                    key={entry.id}
-                    type="button"
-                    className="control-key key command-key"
-                    aria-label={entry.kind === "sequence" ? entry.ariaLabel : undefined}
-                    onMouseDown={preventKeyBarMouseFocus}
-                    onClick={() => {
-                      if (entry.kind === "text") {
-                        sendTerminalText(entry.text);
-                      } else if (entry.kind === "sequence") {
-                        sendTerminalSequence(entry.sequence);
-                      }
-                      setKeyBarOverflowOpen(false);
-                    }}
-                  >
-                    {entry.label}
-                  </button>
-                ))}
-              </nav>
+          {/* The command row and the keys share one group so the desktop hover
+              reveal moves them together. */}
+          <div className="key-bar-group">
+            {commandBarOpen ? (
+              <ProviderCommandBar commands={providerCommands(agent)} onCommand={(command) => {
+                // Text lands on the prompt line without Enter; a key sequence is sent as keys.
+                if (command.kind === "text") sendTerminalText(command.text);
+                else sendTerminalSequence(command.sequence);
+              }} />
             ) : null}
             <nav className="key-bar" aria-label="Special keys">
               {sessionIncarnation ? <SpeechComposer machine={machine} id={id} sessionIncarnation={sessionIncarnation} onBeforeOpen={blurTerminal} /> : null}
@@ -923,9 +812,6 @@ export function TerminalPane({
                 className="control-key key upload-key"
                 onMouseDown={preventKeyBarMouseFocus}
                 onClick={() => {
-                  // The upload toast is positioned for a single-row bar, so the
-                  // overflow row must be gone before an upload can raise one.
-                  setKeyBarOverflowOpen(false);
                   // The Android file chooser is a separate Activity that tears
                   // down the IME input connection. Close any composition and drop
                   // focus deterministically here instead of leaving it to the
@@ -937,33 +823,19 @@ export function TerminalPane({
               >
                 Upload
               </button> : null}
-              {keyBarLayout.primary.map((entry) => (
+              {TERMINAL_KEY_BAR.map((entry) => (
                 <button
                   key={entry.id}
                   type="button"
                   className="control-key key"
                   onMouseDown={preventKeyBarMouseFocus}
                   onClick={() => {
-                    if (entry.kind !== "key") return;
                     sendKey(entry.key);
                   }}
                 >
                   {entry.label}
                 </button>
               ))}
-              {keyBarLayout.overflow.length > 0 ? (
-                <button
-                  type="button"
-                  className="control-key key key-bar-more"
-                  aria-expanded={keyBarOverflowOpen}
-                  aria-controls={keyBarOverflowId}
-                  aria-label={keyBarOverflowOpen ? "Hide agent actions" : "Show agent actions"}
-                  onMouseDown={preventKeyBarMouseFocus}
-                  onClick={() => setKeyBarOverflowOpen((open) => !open)}
-                >
-                  …
-                </button>
-              ) : null}
             </nav>
           </div>
         </>

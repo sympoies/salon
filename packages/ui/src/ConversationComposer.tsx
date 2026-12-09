@@ -21,6 +21,8 @@ import { sessionKey } from "./layout.ts";
 import { SILENT_TURN_MS, silentTurnMinutes, stuckTurn } from "./stuckTurn.ts";
 import { isPhoneTier } from "./phoneTier.ts";
 import { useConfirmation } from "./useConfirmation.tsx";
+import { ProviderCommandBar } from "./ProviderCommandBar.tsx";
+import { conversationCommandBlock, providerCommands, type ProviderCommand } from "./providerCommands.ts";
 import type { HistoryMessage, Session } from "./types.ts";
 
 // A working session queues replies; the message list shows Working (#942).
@@ -78,7 +80,7 @@ export function appendToReplyDraft(drafts: ConversationReplyDrafts, session: Ses
     incarnation: occupied ? before!.incarnation : session.session_incarnation, error: "", outcomeUnknown: before?.outcomeUnknown ?? false });
 }
 
-export function ConversationComposer({ session, machineReachable, replyDrafts, messages = [], messagesReady = false, recovery, onTerminal, composerId = "conversation-composer", hidden = false, onBusyChange, onVoiceOpenChange }: {
+export function ConversationComposer({ session, machineReachable, replyDrafts, messages = [], messagesReady = false, recovery, onTerminal, composerId = "conversation-composer", hidden = false, commandBarOpen = false, onBusyChange, onVoiceOpenChange }: {
   readonly session: Session;
   readonly machineReachable: boolean;
   readonly replyDrafts?: ConversationReplyDrafts;
@@ -92,6 +94,8 @@ export function ConversationComposer({ session, machineReachable, replyDrafts, m
   readonly onTerminal?: () => void;
   readonly composerId?: string;
   readonly hidden?: boolean;
+  /** The provider command bar is open (toggled by the session header's provider icon). */
+  readonly commandBarOpen?: boolean;
   readonly onBusyChange: (busy: boolean) => void;
   readonly onVoiceOpenChange: (open: boolean) => void;
 }) {
@@ -361,6 +365,20 @@ export function ConversationComposer({ session, machineReachable, replyDrafts, m
     }
   };
 
+  // A tapped command goes through the same path as a typed reply, so the provider
+  // receives it as typed input. It leaves the draft and its attachments alone.
+  const commandBlock = (command: ProviderCommand) => conversationCommandBlock(command)
+    ?? (hint && hint !== BUSY_REPLY_HINT ? hint : null)
+    ?? (sending || uploading ? "A reply is being sent." : outcomeUnknown ? UNKNOWN_REPLY_OUTCOME : null);
+  const sendCommand = async (command: ProviderCommand) => {
+    if (command.kind !== "text" || commandBlock(command)) return;
+    try {
+      await shared.enqueue(session, command.text);
+    } catch (cause) {
+      updateReply({ error: cause instanceof Error ? cause.message : "Could not send the command. Use the terminal." });
+    }
+  };
+
   const resend = async (text: string) => {
     setResending(true);
     try {
@@ -402,6 +420,8 @@ export function ConversationComposer({ session, machineReachable, replyDrafts, m
           textareaRef.current?.focus();
         }} />)}
       </div> : null}
+      {commandBarOpen ? <ProviderCommandBar commands={providerCommands(session.agent)} blockedReason={commandBlock}
+        onCommand={(command) => void sendCommand(command)} /> : null}
       <div className="conversation-composer-row">
         <button type="button" className="conversation-attach" aria-label="Attach files" title="Attach files"
           disabled={attachBlocked}
