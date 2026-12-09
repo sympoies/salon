@@ -201,9 +201,64 @@ updates only the selected session and its provider ownership, preserving its exi
 dispatcher, launcher, role and tree metadata. Check mode rolls the transaction back.
 If the runtime changes or ownership conflicts, stop and inspect the new state before retrying.
 
-The narrower `--repair-session` command requires the same provider conversation (or an
-unbound session); it cannot repair the changed conversation produced by clear then restart.
 This procedure adds no relay endpoint or automatic re-bind.
+
+### Choose between repair and claim
+
+Use `--repair-session` first when a session's existing grant names an earlier incarnation.
+It writes only that grant, and only from the old incarnation you name.
+
+Use `--claim-session` when repair does not apply, after you verify ownership yourself. Examples
+are a session with no grant, a changed conversation under the same incarnation, or an
+earlier conversation with no recorded owner. Claim does not check the old grant state and
+also records ownership of the current conversation. Do not use it to get around a refusal
+that names another principal.
+
+### Repair a stale session grant
+
+Verify the owner, the stored incarnation and the current running incarnation, then run the
+check with the private configuration described above:
+
+```bash
+node --conditions=source packages/edge/scripts/import-owner.ts \
+  --principal "$OWNER" --machine "$MACHINE" --repair-session "$SESSION_ID" \
+  --expected-old-incarnation "$OLD_INCARNATION" \
+  --expected-current-incarnation "$CURRENT_INCARNATION" --check
+```
+
+The output's `change` object shows the old and new incarnation and conversation. Repeat
+without `--check` to apply. With only these flags, the session must be unbound or keep its
+provider conversation, and the principal must own the current conversation.
+
+If the conversation changed and the daemon reports no continuity chain, such as after an
+unreported clear and an in-place runtime replacement, also name the current conversation.
+Check first, then repeat without `--check`:
+
+```bash
+node --conditions=source packages/edge/scripts/import-owner.ts \
+  --principal "$OWNER" --machine "$MACHINE" --repair-session "$SESSION_ID" \
+  --expected-old-incarnation "$OLD_INCARNATION" \
+  --expected-current-incarnation "$CURRENT_INCARNATION" \
+  --expected-current-provider-session-id "$CURRENT_CONVERSATION" --check
+```
+
+This move requires all of the following:
+
+- the principal owns the session grant at the old incarnation;
+- the principal owns the earlier provider conversation;
+- the provider is unchanged;
+- no other principal owns the new conversation or has a session grant that names it;
+- the daemon reports the session running at the named incarnation and conversation.
+
+The command reads the daemon again just before writing and checks ownership inside the
+write transaction. A refusal changes nothing. The move keeps the grant's dispatcher,
+launcher, role and tree metadata, and leaves provider and history grants as they are.
+The owner's next session list records ownership of a new unowned conversation.
+
+The daemon and the ownership store do not share a transaction. A runtime that changes after
+the second read leaves the grant on a superseded incarnation, which exact checks refuse.
+The edge never performs this move on its own; only a continuity chain advances a changed
+conversation automatically.
 
 ### Revoke one session grant
 

@@ -26,6 +26,13 @@ export interface OwnershipImportResult {
   readonly liveSessions: number;
   readonly historySessions: number;
   readonly repairMode?: "check" | "apply";
+  // The grant change a scoped session repair plans (check) or made (apply).
+  readonly change?: {
+    readonly fromIncarnation: string;
+    readonly toIncarnation: string;
+    readonly fromProviderSessionId: string | null;
+    readonly toProviderSessionId: string;
+  };
 }
 
 export interface ScopedOwnershipRepair {
@@ -33,6 +40,8 @@ export interface ScopedOwnershipRepair {
   readonly sessionId: string;
   readonly expectedOldIncarnation: string;
   readonly expectedCurrentIncarnation: string;
+  // Required to move a grant to a changed provider conversation.
+  readonly expectedCurrentProviderSessionId?: string;
   readonly checkOnly?: boolean;
 }
 
@@ -103,6 +112,10 @@ export function importErrorMessage(error: unknown, mode: "repair" | "provider" |
     "daemon session inventory is invalid", "exact daemon session was not found",
     "daemon session runtime changed", "daemon session has no exact provider identity",
     "session and provider ownership do not match", "session ownership changed during repair",
+    "daemon session conversation does not match the expected value",
+    "changed conversation requires the expected current provider session id",
+    "session provider changed", "earlier provider conversation is not owned by principal",
+    "provider is already owned by another principal",
   ]);
   const safeProviderErrors = new Set([
     "multi-user state is not configured", "unknown principal",
@@ -341,6 +354,41 @@ async function collectMachine(machine: MachineConfig): Promise<{
   return { live, history };
 }
 
+// The running runtime a scoped repair targets, refused unless it is exactly the
+// one the operator named.
+async function readRepairTarget(machine: MachineConfig, repair: ScopedOwnershipRepair): Promise<{
+  readonly provider: string;
+  readonly providerSessionId: string;
+  readonly runtimeStartedAt?: string;
+}> {
+  const data = daemonData(await daemonFetch(machine, "/sessions"));
+  if (!Array.isArray(data.sessions)) throw new Error("daemon session inventory is invalid");
+  const matches = data.sessions.filter((value) => (
+    value && typeof value === "object" && !Array.isArray(value)
+    && (value as Record<string, unknown>).id === repair.sessionId
+  ));
+  if (matches.length !== 1) throw new Error("exact daemon session was not found");
+  const session = matches[0] as Record<string, unknown>;
+  if (
+    session.status !== "running"
+    || session.session_incarnation !== repair.expectedCurrentIncarnation
+  ) throw new Error("daemon session runtime changed");
+  const resume = session.provider_resume as { provider?: unknown; session_id?: unknown } | undefined;
+  if (
+    typeof resume?.provider !== "string" || !resume.provider
+    || typeof resume.session_id !== "string" || !resume.session_id
+  ) throw new Error("daemon session has no exact provider identity");
+  if (
+    repair.expectedCurrentProviderSessionId !== undefined
+    && resume.session_id !== repair.expectedCurrentProviderSessionId
+  ) throw new Error("daemon session conversation does not match the expected value");
+  return {
+    provider: resume.provider,
+    providerSessionId: resume.session_id,
+    ...(typeof session.runtime_started_at === "string" ? { runtimeStartedAt: session.runtime_started_at } : {}),
+  };
+}
+
 export async function importOwner(
   config: EdgeConfig,
   principalId: string,
@@ -358,41 +406,54 @@ export async function importOwner(
     if (!principal.machines.includes(repair.machine)) throw new Error("machine is not allowed for principal");
     const machine = config.machines.find((candidate) => candidate.name === repair.machine);
     if (!machine) throw new Error("machine is not configured");
-    const data = daemonData(await daemonFetch(machine, "/sessions"));
-    if (!Array.isArray(data.sessions)) throw new Error("daemon session inventory is invalid");
-    const matches = data.sessions.filter((value) => (
-      value && typeof value === "object" && !Array.isArray(value)
-      && (value as Record<string, unknown>).id === repair.sessionId
-    ));
-    if (matches.length !== 1) throw new Error("exact daemon session was not found");
-    const session = matches[0] as Record<string, unknown>;
-    if (
-      session.status !== "running"
-      || session.session_incarnation !== repair.expectedCurrentIncarnation
-    ) throw new Error("daemon session runtime changed");
-    const resume = session.provider_resume as { provider?: unknown; session_id?: unknown } | undefined;
-    if (
-      typeof resume?.provider !== "string" || !resume.provider
-      || typeof resume.session_id !== "string" || !resume.session_id
-    ) throw new Error("daemon session has no exact provider identity");
+    const target = await readRepairTarget(machine, repair);
     const store = new AccessStore(config.accessDbPath);
+    let previousProviderSessionId: string | null;
     try {
+      if (!store.ownsSession(principalId, machine.name, repair.sessionId, repair.expectedOldIncarnation)) {
+        throw new Error("session and provider ownership do not match");
+      }
+      const grant = store.sessionGrant(machine.name, repair.sessionId)!;
+      previousProviderSessionId = grant.providerSessionId;
       if (
-        !store.ownsSession(principalId, machine.name, repair.sessionId, repair.expectedOldIncarnation)
-        || !store.ownsProvider(principalId, machine.name, resume.provider, resume.session_id)
-      ) throw new Error("session and provider ownership do not match");
-      if (!store.repairSessionIncarnation(
-        principalId, machine.name, repair.sessionId,
-        repair.expectedOldIncarnation, repair.expectedCurrentIncarnation,
-        resume.provider, resume.session_id, true, repair.checkOnly,
-        typeof session.runtime_started_at === "string" ? session.runtime_started_at : undefined,
-      )) throw new Error("session ownership changed during repair");
+        previousProviderSessionId !== null
+        && (grant.provider !== target.provider || previousProviderSessionId !== target.providerSessionId)
+      ) {
+        if (repair.expectedCurrentProviderSessionId === undefined) {
+          throw new Error("changed conversation requires the expected current provider session id");
+        }
+        // Read the daemon again immediately before the write, so a runtime that
+        // moved since the first read is refused.
+        const latest = await readRepairTarget(machine, repair);
+        if (latest.provider !== target.provider) throw new Error("daemon session runtime changed");
+        store.repairSessionConversation({
+          principalId, machine: machine.name, sessionId: repair.sessionId,
+          previousIncarnation: repair.expectedOldIncarnation,
+          nextIncarnation: repair.expectedCurrentIncarnation,
+          provider: latest.provider,
+          previousProviderSessionId, nextProviderSessionId: latest.providerSessionId,
+          ...(latest.runtimeStartedAt ? { nextRuntimeStartedAt: latest.runtimeStartedAt } : {}),
+        }, repair.checkOnly);
+      } else {
+        if (!store.ownsProvider(principalId, machine.name, target.provider, target.providerSessionId)) {
+          throw new Error("session and provider ownership do not match");
+        }
+        if (!store.repairSessionIncarnation(
+          principalId, machine.name, repair.sessionId,
+          repair.expectedOldIncarnation, repair.expectedCurrentIncarnation,
+          target.provider, target.providerSessionId, true, repair.checkOnly, target.runtimeStartedAt,
+        )) throw new Error("session ownership changed during repair");
+      }
     } finally {
       store.close();
     }
     return {
       principals: 1, machines: 1, liveSessions: 1, historySessions: 0,
       repairMode: repair.checkOnly ? "check" : "apply",
+      change: {
+        fromIncarnation: repair.expectedOldIncarnation, toIncarnation: repair.expectedCurrentIncarnation,
+        fromProviderSessionId: previousProviderSessionId, toProviderSessionId: target.providerSessionId,
+      },
     };
   }
   const allowed = new Set(principal.machines);
@@ -456,7 +517,7 @@ export function parseImportArgs(args: readonly string[]): {
   let checkOnly = false;
   const allowed = new Set([
     "--principal", "--repair-session", "--machine",
-    "--expected-old-incarnation", "--expected-current-incarnation",
+    "--expected-old-incarnation", "--expected-current-incarnation", "--expected-current-provider-session-id",
     "--import-provider", "--provider-session-id",
     "--claim-session", "--revoke-session", "--cleanup-deleted", "--repair-unowned", "--operator", "--expected-incarnation",
   ]);
@@ -514,9 +575,11 @@ export function parseImportArgs(args: readonly string[]): {
   }
   const repairFlags = ["--principal", "--repair-session", "--machine",
     "--expected-old-incarnation", "--expected-current-incarnation"];
-  if (flags.size !== repairFlags.length || !repairFlags.every((flag) => flags.has(flag))) {
-    throw new Error("exact scoped repair arguments are required");
-  }
+  const expectedConversation = flags.get("--expected-current-provider-session-id");
+  if (
+    flags.size !== repairFlags.length + (expectedConversation === undefined ? 0 : 1)
+    || !repairFlags.every((flag) => flags.has(flag))
+  ) throw new Error("exact scoped repair arguments are required");
   return {
     principalId,
     repair: {
@@ -524,6 +587,7 @@ export function parseImportArgs(args: readonly string[]): {
       sessionId: flags.get("--repair-session")!,
       expectedOldIncarnation: flags.get("--expected-old-incarnation")!,
       expectedCurrentIncarnation: flags.get("--expected-current-incarnation")!,
+      ...(expectedConversation === undefined ? {} : { expectedCurrentProviderSessionId: expectedConversation }),
       checkOnly,
     },
   };
