@@ -428,7 +428,9 @@ test("revoking an unknown stop then restarting settles from the native receipt w
   assert.ok(f.seen.gets.slice(getsBefore).every(get => get.scope === "reconcile"));
   const binding = JSON.parse(Buffer.from(f.seen.gets.at(-1)!.headers["x-agent-session-succession-stop-binding"] as string, "base64url").toString());
   assert.equal(binding.delegation_id, grant.delegation_id); assert.equal(binding.operation_id, op); assert.equal(binding.owner, "owner");
-  await waitFor(() => { const outbox = new OutboxStore(f.db); try { outbox.admit({ principalId: "owner", machine: "dest", sessionId: "predecessor", incarnation: PRED_INC }, "i", "m", "g"); return false; } catch { return true; } finally { outbox.close(); } });
+  // The reconcile settle commits after its read arrives, and an unresolved or settled-stopped
+  // operation both block admission, so wait for the stored state itself before asserting it.
+  await waitFor(() => { let state = ""; f.sql(db => { state = (db.prepare("SELECT state FROM outbox_stop_operations WHERE operation_id = ?").get(op) as any).state; }); return state !== "" && state !== "pending" && state !== "unknown"; });
   const state = new DatabaseSync(f.db); const row = state.prepare("SELECT state, stop_result FROM outbox_stop_operations WHERE operation_id = ?").get(op) as any; state.close();
   assert.deepEqual({ ...row }, { state: "stopped", stop_result: "exited" });
   assert.equal(f.seen.posts.length, 1);
@@ -478,8 +480,10 @@ test("a retry after the deadline or with an unverifiable receipt read never send
   const f = await fixture(t); f.mode = "lost";
   const grant = await f.granted(); const op = grant.operation_id;
   await f.stop(op);
-  f.sql(db => db.prepare("UPDATE outbox_stop_operations SET retry_until_epoch = ? WHERE operation_id = ?").run(Math.floor(Date.now() / 1000) - 1, op));
-  f.sql(db => db.prepare("UPDATE succession_stop_grant SET retry_until_epoch = ? WHERE delegation_id = ?").run(Math.floor(Date.now() / 1000) - 1, grant.delegation_id));
+  // One epoch for both rows: separate now() evaluations could straddle a second boundary and
+  // desynchronize the stored deadline from the grant the retry re-authorizes against.
+  const expired = Math.floor(Date.now() / 1000) - 1;
+  f.sql(db => { db.prepare("UPDATE outbox_stop_operations SET retry_until_epoch = ? WHERE operation_id = ?").run(expired, op); db.prepare("UPDATE succession_stop_grant SET retry_until_epoch = ? WHERE delegation_id = ?").run(expired, grant.delegation_id); });
   assert.equal((await f.stop(op)).body.error.code, "session-stop-outcome-unknown");
   assert.equal(f.seen.posts.length, 1); assert.equal(f.seen.effects, 0);
   const g = await fixture(t); g.mode = "lost";
