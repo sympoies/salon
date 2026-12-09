@@ -800,18 +800,48 @@ export class OutboxStore {
     return rows.map(row => ({ id: row.blocker_id, revision: row.revision, target: JSON.parse(row.target) as OutboxTarget,
       scope: row.scope, intentId: row.intent_id, requestId: row.request_id, since: row.since }));
   }
-  queueRetirements(target: OutboxTarget, ownsSession: boolean): { id: string; revision: number; since: number; own: boolean }[] {
-    return this.#retirable(target).flatMap(attempt => {
+  /**
+   * Every attempt the actor may retire in one step: an unconfirmed attempt still blocking the queue and
+   * a released one still holding its saved text are one attempt, so they share one identity.
+   */
+  queueRetirements(target: OutboxTarget, ownsSession: boolean): { id: string; revision: number; since: number; own: boolean; intent_id?: string }[] {
+    const released = this.#retirable(target);
+    const blocking = this.queueBlockers(target).filter(blocker => blocker.kind === "unconfirmed" && !released.some(attempt => attempt.id === blocker.id))
+      .map(blocker => ({ id: blocker.id, revision: blocker.item.revision, target: blocker.target, intentId: blocker.item.id, since: blocker.since }));
+    return [...released, ...blocking].flatMap(attempt => {
       const own = attempt.target.principalId === target.principalId;
-      return own || ownsSession ? [{ id: attempt.id, revision: attempt.revision, since: attempt.since, own }] : [];
+      return own || ownsSession ? [{ id: attempt.id, revision: attempt.revision, since: attempt.since, own, ...(own ? { intent_id: attempt.intentId } : {}) }] : [];
     });
   }
+  /** Release the queue if this attempt still blocks it, then return it as a released attempt. Nothing is resent. */
+  #releaseAttempt(target: OutboxTarget, blockerId: string, revision: number, ownsSession: boolean): RetirableAttempt {
+    const foreign = (owner: OutboxTarget) => owner.principalId !== target.principalId && !ownsSession;
+    const released = this.#retirable(target, blockerId)[0];
+    if (released) {
+      if (foreign(released.target)) throw new OutboxError("outbox-intent-not-found", 404);
+      if (released.revision !== revision) throw new OutboxError("outbox-revision-conflict", 409);
+      return released;
+    }
+    const blocker = this.queueBlockers(target).find(value => value.kind === "unconfirmed" && value.id === blockerId);
+    if (!blocker || foreign(blocker.target)) throw new OutboxError("outbox-intent-not-found", 404);
+    this.#acknowledgeUnknown(blocker.target, blocker.item.id, revision, target.principalId);
+    return this.#retirable(target, blockerId)[0]!;
+  }
+  /** The transcript shows the reply arrived: keep it as a submitted reply and release the queue. Nothing is resent. */
+  confirmDelivered(target: OutboxTarget, blockerId: string, revision: number, ownsSession: boolean): void {
+    this.#transaction(() => {
+      const attempt = this.#releaseAttempt(target, blockerId, revision, ownsSession);
+      const current = this.get(attempt.target, attempt.intentId)!;
+      const receipt: PromptReceipt = { request_id: attempt.requestId, session_id: attempt.target.sessionId,
+        session_incarnation: attempt.target.incarnation, outcome: "submitted", code: null };
+      this.#db.prepare("UPDATE outbox_attempts SET receipt=? WHERE request_id=?").run(JSON.stringify(receipt), attempt.requestId);
+      this.#write(attempt.target, { ...current, state: "submitted", receipt, error_code: null }, 0, 0);
+    });
+  }
+  /** Continue the queue and remove the attempt's saved text in one transaction. Nothing is resent. */
   retireAttempt(target: OutboxTarget, blockerId: string, revision: number, ownsSession: boolean): void {
     this.#transaction(() => {
-      const attempt = this.#retirable(target, blockerId)[0];
-      if (!attempt || (attempt.target.principalId !== target.principalId && !ownsSession))
-        throw new OutboxError("outbox-intent-not-found", 404);
-      if (attempt.revision !== revision) throw new OutboxError("outbox-revision-conflict", 409);
+      const attempt = this.#releaseAttempt(target, blockerId, revision, ownsSession);
       const retired = this.#db.prepare(`SELECT (SELECT count(*) FROM outbox_retired_attempts) AS total,
         (SELECT count(*) FROM outbox_retired_attempts WHERE principal_id=?) AS sender`)
         .get(attempt.target.principalId) as { total: number; sender: number };

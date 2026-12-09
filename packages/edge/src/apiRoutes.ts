@@ -73,7 +73,7 @@ const API_ROUTES = [
   { id: "send", pattern: "/api/sessions/:machine/:id/send", methods: ["POST"], params: ["machine", "id"] },
   { id: "outbox", pattern: "/api/sessions/:machine/:id/outbox", methods: ["GET", "PATCH"], params: ["machine", "id"] },
   { id: "outbox-blockers", pattern: "/api/sessions/:machine/:id/outbox-blockers", methods: ["GET"], params: ["machine", "id"] },
-  { id: "outbox-blocker", pattern: "/api/sessions/:machine/:id/outbox-blockers/:blocker", methods: ["POST", "DELETE"], params: ["machine", "id", "blocker"] },
+  { id: "outbox-blocker", pattern: "/api/sessions/:machine/:id/outbox-blockers/:blocker", methods: ["POST", "PUT", "DELETE"], params: ["machine", "id", "blocker"] },
   { id: "outbox-transfer", pattern: "/api/sessions/:machine/:id/outbox-transfer", methods: ["POST"], params: ["machine", "id"] },
   { id: "outbox-item", pattern: "/api/sessions/:machine/:id/outbox/:intent", methods: ["GET", "PUT", "PATCH"], params: ["machine", "id", "intent"] },
   {

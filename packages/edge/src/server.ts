@@ -1370,7 +1370,13 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           if (!/^[a-f0-9]{64}$/.test(blockerId)) throw new OutboxError("outbox-invalid-request", 400);
           if (method === "DELETE") {
             outboxStore.retireAttempt(target, blockerId, Number(body!.base_revision), ownsSession);
+            void outboxDispatcher?.tick();
             sendJson(res, 200, { ok: true, data: { retired: true } }); return;
+          }
+          if (method === "PUT") {
+            outboxStore.confirmDelivered(target, blockerId, Number(body!.base_revision), ownsSession);
+            void outboxDispatcher?.tick();
+            sendJson(res, 200, { ok: true, data: { delivered: true } }); return;
           }
           outboxStore.releaseBlocker(target, blockerId, Number(body!.base_revision), canReleaseForeign);
           void outboxDispatcher?.tick();

@@ -325,11 +325,19 @@ sends only eligible newer replies.
 
 The edge automatically releases an unconfirmed attempt after two minutes, on
 its next dispatch check, with reason `unconfirmed-delivery-timeout`. The
-attempt is never resent. The sender can use **Continue queue**
-to release it sooner. A reply that expires while an earlier attempt still
-blocks the queue is refused with `outbox-reply-blocked`. The UI explains the
-block and shows **Continue queue** while the sender can release it. Use
-**Retry** to requeue the expired reply.
+attempt is never resent. The sender or session owner can press **Mark as sent**
+to release it sooner. One `DELETE` on the attempt's `outbox-blockers` entry
+continues the queue and removes the saved text in one transaction. A blocker
+and its retirement are one attempt and share one `id`.
+
+When the transcript shows the sender's own reply, the UI sends one `PUT` to the
+same entry instead. The edge records the reply as submitted and keeps it in
+history. The retirement entry carries `intent_id` for the sender's own attempts
+only. A viewer who may release but not retire another sender's attempt keeps
+**Continue queue**.
+
+A reply that expires while an earlier attempt still blocks the queue is refused
+with `outbox-reply-blocked`. Use **Retry** to requeue the expired reply.
 
 ### Changes in SDK 0.1.125
 

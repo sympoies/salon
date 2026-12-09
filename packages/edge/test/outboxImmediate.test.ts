@@ -267,6 +267,92 @@ test("an expired reply names the queue blocker and Continue queue releases fresh
   assert.equal(f.item("uncertain").state, "unknown");
 });
 
+test("one retire of an unconfirmed attempt releases the queue and removes the attempt", async t => {
+  const f = await fixture(t);
+  f.store.transfer(target, [{ id: "uncertain", text: "Earlier reply", request_id: crypto.randomUUID() }], f.generation);
+  f.admit("fresh", "Fresh reply");
+  await f.dispatcher.tick();
+  assert.equal(f.item("fresh").state, "queued");
+  const [blocker] = f.store.queueBlockers(target);
+  const [entry] = f.store.queueRetirements(target, false);
+  assert.equal(entry?.id, blocker?.id, "the blocker and the retirement are one attempt");
+  assert.equal(entry?.intent_id, "uncertain", "the sender can tell which of its replies this is");
+  assert.throws(() => f.store.retireAttempt(target, entry!.id, entry!.revision + 1, false), /outbox-revision-conflict/);
+  assert.equal(f.store.queueBlockers(target).length, 1, "a rejected retire changes nothing");
+  f.store.retireAttempt(target, entry!.id, entry!.revision, false);
+  assert.deepEqual(f.store.queueBlockers(target), []);
+  assert.deepEqual(f.store.queueRetirements(target, false), []);
+  assert.equal(f.store.get(target, "uncertain"), undefined, "the saved text is removed");
+  await f.dispatcher.tick();
+  assert.deepEqual(f.daemon.delivered, ["Fresh reply"]);
+  assert.equal(f.daemon.posts.length, 1, "the earlier attempt is never resent");
+});
+
+test("another sender's unconfirmed attempt keeps its retire guard", async t => {
+  const f = await fixture(t);
+  const viewer = { ...target, principalId: "viewer" };
+  f.store.transfer(target, [{ id: "uncertain", text: "Earlier reply", request_id: crypto.randomUUID() }], f.generation);
+  const [blocker] = f.store.queueBlockers(target);
+  assert.deepEqual(f.store.queueRetirements(viewer, false), [], "a viewer is not offered another sender's attempt");
+  assert.throws(() => f.store.retireAttempt(viewer, blocker!.id, blocker!.item.revision, false), /outbox-intent-not-found/);
+  assert.equal(f.store.queueBlockers(target).length, 1);
+  const [offered] = f.store.queueRetirements(viewer, true);
+  assert.equal(offered?.own, false);
+  assert.equal(offered?.intent_id, undefined, "another sender's reply identity stays private");
+  f.store.retireAttempt(viewer, blocker!.id, blocker!.item.revision, true);
+  assert.deepEqual(f.store.queueBlockers(target), []);
+});
+
+test("confirming delivery keeps the reply as submitted, releases the queue and sends nothing again", async t => {
+  const f = await fixture(t);
+  const viewer = { ...target, principalId: "viewer" };
+  f.store.transfer(target, [{ id: "uncertain", text: "Earlier reply", request_id: crypto.randomUUID() }], f.generation);
+  f.admit("fresh", "Fresh reply");
+  const [entry] = f.store.queueRetirements(target, false);
+  assert.throws(() => f.store.confirmDelivered(viewer, entry!.id, entry!.revision, false), /outbox-intent-not-found/);
+  assert.equal(f.item("uncertain").state, "unknown", "another sender's attempt keeps its guard");
+  f.store.confirmDelivered(target, entry!.id, entry!.revision, false);
+  assert.equal(f.item("uncertain").state, "submitted");
+  assert.equal(f.item("uncertain").text, "Earlier reply", "the reply stays in history for the transcript to match");
+  assert.deepEqual(f.store.queueBlockers(target), []);
+  assert.deepEqual(f.store.queueRetirements(target, true), []);
+  await f.dispatcher.tick();
+  assert.deepEqual(f.daemon.delivered, ["Fresh reply"]);
+  assert.equal(f.daemon.posts.length, 1, "the earlier attempt is never resent");
+});
+
+test("an attempt the edge already released after two minutes can still be confirmed delivered", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const f = await fixture(t);
+  f.daemon.refusal = "structured-prompt-outcome-unknown";
+  f.admit("uncertain", "Earlier reply");
+  await f.dispatcher.tick();
+  f.daemon.refusal = null;
+  now += 2 * 60_000;
+  await f.dispatcher.tick();
+  assert.deepEqual(f.store.queueBlockers(target), [], "the queue has moved on");
+  const [entry] = f.store.queueRetirements(target, false);
+  assert.equal(entry?.intent_id, "uncertain", "the released attempt still holds its saved text");
+  f.store.confirmDelivered(target, entry!.id, entry!.revision, false);
+  assert.equal(f.item("uncertain").state, "submitted");
+  assert.deepEqual(f.store.queueRetirements(target, true), []);
+  assert.equal(f.daemon.posts.length, 1, "nothing is resent");
+});
+
+test("a pending attempt cannot be retired before its grace ends", async t => {
+  const f = await fixture(t);
+  f.daemon.refusal = "pending";
+  f.admit("uncertain", "Earlier reply");
+  await f.dispatcher.tick();
+  assert.equal(f.item("uncertain").state, "sending");
+  assert.deepEqual(f.store.queueRetirements(target, true), []);
+  using db = new DatabaseSync(f.path);
+  const guessed = (db.prepare("SELECT blocker_id FROM outbox_attempts").get() as { blocker_id: string }).blocker_id;
+  assert.throws(() => f.store.retireAttempt(target, guessed, f.item("uncertain").revision, true), /outbox-intent-not-found/);
+  assert.equal(f.item("uncertain").state, "sending");
+});
+
 for (const [state, code] of [["unknown", "structured-prompt-outcome-unknown"], ["sending", "pending"]] as const) {
   test(`an unconfirmed ${state} attempt releases a queued follow-up at two minutes without replay`, async t => {
     let now = Date.now();
