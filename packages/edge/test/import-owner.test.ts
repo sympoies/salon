@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import { AccessStore } from "../src/accessStore.ts";
 import { claimSessionOwner, importErrorMessage, importOwner, importProviderOwner, parseImportArgs } from "../scripts/import-owner.ts";
 import { closeServers, listenOnLoopback, makeEdgeConfig, spawnChildEnv } from "./support.ts";
@@ -27,6 +28,14 @@ test("scoped repair flags require one exact value per identity and support check
     },
   });
   assert.equal(parseImportArgs([...flags, "--check"]).repair?.checkOnly, true);
+  const conversation = ["--expected-current-provider-session-id", "thread-2"];
+  assert.doesNotThrow(() => parseImportArgs([...flags, ...conversation]));
+  assert.equal(parseImportArgs([...flags, ...conversation]).repair?.expectedCurrentProviderSessionId, "thread-2");
+  for (const invalid of [
+    [...flags, ...conversation, ...conversation], [...flags, conversation[0]!],
+    ["--principal", "tess", ...conversation],
+    ["--principal", "tess", "--machine", "summit", "--claim-session", "session-1", "--expected-incarnation", "new", ...conversation],
+  ]) assert.throws(() => parseImportArgs(invalid), /exact scoped repair arguments are required/);
   for (const invalid of [
     flags.slice(0, -2), [...flags, "--principal", "dana"],
     [...flags, "--check", "--check"], [...flags, "--unknown", "value"],
@@ -201,8 +210,12 @@ test("a scoped owner repair advances only an already owned session with the same
       expectedOldIncarnation: "old-inc", expectedCurrentIncarnation: "new-inc",
       checkOnly: true,
     });
+    const change = {
+      fromIncarnation: "old-inc", toIncarnation: "new-inc",
+      fromProviderSessionId: null, toProviderSessionId: "tess-provider",
+    };
     assert.deepEqual(checked, {
-      principals: 1, machines: 1, liveSessions: 1, historySessions: 0, repairMode: "check",
+      principals: 1, machines: 1, liveSessions: 1, historySessions: 0, repairMode: "check", change,
     });
     const before = new AccessStore(statePath);
     assert.equal(before.ownsSession("tess", "summit", "recover-me", "old-inc"), true);
@@ -220,14 +233,14 @@ test("a scoped owner repair advances only an already owned session with the same
         machine: "summit", sessionId: "different-owned-provider",
         expectedOldIncarnation: "different-old", expectedCurrentIncarnation: "different-new",
         checkOnly,
-      }), /session ownership changed during repair/);
+      }), /changed conversation requires the expected current provider session id/);
     }
     const result = await importOwner(config, "tess", {
       machine: "summit", sessionId: "recover-me",
       expectedOldIncarnation: "old-inc", expectedCurrentIncarnation: "new-inc",
     });
     assert.deepEqual(result, {
-      principals: 1, machines: 1, liveSessions: 1, historySessions: 0, repairMode: "apply",
+      principals: 1, machines: 1, liveSessions: 1, historySessions: 0, repairMode: "apply", change,
     });
     const after = new AccessStore(statePath);
     assert.equal(after.ownsSession("tess", "summit", "recover-me", "new-inc"), true);
@@ -241,6 +254,179 @@ test("a scoped owner repair advances only an already owned session with the same
     }), /session and provider ownership do not match/);
   } finally {
     closeServers(daemon);
+  }
+});
+
+const moveScope = {
+  machine: "summit", sessionId: "moved", expectedOldIncarnation: "old-inc",
+  expectedCurrentIncarnation: "new-inc", expectedCurrentProviderSessionId: "new-thread",
+};
+const movedLive = {
+  id: "moved", status: "running", session_incarnation: "new-inc",
+  runtime_started_at: "2026-02-01T00:00:00.000Z",
+  provider_resume: { provider: "claude", session_id: "new-thread" },
+};
+const movePlan = {
+  fromIncarnation: "old-inc", toIncarnation: "new-inc",
+  fromProviderSessionId: "old-thread", toProviderSessionId: "new-thread",
+};
+
+// A grant left on an earlier incarnation and conversation, with every metadata
+// column set, beside rows that a repair must never touch.
+async function conversationMoveFixture(name: string, live: (read: number, store: AccessStore) => object = () => movedLive) {
+  const statePath = join(tempRoot, `move-${name}.sqlite`);
+  const store = new AccessStore(statePath);
+  let reads = 0;
+  const daemon = createServer((_req, res) => {
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ ok: true, data: { sessions: [live(++reads, store)] } }));
+  });
+  const address = await listenOnLoopback(daemon);
+  const config = makeEdgeConfig({
+    openAccess: false, multiUser: true, accessDbPath: statePath,
+    machines: [{ name: "summit", url: address.base, token: "upstream" }],
+    principals: [
+      { id: "tess", token: "tess-client", machines: ["summit"], permissions: [] },
+      { id: "dana", token: "dana-client", machines: ["summit"], permissions: [] },
+    ],
+  });
+  store.claimSession({
+    principalId: "tess", machine: "summit", sessionId: "moved", incarnation: "old-inc",
+    provider: "claude", providerSessionId: "old-thread", runtimeStartedAt: "2026-01-01T00:00:00.000Z",
+    dispatcher: { machine: "summit", sessionId: "dispatcher", repoName: "example" },
+    launcher: { machine: "summit", sessionId: "launcher", repoName: "example" },
+    consoleRole: "coordinator", treeDepth: 0,
+  });
+  store.claimProvider("tess", "summit", "claude", "old-thread");
+  store.claimHistory("tess", "summit", "history", "claude", "old-thread");
+  store.claimSession({
+    principalId: "tess", machine: "summit", sessionId: "sibling", incarnation: "old-inc",
+    provider: "claude", providerSessionId: "old-thread",
+  });
+  const db = new DatabaseSync(statePath);
+  const rows = (table: string) => db.prepare(`SELECT * FROM ${table} ORDER BY 1, 2, 3`).all().map((row) => ({ ...row }));
+  return {
+    config, store, db,
+    snapshot: () => ({
+      sessions: rows("session_ownership"), providers: rows("provider_ownership"), histories: rows("history_ownership"),
+    }),
+    close: () => { db.close(); store.close(); closeServers(daemon); },
+  };
+}
+
+test("a scoped repair moves a same-owner grant to a changed conversation and nothing else", async () => {
+  for (const alreadyOwned of [false, true]) {
+    const fixture = await conversationMoveFixture(`success-${alreadyOwned}`);
+    try {
+      if (alreadyOwned) fixture.store.claimProvider("tess", "summit", "claude", "new-thread");
+      const before = fixture.snapshot();
+      const checked = await importOwner(fixture.config, "tess", { ...moveScope, checkOnly: true })
+        .catch((error: Error) => assert.fail(error.message));
+      assert.deepEqual(checked, {
+        principals: 1, machines: 1, liveSessions: 1, historySessions: 0, repairMode: "check", change: movePlan,
+      });
+      assert.deepEqual(fixture.snapshot(), before);
+      const applied = await importOwner(fixture.config, "tess", moveScope);
+      assert.deepEqual(applied, {
+        principals: 1, machines: 1, liveSessions: 1, historySessions: 0, repairMode: "apply", change: movePlan,
+      });
+      const after = fixture.snapshot();
+      assert.deepEqual(after.providers, before.providers);
+      assert.deepEqual(after.histories, before.histories);
+      assert.deepEqual(after.sessions, before.sessions.map((row) => row.session_id === "moved" ? {
+        ...row, incarnation: "new-inc", provider_session_id: "new-thread",
+        runtime_started_at: "2026-02-01T00:00:00.000Z",
+        updated_at: after.sessions.find((candidate) => candidate.session_id === "moved")?.updated_at,
+      } : row));
+      await assert.rejects(importOwner(fixture.config, "tess", moveScope), /session and provider ownership do not match/);
+    } finally { fixture.close(); }
+  }
+});
+
+test("a changed-conversation repair refuses every unproven case without writing", async () => {
+  type Fixture = Awaited<ReturnType<typeof conversationMoveFixture>>;
+  const cases: Array<{
+    name: string; message: string; principal?: string; scope?: object;
+    setup?: (fixture: Fixture) => void; live?: (read: number, store: AccessStore) => object;
+  }> = [
+    { name: "no expected conversation", message: "changed conversation requires the expected current provider session id",
+      scope: { expectedCurrentProviderSessionId: undefined } },
+    { name: "other expected conversation", message: "daemon session conversation does not match the expected value",
+      scope: { expectedCurrentProviderSessionId: "guessed-thread" } },
+    { name: "grant of another principal", message: "session and provider ownership do not match", principal: "dana" },
+    { name: "other old incarnation", message: "session and provider ownership do not match",
+      scope: { expectedOldIncarnation: "older-inc" } },
+    { name: "new conversation owned by another", message: "provider is already owned by another principal",
+      setup: ({ store }) => store.claimProvider("dana", "summit", "claude", "new-thread") },
+    { name: "new conversation on another principal's grant", message: "provider is already owned by another principal",
+      setup: ({ store }) => store.claimSession({
+        principalId: "dana", machine: "summit", sessionId: "dana-session", incarnation: "dana-inc",
+        provider: "claude", providerSessionId: "new-thread",
+      }) },
+    { name: "earlier conversation owned by another", message: "earlier provider conversation is not owned by principal",
+      setup: ({ db }) => { db.exec("UPDATE provider_ownership SET principal_id = 'dana'"); } },
+    { name: "earlier conversation unowned", message: "earlier provider conversation is not owned by principal",
+      setup: ({ db }) => { db.exec("DELETE FROM history_ownership; DELETE FROM provider_ownership"); } },
+    { name: "other provider", message: "session provider changed",
+      live: () => ({ ...movedLive, provider_resume: { provider: "codex", session_id: "new-thread" } }) },
+    { name: "unbound grant", message: "session and provider ownership do not match",
+      setup: ({ db }) => { db.exec("UPDATE session_ownership SET provider = NULL, provider_session_id = NULL WHERE session_id = 'moved'"); } },
+    { name: "runtime replaced between reads", message: "daemon session runtime changed",
+      live: (read) => read === 1 ? movedLive : { ...movedLive, session_incarnation: "newer-inc" } },
+    { name: "runtime stopped between reads", message: "daemon session runtime changed",
+      live: (read) => read === 1 ? movedLive : { ...movedLive, status: "stopped" } },
+    { name: "conversation changed between reads", message: "daemon session conversation does not match the expected value",
+      live: (read) => read === 1 ? movedLive : { ...movedLive, provider_resume: { provider: "claude", session_id: "newer-thread" } } },
+    { name: "provider changed between reads", message: "daemon session runtime changed",
+      live: (read) => read === 1 ? movedLive : { ...movedLive, provider_resume: { provider: "codex", session_id: "new-thread" } } },
+  ];
+  for (const [index, entry] of cases.entries()) {
+    for (const checkOnly of [true, false]) {
+      // A fresh fixture restarts the daemon read count for each attempt.
+      const fixture = await conversationMoveFixture(`refusal-${index}-${checkOnly}`, entry.live);
+      try {
+        entry.setup?.(fixture);
+        const before = fixture.snapshot();
+        await assert.rejects(
+          importOwner(fixture.config, entry.principal ?? "tess", { ...moveScope, ...entry.scope, checkOnly }),
+          (error: Error) => {
+            assert.equal(importErrorMessage(error, "repair"), entry.message, entry.name);
+            return true;
+          },
+          entry.name,
+        );
+        assert.deepEqual(fixture.snapshot(), before, entry.name);
+      } finally { fixture.close(); }
+    }
+  }
+});
+
+test("a changed-conversation repair re-checks ownership inside its write", async () => {
+  // Another writer commits after the CLI has read the grant, during the second
+  // daemon read.
+  const races: Array<{ name: string; message: string; write: (store: AccessStore) => void }> = [
+    { name: "grant advanced", message: "session ownership changed during repair",
+      write: (store) => { store.advanceSessionIncarnation("tess", "summit", "moved", "old-inc", "raced-inc"); } },
+    { name: "grant conversation advanced", message: "session ownership changed during repair",
+      write: (store) => { store.advanceSessionContinuity("tess", "summit", "moved", "old-inc", "old-thread", "old-inc", "raced-thread"); } },
+    { name: "new conversation claimed", message: "provider is already owned by another principal",
+      write: (store) => store.claimProvider("dana", "summit", "claude", "new-thread") },
+  ];
+  for (const [index, race] of races.entries()) {
+    let raced: object | undefined;
+    let snapshot: (() => object) | undefined;
+    const fixture = await conversationMoveFixture(`race-${index}`, (read, store) => {
+      if (read === 2) { race.write(store); raced = snapshot!(); }
+      return movedLive;
+    });
+    snapshot = fixture.snapshot;
+    try {
+      await assert.rejects(importOwner(fixture.config, "tess", moveScope), (error: Error) => {
+        assert.equal(importErrorMessage(error, "repair"), race.message, race.name);
+        return true;
+      });
+      assert.deepEqual(fixture.snapshot(), raced, race.name);
+    } finally { fixture.close(); }
   }
 });
 

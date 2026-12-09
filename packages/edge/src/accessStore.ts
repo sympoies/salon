@@ -824,6 +824,66 @@ export class AccessStore {
     }
   }
 
+  /**
+   * The maintainer repair for a conversation that changed with no continuity
+   * chain. Only the ownership CLI may call this: nothing here proves that the
+   * new conversation succeeds the old one. Every ownership condition is read
+   * and the one grant row written in a single transaction; provider and history
+   * ownership are never changed. Throws the refusal reason.
+   */
+  repairSessionConversation(
+    change: {
+      readonly principalId: string;
+      readonly machine: string;
+      readonly sessionId: string;
+      readonly previousIncarnation: string;
+      readonly nextIncarnation: string;
+      readonly provider: string;
+      readonly previousProviderSessionId: string;
+      readonly nextProviderSessionId: string;
+      readonly nextRuntimeStartedAt?: string;
+    },
+    checkOnly = false,
+  ): void {
+    const { principalId, machine, sessionId, provider, previousProviderSessionId, nextProviderSessionId } = change;
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      const grant = this.sessionGrant(machine, sessionId);
+      if (grant?.principalId !== principalId || grant.incarnation !== change.previousIncarnation
+        || grant.providerSessionId !== previousProviderSessionId) {
+        throw new Error("session ownership changed during repair");
+      }
+      if (grant.provider !== provider) throw new Error("session provider changed");
+      if (!this.ownsProvider(principalId, machine, provider, previousProviderSessionId)) {
+        throw new Error("earlier provider conversation is not owned by principal");
+      }
+      // Another principal holds the new conversation through provider ownership
+      // or through a session grant that no read has claimed it for yet.
+      if (this.#db.prepare(`
+        SELECT 1 FROM provider_ownership
+        WHERE machine = ? AND provider = ? AND provider_session_id = ? AND principal_id != ?
+        UNION ALL
+        SELECT 1 FROM session_ownership
+        WHERE machine = ? AND provider = ? AND provider_session_id = ? AND principal_id != ?
+      `).get(
+        machine, provider, nextProviderSessionId, principalId,
+        machine, provider, nextProviderSessionId, principalId,
+      )) throw new Error("provider is already owned by another principal");
+      this.#db.prepare(`
+        UPDATE session_ownership
+        SET incarnation = ?, provider_session_id = ?, runtime_started_at = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE machine = ? AND session_id = ?
+      `).run(
+        change.nextIncarnation, nextProviderSessionId, normalizedRuntimeStartedAt(change.nextRuntimeStartedAt),
+        machine, sessionId,
+      );
+      this.#db.exec(checkOnly ? "ROLLBACK" : "COMMIT");
+    } catch (error) {
+      this.#db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
   claimProvider(
     principalId: string,
     machine: string,
