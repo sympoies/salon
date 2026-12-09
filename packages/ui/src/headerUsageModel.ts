@@ -408,18 +408,42 @@ export function headerUsageAccessibleLabel(providers: readonly ProviderUsage[], 
 // Presentation order for the full Usage page: Claude first, then Codex, then
 // any other provider — matching the header widget's Claude-first order (see
 // pickHeaderUsage). The reader payload's order is not guaranteed, so the page
-// imposes its own. A stable sort keeps multiple Codex accounts in the reader's
-// relative order within the Codex group. A Map (not a plain object) is used for
-// the lookup so a reader-supplied provider name like "toString" can't resolve to
-// an inherited member and poison the comparator with a non-number.
+// imposes its own. Inside a provider, accounts come by the weekly window's
+// reset timestamp, soonest first, so the account whose quota frees up next
+// reads first; accounts without a known weekly reset go last. The stable sort
+// keeps the reader's relative order for ties. A Map (not a plain object) is
+// used for the rank lookup so a reader-supplied provider name like "toString"
+// can't resolve to an inherited member and poison the comparator with a
+// non-number.
 const PROVIDER_ORDER = new Map<string, number>([
   ["claude", 0],
   ["codex", 1],
 ]);
 
+// The weekly window's reset timestamp in epoch seconds — the same value the
+// Weekly bar renders as "resets in …". Null when the provider reports no
+// weekly window or no known reset time; the 5h window never affects the order.
+function weeklyResetAt(provider: ProviderUsage): number | null {
+  const weekly = provider.windows.find((window) => window.key === "weekly");
+  const resetsAt = weekly?.resets_at;
+  return typeof resetsAt === "number" && Number.isFinite(resetsAt) ? resetsAt : null;
+}
+
 export function orderUsageProviders(providers: readonly ProviderUsage[]): ProviderUsage[] {
   const rank = (p: ProviderUsage): number => PROVIDER_ORDER.get(p.provider) ?? 2;
-  return [...providers].sort((a, b) => rank(a) - rank(b));
+  return [...providers].sort((a, b) => {
+    const byRank = rank(a) - rank(b);
+    if (byRank !== 0) {
+      return byRank;
+    }
+    const resetA = weeklyResetAt(a);
+    const resetB = weeklyResetAt(b);
+    if (resetA === null || resetB === null) {
+      // Unknown weekly resets sort last, in payload order.
+      return resetA === null && resetB === null ? 0 : resetA === null ? 1 : -1;
+    }
+    return resetA - resetB;
+  });
 }
 
 // Convert the reader's consumed percentage into the battery-style capacity the
