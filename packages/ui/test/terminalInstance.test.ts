@@ -146,6 +146,8 @@ type HarnessState = {
   protocolChecks: number;
   fallbackInputs: unknown[];
   sessionInputResponses: Array<{ ok: boolean; code?: string; error?: string }>;
+  holdSessionInput: boolean;
+  heldSessionInputs: Array<(response: { ok: boolean; code?: string; error?: string }) => void>;
   uploadedFiles: unknown[];
   uploadResponses: Array<{ ok: boolean; path?: string; error?: string; delayMs?: number }>;
   clipboardModelResponses: Array<{
@@ -315,6 +317,8 @@ function createHarnessState(): HarnessState {
     protocolChecks: 0,
     fallbackInputs: [],
     sessionInputResponses: [],
+    holdSessionInput: false,
+    heldSessionInputs: [],
     uploadedFiles: [],
     uploadResponses: [],
     clipboardModelResponses: [],
@@ -621,6 +625,9 @@ function terminalPaneHarnessPlugin(): Plugin {
           }
           export async function sendSessionInput(machine, id, body) {
             harness().fallbackInputs.push({ machine, id, body });
+            if (harness().holdSessionInput) {
+              return new Promise((resolve) => harness().heldSessionInputs.push(resolve));
+            }
             return harness().sessionInputResponses.shift() ?? { ok: true };
           }
           export async function uploadAttachment(machine, id, file) {
@@ -2978,6 +2985,19 @@ test("TerminalPane shows the quarantine notice for a rejection over the socket a
   await press(http, "Enter");
   assert.deepEqual(http.harness.fallbackInputs, [{ machine: "summit", id: "hs-1", body: { keys: ["enter"] } }]);
   assert.equal(alertText(http), AUTH_QUARANTINE_TERMINAL_TEXT);
+});
+
+test("TerminalPane ignores an HTTP quarantine rejection that resolves after an identity change", async () => {
+  const mounted = await mountTerminalPane({ agent: "claude", active: false, showKeyBar: true });
+  mounted.harness.holdSessionInput = true;
+  await press(mounted, "Enter");
+  assert.equal(mounted.harness.heldSessionInputs.length, 1);
+  await mounted.rerender({ id: "hs-2" });
+  await act(async () => {
+    mounted.harness.heldSessionInputs[0]!({ ok: false, code: "auth-quarantined", error: "quarantined" });
+    await flushAsync();
+  });
+  assert.equal(alertText(mounted), null);
 });
 
 test("TerminalPane clears the quarantine notice on release and on an identity change", async () => {
