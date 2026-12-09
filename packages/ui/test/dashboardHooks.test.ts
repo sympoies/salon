@@ -5,9 +5,10 @@ import { createElement, useState } from "react";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { Plugin } from "vite";
-import type { LayoutOrderResult } from "../src/api.ts";
+import type { LayoutOrderResult, UpdateSessionTitleResult } from "../src/api.ts";
 import type { SlotKey } from "../src/layout.ts";
-import type { Session } from "../src/types.ts";
+import type { Session, SessionsResponse } from "../src/types.ts";
+import type { SessionTitleState } from "@agent-console/shared/title";
 import { createUiSsrHarness } from "./support/ssr.ts";
 
 interface ApiMock {
@@ -16,6 +17,17 @@ interface ApiMock {
     order: readonly string[],
     options?: { readonly baseRevision?: number | null; readonly reason?: string; readonly keepalive?: boolean },
   ) => Promise<LayoutOrderResult>;
+  readonly listSessions?: (machines?: readonly string[]) => Promise<SessionsResponse>;
+  readonly updateSessionTitle?: (
+    machine: string,
+    id: string,
+    title: string | null,
+    signal?: AbortSignal,
+    expectedTitleRevision?: number,
+    expectedSessionIncarnation?: string,
+    expectedSessionTitle?: string | null,
+    titleState?: SessionTitleState | null,
+  ) => Promise<UpdateSessionTitleResult>;
 }
 
 declare global {
@@ -51,6 +63,8 @@ function mockApiPlugin(): Plugin {
         const mock = () => globalThis.__agentConsoleDashboardHooksApiMock ?? {};
         export const fetchLayoutOrder = (...args) => mock().fetchLayoutOrder(...args);
         export const putLayoutOrder = (...args) => mock().putLayoutOrder(...args);
+        export const listSessions = (...args) => mock().listSessions(...args);
+        export const updateSessionTitle = (...args) => mock().updateSessionTitle(...args);
       `;
     },
   };
@@ -250,4 +264,203 @@ test("useLayoutSync does not flush a pending reorder when reachability identity 
   });
 
   assert.deepEqual(puts, []);
+});
+
+test("useManualSessionTitle refuses a manual write with no PATCH once title revision support disappears", async () => {
+  const mounted = installDom();
+  cleanupStack.push(mounted.cleanup);
+  const ssr = createUiSsrHarness([mockApiPlugin()]);
+  cleanupStack.push(ssr.close);
+
+  const supported = makeSession({ title: "Upgraded title", title_revision: 4 });
+  let patchCalls = 0;
+  globalThis.__agentConsoleDashboardHooksApiMock = {
+    listSessions: async () => ({ ok: true, sessions: [], machines: [] }),
+    updateSessionTitle: async () => {
+      patchCalls += 1;
+      return { ok: true, titleRevision: 5 };
+    },
+  };
+  const { useManualSessionTitle } = await ssr.loadModule<
+    typeof import("../src/useManualSessionTitle.ts")
+  >("/src/useManualSessionTitle.ts");
+  let updateManualSessionTitle:
+    | ((session: Session, title: string | null) => Promise<{ ok: boolean; error?: string }>)
+    | null = null;
+  let setProbeSessions: ((sessions: Session[]) => void) | null = null;
+
+  function Probe() {
+    const [sessions, setSessions] = useState<Session[]>([supported]);
+    setProbeSessions = setSessions;
+    const hook = useManualSessionTitle({
+      applyLiveSessionList: () => undefined,
+      enabledMachinesRef: { current: ["summit"] },
+      liveRef: { current: true },
+      refresh: async () => undefined,
+      sessionsByKey: new Map(sessions.map((item) => [`${item.machine}/${item.id}`, item])),
+      setSessions,
+    });
+    updateManualSessionTitle = hook.updateManualSessionTitle;
+    return null;
+  }
+
+  await act(async () => {
+    mounted.root.render(createElement(Probe));
+  });
+  // The daemon rolls back: it no longer reports a title revision or incarnation.
+  const rolledBack = { ...supported, title_revision: undefined, session_incarnation: undefined };
+  await act(async () => {
+    setProbeSessions?.([rolledBack]);
+    await flushPromises();
+  });
+  let result: { ok: boolean; error?: string } | undefined;
+  await act(async () => {
+    result = await updateManualSessionTitle?.(rolledBack, "Unsafe old-daemon write");
+  });
+
+  assert.equal(result?.ok, false);
+  assert.match(result?.error ?? "", /revision support/);
+  assert.equal(patchCalls, 0);
+});
+
+test("useManualSessionTitle writes structured title state only when the daemon reports support", async () => {
+  const mounted = installDom();
+  cleanupStack.push(mounted.cleanup);
+  const ssr = createUiSsrHarness([mockApiPlugin()]);
+  cleanupStack.push(ssr.close);
+
+  const supported = makeSession({
+    id: "sup",
+    title: "Old title",
+    title_revision: 0,
+    title_state_supported: true,
+  });
+  const unsupported = makeSession({ id: "unsup", title: "Old title", title_revision: 0 });
+  const captured: Array<{ title: string | null; titleState: SessionTitleState | null | undefined }> = [];
+  globalThis.__agentConsoleDashboardHooksApiMock = {
+    listSessions: async () => ({ ok: true, sessions: [supported, unsupported], machines: [] }),
+    updateSessionTitle: async (
+      _machine,
+      _id,
+      title,
+      _signal,
+      _expectedTitleRevision,
+      _expectedSessionIncarnation,
+      _expectedSessionTitle,
+      titleState,
+    ) => {
+      captured.push({ title, titleState });
+      return { ok: true, titleRevision: 1 };
+    },
+  };
+  const { useManualSessionTitle } = await ssr.loadModule<
+    typeof import("../src/useManualSessionTitle.ts")
+  >("/src/useManualSessionTitle.ts");
+  let updateManualSessionTitle:
+    | ((session: Session, title: string | null) => Promise<{ ok: boolean; error?: string }>)
+    | null = null;
+
+  function Probe() {
+    const [sessions, setSessions] = useState<Session[]>([supported, unsupported]);
+    const hook = useManualSessionTitle({
+      applyLiveSessionList: () => undefined,
+      enabledMachinesRef: { current: ["summit"] },
+      liveRef: { current: true },
+      refresh: async () => undefined,
+      sessionsByKey: new Map(sessions.map((item) => [`${item.machine}/${item.id}`, item])),
+      setSessions,
+    });
+    updateManualSessionTitle = hook.updateManualSessionTitle;
+    return null;
+  }
+
+  await act(async () => {
+    mounted.root.render(createElement(Probe));
+  });
+  await act(async () => {
+    await updateManualSessionTitle?.(supported, "My title");
+    await updateManualSessionTitle?.(unsupported, "My title");
+  });
+
+  assert.equal(captured.length, 2);
+  assert.equal(captured[0]?.title, "My title");
+  assert.deepEqual(captured[0]?.titleState, {
+    topic: "My title",
+    topic_source: "user",
+    references: [],
+    activity: null,
+  });
+  assert.equal(captured[1]?.titleState, undefined);
+});
+
+test("useManualSessionTitle aborts a stalled manual PATCH after the timeout and releases the queue", async () => {
+  const timers = installFakeTimers();
+  cleanupStack.push(timers.cleanup);
+  const mounted = installDom();
+  cleanupStack.push(mounted.cleanup);
+  const ssr = createUiSsrHarness([mockApiPlugin()]);
+  cleanupStack.push(ssr.close);
+
+  const session = makeSession({ title: "Original title", title_revision: 0 });
+  let stalledSignal: AbortSignal | undefined;
+  let patchCalls = 0;
+  globalThis.__agentConsoleDashboardHooksApiMock = {
+    listSessions: async () => ({ ok: true, sessions: [session], machines: [] }),
+    updateSessionTitle: async (_machine, _id, _title, signal, expectedTitleRevision) => {
+      patchCalls += 1;
+      if (patchCalls === 1) {
+        stalledSignal = signal;
+        return new Promise<UpdateSessionTitleResult>(() => undefined);
+      }
+      return { ok: true, titleRevision: (expectedTitleRevision ?? 0) + 1 };
+    },
+  };
+  const { useManualSessionTitle } = await ssr.loadModule<
+    typeof import("../src/useManualSessionTitle.ts")
+  >("/src/useManualSessionTitle.ts");
+  let updateManualSessionTitle:
+    | ((session: Session, title: string | null) => Promise<{ ok: boolean; error?: string }>)
+    | null = null;
+
+  function Probe() {
+    const [sessions, setSessions] = useState<Session[]>([session]);
+    const hook = useManualSessionTitle({
+      applyLiveSessionList: () => undefined,
+      enabledMachinesRef: { current: ["summit"] },
+      liveRef: { current: true },
+      refresh: async () => undefined,
+      sessionsByKey: new Map(sessions.map((item) => [`${item.machine}/${item.id}`, item])),
+      setSessions,
+    });
+    updateManualSessionTitle = hook.updateManualSessionTitle;
+    return null;
+  }
+
+  await act(async () => {
+    mounted.root.render(createElement(Probe));
+  });
+  let firstResult: { ok: boolean; error?: string } | undefined;
+  await act(async () => {
+    const pending = updateManualSessionTitle?.(session, "First stalled title")
+      ?? Promise.resolve({ ok: false, error: "manual title hook not mounted" });
+    await flushPromises();
+    await flushPromises();
+    timers.advance(15_000);
+    firstResult = await pending;
+    await flushPromises();
+  });
+
+  assert.equal(patchCalls, 1);
+  assert.equal(stalledSignal?.aborted, true);
+  assert.equal(firstResult?.ok, false);
+  assert.match(firstResult?.error ?? "", /timed out/);
+
+  // The queue is released: a second rename is dispatched and succeeds.
+  let secondResult: { ok: boolean; error?: string } | undefined;
+  await act(async () => {
+    secondResult = await updateManualSessionTitle?.(session, "Second title");
+    await flushPromises();
+  });
+  assert.equal(patchCalls, 2);
+  assert.equal(secondResult?.ok, true);
 });

@@ -5648,6 +5648,107 @@ test("Dashboard surfaces an unsent staged prompt when no-id reconciliation fails
   assert.match(mounted.container.textContent ?? "", /initial prompt was not submitted/i);
 });
 
+test("Dashboard keeps the title editor open after a rejected rename and retries on the next submit", async () => {
+  const mounted = installDom();
+  cleanupStack.push(mounted.cleanup);
+  const ssr = createUiSsrHarness([dashboardApiMockPlugin(), terminalPaneMockPlugin()]);
+  cleanupStack.push(ssr.close);
+  const session = makeSession({
+    id: "rename-fail",
+    machine: "summit",
+    title: "Existing intent - Current action",
+    title_revision: 0,
+    created_at: "2026-07-08T00:00:00Z",
+  });
+  let titleUpdates = 0;
+  const firstRename = deferred<{ ok: false; error: string }>();
+  const retryRename = deferred<{ ok: false; error: string }>();
+  globalThis.__agentConsoleDashboardBehaviorApiMock = {
+    listSessions: async () => ({
+      ok: true,
+      sessions: [session],
+      machines: [{ name: "summit", ok: true }],
+    }),
+    updateSessionTitle: async () => {
+      titleUpdates += 1;
+      if (titleUpdates === 1) return firstRename.promise;
+      if (titleUpdates === 2) return retryRename.promise;
+      return { ok: true, titleRevision: 1 };
+    },
+  };
+  const { Dashboard } = await ssr.loadModule<typeof import("../src/Dashboard.tsx")>("/src/Dashboard.tsx");
+  await act(async () => {
+    mounted.root.render(createElement(Dashboard, {
+      active: true,
+      machines: ["summit"],
+      enabledMachines: ["summit"],
+      machineColors: {},
+      onDebug: () => {},
+      onUsage: () => {},
+      onSettings: () => {},
+    }));
+    await flushPromises();
+  });
+
+  const menuTrigger = mounted.container.querySelector<HTMLElement>("summary.slot-title");
+  assert.ok(menuTrigger);
+  await act(async () => {
+    menuTrigger.dispatchEvent(new mounted.window.MouseEvent("click", { bubbles: true, cancelable: true }));
+    await flushPromises();
+  });
+  await act(async () => {
+    findTextButton(mounted.container, "Rename title")
+      .dispatchEvent(new mounted.window.MouseEvent("click", { bubbles: true, cancelable: true }));
+    await flushPromises();
+  });
+  const input = mounted.container.querySelector<HTMLInputElement>(".slot-title-input");
+  assert.ok(input);
+  await act(async () => {
+    const valueSetter = Object.getOwnPropertyDescriptor(
+      mounted.window.HTMLInputElement.prototype,
+      "value",
+    )?.set;
+    assert.ok(valueSetter);
+    valueSetter.call(input, "Rejected rename");
+    input.dispatchEvent(new mounted.window.Event("input", { bubbles: true, cancelable: true }));
+    mounted.container.querySelector<HTMLFormElement>(".slot-title-form")
+      ?.dispatchEvent(new mounted.window.Event("submit", { bubbles: true, cancelable: true }));
+    await flushPromises();
+    await flushPromises();
+  });
+  // The first rename is in flight; it will be rejected below.
+  assert.equal(titleUpdates, 1);
+  await act(async () => {
+    firstRename.resolve({ ok: false, error: "title update was not confirmed" });
+    await flushPromises();
+    await flushPromises();
+  });
+  assert.equal(titleUpdates, 1);
+  // A rejected rename keeps the editor mounted so the user can correct and retry.
+  assert.ok(
+    mounted.container.querySelector(".slot-title-form"),
+    "a rejected rename should keep the title editor open",
+  );
+
+  // A second submit retries the rename from the same open editor.
+  await act(async () => {
+    mounted.container.querySelector<HTMLFormElement>(".slot-title-form")
+      ?.dispatchEvent(new mounted.window.Event("submit", { bubbles: true, cancelable: true }));
+    await flushPromises();
+    await flushPromises();
+  });
+  assert.equal(titleUpdates, 2);
+  await act(async () => {
+    retryRename.resolve({ ok: false, error: "title update was not confirmed" });
+    await flushPromises();
+    await flushPromises();
+  });
+  assert.ok(
+    mounted.container.querySelector(".slot-title-form"),
+    "a rejected retry should keep the title editor open",
+  );
+});
+
 test("Dashboard removes a producer-tombstoned card immediately and keeps cleanup pending maintenance-only", async () => {
   const mounted = installDom();
   cleanupStack.push(mounted.cleanup);

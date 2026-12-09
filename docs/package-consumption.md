@@ -1169,7 +1169,7 @@ PR/CI, package versions and compiled SDK scope; application/provider/container a
 separate.
 
 The entrypoint invokes `node scripts/release-core-sdk.ts` directly using Node 24 type stripping,
-with no tooling build step. The title summarizer adapter runs as `.ts` in the checkout and ships as
+with no tooling build step. The edge scripts run as `.ts` in the checkout and ship as
 compiled `.js` through the existing edge package build.
 
 Run the release entrypoint through the repository environment:
