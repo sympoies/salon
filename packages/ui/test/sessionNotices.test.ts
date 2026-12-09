@@ -155,6 +155,16 @@ test("voice messages stay ordinary human messages, plain or quoted (#243)", asyn
   }
 });
 
+test("a compaction without summary text is a plain notice with no expand control", async () => {
+  const fixture = JSON.parse((await import("node:fs")).readFileSync(new URL("../../shared/test/fixtures/history-row-classes-v1.json", import.meta.url), "utf8"));
+  const row = fixture.compactions.find((item: { name: string }) => item.name === "codex-no-summary").expected;
+  assert.equal(row.text, "");
+  const { container } = await mount(row.text, true, row.role, row.row_class);
+  assert.equal(Boolean(container.querySelector("details")), false);
+  assert.equal(Boolean(container.querySelector("summary")), false);
+  assert.match(container.querySelector(".session-notice")?.textContent ?? "", /Context compacted/);
+});
+
 test("classified compactions fold summaries and classified notices stay boxless", async () => {
   for (const provider of ["claude", "codex"]) {
     const fixture = JSON.parse((await import("node:fs")).readFileSync(new URL("../../shared/test/fixtures/history-row-classes-v1.json", import.meta.url), "utf8"));
