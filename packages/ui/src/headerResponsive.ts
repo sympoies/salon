@@ -65,13 +65,17 @@ export function updateHeaderCompaction(header: HTMLElement): HeaderCompactStage 
       return !rect.width || (rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1
         && (menuOpen || control.scrollWidth <= control.clientWidth + 1));
     });
-    // On the centered desktop row (761px and up) the filter field keeps its
-    // dropdown panel's width until stage 3, then shrinks before Usage is hidden.
-    // Narrow macOS windows keep the #915 row and its original fit rule.
+    // The stages follow the top bar priority order documented in styles.css (#957).
+    // The filter field is sized to its content, so the row's groups must also
+    // clear each other.
+    const boxes = [...controls].filter(control => control.getBoundingClientRect().width > 0);
+    const separate = boxes.every((a, i) => boxes.every((b, j) => {
+      if (j <= i || a.contains(b) || b.contains(a)) return true;
+      const ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect();
+      return Math.min(ra.right, rb.right) - Math.max(ra.left, rb.left) <= 1;
+    }));
+    if (!separate) return false;
     const centeredRow = window.matchMedia("(min-width: 761px)").matches;
-    const filter = header.querySelector<HTMLElement>(".session-filters-summary.is-compact-header .session-filter-trigger-row");
-    const panelWidth = parseFloat(window.getComputedStyle(header).getPropertyValue("--session-filter-panel-width"));
-    if (centeredRow && value < 3 && filter && panelWidth && filter.getBoundingClientRect().width < panelWidth - 1) return false;
     // Usage is centered on the row, so it must also clear every other control.
     const usage = header.querySelector<HTMLElement>(".header-usage")?.getBoundingClientRect();
     return inside && (!centeredRow || !usage?.width || [...controls].every(control => {

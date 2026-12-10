@@ -30,9 +30,10 @@ export async function headerFixture() {
   const layouts = renderComponent(LayoutPicker, { auto: true, mode: 6, displayedMode: 6, onToggleAuto() {}, onSelect() {} });
   const menu = renderComponent(HeaderMenu, { open: false, onOpenChange() {}, historyAvailable: true, onHistory() {}, onUsage() {}, onDebug() {}, onSettings() {}, onAutoLayout() {}, onNewSession() {} });
   return { close: harness.close,
-    markup(width: number, coarse = false, focused = false, chips = true, statusCounts = { working: 40, waiting: 50, attention: 10, unknown: 0, stopped: 20 }, hostOffline = "", androidDesktop = false) {
+    markup(width: number, coarse = false, focused = false, chips: boolean | "many" = true, statusCounts = { working: 40, waiting: 50, attention: 10, unknown: 0, stopped: 20 }, hostOffline = "", androidDesktop = false) {
       const nav = focused ? "" : renderComponent(SessionListNavigator, {
-        filters: chips ? { ...CLEAR_SESSION_FILTERS, repo: "a-long-repository-name" } : CLEAR_SESSION_FILTERS,
+        filters: chips === "many" ? { ...CLEAR_SESSION_FILTERS, hosts: ["fixture-a"], repo: "a-long-repository-name", statusGroup: "working" }
+          : chips ? { ...CLEAR_SESSION_FILTERS, repo: "a-long-repository-name" } : CLEAR_SESSION_FILTERS,
         machines: ["fixture-a", "fixture-b"], harnesses: [], resultCount: 120,
         statusCounts, countsAvailable: true,
         mobile: width <= 760 || (coarse && width <= 1024), page: 1, pageCount: 5, open: false,

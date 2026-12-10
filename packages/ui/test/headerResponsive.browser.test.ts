@@ -3,7 +3,8 @@ import { test } from "node:test";
 import { hasHeadlessChrome, measureUiMarkup } from "./support/browserLayout.ts";
 import { headerFixture, headerMeasure } from "./support/headerFixture.ts";
 
-// #957: the pager arrows stay at every stage; the layout group collapses to its icon first.
+// #957: the pager arrows stay at every stage; the layout group collapses to its icon first,
+// then Usage compacts and, from stage 3, moves into More.
 test("explicit compaction preserves layout access and the pager arrows, then shortens quota", async t => {
   if (!hasHeadlessChrome()) { t.skip("headless Chrome unavailable"); return; }
   const fixture = await headerFixture();
@@ -14,7 +15,7 @@ test("explicit compaction preserves layout access and the pager arrows, then sho
       assert.equal(m.inline, stage === 0 ? 6 : 0); assert.equal(m.picker, stage > 0);
       assert.equal(m.usageText, stage < 2 ? 4 : 0); assert.equal(m.arrows, 2);
       assert.equal(m.counts, 4); assert.ok(m.chip && m.newVisible);
-      assert.equal(m.usage, stage < 4);
+      assert.equal(m.usage, stage < 3);
     });
   } finally { await fixture.close(); }
 });
