@@ -1033,6 +1033,7 @@ export function SessionSlot({
               id={s.id}
               sessionIncarnation={s.session_incarnation}
               agent={s.agent}
+              terminalInput={s.terminal_input}
               active={contentActive}
               authQuarantined={isAuthQuarantined(s)}
               autoFocus={focused || gridFocusTarget || cmdFocusTarget}

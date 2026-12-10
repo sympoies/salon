@@ -30,6 +30,8 @@ import type {
 } from "@agent-console/shared/api";
 import {
   ACCOUNT_PROVIDER_LABELS,
+  isAgentProvider,
+  isResumeProvider,
   ACCOUNT_SWITCH_TIMEOUT_MS,
   SESSION_LIST_REVISION_HEADER,
   CLAUDE_LIMIT_RESET_OUTCOMES,
@@ -580,9 +582,7 @@ function normalizeHistorySession(value: unknown, machine: string): HistorySessio
   const raw = value as Record<string, unknown>;
   const id = boundedString(raw.id, 80);
   const providerSessionId = boundedString(raw.provider_session_id, 256);
-  const provider = raw.provider === "codex" || raw.provider === "claude"
-    ? raw.provider
-    : undefined;
+  const provider = isAgentProvider(raw.provider) ? raw.provider : undefined;
   const cwd = boundedString(raw.cwd, 4096);
   const createdAt = boundedString(raw.created_at, 64);
   const updatedAt = boundedString(raw.updated_at, 64);
@@ -615,7 +615,7 @@ function normalizeHistorySession(value: unknown, machine: string): HistorySessio
     updated_at: updatedAt,
     ...(boundedString(raw.archived_at, 64) ? { archived_at: raw.archived_at as string } : {}),
     ...(boundedString(raw.starred_at, 64) ? { starred_at: raw.starred_at as string } : {}),
-    resumable: raw.resumable === true,
+    resumable: isResumeProvider(provider) && raw.resumable === true,
     ...(dispatchedBy ? { dispatched_by: dispatchedBy } : {}),
     ...(coordinatorTree ? { coordinator_tree: coordinatorTree } : {}),
   };
@@ -1516,7 +1516,10 @@ export async function sendSessionInput(
   return response.status >= 500 ? { ...coded, outcomeUnknown: true } : coded;
 }
 
-export type SubmitSessionPromptBody = { readonly text: string; readonly expected_session_incarnation?: string };
+export type SubmitSessionPromptBody = { readonly text: string } & (
+  | { readonly expected_session_incarnation?: undefined; readonly require_idle?: never }
+  | { readonly expected_session_incarnation: string; readonly require_idle?: boolean }
+);
 
 export interface SubmitSessionPromptResult extends SendSessionInputResult {
   /** Delivered behind the session's running turn; it runs when that turn ends. */
@@ -1538,14 +1541,16 @@ async function submitSessionPromptRequest(
     signal,
   );
   const result = resultOf(response);
+  const code = (response.body as { error?: { code?: unknown } } | undefined)?.error?.code;
   if (response.status === 409 && expectedSessionIncarnation !== undefined
-    && (response.body as { error?: { code?: unknown } } | undefined)?.error?.code === "structured-prompt-unavailable") {
+    && body.require_idle !== true && code === "structured-prompt-unavailable") {
     return { ok: false, code: "structured-prompt-unavailable", error: STRUCTURED_PROMPT_UNAVAILABLE_MESSAGE };
   }
   if (response.status < 200 || response.status >= 300) {
+    const refusal = body.require_idle === true && typeof code === "string" ? { ...result, code } : result;
     return response.status >= 500 && response.status !== 501
-      ? { ...result, outcomeUnknown: true }
-      : result;
+      ? { ...refusal, outcomeUnknown: true }
+      : refusal;
   }
   if (!result.ok && !response.malformed) {
     return result;
@@ -1580,6 +1585,21 @@ export async function submitSessionPrompt(
     notePromptDelivery(machine, id, body.expected_session_incarnation, {ok: false, outcomeUnknown: true});
     throw error;
   }
+}
+
+/** Guarded replies always carry the runtime fence and require idle at the daemon. */
+export function submitGuardedSessionPrompt(
+  machine: string, id: string, body: SubmitSessionPromptBody, signal?: AbortSignal,
+): Promise<SubmitSessionPromptResult> {
+  const incarnation = body.expected_session_incarnation;
+  if (!incarnation?.trim()) {
+    return Promise.resolve({ ok: false, error: "This session cannot confirm a safe reply target." });
+  }
+  return submitSessionPrompt(machine, id, {
+    text: body.text,
+    expected_session_incarnation: incarnation,
+    require_idle: true,
+  }, signal);
 }
 
 export async function lookupSessionPromptReceipt(machine: string, id: string, requestId: string, incarnation: string): Promise<ApiResult & {readonly receipt?: PromptReceipt; readonly notFound?: boolean}> {

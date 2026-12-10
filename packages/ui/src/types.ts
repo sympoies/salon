@@ -1,5 +1,5 @@
 import type {
-  ResumeProvider,
+  AgentProvider,
   AutoResumeStatus,
   ClaudeAccountStatus,
   CodexAccountStatus,
@@ -62,6 +62,8 @@ export interface Session {
   readonly managed_resume_command_available?: boolean;
   readonly repo_name?: string | null;
   readonly provider_resume?: ProviderResume | null;
+  readonly terminal?: "attachable";
+  readonly terminal_input?: "read_only";
   readonly attach_command?: string | null;
   readonly ssh_attach_command?: string | null;
   readonly created_at?: string;
@@ -146,7 +148,7 @@ export interface SessionsResponse {
 export interface HistorySession {
   readonly id: string;
   readonly machine: string;
-  readonly provider: ResumeProvider;
+  readonly provider: AgentProvider;
   readonly provider_session_id: string;
   readonly agent_profile?: string;
   readonly title?: string | null;

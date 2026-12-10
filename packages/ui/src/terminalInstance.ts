@@ -112,6 +112,7 @@ interface CapturedTerminalSelection {
 }
 
 interface TerminalInstanceDeps {
+  readonly readOnly?: boolean;
   readonly machine: string;
   readonly id: string;
   readonly agent?: string;
@@ -230,6 +231,7 @@ export function createTerminalInstance(hostEl: HTMLDivElement, deps: TerminalIns
     const initialAppearance = terminalAppearanceFor(themeController.getState().resolved);
     const term = new Terminal({
       convertEol: false,
+      disableStdin: deps.readOnly === true,
       cursorBlink: true,
       cursorStyle: "underline",
       cursorInactiveStyle: "underline",
@@ -321,7 +323,12 @@ export function createTerminalInstance(hostEl: HTMLDivElement, deps: TerminalIns
     const helperTextarea = term.element?.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea");
     // xterm 6 sets its default label during open(); keep our name on the
     // helper textarea itself so native WebView accessibility can expose it.
-    helperTextarea?.setAttribute("aria-label", "Terminal input");
+    helperTextarea?.setAttribute("aria-label", deps.readOnly ? "Read-only terminal" : "Terminal input");
+    if (deps.readOnly && helperTextarea) {
+      helperTextarea.readOnly = true;
+      helperTextarea.inputMode = "none";
+      helperTextarea.tabIndex = -1;
+    }
     const compositionGuard = createTerminalCompositionGuard(helperTextarea);
     deps.compositionGuardRef.current = compositionGuard;
     const onPromptFocus = () => {
@@ -748,11 +755,11 @@ export function createTerminalInstance(hostEl: HTMLDivElement, deps: TerminalIns
     } catch {
       /* container not measured yet */
     }
-    if (deps.autoFocusRef.current && !shouldGateTerminalFocus(hasCoarsePrimaryPointer())) {
+    if (!deps.readOnly && deps.autoFocusRef.current && !shouldGateTerminalFocus(hasCoarsePrimaryPointer())) {
       term.focus();
     }
     if (
-      deps.focusRequestTokenRef.current !== 0 &&
+      !deps.readOnly && deps.focusRequestTokenRef.current !== 0 &&
       deps.handledFocusRequestTokenRef.current !== deps.focusRequestTokenRef.current
     ) {
       deps.handledFocusRequestTokenRef.current = deps.focusRequestTokenRef.current;
@@ -898,6 +905,7 @@ export function createTerminalInstance(hostEl: HTMLDivElement, deps: TerminalIns
     window.addEventListener("online", wakeDisconnectedTransport);
 
     const dataSub = term.onData((data) => {
+      if (deps.readOnly) return;
       if (deps.terminalPasteInputRef.current) {
         deps.sendTextFrame(data);
         return;

@@ -32,6 +32,7 @@ import {
   setSessionAutoResume,
   switchSessionAccount,
   reverifySessionAccount,
+  submitGuardedSessionPrompt,
   submitSessionPrompt,
 } from "./api.ts";
 import { recordDebugEvent } from "./debugLog.ts";
@@ -85,7 +86,7 @@ import {
   type SlotKey,
 } from "./layout.ts";
 import type { CreateBody, DashboardSession, Session, SessionsResponse } from "./types.ts";
-import { ACCOUNT_PROVIDER_LABELS, type AgentLaunchProfileSummary } from "@agent-console/shared/api";
+import { ACCOUNT_PROVIDER_LABELS, isGuardedReplyProvider, type AgentLaunchProfileSummary } from "@agent-console/shared/api";
 import type { MaintenanceAction, MaintenanceOperation } from "@agent-console/shared/maintenance";
 import { AsyncButton } from "./AsyncButton.tsx";
 import { BrandMark, BrandTitle } from "./BrandTitle.tsx";
@@ -718,6 +719,7 @@ export function Dashboard({
     readonly machine: string;
     readonly id: string;
     readonly sessionIncarnation: string;
+    readonly agent: string;
     readonly title: string;
     readonly token: number;
   } | null>(null);
@@ -1858,6 +1860,8 @@ export function Dashboard({
       pendingCreatedFocusFulfilledRef.current = false;
       const targetSlot = pendingSlot;
       setPendingSlot(null);
+      const submitInitialPrompt = isGuardedReplyProvider(r.session?.agent ?? createBody.agent)
+        ? submitGuardedSessionPrompt : submitSessionPrompt;
       const initializationResult = await initializeCreatedSession({
         machine,
         createdId: r.id,
@@ -1881,7 +1885,7 @@ export function Dashboard({
           : defaultAutoResumeInitialization,
         submitSessionPrompt: (targetMachine, id, promptBody) => requestWithCreateLifecycleDeadline(
           "Structured initial prompt submission",
-          (signal) => submitSessionPrompt(targetMachine, id, promptBody, signal),
+          (signal) => submitInitialPrompt(targetMachine, id, promptBody, signal),
         ),
       });
       // Keep the modal above every terminal until auto-resume and the staged
@@ -2591,6 +2595,7 @@ export function Dashboard({
       machine: session.machine,
       id: session.id,
       sessionIncarnation: session.session_incarnation,
+      agent: session.agent,
       title: session.title?.trim() || `${session.agent} session`,
       token: nextVoiceOpenRequestTokenRef.current,
     });
@@ -3289,6 +3294,7 @@ export function Dashboard({
           machine={voiceOpenRequest.machine}
           id={voiceOpenRequest.id}
           sessionIncarnation={voiceOpenRequest.sessionIncarnation}
+          agent={voiceOpenRequest.agent}
           targetLabel={voiceOpenRequest.title}
           onBeforeOpen={() => {
             if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
