@@ -126,7 +126,8 @@ test("Thinking blocks setting decides row states and collapsed rows preview with
       assert.equal(browser.status, 0, browser.error?.message ?? browser.stderr);
       const json = browser.stdout.match(/<pre id="result"[^>]*>(.+?)<\/pre>/s)?.[1];
       assert.ok(json, "browser publishes acceptance measurements");
-      const result = JSON.parse(json.replaceAll("&quot;", '"').replaceAll("&amp;", "&").replaceAll("&lt;", "<").replaceAll("&gt;", ">"));
+      const entities: Record<string, string> = { quot: '"', lt: "<", gt: ">", amp: "&" };
+      const result = JSON.parse(json.replace(/&(quot|lt|gt|amp);/g, (match, entity: string) => entities[entity] ?? match));
       if (evidence) writeFileSync(join(evidence, `${name}.json`), JSON.stringify(result, null, 2));
       await t.test(name, () => {
         assert.equal(result.error, undefined);
