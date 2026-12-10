@@ -117,7 +117,7 @@ test("session notices render Markdown bodies that stay selectable and wrap at ph
           links:[...body.querySelectorAll('a')].map(a=>a.getAttribute('href')),images:body.querySelectorAll('img').length,
           bodyOverflow:body.scrollWidth>body.clientWidth,
           lineHeight:parseFloat(bodyStyle?.lineHeight),
-          rowLeft:r.left,rowRight:r.right,
+          cardLeft:notice.getBoundingClientRect().left,cardRight:notice.getBoundingClientRect().right,
           bodyLeft:br&&br.left+parseFloat(bodyStyle.paddingLeft),bodyRight:br&&br.right-parseFloat(bodyStyle.paddingRight),
           footerLeft:fr&&fr.left+parseFloat(fs.paddingLeft),footerRight:fr&&fr.right-parseFloat(fs.paddingRight),
           copyButton:!!row.querySelector('.session-notice button'),bodySelect:bodyStyle?.userSelect,
@@ -151,9 +151,9 @@ test("session notices render Markdown bodies that stay selectable and wrap at ph
       assert.ok(measured.text.includes(long));
       assert.equal(measured.bodyOverflow,false,'a long unbroken token wraps inside the body');
       assert.equal(measured.bodyAlign,'left');
-      assert.ok(measured.bodyLeft>measured.rowLeft,'body content is inset from the left edge');
-      assert.ok(measured.bodyRight<measured.rowRight,'body content is inset from the right edge');
-      assert.ok(Math.abs((measured.bodyLeft-measured.rowLeft)-(measured.rowRight-measured.bodyRight))<1,'body inset is symmetric');
+      assert.ok(measured.bodyLeft>measured.cardLeft,'body content is inset from the left edge');
+      assert.ok(measured.bodyRight<measured.cardRight,'body content is inset from the right edge');
+      assert.ok(Math.abs((measured.bodyLeft-measured.cardLeft)-(measured.cardRight-measured.bodyRight))<1,'body inset is symmetric');
       assert.ok(Math.abs(measured.footerLeft-measured.bodyLeft)<1,'footer shares the body left inset');
       assert.ok(Math.abs(measured.footerRight-measured.bodyRight)<1,'footer shares the body right inset');
       assert.equal(measured.copyButton,true,'the notice has an expander');
