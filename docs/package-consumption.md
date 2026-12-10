@@ -108,7 +108,7 @@ The [source manifest](core-source-manifest.json) records baseline hashes and fin
 retained local adaptations across package metadata, owner command entrypoints, and existing
 license/comment/EOF adjustments. It records implementation input/final hashes for the image-toolbar
 files and preserves the original reviewed snapshot and completed downstream distribution-test
-transfer. The three package metadata adaptation hashes reflect the final 0.1.131 versions.
+transfer. The three package metadata adaptation hashes reflect the final 0.1.132 versions.
 The manifest also retains the upstream hashes and historical/input identities.
 
 No upstream Git history, private composition or environment files are imported.
@@ -214,7 +214,41 @@ continues to expire after ten minutes, as do windows without the opt-in.
 ## Publish and consume the public SDK
 
 Publication is reserved for the authorized publisher after designated review and merge. The
-checked-in SDK version is `0.1.131`. The publisher creates a GitHub prerelease with `latest=false`.
+checked-in SDK version is `0.1.132`. The publisher creates a GitHub prerelease with `latest=false`.
+
+### Changes in SDK 0.1.132
+
+Agy conversations use the normal conversation view (pull #956). History and
+activity, including mailbox wake notices, load through the existing history
+pages. Agy replies, dictation and initial prompts go straight to the fenced
+`/prompt/v2` route with the current session incarnation and
+`require_idle: true`; Codex and Claude replies still use the shared outbox.
+
+An Agy reply draft is kept after a refusal or an uncertain delivery, and an old draft
+cannot be sent to a replacement runtime. When the daemon marks input read-only,
+terminal output, selection and copy remain, and the special keys, input and
+attachment controls are hidden. The edge attachment route refuses an Agy
+upload before it forwards any file bytes.
+
+Settings → Conversation gains a **Thinking blocks** choice (pull #961).
+**Expanded** opens every reasoning block, the default **Collapse long** folds a
+block longer than 300 characters, and **Collapsed** folds every block. The
+choice is stored on the device under `ac.thinkingBlocks`. A collapsed Thinking
+row shows a one-line preview of the reasoning, truncated to the available
+width, and each row still toggles on its own.
+
+A collapsed mailbox row shows a themed preview on hover or keyboard focus in
+place of the native browser tooltip (pull #965). The preview appears only for
+hover-capable pointers and keyboard focus, not on touch or on an expanded row,
+and the row's accessible label is unchanged.
+
+Two layout fixes:
+
+- On coarse pointers, a collapsed session notice row is one text line tall
+  again, so consecutive collapsed notices no longer leave a blank line between
+  them. The toggle keeps its full touch hit area (pull #969, closes #967).
+- The Thinking row label uses the same font size as tool rows; expanded
+  reasoning text keeps the message size (pull #970, closes #968).
 
 ### Changes in SDK 0.1.131
 
