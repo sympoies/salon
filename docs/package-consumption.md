@@ -108,7 +108,7 @@ The [source manifest](core-source-manifest.json) records baseline hashes and fin
 retained local adaptations across package metadata, owner command entrypoints, and existing
 license/comment/EOF adjustments. It records implementation input/final hashes for the image-toolbar
 files and preserves the original reviewed snapshot and completed downstream distribution-test
-transfer. The three package metadata adaptation hashes reflect the final 0.1.130 versions.
+transfer. The three package metadata adaptation hashes reflect the final 0.1.131 versions.
 The manifest also retains the upstream hashes and historical/input identities.
 
 No upstream Git history, private composition or environment files are imported.
@@ -214,7 +214,29 @@ continues to expire after ten minutes, as do windows without the opt-in.
 ## Publish and consume the public SDK
 
 Publication is reserved for the authorized publisher after designated review and merge. The
-checked-in SDK version is `0.1.130`. The publisher creates a GitHub prerelease with `latest=false`.
+checked-in SDK version is `0.1.131`. The publisher creates a GitHub prerelease with `latest=false`.
+
+### Changes in SDK 0.1.131
+
+A reply whose delivery could not be confirmed now resolves in one press
+(pull #953, closes #951). In `GET .../outbox-blockers` an unconfirmed attempt
+appears in both `blockers` and `retirements` under one `id`, and a retirement
+carries `intent_id` only for the sender's own attempt. One
+`DELETE .../outbox-blockers/:id` now also works on a still-blocking attempt: it
+continues the queue and removes the saved text in one transaction. The new
+`PUT .../outbox-blockers/:id` records the reply as submitted and keeps it in
+history, with the same guard as `DELETE`.
+
+The UI shows one **Mark as sent**
+action in place of **Continue queue** and **Retire attempt**, and sends the
+`PUT` by itself when the transcript shows the sender's own reply. Nothing is
+resent. Only the sender or the session owner can mark another sender's
+attempt; a viewer who may only release it keeps **Continue queue**. The
+30-second grace for a pending receipt and the two-minute automatic release are
+unchanged.
+
+Test-only change: two timing-dependent waits in the edge succession-stop tests
+are now deterministic (pull #950, closes #887).
 
 ### Changes in SDK 0.1.130
 
