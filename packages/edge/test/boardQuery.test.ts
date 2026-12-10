@@ -758,6 +758,29 @@ test("console and relay board root filtering do equal scope work for hidden and 
   }
 });
 
+test("a globalRead reader gets root's board scope across machines without owning the records", () => {
+  const store = new BoardStore(":memory:");
+  const access = new AccessStore(":memory:");
+  try {
+    for (const machine of ["host-a", "host-b"]) {
+      store.applySnapshot(machine, ["own", "foreign"].map(id => row(machine, id)), true, NOW);
+      for (const id of ["own", "foreign"]) access.claimSession({ principalId: id === "own" ? "reader" : "owner", machine, sessionId: id, incarnation: `${id}-inc` });
+    }
+    const config = makeEdgeConfig({ multiUser: true,
+      machines: ["host-a", "host-b"].map(name => ({ name, url: "http://127.0.0.1:9", token: `${name}-token` })),
+      principals: [
+        { id: "reader", token: "reader-token", machines: ["host-a"], permissions: [] },
+        { id: "observer", token: "observer-token", machines: ["host-a"], permissions: [], globalRead: true },
+      ],
+    });
+    const board = { store, retention: "3d", now: () => NOW } as BoardService;
+    const read = (index: number) => boardViewForRequest(board, config, access, config.principals![index]!, new URLSearchParams(), [], false)
+      .records.map(record => `${record.machine}/${record.session_id}`).sort();
+    assert.deepEqual(read(0), ["host-a/own"]);
+    assert.deepEqual(read(1), ["host-a/foreign", "host-a/own", "host-b/foreign", "host-b/own"]);
+  } finally { store.close(); access.close(); }
+});
+
 test("root candidate scope preserves owner, cross-owner viewer, and restricted results", () => {
   const store = new BoardStore(":memory:");
   const access = new AccessStore(":memory:");
