@@ -108,7 +108,7 @@ The [source manifest](core-source-manifest.json) records baseline hashes and fin
 retained local adaptations across package metadata, owner command entrypoints, and existing
 license/comment/EOF adjustments. It records implementation input/final hashes for the image-toolbar
 files and preserves the original reviewed snapshot and completed downstream distribution-test
-transfer. The three package metadata adaptation hashes reflect the final 0.1.132 versions.
+transfer. The three package metadata adaptation hashes reflect the final 0.1.133 versions.
 The manifest also retains the upstream hashes and historical/input identities.
 
 No upstream Git history, private composition or environment files are imported.
@@ -214,7 +214,18 @@ continues to expire after ten minutes, as do windows without the opt-in.
 ## Publish and consume the public SDK
 
 Publication is reserved for the authorized publisher after designated review and merge. The
-checked-in SDK version is `0.1.132`. The publisher creates a GitHub prerelease with `latest=false`.
+checked-in SDK version is `0.1.133`. The publisher creates a GitHub prerelease with `latest=false`.
+
+### Changes in SDK 0.1.133
+
+A non-root principal in `AGENT_CONSOLE_PRINCIPALS` may set the optional
+`globalRead: true` flag for a read-only global view (pull #973, closes #971).
+Session and machine lists, the activity and resource event streams, history,
+usage and the board read the same way they do for root, and history for a
+session the principal does not own uses the stripped view. Write, control and
+terminal routes are unchanged and stay limited to the principal's own sessions
+and machines. The root principal cannot configure the flag, and a non-boolean
+value fails startup.
 
 ### Changes in SDK 0.1.132
 
