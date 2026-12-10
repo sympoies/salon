@@ -55,6 +55,8 @@ for (const width of [320, 360, 412, 480, 600, 700, 760, 761, 800, 900, 1024, 128
         assert.deepEqual(m.outside, [], `every component stays inside the header: ${detail}`);
         if (grid) assert.ok(m.sizes.layout || m.sizes.auto, `the layout control stays visible: ${detail}`);
         assert.deepEqual(m.missing, [], `the logo, New session and More stay visible: ${detail}`);
+        // #957: the list pager keeps previous and next at every width, beside its page number.
+        if (!focused) assert.ok(m.sizes.pager, `the pager arrows stay visible: ${detail}`);
         assert.equal(new Set(Object.values(m.sizes)).size, 1, `header buttons share one size: ${detail}`);
       } finally { await fixture.close(); }
     });

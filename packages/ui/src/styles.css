@@ -7739,18 +7739,19 @@ textarea {
  :where(:root:not([data-phone-header="true"])) .workspace-head:not([data-header-compact="0"]) .layout-picker-inline { display:none; }
  :where(:root:not([data-phone-header="true"])) .workspace-head:not([data-header-compact="0"]) .layout-picker-trigger { display:inline-flex; }
  :where(:root:not([data-phone-header="true"])) .workspace-head:is([data-header-compact="2"],[data-header-compact="3"],[data-header-compact="4"],[data-header-compact="5"]) :is(.hu-name,.hu-reset,.hu-win-label) { display:none; }
- :where(:root:not([data-phone-header="true"])) .workspace-head:is([data-header-compact="3"],[data-header-compact="4"],[data-header-compact="5"]) .session-list-page-button { display:none; }
  /* On the narrowest row, full quota data remains in More > Usage. */
  :where(:root:not([data-phone-header="true"])) .workspace-head:is([data-header-compact="4"],[data-header-compact="5"]) > .header-usage { display:none; }
  :where(:root:not([data-phone-header="true"])) .workspace-head[data-header-compact="5"] .brand-title { display:none; }
- :where(:root:not([data-phone-header="true"])) .workspace-head:is([data-header-compact="3"],[data-header-compact="4"]) .session-filters-summary.is-compact-header .session-filter-trigger-row { min-width:160px; }
+ /* The pager arrows outrank the filter width (#957): from stage 3 the field drops its placeholder and shrinks; with Usage gone at stage 4 it widens again. */
+ :where(:root:not([data-phone-header="true"])) .workspace-head[data-header-compact="4"] .session-filters-summary.is-compact-header .session-filter-trigger-row { min-width:160px; }
  :where(:root:not([data-phone-header="true"])) .workspace-head[data-header-compact="5"] { gap:2px; }
- :where(:root:not([data-phone-header="true"])) .workspace-head[data-header-compact="5"] .session-filter-placeholder { display:none; }
+ :where(:root:not([data-phone-header="true"])) .workspace-head:is([data-header-compact="3"],[data-header-compact="4"],[data-header-compact="5"]) .session-filter-placeholder { display:none; }
  :where(:root:not([data-phone-header="true"])) .workspace-head[data-header-compact="5"] .session-status-count { padding-inline:0; gap:1px; }
  :where(:root:not([data-phone-header="true"])) .workspace-head[data-header-compact="5"] .session-status-count .card-status-icon { width:6px; height:6px; }
  :where(:root:not([data-phone-header="true"])) .workspace-head[data-header-compact="5"] .session-filters-summary.is-compact-header .session-filter-trigger-row { min-width:56px; }
  :where(:root:not([data-phone-header="true"])) .workspace-head[data-header-compact="5"] .session-filter-search-open { min-width:22px; padding:0 2px; }
  :where(:root:not([data-phone-header="true"])) .workspace-head[data-header-compact="5"] .layout-picker-trigger { width:28px; min-width:28px; }
+ :where(:root:not([data-phone-header="true"])) .workspace-head[data-header-compact="5"] .session-list-page-button { width:28px; min-width:28px; }
  :where(:root:not([data-phone-header="true"])) .workspace-head[data-header-compact="5"] .dash-create-actions .header-menu-trigger, :where(:root:not([data-phone-header="true"])) .workspace-head[data-header-compact="5"] .dash-create-actions .dashboard-new-session { width:28px; min-width:28px; }
  :where(:root:not([data-phone-header="true"])) .workspace-head[data-header-compact="5"] .session-list-page-label { font-size:var(--text-xs); padding:0; min-width:26px; }
  :where(:root:not([data-phone-header="true"])) .workspace-head[data-header-compact="5"] .layout-picker > .is-auto { display:none; }
@@ -7792,7 +7793,6 @@ textarea {
  :where(:root[data-mac-titlebar="true"]) .workspace-head:not([data-header-compact="0"]) .layout-picker-inline { display:none; }
  :where(:root[data-mac-titlebar="true"]) .workspace-head:not([data-header-compact="0"]) .layout-picker-trigger { display:inline-flex; }
  :where(:root[data-mac-titlebar="true"]) .workspace-head:is([data-header-compact="2"],[data-header-compact="3"],[data-header-compact="4"],[data-header-compact="5"]) :is(.hu-name,.hu-reset,.hu-win-label) { display:none; }
- :where(:root[data-mac-titlebar="true"]) .workspace-head:is([data-header-compact="3"],[data-header-compact="4"],[data-header-compact="5"]) .session-list-page-button { display:none; }
  /* On the narrowest row, full quota data remains in More > Usage. */
  :where(:root[data-mac-titlebar="true"]) .workspace-head:is([data-header-compact="4"],[data-header-compact="5"]) > .header-usage { display:none; }
  :where(:root[data-mac-titlebar="true"]) .workspace-head[data-header-compact="5"] .brand-title, :where(:root[data-mac-titlebar="true"]) .workspace-head.has-native-counts .brand-title { display:none; }
@@ -7800,9 +7800,13 @@ textarea {
  :where(:root[data-mac-titlebar="true"]) .workspace-head[data-header-compact="5"] .session-filter-placeholder { display:none; }
  :where(:root[data-mac-titlebar="true"]) .workspace-head[data-header-compact="5"] .session-status-count { padding-inline:0; gap:1px; }
  :where(:root[data-mac-titlebar="true"]) .workspace-head[data-header-compact="5"] .session-status-count .card-status-icon { width:6px; height:6px; }
- :where(:root[data-mac-titlebar="true"]) .workspace-head[data-header-compact="5"] .session-filters-summary.is-compact-header .session-filter-trigger-row { min-width:56px; }
+ /* The pager arrows stay (#957): the filter field shrinks to its search icon first and,
+    below the app's 390px minimum window, the layout trigger goes (that width lays out one column). */
+ :where(:root[data-mac-titlebar="true"]) .workspace-head[data-header-compact="5"] .session-filters-summary.is-compact-header .session-filter-trigger-row { min-width:28px; }
+ @media (max-width: 340px) { :where(:root[data-mac-titlebar="true"]) .workspace-head[data-header-compact="5"] .layout-picker { display:none; } }
  :where(:root[data-mac-titlebar="true"]) .workspace-head[data-header-compact="5"] .session-filter-search-open { min-width:22px; padding:0 2px; }
  :where(:root[data-mac-titlebar="true"]) .workspace-head[data-header-compact="5"] .layout-picker-trigger { width:28px; min-width:28px; }
+ :where(:root[data-mac-titlebar="true"]) .workspace-head[data-header-compact="5"] .session-list-page-button { width:28px; min-width:28px; }
  :where(:root[data-mac-titlebar="true"]) .workspace-head[data-header-compact="5"] .dash-create-actions .header-menu-trigger,
  :where(:root[data-mac-titlebar="true"]) .workspace-head[data-header-compact="5"] .dash-create-actions .dashboard-new-session { width:28px; min-width:28px; }
  :where(:root[data-mac-titlebar="true"]) .workspace-head[data-header-compact="5"] .session-list-page-label { font-size:var(--text-xs); padding:0; min-width:26px; }
