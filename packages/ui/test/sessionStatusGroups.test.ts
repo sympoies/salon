@@ -19,6 +19,9 @@ test("turn phases map to Working, Waiting, Attention, State unknown, and Stop (#
   assert.equal(classifySessionStatus({ runtimeStatus: "running", turnPhase: "needs_input" }), "attention",
     "a pending input request needs the human");
   assert.equal(classifySessionStatus({ runtimeStatus: "running", turnPhase: "starting" }), "attention");
+  assert.equal(classifySessionStatus({ runtimeStatus: "running", turnPhase: "unresponsive" }), "attention",
+    "a pane that stopped responding needs the human (#975)");
+  assert.equal(classifySessionStatus({ runtimeStatus: "stopped", turnPhase: "unresponsive" }), "stopped");
   assert.equal(classifySessionStatus({ runtimeStatus: "running", turnPhase: "unknown" }), "unknown",
     "an unobservable state is not an attention request");
   assert.equal(classifySessionStatus({ runtimeStatus: "running", turnPhase: "future-phase" }), "unknown");
@@ -48,8 +51,9 @@ test("status counts keep each of the five groups separate", () => {
     { runtimeStatus: "running", turnPhase: "waiting", lastTurnOutcome: "failed" },
     { runtimeStatus: "running", turnPhase: "starting" },
     { runtimeStatus: "running", turnPhase: "needs_input" },
+    { runtimeStatus: "running", turnPhase: "unresponsive" },
     { runtimeStatus: "running", turnPhase: "unknown" },
     { runtimeStatus: "stopped" },
   ], record => record);
-  assert.deepEqual(counts, { working: 1, waiting: 1, attention: 3, unknown: 1, stopped: 1 });
+  assert.deepEqual(counts, { working: 1, waiting: 1, attention: 4, unknown: 1, stopped: 1 });
 });

@@ -399,7 +399,7 @@ test("completed activity uses a bounded halo while non-success outcomes remain w
     assert.equal(waiting.primaryText, outcome === "failed" ? "Failed 5m" : "Waiting 5m", outcome);
     assert.equal(waiting.ripple, false, outcome);
   }
-  for (const [kind, label] of [["authentication", "Failed (sign-in required) 5m"], ["provider_capacity", "Failed (provider at capacity) 5m"]] as const) {
+  for (const [kind, label] of [["authentication", "Failed (sign-in required) 5m"], ["provider_capacity", "Failed (provider at capacity) 5m"], ["usage_exhausted", "Failed (usage exhausted) 5m"]] as const) {
     const failed = selectSessionActivity({
       session: makeSession({
         turn_state: {

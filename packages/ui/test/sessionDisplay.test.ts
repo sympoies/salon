@@ -92,6 +92,8 @@ test('card status groups use the same classifier as header counts', async () => 
     true,
   );
   assert.equal(starting.group,'attention');
+  const unresponsive = cardActivityPresentation({kind:'unresponsive',primaryText:'Not responding',ripple:false},sessionWithPhase('unresponsive'),true);
+  assert.deepEqual([unresponsive.state, unresponsive.group, unresponsive.description], ['blocked','attention','Not responding'], 'a stopped pane needs the human (#975)');
   assert.equal(cardActivityPresentation({kind:'unknown',primaryText:'Unknown',ripple:false},sessionWithPhase('future-phase'),true).group,'unknown');
 });
 

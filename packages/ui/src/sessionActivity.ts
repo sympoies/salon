@@ -200,7 +200,8 @@ export function formatCardElapsedDuration(elapsed: number): string {
 
 /** Names only the failure kinds the daemon sends; anything else stays unexplained. */
 function failureKindSuffix(kind: string | undefined): string {
-  return kind === "authentication" ? " (sign-in required)" : kind === "provider_capacity" ? " (provider at capacity)" : "";
+  return kind === "authentication" ? " (sign-in required)" : kind === "provider_capacity" ? " (provider at capacity)"
+    : kind === "usage_exhausted" ? " (usage exhausted)" : "";
 }
 
 export type CardStatus = "working" | "waiting" | "completed" | "blocked" | "stopped" | "unknown";
@@ -227,7 +228,7 @@ export function cardActivityPresentation(
   if (session.startup?.state === "failed") return {
     state: "blocked", group, description: `Blocked: ${session.startup.message}`, timerStartedAt: session.startup.occurred_at,
   };
-  if (activity.kind === "unresponsive") return { state: "unknown", group, description: activity.primaryText };
+  if (activity.kind === "unresponsive") return { state: "blocked", group, description: activity.primaryText };
   if (activity.kind === "working-uncertain") return unknown("provider status expired");
   if (["unknown", "active", "quiet", "connecting", "unavailable"].includes(activity.kind)) {
     // Time an unknown provider state from its last evidence, not from the

@@ -34,7 +34,7 @@ interface ActivityLastTurn {
   readonly completed_at: string;
   readonly outcome: "completed" | "interrupted" | "failed" | "unknown";
   /** The daemon names a failed turn's cause only for these kinds. */
-  readonly provider_failure_kind?: "provider_capacity" | "authentication";
+  readonly provider_failure_kind?: "provider_capacity" | "authentication" | "usage_exhausted";
 }
 
 interface ActivitySemanticEvent {
@@ -305,8 +305,8 @@ function normalizeLastTurn(value: unknown): ActivityLastTurn | null {
     ...(startedAt === undefined ? {} : { started_at: startedAt }),
     completed_at: completedAt,
     outcome: turn.outcome as ActivityLastTurn["outcome"],
-    ...(turn.outcome === "failed" && (turn.provider_failure_kind === "provider_capacity" || turn.provider_failure_kind === "authentication")
-      ? { provider_failure_kind: turn.provider_failure_kind } : {}),
+    ...(turn.outcome === "failed" && (["provider_capacity", "authentication", "usage_exhausted"] as const).includes(turn.provider_failure_kind as never)
+      ? { provider_failure_kind: turn.provider_failure_kind as NonNullable<ActivityLastTurn["provider_failure_kind"]> } : {}),
   };
 }
 
