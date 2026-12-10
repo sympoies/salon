@@ -447,6 +447,8 @@
   .session-notice-toggle {
     min-width: var(--control-height);
     min-height: var(--control-height);
+    /* Keep the touch target without growing the collapsed row past one line. */
+    margin-block: calc((1lh - var(--control-height)) / 2);
   }
 }
 

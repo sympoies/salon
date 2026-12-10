@@ -26,10 +26,10 @@ test("session notices render Markdown bodies that stay selectable and wrap at ph
     import React from 'react';
     import {createRoot} from 'react-dom/client';
     import {HistoryConversationView} from '/src/HistoryConversation.tsx';
-    const messages=[{id:'human',role:'user',text:'Synthetic human message'},
+    const messages=(window.fixtureMessages??[{id:'human',role:'user',text:'Synthetic human message'},
       {id:'agent',role:'assistant',text:'Synthetic agent reply'},
       {id:'notice',role:'user',row_class:'notice',text:${JSON.stringify(raw)}},
-      {id:'next',role:'assistant',text:'Conversation continues.'}].map(m=>({...m,timestamp:'2026-01-01T12:00:00'}));
+      {id:'next',role:'assistant',text:'Conversation continues.'}]).map(m=>({...m,timestamp:'2026-01-01T12:00:00'}));
     window.fixtureRoot=createRoot(document.querySelector('#root'));
     window.fixtureRoot.render(React.createElement(HistoryConversationView,{conversation:{
       session:{machine:'fixture',id:'sample',provider:'codex'},messages,latestMessagePaging:true,
@@ -82,13 +82,13 @@ test("session notices render Markdown bodies that stay selectable and wrap at ph
       return result.result.value;
     };
     const waitFor=async(condition:string)=>evaluate(`new Promise((resolve,reject)=>{let remaining=200;function check(){if(${condition})resolve(true);else if(--remaining)setTimeout(check,10);else reject(Error('fixture timed out'));}check();})`);
-    async function renderFixture(width: number, theme = "dark", touch = false) {
+    async function renderFixture(width: number, theme = "dark", touch = false, messages?: object[]) {
       await send('Emulation.setDeviceMetricsOverride',{width,height:800,deviceScaleFactor:1,mobile:touch});
       await send('Emulation.setTouchEmulationEnabled',{enabled:touch});
       const {frameTree}=await send('Page.getFrameTree');
       await send('Page.setDocumentContent',{frameId:frameTree.frame.id,html:`<!doctype html><html data-theme="${theme}"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${css}</style><div id="root"></div>`});
-      await evaluate(code);
-      await waitFor('document.querySelectorAll("article").length===4');
+      await evaluate(`window.fixtureMessages=${JSON.stringify(messages ?? null)};${code}`);
+      await waitFor(`document.querySelectorAll("article").length===${messages?.length ?? 4}`);
     }
 
     const results=[];
@@ -215,6 +215,44 @@ test("session notices render Markdown bodies that stay selectable and wrap at ph
         assert.equal(style.outlineColor, style.themeOutlineColor, `${context} focus uses the accent token`);
         assert.equal(style.touch, touch, `${context} fixture uses the expected pointer type`);
         if (touch) assert.ok(style.width >= 44 && style.height >= 44, `${context} expander has a 44px touch target`);
+      }
+    });
+    await t.test("consecutive collapsed notices stay one text line apart", async () => {
+      const notices = [1, 2, 3].map(n => ({id:`schedule-${n}`, role:'user', row_class:'notice',
+        text:`<!-- agent-notice:v1 kind=schedule.tick source=fixture id=tick-${n} -->\n\nScheduled check ${n} ran.\n\nDetails for check ${n}.`}));
+      const measured = [];
+      for (const [width, touch] of [[360, true], [1440, false]] as const) {
+        for (const theme of ["dark", "paper"]) {
+          await renderFixture(width, theme, touch, notices);
+          const rows = await evaluate(`[...document.querySelectorAll('[data-history-message-id^="schedule-"]')].map(row => {
+            const text = row.querySelector('.session-notice-first-line').getBoundingClientRect();
+            const toggle = row.querySelector('.session-notice-toggle').getBoundingClientRect();
+            return {top: row.getBoundingClientRect().top, height: row.getBoundingClientRect().height,
+              line: text.height, margin: parseFloat(getComputedStyle(row).marginBottom),
+              toggleHeight: toggle.height, toggleWidth: toggle.width,
+              control: parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--control-height')),
+              expanded: row.querySelector('.session-notice-toggle').getAttribute('aria-expanded'),
+              coarse: matchMedia('(pointer: coarse)').matches};
+          })`);
+          if (evidence) {
+            const shot = await send('Page.captureScreenshot', {format:'png'});
+            writeFileSync(join(evidence, `consecutive-${theme}-${width}.png`), Buffer.from(shot.data, 'base64'));
+          }
+          await evaluate('window.fixtureRoot.unmount()');
+          measured.push({context: `${theme} at ${width}px`, touch, rows});
+        }
+      }
+      for (const {context, touch, rows} of measured) {
+        assert.equal(rows.length, 3);
+        for (const [index, row] of rows.entries()) {
+          assert.equal(row.coarse, touch, `${context} fixture uses the expected pointer type`);
+          assert.equal(row.expanded, 'false', `${context} notice ${index + 1} is collapsed`);
+          assert.ok(row.height <= row.line + 1, `${context} notice ${index + 1} row is one text line tall (${row.height}px for a ${row.line}px line)`);
+          if (index > 0) assert.ok(row.top - rows[index - 1].top <= row.line + row.margin + 1,
+            `${context} notice ${index + 1} follows the previous one by one line plus the message margin`);
+          if (touch) assert.ok(row.toggleHeight >= row.control && row.toggleWidth >= row.control,
+            `${context} toggle keeps a ${row.control}px hit area (${row.toggleWidth}x${row.toggleHeight})`);
+        }
       }
     });
   } finally {
