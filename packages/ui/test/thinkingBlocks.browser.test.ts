@@ -14,10 +14,11 @@ const LONG_REASONING = "Root cause found: the board page drops the continuity gr
 
 // One fresh load per storage seed plus two interaction captures; every capture
 // runs at desktop and phone width so the preview truncation is width-driven.
-const CAPTURES: ReadonlyArray<{ readonly name: string; readonly seed?: string; readonly action: "measure" | "toggle" | "switch" }> = [
+const CAPTURES: ReadonlyArray<{ readonly name: string; readonly seed?: string; readonly action: "measure" | "toggle" | "switch"; readonly theme?: string }> = [
   { name: "default", action: "measure" },
   { name: "expanded", seed: "expanded", action: "measure" },
   { name: "collapsed", seed: "collapsed", action: "measure" },
+  { name: "collapsed-paper", seed: "collapsed", action: "measure", theme: "paper" },
   { name: "toggle", seed: "collapsed", action: "toggle" },
   { name: "switch", action: "switch" },
 ];
@@ -32,6 +33,7 @@ const FIXTURE = `import React from 'react'; import {createRoot} from 'react-dom/
   const long=${JSON.stringify(LONG_REASONING)};
   const messages=[
     {id:'short',role:'assistant',text:short+'\\nAnswer one.',text_parts:[{text:short,presentation:'summary'},{text:'Answer one.'}]},
+    {id:'tool',role:'assistant',text:'',tool_parts:[{kind:'tool_call',id:'tool-item',call_id:'tool',name:'exec_command',input_summary:JSON.stringify({cmd:'pnpm test'}),status:'ok'}]},
     {id:'long',role:'assistant',text:long+'\\nAnswer two.',text_parts:[{text:long,presentation:'summary'},{text:'Answer two.'}]},
   ].map(message=>({...message,timestamp:'2026-01-01T12:00:00Z'}));
   const conversation={session:{id:'fixture',machine:'fixture',provider:'codex'},latestMessagePaging:false,loading:false,
@@ -48,6 +50,7 @@ const FIXTURE = `import React from 'react'; import {createRoot} from 'react-dom/
       stored:localStorage.getItem('ac.thinkingBlocks'),
       overflow:document.documentElement.scrollWidth>innerWidth,
       articleFits:articles.every(article=>article.scrollWidth<=article.clientWidth+0.5),
+      toolFontSize:getComputedStyle(document.querySelector('.conversation-tools .conversation-tool-toggle')).fontSize,
       rows:[...document.querySelectorAll('details.history-summary')].map(fold=>{
         const summary=fold.querySelector('summary');
         const preview=fold.querySelector('summary > .history-summary-preview');
@@ -57,6 +60,7 @@ const FIXTURE = `import React from 'react'; import {createRoot} from 'react-dom/
         const box=summary.getBoundingClientRect();
         return {
           open:fold.open,
+          fontSize:getComputedStyle(summary).fontSize,
           preview:preview?{display:style.display,whiteSpace:style.whiteSpace,textOverflow:style.textOverflow,
             truncated:preview.scrollWidth>preview.clientWidth,
             oneLine:preview.getClientRects().length===1,
@@ -116,7 +120,7 @@ test("Thinking blocks setting decides row states and collapsed rows preview with
       const seedScript = capture.seed === undefined
         ? "localStorage.removeItem('ac.thinkingBlocks');"
         : `localStorage.setItem('ac.thinkingBlocks',${JSON.stringify(capture.seed)});`;
-      const frame = `<!doctype html><html data-theme="dark"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${css}html,body{margin:0}#root{padding:12px}.history-messages{height:auto;overflow:visible}</style><div id="root"></div><script>window.publish=value=>parent.document.querySelector('#result').textContent=JSON.stringify(value);window.onerror=error=>window.publish({error:String(error)});try{${seedScript}}catch(seedError){window.publish({error:'seed:'+String(seedError)});}${code.replaceAll("</script", "<\\/script")}</script>`;
+      const frame = `<!doctype html><html data-theme="${capture.theme ?? "dark"}"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${css}html,body{margin:0}#root{padding:12px}.history-messages{height:auto;overflow:visible}</style><div id="root"></div><script>window.publish=value=>parent.document.querySelector('#result').textContent=JSON.stringify(value);window.onerror=error=>window.publish({error:String(error)});try{${seedScript}}catch(seedError){window.publish({error:'seed:'+String(seedError)});}${code.replaceAll("</script", "<\\/script")}</script>`;
       writeFileSync(file, `<!doctype html><meta charset="utf-8"><style>html,body{margin:0}iframe{border:0;display:block}</style><iframe width="${width}" height="${height}"></iframe><pre id="result" hidden></pre><script>window.captureAction=${JSON.stringify(capture.action)};document.querySelector('iframe').srcdoc=${JSON.stringify(frame).replaceAll("<", "\\u003c")}</script>`);
       const browser = spawnSync(process.env.CHROME_BIN ?? "google-chrome", [
         "--headless", "--disable-gpu", "--no-sandbox", "--hide-scrollbars", "--allow-file-access-from-files",
@@ -144,6 +148,7 @@ test("Thinking blocks setting decides row states and collapsed rows preview with
             assert.equal(row.count?.withinSummary, true, "the count stays inside the summary row");
             assert.equal(row.labelFits, true, "the label is never truncated");
             assert.equal(row.labelWithin, true, "the label stays inside the summary row");
+            assert.equal(row.fontSize, state.toolFontSize, "the Thinking row uses the tool row font size");
             // A hidden preview (open row) has no client rects; single-line only applies while visible.
             if (row.preview && row.preview.display !== "none") {
               assert.equal(row.preview.withinSummary, true, "the preview stays inside the summary row");
@@ -152,14 +157,14 @@ test("Thinking blocks setting decides row states and collapsed rows preview with
           }
         }
         if (capture.action === "measure") {
-          const expected = capture.name === "default" ? [true, false] : capture.name === "expanded" ? [true, true] : [false, false];
-          assert.equal(result.initial.select, capture.name === "default" ? "collapse-long" : capture.name, "the select reflects the stored mode and default");
+          const expected = capture.seed === undefined ? [true, false] : capture.seed === "expanded" ? [true, true] : [false, false];
+          assert.equal(result.initial.select, capture.seed ?? "collapse-long", "the select reflects the stored mode and default");
           assert.equal(result.initial.stored, capture.seed ?? null, "the loaded mode came from device storage");
           assert.deepEqual(result.initial.rows.map(row => row.open), expected, `initial states for ${capture.name}`);
           const long = result.initial.rows[1];
           assert.equal(long.count?.text, "570 chars", "the count reports the full part length");
           assert.equal(long.preview?.text, LONG_REASONING, "the preview carries the reasoning start");
-          if (capture.name === "default" || capture.name === "collapsed") {
+          if (capture.seed !== "expanded") {
             assert.equal(long.open, false);
             assert.equal(long.preview?.display !== "none", true, "the collapsed row shows its preview");
             assert.equal(long.preview?.truncated, true, "the long preview truncates at this width");
