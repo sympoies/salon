@@ -8169,11 +8169,13 @@ textarea {
 /* Reserve the avatar column and keep tool timestamps beside their content. */
 .history-message:has(> :is(.conversation-tools, .conversation-tool-group-toggle)) { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
 .history-message:has(> :is(.conversation-tools, .conversation-tool-group-toggle)):has(> .agent-badge) { grid-template-columns: 28px minmax(0, 1fr) auto; }
-.history-message:has(> :is(.conversation-tools, .conversation-tool-group-toggle)) > .history-bubble { grid-column: -3; grid-row: 1; justify-self: start; }
-.history-message > :is(.conversation-tools, .conversation-tool-group-toggle) { grid-column: -3; grid-row: 1; }
-.history-message:has(> :is(.conversation-tools, .conversation-tool-group-toggle)) > time { grid-column: -2; grid-row: 1; }
-.history-message:has(> :is(.conversation-tools, .conversation-tool-group-toggle)):has(> .history-bubble) > :is(.conversation-tools, time) { grid-row: 2; }
-.history-message:has(> :is(.conversation-tools, .conversation-tool-group-toggle)) > .history-tool-output { grid-column: -3; }
+/* Content rows stack in DOM order in the content column; the timestamp is placed after the
+   tool rows so it sits beside them, and tool output follows both. */
+.history-message:has(> :is(.conversation-tools, .conversation-tool-group-toggle)) > :is(.history-summary, .history-bubble, .history-tool-output) { grid-column: -3; }
+.history-message:has(> :is(.conversation-tools, .conversation-tool-group-toggle)) > .history-bubble { justify-self: start; }
+.history-message > :is(.conversation-tools, .conversation-tool-group-toggle) { grid-column: -3; }
+.history-message:has(> :is(.conversation-tools, .conversation-tool-group-toggle)) > time { grid-column: -2; order: 1; }
+.history-message:has(> :is(.conversation-tools, .conversation-tool-group-toggle)) > .history-tool-output { order: 2; }
 .conversation-tools { min-width: 0; max-width: 100%; font-size: var(--text-xs); }
 .conversation-tool { margin-top: 4px; border: 1px solid var(--border-default); border-radius: var(--r-sm); overflow: hidden; }
 .conversation-tool-toggle { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; padding: 6px 8px; border: 0; background: var(--surface-overlay); color: var(--conversation-agent-text); text-align: left; cursor: pointer; font: inherit; }
@@ -8208,6 +8210,10 @@ textarea {
    ellipsis preview share one line instead of squeezing the answer bubble. */
 .history-message:has(> .history-summary) { flex-wrap: wrap; }
 .history-message > .history-summary { flex-basis: 100%; }
+/* Wrapped flex lines start at the row edge, so an opening message moves its badge into the
+   padding that continuation rows use; every line then starts in the content column. */
+.history-message:has(> .agent-badge):has(> .history-summary):not(:has(> :is(.conversation-tools, .conversation-tool-group-toggle))) { padding-left: 34px; }
+.history-message:has(> .agent-badge):has(> .history-summary):not(:has(> :is(.conversation-tools, .conversation-tool-group-toggle))) > .agent-badge { margin-left: -34px; }
 .history-summary .conversation-tool-input { flex: 0 0 auto; }
 .history-summary-preview { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--conversation-meta); }
 .history-summary[open] > summary > .history-summary-preview { display: none; }
