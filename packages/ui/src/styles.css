@@ -546,6 +546,53 @@
 
 .mailbox-event-disclosure[open] .mailbox-event-preview { display: none; }
 
+/* A themed preview replaces the native title tooltip. It floats below the
+   collapsed row inside the row's width, never takes pointer input and never
+   shifts layout; touch pointers and an expanded row never show it. */
+.mailbox-event > .mailbox-event-disclosure > summary { position: relative; }
+
+.mailbox-event-hover {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 5;
+  display: none;
+  flex-direction: column;
+  gap: var(--space-xs);
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(28rem, 100%);
+  margin-top: var(--space-xs);
+  padding: var(--space-sm) var(--space-md);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-md);
+  background: var(--surface-floating);
+  box-shadow: var(--elev-2);
+  color: var(--fg-2);
+  font-weight: var(--weight-normal);
+  line-height: 1.4;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+
+.mailbox-event-hover-head { color: var(--conversation-meta); }
+
+.mailbox-event-hover-body {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 6;
+  line-clamp: 6;
+  overflow: hidden;
+}
+
+.mailbox-event-disclosure:not([open]) > summary:focus-visible > .mailbox-event-hover { display: flex; }
+
+@media (hover: hover) {
+  .mailbox-event-disclosure:not([open]) > summary:hover > .mailbox-event-hover { display: flex; }
+}
+
 .mailbox-event-category {
   flex: none;
   border: 1px solid currentColor;

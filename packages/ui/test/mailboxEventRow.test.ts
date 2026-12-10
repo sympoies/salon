@@ -167,7 +167,7 @@ test("a session identity row shows the compact label and keeps the name accessib
   assert.ok(label.includes("Reviewer · Long free-text title about the work"), "the accessible text still carries the full title");
   assert.ok(label.includes("sender-123456"));
   assert.ok(label.includes("machine-a"));
-  assert.equal(summary.getAttribute("title"), label, "the row title text matches the aria text");
+  assert.equal(summary.hasAttribute("title"), false, "the native title tooltip is replaced by the themed preview");
   assert.match(container.querySelector(".mailbox-event-body")?.textContent ?? "", /Reviewer · Long free-text title about the work · sender-123456 · machine-a/, "the expanded metadata carries the role and full title with the id and machine");
 });
 
