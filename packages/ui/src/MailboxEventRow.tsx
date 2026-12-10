@@ -33,13 +33,17 @@ export function MailboxEventRow({ event, body, time, resolveSenderTitle }: { rea
   const label = `Mailbox ${title ? `${title}, ` : ""}${id}, ${sender.machine}, ${event.category}, ${state}${preview ? `, ${preview}` : ""}`;
   return <div className="session-notice mailbox-event">
     <details className="mailbox-event-disclosure" open={loadMailboxRowsExpanded()}>
-      <summary aria-label={label} title={label}>
+      <summary aria-label={label}>
         <span className="session-notice-label">Mailbox</span>
         <span className="mailbox-event-from">{shown}</span>
         {preview ? <span className="mailbox-event-preview" aria-hidden="true">{preview}</span> : null}
         {event.category !== "uncategorized" && <span className={`mailbox-event-category is-${event.category}`}>{event.category}</span>}
         {event.state === "acknowledged" && <span className="mailbox-event-state" aria-hidden="true">✓</span>}
         {time}
+        <span className="mailbox-event-hover" aria-hidden="true">
+          <span className="mailbox-event-hover-head">{shown} · {event.category} · {state}</span>
+          {preview ? <span className="mailbox-event-hover-body">{preview}</span> : null}
+        </span>
       </summary>
       <div className="mailbox-event-body">
         <div className="mailbox-event-metadata">{identity?.details ? `${identity.details} · ` : ""}{id} · {sender.machine}</div>
