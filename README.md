@@ -128,6 +128,14 @@ In Settings → Conversation, **Show tool calls** is on by default. Turn it off
 to hide tool calls and results in live and saved conversations immediately.
 The choice is saved on this device; text and attachments remain visible.
 
+Reasoning appears as **Thinking** rows with their character count. In Settings
+→ Conversation, **Thinking blocks** decides how a row starts: **Expanded**
+opens every block, **Collapse long** (the default) folds a block when it is
+longer than 300 characters, and **Collapsed** folds every block. A folded row
+shows a one-line preview of the reasoning start, truncated to the available
+width; the label and count stay visible. Each row still toggles on its own.
+The choice is saved on this device.
+
 ## Track outgoing replies and attachments
 
 Shared replies show **Uploading** while saved on this device, **Queued** after

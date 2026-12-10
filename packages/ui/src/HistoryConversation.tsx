@@ -1,4 +1,5 @@
 import { useShowToolCalls } from "./toolCallPreference.ts";
+import { THINKING_COLLAPSE_THRESHOLD, useThinkingBlockMode } from "./thinkingBlockPreference.ts";
 import { ConversationTools, ConversationToolGroup, conversationToolRows } from "./ConversationTools.tsx";
 import { imageCaption } from "./providerImageLabels.ts";
 import { SelectChevronIcon } from "./icons.tsx";
@@ -418,6 +419,7 @@ export function HistoryConversationView({
     loading,
   } = conversation;
   const showToolCalls = useShowToolCalls();
+  const thinkingMode = useThinkingBlockMode();
   const toolRows = conversationToolRows(messages);
   const rows = messages.map((message, index) => ({ message, tools: showToolCalls ? toolRows[index]! : [] }))
     .filter(({ message, tools }) => !message.tool_parts?.length || tools.length || message.text || message.images?.length);
@@ -505,14 +507,21 @@ export function HistoryConversationView({
                 {showAvatar ? <AgentBadge agent={session?.provider ?? "unknown"} decorative /> : null}
                 {user ? time : null}
                 {userPresentation ? <span className="history-source-label">{userPresentation.label}</span> : null}
-                {summaryParts.map((part, index) => <details key={index} className="conversation-tool history-summary">
-                  <summary className="conversation-tool-toggle">
-                    <SelectChevronIcon className="conversation-tool-chevron" />
-                    <strong>Thinking</strong>
-                    <span className="conversation-tool-input">{[...part.text].length} chars</span>
-                  </summary>
-                  <div className="conversation-tool-body"><MessageMarkdown text={part.text} /></div>
-                </details>)}
+                {summaryParts.map((part, index) => {
+                  // The device setting decides the initial state; a manual toggle then
+                  // survives re-renders because React only rewrites open when it changes.
+                  const length = [...part.text].length;
+                  const open = thinkingMode === "expanded" || (thinkingMode === "collapse-long" && length <= THINKING_COLLAPSE_THRESHOLD);
+                  return <details key={index} className="conversation-tool history-summary" open={open}>
+                    <summary className="conversation-tool-toggle">
+                      <SelectChevronIcon className="conversation-tool-chevron" />
+                      <strong>Thinking</strong>
+                      <span className="conversation-tool-input">{length} chars</span>
+                      <span className="history-summary-preview">{part.text}</span>
+                    </summary>
+                    <div className="conversation-tool-body"><MessageMarkdown text={part.text} /></div>
+                  </details>;
+                })}
                 {hideBubble ? null : <div className={`history-bubble${imageOnly ? " is-image-only" : ""}`}
                   onCopy={userPresentation ? event => { event.clipboardData.setData("text/plain", message.text); event.preventDefault(); } : undefined}>
                   {message.role === "goal" ? <span className="history-goal-label">Goal</span> : null}
