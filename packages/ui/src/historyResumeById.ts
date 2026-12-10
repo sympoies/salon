@@ -4,6 +4,7 @@ export interface HistoryEntryTarget {
   /** When set, only an entry under this agent profile matches. */
   readonly agentProfile?: string;
   readonly providerSessionId: string;
+  readonly provider?: HistorySession["provider"];
   /** Profile label used in user-facing errors. */
   readonly label: string;
 }
@@ -48,6 +49,7 @@ export async function findHistoryEntry(
     latestMessagePaging = page.latestMessagePaging === true;
     match = page.sessions.find((session) =>
       session.provider_session_id === target.providerSessionId
+      && (target.provider === undefined || session.provider === target.provider)
       && (target.agentProfile === undefined || session.agent_profile === target.agentProfile)
     );
     cursor = page.nextCursor;

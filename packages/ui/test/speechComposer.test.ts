@@ -78,7 +78,7 @@ test("voice prompt records, exposes an editable transcript, and sends only on co
     await act(async () => (target ?? dialog).dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })));
   };
   try {
-    await act(async () => root.render(createElement(SpeechComposer, { machine: "mesa", id: "session-1", sessionIncarnation: "inc-1", onBeforeOpen: () => {} })));
+    await act(async () => root.render(createElement(SpeechComposer, { machine: "mesa", id: "session-1", agent: "claude", sessionIncarnation: "inc-1", onBeforeOpen: () => {} })));
     await click("Voice");
     await pressEnter();
     await pressEnter();
@@ -107,7 +107,7 @@ test("voice prompt records, exposes an editable transcript, and sends only on co
     assert.equal(textarea?.value, "edited transcript");
     await pressEnter(textarea);
     assert.equal(requests.some((request) => request.url.includes("/prompt")), false);
-    await act(async () => root.render(createElement(SpeechComposer, { machine: "mesa", id: "session-1", sessionIncarnation: "inc-2", onBeforeOpen: () => {} })));
+    await act(async () => root.render(createElement(SpeechComposer, { machine: "mesa", id: "session-1", agent: "claude", sessionIncarnation: "inc-2", onBeforeOpen: () => {} })));
     await pressEnter();
     assert.equal(requests.filter((request) => request.url.includes("/prompt")).length, 1);
     assert.deepEqual(JSON.parse(String(requests.find((request) => request.url.includes("/prompt"))?.body)), {
@@ -151,7 +151,7 @@ test("voice prompt records, exposes an editable transcript, and sends only on co
       });
     });
     await act(async () => root.render(createElement(SpeechComposer, {
-      machine: "mesa", id: "session-1", sessionIncarnation: "inc-2", onBeforeOpen: () => {}, openRequestToken: 1,
+      machine: "mesa", id: "session-1", agent: "claude", sessionIncarnation: "inc-2", onBeforeOpen: () => {}, openRequestToken: 1,
     })));
     assert.ok(window.document.querySelector('[role="dialog"][aria-label="Voice prompt"]'));
     await click("Record");
@@ -170,7 +170,7 @@ test("voice prompt records, exposes an editable transcript, and sends only on co
       return jsonResponse({ ok: true, data: { text: "reviewed voice reply", language: "English", provider: "summit" } });
     });
     await act(async () => root.render(createElement(SpeechComposer, {
-      machine: "mesa", id: "session-1", sessionIncarnation: "inc-2", onBeforeOpen: () => {},
+      machine: "mesa", id: "session-1", agent: "claude", sessionIncarnation: "inc-2", onBeforeOpen: () => {},
       onTranscript: (text) => drafts.push(text),
       onSendTranscript: async (text) => { sent.push(text); return true; },
     })));
@@ -200,7 +200,7 @@ test("voice prompt records, exposes an editable transcript, and sends only on co
       return jsonResponse({ ok: true, data: { text: "first line\nsecond line", language: "English", provider: "summit", label: "Fast · local" } });
     });
     await act(async () => root.render(createElement(SpeechComposer, {
-      machine: "mesa", id: "session-1", sessionIncarnation: "inc-2", onBeforeOpen: () => {},
+      machine: "mesa", id: "session-1", agent: "claude", sessionIncarnation: "inc-2", onBeforeOpen: () => {},
       onTranscript: (text) => labelled.push(text),
     })));
     await click("Voice");
@@ -218,7 +218,7 @@ test("voice prompt records, exposes an editable transcript, and sends only on co
 
     let replyDraft = "'report.txt'\n";
     await act(async () => root.render(createElement(SpeechComposer, {
-      machine: "mesa", id: "session-1", sessionIncarnation: "inc-2", onBeforeOpen: () => {},
+      machine: "mesa", id: "session-1", agent: "claude", sessionIncarnation: "inc-2", onBeforeOpen: () => {},
       onTranscript: (text) => { replyDraft = `${replyDraft}${text}`; },
       onSendTranscript: async (text) => {
         replyDraft = `${replyDraft}${text}`;
@@ -267,7 +267,7 @@ test("voice prompt records, exposes an editable transcript, and sends only on co
 });
 
 test("Android Back dismisses the voice prompt without leaving the focused session", async () => {
-  const { SpeechComposer } = await ssr.loadModule<{ SpeechComposer: ComponentType<{ machine: string; id: string; sessionIncarnation: string; onBeforeOpen: () => void }> }>("/src/SpeechComposer.tsx");
+  const { SpeechComposer } = await ssr.loadModule<{ SpeechComposer: ComponentType<{ machine: string; id: string; agent: string; sessionIncarnation: string; onBeforeOpen: () => void }> }>("/src/SpeechComposer.tsx");
   const { useAndroidBackEntry } = await ssr.loadModule<{ useAndroidBackEntry: (entry: string, active: boolean, onBack: () => void) => void }>("/src/useAndroidBackEntry.ts");
   const window = new Window({ url: "tauri://localhost" });
   const previous = {
@@ -292,7 +292,7 @@ test("Android Back dismisses the voice prompt without leaving the focused sessio
     useAndroidBackEntry("focused-session", focused, () => setFocused(false));
     return focused
       ? createElement("section", null, createElement("span", null, "Focused session active"), createElement(SpeechComposer, {
-          machine: "mesa", id: "session-1", sessionIncarnation: "inc-1", onBeforeOpen: () => {},
+          machine: "mesa", id: "session-1", agent: "claude", sessionIncarnation: "inc-1", onBeforeOpen: () => {},
         }))
       : createElement("section", null, "Session list");
   }

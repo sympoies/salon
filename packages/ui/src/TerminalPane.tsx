@@ -62,6 +62,7 @@ export interface TerminalPaneProps {
   readonly id: string;
   readonly sessionIncarnation?: string;
   readonly agent?: string;
+  readonly terminalInput?: "read_only";
   /** The session is under auth quarantine: input is refused until it is released. */
   readonly authQuarantined?: boolean;
   readonly className?: string;
@@ -91,6 +92,7 @@ export function TerminalPane({
   id,
   sessionIncarnation,
   agent,
+  terminalInput,
   authQuarantined = false,
   className,
   autoFocus = false,
@@ -101,7 +103,7 @@ export function TerminalPane({
   realtimeOutput,
   renderMode = "realtime",
   scrollback = 2500,
-  showKeyBar = false,
+  showKeyBar: requestKeyBar = false,
   layoutSyncKey,
   reconnectToken = 0,
   focusRequestToken = 0,
@@ -111,6 +113,10 @@ export function TerminalPane({
   onSessionSwipe,
   commandBarOpen = false,
 }: TerminalPaneProps) {
+  const readOnly = terminalInput === "read_only";
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
+  const showKeyBar = requestKeyBar && !readOnly;
   const resolvedRealtimeOutput = realtimeOutput ?? autoFocus;
   const paneRef = useRef<HTMLDivElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
@@ -197,6 +203,10 @@ export function TerminalPane({
       setAuthRefusal(true);
       return;
     }
+    if (rejection.code === "session-terminal-input-read-only") {
+      statusController.failStandalone("This terminal is read-only. Use the conversation composer to send a reply.");
+      return;
+    }
     const message = rejection.outcomeUnknown
       ? "Terminal input may have been sent. Check the session before retrying."
       : rejection.code === "codex-account-next-pending"
@@ -210,8 +220,8 @@ export function TerminalPane({
   const [terminalLinkPicker, setTerminalLinkPicker] = useState<readonly TerminalLinkEntry[] | null>(null);
   // Identity intentionally omits fontSize/readableFit/autoFocus/realtimeOutput/renderMode: those change on
   // open and must re-fit/re-focus the same terminal, not recreate it. Only a
-  // session incarnation, reconnect, or scrollback rebuild swaps it.
-  const terminalInstanceKey = `${machine}\u0000${id}\u0000${sessionIncarnation ?? ""}\u0000${localReconnect}\u0000${reconnectToken}\u0000${scrollback}`;
+  // session incarnation, input mode, reconnect, or scrollback rebuild swaps it.
+  const terminalInstanceKey = `${machine}\u0000${id}\u0000${sessionIncarnation ?? ""}\u0000${localReconnect}\u0000${reconnectToken}\u0000${scrollback}\u0000${terminalInput ?? ""}`;
   const { confirmation, requestConfirmation, dismissConfirmation } = useConfirmation();
   const confirmLinkOpen = useCallback((url: string) => confirmTerminalLinkOpen(url, requestConfirmation), [requestConfirmation]);
   useLayoutEffect(dismissConfirmation, [dismissConfirmation, active, terminalInstanceKey]);
@@ -261,6 +271,7 @@ export function TerminalPane({
   }, [authQuarantined]);
 
   const sendTransportInput = (body: Parameters<TerminalTransportController["sendInput"]>[0]) => {
+    if (readOnlyRef.current) return;
     const transport = transportRef.current;
     if (transport) {
       void transport.sendInput(body);
@@ -316,11 +327,11 @@ export function TerminalPane({
     if (autoFocus) {
       flushTerminalOutputRef.current?.();
       requestTerminalLayoutSyncRef.current?.();
-      if (!shouldGateTerminalFocus(hasCoarsePrimaryPointer())) {
+      if (!readOnly && !shouldGateTerminalFocus(hasCoarsePrimaryPointer())) {
         termRef.current?.focus();
       }
     }
-  }, [autoFocus]);
+  }, [autoFocus, readOnly]);
 
   useEffect(() => {
     if (resolvedRealtimeOutput) {
@@ -460,6 +471,7 @@ export function TerminalPane({
       machine,
       id,
       agent,
+      readOnly,
       scrollback,
       terminalInstanceKey,
       paneRef,
@@ -495,11 +507,11 @@ export function TerminalPane({
       setSelectionHandles,
       confirmLinkOpen,
     });
-  }, [active, agent, confirmLinkOpen, id, localReconnect, machine, reconnectToken, scrollback, terminalInstanceKey]);
+  }, [active, agent, confirmLinkOpen, id, localReconnect, machine, readOnly, reconnectToken, scrollback, terminalInstanceKey]);
 
   useEffect(() => {
     if (
-      focusRequestToken === 0 ||
+      readOnly || focusRequestToken === 0 ||
       handledFocusRequestTokenRef.current === focusRequestToken
     ) {
       return;
@@ -510,7 +522,7 @@ export function TerminalPane({
     }
     handledFocusRequestTokenRef.current = focusRequestToken;
     terminal.focus();
-  }, [focusRequestToken]);
+  }, [focusRequestToken, readOnly]);
 
   const sendKey = (key: SpecialKey) => {
     sendKeyFrame(key);
@@ -542,7 +554,7 @@ export function TerminalPane({
     handleDrop,
     handleFiles,
   } = useTerminalClipboard({
-    allowFiles: agent !== "shell",
+    allowFiles: !readOnly && agent !== "shell",
     machine,
     id,
     terminalInstanceKey,
@@ -646,9 +658,9 @@ export function TerminalPane({
       className={`terminal-pane ${showKeyBar ? "with-key-bar" : ""} ${!interactive ? "is-preview-inert" : ""} ${
         className ?? ""
       }`}
-      onPasteCapture={handlePaste}
-      onDragOver={handleDragOver}
-      onDrop={handleDrop}
+      onPasteCapture={readOnly ? (event) => event.preventDefault() : handlePaste}
+      onDragOver={readOnly ? undefined : handleDragOver}
+      onDrop={readOnly ? (event) => event.preventDefault() : handleDrop}
       onKeyDownCapture={handleTerminalKeyDownCapture}
     >
       <div
@@ -656,7 +668,7 @@ export function TerminalPane({
         className="term-host"
         onMouseDownCapture={handleTerminalMouseDownCapture}
       />
-      <input
+      {readOnly ? null : <input
         ref={fileInputRef}
         className="terminal-file-input"
         type="file"
@@ -666,7 +678,7 @@ export function TerminalPane({
           event.currentTarget.value = "";
           void handleFiles(files);
         }}
-      />
+      />}
       {authRefusal ? (
         <div className="upload-status error auth-quarantine-refusal" role="alert">
           <span>{AUTH_QUARANTINE_TERMINAL_TEXT}</span>
@@ -735,9 +747,9 @@ export function TerminalPane({
               Links
             </button>
           ) : null}
-          <button className="control-menu" type="button" disabled={!canPasteTerminalClipboard} onClick={handleTouchMenuPaste}>
+          {readOnly ? null : <button className="control-menu" type="button" disabled={!canPasteTerminalClipboard} onClick={handleTouchMenuPaste}>
             Paste
-          </button>
+          </button>}
           <button className="control-menu"
             type="button"
             onClick={() => {
@@ -806,7 +818,7 @@ export function TerminalPane({
               }} />
             ) : null}
             <nav className="key-bar" aria-label="Special keys">
-              {sessionIncarnation ? <SpeechComposer machine={machine} id={id} sessionIncarnation={sessionIncarnation} onBeforeOpen={blurTerminal} /> : null}
+              {sessionIncarnation ? <SpeechComposer machine={machine} id={id} agent={agent} sessionIncarnation={sessionIncarnation} onBeforeOpen={blurTerminal} /> : null}
               {agent !== "shell" ? <button
                 type="button"
                 className="control-key key upload-key"

@@ -1,3 +1,4 @@
+import { AGENT_PROVIDERS, isResumeProvider } from "@agent-console/shared/api";
 import { IconButton } from "./IconButton.tsx";
 import { FilterDisclosure } from "./FilterDisclosure.tsx";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -10,7 +11,7 @@ import {
   type HistoryStarResult,
 } from "./api.ts";
 import type { HistorySession, HistorySessionsResponse } from "./types.ts";
-import { AgentBadge } from "./AgentBadge.tsx";
+import { AgentBadge, agentProviderLabel } from "./AgentBadge.tsx";
 import { HistoryConversationView, useHistoryConversation } from "./HistoryConversation.tsx";
 import { applyHistoryStar } from "./historyStars.ts";
 import { Modal } from "./Modal.tsx";
@@ -50,10 +51,6 @@ function firstPromptPreview(session: HistorySession): string | undefined {
   return preview === undefined ? undefined : compactPromptPreview(preview);
 }
 
-function harnessLabel(provider: HistorySession["provider"]): string {
-  return provider === "codex" ? "Codex" : "Claude";
-}
-
 function projectLabel(session: HistorySession): string {
   const repoName = session.repo_name?.trim();
   if (repoName) return repoName;
@@ -80,7 +77,7 @@ function SessionContext({ session, marker }: { readonly session: HistorySession;
       <span className="history-context-badges">
         <span className="history-context-badge history-harness-badge">
           <AgentBadge agent={session.provider} decorative />
-          {harnessLabel(session.provider)}
+          {agentProviderLabel(session.provider)}
         </span>
         <span className="history-context-badge history-project-badge" title={session.cwd}>
           {projectLabel(session)}
@@ -385,7 +382,7 @@ export function HistoryPanel({ machines, liveSessions = [], onClose, onResumed }
         </IconButton>
       </header>
       <FilterDisclosure id="history-filters" className="history-filter-panel"
-        summary={`${machine || "No machine"} · ${provider ? harnessLabel(provider) : "All providers"}${query.trim() ? ` · ${query.trim()}` : ""}`}>
+        summary={`${machine || "No machine"} · ${provider ? agentProviderLabel(provider) : "All providers"}${query.trim() ? ` · ${query.trim()}` : ""}`}>
         <div className="history-filters">
           <label>
             <span>Machine</span>
@@ -397,8 +394,7 @@ export function HistoryPanel({ machines, liveSessions = [], onClose, onResumed }
             <span>Provider</span>
             <AppSelect aria-label="History provider" value={provider} onChange={(event) => setProvider(event.target.value as typeof provider)}>
               <option value="">All</option>
-              <option value="codex">Codex</option>
-              <option value="claude">Claude</option>
+              {AGENT_PROVIDERS.map(agent => <option key={agent} value={agent}>{agentProviderLabel(agent)}</option>)}
             </AppSelect>
           </label>
           <label className="history-search">
@@ -481,9 +477,9 @@ export function HistoryPanel({ machines, liveSessions = [], onClose, onResumed }
                   <button className="btn ghost history-back" type="button" onClick={returnToSessionList}>
                     Back to sessions
                   </button>
-                  <button className="btn" type="button" disabled={resuming || resumeOutcomeUnknown || !resumeAvailable || !selected.resumable} onClick={() => void resume()}>
+                  {isResumeProvider(selected.provider) ? <button className="btn" type="button" disabled={resuming || resumeOutcomeUnknown || !resumeAvailable || !selected.resumable} onClick={() => void resume()}>
                     {resuming ? "Resuming…" : "Resume"}
-                  </button>
+                  </button> : null}
                 </div>
               </header>
               <HistoryConversationView conversation={conversation} onJumpToLatest={() => void openSession(selected)} />
