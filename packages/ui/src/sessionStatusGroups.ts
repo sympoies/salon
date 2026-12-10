@@ -18,8 +18,8 @@ export interface SessionStatusEvidence {
 
 /** Maps runtime, turn, and outcome evidence to the five compact status groups.
  * A pending input request (any harness, any certainty), a failed turn, a
- * starting session and an offline or erroring runtime need the human
- * (Attention). A running session whose turn state is missing, unknown or
+ * starting or unresponsive session (#975) and an offline or erroring runtime
+ * need the human (Attention). A running session whose turn state is missing, unknown or
  * unrecognized is only unobservable, so it is "State unknown", not Attention
  * (#873).
  */
@@ -32,7 +32,9 @@ export function classifySessionStatus(evidence: SessionStatusEvidence): SessionS
   if (evidence.runtimeStatus === "stopped") return "stopped";
   if (evidence.runtimeStatus === "running") {
     if (evidence.turnPhase === "working") return "working";
-    if (evidence.turnPhase === "needs_input" || evidence.turnPhase === "starting") return "attention";
+    if (evidence.turnPhase === "needs_input" || evidence.turnPhase === "starting" || evidence.turnPhase === "unresponsive") {
+      return "attention";
+    }
     if (evidence.turnPhase === "idle" || evidence.turnPhase === "waiting") {
       return evidence.lastTurnOutcome === "failed" ? "attention" : "waiting";
     }

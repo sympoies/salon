@@ -593,7 +593,8 @@ test("last turn keeps an allowlisted provider failure kind only on a failed turn
   })?.last_turn;
   assert.equal(lastTurn("failed", "authentication")?.provider_failure_kind, "authentication");
   assert.equal(lastTurn("failed", "provider_capacity")?.provider_failure_kind, "provider_capacity");
-  for (const [outcome, kind] of [["failed", "usage_exhausted"], ["failed", 7], ["completed", "authentication"]] as const) {
+  assert.equal(lastTurn("failed", "usage_exhausted")?.provider_failure_kind, "usage_exhausted");
+  for (const [outcome, kind] of [["failed", "future_kind"], ["failed", 7], ["completed", "usage_exhausted"], ["completed", "authentication"]] as const) {
     const turn = lastTurn(outcome, kind);
     assert.equal(turn?.outcome, outcome, `${outcome}/${kind} remains a valid last turn`);
     assert.equal(turn && "provider_failure_kind" in turn, false, `${outcome}/${kind} carries no failure kind`);
