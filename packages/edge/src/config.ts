@@ -96,6 +96,11 @@ export interface PrincipalConfig {
   readonly token: string;
   /** A read-only tester credential issued/revoked through the owner-local SQLite tool. */
   readonly managedCredential?: boolean;
+  /**
+   * Read-only global view: lists sessions and reads history and the board on
+   * every machine, like root. Grants no write, control or terminal power.
+   */
+  readonly globalRead?: true;
   readonly machines: readonly string[];
   /** Machines available only for extension owner dispatch. */
   readonly dispatchMachines?: readonly string[];
@@ -115,6 +120,16 @@ export function isRootPrincipal(principal: PrincipalConfig): boolean {
 
 export function principalCanAccessMachine(principal: PrincipalConfig, machine: string): boolean {
   return isRootPrincipal(principal) || principal.machines.includes(machine);
+}
+
+// Read sites only. Write, control and ownership checks keep isRootPrincipal
+// and principalCanAccessMachine, so globalRead never widens them.
+export function principalHasGlobalRead(principal: PrincipalConfig): boolean {
+  return isRootPrincipal(principal) || principal.globalRead === true;
+}
+
+export function principalCanReadMachine(principal: PrincipalConfig, machine: string): boolean {
+  return principalHasGlobalRead(principal) || principal.machines.includes(machine);
 }
 
 // Global session visibility does not grant an interactive terminal. Ordinary
@@ -500,7 +515,7 @@ export function parsePrincipals(
       throw new Error(`AGENT_CONSOLE_PRINCIPALS[${index}] must be an object`);
     }
     const value = entry as Record<string, unknown>;
-    const allowedKeys = ["id", "token", "managedCredential", "machines", "dispatchMachines", "permissions", "defaultVisibleMachines", "defaultCreateMachine", "boardServiceGrants"];
+    const allowedKeys = ["id", "token", "managedCredential", "machines", "dispatchMachines", "permissions", "defaultVisibleMachines", "defaultCreateMachine", "boardServiceGrants", "globalRead"];
     if (Object.keys(value).some(key => !allowedKeys.includes(key))) {
       throw new Error(`AGENT_CONSOLE_PRINCIPALS[${index}] contains unknown fields`);
     }
@@ -511,6 +526,12 @@ export function parsePrincipals(
       throw new Error("managedCredential must be boolean");
     }
     const managed = value.managedCredential === true;
+    if (value.globalRead !== undefined && typeof value.globalRead !== "boolean") {
+      throw new Error(`AGENT_CONSOLE_PRINCIPALS[${index}].globalRead must be boolean`);
+    }
+    if (value.globalRead !== undefined && value.id === "root") {
+      throw new Error("root already has the global view and cannot configure globalRead");
+    }
     if (value.boardServiceGrants !== undefined) {
       if (managed || value.id === "root" || !Array.isArray(value.boardServiceGrants)) throw new Error("invalid boardServiceGrants");
       for (const entry of value.boardServiceGrants) {
@@ -602,6 +623,7 @@ export function parsePrincipals(
       token,
       ...(value.boardServiceGrants === undefined ? {} : { boardServiceGrants: value.boardServiceGrants as BoardServiceGrant[] }),
       ...(managed ? { managedCredential: true } : {}),
+      ...(value.globalRead === true ? { globalRead: true as const } : {}),
       machines: allowedMachines,
       ...(dispatchMachines === undefined ? {} : { dispatchMachines }),
       permissions,

@@ -311,3 +311,22 @@ Queued input is rechecked against the current grant before dispatch. The same gr
 also satisfies the caller machine check for routes enabling `outboxOwnerReplyRead`.
 Root and managed tester principals cannot configure `dispatchMachines`. Unknown
 principal fields cause startup to fail; remove them from configuration before upgrading.
+
+### Read-only global view
+
+A non-root principal in `AGENT_CONSOLE_PRINCIPALS` may set `globalRead: true` to see
+what the root principal sees without gaining any control. The flag widens reads only:
+session and machine lists, the activity and resource event streams, history lists,
+history messages and images, usage scope and the board read the same way they do for
+root. Listing never claims an unowned session. History for a session the principal does
+not own uses the stripped view: owner-only fields are removed, while conversation
+messages and compaction summary rows remain.
+
+Every write and control route keeps its existing check. Sending input, starting or
+stopping sessions, terminal attach, shell tickets, uploads, outbox and extension routes,
+and machine preferences stay limited to the principal's own sessions and `machines`.
+Glance and buffer previews are not opened by this flag.
+
+The intended deployment is a revocable observer, such as a managed tester principal
+with `globalRead: true`. The root principal cannot configure the flag because it
+already has the global view, and a non-boolean value fails startup.

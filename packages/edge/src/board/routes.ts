@@ -1,5 +1,5 @@
 import { publicCoordinatorTree, publicDispatchedBy, type AccessStore, type SessionGrant } from "../accessStore.ts";
-import { isRootPrincipal, type EdgeConfig, type PrincipalConfig } from "../config.ts";
+import { principalHasGlobalRead, type EdgeConfig, type PrincipalConfig } from "../config.ts";
 import { buildBoardView, parseBoardQuery, type BoardView } from "./query.ts";
 import type { BoardRecord } from "./record.ts";
 import type { BoardService } from "./service.ts";
@@ -60,8 +60,8 @@ export function boardViewForRequest(
     : undefined;
   const machines = config.machines.filter(machine => machine.active !== false && !disabledMachines.has(machine.name)).map((machine) => machine.name);
   // The guard above makes reader and ownerOf present in multi-user mode; the
-  // extra checks only narrow their types. Root is the explicit global reader.
-  const scoped = config.multiUser && reader && ownerOf && !isRootPrincipal(reader)
+  // extra checks only narrow their types. Root and globalRead principals are the global readers.
+  const scoped = config.multiUser && reader && ownerOf && !principalHasGlobalRead(reader)
     ? {
       machines: machines.filter((name) => reader.machines.includes(name)),
       include: (record: Pick<BoardRecord, "machine" | "session_id">) =>
@@ -71,7 +71,7 @@ export function boardViewForRequest(
     : { machines };
   // A root may be hidden while one of its descendants is visible. Resolve the
   // reader's session scope first instead of requiring a grant on the root.
-  const visibleSessions = query.root !== null && config.multiUser && reader && accessStore && !isRootPrincipal(reader)
+  const visibleSessions = query.root !== null && config.multiUser && reader && accessStore && !principalHasGlobalRead(reader)
     ? scoped.machines.flatMap(machine => {
       const owners = new Set([reader.id, ...(config.crossOwnerSessionAccess ?? [])
         .filter(rule => rule.viewer === reader.id).map(rule => rule.owner)]);
