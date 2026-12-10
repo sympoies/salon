@@ -388,8 +388,10 @@
   padding-left: 34px;
 }
 
+/* System rows leave the badge column empty and start at the bubble column. */
 .history-message.is-notice {
   display: block;
+  padding-left: 34px;
   color: var(--muted);
 }
 
