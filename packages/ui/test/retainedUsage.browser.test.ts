@@ -187,7 +187,8 @@ test("marked last-good usage stays visibly stale in quota views at desktop and p
           }
           assert.equal(measurements.width, width);
           assert.equal(measurements.theme, theme);
-          if (width !== 761) assert.equal(measurements.headerVisible, true, "the header still fits");
+          // Usage moves into More at 761px and, with the pager arrows kept, at 1280px (#957).
+          if (width !== 761 && width !== 1280) assert.equal(measurements.headerVisible, true, "the header still fits");
           assert.match(measurements.headerLabel, /Stale, 20m ago.*Refresh in 15m.*38% left/);
           for (const result of [...measurements.views, usage]) {
             assert.deepEqual(result.values, [result.label === "account popover" ? "38% left" : "38%"], result.label);
