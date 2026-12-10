@@ -9,10 +9,20 @@ import { normalizeHistoryTextParts } from "@agent-console/shared";
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { while (cleanups.length) await cleanups.pop()?.(); });
 
-async function mount(messages: readonly unknown[]) {
+const SHORT_REASONING = "Short.";
+const LONG_REASONING = "Root cause found: the board page drops the continuity grant while the session list reconciles. ".repeat(6);
+
+async function mount(messages: readonly unknown[], thinkingMode?: string) {
   const window = new Window({ url: "http://localhost" });
   const previous = { window: globalThis.window, document: globalThis.document, IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT };
   Object.assign(globalThis, { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true });
+  const stored = new Map<string, string>();
+  if (thinkingMode !== undefined) stored.set("ac.thinkingBlocks", thinkingMode);
+  Object.defineProperty(window, "localStorage", { configurable: true, value: {
+    getItem: (key: string) => stored.get(key) ?? null,
+    setItem: (key: string, value: string) => void stored.set(key, value),
+    removeItem: (key: string) => void stored.delete(key),
+  } });
   const container = window.document.createElement("div");
   window.document.body.append(container);
   const root = createRoot(container);
@@ -28,24 +38,60 @@ async function mount(messages: readonly unknown[]) {
   return container as unknown as HTMLElement;
 }
 
-test("summary text parts render as collapsed reasoning rows", async () => {
+test("summary text parts render as reasoning rows; the default opens short reasoning", async () => {
   const container = await mount([{ id: "a1", role: "assistant", text: "**Reasoning** step\nSecond thought\nAnswer", text_parts: [
     { text: "**Reasoning** step", presentation: "summary" },
     { text: "Second thought", presentation: "summary" },
     { text: "Answer" },
   ] }]);
   const folds = container.querySelectorAll("details.history-summary");
-  assert.equal(folds.length, 2, "one collapsed row per reasoning part");
-  for (const fold of folds) assert.equal((fold as HTMLDetailsElement).open, false, "collapsed by default");
+  assert.equal(folds.length, 2, "one row per reasoning part");
+  for (const fold of folds) assert.equal((fold as HTMLDetailsElement).open, true, "short reasoning starts expanded by default");
   const summaries = container.querySelectorAll("details.history-summary > summary");
   assert.match(summaries[0]?.textContent ?? "", /Thinking/);
   assert.match(summaries[0]?.textContent ?? "", /18 chars/);
   assert.match(summaries[1]?.textContent ?? "", /14 chars/);
+  const previews = container.querySelectorAll("details.history-summary summary > .history-summary-preview");
+  assert.equal(previews.length, 2, "one preview per reasoning row");
+  assert.equal(previews[0]?.textContent, "**Reasoning** step", "the preview carries the reasoning start");
+  assert.equal(previews[1]?.textContent, "Second thought");
   const bubble = container.querySelector(".history-bubble");
   assert.equal(bubble?.textContent, "Answer", "reasoning stays out of the answer bubble");
-  const fold = folds[0] as HTMLDetailsElement;
-  await act(async () => { fold.open = true; });
-  assert.equal(fold.querySelector(".conversation-tool-body strong")?.textContent, "Reasoning", "expanding renders the reasoning as Markdown");
+  assert.equal(folds[0]?.querySelector(".conversation-tool-body strong")?.textContent, "Reasoning", "the body renders the reasoning as Markdown");
+});
+
+test("the Thinking blocks setting decides the initial state of reasoning rows", async () => {
+  const messages = [{ id: "a1", role: "assistant", text: `${SHORT_REASONING}\n${LONG_REASONING}\nAnswer`, text_parts: [
+    { text: SHORT_REASONING, presentation: "summary" },
+    { text: LONG_REASONING, presentation: "summary" },
+    { text: "Answer" },
+  ] }];
+  const cases: ReadonlyArray<readonly [string | undefined, boolean[], string]> = [
+    [undefined, [true, false], "unset storage uses the Collapse long default"],
+    ["collapse-long", [true, false], "Collapse long opens the short part and folds the long part"],
+    ["expanded", [true, true], "Expanded opens every part"],
+    ["collapsed", [false, false], "Collapsed folds every part"],
+    ["not-a-mode", [true, false], "an unknown stored value falls back to the default"],
+  ];
+  for (const [mode, expected, label] of cases) {
+    const container = await mount(messages, mode);
+    const opens = [...container.querySelectorAll("details.history-summary")].map(fold => (fold as HTMLDetailsElement).open);
+    assert.deepEqual(opens, expected, label);
+    const counts = [...container.querySelectorAll("details.history-summary .conversation-tool-input")].map(node => node.textContent);
+    assert.deepEqual(counts, ["6 chars", "570 chars"], "the count stays on the row");
+  }
+});
+
+test("a collapsed reasoning row previews the reasoning start inside the summary", async () => {
+  const container = await mount([{ id: "a1", role: "assistant", text: `${SHORT_REASONING}\nAnswer`, text_parts: [
+    { text: SHORT_REASONING, presentation: "summary" },
+    { text: "Answer" },
+  ] }], "collapsed");
+  const fold = container.querySelector("details.history-summary") as HTMLDetailsElement;
+  assert.equal(fold.open, false, "Collapsed mode starts folded");
+  const preview = fold.querySelector("summary > .history-summary-preview");
+  assert.ok(preview, "the preview sits in the summary row");
+  assert.equal(preview?.textContent, SHORT_REASONING, "the preview shows the reasoning start");
 });
 
 test("plain text parts render exactly as a history without them", async () => {
@@ -76,7 +122,7 @@ test("a reasoning-only row keeps the answer bubble hidden", async () => {
     { text: "**Reasoning** step", presentation: "summary" },
     { text: "Second thought", presentation: "summary" },
   ] }]);
-  assert.equal(container.querySelectorAll("details.history-summary").length, 2, "both reasoning parts render collapsed");
+  assert.equal(container.querySelectorAll("details.history-summary").length, 2, "both reasoning parts render as rows");
   // Primitive comparison only: inspecting a failed DOM element in an assertion
   // message walks the whole window graph and exhausts memory.
   assert.equal(container.querySelectorAll(".history-bubble").length, 0, "reasoning does not leak into an answer bubble");

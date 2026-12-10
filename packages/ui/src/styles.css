@@ -8154,6 +8154,14 @@ textarea {
 .history-summary > summary::-webkit-details-marker { display: none; }
 .history-summary[open] > summary > .conversation-tool-chevron { transform: none; }
 
+/* A folded reasoning row spans the message width so its label, character count and
+   ellipsis preview share one line instead of squeezing the answer bubble. */
+.history-message:has(> .history-summary) { flex-wrap: wrap; }
+.history-message > .history-summary { flex-basis: 100%; }
+.history-summary .conversation-tool-input { flex: 0 0 auto; }
+.history-summary-preview { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--conversation-meta); }
+.history-summary[open] > summary > .history-summary-preview { display: none; }
+
 /* Pairing secrets stay in the active flow; device credentials are never rendered. */
 .device-pairing { overflow-wrap: anywhere; }
 .device-pairing h1 { font-size: var(--text-2xl); margin: 1rem 0; }
