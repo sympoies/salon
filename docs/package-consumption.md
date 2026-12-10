@@ -108,7 +108,7 @@ The [source manifest](core-source-manifest.json) records baseline hashes and fin
 retained local adaptations across package metadata, owner command entrypoints, and existing
 license/comment/EOF adjustments. It records implementation input/final hashes for the image-toolbar
 files and preserves the original reviewed snapshot and completed downstream distribution-test
-transfer. The three package metadata adaptation hashes reflect the final 0.1.133 versions.
+transfer. The three package metadata adaptation hashes reflect the final 0.1.134 versions.
 The manifest also retains the upstream hashes and historical/input identities.
 
 No upstream Git history, private composition or environment files are imported.
@@ -214,7 +214,24 @@ continues to expire after ten minutes, as do windows without the opt-in.
 ## Publish and consume the public SDK
 
 Publication is reserved for the authorized publisher after designated review and merge. The
-checked-in SDK version is `0.1.133`. The publisher creates a GitHub prerelease with `latest=false`.
+checked-in SDK version is `0.1.134`. The publisher creates a GitHub prerelease with `latest=false`.
+
+### Changes in SDK 0.1.134
+
+- A running session whose turn phase is `unresponsive` now counts as Needs
+  attention (pull #979, closes #975). `classifySessionStatus` returns
+  `"attention"` for `runtimeStatus: "running"` with `turnPhase: "unresponsive"`
+  instead of `"unknown"`, so header counts, the status filter and session cards
+  agree. A stopped session with that phase stays Stopped. The shared turn
+  normalizer now keeps `provider_failure_kind: "usage_exhausted"` on a failed
+  `turn_state.last_turn`; consumers that switch on this field should handle the
+  new value or treat it as an unnamed failure. Other kinds, and any kind on a
+  turn that did not fail, are still dropped.
+- Thinking rows of an assistant message start in the message content column,
+  next to the agent badge, with or without tool calls (pull #980, closes #977).
+- System rows (mailbox rows, session notices, compaction and runtime command
+  rows) start at the bubble and tool-row column and leave the badge column
+  empty (pull #981, closes #978).
 
 ### Changes in SDK 0.1.133
 
