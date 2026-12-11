@@ -729,6 +729,16 @@ export class OutboxStore {
       return this.#write(target, { ...current, state: "queued", request_id: null, receipt: null, error_code: null, edit_hold: null });
     });
   }
+  /** `cancelled` here records that the owner retired an unproven submitted reply; text and receipt stay. */
+  retireSubmitted(target: OutboxTarget, id: string, revision: number): SharedOutboxItem {
+    return this.#transaction(() => {
+      const current = this.get(target, id);
+      if (!current) throw new OutboxError("outbox-intent-not-found", 404);
+      if (current.revision !== revision) throw new OutboxError("outbox-revision-conflict", 409);
+      if (current.state !== "submitted") throw new OutboxError("outbox-not-submitted", 409);
+      return this.#write(target, { ...current, state: "cancelled", edit_hold: null });
+    });
+  }
   /** Minimal blocker identities are opaque outside this store. */
   queueBlockers(target: OutboxTarget): QueueBlocker[] {
     const rows = this.#db.prepare(`SELECT items.*, targets.target FROM outbox_items AS items JOIN outbox_targets AS targets USING(scope)
