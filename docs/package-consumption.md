@@ -108,7 +108,7 @@ The [source manifest](core-source-manifest.json) records baseline hashes and fin
 retained local adaptations across package metadata, owner command entrypoints, and existing
 license/comment/EOF adjustments. It records implementation input/final hashes for the image-toolbar
 files and preserves the original reviewed snapshot and completed downstream distribution-test
-transfer. The three package metadata adaptation hashes reflect the final 0.1.136 versions.
+transfer. The three package metadata adaptation hashes reflect the final 0.1.137 versions.
 The manifest also retains the upstream hashes and historical/input identities.
 
 No upstream Git history, private composition or environment files are imported.
@@ -214,7 +214,21 @@ continues to expire after ten minutes, as do windows without the opt-in.
 ## Publish and consume the public SDK
 
 Publication is reserved for the authorized publisher after designated review and merge. The
-checked-in SDK version is `0.1.136`. The publisher creates a GitHub prerelease with `latest=false`.
+checked-in SDK version is `0.1.137`. The publisher creates a GitHub prerelease with `latest=false`.
+
+### Changes in SDK 0.1.137
+
+- Settings > Version re-reads the server version when it mounts, when the page
+  becomes visible again and when the connection changes (pull #1009, closes
+  #964). A failed or empty read shows Unavailable instead of the previous
+  value, and a response from a superseded read, an unmounted view or an old
+  connection is ignored. The copied text follows the displayed values.
+- The page picker menu lists the sessions on each page, with the agent icon and
+  a truncated title (pull #1011, refs #1010). Choosing a page or a session
+  opens that page and closes the menu; the current page is marked with
+  `aria-current`. A new **Show page rail** setting, off by default and saved on
+  the device, shows the same list in a left rail at desktop widths. The rail is
+  not shown on phone widths and adds no wrapper element when off.
 
 ### Changes in SDK 0.1.136
 
