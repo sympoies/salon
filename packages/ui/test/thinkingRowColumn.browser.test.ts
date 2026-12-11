@@ -30,12 +30,16 @@ const FIXTURE = `import React from 'react'; import {createRoot} from 'react-dom/
     user('u3'),
     {id:'both',role:'assistant',text:thinking+'\\n'+thinking+'\\nAnswer two.',text_parts:[{text:thinking,presentation:'summary'},{text:thinking,presentation:'summary'},{text:'Answer two.'}],tool_parts:tool('t2')},
     {id:'continued',role:'assistant',text:thinking+'\\nAnswer three.',text_parts:[{text:thinking,presentation:'summary'},{text:'Answer three.'}]},
+    user('u4'),
+    {id:'only',role:'assistant',text:thinking,text_parts:[{text:thinking,presentation:'summary'}]},
+    user('u5'),
+    {id:'toolrow',role:'assistant',text:'',tool_parts:tool('t3')},
   ].map(message=>({...message,timestamp:'2026-01-01T12:00:00Z'}));
   const conversation={session:{id:'fixture',machine:'fixture',provider:'codex'},latestMessagePaging:false,loading:false,
     viewportRef:{current:null},messages,messagePage:0,messagePageCursors:[]};
   createRoot(document.querySelector('#root')).render(React.createElement('section',null,
     React.createElement(HistoryConversationView,{conversation,onJumpToLatest(){}})));
-  const box=element=>{const rect=element.getBoundingClientRect();return {left:rect.left,right:rect.right,width:rect.width};};
+  const box=element=>{const rect=element.getBoundingClientRect();return {left:rect.left,right:rect.right,top:rect.top,bottom:rect.bottom,width:rect.width};};
   setTimeout(()=>{
     const articles=Object.fromEntries([...document.querySelectorAll('article[data-history-message-id]')]
       .filter(article=>article.classList.contains('is-assistant'))
@@ -43,6 +47,8 @@ const FIXTURE = `import React from 'react'; import {createRoot} from 'react-dom/
         const style=getComputedStyle(article);
         const outer=box(article);
         return [article.dataset.historyMessageId,{
+          time:article.querySelector(':scope > time')?box(article.querySelector(':scope > time')):null,
+          line:(row=>row?{top:row.getBoundingClientRect().top,bottom:row.getBoundingClientRect().bottom}:null)(article.querySelector(':scope > .conversation-tools')||article.querySelector(':scope > .history-summary')),
           badge:article.querySelector(':scope > .agent-badge')?box(article.querySelector(':scope > .agent-badge')):null,
           contentRight:outer.right-parseFloat(style.paddingRight),
           fits:article.scrollWidth<=article.clientWidth+0.5,
@@ -99,6 +105,8 @@ test("Thinking rows start in the message content column", async t => {
           tools: ["thinking", "tools"],
           both: ["thinking", "thinking", "bubble", "tools"],
           continued: ["thinking", "bubble"],
+          only: ["thinking"],
+          toolrow: ["tools"],
         };
         // Collect every layout failure so one run shows all affected cases.
         const failures: string[] = [];
@@ -122,6 +130,17 @@ test("Thinking rows start in the message content column", async t => {
             check(row.right <= article.contentRight + 0.5, `${id}: ${row.kind} ends past the message`);
             if (row.kind === "thinking") check(Math.abs(row.right - widest) < 0.5, `${id}: Thinking is narrower than the content column (width ${Math.round(row.width)})`);
           }
+        }
+        // A Thinking-only row keeps its timestamp on the content line, in the same time
+        // column as a tool row and a Thinking + tools row.
+        const times = ["only", "tools", "toolrow"].map(id => ({ id, ...result.articles[id] }));
+        for (const { id, time, line, rows } of times) {
+          check(Boolean(time), `${id}: has a timestamp`);
+          if (!time) continue;
+          check(time.top < line.bottom && time.bottom > line.top, `${id}: timestamp wraps below its row (time top ${Math.round(time.top)}, row bottom ${Math.round(line.bottom)})`);
+          check(Math.abs(time.right - times[2].time.right) < 0.5, `${id}: timestamp right edge ${Math.round(time.right)} differs from tool row ${Math.round(times[2].time.right)}`);
+          check(Math.abs(time.left - times[2].time.left) < 0.5, `${id}: timestamp column ${Math.round(time.left)} differs from tool row ${Math.round(times[2].time.left)}`);
+          check(rows.at(-1).right <= time.left, `${id}: content runs under the timestamp column`);
         }
         assert.deepEqual(failures, [], "Thinking rows share the content column");
       });
