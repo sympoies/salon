@@ -6,6 +6,7 @@ import { findHistoryEntry, type HistoryEntryResolution } from "./historyResumeBy
 import { useHistoryConversation } from "./HistoryConversation.tsx";
 import { createAsyncPoller } from "./useAsyncPoll.ts";
 import { useResourceEvents } from "./useResourceEvents.ts";
+import { RESOURCE_RECONCILE_MS } from "./resourceEvents.ts";
 import { resourceKey } from "@agent-console/shared/resources";
 import type { Session } from "./types.ts";
 
@@ -123,18 +124,28 @@ export function useLiveConversation(session: Session, {
       }
     },
   );
+  // A healthy stream delivers changes, so reads fall back to the reconcile period; an unhealthy
+  // one polls every 3 s and reacts to focus. Either way a missed `changed` is recovered.
   useEffect(() => {
-    if (!machineReachable || session.status !== "running" || paused || conversationHealthy) return;
+    if (!machineReachable || session.status !== "running" || paused) return;
+    // The stream's own first notification covers the connect; only later ticks reconcile.
+    let skipFirst = conversationHealthy;
     const refresh = async () => {
       if (document.visibilityState !== "visible" || pollingPausedRef.current) return;
       await refreshRef.current();
     };
-    const poller = createAsyncPoller({ delayMs: 3000, task: refresh,
+    const poller = createAsyncPoller({ delayMs: conversationHealthy ? RESOURCE_RECONCILE_MS : 3000,
+      task: async () => {
+        if (skipFirst) { skipFirst = false; return; }
+        await refresh();
+      },
       setTimeout: (callback, delay) => window.setTimeout(callback, delay),
       clearTimeout: (timer) => window.clearTimeout(timer) });
     poller.start();
-    window.addEventListener("focus", refresh);
-    document.addEventListener("visibilitychange", refresh);
+    if (!conversationHealthy) {
+      window.addEventListener("focus", refresh);
+      document.addEventListener("visibilitychange", refresh);
+    }
     return () => {
       poller.stop();
       window.removeEventListener("focus", refresh);
@@ -145,8 +156,8 @@ export function useLiveConversation(session: Session, {
   useEffect(() => {
     if (seenCompletedAtRef.current === completedAt) return;
     seenCompletedAtRef.current = completedAt;
-    if (!conversationHealthy) void refreshRef.current();
-  }, [completedAt, conversationHealthy]);
+    void refreshRef.current();
+  }, [completedAt]);
 
   return { conversation, providerSessionId, label, error, resolving: resolving || waiting };
 }
