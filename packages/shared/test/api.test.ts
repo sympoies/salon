@@ -508,6 +508,10 @@ test("normalizeAgentConsolePrincipal accepts only stable ids and explicit permis
   assert.equal(normalizeAgentConsolePrincipal({
     id: "dana", permissions: [], defaultCreateMachine: 42,
   }), null);
+  assert.deepEqual(normalizeAgentConsolePrincipal({ id: "obs", permissions: [], globalRead: true }),
+    { id: "obs", permissions: [], globalRead: true });
+  assert.deepEqual(normalizeAgentConsolePrincipal({ id: "obs", permissions: [], globalRead: "yes" }),
+    { id: "obs", permissions: [] }, "only an exact true marks the read-only global view");
 });
 
 test("debug rows are classified so failures and lifecycle outcomes get their own retention", () => {

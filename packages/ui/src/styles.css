@@ -1157,6 +1157,14 @@
   background: var(--conversation-composer);
 }
 
+/* Stands in for the composer on a session the viewer may only read. */
+.conversation-read-only {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 8px;
+  background: var(--conversation-composer);
+}
+
 .conversation-composer-row {
   display: flex;
   align-items: flex-end;

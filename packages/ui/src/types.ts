@@ -99,6 +99,8 @@ export interface Session {
   readonly origin?: import("@agent-console/shared/api").SessionOrigin;
   /** Edge-recorded session that started this one through the coordination start route. */
   readonly dispatched_by?: SessionDispatchedBy;
+  /** Edge-added: the viewer holds the read-only global view and does not own this session. Display only. */
+  readonly read_only?: true;
   /** Edge-recorded depth in a coordinator's tree. */
   readonly coordinator_tree?: SessionCoordinatorTree;
   /** Daemon-recorded console role and lineage (session-lineage-work-v1). */

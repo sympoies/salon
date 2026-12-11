@@ -18,6 +18,7 @@ import { SpeechComposer } from "./SpeechComposer.tsx";
 import { parseTurnStateV1 } from "./sessionActivity.ts";
 import { isSessionResumeAvailable, sessionLabel } from "./format.ts";
 import { sessionKey } from "./layout.ts";
+import { READ_ONLY_HINT, isReadOnlySession } from "./readOnlySession.ts";
 import { SILENT_TURN_MS, silentTurnMinutes, stuckTurn } from "./stuckTurn.ts";
 import { isPhoneTier } from "./phoneTier.ts";
 import { useConfirmation } from "./useConfirmation.tsx";
@@ -80,7 +81,7 @@ export function appendToReplyDraft(drafts: ConversationReplyDrafts, session: Ses
     incarnation: occupied ? before!.incarnation : session.session_incarnation, error: "", outcomeUnknown: before?.outcomeUnknown ?? false });
 }
 
-export function ConversationComposer({ session, machineReachable, replyDrafts, messages = [], messagesReady = false, recovery, onTerminal, composerId = "conversation-composer", hidden = false, commandBarOpen = false, onBusyChange, onVoiceOpenChange }: {
+interface ConversationComposerProps {
   readonly session: Session;
   readonly machineReachable: boolean;
   readonly replyDrafts?: ConversationReplyDrafts;
@@ -98,7 +99,20 @@ export function ConversationComposer({ session, machineReachable, replyDrafts, m
   readonly commandBarOpen?: boolean;
   readonly onBusyChange: (busy: boolean) => void;
   readonly onVoiceOpenChange: (open: boolean) => void;
-}) {
+}
+
+/**
+ * The reply composer. A session the viewer may only read gets the hint in place
+ * of the textarea, attach and voice controls, which the edge would refuse.
+ */
+export function ConversationComposer(props: ConversationComposerProps) {
+  if (isReadOnlySession(props.session)) {
+    return <p className="conversation-read-only hint" role="status" hidden={props.hidden}>{READ_ONLY_HINT}</p>;
+  }
+  return <EditableConversationComposer {...props} />;
+}
+
+function EditableConversationComposer({ session, machineReachable, replyDrafts, messages = [], messagesReady = false, recovery, onTerminal, composerId = "conversation-composer", hidden = false, commandBarOpen = false, onBusyChange, onVoiceOpenChange }: ConversationComposerProps) {
   const key = sessionKey(session);
   const localDrafts = useRef<ConversationReplyDrafts>(new Map()).current;
   const drafts = replyDrafts ?? localDrafts;

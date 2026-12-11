@@ -25,6 +25,7 @@ async function fixture() {
     access.claimSession({ principalId: "dana", machine, sessionId: "dana-session", incarnation: "dana-inc" });
     access.claimHistory("dana", machine, "dana-history", "codex", "dana-provider");
   }
+  access.claimSession({ principalId: "observer", machine: "cedar", sessionId: "observer-session", incarnation: "observer-inc" });
   access.close();
   const requests: string[] = [];
   let daemonUpgrades = 0;
@@ -34,6 +35,7 @@ async function fixture() {
     const sessions = [
       { id: "dana-session", session_incarnation: "dana-inc" },
       { id: "unowned-session", session_incarnation: "unknown-inc" },
+      { id: "observer-session", session_incarnation: "observer-inc" },
     ].map(session => ({ ...session, agent: "codex", status: "running" }));
     const daemon = createServer((req, res) => {
       requests.push(`${name} ${req.method} ${req.url}`);
@@ -63,6 +65,7 @@ async function fixture() {
     },
   };
   const principals: PrincipalConfig[] = [
+    { id: "root", token: "root-token", machines: [], permissions: [] },
     { id: "dana", token: "dana-token", machines: ["cedar", "maple"], permissions: [] },
     { id: "plain", token: "plain-token", machines: ["cedar"], permissions: [] },
     { id: "observer", token: "observer-token", machines: ["cedar"], permissions: [], globalRead: true },
@@ -117,7 +120,8 @@ test("a globalRead principal lists every machine's sessions without claiming the
       const data = (await observer.json()).data;
       assert.deepEqual(data.machines.map((m: any) => m.name).sort(), ["cedar", "maple"], id);
       assert.deepEqual(data.sessions.map((s: any) => `${s.machine}/${s.id}`).sort(), [
-        "cedar/dana-session", "cedar/unowned-session", "maple/dana-session", "maple/unowned-session",
+        "cedar/dana-session", "cedar/observer-session", "cedar/unowned-session",
+        "maple/dana-session", "maple/observer-session", "maple/unowned-session",
       ], id);
       assert.equal(f.globalFlags.get(id), true, `${id}: extensions see the global view`);
     }
@@ -289,4 +293,43 @@ test("globalRead config accepts only boolean values, works on managed testers, a
     assert.throws(() => parse({ id: "observer", token: "observer-token", machines: [], permissions: [], globalRead: value }), /globalRead/, String(value));
   }
   assert.throws(() => parse({ id: "root", token: "root-token", machines: [], permissions: [], globalRead: true }), /globalRead/);
+});
+
+test("a globalRead principal's auth status says so, and its rows mark only the sessions it does not own with read_only", async () => {
+  const f = await fixture();
+  try {
+    const status = async (token: string) => (await (await fetch(`${f.base}/api/auth/status`, { headers: auth(token) })).json()).principal;
+    assert.equal((await status(f.tokens.observer!)).globalRead, true);
+    assert.equal((await status(f.tokens["tester-observer"]!)).globalRead, true);
+    assert.equal("globalRead" in (await status(f.tokens.plain!)), false, "an ordinary principal carries no globalRead field");
+    assert.equal("globalRead" in (await status("dana-token")), false);
+    assert.equal("globalRead" in (await status("root-token")), false, "root can write everywhere, so it is never shown as read-only");
+
+    const rows = async (token: string) => (await (await fetch(`${f.base}/api/sessions`, { headers: auth(token) })).json()).data.sessions as any[];
+    const observed = await rows(f.tokens.observer!);
+    const readOnly = observed.filter(s => s.read_only === true).map(s => `${s.machine}/${s.id}`).sort();
+    assert.deepEqual(readOnly, [
+      "cedar/dana-session", "cedar/unowned-session", "maple/dana-session", "maple/observer-session", "maple/unowned-session",
+    ], "every session except the observer's own is read-only");
+    assert.equal(observed.find(s => s.machine === "cedar" && s.id === "observer-session")?.read_only, undefined);
+    for (const row of await rows("dana-token")) assert.equal("read_only" in row, false, "an ordinary principal's rows are unmarked");
+    for (const row of await rows("root-token")) assert.equal("read_only" in row, false, "root's rows are unmarked");
+  } finally { await f.cleanup(); }
+});
+
+test("a write to a session the globalRead principal does not own is refused whatever the row or request claims", async () => {
+  const f = await fixture();
+  try {
+    const forged = { text: "test prompt", read_only: false, globalRead: true, viewer: "owner" };
+    for (const id of ["observer", "tester-observer"]) {
+      const rows = (await (await fetch(`${f.base}/api/sessions`, { headers: auth(f.tokens[id]!) })).json()).data.sessions as any[];
+      assert.equal(rows.find(s => s.machine === "cedar" && s.id === "dana-session")?.read_only, true);
+      for (const [method, suffix, body] of [["POST", "send", forged], ["POST", "prompt/v2", forged], ["DELETE", "", undefined]] as const) {
+        const path = `/api/sessions/cedar/dana-session${suffix ? `/${suffix}` : ""}?read_only=false&globalRead=true`;
+        const result = await refusal(f, f.tokens[id]!, method, path, body);
+        assert.ok(result.status >= 400, `${id} ${method} ${suffix}`);
+        assert.deepEqual(result.forwarded, [], `${id} ${method} ${suffix}: nothing reaches the daemon`);
+      }
+    }
+  } finally { await f.cleanup(); }
 });

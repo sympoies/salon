@@ -12,6 +12,7 @@ import { sessionKey } from "./layout.ts";
 import { sessionAccountView } from "./sessionAccounts.ts";
 import type { MachineColorMap } from "./machineColors.ts";
 import type { DashboardSession, Session } from "./types.ts";
+import { READ_ONLY_LABEL, isReadOnlySession } from "./readOnlySession.ts";
 import { useDismissOnOutside } from "./useDismissOnOutside.ts";
 import { useMenuFocus } from "./useMenuFocus.ts";
 
@@ -117,7 +118,8 @@ export function SessionTitleMenu({ session, options, machineColors, accounts, ac
   useDismissOnOutside(open, ".slot-title-menu", closeMenu);
   const menuFocus = useMenuFocus({ open, menuRef, triggerRef, onClose: closeMenu });
   useSessionMenuCompact(menuRef, open);
-  const accountView = sessionAccountView(session, accounts);
+  const readOnly = isReadOnlySession(session);
+  const accountView = readOnly ? undefined : sessionAccountView(session, accounts);
   const savedDraftLabel = session.stale_draft ? `Saved draft · ${new Date(session.stale_draft.saved_at).toLocaleString()}` : null;
   return (
     <details
@@ -145,18 +147,22 @@ export function SessionTitleMenu({ session, options, machineColors, accounts, ac
         </span>
       </summary>
       <div ref={menuRef} className="slot-title-dropdown" role="menu" onKeyDown={menuFocus.onKeyDown}>
-        <button
-          className="control-menu slot-menu-item"
-          type="button"
-          role="menuitem"
-          tabIndex={-1}
-          onClick={() => {
-            closeMenu();
-            beginTitleEdit(session);
-          }}
-        >
-          <span className="slot-menu-label">Rename title</span>
-        </button>
+        {readOnly ? (
+          <span className="slot-menu-section-label" role="status">{READ_ONLY_LABEL}</span>
+        ) : (
+          <button
+            className="control-menu slot-menu-item"
+            type="button"
+            role="menuitem"
+            tabIndex={-1}
+            onClick={() => {
+              closeMenu();
+              beginTitleEdit(session);
+            }}
+          >
+            <span className="slot-menu-label">Rename title</span>
+          </button>
+        )}
         {onConversation ? (
           <button
             className="control-menu slot-menu-item"
@@ -171,7 +177,7 @@ export function SessionTitleMenu({ session, options, machineColors, accounts, ac
             <span className="slot-menu-label">Conversation</span>
           </button>
         ) : null}
-        {onTerminal ? (
+        {onTerminal && !readOnly ? (
           <button
             className="control-menu slot-menu-item"
             type="button"
