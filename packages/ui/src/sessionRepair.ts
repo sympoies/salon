@@ -55,7 +55,8 @@ export interface ExecuteSessionRepairsInput extends SessionRepairPlanInput {
 export interface ExecuteSessionRepairPlanInput {
   readonly plan: SessionRepairPlan;
   readonly resumeSession: (session: Session) => Promise<{ ok: boolean; error?: string }>;
-  readonly clearSentReplies?: (session: Session, items: readonly SharedOutboxItem[]) => Promise<{ cleared: number; failed: number }>;
+  readonly clearSentReplies?: (session: Session, items: readonly SharedOutboxItem[]) =>
+    Promise<{ cleared: number; failed: number; unchecked?: boolean }>;
 }
 
 // The plan covers every listed session, not just the ones holding a layout slot
@@ -157,10 +158,12 @@ export async function executeSessionRepairPlan({
 
   let clearedReplies = 0;
   let failedReplyClears = 0;
+  let uncheckedReplySessions = plan.uncheckedReplySessions;
   for (const { session, items } of clearSentReplies ? plan.sentReplies : []) {
-    const result = await clearSentReplies!(session, items).catch(() => ({ cleared: 0, failed: items.length }));
+    const result = await clearSentReplies!(session, items).catch(() => ({ cleared: 0, failed: items.length, unchecked: false }));
     clearedReplies += result.cleared;
     failedReplyClears += result.failed;
+    if (result.unchecked) uncheckedReplySessions += 1;
   }
 
   return {
@@ -168,7 +171,7 @@ export async function executeSessionRepairPlan({
     resumed,
     clearedReplies,
     failedReplyClears,
-    uncheckedReplySessions: plan.uncheckedReplySessions,
+    uncheckedReplySessions,
     reconnected: plan.reconnectKeys.length,
     reconnectKeys: plan.reconnectKeys,
     resumeKeys,

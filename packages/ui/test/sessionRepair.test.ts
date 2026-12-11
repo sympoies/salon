@@ -305,13 +305,13 @@ test("executeSessionRepairPlan clears each session's replies and reports failure
     clearSentReplies: async (target, items) => {
       calls.push(`${target.id}:${items.map(item => item.id).join(",")}`);
       if (target.id === "second") throw new Error("offline");
-      return target.id === "first" ? { cleared: 1, failed: 1 } : { cleared: 1, failed: 0 };
+      return target.id === "first" ? { cleared: 1, failed: 1 } : { cleared: 0, failed: 0, unchecked: true };
     },
   });
   assert.deepEqual(calls, ["first:a,b", "second:c", "third:d"]);
-  assert.equal(result.clearedReplies, 2);
+  assert.equal(result.clearedReplies, 1);
   assert.equal(result.failedReplyClears, 2, "a failed clear and a rejected session are both reported");
-  assert.equal(result.uncheckedReplySessions, 1, "a session that could not be checked is reported separately");
+  assert.equal(result.uncheckedReplySessions, 2, "sessions not checked when planning or when confirming are reported separately");
 });
 
 test("sessionRepairSummary reports cleared and failed reply clears", () => {

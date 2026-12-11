@@ -2626,7 +2626,7 @@ test("a pruned legacy replay is retired locally without another send or visible 
 test("#994 repair plans only this device's Sent replies the transcript does not prove", async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
-    const now = Date.now() - 60_000;
+    const now = Date.now() - 20 * 60_000;
     const stuck = sharedItem("stuck-a", "!echo stuck", "submitted", now);
     const delivered = sharedItem("delivered-b", "a reply that reached the session", "submitted", now + 1);
     const proven = sharedItem("proven-c", "an already proven reply", "submitted", now + 2);
@@ -2634,7 +2634,10 @@ test("#994 repair plans only this device's Sent replies the transcript does not 
     const held = { ...sharedItem("held-e", "a held reply", "submitted", now + 4), edit_hold: "hold-a" };
     const foreign = sharedItem("foreign-g", "another device's reply", "submitted", now + 6);
     const unknown = sharedItem("unknown-h", "an uncertain reply", "unknown", now + 7);
-    const items = [stuck, delivered, proven, dismissed, held, foreign, unknown];
+    const refused = sharedItem("refused-i", "a refused reply", "refused", now + 8);
+    const queued = sharedItem("queued-j", "a queued reply", "queued", now + 9);
+    const recent = sharedItem("recent-k", "a reply still inside its proof window", "submitted", Date.now() - 60_000);
+    const items = [stuck, delivered, proven, dismissed, held, foreign, unknown, refused, queued, recent];
     await h.cacheJournal({ ...h.client.state(h.target), localIntentIds: items.filter(item => item !== foreign).map(item => item.id),
       unattributedIntentIds: [foreign.id], submittedProofs: { [proven.id]: "turn-proven" }, dismissedIds: [dismissed.id] });
     h.server({ revision: 5, compose_holds: [], items });
@@ -2653,7 +2656,7 @@ test("#994 repair plans only this device's Sent replies the transcript does not 
 test("#994 sessions with nothing to check read no transcript", async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
-    const now = Date.now();
+    const now = Date.now() - 20 * 60_000;
     await h.ownServer({ revision: 5, compose_holds: [], items: [sharedItem("stuck-a", "!echo stuck", "submitted", now)] });
     await h.client.sync(h.target);
     let reads = 0;
@@ -2662,6 +2665,50 @@ test("#994 sessions with nothing to check read no transcript", async () => {
     assert.deepEqual(await h.client.stuckSentReplies({ ...session, session_incarnation: undefined }, read), []);
     assert.deepEqual(await h.client.stuckSentReplies({ ...session, id: "another-session" }, read), []);
     assert.equal(reads, 0);
+  } finally { await h.close(); }
+});
+
+test("#994 a young reply is not planned, so a turn still on its way is never treated as stuck", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    await h.ownServer({ revision: 5, compose_holds: [], items: [sharedItem("young-a", "!echo just sent", "submitted", Date.now() - 60_000)] });
+    await h.client.sync(h.target);
+    let reads = 0;
+    assert.deepEqual(await h.client.stuckSentReplies(session, async () => { reads++; return []; }), []);
+    assert.equal(reads, 0);
+  } finally { await h.close(); }
+});
+
+test("#994 confirm re-checks delivery and retires only replies still stuck at the planned revision", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const old = Date.now() - 20 * 60_000;
+    const stuck = sharedItem("stuck-a", "!echo stuck", "submitted", old);
+    const late = sharedItem("late-b", "a reply whose turn arrives late", "submitted", old + 1);
+    await h.ownServer({ revision: 5, compose_holds: [], items: [stuck, late] });
+    await h.client.sync(h.target);
+    const planned = await h.client.stuckSentReplies(session, async () => []);
+    assert.deepEqual(planned?.map(item => item.id), ["stuck-a", "late-b"]);
+    const turn: HistoryMessage = { id: "late-turn", role: "user", text: late.text, timestamp: new Date(old + 5_000).toISOString() };
+    assert.deepEqual(await h.client.clearStuckSentReplies(session, planned!, async () => [turn]),
+      { cleared: 1, failed: 0, unchecked: false }, "the reply proven since planning is skipped and not counted");
+    assert.deepEqual(h.snapshot().items.map(item => [item.id, item.state]), [["stuck-a", "cancelled"], ["late-b", "submitted"]]);
+    assert.equal(h.patches.length, 1);
+  } finally { await h.close(); }
+});
+
+test("#994 confirm retires nothing in a session whose transcript it can no longer check", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const stuck = sharedItem("stuck-a", "!echo stuck", "submitted", Date.now() - 20 * 60_000);
+    await h.ownServer({ revision: 5, compose_holds: [], items: [stuck] });
+    await h.client.sync(h.target);
+    const planned = await h.client.stuckSentReplies(session, async () => []);
+    assert.deepEqual(await h.client.clearStuckSentReplies(session, planned!, async () => null), { cleared: 0, failed: 0, unchecked: true });
+    assert.deepEqual(h.patches, []);
+    assert.deepEqual(await h.client.clearStuckSentReplies(session, [{ ...stuck, revision: 2 }], async () => []),
+      { cleared: 0, failed: 0, unchecked: false }, "a reply that changed since planning is not retired");
+    assert.deepEqual(h.patches, []);
   } finally { await h.close(); }
 });
 

@@ -445,7 +445,7 @@ export class SharedOutboxClient {
   /**
    * Replies this device shows as Sent that the transcript does not prove delivered (#994).
    * Only the sending device can tell a stuck reply from a delivered one, so other devices' rows are left
-   * to Repair there. `readTranscript` returns the transcript back to the given time, or null when it
+   * to Repair there. A reply inside its proof window may still be on its way, so it is never a candidate. `readTranscript` returns the transcript back to the given time, or null when it
    * cannot; then nothing is planned and the caller reports the session as not checked.
    */
   async stuckSentReplies(session: Session, readTranscript: (since: number) => Promise<readonly HistoryMessage[] | null>):
@@ -455,6 +455,7 @@ export class SharedOutboxClient {
     const target = sharedOutboxTarget(session);
     const waiting = (row: SharedClientTarget) => this.outgoingItems(row).filter(item => item.state === "submitted"
       && item.session_incarnation === target.incarnation && item.edit_hold === null
+      && Date.now() - item.created_at > REPLY_PROOF_WINDOW_MS
       && !Object.hasOwn(row.submittedProofs ?? {}, item.id) && !this.isDismissed(row, item));
     const candidates = waiting(this.state(target));
     if (!candidates.length) return [];
@@ -464,6 +465,17 @@ export class SharedOutboxClient {
     await this.confirmSubmitted(target, messages);
     const ids = new Set(candidates.map(item => item.id));
     return waiting(this.state(target)).filter(item => ids.has(item.id));
+  }
+  /**
+   * Check delivery again at confirm and retire only the planned replies that are still stuck at the same
+   * revision. A reply proven since planning is skipped; an unreadable transcript retires nothing.
+   */
+  async clearStuckSentReplies(session: Session, planned: readonly SharedOutboxItem[],
+    readTranscript: (since: number) => Promise<readonly HistoryMessage[] | null>): Promise<{ cleared: number; failed: number; unchecked: boolean }> {
+    const current = await this.stuckSentReplies(session, readTranscript).catch(() => null);
+    if (!current) return { cleared: 0, failed: 0, unchecked: true };
+    const still = planned.filter(item => current.some(other => other.id === item.id && other.revision === item.revision));
+    return { ...await this.clearSubmittedReplies(session, still), unchecked: false };
   }
   /**
    * Retire submitted replies on the server so every device of the owner stops showing them.

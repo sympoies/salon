@@ -2177,7 +2177,8 @@ export function Dashboard({
       const result = await executeSessionRepairPlan({
         plan,
         resumeSession: (session) => resumeSession(session.machine, session.id),
-        clearSentReplies: (session, items) => sharedOutboxClient().clearSubmittedReplies(session, items),
+        clearSentReplies: (session, items) => sharedOutboxClient()
+          .clearStuckSentReplies(session, items, since => readRepairTranscript(session, since)),
       });
 
       setReconnectTokens((prev) => incrementReconnectTokens(prev, result.reconnectKeys));

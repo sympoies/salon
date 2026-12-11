@@ -7581,9 +7581,9 @@ test("#994 Dashboard repair shows the Sent replies it will clear and reports fai
   Object.assign(client, {
     stuckSentReplies: async (session: Session) => session.id === "stuck-session" ? [reply("a"), reply("b")]
       : session.id === "unchecked-session" ? null : [],
-    clearSubmittedReplies: async (session: Session, items: readonly { id: string }[]) => {
+    clearStuckSentReplies: async (session: Session, items: readonly { id: string }[]) => {
       cleared.push(`${session.id}:${items.map(item => item.id).join(",")}`);
-      return { cleared: 1, failed: 1 };
+      return { cleared: 1, failed: 1, unchecked: false };
     },
   });
   const { Dashboard } = await ssr.loadModule<typeof import("../src/Dashboard.tsx")>("/src/Dashboard.tsx");
