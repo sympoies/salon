@@ -2679,6 +2679,18 @@ test("#994 a young reply is not planned, so a turn still on its way is never tre
   } finally { await h.close(); }
 });
 
+test("#994 a cached reply of an earlier incarnation is never planned", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const earlier = { ...sharedItem("earlier-a", "!echo earlier", "submitted", Date.now() - 20 * 60_000), session_incarnation: "inc-0" };
+    await h.cacheJournal({ ...h.client.state(h.target), snapshot: { revision: 5, compose_holds: [], items: [earlier] }, localIntentIds: [earlier.id] });
+    await h.client.discardMissing(h.target, "none");
+    let reads = 0;
+    assert.deepEqual(await h.client.stuckSentReplies(session, async () => { reads++; return []; }), []);
+    assert.equal(reads, 0);
+  } finally { await h.close(); }
+});
+
 test("#994 confirm re-checks delivery and retires only replies still stuck at the planned revision", async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
