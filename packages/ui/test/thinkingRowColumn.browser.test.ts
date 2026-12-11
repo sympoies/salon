@@ -34,6 +34,8 @@ const FIXTURE = `import React from 'react'; import {createRoot} from 'react-dom/
     {id:'only',role:'assistant',text:thinking,text_parts:[{text:thinking,presentation:'summary'}]},
     user('u5'),
     {id:'toolrow',role:'assistant',text:'',tool_parts:tool('t3')},
+    user('u6'),
+    {id:'output',role:'assistant',text:thinking,text_parts:[{text:thinking,presentation:'summary'}],images:[{id:'a'.repeat(16)+'.0.0.'+'b'.repeat(32),origin:'tool_result'}]},
   ].map(message=>({...message,timestamp:'2026-01-01T12:00:00Z'}));
   const conversation={session:{id:'fixture',machine:'fixture',provider:'codex'},latestMessagePaging:false,loading:false,
     viewportRef:{current:null},messages,messagePage:0,messagePageCursors:[]};
@@ -107,6 +109,7 @@ test("Thinking rows start in the message content column", async t => {
           continued: ["thinking", "bubble"],
           only: ["thinking"],
           toolrow: ["tools"],
+          output: ["thinking"],
         };
         // Collect every layout failure so one run shows all affected cases.
         const failures: string[] = [];
