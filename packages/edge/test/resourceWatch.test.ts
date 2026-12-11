@@ -116,3 +116,83 @@ test("metadata-only readers and unchanged heartbeats do not normalize snapshots"
   assert.equal(traversals - afterChange, fingerprintTraversals, "unchanged opt-in heartbeat only fingerprints");
   stopPush(); stopMetadata();
 });
+
+function scheduledHarness() {
+  const timers: Array<{ run: () => void; delay: number; cleared: boolean }> = [];
+  const registry = new ResourceWatchRegistry(((callback: () => void, delay: number) => {
+    const timer = { run: callback, delay, cleared: false, unref() {} };
+    timers.push(timer); return timer;
+  }) as unknown as typeof setTimeout, ((timer: { cleared: boolean }) => { if (timer) timer.cleared = true; }) as typeof clearTimeout);
+  const pending = () => timers.filter((timer) => !timer.cleared);
+  return { registry, timers, pending };
+}
+type Follow = Parameters<ResourceWatchRegistry["subscribe"]>[5];
+function followHarness() {
+  let control!: Parameters<NonNullable<Follow>>[0];
+  const follow: NonNullable<Follow> = (c) => { control = c; };
+  return { follow, control: () => control };
+}
+
+test("a change signal re-reads promptly and a healthy stream stretches polling to the bounded reconcile", async () => {
+  const { registry, pending } = scheduledHarness();
+  const { follow, control } = followHarness();
+  let reads = 0;
+  const events: ResourceObservation[] = [];
+  const stop = registry.subscribe("c", async () => ({ n: ++reads }), 3000, (event) => events.push(event), false, follow);
+  await flush();
+  assert.equal(pending().at(-1)!.delay, 3000, "polls at today's interval until the stream proves healthy");
+  control().setHealthy(true);
+  control().changed(); await flush();
+  assert.equal(pending().length, 1, "one timer at a time");
+  const wake = pending()[0]!;
+  assert.ok(wake.delay <= 250, "a change reads within the producer sampling interval");
+  wake.run(); await flush();
+  assert.equal(reads, 2);
+  assert.equal(events.at(-1)!.changed, true);
+  assert.equal(pending().at(-1)!.delay, 30_000, "healthy stream keeps only the bounded reconcile");
+  stop();
+});
+
+test("losing the stream restores today's poll interval and a change during a read triggers exactly one more read", async () => {
+  const { registry, pending } = scheduledHarness();
+  const { follow, control } = followHarness();
+  let reads = 0;
+  let release!: () => void;
+  const gate = () => new Promise<void>((resolve) => { release = resolve; });
+  let hold: Promise<void> | undefined;
+  const stop = registry.subscribe("c", async () => { reads += 1; if (hold) await hold; return { reads }; }, 3000, () => {}, false, follow);
+  await flush();
+  control().setHealthy(true); control().changed(); await flush();
+  pending()[0]!.run(); await flush();
+  assert.equal(pending().at(-1)!.delay, 30_000);
+  control().setHealthy(false);
+  assert.equal(pending().at(-1)!.delay, 3000, "unhealthy again: poll as today");
+  pending().at(-1)!.run(); await flush();
+  const before = reads;
+  hold = gate();
+  control().setHealthy(true); control().changed(); await flush();
+  pending().at(-1)!.run(); await flush();
+  assert.equal(reads, before + 1, "read in flight");
+  control().changed(); control().changed(); await flush();
+  release(); await flush();
+  const rerun = pending();
+  assert.equal(rerun.length, 1, "coalesced signals leave a single follow-up read");
+  assert.ok(rerun[0]!.delay <= 250);
+  hold = undefined; rerun[0]!.run(); await flush();
+  assert.equal(reads, before + 2);
+  assert.equal(pending().length, 1);
+  stop();
+});
+
+test("the follower is aborted with the last subscriber and its signals are then ignored", async () => {
+  const { registry, pending } = scheduledHarness();
+  let signal!: AbortSignal; let control!: Parameters<NonNullable<Follow>>[0];
+  let reads = 0;
+  const stop = registry.subscribe("c", async () => ({ n: ++reads }), 3000, () => {}, false, (c) => { signal = c.signal; control = c; });
+  await flush();
+  stop();
+  assert.equal(signal.aborted, true);
+  control.changed(); await flush();
+  assert.equal(pending().length, 0);
+  assert.equal(reads, 1);
+});

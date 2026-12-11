@@ -118,6 +118,22 @@ full suite. A rename checks both its old and new paths.
 
 Builds, typechecks, boundary/privacy and package consumption remain in every package run.
 
+### Measure conversation update latency
+
+The edge wakes a watched conversation from the daemon history change stream when the
+daemon offers it, and otherwise polls every three seconds. A daemon answer of 422 keeps
+polling; 429 or a lost stream falls back to polling with a backoff of at least the poll
+interval, and a healthy stream keeps a 30 second reconcile read. A fixture with a fake
+producer compares both paths with synthetic transcripts:
+
+```bash
+cd packages/edge
+NODE_OPTIONS=--conditions=source node test/historyChangeLatency.fixture.ts
+```
+
+It prints p50 and p95 latency from transcript append to the edge resource event and the
+daemon message reads per conversation. It needs no daemon or provider session.
+
 ### Select a local validation scope
 
 Local validation defaults to full coverage; use the following command to explicitly select

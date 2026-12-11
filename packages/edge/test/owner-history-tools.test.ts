@@ -25,6 +25,8 @@ test("owner history fields are confined to owners over HTTP and concurrent SSE s
   let requests = 0;
   const daemon = createServer((req, res) => {
     const url = new URL(req.url!, "http://fixture");
+    // Fixture daemon predates the history change stream.
+    if (url.pathname.endsWith("/events/v1")) { res.writeHead(422).end(); return; }
     assert.equal(url.pathname, "/history/sessions/history/messages");
     assert.equal(url.searchParams.get("parts"), "v1");
     requests += 1;
