@@ -81,7 +81,6 @@ export function HostPreferencesSettings({ machines, onMigrationDone }: {
       <div className="settings-preference-copy">
         <span className="settings-preference-label">{host.name}</span>
         <p className="settings-hint">{!host.enabled ? "Disabled" : !host.active ? "Inactive in server configuration" : online.has(host.name) ? "Online" : "Offline"}</p>
-        {host.last_change ? <p className="settings-hint">{host.last_change.reason} · {host.last_change.actor} · {host.last_change.at}</p> : null}
       </div>
       <button type="button" className={`settings-switch${host.enabled ? " is-on" : " is-off"}`}
         aria-label={`${host.enabled ? "Disable" : "Enable"} ${host.name}`} disabled={saving}
