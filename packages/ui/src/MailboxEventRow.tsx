@@ -1,4 +1,4 @@
-import { useMemo, type ReactNode } from "react";
+import { useMemo, useRef, type PointerEvent, type ReactNode } from "react";
 import type { MailboxEvent } from "@agent-console/shared";
 import { parser, RuleType, type MarkdownToJSX } from "markdown-to-jsx";
 import { MessageMarkdown } from "./MessageMarkdown.tsx";
@@ -31,16 +31,24 @@ export function MailboxEventRow({ event, body, time, resolveSenderTitle }: { rea
   const shown = identity?.display ?? (sender.kind === "service" ? id : id.slice(0, 8));
   const preview = useMemo(() => mailboxPreview(body), [body]);
   const label = `Mailbox ${title ? `${title}, ` : ""}${id}, ${sender.machine}, ${event.category}, ${state}${preview ? `, ${preview}` : ""}`;
+  const hoverRef = useRef<HTMLSpanElement>(null);
+  // Open the hover preview under the pointer: its left edge at the pointer, or its right edge when the row has no room on the right, clamped to the row.
+  const placeHover = (pointer: PointerEvent<HTMLElement>) => {
+    const hover = hoverRef.current;
+    if (pointer.pointerType === "touch" || !hover) return;
+    const row = pointer.currentTarget.getBoundingClientRect(), x = pointer.clientX - row.left, width = hover.offsetWidth;
+    pointer.currentTarget.style.setProperty("--hover-x", `${x + width <= row.width ? x : Math.max(0, x - width)}px`);
+  };
   return <div className="session-notice mailbox-event">
     <details className="mailbox-event-disclosure" open={loadMailboxRowsExpanded()}>
-      <summary aria-label={label}>
+      <summary aria-label={label} onPointerEnter={placeHover} onPointerLeave={pointer => pointer.currentTarget.style.removeProperty("--hover-x")}>
         <span className="session-notice-label">Mailbox</span>
         <span className="mailbox-event-from">{shown}</span>
         {preview ? <span className="mailbox-event-preview" aria-hidden="true">{preview}</span> : null}
         {event.category !== "uncategorized" && <span className={`mailbox-event-category is-${event.category}`}>{event.category}</span>}
         {event.state === "acknowledged" && <span className="mailbox-event-state" aria-hidden="true">✓</span>}
         {time}
-        <span className="mailbox-event-hover" aria-hidden="true">
+        <span className="mailbox-event-hover" aria-hidden="true" ref={hoverRef}>
           <span className="mailbox-event-hover-head">{shown} · {event.category} · {state}</span>
           {preview ? <span className="mailbox-event-hover-body">{preview}</span> : null}
         </span>

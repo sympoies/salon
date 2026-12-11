@@ -552,13 +552,14 @@
 
 /* A themed preview replaces the native title tooltip. It floats below the
    collapsed row inside the row's width, never takes pointer input and never
-   shifts layout; touch pointers and an expanded row never show it. */
+   shifts layout; touch pointers and an expanded row never show it. A pointer
+   hover places it at --hover-x; keyboard focus keeps the row's left edge. */
 .mailbox-event > .mailbox-event-disclosure > summary { position: relative; }
 
 .mailbox-event-hover {
   position: absolute;
   top: 100%;
-  left: 0;
+  left: var(--hover-x, 0);
   z-index: 5;
   display: none;
   flex-direction: column;

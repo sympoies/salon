@@ -1,11 +1,14 @@
 import { strict as assert } from "node:assert";
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import react from "@vitejs/plugin-react";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { build } from "vite";
 import { stopBrowser } from "./support/browserProfile.ts";
 import { hasHeadlessChrome } from "./support/browserLayout.ts";
 import { createUiSsrHarness } from "./support/ssr.ts";
@@ -119,4 +122,83 @@ test("a collapsed mailbox row shows a themed, clamped preview on hover and focus
       }
     }
   } finally { await page?.close(); await ssr.close(); }
+});
+
+test("the hover preview opens under the pointer, flips and clamps inside the pane, and keyboard focus keeps the left placement", { skip: !hasHeadlessChrome(), timeout: 60000 }, async () => {
+  const temp = mkdtempSync(join(tmpdir(), "mailbox-hover-pointer-"));
+  let page: Awaited<ReturnType<typeof launch>> | undefined;
+  try {
+    // The preceding SSR harness can set NODE_ENV=development; keep React's runtime mode aligned with the JSX mode Vite chooses.
+    const bundle = await build({
+      root: fileURLToPath(new URL("..", import.meta.url)), resolve: { conditions: ["source"] }, configFile: false, logLevel: "silent",
+      define: { "process.env.NODE_ENV": JSON.stringify(process.env.NODE_ENV ?? "production") },
+      plugins: [react(), {
+        name: "mailbox-hover-fixture",
+        resolveId(id) { if (id.endsWith("/mailbox-hover-fixture.tsx")) return "\0mailbox-hover-fixture.tsx"; },
+        load(id) {
+          if (id !== "\0mailbox-hover-fixture.tsx") return;
+          return `import React from 'react';
+            import { createRoot } from 'react-dom/client';
+            import { MailboxEventRow } from '/src/MailboxEventRow.tsx';
+            const row = <MailboxEventRow event={${JSON.stringify(event)}} body={${JSON.stringify(body)}} time={<time>12:34</time>} resolveSenderTitle={() => undefined} />;
+            createRoot(document.querySelector('#wide')).render(row);
+            createRoot(document.querySelector('#narrow')).render(row);`;
+        },
+      }],
+      build: { write: false, minify: false, target: "esnext", lib: { entry: "mailbox-hover-fixture.tsx", name: "Fixture", formats: ["iife"] } },
+    });
+    const output = Array.isArray(bundle) ? bundle[0] : bundle;
+    assert.ok(output && "output" in output);
+    const code = output.output.find(item => item.type === "chunk")?.code;
+    assert.ok(code);
+    const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
+    const file = join(temp, "pointer.html");
+    writeFileSync(file, `<!doctype html><html data-theme="dark"><meta charset="utf-8"><style>${css}html,body{margin:0;background:var(--surface-canvas)}
+      #wide{width:1000px;margin:40px 0 240px 20px}#narrow{width:500px;margin:0 0 240px 20px}</style>
+      <div id="wide"></div><div id="narrow"></div><script>${code.replaceAll("</script", "<\\/script")}</script>`);
+    page = await launch(temp);
+    await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+    await page.send("Emulation.setEmulatedMedia", { features: [{ name: "hover", value: "hover" }, { name: "pointer", value: "fine" }] });
+    await page.navigate(`file://${file}`);
+    await page.evaluate<void>(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+    const measure = (pane: string) => page!.evaluate<{ shown: boolean; left: number; right: number; width: number; summaryLeft: number; summaryRight: number; paneLeft: number; paneRight: number; y: number }>(`(() => {
+      const summary = document.querySelector('#${pane} summary'), hover = summary.querySelector('.mailbox-event-hover');
+      const s = summary.getBoundingClientRect(), h = hover.getBoundingClientRect(), p = document.querySelector('#${pane}').getBoundingClientRect();
+      return { shown: getComputedStyle(hover).display !== 'none', left: h.left, right: h.right, width: h.width, summaryLeft: s.left, summaryRight: s.right, paneLeft: p.left, paneRight: p.right, y: s.top + s.height / 2 };
+    })()`);
+    const hoverAt = async (pane: string, offset: (m: Awaited<ReturnType<typeof measure>>) => number) => {
+      await page!.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 5, y: 5 });
+      const rest = await measure(pane);
+      const x = offset(rest);
+      await page!.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y: rest.y });
+      await new Promise(resolve => setTimeout(resolve, 100));
+      return { x, box: await measure(pane) };
+    };
+
+    // Toward the right end of a wide row, with room on the right: the left edge sits at the pointer.
+    const right = await hoverAt("wide", m => m.summaryLeft + 450);
+    assert.equal(right.box.shown, true, "hover shows the preview");
+    assert.ok(right.box.width > 300 && right.box.width < 500, `preview keeps its width: ${right.box.width}`);
+    assert.ok(Math.abs(right.box.left - right.x) <= 1, `left edge at the pointer: ${JSON.stringify(right)}`);
+    assert.ok(right.box.right <= right.box.paneRight + 1, "stays inside the pane");
+
+    // Near the pane's right edge: it flips so its right edge sits at the pointer, fully visible.
+    const flipped = await hoverAt("wide", m => m.summaryRight - 30);
+    assert.ok(Math.abs(flipped.box.right - flipped.x) <= 1, `right edge at the pointer: ${JSON.stringify(flipped)}`);
+    assert.ok(flipped.box.left >= flipped.box.paneLeft - 1, "flipped preview stays inside the pane");
+
+    // With no room either way it clamps to the pane instead of overflowing.
+    const clamped = await hoverAt("narrow", m => m.summaryLeft + (m.summaryRight - m.summaryLeft) / 2);
+    assert.equal(clamped.box.shown, true);
+    assert.ok(clamped.box.left >= clamped.box.paneLeft - 1 && clamped.box.right <= clamped.box.paneRight + 1, `clamped inside the pane: ${JSON.stringify(clamped)}`);
+
+    // Keyboard focus has no pointer position: the preview keeps the row's left placement.
+    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 5, y: 5 });
+    await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 });
+    await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 });
+    await page.evaluate<void>(`document.querySelector('#wide summary').focus()`);
+    const focused = await measure("wide");
+    assert.equal(focused.shown, true, "keyboard focus shows the preview");
+    assert.ok(Math.abs(focused.left - focused.summaryLeft) <= 1, `keyboard focus keeps the left placement: ${JSON.stringify(focused)}`);
+  } finally { await page?.close(); rmSync(temp, { recursive: true, force: true }); }
 });
