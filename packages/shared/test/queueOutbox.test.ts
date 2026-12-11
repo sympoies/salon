@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { normalizeOutboxAdmission, normalizeOutboxTransfer, normalizeQueueOutboxAction } from "../src/sharedOutbox.ts";
+import { normalizeOutboxAdmission, normalizeOutboxTransfer, normalizeQueueOutboxAction, normalizeRefusedOutboxAction,
+  normalizeSubmittedOutboxAction } from "../src/sharedOutbox.ts";
 
 const incarnation = "inc-a";
 test("queue mutations require the intended revision and bounded operation fields", () => {
@@ -28,4 +29,15 @@ test("legacy transfer accepts over-limit rows while new text admissions stay bou
   assert.deepEqual(normalizeOutboxTransfer({ expected_session_incarnation: incarnation, items })?.items, items);
   assert.equal(normalizeOutboxAdmission({ expected_session_incarnation: incarnation, text: items[0]!.text }), null);
   assert.equal(normalizeOutboxTransfer({ expected_session_incarnation: incarnation, items: [{ ...items[0], text: "bad\u0000text" }] }), null);
+});
+
+test("retiring a submitted reply accepts only its exact revision-fenced shape", () => {
+  const action = { operation: "retire_submitted", expected_session_incarnation: incarnation, base_revision: 3 };
+  assert.deepEqual(normalizeSubmittedOutboxAction(action), action);
+  assert.equal(normalizeSubmittedOutboxAction({ ...action, text: "extra" }), null);
+  assert.equal(normalizeSubmittedOutboxAction({ ...action, base_revision: 0 }), null);
+  assert.equal(normalizeSubmittedOutboxAction({ ...action, expected_session_incarnation: "" }), null);
+  assert.equal(normalizeSubmittedOutboxAction({ ...action, operation: "discard_refused" }), null);
+  assert.equal(normalizeRefusedOutboxAction(action), null, "the refused-only actions stay distinct");
+  assert.equal(normalizeQueueOutboxAction(action), null);
 });

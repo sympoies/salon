@@ -66,6 +66,20 @@ export function normalizeRefusedOutboxAction(value: unknown): RefusedOutboxActio
     ? { operation: raw.operation, expected_session_incarnation: raw.expected_session_incarnation, base_revision: Number(raw.base_revision) } : null;
 }
 
+/** The owner retires a submitted reply whose delivery was never proven. */
+export interface SubmittedOutboxAction {
+  readonly operation: "retire_submitted";
+  readonly expected_session_incarnation: string;
+  readonly base_revision: number;
+}
+export function normalizeSubmittedOutboxAction(value: unknown): SubmittedOutboxAction | null {
+  const raw = record(value);
+  return raw && only(raw, ["operation", "expected_session_incarnation", "base_revision"])
+    && raw.operation === "retire_submitted" && isPromptIncarnation(raw.expected_session_incarnation)
+    && Number.isSafeInteger(raw.base_revision) && Number(raw.base_revision) > 0
+    ? { operation: "retire_submitted", expected_session_incarnation: raw.expected_session_incarnation, base_revision: Number(raw.base_revision) } : null;
+}
+
 export type QueueOutboxAction =
   | { readonly operation: "hold" | "release_hold"; readonly expected_session_incarnation: string; readonly base_revision: number; readonly hold: string }
   | { readonly operation: "edit"; readonly expected_session_incarnation: string; readonly base_revision: number; readonly hold: string; readonly text: string }

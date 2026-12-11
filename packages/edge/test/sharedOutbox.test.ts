@@ -73,6 +73,7 @@ test("two independently authenticated clients read the same durable admitted int
 
 import { OutboxStore } from "../src/outboxStore.ts";
 import { AccessStore } from "../src/accessStore.ts";
+import { MachinePreferencesStore } from "../src/machinePreferences.ts";
 import type { SharedOutboxItem, SharedOutboxSnapshot } from "@agent-console/shared/shared-outbox";
 
 async function fixture(t: import("node:test").TestContext, multiUser = false) {
@@ -156,8 +157,8 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
   let edge = createEdgeServer(config, { outboxPollIntervalMs: 20 });
   let { base } = await listenOnLoopback(edge);
   let cookie = await loginCookie(base, multiUser ? "alice-secret" : "client-secret");
-  const request = (suffix = "", method = "GET", body?: unknown, auth = cookie, origin = base) =>
-    fetch(`${base}${target}${suffix}`, { method, headers: { "x-console-expected-principal": multiUser ? "alice" : "legacy", cookie: auth, origin, "content-type": "application/json" },
+  const request = (suffix = "", method = "GET", body?: unknown, auth = cookie, origin = base, principal = multiUser ? "alice" : "legacy") =>
+    fetch(`${base}${target}${suffix}`, { method, headers: { "x-console-expected-principal": principal, cookie: auth, origin, "content-type": "application/json" },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   const list = async () => {
     const res = await request(`?expected_session_incarnation=${incarnation}`); assert.equal(res.status, 200);
@@ -620,6 +621,97 @@ test("retry of a refused reply is incarnation fenced, revision fenced, and uses 
     "discard must never hide an input that may have been sent");
 });
 
+
+test("retire of a submitted reply is durable and shared, keeps its record, and sends nothing", async t => {
+  for (const multiUser of [false, true]) await t.test(multiUser ? "session owner" : "legacy principal", async t => {
+    const f = await fixture(t, multiUser);
+    f.state.mode = "submitted";
+    await f.admit();
+    await f.until(async () => (await f.list()).items[0]?.state === "submitted");
+    const submitted = (await f.list()).items[0]!;
+    const posts = f.state.posts.length;
+    const action = { operation: "retire_submitted", base_revision: submitted.revision, expected_session_incarnation: incarnation };
+    assert.equal((await f.request("/intent-a", "PATCH", { ...action, expected_session_incarnation: "stale-incarnation" })).status,
+      multiUser ? 403 : 404, "a stale incarnation is not owned and addresses no row");
+    assert.equal((await f.request("/intent-a", "PATCH", { ...action, base_revision: submitted.revision + 1 })).status, 409);
+    assert.equal((await f.list()).items[0]?.state, "submitted", "a fenced retire leaves the row unchanged");
+    const response = await f.request("/intent-a", "PATCH", action);
+    assert.equal(response.status, 200);
+    const retired = (await response.json() as { data: { item: SharedOutboxItem } }).data.item;
+    assert.equal(retired.state, "cancelled");
+    assert.equal(retired.text, submitted.text);
+    assert.equal(retired.request_id, submitted.request_id);
+    assert.deepEqual(retired.receipt, submitted.receipt);
+    assert.equal((await f.request("/intent-a", "PATCH", action)).status, 409, "a replayed retire cannot change the row again");
+    assert.equal((await f.request("/intent-a", "PATCH", { ...action, base_revision: retired.revision })).status, 409);
+    await f.restart();
+    assert.equal((await f.list()).items[0]?.state, "cancelled", "another authenticated viewer after restart sees the retire");
+    assert.equal(f.state.posts.length, posts);
+  });
+});
+
+test("retire never changes a reply that is not submitted", async t => {
+  const retire = (f: Awaited<ReturnType<typeof fixture>>, item: SharedOutboxItem) => f.request(`/${item.id}`, "PATCH",
+    { operation: "retire_submitted", base_revision: item.revision, expected_session_incarnation: incarnation });
+  const unchanged = async (f: Awaited<ReturnType<typeof fixture>>, id: string, state: string) => {
+    const item = (await f.list()).items.find(value => value.id === id)!;
+    assert.equal(item.state, state);
+    assert.equal((await retire(f, item)).status, 409, `${state} is not retired`);
+    assert.deepEqual((await f.list()).items.find(value => value.id === id), item);
+  };
+  await t.test("refused", async t => {
+    const f = await fixture(t); await f.admit();
+    await f.until(async () => (await f.list()).items[0]?.state === "refused");
+    await unchanged(f, "intent-a", "refused");
+  });
+  await t.test("unknown", async t => {
+    const f = await fixture(t); f.state.mode = "lost"; f.state.lookup = "missing";
+    await f.admit(); f.advance();
+    await f.until(async () => (await f.list()).items[0]?.state === "unknown");
+    await unchanged(f, "intent-a", "unknown");
+  });
+  await t.test("command dispatched", async t => {
+    const f = await fixture(t); f.state.mode = "command"; await f.admit();
+    await f.until(async () => (await f.list()).items[0]?.state === "command_dispatched");
+    await unchanged(f, "intent-a", "command_dispatched");
+  });
+  await t.test("sending, queued and held", async t => {
+    const f = await fixture(t); f.state.mode = "submitted";
+    let release!: () => void;
+    f.state.postWait = new Promise(resolve => { release = resolve; });
+    try {
+      await f.admit();
+      await f.until(async () => (await f.list()).items[0]?.state === "sending");
+      const queued = await f.admit("intent-b", "A queued follow-up");
+      await unchanged(f, "intent-a", "sending");
+      await unchanged(f, "intent-b", "queued");
+      assert.equal((await f.request("/intent-b", "PATCH", { operation: "hold", hold: "hold-a", base_revision: queued.revision,
+        expected_session_incarnation: incarnation })).status, 200);
+      await unchanged(f, "intent-b", "queued");
+      assert.equal((await f.list()).items.find(item => item.id === "intent-b")?.edit_hold, "hold-a");
+    } finally { release(); }
+  });
+});
+
+test("retire is limited to the owner of the exact session and the request origin", async t => {
+  const f = await fixture(t, true); f.state.mode = "submitted";
+  await f.admit();
+  await f.until(async () => (await f.list()).items[0]?.state === "submitted");
+  const submitted = (await f.list()).items[0]!;
+  const action = { operation: "retire_submitted", base_revision: submitted.revision, expected_session_incarnation: incarnation };
+  const bob = await f.otherCookie();
+  assert.equal((await f.request("/intent-a", "PATCH", action, bob, undefined, "bob")).status, 404, "another owner cannot address this session");
+  assert.equal((await f.request("/intent-a", "PATCH", action, undefined, "https://invalid.example")).status, 403);
+  const ownership = new AccessStore(f.statePath);
+  assert.equal(ownership.revokeSession("alice", "fixture", "session-a", incarnation), true);
+  assert.equal((await f.request("/intent-a", "PATCH", action)).status, 404, "a former owner without dispatch access cannot retire");
+  ownership.claimSession({ principalId: "alice", machine: "fixture", sessionId: "session-a", incarnation }); ownership.close();
+  const preferences = new MachinePreferencesStore(f.statePath);
+  preferences.write("alice", "fixture", false, "fixture", "alice");
+  assert.equal((await f.request("/intent-a", "PATCH", action)).status, 403, "a disabled machine grants no dispatch access");
+  preferences.write("alice", "fixture", true, "fixture", "alice"); preferences.close();
+  assert.deepEqual((await f.list()).items[0], submitted);
+});
 
 for (const change of ["replaced", "removed"] as const) test(`#333 ${change} target cancels queued replies for every reader`, async t => {
   const f = await fixture(t);

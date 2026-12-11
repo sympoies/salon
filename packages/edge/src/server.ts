@@ -12,7 +12,7 @@ import { normalizeSavedDraft } from "@agent-console/shared";
 import { forwardHistoryImage } from "./historyImages.ts";
 import {isPromptRequestId,isPromptIncarnation,type PromptRequestBinding} from "@agent-console/shared/prompt-receipt";
 import {forwardPromptReceipt} from "./promptReceipts.ts";
-import { SHARED_OUTBOX_MAX_ITEMS, SHARED_OUTBOX_MAX_TEXT_BYTES, normalizeOutboxAdmission, normalizeOutboxTransfer, normalizeQueueOutboxAction, normalizeRefusedOutboxAction } from "@agent-console/shared/shared-outbox";
+import { SHARED_OUTBOX_MAX_ITEMS, SHARED_OUTBOX_MAX_TEXT_BYTES, normalizeOutboxAdmission, normalizeOutboxTransfer, normalizeQueueOutboxAction, normalizeRefusedOutboxAction, normalizeSubmittedOutboxAction } from "@agent-console/shared/shared-outbox";
 import { OutboxError, OutboxStore, type ExtensionOutboxGrant, type OutboxTarget } from "./outboxStore.ts";
 import { outboxCredentialGeneration, SharedOutboxDispatcher } from "./sharedOutbox.ts";
 import { TestCredentialStore, testCredentialHash } from "./testCredentials.ts";
@@ -1405,9 +1405,10 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         const transfer = route.id === "outbox-transfer" ? normalizeOutboxTransfer(raw) : null;
         const action = method === "PATCH" && route.id === "outbox-item" ? normalizeRefusedOutboxAction(raw) : null;
         const queueAction = method === "PATCH" && route.id === "outbox-item" ? normalizeQueueOutboxAction(raw) : null;
-        if (method === "PATCH" && !action && !queueAction) throw new OutboxError("outbox-invalid-request", 400);
+        const retire = method === "PATCH" && route.id === "outbox-item" ? normalizeSubmittedOutboxAction(raw) : null;
+        if (method === "PATCH" && !action && !queueAction && !retire) throw new OutboxError("outbox-invalid-request", 400);
         const incarnation = method === "GET" ? url.searchParams.get("expected_session_incarnation")
-          : (admission ?? transfer ?? action ?? queueAction)?.expected_session_incarnation;
+          : (admission ?? transfer ?? action ?? queueAction ?? retire)?.expected_session_incarnation;
         if (!isPromptIncarnation(incarnation)
           || (method === "GET" && (url.searchParams.getAll("expected_session_incarnation").length !== 1
             || [...url.searchParams.keys()].some(key => key !== "expected_session_incarnation")))
@@ -1462,6 +1463,13 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
                 item = outboxStore.get(target, intent); break;
             }
             void outboxDispatcher?.tick();
+            sendJson(res, 200, { ok: true, data: { item } }); return;
+          }
+          if (retire && intent) {
+            // Sends nothing: it only retires the caller's own unproven submitted reply.
+            assertRequestAuthorized();
+            if (!outboxAccess(target, "dispatch")) throw new OutboxError("outbox-authorization-changed", 403);
+            const item = outboxStore.retireSubmitted(target, intent, retire.base_revision);
             sendJson(res, 200, { ok: true, data: { item } }); return;
           }
           if (action && intent) {
