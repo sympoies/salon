@@ -526,3 +526,13 @@ test("the session list includes the agy provider label", async () => {
   const { deriveSessionListHarnessOptions } = await import("../src/sessionListNavigation.ts");
   assert.deepEqual(deriveSessionListHarnessOptions([{ agent: "agy" } as never]), [{ id: "agy", label: "Agy" }]);
 });
+
+test("page slices cut the filtered list exactly as the pager does", async () => {
+  const { paginateSessionList, sessionPageSlices } = await import("../src/sessionListNavigation.ts");
+  const sessions = ["a", "b", "c", "d", "e"].map(id => ({ id, machine: "host", agent: id === "b" ? "claude" : "codex", title: id === "c" ? null : `Task ${id}` })) as never[];
+  const slices = sessionPageSlices(sessions, 2);
+  assert.deepEqual(slices.map(slice => slice.sessions.map(entry => entry.label)), [["Task a", "Task b"], ["c", "Task d"], ["Task e"]]);
+  assert.deepEqual(slices.map(slice => slice.page), [1, 2, 3]);
+  for (const page of [1, 2, 3]) assert.deepEqual(slices[page - 1]!.sessions.map(entry => entry.key), paginateSessionList({ sessions, requestedPage: page, pageSize: 2 }).sessionKeys);
+  assert.deepEqual(sessionPageSlices([], 2), []);
+});

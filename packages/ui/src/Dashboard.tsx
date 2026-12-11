@@ -104,6 +104,8 @@ import type { CardPreview } from "./cardPreview.ts";
 import type { AndroidLayout } from "./androidLayout.ts";
 import type { SessionListDisplay } from "./sessionListDisplay.ts";
 import { SessionListNavigator } from "./SessionListNavigator.tsx";
+import { SessionPageIndex, SessionPageRailFrame } from "./SessionPageIndex.tsx";
+import { useShowPageRail } from "./pageRailPreference.ts";
 import { countSessionStatuses, sessionStatusEvidence } from "./sessionStatusGroups.ts";
 import { SessionStatusCountButtons, sessionStatusCountValues } from "./SessionStatusCountButtons.tsx";
 import { updateHeaderCountAvailability, sameHeaderCountAvailability, type HeaderCountAvailability, type HeaderCountObservation } from "./headerCountAvailability.ts";
@@ -122,6 +124,7 @@ import {
   resolveFocusedPageStep,
   resolveOverviewPromptTargetForPage,
   resolveOverviewSessionListPageSize,
+  sessionPageSlices,
   stepSessionListPage,
 } from "./sessionListNavigation.ts";
 import { MobileSessionList } from "./MobileSessionList.tsx";
@@ -1295,6 +1298,11 @@ export function Dashboard({
     }),
     [overviewFilteredSessions, sessionListPage, sessionListPageSize],
   );
+  const overviewPageSlices = useMemo(
+    () => sessionPageSlices(overviewFilteredSessions, sessionListPageSize),
+    [overviewFilteredSessions, sessionListPageSize],
+  );
+  const showPageRail = useShowPageRail();
   // Both drags — the overview list and the focused grid — are the same intent:
   // move a session in the one shared ranking. They go through the same explicit
   // path so this device's grid shape never authors the cross-device order on its
@@ -2925,6 +2933,7 @@ export function Dashboard({
               statusCountsTarget={nativeCountsTarget}
               page={overviewPage.page ?? 1}
               pageCount={overviewPage.pageCount}
+              pages={overviewPageSlices}
               records={overviewFilterRecords}
               countRecords={overviewCountRecords}
               offlineCountMachines={headerCounts.offlineMachines}
@@ -3163,6 +3172,9 @@ export function Dashboard({
           onLineageMarker={followLineageMarker}
         />
       ) : (
+        <SessionPageRailFrame rail={showPageRail && focusedKey === null && !viewport.mobile && overviewPageSlices.length > 0
+          ? <SessionPageIndex pages={overviewPageSlices} currentPage={overviewPage.page ?? 1} variant="rail" onSelect={changeOverviewPage} />
+          : null}>
         <ol
           className={`session-workspace mode-${workspaceSlotCount} slots-${workspaceSlotCount} ${
             viewport.mobile ? "mobile" : "desktop"
@@ -3306,6 +3318,7 @@ export function Dashboard({
             );
           })}
         </ol>
+        </SessionPageRailFrame>
       )}
 
       {voiceOpenRequest ? (

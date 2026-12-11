@@ -2,12 +2,25 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { hasHeadlessChrome } from "./support/browserLayout.ts";
 import { closeHeaderMeasurementPage, headerFixture, measureHeaderMarkupWhenReady } from "./support/headerFixture.ts";
+import { createUiSsrHarness, renderComponent } from "./support/ssr.ts";
+
+// Real shared-component markup: long titles must truncate instead of widening the menu or rail.
+const TITLES = ["Short", "A very long session title that keeps going well past any sensible menu width to prove it truncates"];
+async function pageIndexMarkup(variant: "menu" | "rail", pageCount: number): Promise<string> {
+  const harness = createUiSsrHarness();
+  try {
+    const { SessionPageIndex } = await harness.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");
+    const pages = Array.from({ length: pageCount }, (_, index) => ({ page: index + 1, sessions: TITLES.map((label, i) => ({ key: `fixture:${index}-${i}`, agent: i ? "claude" : "codex", label })) }));
+    return renderComponent(SessionPageIndex, { pages, currentPage: 2, variant, onSelect() {} });
+  } finally { await harness.close(); }
+}
 
 // #937: in the macOS app the brand and counts move to the title bar, so the pager
 // sits at the window's left edge; a menu centred on it was cut off ("e 1").
 test("page menu labels stay readable when the pager is at the window edge or after the brand", async t => {
   if (!hasHeadlessChrome()) { t.skip("headless Chrome unavailable"); return; }
   const fixture = await headerFixture();
+  const menuMarkup5 = await pageIndexMarkup("menu", 5);
   try {
     for (const [width, mac] of [[1920, true], [1440, true], [1024, true], [761, true], [1440, false], [761, false], [412, false], [360, true]] as const) {
       let markup = fixture.markup(width);
@@ -16,20 +29,24 @@ test("page menu labels stay readable when the pager is at the window edge or aft
       if (mac) markup = `<script>document.documentElement.dataset.macTitlebar="true"</script>${markup.replace(/<div class="brand-title".*?<\/h1><\/div>/s, "")}`
         + `<div class="mac-titlebar"><div id="mac-titlebar-counts"></div></div><script>document.getElementById("mac-titlebar-counts").append(document.querySelector(".session-status-counts"))</script>`;
       assert.equal(markup.includes("brand-title"), !mac, `${width}px brand placement matches the shell`);
-      const m = await measureHeaderMarkupWhenReady<{ unreadable: string[]; menuLeft: number; menuRight: number; viewportWidth: number; countsInRow: boolean }>(markup, width, `
+      const m = await measureHeaderMarkupWhenReady<{ unreadable: string[]; clipped: number; menuLeft: number; menuRight: number; viewportWidth: number; countsInRow: boolean }>(markup, width, `
         const picker=document.querySelector('.session-list-page-picker'),menu=document.createElement('div');
         menu.className='session-list-page-menu';menu.setAttribute('role','menu');
-        for(let page=1;page<=5;page++){const item=document.createElement('button');item.type='button';item.setAttribute('role','menuitem');
-          item.className='control-menu slot-menu-item session-list-page-menu-item';item.textContent='Page '+page;menu.append(item);}
+        menu.innerHTML=${JSON.stringify(menuMarkup5)};
         picker.append(menu);
-        const unreadable=[...menu.children].filter(item=>{const range=document.createRange();range.selectNodeContents(item);const r=range.getBoundingClientRect();
+        // The menu scrolls vertically; only rows inside its visible box can be hit-tested.
+        const box0=menu.getBoundingClientRect(),items=[...menu.querySelectorAll('button')].filter(item=>item.getBoundingClientRect().bottom<=box0.bottom);
+        if(items.length<5)throw new Error('too few visible menu rows');
+        const unreadable=items.filter(item=>{const r=item.getBoundingClientRect();
           return r.left<0||r.right>innerWidth||![0.02,0.5,0.98].every(f=>item.contains(document.elementFromPoint(r.left+r.width*f,r.top+r.height/2)));}).map(item=>item.textContent);
+        const clipped=[...menu.querySelectorAll('.session-page-index-title')].filter(title=>getComputedStyle(title).textOverflow!=='ellipsis'||title.getBoundingClientRect().height>24).length;
         const box=menu.getBoundingClientRect();
-        const result={unreadable,menuLeft:box.left,menuRight:box.right,countsInRow:!!document.querySelector('.workspace-head .session-status-counts')};
+        const result={unreadable,clipped,menuLeft:box.left,menuRight:box.right,countsInRow:!!document.querySelector('.workspace-head .session-status-counts')};
       `, "");
       const label = `${mac ? "macOS" : "web"} ${width}px`;
       assert.equal(m.countsInRow, !mac, `${label}: status counts placement matches the shell`);
       assert.deepEqual(m.unreadable, [], `${label}: every page label is fully on screen and hit-testable`);
+      assert.equal(m.clipped, 0, `${label}: session titles truncate with an ellipsis on one line`);
       assert.ok(m.menuLeft >= 0 && m.menuRight <= m.viewportWidth, `${label}: menu inside viewport (${m.menuLeft}..${m.menuRight})`);
     }
   } finally { await closeHeaderMeasurementPage(); await fixture.close(); }
@@ -40,6 +57,7 @@ test("page menu labels stay readable when the pager is at the window edge or aft
 test("opening the page menu keeps the header's compaction, logo and centered quotas", async t => {
   if (!hasHeadlessChrome()) { t.skip("headless Chrome unavailable"); return; }
   const fixture = await headerFixture();
+  const menuMarkup3 = await pageIndexMarkup("menu", 3);
   try {
     for (const [width, mac] of [[1500, false], [1024, false], [1500, true], [1024, true]] as const) {
       let markup = fixture.markup(width);
@@ -53,8 +71,7 @@ test("opening the page menu keeps the header's compaction, logo and centered quo
         const closed=snapshot();
         const picker=document.querySelector('.session-list-page-picker'),menu=document.createElement('div');
         menu.className='session-list-page-menu';menu.setAttribute('role','menu');
-        for(let page=1;page<=3;page++){const item=document.createElement('button');item.type='button';item.setAttribute('role','menuitem');
-          item.className='control-menu slot-menu-item session-list-page-menu-item';item.textContent='Page '+page;menu.append(item);}
+        menu.innerHTML=${JSON.stringify(menuMarkup3)};
         picker.append(menu);
         {${fixture.compact}}
         const result={closed,open:snapshot()};
@@ -64,4 +81,29 @@ test("opening the page menu keeps the header's compaction, logo and centered quo
       assert.deepEqual(m.open, m.closed, `${label}: [stage, logo, quotas, pager] stay the same with the menu open`);
     }
   } finally { await closeHeaderMeasurementPage(); await fixture.close(); }
+});
+
+// #1010: the optional rail sits left of the workspace, keeps its width and truncates titles.
+test("the page rail sits left of the workspace without overflowing the page", async t => {
+  if (!hasHeadlessChrome()) { t.skip("headless Chrome unavailable"); return; }
+  const railMarkup = await pageIndexMarkup("rail", 12);
+  try {
+    for (const width of [1920, 1100]) {
+      const markup = `<main class="dash workspace-shell"><div class="session-page-rail-frame"><nav class="session-page-rail" aria-label="Session pages">${railMarkup}</nav>`
+        + `<ol class="session-workspace desktop mode-2 slots-2"><li>one</li><li>two</li></ol></div></main>`;
+      const m = await measureHeaderMarkupWhenReady<{ railRight: number; workspaceLeft: number; workspaceRight: number; overflow: number; railScrolls: boolean; titlesClipped: number; frameBottom: number; viewportHeight: number }>(markup, width, `
+        const rail=document.querySelector('.session-page-rail').getBoundingClientRect(),space=document.querySelector('.session-workspace').getBoundingClientRect();
+        const result={railRight:rail.right,workspaceLeft:space.left,workspaceRight:space.right,overflow:document.documentElement.scrollWidth-innerWidth,
+          railScrolls:document.querySelector('.session-page-rail').scrollHeight>document.querySelector('.session-page-rail').clientHeight,
+          titlesClipped:[...document.querySelectorAll('.session-page-index-title')].filter(title=>title.scrollWidth>title.clientWidth).length,
+          frameBottom:document.querySelector('.session-page-rail-frame').getBoundingClientRect().bottom,viewportHeight:innerHeight};
+      `, "");
+      assert.ok(m.railRight <= m.workspaceLeft, `${width}px: the rail does not overlap the workspace`);
+      assert.ok(m.workspaceRight <= width, `${width}px: the workspace stays inside the viewport`);
+      assert.equal(m.overflow, 0, `${width}px: no horizontal page overflow`);
+      assert.ok(m.railScrolls, `${width}px: a long page list scrolls inside the rail`);
+      assert.ok(m.frameBottom <= m.viewportHeight, `${width}px: the rail frame stays inside the viewport height`);
+      assert.equal(m.titlesClipped, 12, `${width}px: only the long titles are truncated (${m.titlesClipped})`);
+    }
+  } finally { await closeHeaderMeasurementPage(); }
 });

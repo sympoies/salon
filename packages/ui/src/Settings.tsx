@@ -8,6 +8,7 @@ import { MachineOrderList } from "./MachineOrderList.tsx";
 import { HostPreferencesSettings } from "./HostPreferencesSettings.tsx";
 import { SpeechEngineSettings } from "./SpeechEngineSettings.tsx";
 import { MailboxRowSettings } from "./MailboxRowSettings.tsx";
+import { saveShowPageRail, useShowPageRail } from "./pageRailPreference.ts";
 import { useEffect, useRef, useState } from "react";
 import { AsyncButton } from "./AsyncButton.tsx";
 import { BrandTitle } from "./BrandTitle.tsx";
@@ -131,6 +132,7 @@ export function Settings({
 }: SettingsProps) {
   const { machineColorDefaults } = useUiExtensions();
   const phone = usePhoneLayout();
+  const showPageRail = useShowPageRail();
   const theme = useTheme();
   const serverInput = useRef<HTMLInputElement>(null);
   const tokenInput = useRef<HTMLInputElement>(null);
@@ -544,6 +546,17 @@ export function Settings({
             </AppSelect>
           </label>
           <p className="settings-hint">{phone ? "Choose what opens when you tap a session." : "Choose what desktop session tiles show."}</p>
+          {phone ? null : <div className="settings-preference-row">
+            <div className="settings-preference-copy">
+              <span className="settings-preference-label">Show page rail</span>
+              <p className="settings-hint">Show a left rail that lists the sessions on each page. Used on this device.</p>
+            </div>
+            <button type="button" className={`settings-switch${showPageRail ? " is-on" : " is-off"}`}
+              role="switch" aria-label="Show page rail" aria-checked={showPageRail}
+              onClick={() => saveShowPageRail(!showPageRail)}>
+              {showPageRail ? "on" : "off"}
+            </button>
+          </div>}
           {isAndroidTauri() && onAndroidLayoutChange ? <>
             <label className="settings-field">
               Layout
