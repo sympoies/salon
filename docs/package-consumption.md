@@ -236,7 +236,8 @@ checked-in SDK version is `0.1.136`. The publisher creates a GitHub prerelease w
 - When the daemon offers the per-conversation history change stream
   (`GET /history/sessions/{id}/events/v1`), the edge wakes a watched
   conversation on a change event and rereads the latest messages window
-  instead of waiting for the 3 s poll (pull #995). A 422 keeps polling; a 429
+  instead of waiting for the 3 s poll (pull #995). Change-driven reads are
+  capped at one per second per conversation. A 422 keeps polling; a 429
   or a lost stream falls back to polling with a backoff from 3 s to 60 s. While
   the stream is healthy, polling stretches to a 30 s reconcile. The client is
   unchanged.
@@ -248,8 +249,10 @@ checked-in SDK version is `0.1.136`. The publisher creates a GitHub prerelease w
 - **Repair sessions** uses `retire_submitted` to clear replies this device
   shows as Sent whose delivery its transcript does not prove (pull #1000, refs
   #994). The change syncs to every device of the owner. A reply inside the
-  10-minute proof window, and a session whose transcript cannot be read far
-  enough, are left alone and reported.
+  10-minute proof window plus transcript clock skew is never cleared; the
+  window counts from when the reply was sent, not when it was queued. A
+  session whose transcript cannot be read far enough is left alone and
+  reported as not checked.
 - The hover preview of a collapsed mailbox row opens under the pointer and is
   clamped inside the row (pull #1003, fixes #1001). Keyboard focus keeps the
   left placement, and touch pointers are skipped.
