@@ -442,14 +442,28 @@ export class SharedOutboxClient {
       if (this.active()) { this.errors.set(key, errorText(error)); this.changed(); }
     }
   }
-  /** Every submitted reply in the owner's server snapshot of this writable session (#994). */
-  async submittedReplies(session: Session): Promise<readonly SharedOutboxItem[]> {
+  /**
+   * Replies this device shows as Sent that the transcript does not prove delivered (#994).
+   * Only the sending device can tell a stuck reply from a delivered one, so other devices' rows are left
+   * to Repair there. `readTranscript` returns the transcript back to the given time, or null when it
+   * cannot; then nothing is planned and the caller reports the session as not checked.
+   */
+  async stuckSentReplies(session: Session, readTranscript: (since: number) => Promise<readonly HistoryMessage[] | null>):
+    Promise<readonly SharedOutboxItem[] | null> {
     if (!usesSharedOutbox(session) || isReadOnlySession(session)) return [];
+    await this.ready; this.requireActive();
+    const target = sharedOutboxTarget(session);
+    const waiting = (row: SharedClientTarget) => this.outgoingItems(row).filter(item => item.state === "submitted"
+      && item.session_incarnation === target.incarnation && item.edit_hold === null
+      && !Object.hasOwn(row.submittedProofs ?? {}, item.id) && !this.isDismissed(row, item));
+    const candidates = waiting(this.state(target));
+    if (!candidates.length) return [];
+    const messages = await readTranscript(Math.min(...candidates.map(item => item.created_at)));
+    if (!messages) return null;
     this.requireActive();
-    const target = sharedOutboxTarget(session), snapshot = await readSharedOutbox(target);
-    this.requireActive();
-    await this.acceptSnapshot(target, snapshot);
-    return snapshot.items.filter(item => item.state === "submitted");
+    await this.confirmSubmitted(target, messages);
+    const ids = new Set(candidates.map(item => item.id));
+    return waiting(this.state(target)).filter(item => ids.has(item.id));
   }
   /**
    * Retire submitted replies on the server so every device of the owner stops showing them.
@@ -465,9 +479,11 @@ export class SharedOutboxClient {
         await retireSubmittedSharedOutbox(target, item);
         cleared++;
       } catch (error) {
-        if (!(error instanceof SharedOutboxRequestError && error.status === 409)) { failed++; continue; }
+        // A changed account also answers 409; it must not re-read and count the reply as cleared.
+        if (!(error instanceof SharedOutboxRequestError && error.status === 409) || error.code === "outbox-principal-changed"
+          || !this.active()) { failed++; continue; }
         conflicted = true;
-        const current = await readSharedOutbox(target).catch(() => null);
+        const current = await readSharedOutbox(target).then(snapshot => this.active() ? snapshot : null, () => null);
         const row = current?.items.find(candidate => candidate.id === item.id);
         if (current && (!row || row.state !== "submitted")) cleared++; else failed++;
       }

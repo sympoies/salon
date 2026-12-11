@@ -133,6 +133,7 @@ test("executeSessionRepairs runs resume and reconnect work in one repair action"
     failed: 1,
     clearedReplies: 0,
     failedReplyClears: 0,
+    uncheckedReplySessions: 0,
     failures: [{
       sessionKey: sessionKey(failing),
       label: "failing",
@@ -168,7 +169,7 @@ test("executeSessionRepairPlan executes only the provided repair plan", async ()
     reconnectKeys: [sessionKey(unplanned)],
     sentReplies: [],
     sentReplyCount: 0,
-    sentReplyReadFailures: 0,
+    uncheckedReplySessions: 0,
   };
   const resumed: string[] = [];
 
@@ -190,6 +191,7 @@ test("executeSessionRepairPlan executes only the provided repair plan", async ()
     failed: 0,
     clearedReplies: 0,
     failedReplyClears: 0,
+    uncheckedReplySessions: 0,
     failures: [],
   });
 });
@@ -197,7 +199,7 @@ test("executeSessionRepairPlan executes only the provided repair plan", async ()
 test("executeSessionRepairPlan records rejected resume attempts", async () => {
   const failing = session("failing", "stopped", true);
   const result = await executeSessionRepairPlan({
-    plan: { checked: 1, resume: [failing], reconnectKeys: [], sentReplies: [], sentReplyCount: 0, sentReplyReadFailures: 0 },
+    plan: { checked: 1, resume: [failing], reconnectKeys: [], sentReplies: [], sentReplyCount: 0, uncheckedReplySessions: 0 },
     resumeSession: async () => {
       throw new Error("network down");
     },
@@ -212,6 +214,7 @@ test("executeSessionRepairPlan records rejected resume attempts", async () => {
     failed: 1,
     clearedReplies: 0,
     failedReplyClears: 0,
+    uncheckedReplySessions: 0,
     failures: [{
       sessionKey: sessionKey(failing),
       label: "failing",
@@ -272,12 +275,12 @@ test("planSessionRepairs clears only submitted replies of the checked sessions",
       { session: checked, items: [sentReply("a"), sentReply("b", "unknown"), sentReply("c", "refused"), sentReply("d")] },
       { session: outside, items: [sentReply("e")] },
     ],
-    sentReplyReadFailures: 1,
+    uncheckedReplySessions: 1,
   });
   assert.deepEqual(plan.sentReplies.map(entry => [sessionKey(entry.session), entry.items.map(item => item.id)]),
     [[sessionKey(checked), ["a", "d"]]]);
   assert.equal(plan.sentReplyCount, 2);
-  assert.equal(plan.sentReplyReadFailures, 1);
+  assert.equal(plan.uncheckedReplySessions, 1);
   assert.equal(sessionRepairPlanHasWork(plan), true, "clearing replies alone is repair work");
   assert.equal(sessionRepairPlanHasWork(planSessionRepairs({ sessions: [checked], sentReplies: [{ session: checked, items: [] }] })), false);
 });
@@ -293,7 +296,7 @@ test("executeSessionRepairPlan clears each session's replies and reports failure
       { session: second, items: [sentReply("c")] },
       { session: third, items: [sentReply("d")] },
     ],
-    sentReplyReadFailures: 1,
+    uncheckedReplySessions: 1,
   });
   const calls: string[] = [];
   const result = await executeSessionRepairPlan({
@@ -307,7 +310,8 @@ test("executeSessionRepairPlan clears each session's replies and reports failure
   });
   assert.deepEqual(calls, ["first:a,b", "second:c", "third:d"]);
   assert.equal(result.clearedReplies, 2);
-  assert.equal(result.failedReplyClears, 3, "a failed clear, a rejected session and an unreadable session are all reported");
+  assert.equal(result.failedReplyClears, 2, "a failed clear and a rejected session are both reported");
+  assert.equal(result.uncheckedReplySessions, 1, "a session that could not be checked is reported separately");
 });
 
 test("sessionRepairSummary reports cleared and failed reply clears", () => {
@@ -322,5 +326,13 @@ test("sessionRepairSummary reports cleared and failed reply clears", () => {
   assert.equal(
     sessionRepairSummary({ checked: 1, resumed: 0, reconnected: 0, failed: 0, clearedReplies: 0, failedReplyClears: 2 }),
     "Checked 1 session; 2 reply clears failed.",
+  );
+  assert.equal(
+    sessionRepairSummary({ checked: 3, resumed: 0, reconnected: 0, failed: 0, clearedReplies: 1, failedReplyClears: 0, uncheckedReplySessions: 2 }),
+    "Checked 3 sessions; cleared 1 Sent reply; could not check replies in 2 sessions.",
+  );
+  assert.equal(
+    sessionRepairSummary({ checked: 1, resumed: 0, reconnected: 0, failed: 0, uncheckedReplySessions: 1 }),
+    "Checked 1 session; could not check replies in 1 session.",
   );
 });

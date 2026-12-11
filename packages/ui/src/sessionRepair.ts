@@ -3,7 +3,7 @@ import { sessionKey } from "./layout.ts";
 import type { Session } from "./types.ts";
 import type { SharedOutboxItem } from "@agent-console/shared/shared-outbox";
 
-/** A checked session's submitted shared replies, read from the owner's server snapshot. */
+/** A checked session's replies that this device shows as Sent and its transcript does not prove delivered. */
 export interface SessionSentReplies {
   readonly session: Session;
   readonly items: readonly SharedOutboxItem[];
@@ -12,8 +12,8 @@ export interface SessionSentReplies {
 export interface SessionRepairPlanInput {
   readonly sessions: readonly Session[];
   readonly sentReplies?: readonly SessionSentReplies[];
-  /** Checked sessions whose shared replies could not be read. */
-  readonly sentReplyReadFailures?: number;
+  /** Checked sessions whose Sent replies could not be checked against their transcript. */
+  readonly uncheckedReplySessions?: number;
 }
 
 export interface SessionRepairPlan {
@@ -22,7 +22,7 @@ export interface SessionRepairPlan {
   readonly reconnectKeys: string[];
   readonly sentReplies: SessionSentReplies[];
   readonly sentReplyCount: number;
-  readonly sentReplyReadFailures: number;
+  readonly uncheckedReplySessions: number;
 }
 
 export interface SessionRepairSummaryInput {
@@ -32,6 +32,7 @@ export interface SessionRepairSummaryInput {
   readonly failed: number;
   readonly clearedReplies?: number;
   readonly failedReplyClears?: number;
+  readonly uncheckedReplySessions?: number;
 }
 
 export interface SessionRepairActionResult extends SessionRepairSummaryInput {
@@ -62,7 +63,7 @@ export interface ExecuteSessionRepairPlanInput {
 // in "connecting" — or still reporting "open" over a socket the daemon dropped —
 // is exactly the one that needs reconnecting. Sessions with no mounted pane
 // absorb their token bump harmlessly and reconnect when they are paged back in.
-export function planSessionRepairs({ sessions, sentReplies = [], sentReplyReadFailures = 0 }: SessionRepairPlanInput): SessionRepairPlan {
+export function planSessionRepairs({ sessions, sentReplies = [], uncheckedReplySessions = 0 }: SessionRepairPlanInput): SessionRepairPlan {
   const resumeByKey = new Map<string, Session>();
   const reconnectKeys = new Set<string>();
 
@@ -90,7 +91,7 @@ export function planSessionRepairs({ sessions, sentReplies = [], sentReplyReadFa
     reconnectKeys: [...reconnectKeys].filter((key) => !resumeByKey.has(key)),
     sentReplies: clears,
     sentReplyCount: clears.reduce((count, entry) => count + entry.items.length, 0),
-    sentReplyReadFailures,
+    uncheckedReplySessions,
   };
 }
 
@@ -155,7 +156,7 @@ export async function executeSessionRepairPlan({
   }
 
   let clearedReplies = 0;
-  let failedReplyClears = plan.sentReplyReadFailures;
+  let failedReplyClears = 0;
   for (const { session, items } of clearSentReplies ? plan.sentReplies : []) {
     const result = await clearSentReplies!(session, items).catch(() => ({ cleared: 0, failed: items.length }));
     clearedReplies += result.cleared;
@@ -167,6 +168,7 @@ export async function executeSessionRepairPlan({
     resumed,
     clearedReplies,
     failedReplyClears,
+    uncheckedReplySessions: plan.uncheckedReplySessions,
     reconnected: plan.reconnectKeys.length,
     reconnectKeys: plan.reconnectKeys,
     resumeKeys,
@@ -189,9 +191,11 @@ export function sessionRepairSummary({
   failed,
   clearedReplies = 0,
   failedReplyClears = 0,
+  uncheckedReplySessions = 0,
 }: SessionRepairSummaryInput): string {
   const parts = [`Checked ${checked} ${checked === 1 ? "session" : "sessions"}`];
-  if (resumed === 0 && reconnected === 0 && failed === 0 && clearedReplies === 0 && failedReplyClears === 0) {
+  if (resumed === 0 && reconnected === 0 && failed === 0 && clearedReplies === 0 && failedReplyClears === 0
+    && uncheckedReplySessions === 0) {
     parts.push("nothing to repair");
   } else {
     if (resumed > 0) {
@@ -208,6 +212,9 @@ export function sessionRepairSummary({
     }
     if (failedReplyClears > 0) {
       parts.push(`${failedReplyClears} reply ${failedReplyClears === 1 ? "clear" : "clears"} failed`);
+    }
+    if (uncheckedReplySessions > 0) {
+      parts.push(`could not check replies in ${uncheckedReplySessions} ${uncheckedReplySessions === 1 ? "session" : "sessions"}`);
     }
   }
   return `${parts.join("; ")}.`;

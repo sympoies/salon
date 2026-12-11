@@ -51,7 +51,7 @@ function refusalReason(item: SharedOutboxItem): string {
 
 /** Local echoes are immutable once sent. Provider receipts stay internal. */
 /** One search for a consumed reply reads at most this many older pages, however often the conversation's cursor moves. */
-const OLDER_PROOF_PAGES = 10;
+export const OLDER_PROOF_PAGES = 10;
 /** A failed older read is retried after a growing pause, this many times. */
 const OLDER_READ_ATTEMPTS = 3;
 

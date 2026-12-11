@@ -2623,18 +2623,45 @@ test("a pruned legacy replay is retired locally without another send or visible 
   } finally { await h.close(); }
 });
 
-test("#994 repair reads only the server's submitted replies of a writable shared session", async () => {
+test("#994 repair plans only this device's Sent replies the transcript does not prove", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const now = Date.now() - 60_000;
+    const stuck = sharedItem("stuck-a", "!echo stuck", "submitted", now);
+    const delivered = sharedItem("delivered-b", "a reply that reached the session", "submitted", now + 1);
+    const proven = sharedItem("proven-c", "an already proven reply", "submitted", now + 2);
+    const dismissed = sharedItem("dismissed-d", "a dismissed reply", "submitted", now + 3);
+    const held = { ...sharedItem("held-e", "a held reply", "submitted", now + 4), edit_hold: "hold-a" };
+    const foreign = sharedItem("foreign-g", "another device's reply", "submitted", now + 6);
+    const unknown = sharedItem("unknown-h", "an uncertain reply", "unknown", now + 7);
+    const items = [stuck, delivered, proven, dismissed, held, foreign, unknown];
+    await h.cacheJournal({ ...h.client.state(h.target), localIntentIds: items.filter(item => item !== foreign).map(item => item.id),
+      unattributedIntentIds: [foreign.id], submittedProofs: { [proven.id]: "turn-proven" }, dismissedIds: [dismissed.id] });
+    h.server({ revision: 5, compose_holds: [], items });
+    await h.client.sync(h.target);
+    const turn: HistoryMessage = { id: "turn-delivered", role: "user", text: delivered.text, timestamp: new Date(now + 1_000).toISOString() };
+    const since: number[] = [];
+    const planned = await h.client.stuckSentReplies(session, async from => { since.push(from); return [turn]; });
+    assert.deepEqual(planned?.map(item => item.id), ["stuck-a"], "only the unproven reply this device shows as Sent");
+    assert.deepEqual(since, [stuck.created_at], "the transcript is read back to the oldest candidate");
+    assert.ok(Object.hasOwn(h.client.state(h.target).submittedProofs ?? {}, delivered.id), "the delivered reply is proven, not retired");
+    assert.equal(await h.client.stuckSentReplies(session, async () => null), null, "an unreadable transcript cannot be checked");
+    assert.deepEqual(h.patches, [], "planning never changes the server");
+  } finally { await h.close(); }
+});
+
+test("#994 sessions with nothing to check read no transcript", async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
     const now = Date.now();
-    h.server({ revision: 5, compose_holds: [], items: [sharedItem("sent-a", "first", "submitted", now), sharedItem("unknown-b", "second", "unknown", now),
-      sharedItem("refused-c", "third", "refused", now), sharedItem("queued-d", "fourth", "queued", now), sharedItem("sent-e", "fifth", "submitted", now)] });
-    assert.deepEqual((await h.client.submittedReplies(session)).map(item => item.id), ["sent-a", "sent-e"],
-      "every submitted row of the owner's snapshot, including rows this device never sent");
-    const reads = h.requests.length;
-    assert.deepEqual(await h.client.submittedReplies({ ...session, read_only: true }), [], "a read-only session is never cleared");
-    assert.deepEqual(await h.client.submittedReplies({ ...session, session_incarnation: undefined }), []);
-    assert.equal(h.requests.length, reads, "skipped sessions make no request");
+    await h.ownServer({ revision: 5, compose_holds: [], items: [sharedItem("stuck-a", "!echo stuck", "submitted", now)] });
+    await h.client.sync(h.target);
+    let reads = 0;
+    const read = async () => { reads++; return []; };
+    assert.deepEqual(await h.client.stuckSentReplies({ ...session, read_only: true }, read), [], "a read-only session is never cleared");
+    assert.deepEqual(await h.client.stuckSentReplies({ ...session, session_incarnation: undefined }, read), []);
+    assert.deepEqual(await h.client.stuckSentReplies({ ...session, id: "another-session" }, read), []);
+    assert.equal(reads, 0);
   } finally { await h.close(); }
 });
 
@@ -2645,7 +2672,7 @@ test("#994 clearing retires each submitted reply on the server and another devic
     await h.ownServer({ revision: 5, compose_holds: [], items: [sharedItem("sent-a", "first", "submitted", now),
       sharedItem("unknown-b", "second", "unknown", now), sharedItem("sent-c", "third", "submitted", now)] });
     await h.client.sync(h.target);
-    const items = await h.client.submittedReplies(session);
+    const items = h.snapshot().items.filter(item => item.state === "submitted");
     assert.deepEqual(await h.client.clearSubmittedReplies(session, items), { cleared: 2, failed: 0 });
     assert.deepEqual(h.patches, [
       { operation: "retire_submitted", base_revision: 3, expected_session_incarnation: "inc-1" },
@@ -2669,7 +2696,7 @@ test("#994 a denied or failed clear leaves the reply submitted and is reported",
     const now = Date.now();
     await h.ownServer({ revision: 5, compose_holds: [], items: [sharedItem("sent-a", "first", "submitted", now)] });
     await h.client.sync(h.target);
-    const items = await h.client.submittedReplies(session);
+    const items = h.snapshot().items;
     h.mode("denied-patch");
     assert.deepEqual(await h.client.clearSubmittedReplies(session, items), { cleared: 0, failed: 1 });
     h.mode("normal");
@@ -2689,5 +2716,19 @@ test("#994 a conflicting clear counts as cleared only when the server row is no 
     h.server({ revision: 5, compose_holds: [], items: [{ ...stale, revision: 4, state: "cancelled" }, { ...sharedItem("sent-b", "second", "submitted", now), revision: 4 }] });
     assert.deepEqual(await h.client.clearSubmittedReplies(session, [stale, { ...stale, id: "sent-b" }]), { cleared: 1, failed: 1 });
     assert.equal(h.snapshot().items[1]!.state, "submitted", "a stale revision changes nothing");
+  } finally { await h.close(); }
+});
+
+test("#994 a clear refused because the account changed is reported as failed without a re-read", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const now = Date.now();
+    const item = sharedItem("sent-a", "first", "submitted", now);
+    h.server({ revision: 5, compose_holds: [], items: [item] });
+    h.remotePrincipal("another-owner");
+    const before = h.requests.length;
+    assert.deepEqual(await h.client.clearSubmittedReplies(session, [item]), { cleared: 0, failed: 1 });
+    assert.deepEqual(h.requests.slice(before), ["PATCH"], "no read under another account");
+    assert.equal(h.snapshot().items[0]!.state, "submitted");
   } finally { await h.close(); }
 });

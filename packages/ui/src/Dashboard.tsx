@@ -1,5 +1,6 @@
 import { createSenderLabelResolver, SenderTitleContext } from "./HistoryConversation.tsx";
 import { sharedOutboxClient, useSharedOutboxSync } from "./sharedOutboxClient.ts";
+import { readRepairTranscript } from "./repairTranscript.ts";
 import { IconButton } from "./IconButton.tsx";
 import { loadWorkspacePreferences, saveWorkspacePreferences } from "./workspacePreferences.ts";
 import { useUiExtensions, type SessionBadgeNavigation } from "./extensions.tsx";
@@ -2140,15 +2141,16 @@ export function Dashboard({
       const repairVisible = sortByDefaultSessionOrder(
         selectedMachine === ALL ? repairRecords : repairRecords.filter(s => s.machine === selectedMachine), machines,
       );
-      // Read each checked session's server snapshot so the count covers every device of the owner (#994).
-      const replyReads = await Promise.all(repairVisible.map(async session =>
-        sharedOutboxClient().submittedReplies(session).then(items => ({ session, items }), () => null)));
+      // Only this device can tell its stuck Sent replies from delivered ones; the server retire syncs to every device (#994).
+      // A session reads its transcript only when it has a candidate reply.
+      const replyReads = await Promise.all(repairVisible.map(async session => sharedOutboxClient()
+        .stuckSentReplies(session, since => readRepairTranscript(session, since)).then(items => items && { session, items }, () => null)));
       if (!liveRef.current) return;
       setPendingRepair({
         plan: planSessionRepairs({
           sessions: repairVisible,
           sentReplies: replyReads.flatMap(read => read ? [read] : []),
-          sentReplyReadFailures: replyReads.filter(read => read === null).length,
+          uncheckedReplySessions: replyReads.filter(read => read === null).length,
         }),
         machines: selectedMachine !== ALL ? selectedMachine : filters.hosts?.join(", ") ?? "All enabled machines",
         repository: filters.repo || "All repositories",
@@ -2188,8 +2190,10 @@ export function Dashboard({
           failed: result.failed,
           clearedReplies: result.clearedReplies,
           failedReplyClears: result.failedReplyClears,
+          uncheckedReplySessions: result.uncheckedReplySessions,
         });
-        setRepairMessage(result.failed > 0 || (result.failedReplyClears ?? 0) > 0 ? attentionRepairToast(summary) : completedRepairToast(summary));
+        setRepairMessage(result.failed > 0 || (result.failedReplyClears ?? 0) > 0 || (result.uncheckedReplySessions ?? 0) > 0
+          ? attentionRepairToast(summary) : completedRepairToast(summary));
         if (result.failures.length > 0) {
           const sessionsByFailureKey = new Map(plan.resume.map(session => [sessionKey(session), session]));
           await Promise.all(result.failures.map(async (failure) => {
@@ -3336,8 +3340,8 @@ export function Dashboard({
           {pendingRepair.plan.sentReplyCount > 0 ? (
             <p>Clear {pendingRepair.plan.sentReplyCount} pending {pendingRepair.plan.sentReplyCount === 1 ? "reply" : "replies"} stuck at Sent.</p>
           ) : null}
-          {pendingRepair.plan.sentReplyReadFailures > 0 ? (
-            <p>Could not check pending replies for {pendingRepair.plan.sentReplyReadFailures} {pendingRepair.plan.sentReplyReadFailures === 1 ? "session" : "sessions"}.</p>
+          {pendingRepair.plan.uncheckedReplySessions > 0 ? (
+            <p>Could not check pending replies for {pendingRepair.plan.uncheckedReplySessions} {pendingRepair.plan.uncheckedReplySessions === 1 ? "session" : "sessions"}.</p>
           ) : null}
           <div className="modal-actions">
             <button className="btn ghost" type="button" disabled={repairingSessions} onClick={() => setPendingRepair(null)}>Cancel</button>
