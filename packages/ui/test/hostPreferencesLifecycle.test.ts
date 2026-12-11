@@ -192,3 +192,20 @@ test("#1003 a refused host preference change names the cause", async () => {
     assert.match(mounted.container.querySelector('[role="alert"]')?.textContent ?? "", /cross-origin request refused/);
   } finally { await mounted.close(); }
 });
+
+// #1002: Account hosts shows the host state, not its latest audit receipt.
+test("#1002 Account hosts does not render a host's audit receipt", async () => {
+  const change = { actor: "principal:fixture-owner", reason: "Planned maintenance", at: "2026-10-13T00:00:00.000Z", revision: 1 };
+  const mounted = await fixture({ list: async () => ({ ok: true, machines: [
+    { name: "fixture-host", enabled: false, active: false, last_change: change },
+  ] }), write: async () => ({ ok: true }) });
+  try {
+    mounted.window.localStorage.setItem(markerKey, "1");
+    await mounted.mount(["fixture-host"]);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    assert.ok(mounted.container.querySelector('button[aria-label="Enable fixture-host"]'), "the host switch still renders");
+    const text = mounted.container.textContent ?? "";
+    assert.match(text, /Disabled/, "the host state still renders");
+    for (const value of [change.reason, change.actor, change.at]) assert.equal(text.includes(value), false, `audit receipt value is hidden: ${value}`);
+  } finally { await mounted.close(); }
+});
