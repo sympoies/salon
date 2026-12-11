@@ -8,6 +8,7 @@ import { createContext, useContext, useCallback, useEffect, useLayoutEffect, use
 import type { ConversationSnapshot } from "@agent-console/shared/resources";
 import { normalizeActivityTurnState } from "@agent-console/shared/activity";
 import { listHistoryMessages } from "./api.ts";
+import { withRequestDeadline } from "./requestDeadline.ts";
 import { AgentBadge } from "./AgentBadge.tsx";
 import { useUiExtensions, type ConversationRow, type ConversationRowPresentation } from "./extensions.tsx";
 import { SessionNotice } from "./SessionNotice.tsx";
@@ -53,6 +54,9 @@ export const SenderTitleContext = createContext<(machine: string, id: string) =>
 
 const HISTORY_PAGE_SIZE = 300;
 const HISTORY_MESSAGE_WINDOW = 300;
+// A native transport can stay pending after abort; without a deadline one stalled read
+// would hold `loading` and make every later refresh trigger a no-op.
+const HISTORY_READ_TIMEOUT_MS = 15_000;
 // A reader this close to the bottom keeps following the newest message.
 const FOLLOW_LATEST_SLACK_PX = 48;
 
@@ -172,10 +176,9 @@ export function useHistoryConversation(onError: (message: string | undefined) =>
     abortRef.current = controller;
     requestKindRef.current = query.direction ?? "page";
     setLoading(true);
-    const result: HistoryMessagesResponse = await listHistoryMessages(
-      target.machine,
-      target.id,
-      query,
+    const result: HistoryMessagesResponse = await withRequestDeadline(
+      (signal) => listHistoryMessages(target.machine, target.id, query, signal),
+      HISTORY_READ_TIMEOUT_MS,
       controller.signal,
     ).catch((cause: Error): HistoryMessagesResponse => ({
       ok: false,

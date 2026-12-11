@@ -37,6 +37,7 @@ declare global {
   // eslint-disable-next-line no-var
   var __agentConsoleConversationApiMock: ConversationApiMock | undefined;
   var __agentConsoleConversationResourceChange: ((event?: import("@agent-console/shared/resources").ResourceEvent) => void) | undefined;
+  var __agentConsoleConversationResourceHealth: ((healthy: boolean) => void) | undefined;
 }
 
 const cleanups: Array<() => Promise<void> | void> = [];
@@ -44,6 +45,7 @@ const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
   delete globalThis.__agentConsoleConversationApiMock;
   delete globalThis.__agentConsoleConversationResourceChange;
+  delete globalThis.__agentConsoleConversationResourceHealth;
   while (cleanups.length > 0) await cleanups.pop()?.();
 });
 
@@ -673,6 +675,84 @@ test("live conversation refreshes TUI messages between completed turns without p
   assert.equal(cleared, true);
 });
 
+/** Mount a live panel whose resource stream is healthy and whose 3 s, 30 s and read-deadline timers are captured. */
+async function mountHealthyConversation(readLatest: () => Promise<HistoryMessagesResponse>) {
+  const mounted = installDom();
+  cleanups.push(mounted.cleanup);
+  const timers = new Map<number, () => void>();
+  const scheduleWindow = mounted.window.setTimeout.bind(mounted.window);
+  Reflect.set(mounted.window, "setTimeout", (callback: () => void, ms: number) => {
+    if (ms !== 3000 && ms !== 30_000) return scheduleWindow(callback, ms);
+    timers.set(ms, callback);
+    return 538;
+  });
+  const scheduleGlobal = globalThis.setTimeout;
+  const deadline: { fire?: () => void } = {};
+  Reflect.set(globalThis, "setTimeout", ((callback: () => void, ms?: number, ...args: unknown[]) => {
+    if (ms !== 15_000) return (scheduleGlobal as (...a: unknown[]) => unknown)(callback, ms, ...args);
+    deadline.fire = callback;
+    return 539;
+  }) as typeof setTimeout);
+  cleanups.push(() => { Reflect.set(globalThis, "setTimeout", scheduleGlobal); });
+  const ssr = createUiSsrHarness([conversationApiMockPlugin()]);
+  cleanups.push(ssr.close);
+  globalThis.__agentConsoleConversationApiMock = {
+    listHistorySessions: async () => ({ ok: true, truncated: false, latestMessagePaging: true, sessions: [historyEntry()] }),
+    listHistoryMessages: readLatest,
+  };
+  const { LiveConversationPanel } = await loadPanel(ssr);
+  const render = (session: Session) => act(async () => {
+    mounted.root.render(createElement(LiveConversationPanel, { session, onClose: () => {} }));
+    await flush();
+  });
+  await render(liveSession());
+  await act(async () => flush());
+  await act(async () => { globalThis.__agentConsoleConversationResourceHealth?.(true); await flush(); });
+  return { mounted, render, timers, deadline };
+}
+
+const latestPage = (text: string): HistoryMessagesResponse => ({ ok: true, messages: [{ id: text, role: "assistant", text }] });
+
+test("a healthy conversation stream still reconciles the latest page every 30 s", async () => {
+  let text = "first report"; let reads = 0;
+  const { mounted, timers } = await mountHealthyConversation(async () => { reads += 1; return latestPage(text); });
+  assert.equal(reads, 1, "becoming healthy does not add a read of its own");
+  const reconcile = timers.get(30_000);
+  assert.ok(reconcile, "a healthy stream schedules the reconcile read");
+  text = "missed report";
+  await act(async () => { reconcile(); await flush(); });
+  assert.equal(reads, 2);
+  assert.match(mounted.container.textContent ?? "", /missed report/);
+});
+
+test("a completed turn rereads the latest page even while the conversation stream is healthy", async () => {
+  let text = "first report"; let reads = 0;
+  const { mounted, render } = await mountHealthyConversation(async () => { reads += 1; return latestPage(text); });
+  text = "final report";
+  await render(liveSession({ turn_state: turnState("2026-09-26T00:02:00Z") }));
+  await act(async () => flush());
+  assert.equal(reads, 2);
+  assert.match(mounted.container.textContent ?? "", /final report/);
+});
+
+test("a latest read that never settles is bounded by a deadline and the next trigger reads again", async () => {
+  let reads = 0;
+  const { mounted, deadline } = await mountHealthyConversation(async () => {
+    reads += 1;
+    if (reads === 2) return new Promise<never>(() => undefined);
+    return latestPage(reads === 1 ? "first report" : "recovered report");
+  });
+  await act(async () => { globalThis.__agentConsoleConversationResourceChange?.(); await flush(); });
+  assert.equal(reads, 2, "the stalled read is pending");
+  await act(async () => { globalThis.__agentConsoleConversationResourceChange?.(); await flush(); });
+  assert.equal(reads, 2, "triggers queue behind the pending read");
+  assert.ok(deadline.fire, "the read carries a deadline");
+  await act(async () => { deadline.fire?.(); await flush(); });
+  await act(async () => flush());
+  assert.equal(reads, 3, "the queued trigger reads again once the deadline settles the stalled read");
+  assert.match(mounted.container.textContent ?? "", /recovered report/);
+});
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => {
@@ -696,7 +776,7 @@ function conversationApiMockPlugin(): Plugin {
       if (id === "\0conversation-resource-mock") return `
         export const RESOURCE_RECONCILE_MS = 30000;
         export const resourceEvents = { subscribe(_subscription, change, health) {
-          globalThis.__agentConsoleConversationResourceChange = change; health(false);
+          globalThis.__agentConsoleConversationResourceChange = change; globalThis.__agentConsoleConversationResourceHealth = health; health(false);
           return () => {};
         }};
       `;
