@@ -8245,8 +8245,13 @@ textarea {
 .history-message > .history-summary { flex-basis: 100%; }
 /* Wrapped flex lines start at the row edge, so an opening message moves its badge into the
    padding that continuation rows use; every line then starts in the content column. */
-.history-message:has(> .agent-badge):has(> .history-summary):not(:has(> :is(.conversation-tools, .conversation-tool-group-toggle))) { padding-left: 34px; }
-.history-message:has(> .agent-badge):has(> .history-summary):not(:has(> :is(.conversation-tools, .conversation-tool-group-toggle))) > .agent-badge { margin-left: -34px; }
+.history-message:has(> .agent-badge):has(> .history-summary):has(> :is(.history-bubble, .history-tool-output)):not(:has(> :is(.conversation-tools, .conversation-tool-group-toggle))) { padding-left: 34px; }
+.history-message:has(> .agent-badge):has(> .history-summary):has(> :is(.history-bubble, .history-tool-output)):not(:has(> :is(.conversation-tools, .conversation-tool-group-toggle))) > .agent-badge { margin-left: -34px; }
+/* A Thinking-only message uses the tool-row grid, so its timestamp stays beside the row. */
+.history-message:has(> .history-summary):not(:has(> :is(.history-bubble, .conversation-tools, .conversation-tool-group-toggle, .history-tool-output))) { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+.history-message:has(> .agent-badge):has(> .history-summary):not(:has(> :is(.history-bubble, .conversation-tools, .conversation-tool-group-toggle, .history-tool-output))) { grid-template-columns: 28px minmax(0, 1fr) auto; }
+.history-message:has(> .history-summary):not(:has(> :is(.history-bubble, .conversation-tools, .conversation-tool-group-toggle, .history-tool-output))) > .history-summary { grid-column: -3; }
+.history-message:has(> .history-summary):not(:has(> :is(.history-bubble, .conversation-tools, .conversation-tool-group-toggle, .history-tool-output))) > time { grid-column: -2; order: 1; }
 .history-summary .conversation-tool-input { flex: 0 0 auto; }
 .history-summary-preview { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--conversation-meta); }
 .history-summary[open] > summary > .history-summary-preview { display: none; }
