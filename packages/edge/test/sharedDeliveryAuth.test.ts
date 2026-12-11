@@ -30,6 +30,9 @@ async function fixture() {
     res.setHeader("content-type", "application/json");
     if (req.url === "/sessions") {
       res.end(JSON.stringify({ ok: true, data: { sessions: ["a", "b"].map(id => ({ id, agent: "codex", status: "running", session_incarnation: `inc-${id}` })) } }));
+    } else if (req.url?.endsWith("/events/v1")) {
+      // Fixture daemon predates the history change stream.
+      res.writeHead(422); res.end("{}");
     } else if (req.url?.startsWith("/history/sessions/")) {
       historyReads += 1;
       res.end(JSON.stringify({ ok: true, data: { messages: [{ id: "m", role: "assistant", text: "private transcript fixture" }] } }));

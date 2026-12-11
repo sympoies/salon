@@ -19,6 +19,7 @@ import { TestCredentialStore, testCredentialHash } from "./testCredentials.ts";
 import { normalizeEmergencyShell } from "@agent-console/shared/shell";
 import { SharedActivityStreams } from "./sharedActivity.ts";
 import { ResourceWatchRegistry, resourceFingerprint } from "./resourceWatch.ts";
+import { followHistoryChanges } from "./historyChangeStream.ts";
 import { normalizeConversationSnapshot, resourceKey, type ResourceSubscription } from "@agent-console/shared/resources";
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
 import { randomUUID } from "node:crypto";
@@ -2150,7 +2151,12 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
                 if (frame === metadata && type !== "heartbeat") conversationBase = undefined;
                 if (res.writableLength + Buffer.byteLength(frame) > 64 * 1024) { res.destroy(); return; }
                 res.write(frame);
-              }, subscription.resource === "conversation" && url.searchParams.get("conversation_snapshots") === "1"));
+              }, subscription.resource === "conversation" && url.searchParams.get("conversation_snapshots") === "1",
+              // A daemon without the history change stream answers 422 and the
+              // watch keeps polling; the stream only wakes the same authorized read.
+              subscription.resource === "conversation"
+                ? (wake) => { void followHistoryChanges(byName.get(subscription.machine)!, subscription.id, wake).catch(() => {}); }
+                : undefined));
           }
           await closed;
         } finally { for (const stop of dispose) stop(); }

@@ -166,7 +166,9 @@ for (const invalidation of ["logout", "expiry"] as const) {
       const pendingPage = new Promise<void>(resolve => { release = resolve; });
       let reads = 0;
       let message = "written after revocation";
-      const upstream = createServer((_req, res) => {
+      const upstream = createServer((req, res) => {
+        // This fixture daemon predates the history change stream.
+        if (req.url?.endsWith("/events/v1")) { res.writeHead(422).end(); return; }
         reads += 1;
         void pendingPage.then(() => {
           res.writeHead(200, { "content-type": "application/json" });

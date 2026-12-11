@@ -55,7 +55,14 @@ export async function loginCookie(base: string, token = "client-secret"): Promis
 
 export function jsonReader(handler: (url: URL) => JsonResult | null): HttpServer {
   return createServer((req, res) => {
-    const result = handler(new URL(req.url ?? "/", "http://x"));
+    const url = new URL(req.url ?? "/", "http://x");
+    // Fixture daemons predate the history change stream: edge keeps polling.
+    if (/^\/history\/sessions\/[^/]+\/events\/v1$/.test(url.pathname)) {
+      res.writeHead(422, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: false, error: { code: "history-change-unsupported" } }));
+      return;
+    }
+    const result = handler(url);
     if (result) {
       res.writeHead(result.status, { "content-type": "application/json" });
       res.end(JSON.stringify(result.body));
