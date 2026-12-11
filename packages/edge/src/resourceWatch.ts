@@ -14,8 +14,9 @@ export interface ResourceWakeControl {
   setHealthy(healthy: boolean): void;
 }
 const HEALTHY_RECONCILE_MS = 30_000;
-// Matches the producer's sampling interval; bounds signal-driven reads.
-const MIN_WAKE_GAP_MS = 250;
+// Per-conversation cap on signal-driven reads: a leading read after idle, then at
+// most one trailing read per interval while changes continue.
+const MIN_WAKE_GAP_MS = 1000;
 export interface ResourceObservation { readonly changed: boolean; readonly revision: number; readonly available: boolean; readonly value?: ConversationSnapshot }
 interface Watch {
   readonly listeners: Map<(event: ResourceObservation) => void, boolean>;
@@ -62,6 +63,7 @@ export class ResourceWatchRegistry {
         captured.timer = this.schedule(() => void run(), delay);
         captured.timer.unref();
       };
+      const wakeDelay = () => Math.max(0, MIN_WAKE_GAP_MS - (performance.now() - captured.lastStart));
       const run = async () => {
         captured.running = true; captured.dirty = false; captured.lastStart = performance.now();
         let available = true;
@@ -81,14 +83,14 @@ export class ResourceWatchRegistry {
         captured.latest = { available, changed, revision: captured.revision };
         const observation = { ...captured.latest, ...(available && changed && snapshot ? { value: snapshot } : {}) };
         for (const [notify, wantsSnapshot] of captured.listeners) notify(wantsSnapshot ? observation : captured.latest);
-        arm(captured.dirty ? MIN_WAKE_GAP_MS : captured.healthy ? HEALTHY_RECONCILE_MS : delayMs);
+        arm(captured.dirty ? wakeDelay() : captured.healthy ? HEALTHY_RECONCILE_MS : delayMs);
       };
       follow?.({
         signal: captured.controller.signal,
         changed: () => {
           if (captured.controller.signal.aborted) return;
           if (captured.running) { captured.dirty = true; return; }
-          arm(Math.max(0, MIN_WAKE_GAP_MS - (performance.now() - captured.lastStart)));
+          arm(wakeDelay());
         },
         setHealthy: (healthy) => {
           captured.healthy = healthy;

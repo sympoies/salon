@@ -12,7 +12,7 @@ const event = (id: string, kind: string) => `event: history-change\nid: c\ndata:
   schema_version: "agent-session.history-change.v1", history_id: id, kind })}\n\n`;
 const pct = (values: number[], p: number) => [...values].sort((a, b) => a - b)[Math.min(values.length - 1, Math.ceil(p * values.length) - 1)]!;
 
-async function runCase(push: boolean, conversations: number) {
+async function runCase(push: boolean, conversations: number, active = conversations, rounds = ROUNDS, spacingMs = SPACING_MS) {
   const ids = Array.from({ length: conversations }, (_, index) => `history-${index}`);
   const rows = new Map(ids.map((id) => [id, [] as string[]]));
   const streams = new Map<string, ServerResponse>();
@@ -58,14 +58,14 @@ async function runCase(push: boolean, conversations: number) {
   await new Promise((resolve) => setTimeout(resolve, 1500)); // initial reads and stream connections settle
   const readsBefore = messageReads;
   const windowStart = performance.now();
-  for (let round = 0; round < ROUNDS; round += 1) {
-    for (const id of ids) {
+  for (let round = 0; round < rounds; round += 1) {
+    for (const id of ids.slice(0, active)) {
       const text = `${id}-round-${round}`;
       rows.get(id)!.push(text);
       written.set(text, performance.now());
       streams.get(id)?.write(event(id, "changed"));
     }
-    await new Promise((resolve) => setTimeout(resolve, SPACING_MS));
+    await new Promise((resolve) => setTimeout(resolve, spacingMs));
   }
   await new Promise((resolve) => setTimeout(resolve, push ? 500 : 3500));
   const seconds = (performance.now() - windowStart) / 1000;
@@ -74,7 +74,7 @@ async function runCase(push: boolean, conversations: number) {
   for (const stream of streams.values()) stream.destroy();
   edge.closeAllConnections(); daemon.closeAllConnections();
   await Promise.all([edge, daemon].map((server) => new Promise<void>((resolve) => server.close(() => resolve()))));
-  return { mode: push ? "push" : "poll", conversations, samples: latencies.length, missed: written.size,
+  return { mode: push ? "push" : "poll", conversations, active, total_reads: reads, samples: latencies.length, missed: written.size,
     p50_ms: Math.round(pct(latencies, 0.5)), p95_ms: Math.round(pct(latencies, 0.95)),
     daemon_reads_per_conversation_per_s: +(reads / conversations / seconds).toFixed(2) };
 }
@@ -82,3 +82,9 @@ async function runCase(push: boolean, conversations: number) {
 const results = [];
 for (const conversations of [1, 8]) for (const push of [false, true]) results.push(await runCase(push, conversations));
 console.table(results);
+// Realistic mix: 8 conversations open, 2 with an active turn for 60 s (a write every 700 ms,
+// faster than the 1 s push cap), 6 idle. Push total reads must not exceed poll total reads.
+const mix = [];
+for (const push of [false, true]) mix.push(await runCase(push, 8, 2, 86, 700));
+console.table(mix);
+if (mix[1]!.total_reads > mix[0]!.total_reads) { console.error("push read total exceeds poll"); process.exitCode = 1; }

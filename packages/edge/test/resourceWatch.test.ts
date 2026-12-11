@@ -145,7 +145,7 @@ test("a change signal re-reads promptly and a healthy stream stretches polling t
   control().changed(); await flush();
   assert.equal(pending().length, 1, "one timer at a time");
   const wake = pending()[0]!;
-  assert.ok(wake.delay <= 250, "a change reads within the producer sampling interval");
+  assert.ok(wake.delay <= 1000, "a change reads within the 1 s per-conversation cap");
   wake.run(); await flush();
   assert.equal(reads, 2);
   assert.equal(events.at(-1)!.changed, true);
@@ -177,7 +177,7 @@ test("losing the stream restores today's poll interval and a change during a rea
   release(); await flush();
   const rerun = pending();
   assert.equal(rerun.length, 1, "coalesced signals leave a single follow-up read");
-  assert.ok(rerun[0]!.delay <= 250);
+  assert.ok(rerun[0]!.delay > 500 && rerun[0]!.delay <= 1000, `trailing read waits out the 1 s per-conversation cap, got ${rerun[0]!.delay}`);
   hold = undefined; rerun[0]!.run(); await flush();
   assert.equal(reads, before + 2);
   assert.equal(pending().length, 1);
