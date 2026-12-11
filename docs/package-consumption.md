@@ -108,7 +108,7 @@ The [source manifest](core-source-manifest.json) records baseline hashes and fin
 retained local adaptations across package metadata, owner command entrypoints, and existing
 license/comment/EOF adjustments. It records implementation input/final hashes for the image-toolbar
 files and preserves the original reviewed snapshot and completed downstream distribution-test
-transfer. The three package metadata adaptation hashes reflect the final 0.1.135 versions.
+transfer. The three package metadata adaptation hashes reflect the final 0.1.136 versions.
 The manifest also retains the upstream hashes and historical/input identities.
 
 No upstream Git history, private composition or environment files are imported.
@@ -214,7 +214,51 @@ continues to expire after ten minutes, as do windows without the opt-in.
 ## Publish and consume the public SDK
 
 Publication is reserved for the authorized publisher after designated review and merge. The
-checked-in SDK version is `0.1.135`. The publisher creates a GitHub prerelease with `latest=false`.
+checked-in SDK version is `0.1.136`. The publisher creates a GitHub prerelease with `latest=false`.
+
+### Changes in SDK 0.1.136
+
+- The dashboard top bar keeps the pager's previous and next arrows at every
+  width (pull #962, refs #957). At the narrowest stage they shrink to 28px. The
+  filter field is sized to its content and grows with its chips up to the
+  dropdown panel's width. `updateHeaderCompaction` also rejects a stage whose
+  controls overlap.
+- The auth status principal carries `globalRead: true` for a read-only global
+  viewer, and each session row that viewer does not own carries
+  `read_only: true` (pull #986, closes #983). Both fields are display only; the
+  edge still decides every write by ownership, and root is never marked. For a
+  marked session the UI hides or disables the reply composer, rename, terminal
+  attach, kill, recover, auto-resume and account switching, and shows a
+  Read-only hint. A refused write reads as a read-only refusal and is not
+  retried.
+- A conversation message that holds only Thinking rows keeps its timestamp on
+  the same line, in the time gutter (pull #993, closes #992).
+- When the daemon offers the per-conversation history change stream
+  (`GET /history/sessions/{id}/events/v1`), the edge wakes a watched
+  conversation on a change event and rereads the latest messages window
+  instead of waiting for the 3 s poll (pull #995). Change-driven reads are
+  capped at one per second per conversation. A 422 keeps polling; a 429
+  or a lost stream falls back to polling with a backoff from 3 s to 60 s. While
+  the stream is healthy, polling stretches to a 30 s reconcile. The client is
+  unchanged.
+- The shared outbox accepts a `retire_submitted` operation (pull #997, closes
+  #994). It moves only a `submitted` row of the caller's own
+  dispatch-authorized target to `cancelled`, fenced by revision and
+  incarnation, and keeps the text, request ID and receipt. It sends nothing to
+  the daemon. Other row states return 409.
+- **Repair sessions** uses `retire_submitted` to clear replies this device
+  shows as Sent whose delivery its transcript does not prove (pull #1000, refs
+  #994). The change syncs to every device of the owner. A reply inside the
+  10-minute proof window plus transcript clock skew is never cleared; the
+  window counts from when the reply was sent, not when it was queued. A
+  session whose transcript cannot be read far enough is left alone and
+  reported as not checked.
+- The hover preview of a collapsed mailbox row opens under the pointer and is
+  clamped inside the row (pull #1003, fixes #1001). Keyboard focus keeps the
+  left placement, and touch pointers are skipped.
+- Settings > Account hosts no longer shows a host's latest audit receipt
+  (pull #1005, closes #1002). `last_change` is still returned by the machine
+  preference API.
 
 ### Changes in SDK 0.1.135
 
