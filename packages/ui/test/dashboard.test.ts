@@ -141,7 +141,7 @@ test("Dashboard exposes explicit recovery action for resumable sessions", () => 
   assert.match(source, /resumeSession/);
   assert.match(source, /isSessionResumeAvailable,/);
   assert.match(source, /sessionStatusLabel,/);
-  assert.match(source, /const resumeAvailable = s \? isSessionResumeAvailable\(s\) : false;/);
+  assert.match(source, /const resumeAvailable = s && !readOnly \? isSessionResumeAvailable\(s\) : false;/);
   assert.match(source, /const onResume = async \(s: Session\) => \{/);
   assert.match(source, /const resumeButton = s && resumeAvailable \? \(/);
   assert.match(source, /\{resumeButton\}\s*\{titleControlFor\(false\)\}/);

@@ -327,6 +327,13 @@ stopping sessions, terminal attach, shell tickets, uploads, outbox and extension
 and machine preferences stay limited to the principal's own sessions and `machines`.
 Glance and buffer previews are not opened by this flag.
 
+The auth status response tells the UI about this view with `principal.globalRead: true`
+for a configured non-root principal, and each session row that principal does not own
+carries `read_only: true`. Both fields only drive display: the shared UI hides or
+disables the reply composer, rename, terminal attach, kill, recover and auto-resume
+controls for those sessions and shows a Read-only hint. The edge never reads either field
+as an authorization input and still refuses the writes. Root is never marked.
+
 The intended deployment is a revocable observer, such as a managed tester principal
 with `globalRead: true`. The root principal cannot configure the flag because it
 already has the global view, and a non-boolean value fails startup.

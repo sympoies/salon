@@ -1,3 +1,4 @@
+import { isReadOnlySession } from "./readOnlySession.ts";
 import type { AccountSummary } from "@agent-console/shared/api";
 import { AsyncButton } from "./AsyncButton.tsx";
 import { useAccountDefaults } from "./accountDefaults.tsx";
@@ -41,7 +42,8 @@ export function SessionAccountBadge({
   return (
     <SessionAccountPopover
       view={view}
-      accounts={accounts}
+      // A read-only viewer sees the account but is offered no other to switch to.
+      accounts={isReadOnlySession(session) ? [] : accounts}
       pending={pending}
       onAccount={(account) => onAccount(session, account)}
       clockActive={clockActive}

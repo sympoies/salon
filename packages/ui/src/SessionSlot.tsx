@@ -33,6 +33,7 @@ import {
 import { CloseIcon, AutoResumeIcon, OpenSessionIcon, RefreshIcon } from "./icons.tsx";
 import { sessionKey, type SlotKey } from "./layout.ts";
 import { InlineTitleEditor } from "./InlineTitleEditor.tsx";
+import { isReadOnlySession, READ_ONLY_HINT } from "./readOnlySession.ts";
 import { TerminalPane, type TerminalConnectionStatus } from "./TerminalPane.tsx";
 import type { ConversationReplyDrafts } from "./ConversationComposer.tsx";
 import { SessionConversationPane } from "./SessionConversationPane.tsx";
@@ -580,7 +581,9 @@ export function SessionSlot({
     mobileFocused && sessionCount > 1,
     (direction) => (direction === "previous" ? onFocusPrevious() : onFocusNext()),
   );
-  const resumeAvailable = s ? isSessionResumeAvailable(s) : false;
+  // A session this viewer may only read: every write and control action stays hidden.
+  const readOnly = s ? isReadOnlySession(s) : false;
+  const resumeAvailable = s && !readOnly ? isSessionResumeAvailable(s) : false;
   // The conversation view recovers a stopped session through the same resume (#921).
   const conversationRecovery = s ? { onRecover: () => void onResume(s), pending: resumingKey === sessionKey(s) || repairingSessions } : undefined;
   const statusLabel = s ? sessionStatusLabel(s) : "";
@@ -787,7 +790,7 @@ export function SessionSlot({
       onOpenChange={setActivityOpen}
     />
   ) : null;
-  const closeButton = s ? (
+  const closeButton = s && !readOnly ? (
     <IconButton preset="compact"
       className="slot-action danger"
       type="button"
@@ -1011,7 +1014,7 @@ export function SessionSlot({
           <SessionConversationPane key={`${sessionKey(s)}:${s.provider_resume?.session_id ?? ""}`}
             session={s} machineReachable={machineReachable} active={contentActive && conversationActive} replyDrafts={conversationReplyDrafts}
             recovery={conversationRecovery} commandBarOpen={commandBarOpen} />
-        ) : s.status === "running" ? (
+        ) : s.status === "running" && !readOnly ? (
           <>
           {runtimeFallbackNotice}
           <div
@@ -1059,6 +1062,7 @@ export function SessionSlot({
         ) : (
           <div className="slot-session-state" {...(sessionSwipeHandlers ?? {})}>
             <span className={`status ${statusLabel}`}>{statusLabel}</span>
+            {readOnly ? <p className="hint slot-read-only" role="status">{READ_ONLY_HINT}</p> : null}
             {!startupFailure ? runtimeFallbackNotice : null}
             {startupFailure ? (
               <section className="startup-failure-panel" aria-labelledby={`startup-failure-${s.machine}-${s.id}`}>
@@ -1099,13 +1103,15 @@ export function SessionSlot({
                   </button>
                 )}
                 </SessionActions>
-                <button
-                  className="btn ghost startup-failure-action"
-                  type="button"
-                  onClick={() => reviewSessionMaintenance(s, "resume")}
-                >
-                  Review recovery
-                </button>
+                {readOnly ? null : (
+                  <button
+                    className="btn ghost startup-failure-action"
+                    type="button"
+                    onClick={() => reviewSessionMaintenance(s, "resume")}
+                  >
+                    Review recovery
+                  </button>
+                )}
               </section>
             ) : resumeAvailable ? (
               <AsyncButton
@@ -1259,7 +1265,7 @@ export function AutoResumeBadge({
     </>
   );
   const className = `auto-resume-status auto-resume-${visualState}${iconOnly ? " auto-resume-icon-only" : ""}`;
-  if (onToggle && nextEnabled !== null) {
+  if (onToggle && nextEnabled !== null && !isReadOnlySession(session)) {
     const disablingCompletedResume = !nextEnabled && status?.state === "resumed";
     const actionVerb = nextEnabled ? "Enable" : disablingCompletedResume ? "Disable" : "Cancel";
     const successVerb = nextEnabled ? "enabled" : disablingCompletedResume ? "disabled" : "cancelled";

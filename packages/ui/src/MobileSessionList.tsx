@@ -10,6 +10,7 @@ import { AutoResumeBadge, RepoBadgeLink } from "./SessionSlot.tsx";
 import { SessionAccountBadge } from "./SessionAccountBadge.tsx";
 import "./sessionCardRows.css";
 import { SessionTitleMenu } from "./SessionTitleMenu.tsx";
+import { READ_ONLY_LABEL, isReadOnlySession } from "./readOnlySession.ts";
 import { InlineTitleEditor } from "./InlineTitleEditor.tsx";
 import { sessionAccountChoices, type AccountInventoriesByProvider } from "./sessionAccounts.ts";
 import { isSessionResumeAvailable, sessionLabel, sessionRepoLabel } from "./format.ts";
@@ -118,7 +119,7 @@ export function MobileSessionList({
         const key = sessionKey(session);
         const machineReachable = reachableMachineNames.has(session.machine);
         const activityDeliveryState = activityDeliveryByMachine.get(session.machine) ?? "polling";
-        const canResume = session.status === "stopped" && isSessionResumeAvailable(session);
+        const canResume = session.status === "stopped" && isSessionResumeAvailable(session) && !isReadOnlySession(session);
         const resuming = resumingKey === key;
         const promptPreview = sessionCardPreview(session, cardPreview);
         const promptId = `${listId}-prompt-${key}`;
@@ -158,6 +159,7 @@ export function MobileSessionList({
                     />
                   )}
                   <SessionWorkRefs title={session.title} work={session.work} />
+                  {isReadOnlySession(session) ? <span className="badge read-only-badge">{READ_ONLY_LABEL}</span> : null}
                 </div>
                 <div className="mobile-session-card-row-two">
                   {/* The provider mark stays as card identity; the card has no retitle

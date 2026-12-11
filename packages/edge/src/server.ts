@@ -1053,6 +1053,10 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
               && clientPermissions.has(permission)),
             ...(principal.defaultVisibleMachines === undefined ? {} : { defaultVisibleMachines: principal.defaultVisibleMachines }),
             ...(principal.defaultCreateMachine === undefined ? {} : { defaultCreateMachine: principal.defaultCreateMachine }),
+            // Display only: lets the UI label the read-only global view. Root
+            // also reads everything but may write everywhere, so it is not
+            // marked. No route reads this back as an authorization input.
+            ...(config.multiUser && principal.globalRead === true ? { globalRead: true } : {}),
           }
           : null,
       });
@@ -3742,7 +3746,8 @@ function visibleSessions(
     // use; every other session is observed exactly as root observes it.
     const key = (session: Record<string, unknown>) => JSON.stringify([session.machine, session.id]);
     const own = new Map(visibleSessions(principal, sessions, store, viewerAccess, false).map(session => [key(session), session]));
-    return observedSessions(sessions, store).map(session => own.get(key(session)) ?? session);
+    // `read_only` is display only; every write route still decides ownership itself.
+    return observedSessions(sessions, store).map(session => own.get(key(session)) ?? { ...session, read_only: true });
   }
   if (globalRead) return observedSessions(sessions, store);
   const principalId = principal.id;

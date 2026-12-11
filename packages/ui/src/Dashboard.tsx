@@ -174,6 +174,7 @@ import { useLayoutSync } from "./useLayoutSync.ts";
 import { useSlotDrag } from "./useSlotDrag.ts";
 import { CloseIcon, PlusIcon, StarIcon, TrashIcon } from "./icons.tsx";
 import { MachineFilter } from "./MachineFilter.tsx";
+import { isReadOnlySession } from "./readOnlySession.ts";
 import { HeaderMenu } from "./HeaderMenu.tsx";
 import { HistoryPanel } from "./HistoryPanel.tsx";
 import { LiveConversationPanel } from "./LiveConversationPanel.tsx";
@@ -3013,8 +3014,11 @@ export function Dashboard({
         ) : null}
         {viewport.mobile && focusedKey && sessionsByKey.has(focusedKey) && historyMachineNames.has(sessionsByKey.get(focusedKey)!.machine) ? (
           phoneConversationMode ? (
-            <button type="button" className="btn" aria-label="Switch to terminal"
-              onClick={() => openPhoneTerminal(sessionsByKey.get(focusedKey)!)}>Terminal</button>
+            // The edge refuses a terminal attach on a session the viewer only reads.
+            isReadOnlySession(sessionsByKey.get(focusedKey)!) ? null : (
+              <button type="button" className="btn" aria-label="Switch to terminal"
+                onClick={() => openPhoneTerminal(sessionsByKey.get(focusedKey)!)}>Terminal</button>
+            )
           ) : (
             <button type="button" className="btn" aria-label="Switch to conversation"
               onClick={() => openConversation(sessionsByKey.get(focusedKey)!)}>Conversation</button>
@@ -3362,7 +3366,7 @@ export function Dashboard({
           active={paneContentVisible && visibleDocument}
           docked={viewport.width >= 1100}
           showComposer={viewport.mobile}
-          onTerminal={viewport.mobile ? () => openPhoneTerminal(conversationSession) : undefined}
+          onTerminal={viewport.mobile && !isReadOnlySession(conversationSession) ? () => openPhoneTerminal(conversationSession) : undefined}
           replyDrafts={conversationReplyDrafts.current}
           recovery={{ onRecover: () => void onResume(conversationSession),
             pending: resumingKey === sessionKey(conversationSession) || repairingSessions }}

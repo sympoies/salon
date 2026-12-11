@@ -27,6 +27,8 @@ export interface AgentConsolePrincipal {
   readonly permissions: readonly string[];
   readonly defaultVisibleMachines?: readonly string[];
   readonly defaultCreateMachine?: string;
+  /** Display only: the principal holds the read-only global view and writes only to sessions it owns. */
+  readonly globalRead?: true;
 }
 
 const CLIENT_PERMISSION = /^[a-z][a-z0-9_]{0,63}$/;
@@ -63,6 +65,7 @@ export function normalizeAgentConsolePrincipal(value: unknown): AgentConsolePrin
     permissions,
     ...(defaultVisibleMachines === undefined ? {} : { defaultVisibleMachines }),
     ...(defaultCreateMachine === undefined ? {} : { defaultCreateMachine }),
+    ...(raw.globalRead === true ? { globalRead: true as const } : {}),
   };
 }
 

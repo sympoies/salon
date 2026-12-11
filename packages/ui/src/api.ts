@@ -90,6 +90,7 @@ import { RequestCapacityError, withRequestDeadline } from "./requestDeadline.ts"
 import { createDebugRequestId, recordDebugEvent } from "./debugLog.ts";
 import { ANDROID_STARTUP_RECOVERY_DEADLINE_MS } from "./startupDeadline.ts";
 import { loadPerformanceCapture } from "./performanceSummary.ts";
+import { READ_ONLY_REFUSAL } from "./readOnlySession.ts";
 
 import type { SpeechEngineList, SpeechProviderSummary, SpeechTranscription } from "@agent-console/shared/speech";
 
@@ -235,6 +236,10 @@ interface Json {
   readonly sessionListRevision?: string;
 }
 
+// Set from the auth status: a read-only global viewer's refused session writes are
+// reported as read-only refusals. Display only; the edge enforces the refusal.
+let viewerHasReadOnlyGlobalView = false;
+
 async function req(path: string, init?: RequestInit, provenance?: "poll" | "fresh"): Promise<Json> {
   const requestId = createDebugRequestId();
   const method = (init?.method ?? "GET").toUpperCase();
@@ -273,6 +278,13 @@ async function req(path: string, init?: RequestInit, provenance?: "poll" | "fres
       errorEnvelope: body,
     });
     const sessionListRevision = provenance === "poll" ? res.headers.get(SESSION_LIST_REVISION_HEADER) : null;
+    if (viewerHasReadOnlyGlobalView && method !== "GET" && path.startsWith("/api/sessions/")
+      && (res.status === 403 || res.status === 404)) {
+      // The edge refuses a read-only viewer's write as a bare 403 or 404; name the
+      // reason instead. The debug event above keeps the edge's own response.
+      body = { ...(typeof body === "object" && body !== null ? body : {}), ok: false, error: {
+        ...((body as { error?: object } | undefined)?.error ?? {}), message: READ_ONLY_REFUSAL } };
+    }
     return { status: res.status, body, ...(malformed ? { malformed: true } : {}),
       ...(sessionListRevision ? { sessionListRevision } : {}) };
   } catch (err) {
@@ -353,6 +365,7 @@ export async function getAuthStatus(options?: { initialStartup?: boolean }): Pro
   const authenticated = r.status >= 200 && r.status < 300 && b?.authenticated === true;
   const principal = normalizeAgentConsolePrincipal(b?.principal);
   recordNativeAuthentication(generation, authenticated, principal?.id ?? null);
+  viewerHasReadOnlyGlobalView = principal?.globalRead === true;
   const rejected = r.status === 401 || r.status === 403 ||
     (r.status >= 200 && r.status < 300 && !r.malformed && b?.authenticated === false);
   return {
@@ -461,6 +474,7 @@ export async function listSessions(
       ...projectPublicAgentSession(rawSession),
       ...(savedDraft ? { stale_draft: savedDraft } : {}),
       ...(dispatchedBy ? { dispatched_by: dispatchedBy } : {}),
+      ...(rawSession.read_only === true ? { read_only: true as const } : {}),
       ...(coordinatorTree ? { coordinator_tree: coordinatorTree } : {}),
       ...(rawMachine ? { machine: rawMachine } : {}),
       ...(rawActivityObservedAt ? { activity_observed_at: rawActivityObservedAt } : {}),
