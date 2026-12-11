@@ -108,7 +108,7 @@ The [source manifest](core-source-manifest.json) records baseline hashes and fin
 retained local adaptations across package metadata, owner command entrypoints, and existing
 license/comment/EOF adjustments. It records implementation input/final hashes for the image-toolbar
 files and preserves the original reviewed snapshot and completed downstream distribution-test
-transfer. The three package metadata adaptation hashes reflect the final 0.1.134 versions.
+transfer. The three package metadata adaptation hashes reflect the final 0.1.135 versions.
 The manifest also retains the upstream hashes and historical/input identities.
 
 No upstream Git history, private composition or environment files are imported.
@@ -214,7 +214,16 @@ continues to expire after ten minutes, as do windows without the opt-in.
 ## Publish and consume the public SDK
 
 Publication is reserved for the authorized publisher after designated review and merge. The
-checked-in SDK version is `0.1.134`. The publisher creates a GitHub prerelease with `latest=false`.
+checked-in SDK version is `0.1.135`. The publisher creates a GitHub prerelease with `latest=false`.
+
+### Changes in SDK 0.1.135
+
+- A live conversation now rereads its latest page on the existing 30 s
+  reconcile period while the conversation resource stream is healthy, and still
+  rereads when a turn completes (pull #985, closes #984). An unhealthy stream
+  keeps the 3 s fallback poll and the focus and visibility reads. History reads
+  now run under a 15 s deadline, so a stalled read settles as a failure, clears
+  `loading` and lets the next trigger read again. No new request type is added.
 
 ### Changes in SDK 0.1.134
 
