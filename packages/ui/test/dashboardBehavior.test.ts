@@ -7561,3 +7561,48 @@ test("non-macOS editable shortcut leaves the event and slot menus untouched", as
   assert.equal(event.defaultPrevented, false);
   assert.equal(menuOpen, true);
 });
+
+test("#994 Dashboard repair shows the Sent replies it will clear and reports failed and unchecked clears", async () => {
+  const mounted = installDom();
+  cleanupStack.push(mounted.cleanup);
+  const ssr = createUiSsrHarness([dashboardApiMockPlugin(), terminalPaneMockPlugin()]);
+  cleanupStack.push(ssr.close);
+  const stuck = makeSession({ id: "stuck-session", machine: "host-a", agent: "codex", status: "running" });
+  const unchecked = makeSession({ id: "unchecked-session", machine: "host-a", agent: "codex", status: "running" });
+  const quiet = makeSession({ id: "quiet-session", machine: "host-a", agent: "codex", status: "running" });
+  const reply = (id: string) => ({ id, text: `reply ${id}`, session_incarnation: "inc-1", state: "submitted" as const, revision: 2,
+    created_at: 1, updated_at: 1, request_id: id, receipt: null, edit_hold: null, error_code: null });
+  globalThis.__agentConsoleDashboardBehaviorApiMock = {
+    listSessions: async () => ({ ok: true, sessions: [stuck, unchecked, quiet], machines: [{ name: "host-a", ok: true }] }),
+  };
+  const outbox = await ssr.loadModule<typeof import("../src/sharedOutboxClient.ts")>("/src/sharedOutboxClient.ts");
+  const client = outbox.sharedOutboxClient();
+  const cleared: string[] = [];
+  Object.assign(client, {
+    stuckSentReplies: async (session: Session) => session.id === "stuck-session" ? [reply("a"), reply("b")]
+      : session.id === "unchecked-session" ? null : [],
+    clearStuckSentReplies: async (session: Session, items: readonly { id: string }[]) => {
+      cleared.push(`${session.id}:${items.map(item => item.id).join(",")}`);
+      return { cleared: 1, failed: 1, unchecked: false };
+    },
+  });
+  const { Dashboard } = await ssr.loadModule<typeof import("../src/Dashboard.tsx")>("/src/Dashboard.tsx");
+  await act(async () => {
+    mounted.root.render(createElement(Dashboard, {
+      active: true, machines: ["host-a"], enabledMachines: ["host-a"], machineColors: {},
+      onDebug: () => {}, onUsage: () => {}, onSettings: () => {},
+    }));
+    await flushPromises();
+  });
+  await openRepairConfirmation(mounted);
+  const confirmation = mounted.container.querySelector<HTMLElement>('[role="dialog"][aria-labelledby="repair-session-title"]');
+  assert.ok(confirmation);
+  assert.match(confirmation.textContent ?? "", /Clear 2 pending replies stuck at Sent\./);
+  assert.match(confirmation.textContent ?? "", /Could not check pending replies for 1 session\./);
+  assert.deepEqual(cleared, [], "opening the dialog clears nothing");
+  await confirmSessionRepair(mounted);
+  assert.deepEqual(cleared, ["stuck-session:a,b"]);
+  const toast = mounted.container.querySelector(".repair-toast");
+  assert.match(toast?.textContent ?? "", /cleared 1 Sent reply; 1 reply clear failed; could not check replies in 1 session\./);
+  assert.match(toast?.className ?? "", /is-attention/);
+});

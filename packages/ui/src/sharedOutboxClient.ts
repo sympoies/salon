@@ -2,11 +2,12 @@ import { isOutboxProvider } from "@agent-console/shared/api";
 import { extractUploadedFiles, imageUploadPaths, uploadedFilePaths, type OutgoingAttachment } from "./attachmentPaths.ts";
 import { useEffect, useSyncExternalStore } from "react";
 import { SHARED_OUTBOX_MAX_TEXT_BYTES, validOutboxText, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot, type SharedQueueBlocker, type SharedQueueRetirement, type SharedQueueStatus } from "@agent-console/shared/shared-outbox";
-import { confirmQueueDelivery, readQueueStatus, releaseQueueBlocker, retireQueueAttempt, transferSharedOutbox, actOnRefusedSharedOutbox, admitSharedOutbox, readSharedOutbox, SharedOutboxRequestError, type SharedOutboxTarget } from "./api.ts";
+import { confirmQueueDelivery, readQueueStatus, releaseQueueBlocker, retireQueueAttempt, retireSubmittedSharedOutbox, transferSharedOutbox, actOnRefusedSharedOutbox, admitSharedOutbox, readSharedOutbox, SharedOutboxRequestError, type SharedOutboxTarget } from "./api.ts";
 import { apiBase, nativeConnectionConfigGeneration, nativePrincipalIsActive } from "./runtime.ts";
 import { getPrincipalStorageNamespace } from "./storage.ts";
-import { transcriptProof } from "./conversationOutbox.ts";
+import { TRANSCRIPT_CLOCK_SKEW_MS, transcriptProof } from "./conversationOutbox.ts";
 import type { HistoryMessage, Session } from "./types.ts";
+import { isReadOnlySession } from "./readOnlySession.ts";
 import { stripPasteWrappers } from "./pastedContent.ts";
 
 export interface LocalSharedAdmission {
@@ -440,6 +441,73 @@ export class SharedOutboxClient {
     } catch (error) {
       if (this.active()) { this.errors.set(key, errorText(error)); this.changed(); }
     }
+  }
+  /**
+   * Replies this device shows as Sent that the transcript does not prove delivered (#994).
+   * Only the sending device can tell a stuck reply from a delivered one, so other devices' rows are left
+   * to Repair there. A reply inside its proof window, counted from when it was sent (its last update as
+   * `submitted`) plus clock skew, may still be on its way, so it is never a candidate. `readTranscript` returns the transcript back to the given time, or null when it
+   * cannot; then nothing is planned and the caller reports the session as not checked.
+   */
+  async stuckSentReplies(session: Session, readTranscript: (since: number) => Promise<readonly HistoryMessage[] | null>):
+    Promise<readonly SharedOutboxItem[] | null> {
+    if (!usesSharedOutbox(session) || isReadOnlySession(session)) return [];
+    await this.ready; this.requireActive();
+    const target = sharedOutboxTarget(session);
+    const waiting = (row: SharedClientTarget) => this.outgoingItems(row).filter(item => item.state === "submitted"
+      && item.session_incarnation === target.incarnation && item.edit_hold === null
+      && Date.now() - item.updated_at > REPLY_PROOF_WINDOW_MS + TRANSCRIPT_CLOCK_SKEW_MS
+      && !Object.hasOwn(row.submittedProofs ?? {}, item.id) && !this.isDismissed(row, item));
+    const candidates = waiting(this.state(target));
+    if (!candidates.length) return [];
+    const messages = await readTranscript(Math.min(...candidates.map(item => item.created_at)));
+    if (!messages) return null;
+    this.requireActive();
+    await this.confirmSubmitted(target, messages);
+    const ids = new Set(candidates.map(item => item.id));
+    return waiting(this.state(target)).filter(item => ids.has(item.id));
+  }
+  /**
+   * Check delivery again at confirm and retire only the planned replies that are still stuck at the same
+   * revision. A reply proven since planning is skipped; an unreadable transcript retires nothing.
+   * Accepted residual risk: a turn written between this confirm-time read and the retire request is not seen.
+   */
+  async clearStuckSentReplies(session: Session, planned: readonly SharedOutboxItem[],
+    readTranscript: (since: number) => Promise<readonly HistoryMessage[] | null>): Promise<{ cleared: number; failed: number; unchecked: boolean }> {
+    const current = await this.stuckSentReplies(session, readTranscript).catch(() => null);
+    if (!current) return { cleared: 0, failed: 0, unchecked: true };
+    const still = planned.filter(item => current.some(other => other.id === item.id && other.revision === item.revision));
+    return { ...await this.clearSubmittedReplies(session, still), unchecked: false };
+  }
+  /**
+   * Retire submitted replies on the server so every device of the owner stops showing them.
+   * A failure leaves the reply as it is; a conflict counts as cleared once the server row left `submitted`.
+   */
+  async clearSubmittedReplies(session: Session, items: readonly SharedOutboxItem[]): Promise<{ cleared: number; failed: number }> {
+    if (!usesSharedOutbox(session) || isReadOnlySession(session)) return { cleared: 0, failed: items.length };
+    const target = sharedOutboxTarget(session);
+    let cleared = 0, failed = 0, conflicted = false;
+    for (const item of items) {
+      try {
+        this.requireActive();
+        await retireSubmittedSharedOutbox(target, item);
+        cleared++;
+      } catch (error) {
+        // A changed account also answers 409; it must not re-read and count the reply as cleared.
+        if (!(error instanceof SharedOutboxRequestError && error.status === 409) || error.code === "outbox-principal-changed"
+          || !this.active()) { failed++; continue; }
+        conflicted = true;
+        const current = await readSharedOutbox(target).then(snapshot => this.active() ? snapshot : null, () => null);
+        const row = current?.items.find(candidate => candidate.id === item.id);
+        if (current && (!row || row.state !== "submitted")) cleared++; else failed++;
+      }
+    }
+    if (cleared > 0 || conflicted) {
+      // A read already in flight began before the change; read again once it ends.
+      await this.working.get(this.key(target))?.catch(() => {});
+      await this.sync(target);
+    }
+    return { cleared, failed };
   }
   async releaseBlocker(session: Session, target: SharedOutboxTarget, blocker: SharedQueueBlocker): Promise<void> {
     const key = this.key(target);

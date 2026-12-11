@@ -2301,6 +2301,16 @@ export async function actOnRefusedSharedOutbox(target: SharedOutboxTarget, item:
   return result;
 }
 
+/** Retire a submitted reply whose delivery was never proven; the server keeps its text and receipt. */
+export async function retireSubmittedSharedOutbox(target: SharedOutboxTarget, item: SharedOutboxItem): Promise<SharedOutboxItem> {
+  const raw = await sharedOutboxRequest(target, "PATCH", item.id, {
+    operation: "retire_submitted", base_revision: item.revision, expected_session_incarnation: target.incarnation,
+  });
+  const result = sharedItem(raw.item, target, item.id);
+  if (!result || result.state !== "cancelled") throw new SharedOutboxRequestError(0, "outbox-response-unconfirmed");
+  return result;
+}
+
 export async function transferSharedOutbox(target: SharedOutboxTarget,
   items: readonly { id: string; text: string; request_id: string | null }[]): Promise<void> {
   const raw = await sharedOutboxRequest(target, "POST", undefined, { expected_session_incarnation: target.incarnation, items });
