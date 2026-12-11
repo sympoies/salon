@@ -1,6 +1,6 @@
 import { normalizeSavedDraft, normalizeSavedDraftInventory, type SavedDraft } from "@agent-console/shared";
 import { normalizeConversationImages, normalizeConversationFiles, sanitizeAttachmentName } from "@agent-console/shared/conversation-images";
-import { normalizeHistoryRowClass, normalizeHistoryCompaction, normalizeHistoryToolParts, normalizeHistoryTextParts, normalizeMailboxEvent, parseSessionNotice } from "@agent-console/shared";
+import { normalizeHistoryRowClass, normalizeHistoryCompaction, normalizeHistoryShellCommand, normalizeHistoryToolParts, normalizeHistoryTextParts, normalizeMailboxEvent, parseSessionNotice } from "@agent-console/shared";
 import { getPrincipalStorageNamespace } from "./storage.ts";
 import { validStoredOutboxText, SHARED_OUTBOX_MAX_HOLDS, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot, type SharedQueueBlocker, type SharedQueueRetirement, type SharedQueueStatus } from "@agent-console/shared/shared-outbox";
 import { isPromptRequestId, normalizePromptReceipt, normalizePromptRequestBinding, type PromptReceipt } from "@agent-console/shared/prompt-receipt";
@@ -800,13 +800,15 @@ function normalizeHistoryMessage(value: unknown): HistoryMessage | undefined {
   const id = boundedString(raw.id, 160);
   const role = raw.role === "user" || raw.role === "assistant" || raw.role === "goal" || raw.role === "notice" ? raw.role : undefined;
   const rowClass = normalizeHistoryRowClass(raw.row_class);
-  const text = typeof raw.text === "string" && (rowClass === "compaction" ? [...raw.text].length : raw.text.length) <= 64 * 1024 ? raw.text : undefined;
+  const text = typeof raw.text === "string" && (rowClass === "compaction" || rowClass === "shell_command" ? [...raw.text].length : raw.text.length) <= 64 * 1024 ? raw.text : undefined;
   const images = normalizeConversationImages(raw.images);
   const files = role === "user" ? normalizeConversationFiles(raw.files) : [];
   const toolParts = role === "assistant" ? normalizeHistoryToolParts(raw.tool_parts) : [];
   const textParts = role === "assistant" ? normalizeHistoryTextParts(raw.text_parts) : [];
   const compaction = normalizeHistoryCompaction(raw.compaction, rowClass);
-  if (!id || !role || text === undefined || (!text && !images.length && !toolParts.length && rowClass !== "compaction")) return undefined;
+  const shellCommand = normalizeHistoryShellCommand(raw);
+  if (rowClass === "shell_command" && !shellCommand) return undefined;
+  if (!id || !role || text === undefined || (!text && !images.length && !toolParts.length && rowClass !== "compaction" && !shellCommand)) return undefined;
   if (role === "notice" && (images.length || (!rowClass && !parseSessionNotice(text)))) return undefined;
   const mailbox = role === "notice" ? normalizeMailboxEvent(raw.mailbox) : undefined;
   const promptRequest = role === "user" && !rowClass ? normalizePromptRequestBinding(raw.prompt_request) : undefined;
@@ -815,6 +817,7 @@ function normalizeHistoryMessage(value: unknown): HistoryMessage | undefined {
     role,
     text,
     ...(rowClass ? { row_class: rowClass } : {}),
+    ...(shellCommand ? { shell_command: shellCommand } : {}),
     ...(compaction ? { compaction } : {}),
     ...(images.length ? { images } : {}),
     ...(files.length ? { files } : {}),

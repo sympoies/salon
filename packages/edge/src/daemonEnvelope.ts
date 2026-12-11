@@ -1,6 +1,6 @@
 import { normalizePromptObservation, normalizePromptRequestBinding, type PromptRequestBinding } from "@agent-console/shared/prompt-receipt";
 import { normalizeConversationImages, normalizeConversationFiles } from "@agent-console/shared/conversation-images";
-import { normalizeHistoryRowClass, normalizeHistoryCompaction, normalizeHistoryToolParts, normalizeHistoryTextParts, normalizeMailboxEvent, parseSessionNotice } from "@agent-console/shared";
+import { normalizeHistoryRowClass, normalizeHistoryCompaction, normalizeHistoryShellCommand, normalizeHistoryToolParts, normalizeHistoryTextParts, normalizeMailboxEvent, parseSessionNotice } from "@agent-console/shared";
 import type { ServerResponse } from "node:http";
 import { sendJson } from "./http.ts";
 import type { DaemonResult } from "./upstream.ts";
@@ -141,7 +141,7 @@ function projectHistoryMessage(value: unknown, resolveIntent?: (binding: PromptR
   const id = boundedHistoryString(raw.id, 160);
   let role = raw.role === "user" || raw.role === "assistant" || raw.role === "goal" || raw.role === "notice" ? raw.role : undefined;
   const rowClass = normalizeHistoryRowClass(raw.row_class);
-  const text = typeof raw.text === "string" && (rowClass === "compaction" ? [...raw.text].length : raw.text.length) <= 64 * 1024 ? raw.text : undefined;
+  const text = typeof raw.text === "string" && (rowClass === "compaction" || rowClass === "shell_command" ? [...raw.text].length : raw.text.length) <= 64 * 1024 ? raw.text : undefined;
   const images = normalizeConversationImages(raw.images);
   const files = role === "user" ? normalizeConversationFiles(raw.parts) : [];
   // Claude 2.1 parts=v1 retains plain tool results in textless user envelopes.
@@ -152,9 +152,12 @@ function projectHistoryMessage(value: unknown, resolveIntent?: (binding: PromptR
   if (role === "user" && toolParts.length) role = "assistant";
   const textParts = role === "assistant" ? projectHistoryTextParts(raw.parts) : [];
   const compaction = normalizeHistoryCompaction(raw.compaction, rowClass);
-  if (!id || !role || text === undefined || (!text && !images.length && !toolParts.length && rowClass !== "compaction")) return null;
+  // A shell-escape row carries its command or output in the closed object only.
+  const shellCommand = normalizeHistoryShellCommand(raw);
+  if (rowClass === "shell_command" && !shellCommand) return null;
+  if (!id || !role || text === undefined || (!text && !images.length && !toolParts.length && rowClass !== "compaction" && !shellCommand)) return null;
   if (role === "notice" && (images.length || (!rowClass && !parseSessionNotice(text)))) return null;
-  const projected: Record<string, unknown> = { id, role, text, ...(rowClass ? { row_class: rowClass } : {}), ...(compaction ? { compaction } : {}), ...(images.length ? { images } : {}), ...(files.length ? { files } : {}), ...(toolParts.length ? { tool_parts: toolParts } : {}), ...(textParts.length ? { text_parts: textParts } : {}) };
+  const projected: Record<string, unknown> = { id, role, text, ...(rowClass ? { row_class: rowClass } : {}), ...(shellCommand ? { shell_command: shellCommand } : {}), ...(compaction ? { compaction } : {}), ...(images.length ? { images } : {}), ...(files.length ? { files } : {}), ...(toolParts.length ? { tool_parts: toolParts } : {}), ...(textParts.length ? { text_parts: textParts } : {}) };
   const binding = role === "user" && !rowClass ? normalizePromptRequestBinding(raw.prompt_request) : undefined;
   if (binding) {
     // Never trust a producer-supplied local intent ID. Only the scoped durable

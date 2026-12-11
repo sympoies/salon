@@ -180,7 +180,7 @@ test("classified compactions fold summaries and classified notices stay boxless"
     assert.equal(Boolean(container.querySelector(".history-bubble")), false);
   }
   const fixture = JSON.parse((await import("node:fs")).readFileSync(new URL("../../shared/test/fixtures/history-row-classes-v1.json", import.meta.url), "utf8"));
-  const noticeRow = fixture.notice_recognition[0].expected;
+  const noticeRow = fixture.notice_recognition.find((entry: { expected: { row_class?: string } | null }) => entry.expected?.row_class === "notice").expected;
   const notice = await mount(noticeRow.text, true, noticeRow.role, noticeRow.row_class);
   assert.equal(Boolean(notice.container.querySelector(".history-bubble")), false);
   assert.match(notice.container.textContent ?? "", /Synthetic summary/);

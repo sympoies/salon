@@ -1379,6 +1379,77 @@ const sharedItem = (id: string, text: string, state: "queued" | "sending" | "unk
     code: state === "submitted" ? null : state === "unknown" ? "structured-prompt-outcome-unknown" : "session-blocked" },
 });
 
+// #990: Claude Code runs a "! cmd" reply as a shell escape and records the
+// command as a shell_command input row, never as the typed reply text.
+const shellClaude = { ...session, agent: "claude", provider_resume: { provider: "claude" as const, session_id: "fixture-thread" } };
+const shellInput = (id: string, command: string, at: number): HistoryMessage => ({ id, role: "user", text: command,
+  row_class: "shell_command", shell_command: { phase: "input", command }, timestamp: new Date(at).toISOString() });
+const shellOutput = (id: string, stdout: string, at: number): HistoryMessage => ({ id, role: "user", text: "",
+  row_class: "shell_command", shell_command: { phase: "output", stdout, stderr: "", truncated: false }, timestamp: new Date(at).toISOString() });
+
+test("#990 an idle shell-escape reply is delivered by its shell command row only", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const id = crypto.randomUUID(), ordinary = crypto.randomUUID(), createdAt = Date.now();
+    await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, "! echo hello", "submitted", createdAt),
+      sharedItem(ordinary, "echo hello", "submitted", createdAt)] });
+    await h.client.sync(h.target);
+    const sent = () => [...h.container.querySelectorAll(".history-outgoing-reply")].map(row => row.textContent ?? "");
+    await h.showReplies(shellClaude, [shellOutput("output-only", "hello\n", createdAt + 900)]);
+    assert.equal(sent().length, 2, "output alone proves nothing");
+    await h.showReplies(shellClaude, [shellInput("other-command", "echo bye", createdAt + 800)]);
+    assert.equal(sent().length, 2, "another command proves nothing");
+    await h.showReplies(shellClaude, [shellInput("input", "echo hello", createdAt + 800), shellOutput("output", "hello\n", createdAt + 900)]);
+    assert.equal(sent().length, 1, "the command row delivers the shell-escape reply");
+    assert.ok(sent()[0]!.includes("echo hello") && !sent()[0]!.includes("!"), "a command row cannot deliver an ordinary reply");
+    assert.deepEqual(Object.keys(h.client.state(h.target).submittedProofs ?? {}), [id]);
+    assert.ok(h.requests.every(method => method === "GET"), "nothing is sent again");
+  } finally { await h.close(); }
+});
+
+test("#990 a plain turn with the command text does not deliver a shell-escape reply", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const id = crypto.randomUUID(), createdAt = Date.now();
+    await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, "!echo hello", "submitted", createdAt)] });
+    await h.client.sync(h.target);
+    await h.showReplies(shellClaude, [{ id: "plain", role: "user", text: "echo hello", timestamp: new Date(createdAt + 800).toISOString() }]);
+    assert.equal(h.container.querySelectorAll('.history-outgoing-reply[data-status="submitted"]').length, 1, "a plain turn proves nothing");
+    await h.showReplies(shellClaude, [shellInput("input", "echo hello", createdAt + 1000)]);
+    assertNoElement(h.container, ".history-outgoing-reply", "a reply typed without a space after ! matches too");
+  } finally { await h.close(); }
+});
+
+test("#990 a shell-escape reply queued behind a running turn is delivered once the command runs", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const id = crypto.randomUUID(), createdAt = Date.now() - 300_000;
+    await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, "! echo hello", "submitted", createdAt)] });
+    await h.client.sync(h.target);
+    const running: HistoryMessage[] = [{ id: "turn", role: "assistant", text: "Still working", timestamp: new Date(createdAt + 60_000).toISOString() }];
+    await h.showReplies(shellClaude, running);
+    assert.equal(h.container.querySelectorAll('.history-outgoing-reply[data-status="submitted"]').length, 1, "the queued reply stays Sent while the turn runs");
+    await h.showReplies(shellClaude, [...running, shellInput("input", "echo hello", createdAt + 240_000), shellOutput("output", "hello\n", createdAt + 240_100)]);
+    assertNoElement(h.container, ".history-outgoing-reply", "the command row after the turn delivers it");
+  } finally { await h.close(); }
+});
+
+test("#990 shell-escape proof keeps the timing bounds of other replies", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const at = Date.now() - 3_600_000, early = crypto.randomUUID(), late = crypto.randomUUID();
+    await h.ownServer({ revision: 3, compose_holds: [], items: [
+      sharedItem(early, "! ls", "submitted", at),
+      { ...sharedItem(late, "! pwd", "refused", at), error_code: "composer-unobservable" },
+    ] });
+    await h.client.sync(h.target);
+    await h.showReplies(shellClaude, [shellInput("before", "ls", at - 60_000), shellInput("after-window", "pwd", at + 3_000_000)]);
+    assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 2, "a command before the attempt or after the window proves nothing");
+    await h.showReplies(shellClaude, [shellInput("before", "ls", at - 60_000), shellInput("within-window", "pwd", at + 60_000)]);
+    assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 1, "a command within the window proves the uncertain reply");
+  } finally { await h.close(); }
+});
+
 // #110: a reply sent mid-turn is recorded by Claude Code as a queued_command
 // attachment, stamped by the provider host; it can precede the edge's admission
 // time for the same reply.
