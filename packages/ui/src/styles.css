@@ -2696,7 +2696,7 @@ textarea {
 .session-page-index-page, .session-page-index-session { max-width: 100%; }
 .session-page-rail-frame { flex: 1; min-height: 0; display: flex; gap: var(--space-sm); }
 .session-page-rail-frame > .session-workspace { flex: 1; min-width: 0; }
-.session-page-rail { flex: none; width: 14rem; overflow-y: auto; }
+.session-page-rail { flex: none; width: clamp(9rem, 20vw, 14rem); overflow-y: auto; }
 .session-page-rail .session-page-index-page, .session-page-rail .session-page-index-session { border: 0; background: transparent; color: var(--fg); text-align: left; font-family: inherit; cursor: pointer; }
 .session-page-rail .session-page-index-page:hover, .session-page-rail .session-page-index-session:hover, .session-page-rail .session-page-index-page:focus-visible, .session-page-rail .session-page-index-session:focus-visible, .session-page-rail [aria-current="true"] { background: var(--state-hover); outline: none; }
 .session-list-page-menu { width: max-content; max-width: min(20rem, calc(100vw - 9rem)); }

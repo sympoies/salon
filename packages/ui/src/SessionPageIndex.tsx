@@ -8,7 +8,7 @@ export interface SessionPageIndexProps {
   /** "menu" renders menu items for the page picker; "rail" renders plain buttons for the side rail. */
   readonly variant: "menu" | "rail";
   /** Choosing a page or one of its sessions lands on that page. */
-  readonly onSelect: (page: number, sessionKey?: string) => void;
+  readonly onSelect: (page: number) => void;
 }
 
 /** Pages with the sessions on each, shared by the page picker menu and the left page rail. */
@@ -18,7 +18,7 @@ export function SessionPageIndex({ pages, currentPage, variant, onSelect }: Sess
     <button type="button" role={role} className="control-menu slot-menu-item session-page-index-page" aria-current={page === currentPage ? "true" : undefined}
       onClick={() => onSelect(page)}>Page {page}</button>
     {sessions.map(session => <button key={session.key} type="button" role={role} className="control-menu slot-menu-item session-page-index-session"
-      title={session.label} aria-label={session.label} onClick={() => onSelect(page, session.key)}>
+      title={session.label} aria-label={session.label} onClick={() => onSelect(page)}>
       <AgentBadge agent={session.agent} decorative /><span className="session-page-index-title">{session.label}</span>
     </button>)}
   </div>)}</>;
