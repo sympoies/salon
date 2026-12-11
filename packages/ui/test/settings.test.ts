@@ -235,6 +235,121 @@ test("Settings displays and copies server metadata", async () => {
   assert.match(copied[0] ?? "", /Server version: 1\.2\.3\nServer build: abc123/);
 });
 
+const serverVersionReadBoundary = {
+  name: "server-version-read-boundary",
+  transform(code: string, id: string) {
+    if (id.endsWith("/src/api.ts")) return code.replace("export async function getServerVersion(", "export async function originalGetServerVersion(") + `\nexport async function getServerVersion() { return globalThis.__serverVersionRead(); }`;
+  },
+};
+
+test("Settings refreshes the server version when the page becomes visible again", async () => {
+  const globals = globalThis as typeof globalThis & Record<string, unknown>;
+  let reads = 0;
+  let answer: { version: string; build: string } = { version: "1.0.0", build: "oldbuild" };
+  globals.__serverVersionRead = async () => { reads += 1; return answer; };
+  const harness = createUiSsrHarness([serverVersionReadBoundary]);
+  cleanupStack.push(async () => { await harness.close(); delete globals.__serverVersionRead; });
+  const { Settings } = await harness.loadModule<{ Settings: ComponentType<SettingsProps> }>("/src/Settings.tsx");
+  const mounted = installDom(); cleanupStack.push(mounted.cleanup);
+  await act(async () => mounted.root.render(createElement(Settings, versionSettingsProps())));
+  const section = mounted.container.querySelector('[aria-label="Version information"]'); assert.ok(section);
+  assert.match(section.textContent ?? "", /Server version.*1\.0\.0/);
+  assert.equal(reads, 1, "mount reads the server version once");
+  // The edge was redeployed while the page stayed open; the next read answers B.
+  answer = { version: "2.0.0", build: "newbuild" };
+  Object.defineProperty(mounted.window.document, "visibilityState", { configurable: true, value: "hidden" });
+  await act(async () => mounted.window.document.dispatchEvent(new mounted.window.Event("visibilitychange")));
+  assert.equal(reads, 1, "a hidden document does not re-read");
+  Object.defineProperty(mounted.window.document, "visibilityState", { configurable: true, value: "visible" });
+  await act(async () => mounted.window.document.dispatchEvent(new mounted.window.Event("visibilitychange")));
+  assert.equal(reads, 2, "becoming visible again re-reads without a remount");
+  assert.match(section.textContent ?? "", /Server version.*2\.0\.0/);
+  assert.match(section.textContent ?? "", /Server build.*newbuild/);
+});
+
+test("Settings shows Unavailable after a failed server version read", async () => {
+  const globals = globalThis as typeof globalThis & Record<string, unknown>;
+  let reads = 0;
+  let failNext = false;
+  globals.__serverVersionRead = async () => {
+    reads += 1;
+    if (failNext) throw new Error("synthetic network failure");
+    return { version: "1.0.0", build: "abc123" };
+  };
+  const harness = createUiSsrHarness([serverVersionReadBoundary]);
+  cleanupStack.push(async () => { await harness.close(); delete globals.__serverVersionRead; });
+  const { Settings } = await harness.loadModule<{ Settings: ComponentType<SettingsProps> }>("/src/Settings.tsx");
+  const mounted = installDom(); cleanupStack.push(mounted.cleanup);
+  await act(async () => mounted.root.render(createElement(Settings, versionSettingsProps())));
+  const section = mounted.container.querySelector('[aria-label="Version information"]'); assert.ok(section);
+  assert.match(section.textContent ?? "", /Server version.*1\.0\.0/);
+  failNext = true;
+  await act(async () => mounted.window.document.dispatchEvent(new mounted.window.Event("visibilitychange")));
+  assert.equal(reads, 2, "a visibility change re-reads even when the previous answer was shown");
+  assert.match(section.textContent ?? "", /Server version: Unavailable/);
+  assert.doesNotMatch(section.textContent ?? "", /1\.0\.0|abc123/, "a failed read never keeps the previously displayed value");
+});
+
+test("Settings re-reads the server version when the connection changes and ignores a late old-connection response", async () => {
+  const globals = globalThis as typeof globalThis & Record<string, unknown>;
+  let reads = 0;
+  let releaseOld: (() => void) | undefined;
+  globals.__serverVersionRead = () => {
+    reads += 1;
+    if (reads === 1) return new Promise<{ version: string }>(resolve => {
+      releaseOld = () => resolve({ version: "1.0.0" });
+    });
+    return Promise.resolve({ version: "2.0.0" });
+  };
+  const harness = createUiSsrHarness([serverVersionReadBoundary]);
+  cleanupStack.push(async () => { await harness.close(); delete globals.__serverVersionRead; });
+  const runtime = await harness.loadModule<typeof import("../src/runtime.ts")>("/src/runtime.ts");
+  const { Settings } = await harness.loadModule<{ Settings: ComponentType<SettingsProps> }>("/src/Settings.tsx");
+  const mounted = installDom(); cleanupStack.push(mounted.cleanup);
+  await act(async () => mounted.root.render(createElement(Settings, versionSettingsProps())));
+  const section = mounted.container.querySelector('[aria-label="Version information"]'); assert.ok(section);
+  assert.equal(reads, 1, "the connection is still the one mount read against");
+  assert.doesNotMatch(section.textContent ?? "", /Server version: 1\.0\.0/, "the first read is still pending");
+  // Switch the device to another server while the first read is in flight.
+  await act(async () => { runtime.saveServerUrl("https://other.example.test"); });
+  assert.equal(reads, 2, "a connection change triggers a new read");
+  assert.match(section.textContent ?? "", /Server version.*2\.0\.0/);
+  // The old connection's response arrives late and must be ignored.
+  await act(async () => { releaseOld?.(); });
+  assert.match(section.textContent ?? "", /Server version.*2\.0\.0/);
+  assert.doesNotMatch(section.textContent ?? "", /1\.0\.0/, "a late response for the old connection is not shown");
+});
+
+test("Settings ignores an older server version response that arrives after a newer one", async () => {
+  const globals = globalThis as typeof globalThis & Record<string, unknown>;
+  let reads = 0;
+  let releaseOld: (() => void) | undefined;
+  globals.__serverVersionRead = () => {
+    reads += 1;
+    if (reads === 1) return new Promise<{ version: string }>(resolve => {
+      releaseOld = () => resolve({ version: "1.0.0" });
+    });
+    return Promise.resolve({ version: "2.0.0" });
+  };
+  const harness = createUiSsrHarness([serverVersionReadBoundary]);
+  cleanupStack.push(async () => { await harness.close(); delete globals.__serverVersionRead; });
+  const { Settings } = await harness.loadModule<{ Settings: ComponentType<SettingsProps> }>("/src/Settings.tsx");
+  const mounted = installDom(); cleanupStack.push(mounted.cleanup);
+  await act(async () => mounted.root.render(createElement(Settings, versionSettingsProps())));
+  const section = mounted.container.querySelector('[aria-label="Version information"]'); assert.ok(section);
+  assert.equal(reads, 1, "mount starts the first read");
+  assert.doesNotMatch(section.textContent ?? "", /Server version: 1\.0\.0/, "the first read is still pending");
+  // The first read is superseded by a newer one on the same connection.
+  Object.defineProperty(mounted.window.document, "visibilityState", { configurable: true, value: "visible" });
+  await act(async () => mounted.window.document.dispatchEvent(new mounted.window.Event("visibilitychange")));
+  assert.equal(reads, 2, "the visibility change starts a newer read");
+  assert.match(section.textContent ?? "", /Server version.*2\.0\.0/, "the newer response is shown");
+  // The older response arrives late and must not overwrite the newer value.
+  await act(async () => { releaseOld?.(); });
+  assert.match(section.textContent ?? "", /Server version.*2\.0\.0/);
+  assert.doesNotMatch(section.textContent ?? "", /1\.0\.0/, "an older response is ignored once a newer read exists");
+});
+
 test("Settings missing metadata stays explicit and usable without a backend", async () => {
   const module = await ssr.loadModule<{ Settings: ComponentType<SettingsProps> }>("/src/Settings.tsx");
   const mounted = installDom();

@@ -22,6 +22,18 @@ export function subscribeAuthenticationRejected(listener: (storageFailed: boolea
   return () => { authenticationRejectedListeners.delete(listener); };
 }
 
+// Every persisted connection write advances the generation and notifies, so a
+// mounted view can re-read what the connection determines (for example the
+// server version) without polling connection storage.
+const connectionChangeListeners = new Set<() => void>();
+export function subscribeConnectionChanges(listener: () => void): () => void {
+  connectionChangeListeners.add(listener);
+  return () => { connectionChangeListeners.delete(listener); };
+}
+function notifyConnectionChanged(): void {
+  for (const listener of [...connectionChangeListeners]) listener();
+}
+
 let authenticatedConnection: { generation: number; principal: string | null } | undefined;
 
 export interface ImportedPairingLink {
@@ -233,6 +245,7 @@ export function saveServerUrl(raw: string): void | Promise<void> {
   }
   unscopedLocalStorageSetItem(SERVER_KEY, serverUrl);
   connectionConfigGeneration += 1;
+  notifyConnectionChanged();
   clearPairingLink();
 }
 export function loadToken(): string {
@@ -244,6 +257,7 @@ export function saveToken(v: string): void | Promise<void> {
   if (connectionAdapter) return saveAdapterConnection(current => ({ ...current, token }));
   unscopedLocalStorageSetItem(TOKEN_KEY, token);
   connectionConfigGeneration += 1;
+  notifyConnectionChanged();
   clearPairingLink();
 }
 export function saveConnectionValues(raw: string, token?: string): void | Promise<void> {
@@ -268,6 +282,7 @@ function saveAdapterConnection(update: (current: { serverUrl: string; token: str
     catch { throw new NativeConnectionStorageError("save"); }
     adapterConnection = connection;
     connectionConfigGeneration += 1;
+    notifyConnectionChanged();
     clearPairingLink();
   });
   const completed = write.finally(() => { pendingAdapterWrites -= 1; });
@@ -285,6 +300,7 @@ export async function rejectNativeAuthentication(): Promise<void> {
     if (connectionAdapter) {
       adapterConnection = { ...adapterConnection, token: "" };
       connectionConfigGeneration += 1;
+      notifyConnectionChanged();
       clearPairingLink();
     }
   }
