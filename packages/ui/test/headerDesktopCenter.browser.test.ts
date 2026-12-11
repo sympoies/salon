@@ -3,8 +3,9 @@ import { test } from "node:test";
 import { hasHeadlessChrome, measureUiMarkup } from "./support/browserLayout.ts";
 import { headerFixture } from "./support/headerFixture.ts";
 
-// #932: the desktop row starts with the brand logo, keeps the filter field at
-// its dropdown panel's width, and centers the quota group on the row. macOS
+// #932: the desktop row starts with the brand logo and centers the quota group
+// on the row. The filter field is sized to its content, up to its dropdown
+// panel's width (#957). macOS
 // moves the counts to the title bar and shows the logo without the title text.
 const nativeTitleBar = `
   const header=document.querySelector('.workspace-head');
@@ -37,7 +38,7 @@ const measure = `
   };
 `;
 
-test("the desktop header leads with the logo, sizes the filter to its panel and centers quotas", async t => {
+test("the desktop header leads with the logo, sizes the filter to its content and centers quotas", async t => {
   if (!hasHeadlessChrome()) { t.skip("headless Chrome unavailable"); return; }
   const fixture = await headerFixture();
   try {
@@ -50,11 +51,11 @@ test("the desktop header leads with the logo, sizes the filter to its panel and 
         assert.equal(m.logoFirst, true, `the brand logo is the first item: ${detail}`);
         assert.equal(m.titleTextVisible, false, `the row shows the logo without the title text: ${detail}`);
         assert.equal(m.titleAccessible, true, `the title stays the accessible page heading: ${detail}`);
-        if (Number(m.stage) >= 3) assert.ok(Number(m.filterWidth) <= Number(m.panelWidth), `from stage 3 the filter may shrink: ${detail}`);
-        else assert.equal(m.filterWidth, m.panelWidth, `the filter field matches its panel width: ${detail}`);
-        // Web keeps the status counts in the row; with active filter chips at
-        // 1280px, Scope readability (#915) yields Usage at stage 4.
-        if (native || !chips || width > 1280) assert.equal(m.usageVisible, true, `quotas stay visible at ${width}px: ${detail}`);
+        assert.ok(Number(m.filterWidth) < Number(m.panelWidth), `the filter field is narrower than its panel: ${detail}`);
+        // The filter field outranks Usage (#957): with an active filter chip, or
+        // the web status counts at 1280px, Usage moves into More at stage 3.
+        if (width === 1920 || !chips && (native || width > 1280)) assert.equal(m.usageVisible, true, `quotas stay visible at ${width}px: ${detail}`);
+        assert.equal(m.usageVisible, Number(m.stage) < 3, `Usage leaves the row from stage 3: ${detail}`);
         if (m.usageVisible) assert.ok(Number(m.usageCenterOffset) <= 1, `quotas sit at the row center: ${detail}`);
         assert.equal(m.overlap, false, `controls never overlap: ${detail}`);
         assert.ok(Number(m.overflow) <= 1, `no horizontal overflow: ${detail}`);
@@ -77,7 +78,7 @@ test("the desktop header without Usage keeps the uncompacted row", async t => {
       const detail = JSON.stringify(m);
       assert.equal(m.stage, "0", `no compaction is needed without Usage: ${detail}`);
       assert.equal(m.logoFirst, true, `the brand logo is the first item: ${detail}`);
-      assert.equal(m.filterWidth, m.panelWidth, `the filter field matches its panel width: ${detail}`);
+      assert.ok(Number(m.filterWidth) < Number(m.panelWidth), `the filter field is sized to its content: ${detail}`);
       assert.equal(m.titleAccessible, true, `the title stays the accessible page heading: ${detail}`);
       assert.equal(m.overlap, false, `controls never overlap: ${detail}`);
     });

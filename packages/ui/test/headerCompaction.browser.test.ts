@@ -5,12 +5,13 @@ import { headerFixture, headerMeasure } from "./support/headerFixture.ts";
 
 // Phones (up to 760px, or touch up to 1024px) keep the pre-#915 two-row header without a
 // layout picker (#930); wider headers keep #915's single measured row.
-function assertPhoneHeader(m: Record<string, number | boolean | null>) {
+function assertPhoneHeader(m: Record<string, number | boolean | null>, pager = true) {
   assert.ok(m.bounded && Number(m.overflow) <= 1, JSON.stringify(m));
   assert.equal(m.stage, null, "phones are not measured into compaction stages");
   assert.equal(m.inline, 0, "no inline layouts on a phone");
   assert.equal(m.picker, false, "no layout picker on a phone");
   assert.ok(m.newVisible, "New stays visible");
+  if (pager) assert.equal(m.arrows, 2, "previous and next page stay visible on a phone (#957)");
 }
 
 test("complete headers keep primary controls in one row with fresh two-provider quotas and wide fonts", async t => {
@@ -29,12 +30,12 @@ test("complete headers keep primary controls in one row with fresh two-provider 
         assert.ok(m.inline === 6 || m.picker, "all six layouts are inline or the picker stays visible");
         assert.equal(m.inline, m.stage === 0 ? 6 : 0);
         if (Number(m.stage) >= 2) assert.equal(m.usageText, 0);
-        if (Number(m.stage) >= 3) assert.equal(m.arrows, 0);
+        assert.equal(m.arrows, 2, "previous and next page stay visible at every width (#957)");
       });
     }
     for (const width of [384,761,880,1100,1920]) await t.test(`${width}px focused multi-host`, () => {
       const m = measureUiMarkup<Record<string, number | boolean | null>>(fixture.markup(width, false, true), width, fixture.compact + headerMeasure);
-      if (width <= 760) { assertPhoneHeader(m); return; }
+      if (width <= 760) { assertPhoneHeader(m, false); return; }
       assert.ok(m.bounded && !m.overlap && Number(m.rowSpread) <= 1, JSON.stringify(m));
       assert.ok(m.newVisible && (m.inline === 6 || m.picker));
     });

@@ -3,7 +3,9 @@ import { test } from "node:test";
 import { hasHeadlessChrome, noticeFixtureFontScript } from "./support/browserLayout.ts";
 import { headerFixture, measureHeaderMarkup } from "./support/headerFixture.ts";
 
-const cases = [[360, 800, false], [390, 844, false], [412, 915, false], [915, 412, false], [915, 412, true], [1280, 900, false]] as const;
+// The desktop case keeps the filter empty: the pager arrows and an active filter outrank Usage,
+// which then moves into More (#957); with both, the row has room for Usage from 1728px.
+const cases = [[360, 800, false], [390, 844, false], [412, 915, false], [915, 412, false], [915, 412, true], [1512, 900, false]] as const;
 for (const theme of ["dark", "paper"]) for (const [width, height, coarse] of cases) {
   test(`${theme} ${width}x${height}${coarse ? " touch" : ""}: number-only statuses leave readable usage and clear actions`, async t => {
     if (!hasHeadlessChrome()) { t.skip("headless Chrome unavailable"); return; }
@@ -12,7 +14,7 @@ for (const theme of ["dark", "paper"]) for (const [width, height, coarse] of cas
       const m = measureHeaderMarkup<{
         counts: { text: string; name: string; title: string; group: string }[];
         windows: string[]; providers: number; badges: number; resets: number; overlaps: string[]; clipped: string[]; overflow: number;
-      }>(fixture.markup(width, coarse), width, `
+      }>(fixture.markup(width, coarse, false, width !== 1512), width, `
         const header=document.querySelector('.workspace-head');
         const visible=e=>!!e&&e.getBoundingClientRect().width>0&&e.getBoundingClientRect().height>0;
         const controls=[...header.querySelectorAll('.brand-title-mark,.session-status-count,.header-usage,.header-menu-trigger,.dashboard-new-session,.session-filter-searchbar,.session-list-pagination,.layout-picker')].filter(visible);
@@ -39,8 +41,8 @@ for (const theme of ["dark", "paper"]) for (const [width, height, coarse] of cas
       }
       assert.equal(m.badges, m.providers, "each visible entry identifies its provider");
       if (width < 760) assert.deepEqual(m.windows, ["weekly:40%"], "the tight header shows the lowest remaining window");
-      else if (width === 1280 || coarse) assert.ok(m.windows.includes("5h:60%") && m.windows.includes("weekly:40%"), JSON.stringify(m));
-      if (width === 1280) assert.ok(m.providers > 1 || m.resets > 0, "desktop uses available space for more detail");
+      else if (width === 1512 || coarse) assert.ok(m.windows.includes("5h:60%") && m.windows.includes("weekly:40%"), JSON.stringify(m));
+      if (width === 1512) assert.ok(m.providers > 1 || m.resets > 0, "desktop uses available space for more detail");
       assert.deepEqual(m.overlaps, []);
       assert.deepEqual(m.clipped, []);
       assert.ok(m.overflow <= 1);
