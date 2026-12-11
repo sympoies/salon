@@ -29,7 +29,7 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
   const admissions: { id: string; text: string }[] = [];
   const scopedAdmissions: { inputId: string; target: unknown; text: string; path: string }[] = [];
   let scopedMode: "normal" | "refused" | "malformed" | "submitted-no-receipt" | "receipt-mismatch" = "normal";
-  let mode: "normal" | "lost-put" | "malformed-put" | "lost-patch" | "lost-transfer" | "blocker-unavailable" | "pruned" = "normal";
+  let mode: "normal" | "lost-put" | "malformed-put" | "lost-patch" | "lost-transfer" | "blocker-unavailable" | "pruned" | "denied-patch" = "normal";
   const patches: unknown[] = [];
   const blockerReleases: unknown[] = [];
   let foreignBlockers: { id: string; kind: "hold" | "unconfirmed"; since: number; revision: number; own: boolean; can_release: boolean }[] = [];
@@ -151,15 +151,17 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
       const intent = url.pathname.endsWith("/outbox") ? null : url.pathname.split("/").at(-1)!;
       if (intent) {
         const item = snapshot.items.find(item => item.id === intent)!;
+        if (mode === "denied-patch") return Response.json({ ok: false, error: { code: "outbox-authorization-changed" } }, { status: 403 });
         if (body.base_revision !== item.revision) return Response.json({ ok: false, error: { code: "outbox-revision-conflict" } }, { status: 409 });
+        if (body.operation === "retire_submitted" && item.state !== "submitted") return Response.json({ ok: false, error: { code: "outbox-not-submitted" } }, { status: 409 });
         const changed: SharedOutboxItem = { ...item, revision: item.revision + 1,
-          ...(body.operation === "discard_refused" || body.operation === "cancel" ? { state: "cancelled" as const } : {}),
+          ...(body.operation === "discard_refused" || body.operation === "cancel" || body.operation === "retire_submitted" ? { state: "cancelled" as const } : {}),
           ...(body.operation === "retry_refused" ? { state: "queued" as const, receipt: null, request_id: null } : {}),
           ...(body.operation === "begin_edit" ? { edit_hold: body.hold_id } : {}),
           ...(body.operation === "release_edit" || body.operation === "save_edit" ? { edit_hold: null } : {}),
           ...(body.operation === "save_edit" ? { text: body.text } : {}) };
         snapshot = { ...snapshot, revision: snapshot.revision + 1, items: snapshot.items.map(item => item.id === intent ? changed : item) };
-        if (body.operation === "retry_refused" || body.operation === "discard_refused") {
+        if (body.operation === "retry_refused" || body.operation === "discard_refused" || body.operation === "retire_submitted") {
           if (mode === "lost-patch") throw new TypeError("Synthetic lost mutation acknowledgement");
           return Response.json({ ok: true, data: { item: changed } });
         }
@@ -2618,5 +2620,74 @@ test("a pruned legacy replay is retired locally without another send or visible 
     assert.equal(h.admissions.length, 1, "the client does not replay the tombstoned admission");
     assert.equal(h.client.state(h.target).admissions.length, 0);
     assert.ok(!h.container.textContent?.includes("Previously handled reply"));
+  } finally { await h.close(); }
+});
+
+test("#994 repair reads only the server's submitted replies of a writable shared session", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const now = Date.now();
+    h.server({ revision: 5, compose_holds: [], items: [sharedItem("sent-a", "first", "submitted", now), sharedItem("unknown-b", "second", "unknown", now),
+      sharedItem("refused-c", "third", "refused", now), sharedItem("queued-d", "fourth", "queued", now), sharedItem("sent-e", "fifth", "submitted", now)] });
+    assert.deepEqual((await h.client.submittedReplies(session)).map(item => item.id), ["sent-a", "sent-e"],
+      "every submitted row of the owner's snapshot, including rows this device never sent");
+    const reads = h.requests.length;
+    assert.deepEqual(await h.client.submittedReplies({ ...session, read_only: true }), [], "a read-only session is never cleared");
+    assert.deepEqual(await h.client.submittedReplies({ ...session, session_incarnation: undefined }), []);
+    assert.equal(h.requests.length, reads, "skipped sessions make no request");
+  } finally { await h.close(); }
+});
+
+test("#994 clearing retires each submitted reply on the server and another device stops showing it", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const now = Date.now();
+    await h.ownServer({ revision: 5, compose_holds: [], items: [sharedItem("sent-a", "first", "submitted", now),
+      sharedItem("unknown-b", "second", "unknown", now), sharedItem("sent-c", "third", "submitted", now)] });
+    await h.client.sync(h.target);
+    const items = await h.client.submittedReplies(session);
+    assert.deepEqual(await h.client.clearSubmittedReplies(session, items), { cleared: 2, failed: 0 });
+    assert.deepEqual(h.patches, [
+      { operation: "retire_submitted", base_revision: 3, expected_session_incarnation: "inc-1" },
+      { operation: "retire_submitted", base_revision: 3, expected_session_incarnation: "inc-1" },
+    ]);
+    assert.deepEqual(h.snapshot().items.map(item => item.state), ["cancelled", "unknown", "cancelled"], "other states are untouched");
+    assert.deepEqual(h.client.outgoingItems(h.client.state(h.target)).filter(item => item.state === "submitted"), [],
+      "this device adopts the retired rows");
+    const other = new h.module.SharedOutboxClient(h.client.namespace, new IDBFactory());
+    try {
+      await other.ready; await other.sync(h.target);
+      assert.deepEqual(other.state(h.target).snapshot.items.filter(item => item.state === "submitted"), [],
+        "a second device of the same owner reads no Sent reply");
+    } finally { other.close(); }
+  } finally { await h.close(); }
+});
+
+test("#994 a denied or failed clear leaves the reply submitted and is reported", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const now = Date.now();
+    await h.ownServer({ revision: 5, compose_holds: [], items: [sharedItem("sent-a", "first", "submitted", now)] });
+    await h.client.sync(h.target);
+    const items = await h.client.submittedReplies(session);
+    h.mode("denied-patch");
+    assert.deepEqual(await h.client.clearSubmittedReplies(session, items), { cleared: 0, failed: 1 });
+    h.mode("normal");
+    assert.equal(h.snapshot().items[0]!.state, "submitted");
+    assert.equal(h.client.state(h.target).snapshot.items[0]!.state, "submitted");
+    assert.deepEqual(await h.client.clearSubmittedReplies({ ...session, read_only: true }, items), { cleared: 0, failed: 1 },
+      "a read-only session never sends a clear");
+    assert.equal(h.patches.length, 1);
+  } finally { await h.close(); }
+});
+
+test("#994 a conflicting clear counts as cleared only when the server row is no longer submitted", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const now = Date.now();
+    const stale = { ...sharedItem("sent-a", "first", "submitted", now), revision: 2 };
+    h.server({ revision: 5, compose_holds: [], items: [{ ...stale, revision: 4, state: "cancelled" }, { ...sharedItem("sent-b", "second", "submitted", now), revision: 4 }] });
+    assert.deepEqual(await h.client.clearSubmittedReplies(session, [stale, { ...stale, id: "sent-b" }]), { cleared: 1, failed: 1 });
+    assert.equal(h.snapshot().items[1]!.state, "submitted", "a stale revision changes nothing");
   } finally { await h.close(); }
 });

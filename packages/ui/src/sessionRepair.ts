@@ -1,15 +1,28 @@
 import { isSessionResumeAvailable, sessionLabel } from "./format.ts";
 import { sessionKey } from "./layout.ts";
 import type { Session } from "./types.ts";
+import type { SharedOutboxItem } from "@agent-console/shared/shared-outbox";
+
+/** A checked session's submitted shared replies, read from the owner's server snapshot. */
+export interface SessionSentReplies {
+  readonly session: Session;
+  readonly items: readonly SharedOutboxItem[];
+}
 
 export interface SessionRepairPlanInput {
   readonly sessions: readonly Session[];
+  readonly sentReplies?: readonly SessionSentReplies[];
+  /** Checked sessions whose shared replies could not be read. */
+  readonly sentReplyReadFailures?: number;
 }
 
 export interface SessionRepairPlan {
   readonly checked: number;
   readonly resume: Session[];
   readonly reconnectKeys: string[];
+  readonly sentReplies: SessionSentReplies[];
+  readonly sentReplyCount: number;
+  readonly sentReplyReadFailures: number;
 }
 
 export interface SessionRepairSummaryInput {
@@ -17,6 +30,8 @@ export interface SessionRepairSummaryInput {
   readonly resumed: number;
   readonly reconnected: number;
   readonly failed: number;
+  readonly clearedReplies?: number;
+  readonly failedReplyClears?: number;
 }
 
 export interface SessionRepairActionResult extends SessionRepairSummaryInput {
@@ -39,6 +54,7 @@ export interface ExecuteSessionRepairsInput extends SessionRepairPlanInput {
 export interface ExecuteSessionRepairPlanInput {
   readonly plan: SessionRepairPlan;
   readonly resumeSession: (session: Session) => Promise<{ ok: boolean; error?: string }>;
+  readonly clearSentReplies?: (session: Session, items: readonly SharedOutboxItem[]) => Promise<{ cleared: number; failed: number }>;
 }
 
 // The plan covers every listed session, not just the ones holding a layout slot
@@ -46,7 +62,7 @@ export interface ExecuteSessionRepairPlanInput {
 // in "connecting" — or still reporting "open" over a socket the daemon dropped —
 // is exactly the one that needs reconnecting. Sessions with no mounted pane
 // absorb their token bump harmlessly and reconnect when they are paged back in.
-export function planSessionRepairs({ sessions }: SessionRepairPlanInput): SessionRepairPlan {
+export function planSessionRepairs({ sessions, sentReplies = [], sentReplyReadFailures = 0 }: SessionRepairPlanInput): SessionRepairPlan {
   const resumeByKey = new Map<string, Session>();
   const reconnectKeys = new Set<string>();
 
@@ -61,15 +77,25 @@ export function planSessionRepairs({ sessions }: SessionRepairPlanInput): Sessio
     }
   }
 
+  // Only submitted replies of the checked sessions; every other state is left alone.
+  const checkedKeys = new Set(sessions.map(sessionKey));
+  const clears = sentReplies.flatMap(({ session, items }) => {
+    const submitted = items.filter((item) => item.state === "submitted");
+    return checkedKeys.has(sessionKey(session)) && submitted.length > 0 ? [{ session, items: submitted }] : [];
+  });
+
   return {
     checked: sessions.length,
     resume: [...resumeByKey.values()],
     reconnectKeys: [...reconnectKeys].filter((key) => !resumeByKey.has(key)),
+    sentReplies: clears,
+    sentReplyCount: clears.reduce((count, entry) => count + entry.items.length, 0),
+    sentReplyReadFailures,
   };
 }
 
 export function sessionRepairPlanHasWork(plan: SessionRepairPlan): boolean {
-  return plan.resume.length > 0 || plan.reconnectKeys.length > 0;
+  return plan.resume.length > 0 || plan.reconnectKeys.length > 0 || plan.sentReplyCount > 0;
 }
 
 export function incrementReconnectTokens(
@@ -102,6 +128,7 @@ export function applySessionRepairResult(
 export async function executeSessionRepairPlan({
   plan,
   resumeSession,
+  clearSentReplies,
 }: ExecuteSessionRepairPlanInput): Promise<SessionRepairActionResult> {
   let resumed = 0;
   let failed = 0;
@@ -127,9 +154,19 @@ export async function executeSessionRepairPlan({
     }
   }
 
+  let clearedReplies = 0;
+  let failedReplyClears = plan.sentReplyReadFailures;
+  for (const { session, items } of clearSentReplies ? plan.sentReplies : []) {
+    const result = await clearSentReplies!(session, items).catch(() => ({ cleared: 0, failed: items.length }));
+    clearedReplies += result.cleared;
+    failedReplyClears += result.failed;
+  }
+
   return {
     checked: plan.checked,
     resumed,
+    clearedReplies,
+    failedReplyClears,
     reconnected: plan.reconnectKeys.length,
     reconnectKeys: plan.reconnectKeys,
     resumeKeys,
@@ -150,9 +187,11 @@ export function sessionRepairSummary({
   resumed,
   reconnected,
   failed,
+  clearedReplies = 0,
+  failedReplyClears = 0,
 }: SessionRepairSummaryInput): string {
   const parts = [`Checked ${checked} ${checked === 1 ? "session" : "sessions"}`];
-  if (resumed === 0 && reconnected === 0 && failed === 0) {
+  if (resumed === 0 && reconnected === 0 && failed === 0 && clearedReplies === 0 && failedReplyClears === 0) {
     parts.push("nothing to repair");
   } else {
     if (resumed > 0) {
@@ -163,6 +202,12 @@ export function sessionRepairSummary({
     }
     if (failed > 0) {
       parts.push(`${failed} failed`);
+    }
+    if (clearedReplies > 0) {
+      parts.push(`cleared ${clearedReplies} Sent ${clearedReplies === 1 ? "reply" : "replies"}`);
+    }
+    if (failedReplyClears > 0) {
+      parts.push(`${failedReplyClears} reply ${failedReplyClears === 1 ? "clear" : "clears"} failed`);
     }
   }
   return `${parts.join("; ")}.`;

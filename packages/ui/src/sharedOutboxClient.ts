@@ -2,11 +2,12 @@ import { isOutboxProvider } from "@agent-console/shared/api";
 import { extractUploadedFiles, imageUploadPaths, uploadedFilePaths, type OutgoingAttachment } from "./attachmentPaths.ts";
 import { useEffect, useSyncExternalStore } from "react";
 import { SHARED_OUTBOX_MAX_TEXT_BYTES, validOutboxText, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot, type SharedQueueBlocker, type SharedQueueRetirement, type SharedQueueStatus } from "@agent-console/shared/shared-outbox";
-import { confirmQueueDelivery, readQueueStatus, releaseQueueBlocker, retireQueueAttempt, transferSharedOutbox, actOnRefusedSharedOutbox, admitSharedOutbox, readSharedOutbox, SharedOutboxRequestError, type SharedOutboxTarget } from "./api.ts";
+import { confirmQueueDelivery, readQueueStatus, releaseQueueBlocker, retireQueueAttempt, retireSubmittedSharedOutbox, transferSharedOutbox, actOnRefusedSharedOutbox, admitSharedOutbox, readSharedOutbox, SharedOutboxRequestError, type SharedOutboxTarget } from "./api.ts";
 import { apiBase, nativeConnectionConfigGeneration, nativePrincipalIsActive } from "./runtime.ts";
 import { getPrincipalStorageNamespace } from "./storage.ts";
 import { transcriptProof } from "./conversationOutbox.ts";
 import type { HistoryMessage, Session } from "./types.ts";
+import { isReadOnlySession } from "./readOnlySession.ts";
 import { stripPasteWrappers } from "./pastedContent.ts";
 
 export interface LocalSharedAdmission {
@@ -440,6 +441,43 @@ export class SharedOutboxClient {
     } catch (error) {
       if (this.active()) { this.errors.set(key, errorText(error)); this.changed(); }
     }
+  }
+  /** Every submitted reply in the owner's server snapshot of this writable session (#994). */
+  async submittedReplies(session: Session): Promise<readonly SharedOutboxItem[]> {
+    if (!usesSharedOutbox(session) || isReadOnlySession(session)) return [];
+    this.requireActive();
+    const target = sharedOutboxTarget(session), snapshot = await readSharedOutbox(target);
+    this.requireActive();
+    await this.acceptSnapshot(target, snapshot);
+    return snapshot.items.filter(item => item.state === "submitted");
+  }
+  /**
+   * Retire submitted replies on the server so every device of the owner stops showing them.
+   * A failure leaves the reply as it is; a conflict counts as cleared once the server row left `submitted`.
+   */
+  async clearSubmittedReplies(session: Session, items: readonly SharedOutboxItem[]): Promise<{ cleared: number; failed: number }> {
+    if (!usesSharedOutbox(session) || isReadOnlySession(session)) return { cleared: 0, failed: items.length };
+    const target = sharedOutboxTarget(session);
+    let cleared = 0, failed = 0, conflicted = false;
+    for (const item of items) {
+      try {
+        this.requireActive();
+        await retireSubmittedSharedOutbox(target, item);
+        cleared++;
+      } catch (error) {
+        if (!(error instanceof SharedOutboxRequestError && error.status === 409)) { failed++; continue; }
+        conflicted = true;
+        const current = await readSharedOutbox(target).catch(() => null);
+        const row = current?.items.find(candidate => candidate.id === item.id);
+        if (current && (!row || row.state !== "submitted")) cleared++; else failed++;
+      }
+    }
+    if (cleared > 0 || conflicted) {
+      // A read already in flight began before the change; read again once it ends.
+      await this.working.get(this.key(target))?.catch(() => {});
+      await this.sync(target);
+    }
+    return { cleared, failed };
   }
   async releaseBlocker(session: Session, target: SharedOutboxTarget, blocker: SharedQueueBlocker): Promise<void> {
     const key = this.key(target);

@@ -2140,8 +2140,16 @@ export function Dashboard({
       const repairVisible = sortByDefaultSessionOrder(
         selectedMachine === ALL ? repairRecords : repairRecords.filter(s => s.machine === selectedMachine), machines,
       );
+      // Read each checked session's server snapshot so the count covers every device of the owner (#994).
+      const replyReads = await Promise.all(repairVisible.map(async session =>
+        sharedOutboxClient().submittedReplies(session).then(items => ({ session, items }), () => null)));
+      if (!liveRef.current) return;
       setPendingRepair({
-        plan: planSessionRepairs({ sessions: repairVisible }),
+        plan: planSessionRepairs({
+          sessions: repairVisible,
+          sentReplies: replyReads.flatMap(read => read ? [read] : []),
+          sentReplyReadFailures: replyReads.filter(read => read === null).length,
+        }),
         machines: selectedMachine !== ALL ? selectedMachine : filters.hosts?.join(", ") ?? "All enabled machines",
         repository: filters.repo || "All repositories",
       });
@@ -2167,6 +2175,7 @@ export function Dashboard({
       const result = await executeSessionRepairPlan({
         plan,
         resumeSession: (session) => resumeSession(session.machine, session.id),
+        clearSentReplies: (session, items) => sharedOutboxClient().clearSubmittedReplies(session, items),
       });
 
       setReconnectTokens((prev) => incrementReconnectTokens(prev, result.reconnectKeys));
@@ -2177,8 +2186,10 @@ export function Dashboard({
           resumed: result.resumed,
           reconnected: result.reconnected,
           failed: result.failed,
+          clearedReplies: result.clearedReplies,
+          failedReplyClears: result.failedReplyClears,
         });
-        setRepairMessage(result.failed > 0 ? attentionRepairToast(summary) : completedRepairToast(summary));
+        setRepairMessage(result.failed > 0 || (result.failedReplyClears ?? 0) > 0 ? attentionRepairToast(summary) : completedRepairToast(summary));
         if (result.failures.length > 0) {
           const sessionsByFailureKey = new Map(plan.resume.map(session => [sessionKey(session), session]));
           await Promise.all(result.failures.map(async (failure) => {
@@ -3322,6 +3333,12 @@ export function Dashboard({
           <p>Machines: {pendingRepair.machines}</p>
           <p>Repository: {pendingRepair.repository}</p>
           <p>Resume {pendingRepair.plan.resume.length} stopped {pendingRepair.plan.resume.length === 1 ? "session" : "sessions"} and reconnect {pendingRepair.plan.reconnectKeys.length} running {pendingRepair.plan.reconnectKeys.length === 1 ? "terminal" : "terminals"}.</p>
+          {pendingRepair.plan.sentReplyCount > 0 ? (
+            <p>Clear {pendingRepair.plan.sentReplyCount} pending {pendingRepair.plan.sentReplyCount === 1 ? "reply" : "replies"} stuck at Sent.</p>
+          ) : null}
+          {pendingRepair.plan.sentReplyReadFailures > 0 ? (
+            <p>Could not check pending replies for {pendingRepair.plan.sentReplyReadFailures} {pendingRepair.plan.sentReplyReadFailures === 1 ? "session" : "sessions"}.</p>
+          ) : null}
           <div className="modal-actions">
             <button className="btn ghost" type="button" disabled={repairingSessions} onClick={() => setPendingRepair(null)}>Cancel</button>
             <button className="btn" type="button" disabled={repairingSessions} onClick={() => void confirmRepairSessions()}>{repairingSessions ? "Repairing…" : "Repair sessions"}</button>

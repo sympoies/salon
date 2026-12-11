@@ -11,6 +11,7 @@ import {
 } from "../src/sessionRepair.ts";
 import { sessionKey } from "../src/layout.ts";
 import { makeSession } from "./support/fixtures.ts";
+import type { SharedOutboxItem } from "@agent-console/shared/shared-outbox";
 
 function session(id: string, status: string, resumable = false) {
   return makeSession({
@@ -130,6 +131,8 @@ test("executeSessionRepairs runs resume and reconnect work in one repair action"
     resumeKeys: [sessionKey(resumable)],
     reconnectKeys: [sessionKey(closed)],
     failed: 1,
+    clearedReplies: 0,
+    failedReplyClears: 0,
     failures: [{
       sessionKey: sessionKey(failing),
       label: "failing",
@@ -163,6 +166,9 @@ test("executeSessionRepairPlan executes only the provided repair plan", async ()
     checked: 2,
     resume: [planned],
     reconnectKeys: [sessionKey(unplanned)],
+    sentReplies: [],
+    sentReplyCount: 0,
+    sentReplyReadFailures: 0,
   };
   const resumed: string[] = [];
 
@@ -182,6 +188,8 @@ test("executeSessionRepairPlan executes only the provided repair plan", async ()
     resumeKeys: [sessionKey(planned)],
     reconnectKeys: [sessionKey(unplanned)],
     failed: 0,
+    clearedReplies: 0,
+    failedReplyClears: 0,
     failures: [],
   });
 });
@@ -189,7 +197,7 @@ test("executeSessionRepairPlan executes only the provided repair plan", async ()
 test("executeSessionRepairPlan records rejected resume attempts", async () => {
   const failing = session("failing", "stopped", true);
   const result = await executeSessionRepairPlan({
-    plan: { checked: 1, resume: [failing], reconnectKeys: [] },
+    plan: { checked: 1, resume: [failing], reconnectKeys: [], sentReplies: [], sentReplyCount: 0, sentReplyReadFailures: 0 },
     resumeSession: async () => {
       throw new Error("network down");
     },
@@ -202,6 +210,8 @@ test("executeSessionRepairPlan records rejected resume attempts", async () => {
     resumeKeys: [],
     reconnectKeys: [],
     failed: 1,
+    clearedReplies: 0,
+    failedReplyClears: 0,
     failures: [{
       sessionKey: sessionKey(failing),
       label: "failing",
@@ -245,5 +255,72 @@ test("sessionRepairSummary reports checked, repaired, and failed counts", () => 
   assert.equal(
     sessionRepairSummary({ checked: 1, resumed: 0, reconnected: 0, failed: 0 }),
     "Checked 1 session; nothing to repair.",
+  );
+});
+
+function sentReply(id: string, state: SharedOutboxItem["state"] = "submitted"): SharedOutboxItem {
+  return { id, text: `reply ${id}`, session_incarnation: "inc-1", state, revision: 2, created_at: 1, updated_at: 1,
+    request_id: id, receipt: null, edit_hold: null, error_code: null };
+}
+
+test("planSessionRepairs clears only submitted replies of the checked sessions", () => {
+  const checked = session("checked", "stopped", false);
+  const outside = session("outside", "stopped", false);
+  const plan = planSessionRepairs({
+    sessions: [checked],
+    sentReplies: [
+      { session: checked, items: [sentReply("a"), sentReply("b", "unknown"), sentReply("c", "refused"), sentReply("d")] },
+      { session: outside, items: [sentReply("e")] },
+    ],
+    sentReplyReadFailures: 1,
+  });
+  assert.deepEqual(plan.sentReplies.map(entry => [sessionKey(entry.session), entry.items.map(item => item.id)]),
+    [[sessionKey(checked), ["a", "d"]]]);
+  assert.equal(plan.sentReplyCount, 2);
+  assert.equal(plan.sentReplyReadFailures, 1);
+  assert.equal(sessionRepairPlanHasWork(plan), true, "clearing replies alone is repair work");
+  assert.equal(sessionRepairPlanHasWork(planSessionRepairs({ sessions: [checked], sentReplies: [{ session: checked, items: [] }] })), false);
+});
+
+test("executeSessionRepairPlan clears each session's replies and reports failures without stopping", async () => {
+  const first = session("first", "running");
+  const second = session("second", "running");
+  const third = session("third", "running");
+  const plan = planSessionRepairs({
+    sessions: [first, second, third],
+    sentReplies: [
+      { session: first, items: [sentReply("a"), sentReply("b")] },
+      { session: second, items: [sentReply("c")] },
+      { session: third, items: [sentReply("d")] },
+    ],
+    sentReplyReadFailures: 1,
+  });
+  const calls: string[] = [];
+  const result = await executeSessionRepairPlan({
+    plan,
+    resumeSession: async () => ({ ok: true }),
+    clearSentReplies: async (target, items) => {
+      calls.push(`${target.id}:${items.map(item => item.id).join(",")}`);
+      if (target.id === "second") throw new Error("offline");
+      return target.id === "first" ? { cleared: 1, failed: 1 } : { cleared: 1, failed: 0 };
+    },
+  });
+  assert.deepEqual(calls, ["first:a,b", "second:c", "third:d"]);
+  assert.equal(result.clearedReplies, 2);
+  assert.equal(result.failedReplyClears, 3, "a failed clear, a rejected session and an unreadable session are all reported");
+});
+
+test("sessionRepairSummary reports cleared and failed reply clears", () => {
+  assert.equal(
+    sessionRepairSummary({ checked: 2, resumed: 0, reconnected: 0, failed: 0, clearedReplies: 2, failedReplyClears: 0 }),
+    "Checked 2 sessions; cleared 2 Sent replies.",
+  );
+  assert.equal(
+    sessionRepairSummary({ checked: 1, resumed: 0, reconnected: 1, failed: 0, clearedReplies: 1, failedReplyClears: 1 }),
+    "Checked 1 session; reconnected 1; cleared 1 Sent reply; 1 reply clear failed.",
+  );
+  assert.equal(
+    sessionRepairSummary({ checked: 1, resumed: 0, reconnected: 0, failed: 0, clearedReplies: 0, failedReplyClears: 2 }),
+    "Checked 1 session; 2 reply clears failed.",
   );
 });
