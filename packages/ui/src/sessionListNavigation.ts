@@ -1,6 +1,7 @@
 import { autoLayoutMode, sessionKey, type LayoutMode } from "./layout.ts";
 import type { Session } from "./types.ts";
 import { isCoordinatorTreeMember } from "./coordinatorTree.ts";
+import { sessionLabel } from "./format.ts";
 
 export interface SessionListHarnessOption {
   readonly id: string;
@@ -290,4 +291,28 @@ export function resolveOverviewDesktopMode({
   readonly pageSessionCount: number;
 }): LayoutMode {
   return autoLayout ? autoLayoutMode(pageSessionCount) : fixedSlotCount;
+}
+
+export interface SessionPageEntry {
+  readonly key: string;
+  readonly agent: string;
+  readonly label: string;
+}
+
+export interface SessionPageSlice {
+  readonly page: number;
+  readonly sessions: readonly SessionPageEntry[];
+}
+
+/** Every page's sessions in list order, cut exactly as `paginateSessionList` cuts them. */
+export function sessionPageSlices(sessions: readonly Session[], pageSize: number): SessionPageSlice[] {
+  const size = Math.max(1, Math.floor(pageSize));
+  const pages: SessionPageSlice[] = [];
+  for (let start = 0; start < sessions.length; start += size) {
+    pages.push({
+      page: pages.length + 1,
+      sessions: sessions.slice(start, start + size).map(session => ({ key: sessionKey(session), agent: session.agent, label: sessionLabel(session) })),
+    });
+  }
+  return pages;
 }

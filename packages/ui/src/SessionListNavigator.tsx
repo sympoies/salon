@@ -2,15 +2,19 @@ import { IconButton } from "./IconButton.tsx";
 import { useCallback, useId, useRef, useState } from "react";
 import { useDismissOnOutside } from "./useDismissOnOutside.ts";
 import { useMenuFocus } from "./useMenuFocus.ts";
+import { SessionPageIndex } from "./SessionPageIndex.tsx";
+import type { SessionPageSlice } from "./sessionListNavigation.ts";
 import { SessionFiltersBar, type SessionFiltersBarProps } from "./SessionFiltersBar.tsx";
 export interface SessionListNavigatorProps extends SessionFiltersBarProps {
   readonly page: number;
   readonly pageCount: number;
+  /** Sessions on each page, in list order, for the page picker. */
+  readonly pages: readonly SessionPageSlice[];
   readonly onPageChange: (page: number) => void;
   /** Status notice for the count row on phones and the header end on desktop. */
   readonly statusNotice?: import("react").ReactNode;
 }
-export function SessionListNavigator({ page: requestedPage, pageCount: rawPageCount, onPageChange, statusNotice, ...filters }: SessionListNavigatorProps) {
+export function SessionListNavigator({ page: requestedPage, pageCount: rawPageCount, pages, onPageChange, statusNotice, ...filters }: SessionListNavigatorProps) {
   // Desktop always shows the pager so its header row keeps one layout (no sessions reads 1 / 1);
   // a phone drops the pager row when there is only one page.
   const pageCount = Math.max(1, rawPageCount), page = Math.min(Math.max(1, requestedPage), pageCount), singlePage = pageCount <= 1;
@@ -28,8 +32,7 @@ export function SessionListNavigator({ page: requestedPage, pageCount: rawPageCo
         <button ref={triggerRef} id={`${pickerId}-trigger`} className="control-trigger session-list-page-label" type="button" aria-label={`Choose page, currently ${page} of ${pageCount}`}
           aria-haspopup="menu" aria-expanded={pagePickerOpen} aria-controls={pickerId} disabled={singlePage} onClick={() => setPagePickerOpen(value => !value)}>{page} / {pageCount}</button>
         {pagePickerOpen ? <div ref={menuRef} id={pickerId} className="session-list-page-menu" role="menu" aria-label="Choose page" onKeyDown={menuFocus.onKeyDown}>
-          {Array.from({ length: pageCount }, (_, index) => index + 1).map(targetPage => <button key={targetPage} className="control-menu slot-menu-item session-list-page-menu-item" type="button" role="menuitem"
-            aria-current={targetPage === page ? "true" : undefined} onClick={() => { onPageChange(targetPage); closePicker(); }}>Page {targetPage}</button>)}
+          <SessionPageIndex pages={pages} currentPage={page} variant="menu" onSelect={(target) => { onPageChange(target); closePicker(); }} />
         </div> : null}
       </span>
       <IconButton preset="standard" className="session-list-page-button" type="button" aria-label="Next page" disabled={singlePage} onClick={() => onPageChange(page + 1)}>›</IconButton>

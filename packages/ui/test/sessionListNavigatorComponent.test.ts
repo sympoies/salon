@@ -70,7 +70,7 @@ function installDom(): {
 
 async function loadNavigator() { return (await ssr.loadModule<typeof import("../src/SessionListNavigator.tsx")>("/src/SessionListNavigator.tsx")).SessionListNavigator; }
 const base: SessionListNavigatorProps = { filters: CLEAR_SESSION_FILTERS, machines: ["host-a", "host-b"], harnesses: [{id:"codex",label:"Codex"},{id:"claude",label:"Claude"}],
- resultCount: 4, mobile: true, page: 1, pageCount: 2, onPageChange: () => {}, onChange: () => {} };
+ resultCount: 4, mobile: true, page: 1, pageCount: 2, pages: [] as SessionListNavigatorProps["pages"], onPageChange: () => {}, onChange: () => {} };
 async function mount(options: Partial<SessionListNavigatorProps> = {}) {
  const Navigator = await loadNavigator(), dom = installDom(); cleanupStack.push(dom.cleanup);
  const commits: SessionFilters[] = [];
@@ -98,18 +98,57 @@ test("desktop pagination always shows: one page or no sessions render 1 / 1 with
  }
 });
 
+const pageSlices = (count: number) => Array.from({ length: count }, (_, index) => ({ page: index + 1, sessions: [
+  { key: `host-a:codex-${index}`, agent: "codex", label: `Codex task ${index + 1}` },
+  { key: `host-a:claude-${index}`, agent: "claude", label: `Claude task ${index + 1}` },
+] }));
+
 test("page label opens a page picker, selecting a page jumps and closes it, arrows still step",async()=>{
- const dom=await mount({page:2,pageCount:5});
+ const dom=await mount({page:2,pageCount:5,pages:pageSlices(5)});
  const label=dom.container.querySelector<HTMLButtonElement>(".session-list-page-label");
  assert.ok(label,"the page label is an interactive picker control");
  assert.equal(label.getAttribute("aria-expanded"),"false");
  await click(label);
- assert.equal(dom.container.querySelectorAll('[role="menuitem"]').length,5);
+ assert.equal(dom.container.querySelectorAll(".session-page-index-page").length,5);
+ assert.equal(dom.container.querySelectorAll('[role="menuitem"]').length,15,"every page entry and its two sessions are menu items");
+ assert.equal(dom.container.querySelector('[aria-current="true"]')?.textContent,"Page 2","the current page is marked");
  await click(button(dom.container,"Page 4"));
  assert.deepEqual(dom.pages,[4]);
  assertNoElement(dom.container,'[role="menu"]');
  await click(dom.container.querySelector<HTMLButtonElement>('button[aria-label="Next page"]')!);
  assert.deepEqual(dom.pages,[4,3]);
+});
+
+test("choosing a session in the page picker lands on its page and closes the menu",async()=>{
+ const dom=await mount({page:1,pageCount:3,pages:pageSlices(3)});
+ await click(dom.container.querySelector<HTMLButtonElement>(".session-list-page-label")!);
+ const row=[...dom.container.querySelectorAll<HTMLButtonElement>(".session-page-index-session")].find(item=>item.textContent==="Claude task 3");
+ assert.ok(row,"the session title is listed under its page");
+ assert.ok(row.querySelector(".agent-badge-icon, .agent-badge-fallback"),"the row shows the agent icon");
+ await click(row);
+ assert.deepEqual(dom.pages,[3]);
+ assertNoElement(dom.container,'[role="menu"]');
+});
+
+test("the page menu and the page rail render identical entries for the same input",async()=>{
+ const { SessionPageIndex } = await ssr.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");
+ const props={pages:pageSlices(3),currentPage:2,onSelect:()=>{}};
+ const entries=async(variant:"menu"|"rail")=>{
+  const dom=installDom(); cleanupStack.push(dom.cleanup);
+  await act(async()=>{dom.root.render(createElement(SessionPageIndex,{...props,variant}));});
+  return [...dom.container.querySelectorAll("button")].map(item=>[item.className,item.textContent,item.getAttribute("aria-current"),item.innerHTML.includes("agent-badge")]);
+ };
+ const menu=await entries("menu"), rail=await entries("rail");
+ assert.equal(menu.length,9);
+ assert.deepEqual(rail,menu);
+});
+
+test("without a rail the workspace renders exactly as before; with a rail it sits beside it",async()=>{
+ const { SessionPageRailFrame } = await ssr.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");
+ const workspace=createElement("ol",{className:"session-workspace"});
+ assert.equal(renderComponent(SessionPageRailFrame,{rail:null,children:workspace}),'<ol class="session-workspace"></ol>');
+ const framed=renderComponent(SessionPageRailFrame,{rail:createElement("span",null,"pages"),children:workspace});
+ assert.match(framed,/^<div class="session-page-rail-frame"><nav class="session-page-rail" aria-label="Session pages"><span>pages<\/span><\/nav><ol class="session-workspace"><\/ol><\/div>$/);
 });
 
 test("Hosts and Roles start expanded with accurate summaries and toggle compact choices",async()=>{

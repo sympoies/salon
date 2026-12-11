@@ -580,3 +580,22 @@ test("Settings calls the restore handler when Restore defaults is clicked", asyn
   await act(async () => restore.click());
   assert.equal(restores, 1);
 });
+
+test("Settings offers Show page rail, off by default, and saves the choice on this device", async () => {
+  const harness = createUiSsrHarness();
+  cleanupStack.push(() => harness.close());
+  const mounted = installDom(); cleanupStack.push(mounted.cleanup);
+  const stored = new Map<string, string>();
+  Object.defineProperty(mounted.window, "localStorage", {
+    configurable: true,
+    value: { getItem: (key: string) => stored.get(key) ?? null, setItem: (key: string, value: string) => void stored.set(key, value) },
+  });
+  const { Settings } = await harness.loadModule<{ Settings: ComponentType<SettingsProps> }>("/src/Settings.tsx");
+  await act(async () => mounted.root.render(createElement(Settings, versionSettingsProps())));
+  const toggle = () => mounted.container.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Show page rail"]');
+  assert.ok(toggle(), "Settings has a Show page rail switch");
+  assert.equal(toggle()!.getAttribute("aria-checked"), "false");
+  await act(async () => toggle()!.click());
+  assert.equal(toggle()!.getAttribute("aria-checked"), "true");
+  assert.equal(stored.get("ac.showPageRail"), "1");
+});
