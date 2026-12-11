@@ -19,6 +19,8 @@ import {
   normalizeServerUrl,
   rejectNativeAuthentication,
   isTauri,
+  nativeConnectionConfigGeneration,
+  subscribeConnectionChanges,
 } from "./runtime.ts";
 import { getServerVersion, logout, type AuthStatus, type ConnectFailure } from "./api.ts";
 import {
@@ -139,10 +141,35 @@ export function Settings({
   // reports input values and attributes. The field only ever holds a replacement.
   const [tokenSaved, setTokenSaved] = useState(() => loadToken() !== "");
   const [serverVersion, setServerVersion] = useState<{ version?: string; build?: string }>({});
+  // The Version section must not outlive the connection it describes: re-read on
+  // mount, when the page becomes visible again, and when the connection changes.
+  // A failed read clears to Unavailable; a response from a superseded read or an
+  // old connection is ignored.
+  const versionReadRequest = useRef(0);
   useEffect(() => {
-    let active = true;
-    void getServerVersion().then(value => { if (active) setServerVersion(value); }).catch(() => {});
-    return () => { active = false; };
+    let disposed = false;
+    const read = () => {
+      const request = ++versionReadRequest.current;
+      const generation = nativeConnectionConfigGeneration();
+      const current = () => !disposed && request === versionReadRequest.current
+        && generation === nativeConnectionConfigGeneration();
+      void getServerVersion().then(value => {
+        if (current()) setServerVersion(value);
+      }).catch(() => {
+        if (current()) setServerVersion({});
+      });
+    };
+    read();
+    const whenVisible = () => { if (document.visibilityState !== "hidden") read(); };
+    window.addEventListener("focus", whenVisible);
+    document.addEventListener("visibilitychange", whenVisible);
+    const unsubscribe = subscribeConnectionChanges(read);
+    return () => {
+      disposed = true;
+      window.removeEventListener("focus", whenVisible);
+      document.removeEventListener("visibilitychange", whenVisible);
+      unsubscribe();
+    };
   }, []);
   const [versionCopyStatus, setVersionCopyStatus] = useState<string | null>(null);
   const [draftMachineColors, setDraftMachineColors] = useState<Record<string, string>>(() => createMachineColorMap());
