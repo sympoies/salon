@@ -5,7 +5,7 @@ import { SHARED_OUTBOX_MAX_TEXT_BYTES, validOutboxText, type RefusedOutboxAction
 import { confirmQueueDelivery, readQueueStatus, releaseQueueBlocker, retireQueueAttempt, retireSubmittedSharedOutbox, transferSharedOutbox, actOnRefusedSharedOutbox, admitSharedOutbox, readSharedOutbox, SharedOutboxRequestError, type SharedOutboxTarget } from "./api.ts";
 import { apiBase, nativeConnectionConfigGeneration, nativePrincipalIsActive } from "./runtime.ts";
 import { getPrincipalStorageNamespace } from "./storage.ts";
-import { transcriptProof } from "./conversationOutbox.ts";
+import { TRANSCRIPT_CLOCK_SKEW_MS, transcriptProof } from "./conversationOutbox.ts";
 import type { HistoryMessage, Session } from "./types.ts";
 import { isReadOnlySession } from "./readOnlySession.ts";
 import { stripPasteWrappers } from "./pastedContent.ts";
@@ -445,7 +445,8 @@ export class SharedOutboxClient {
   /**
    * Replies this device shows as Sent that the transcript does not prove delivered (#994).
    * Only the sending device can tell a stuck reply from a delivered one, so other devices' rows are left
-   * to Repair there. A reply inside its proof window may still be on its way, so it is never a candidate. `readTranscript` returns the transcript back to the given time, or null when it
+   * to Repair there. A reply inside its proof window, counted from when it was sent (its last update as
+   * `submitted`) plus clock skew, may still be on its way, so it is never a candidate. `readTranscript` returns the transcript back to the given time, or null when it
    * cannot; then nothing is planned and the caller reports the session as not checked.
    */
   async stuckSentReplies(session: Session, readTranscript: (since: number) => Promise<readonly HistoryMessage[] | null>):
@@ -455,7 +456,7 @@ export class SharedOutboxClient {
     const target = sharedOutboxTarget(session);
     const waiting = (row: SharedClientTarget) => this.outgoingItems(row).filter(item => item.state === "submitted"
       && item.session_incarnation === target.incarnation && item.edit_hold === null
-      && Date.now() - item.created_at > REPLY_PROOF_WINDOW_MS
+      && Date.now() - item.updated_at > REPLY_PROOF_WINDOW_MS + TRANSCRIPT_CLOCK_SKEW_MS
       && !Object.hasOwn(row.submittedProofs ?? {}, item.id) && !this.isDismissed(row, item));
     const candidates = waiting(this.state(target));
     if (!candidates.length) return [];
@@ -469,6 +470,7 @@ export class SharedOutboxClient {
   /**
    * Check delivery again at confirm and retire only the planned replies that are still stuck at the same
    * revision. A reply proven since planning is skipped; an unreadable transcript retires nothing.
+   * Accepted residual risk: a turn written between this confirm-time read and the retire request is not seen.
    */
   async clearStuckSentReplies(session: Session, planned: readonly SharedOutboxItem[],
     readTranscript: (since: number) => Promise<readonly HistoryMessage[] | null>): Promise<{ cleared: number; failed: number; unchecked: boolean }> {

@@ -2679,6 +2679,21 @@ test("#994 a young reply is not planned, so a turn still on its way is never tre
   } finally { await h.close(); }
 });
 
+test("#994 a reply sent recently after waiting in the queue is not planned, at plan time or at confirm", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const waited = { ...sharedItem("waited-a", "!echo waited", "submitted", Date.now() - 30 * 60_000), updated_at: Date.now() - 60_000 };
+    await h.ownServer({ revision: 5, compose_holds: [], items: [waited] });
+    await h.client.sync(h.target);
+    let reads = 0;
+    const read = async () => { reads++; return []; };
+    assert.deepEqual(await h.client.stuckSentReplies(session, read), [], "the proof window starts when the reply was sent");
+    assert.deepEqual(await h.client.clearStuckSentReplies(session, [waited], read), { cleared: 0, failed: 0, unchecked: false });
+    assert.equal(reads, 0, "no transcript read at plan time or at confirm");
+    assert.deepEqual(h.patches, []);
+  } finally { await h.close(); }
+});
+
 test("#994 a cached reply of an earlier incarnation is never planned", async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
