@@ -3376,6 +3376,57 @@ for (const [from, target] of [[1, 3], [1, 4], [4, 1]] as const) {
   });
 }
 
+test("Command-B hides and shows the page rail without touching Settings, and the rail follows Settings again", async () => {
+  const mounted = installDom();
+  cleanupStack.push(mounted.cleanup);
+  const ssr = createUiSsrHarness([dashboardApiMockPlugin(), terminalPaneMockPlugin()]);
+  cleanupStack.push(ssr.close);
+  const sessions = Array.from({ length: 8 }, (_, index) => makeSession({
+    id: `page-${index + 1}`, machine: "fixture", title: `Page fixture ${index + 1}`,
+  }));
+  globalThis.__agentConsoleDashboardBehaviorApiMock = {
+    listSessions: async () => ({ ok: true, sessions, machines: [{ name: "fixture", ok: true }] }),
+  };
+  mounted.window.localStorage.setItem(AUTO_STORAGE, "0");
+  mounted.window.localStorage.setItem(MODE_STORAGE, "2");
+  mounted.window.localStorage.setItem("ac.showPageRail", "1");
+  const { Dashboard } = await ssr.loadModule<typeof import("../src/Dashboard.tsx")>("/src/Dashboard.tsx");
+  const { saveShowPageRail } = await ssr.loadModule<typeof import("../src/pageRailPreference.ts")>("/src/pageRailPreference.ts");
+  const mount = async () => act(async () => {
+    mounted.root.render(createElement(Dashboard, {
+      active: true, machines: ["fixture"], enabledMachines: ["fixture"], machineColors: {},
+      onDebug() {}, onUsage() {}, onSettings() {},
+    }));
+    await flushPromises();
+  });
+  const rail = () => mounted.container.querySelector(".session-page-rail");
+  const press = async () => act(async () => { mounted.window.dispatchEvent(metaKey(mounted.window, "b")); await flushPromises(); });
+  await mount();
+  await waitForCondition(() => rail() !== null, "rail shown from Settings");
+  await press();
+  assertNoElement(mounted.container, ".session-page-rail");
+  assert.equal(mounted.window.localStorage.getItem("ac.showPageRail"), "1", "the toggle never writes the Settings value");
+  await press();
+  assert.ok(rail(), "the second press shows the rail again");
+  await press();
+  assertNoElement(mounted.container, ".session-page-rail");
+  await act(async () => { saveShowPageRail(false); await flushPromises(); });
+  assertNoElement(mounted.container, ".session-page-rail");
+  await act(async () => { saveShowPageRail(true); await flushPromises(); });
+  assert.ok(rail(), "Settings changes take over from the toggle");
+  await press();
+  await act(async () => { mounted.root.unmount(); await flushPromises(); });
+  const remounted = createRoot(mounted.container);
+  await act(async () => {
+    remounted.render(createElement(Dashboard, {
+      active: true, machines: ["fixture"], enabledMachines: ["fixture"], machineColors: {},
+      onDebug() {}, onUsage() {}, onSettings() {},
+    }));
+    await flushPromises();
+  });
+  await waitForCondition(() => rail() !== null, "a remount follows Settings");
+});
+
 test("a visible later-page terminal can become the overview prompt target", async () => {
   const mounted = installDom();
   cleanupStack.push(mounted.cleanup);

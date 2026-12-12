@@ -21,6 +21,7 @@ const SHORTCUT_GROUPS = [
     rows: [
       ["⌘H / ⌘L", "Previous / next session"],
       ["⌘, / ⌘.", "Previous / next page"],
+      ["⌘B", "Show / hide the page rail"],
       ["⌘1–4 / ⌘6", "Open session in shortcut order"],
       ["⌘F", "Toggle focused session"],
       ["⌘` / ⌘~", "Back to session list"],

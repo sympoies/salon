@@ -210,3 +210,14 @@ test("page shortcuts are the unshifted comma and period keys, usable from editab
     assert.equal(resolveDashboardShortcutAction({ ...baseInput, key, code: key === "<" ? "Comma" : "Period", shiftKey: true }), null);
   }
 });
+
+test("Command-B toggles the page rail from anywhere, including editable fields, and nothing else changes", () => {
+  assert.equal(resolveDashboardShortcutAction({ ...baseInput, key: "b", code: "KeyB" }), "page-rail-toggle");
+  assert.equal(resolveDashboardShortcutAction({ ...baseInput, key: "B", code: "KeyB" }), "page-rail-toggle");
+  assert.equal(resolveDashboardShortcutAction({ ...baseInput, key: "b", code: "KeyB", editableTarget: true }), "page-rail-toggle");
+  for (const guard of [{ isMacTauri: false }, { ctrlKey: true }, { altKey: true }, { shiftKey: true }]) {
+    assert.equal(resolveDashboardShortcutAction({ ...baseInput, key: "b", code: "KeyB", ...guard }), null);
+  }
+  assert.equal(resolveDashboardShortcutAction({ ...baseInput, key: ",", code: "Comma" }), "page-prev");
+  assert.equal(resolveDashboardShortcutAction({ ...baseInput, key: "f", code: "KeyF" }), "toggle-focus");
+});

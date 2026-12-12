@@ -1261,7 +1261,11 @@ export function Dashboard({
     () => sessionPageSlices(overviewFilteredSessions, sessionListPageSize),
     [overviewFilteredSessions, sessionListPageSize],
   );
-  const showPageRail = useShowPageRail();
+  const pageRailSetting = useShowPageRail();
+  // Cmd+B overrides the Settings value for this run only; any Settings change takes over again.
+  const [pageRailOverride, setPageRailOverride] = useState<boolean | null>(null);
+  useEffect(() => { setPageRailOverride(null); }, [pageRailSetting]);
+  const showPageRail = pageRailOverride ?? pageRailSetting;
   // Both drags — the overview list and the focused grid — are the same intent:
   // move a session in the one shared ranking. They go through the same explicit
   // path so this device's grid shape never authors the cross-device order on its
@@ -2760,6 +2764,7 @@ export function Dashboard({
     onUsage,
     onPagePrevious: () => stepPage(-1),
     onPageNext: () => stepPage(1),
+    onPageRailToggle: () => setPageRailOverride(!showPageRail),
     onVoice: openFocusedVoicePrompt,
     onConversation: toggleFocusedConversation,
     onShortcutHelp: () => setShowShortcutHelp(true),

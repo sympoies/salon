@@ -21,6 +21,7 @@ interface UseDashboardKeyboardOptions {
   readonly onUsage: () => void;
   readonly onPagePrevious: () => void;
   readonly onPageNext: () => void;
+  readonly onPageRailToggle: () => void;
   readonly onVoice: () => void;
   readonly onConversation: () => void;
   readonly onShortcutHelp: () => void;
@@ -48,6 +49,7 @@ export function useDashboardKeyboard({
   onUsage,
   onPagePrevious,
   onPageNext,
+  onPageRailToggle,
   onVoice,
   onConversation,
   onShortcutHelp,
@@ -118,6 +120,9 @@ export function useDashboardKeyboard({
         case "page-next":
           onPageNext();
           break;
+        case "page-rail-toggle":
+          onPageRailToggle();
+          break;
         case "usage":
           onUsage();
           break;
@@ -162,6 +167,7 @@ export function useDashboardKeyboard({
     onUsage,
     onPagePrevious,
     onPageNext,
+    onPageRailToggle,
     onVoice,
     onConversation,
     onShortcutHelp,
