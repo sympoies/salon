@@ -7070,13 +7070,13 @@ test("a reply in flight is still delivered after its tile switches to Terminal",
   assert.match(submitted[0]!, /working on it/);
 });
 
-async function mountOverviewShortcutDashboard() {
+async function mountOverviewShortcutDashboard(ids = ["a", "b", "c"]) {
   const mounted = installDom();
   cleanupStack.push(mounted.cleanup);
-  const ssr = createUiSsrHarness([dashboardApiMockPlugin(), terminalPaneMockPlugin()]);
+  const ssr = createUiSsrHarness([dashboardApiMockPlugin(), asyncPollMockPlugin(), terminalPaneMockPlugin()]);
   cleanupStack.push(ssr.close);
   const calls: string[] = [];
-  const sessions = ["a", "b", "c"].map((id) => makeSession({
+  let sessions = ids.map((id) => makeSession({
     id, title: `Session ${id.toUpperCase()}`, session_incarnation: `${id}-incarnation`,
     status: id === "c" ? "stopped" : "running",
   }));
@@ -7103,8 +7103,29 @@ async function mountOverviewShortcutDashboard() {
   await act(async () => { selectedInput.focus(); await flushPromises(); });
   assert.ok(selectedSlot.classList.contains("is-cmd-focus-target"));
   await act(async () => { findAriaButton(mounted.container, "Next page").focus(); });
-  return { ...mounted, calls, selectedSlot };
+  const closeSession = async (id: string) => {
+    sessions = sessions.filter(session => session.id !== id);
+    await act(async () => { await globalThis.__agentConsoleDashboardPollTask!(); await flushPromises(); });
+  };
+  return { ...mounted, calls, selectedSlot, closeSession };
 }
+
+test("overview follows the selected session across pages until it closes", async () => {
+  const mounted = await mountOverviewShortcutDashboard(["a", "b", "c", "d"]);
+  const selected = () => mounted.container.querySelector<HTMLElement>(".is-cmd-focus-target")?.dataset.slotKey;
+  await act(async () => { findAriaButton(mounted.container, "Next page").click(); await flushPromises(); });
+  assert.deepEqual(slotKeys(mounted.container), ["summit/c", "summit/d"]);
+  await act(async () => { mounted.window.dispatchEvent(metaKey(mounted.window, "l")); await flushPromises(); });
+  assert.equal(selected(), "summit/c");
+
+  await mounted.closeSession("a");
+  assert.equal(selected(), "summit/c");
+  assert.equal(mounted.container.querySelector(".session-list-page-label")?.textContent?.trim(), "1 / 2");
+
+  await mounted.closeSession("c");
+  assert.deepEqual(slotKeys(mounted.container), ["summit/b", "summit/d"]);
+  assertNoElement(mounted.container, ".is-cmd-focus-target");
+});
 
 for (const key of ["e", "r", "w"] as const) {
   test(`overview session shortcut ${key} retains selection after DOM focus leaves the terminal`, async () => {
@@ -7539,6 +7560,22 @@ async function extendedDashboard(ssr: ReturnType<typeof createUiSsrHarness>, ext
   return (props: Parameters<typeof Dashboard>[0]) => createElement(UiExtensionsProvider, { registry }, createElement(Dashboard, props));
 }
 
+
+test("a focused page shortcut keeps its destination after a list refresh", async () => {
+  const mounted = await mountOverviewShortcutDashboard(["a", "b", "c", "d"]);
+  const press = async (key: string) => {
+    await act(async () => { mounted.window.dispatchEvent(metaKey(mounted.window, key)); await flushPromises(); });
+  };
+  await press(".");
+  await press("l");
+  await press("f");
+  assert.equal(mounted.container.querySelector<HTMLElement>(".terminal-slot.is-focused")?.dataset.slotKey, "summit/c");
+  await mounted.closeSession("a");
+  await press(".");
+  assert.equal(mounted.container.querySelector<HTMLElement>(".terminal-slot.is-focused")?.dataset.slotKey, "summit/d");
+  await press("f");
+  assert.equal(mounted.container.querySelector(".session-list-page-label")?.textContent?.trim(), "2 / 2");
+});
 
 test("page shortcuts wrap in overview", async () => {
   const mounted = await mountOverviewShortcutDashboard();

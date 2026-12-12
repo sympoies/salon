@@ -1249,13 +1249,19 @@ export function Dashboard({
     fixedSlotCount: layoutMode,
     resultCount: overviewFilteredSessions.length,
   });
+  // Follow the selected tile through refreshes before off-page targets are cleared.
+  const targetIndex = !viewport.mobile && promptTargetKey !== null
+    ? shortcutSessionKeys.indexOf(promptTargetKey)
+    : -1;
+  const targetPage = targetIndex < 0 ? null : Math.floor(targetIndex / sessionListPageSize) + 1;
+  const requestedPage = focusedKey === null && targetPage !== null ? targetPage : sessionListPage;
   const overviewPage = useMemo(
     () => paginateSessionList({
       sessions: overviewFilteredSessions,
-      requestedPage: sessionListPage,
+      requestedPage,
       pageSize: sessionListPageSize,
     }),
-    [overviewFilteredSessions, sessionListPage, sessionListPageSize],
+    [overviewFilteredSessions, requestedPage, sessionListPageSize],
   );
   const overviewPageSlices = useMemo(
     () => sessionPageSlices(overviewFilteredSessions, sessionListPageSize),
@@ -1336,11 +1342,12 @@ export function Dashboard({
     if (focusedKey !== null) {
       return;
     }
+    if (requestedPage !== sessionListPage) setSessionListPage(requestedPage);
     setPromptTargetKey((current) => resolveOverviewPromptTargetForPage({
       promptTargetKey: current,
       pageSessionKeys: overviewPage.sessionKeys,
     }));
-  }, [focusedKey, overviewPage.sessionKeys]);
+  }, [focusedKey, overviewPage.sessionKeys, requestedPage, sessionListPage]);
 
   const changeSessionFilters = useCallback((filters: SessionFilters) => {
     cancelPendingCreatedFocus();
@@ -2638,11 +2645,13 @@ export function Dashboard({
   // The header arrows ask for 0 / pageCount + 1 to wrap; menu choices are
   // absolute destinations, including jumps across several pages.
   const changeOverviewPage = (nextPage: number) => {
+    if (overviewPage.pageCount <= 1 || nextPage === overviewPage.page) return;
+    setPromptTargetKey(null);
     if (nextPage < 1) {
       goToPreviousSessionListPage();
     } else if (nextPage > overviewPage.pageCount) {
       goToNextSessionListPage();
-    } else if (nextPage !== overviewPage.page) {
+    } else {
       cancelPendingCreatedFocus();
       setSessionListPage(nextPage);
     }
@@ -2664,6 +2673,8 @@ export function Dashboard({
       direction,
     });
     if (!step) return;
+    // The previous overview page number can be stale after a focused refresh.
+    if (targetPage !== null && step.page !== targetPage) setPromptTargetKey(null);
     setSessionListPage(step.page);
     enterSession(step.sessionKey, sessionsByKey.get(step.sessionKey)?.machine);
   };
