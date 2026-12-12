@@ -233,6 +233,23 @@ test("keys and drags step from the rendered rail width after the window is resiz
  assert.equal(nav.style.width,"396px","a key step starts from the visible width");
 });
 
+test("the unsized rail reports and steps from its rendered width after the window is resized",async()=>{
+ const { SessionPageRailFrame } = await ssr.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");
+ const dom=installDom(); cleanupStack.push(dom.cleanup);
+ Object.defineProperty(dom.window,"innerWidth",{value:1920,configurable:true});
+ let rendered=200;
+ dom.window.HTMLElement.prototype.getBoundingClientRect=function(){return {width:rendered,height:0,top:0,left:0,right:rendered,bottom:0,x:0,y:0,toJSON(){return {};}};};
+ await act(async()=>{dom.root.render(createElement(SessionPageRailFrame,{rail:createElement("span",null,"pages"),children:createElement("ol",{className:"session-workspace"})}));});
+ const nav=dom.container.querySelector<HTMLElement>(".session-page-rail")!;
+ const handle=dom.container.querySelector<HTMLElement>('[role="separator"]')!;
+ assert.equal(handle.getAttribute("aria-valuenow"),"200");
+ rendered=160;
+ await act(async()=>{dom.window.dispatchEvent(new dom.window.Event("resize"));});
+ assert.equal(handle.getAttribute("aria-valuenow"),"160","the reported width follows the resized default");
+ await act(async()=>{handle.dispatchEvent(new dom.window.KeyboardEvent("keydown",{key:"ArrowRight",bubbles:true}));});
+ assert.equal(nav.style.width,"176px","the first key step starts from the width now on screen");
+});
+
 test("Hosts and Roles start expanded with accurate summaries and toggle compact choices",async()=>{
  const props={...base,roles:["analyst","reviewer"],filters:{...CLEAR_SESSION_FILTERS,hosts:["host-a"],roles:["reviewer",null]},open:true};
  const dom=await mount(props);
