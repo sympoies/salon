@@ -3365,7 +3365,7 @@ for (const [from, target] of [[1, 3], [1, 4], [4, 1]] as const) {
     assert.ok(trigger);
     await act(async () => { trigger.click(); await flushPromises(); });
     const option = [...mounted.container.querySelectorAll<HTMLButtonElement>('.session-list-page-menu [role="menuitem"]')]
-      .find(item => item.textContent === `Page ${target}`);
+      .find(item => item.querySelector(".session-page-index-page")?.textContent === `Page ${target}`);
     assert.ok(option, "the requested page is offered");
     await act(async () => { option.click(); await flushPromises(); });
     assert.equal(pageLabel(), `${target} / 4`, "the selected page is an absolute destination");

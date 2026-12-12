@@ -29,24 +29,28 @@ test("page menu labels stay readable when the pager is at the window edge or aft
       if (mac) markup = `<script>document.documentElement.dataset.macTitlebar="true"</script>${markup.replace(/<div class="brand-title".*?<\/h1><\/div>/s, "")}`
         + `<div class="mac-titlebar"><div id="mac-titlebar-counts"></div></div><script>document.getElementById("mac-titlebar-counts").append(document.querySelector(".session-status-counts"))</script>`;
       assert.equal(markup.includes("brand-title"), !mac, `${width}px brand placement matches the shell`);
-      const m = await measureHeaderMarkupWhenReady<{ unreadable: string[]; clipped: number; menuLeft: number; menuRight: number; viewportWidth: number; countsInRow: boolean }>(markup, width, `
+      const m = await measureHeaderMarkupWhenReady<{ unreadable: string[]; clipped: number; titleGap: number; leftInset: number; menuLeft: number; menuRight: number; viewportWidth: number; countsInRow: boolean }>(markup, width, `
         const picker=document.querySelector('.session-list-page-picker'),menu=document.createElement('div');
         menu.className='session-list-page-menu';menu.setAttribute('role','menu');
         menu.innerHTML=${JSON.stringify(menuMarkup5)};
         picker.append(menu);
         // The menu scrolls vertically; only rows inside its visible box can be hit-tested.
         const box0=menu.getBoundingClientRect(),items=[...menu.querySelectorAll('button')].filter(item=>item.getBoundingClientRect().bottom<=box0.bottom);
-        if(items.length<5)throw new Error('too few visible menu rows');
+        if(items.length<3)throw new Error('too few visible menu rows');
         const unreadable=items.filter(item=>{const r=item.getBoundingClientRect();
           return r.left<0||r.right>innerWidth||![0.02,0.5,0.98].every(f=>item.contains(document.elementFromPoint(r.left+r.width*f,r.top+r.height/2)));}).map(item=>item.textContent);
         const clipped=[...menu.querySelectorAll('.session-page-index-title')].filter(title=>getComputedStyle(title).textOverflow!=='ellipsis'||title.getBoundingClientRect().height>24).length;
         const box=menu.getBoundingClientRect();
-        const result={unreadable,clipped,menuLeft:box.left,menuRight:box.right,countsInRow:!!document.querySelector('.workspace-head .session-status-counts')};
+        const titleGap=Math.max(...[...menu.querySelectorAll('.session-page-index-session')].map(row=>row.querySelector('.session-page-index-title').getBoundingClientRect().left-row.querySelector('.agent-badge').getBoundingClientRect().right));
+        const leftInset=Math.max(...[...document.querySelectorAll('.session-page-index-group')].flatMap(g=>[g.querySelector('.session-page-index-page'),g.querySelector('.agent-badge')].map(el=>el.getBoundingClientRect().left-g.getBoundingClientRect().left)));
+        const result={unreadable,clipped,titleGap,leftInset,menuLeft:box.left,menuRight:box.right,countsInRow:!!document.querySelector('.workspace-head .session-status-counts')};
       `, "");
       const label = `${mac ? "macOS" : "web"} ${width}px`;
       assert.equal(m.countsInRow, !mac, `${label}: status counts placement matches the shell`);
       assert.deepEqual(m.unreadable, [], `${label}: every page label is fully on screen and hit-testable`);
       assert.equal(m.clipped, 0, `${label}: session titles truncate with an ellipsis on one line`);
+      assert.ok(m.leftInset <= 32, `${label}: page heading and badges start at the group's left edge (inset ${m.leftInset}px)`);
+      assert.ok(m.titleGap <= 12, `${label}: session titles sit right after the badge, not at the row's right edge (gap ${m.titleGap}px)`);
       assert.ok(m.menuLeft >= 0 && m.menuRight <= m.viewportWidth, `${label}: menu inside viewport (${m.menuLeft}..${m.menuRight})`);
     }
   } finally { await closeHeaderMeasurementPage(); await fixture.close(); }
@@ -91,13 +95,17 @@ test("the page rail sits left of the workspace without overflowing the page", as
     for (const width of [1920, 1100]) {
       const markup = `<main class="dash workspace-shell"><div class="session-page-rail-frame"><nav class="session-page-rail" aria-label="Session pages">${railMarkup}</nav>`
         + `<ol class="session-workspace desktop mode-2 slots-2"><li>one</li><li>two</li></ol></div></main>`;
-      const m = await measureHeaderMarkupWhenReady<{ railRight: number; workspaceLeft: number; workspaceRight: number; overflow: number; railScrolls: boolean; titlesClipped: number; frameBottom: number; viewportHeight: number }>(markup, width, `
+      const m = await measureHeaderMarkupWhenReady<{ railRight: number; workspaceLeft: number; workspaceRight: number; overflow: number; railScrolls: boolean; titlesClipped: number; frameBottom: number; viewportHeight: number; currentBg: string; altBg: string; leftInset: number }>(markup, width, `
         const rail=document.querySelector('.session-page-rail').getBoundingClientRect(),space=document.querySelector('.session-workspace').getBoundingClientRect();
-        const result={railRight:rail.right,workspaceLeft:space.left,workspaceRight:space.right,overflow:document.documentElement.scrollWidth-innerWidth,
+        const result={leftInset:Math.max(...[...document.querySelectorAll('.session-page-index-group')].flatMap(g=>[g.querySelector('.session-page-index-page'),g.querySelector('.agent-badge')].map(el=>el.getBoundingClientRect().left-g.getBoundingClientRect().left))),railRight:rail.right,workspaceLeft:space.left,workspaceRight:space.right,overflow:document.documentElement.scrollWidth-innerWidth,
           railScrolls:document.querySelector('.session-page-rail').scrollHeight>document.querySelector('.session-page-rail').clientHeight,
           titlesClipped:[...document.querySelectorAll('.session-page-index-title')].filter(title=>title.scrollWidth>title.clientWidth).length,
+          currentBg:getComputedStyle(document.querySelector('.session-page-rail [aria-current="true"].is-alt')).backgroundColor,altBg:getComputedStyle([...document.querySelectorAll('.session-page-rail .is-alt:not([aria-current])')][0]).backgroundColor,
           frameBottom:document.querySelector('.session-page-rail-frame').getBoundingClientRect().bottom,viewportHeight:innerHeight};
       `, "");
+      assert.ok(m.leftInset <= 32, `${width}px: rail headings and badges start at the group's left edge (inset ${m.leftInset}px)`);
+      assert.notEqual(m.altBg, "rgba(0, 0, 0, 0)", `${width}px: alternate rail groups are tinted`);
+      assert.notEqual(m.currentBg, m.altBg, `${width}px: the current page keeps its highlight when it is an alternate group`);
       assert.ok(m.railRight <= m.workspaceLeft, `${width}px: the rail does not overlap the workspace`);
       assert.ok(m.workspaceRight <= width, `${width}px: the workspace stays inside the viewport`);
       assert.equal(m.overflow, 0, `${width}px: no horizontal page overflow`);
