@@ -164,6 +164,7 @@ test("without a rail the workspace renders exactly as before; with a rail it sit
 test("the page rail width follows keyboard and pointer drags within its clamp and resets when the rail is toggled off and on",async()=>{
  const { SessionPageRailFrame, RAIL_MIN_WIDTH, RAIL_MAX_WIDTH } = await ssr.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");
  const dom=installDom(); cleanupStack.push(dom.cleanup);
+ Object.defineProperty(dom.window,"innerWidth",{value:1920,configurable:true});
  const render=async(rail:boolean)=>act(async()=>{dom.root.render(createElement(SessionPageRailFrame,{rail:rail?createElement("span",null,"pages"):null,children:createElement("ol",{className:"session-workspace"})}));});
  const nav=()=>dom.container.querySelector<HTMLElement>(".session-page-rail")!;
  const handle=()=>dom.container.querySelector<HTMLElement>('[role="separator"]')!;
@@ -188,6 +189,26 @@ test("the page rail width follows keyboard and pointer drags within its clamp an
  assertNoElement(dom.container,".session-page-rail");
  await render(true);
  assert.equal(nav().style.width,"","toggling the rail off and on restores the default width");
+});
+
+test("on a narrow desktop viewport the rail clamps to the width that fits, and the handle reports the rendered width",async()=>{
+ const { SessionPageRailFrame, RAIL_MIN_WIDTH } = await ssr.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");
+ const dom=installDom(); cleanupStack.push(dom.cleanup);
+ Object.defineProperty(dom.window,"innerWidth",{value:1000,configurable:true});
+ dom.window.HTMLElement.prototype.getBoundingClientRect=function(){return {width:150,height:0,top:0,left:0,right:150,bottom:0,x:0,y:0,toJSON(){return {};}};};
+ await act(async()=>{dom.root.render(createElement(SessionPageRailFrame,{rail:createElement("span",null,"pages"),children:createElement("ol",{className:"session-workspace"})}));});
+ const nav=dom.container.querySelector<HTMLElement>(".session-page-rail")!;
+ const handle=dom.container.querySelector<HTMLElement>('[role="separator"]')!;
+ const key=async(name:string)=>act(async()=>{handle.dispatchEvent(new dom.window.KeyboardEvent("keydown",{key:name,bubbles:true}));});
+ assert.equal(handle.getAttribute("aria-valuenow"),"150","the handle reports the rendered width, not a constant");
+ assert.equal(handle.getAttribute("aria-valuemax"),"400","the maximum is the width that fits a 1000px viewport");
+ await key("End");
+ assert.equal(nav.style.width,"400px","End stops at the width that fits");
+ assert.equal(handle.getAttribute("aria-valuenow"),"400");
+ await key("ArrowLeft");
+ assert.equal(nav.style.width,"384px","the first ArrowLeft after End is visible");
+ await key("Home");
+ assert.equal(nav.style.width,`${RAIL_MIN_WIDTH}px`);
 });
 
 test("Hosts and Roles start expanded with accurate summaries and toggle compact choices",async()=>{

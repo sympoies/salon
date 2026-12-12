@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { AgentBadge } from "./AgentBadge.tsx";
 import type { SessionPageSlice } from "./sessionListNavigation.ts";
 
@@ -28,17 +28,23 @@ export const RAIL_MIN_WIDTH = 128;
 export const RAIL_MAX_WIDTH = 480;
 const RAIL_DEFAULT_WIDTH = 224;
 const RAIL_KEY_STEP = 16;
-const clampRailWidth = (width: number) => Math.min(RAIL_MAX_WIDTH, Math.max(RAIL_MIN_WIDTH, Math.round(width)));
+// The one maximum for keys, drags and aria-valuemax: 480px, or 40% of the viewport where that is narrower.
+const railMaxWidth = () => typeof window === "undefined" ? RAIL_MAX_WIDTH
+  : Math.max(RAIL_MIN_WIDTH, Math.min(RAIL_MAX_WIDTH, Math.floor(window.innerWidth * 0.4)));
+const clampRailWidth = (width: number) => Math.min(railMaxWidth(), Math.max(RAIL_MIN_WIDTH, Math.round(width)));
 
 /** The rail with a drag handle on its right edge. The width is local state, so closing the rail resets it to the stylesheet default. */
 function ResizablePageRail({ children }: { readonly children: ReactNode }) {
   const navRef = useRef<HTMLElement>(null);
   const drag = useRef<{ readonly x: number; readonly width: number } | null>(null);
   const [width, setWidth] = useState<number | null>(null);
-  const current = () => width ?? (navRef.current?.getBoundingClientRect().width || RAIL_DEFAULT_WIDTH);
+  // The stylesheet default is responsive, so report what is rendered; the constant only covers unmeasurable environments.
+  const [rendered, setRendered] = useState<number | null>(null);
+  useEffect(() => { setRendered(Math.round(navRef.current?.getBoundingClientRect().width ?? 0) || null); }, []);
+  const current = () => width ?? rendered ?? RAIL_DEFAULT_WIDTH;
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     const next = event.key === "ArrowLeft" ? current() - RAIL_KEY_STEP : event.key === "ArrowRight" ? current() + RAIL_KEY_STEP
-      : event.key === "Home" ? RAIL_MIN_WIDTH : event.key === "End" ? RAIL_MAX_WIDTH : null;
+      : event.key === "Home" ? RAIL_MIN_WIDTH : event.key === "End" ? railMaxWidth() : null;
     if (next === null) return;
     event.preventDefault();
     setWidth(clampRailWidth(next));
@@ -54,7 +60,7 @@ function ResizablePageRail({ children }: { readonly children: ReactNode }) {
   return <>
     <nav ref={navRef} className="session-page-rail" aria-label="Session pages" style={width === null ? undefined : { width }}>{children}</nav>
     <div className="session-page-rail-handle" role="separator" aria-orientation="vertical" aria-label="Resize page rail" tabIndex={0}
-      aria-valuemin={RAIL_MIN_WIDTH} aria-valuemax={RAIL_MAX_WIDTH} aria-valuenow={width ?? RAIL_DEFAULT_WIDTH}
+      aria-valuemin={RAIL_MIN_WIDTH} aria-valuemax={railMaxWidth()} aria-valuenow={current()}
       onKeyDown={onKeyDown} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={endDrag} onPointerCancel={endDrag} />
   </>;
 }
