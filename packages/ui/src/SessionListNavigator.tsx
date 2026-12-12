@@ -1,4 +1,5 @@
 import { IconButton } from "./IconButton.tsx";
+import { useAutoHideScrollbar } from "./autoHideScrollbar.ts";
 import { useCallback, useId, useRef, useState } from "react";
 import { useDismissOnOutside } from "./useDismissOnOutside.ts";
 import { useMenuFocus } from "./useMenuFocus.ts";
@@ -24,6 +25,7 @@ export function SessionListNavigator({ page: requestedPage, pageCount: rawPageCo
   const menuRef = useRef<HTMLDivElement>(null), triggerRef = useRef<HTMLButtonElement>(null);
   const closePicker = useCallback(() => setPagePickerOpen(false), []);
   useDismissOnOutside(pagePickerOpen, ".session-list-page-picker", closePicker);
+  useAutoHideScrollbar(menuRef, pagePickerOpen);
   const menuFocus = useMenuFocus({ open: pagePickerOpen, menuRef, triggerRef, onClose: closePicker });
   return <div className="session-list-navigator"><SessionFiltersBar {...filters} compactHeader statusNotice={statusNotice}>
     {showPager ? <span className="session-list-pagination" role="group" aria-label={`Page ${page} of ${pageCount}`}>
@@ -31,7 +33,7 @@ export function SessionListNavigator({ page: requestedPage, pageCount: rawPageCo
       <span className="session-list-page-picker">
         <button ref={triggerRef} id={`${pickerId}-trigger`} className="control-trigger session-list-page-label" type="button" aria-label={`Choose page, currently ${page} of ${pageCount}`}
           aria-haspopup="menu" aria-expanded={pagePickerOpen} aria-controls={pickerId} disabled={singlePage} onClick={() => setPagePickerOpen(value => !value)}>{page} / {pageCount}</button>
-        {pagePickerOpen ? <div ref={menuRef} id={pickerId} className="session-list-page-menu" role="menu" aria-label="Choose page" onKeyDown={menuFocus.onKeyDown}>
+        {pagePickerOpen ? <div ref={menuRef} id={pickerId} className="session-list-page-menu auto-hide-scrollbar" role="menu" aria-label="Choose page" onKeyDown={menuFocus.onKeyDown}>
           <SessionPageIndex pages={pages} currentPage={page} variant="menu" onSelect={(target) => { onPageChange(target); closePicker(); }} />
         </div> : null}
       </span>

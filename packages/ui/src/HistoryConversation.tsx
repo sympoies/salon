@@ -1,3 +1,4 @@
+import { useAutoHideScrollbar } from "./autoHideScrollbar.ts";
 import { useShowToolCalls } from "./toolCallPreference.ts";
 import { THINKING_COLLAPSE_THRESHOLD, useThinkingBlockMode } from "./thinkingBlockPreference.ts";
 import { ConversationTools, ConversationToolGroup, conversationToolRows } from "./ConversationTools.tsx";
@@ -410,6 +411,7 @@ export function HistoryConversationView({
   readonly uploadSessionId?: string;
 }) {
   const contextResolver = useContext(SenderTitleContext);
+  useAutoHideScrollbar(conversation.viewportRef);
   const {
     session,
     latestMessagePaging,
@@ -605,7 +607,7 @@ export function HistoryConversationView({
     index = end + 1;
   }
   return (<>
-    <div className="history-messages" ref={conversation.viewportRef}>
+    <div className="history-messages auto-hide-scrollbar" ref={conversation.viewportRef}>
       {latestMessagePaging && olderCursor ? <button className="btn ghost history-load-older" type="button" disabled={loading} onClick={() => void conversation.loadOlder()}>{loading ? "Loading…" : "Load older"}</button> : null}
       {rendered}
         {loading && messages.length === 0 ? <p>Loading conversation…</p> : null}

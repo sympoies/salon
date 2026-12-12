@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { useAutoHideScrollbar } from "./autoHideScrollbar.ts";
 import { AgentBadge } from "./AgentBadge.tsx";
 import type { SessionPageSlice } from "./sessionListNavigation.ts";
 
@@ -38,6 +39,7 @@ const clampRailWidth = (width: number) => Math.min(railMaxWidth(), Math.max(RAIL
 /** The rail with a drag handle on its right edge. The width is local state, so closing the rail resets it to the stylesheet default. */
 function ResizablePageRail({ children }: { readonly children: ReactNode }) {
   const navRef = useRef<HTMLElement>(null);
+  useAutoHideScrollbar(navRef);
   const drag = useRef<{ readonly x: number; readonly width: number } | null>(null);
   const [width, setWidth] = useState<number | null>(null);
   // The stylesheet default is responsive, so report what is rendered; the constant only covers unmeasurable environments.
@@ -68,7 +70,7 @@ function ResizablePageRail({ children }: { readonly children: ReactNode }) {
   };
   const endDrag = () => { drag.current = null; };
   return <>
-    <nav ref={navRef} className="session-page-rail" aria-label="Session pages" style={width === null ? undefined : { width }}>{children}</nav>
+    <nav ref={navRef} className="session-page-rail auto-hide-scrollbar" aria-label="Session pages" style={width === null ? undefined : { width }}>{children}</nav>
     <div className="session-page-rail-handle" role="separator" aria-orientation="vertical" aria-label="Resize page rail" tabIndex={0}
       aria-valuemin={RAIL_MIN_WIDTH} aria-valuemax={railMaxWidth()} aria-valuenow={rendered ?? width ?? RAIL_DEFAULT_WIDTH}
       onKeyDown={onKeyDown} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={endDrag} onPointerCancel={endDrag} />
