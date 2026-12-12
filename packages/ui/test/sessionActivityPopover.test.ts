@@ -676,3 +676,35 @@ test("a completion uses daemon time despite client skew", async () => {
 
   assert.equal(trigger.querySelector(".session-activity-text")?.textContent, "0m");
 });
+
+test("stale observations and prompt failures take precedence over Not responding", async () => {
+  const { nowMs } = fixture();
+  const { withDashboardActivityObservation } = await ssr.loadModule<typeof import("../src/dashboardSessions.ts")>("/src/dashboardSessions.ts");
+  const { notePromptDelivery } = await ssr.loadModule<typeof import("../src/promptDelivery.ts")>("/src/promptDelivery.ts");
+  const session = withDashboardActivityObservation(makeSession({ id: "expired", turn_state: {
+    schema_version: "agent-session.turn-state.v1", phase: "unresponsive", revision: 1,
+    phase_changed_at: "2026-07-10T12:08:00Z",
+    source: { kind: "provider_hook", provider: "codex", confidence: "observed" },
+  } }), { daemonObservedAt: new Date(nowMs).toISOString(), receivedMonotonicMs: 1000, transport: "poll" });
+  const module = await ssr.loadModule<typeof import("../src/SessionActivityPopover.tsx")>("/src/SessionActivityPopover.tsx");
+  const props = { session, nowMs: Date.now() + 150_000, machineReachable: true, focused: false };
+  const mounted = await renderPopover({ ...props, monotonicNowMs: 1000 });
+  const trigger = mounted.container.querySelector<HTMLButtonElement>(".session-activity-trigger")!;
+  assert.equal(trigger.querySelector(".session-activity-text")?.textContent, "Not responding");
+  await act(async () => mounted.root.render(createElement(module.SessionActivityPopover, {
+    ...props, monotonicNowMs: 61_000,
+  })));
+  assert.match(trigger.title, /observation expired/);
+  assert.match(trigger.getAttribute("aria-label") ?? "", /Not responding/);
+  assert.ok(trigger.classList.contains("card-state-unknown"));
+  assert.equal(trigger.classList.contains("activity-unresponsive"), false);
+  assert.equal(trigger.querySelector(".session-activity-text")?.textContent, "1m");
+  const args = [session.machine, session.id, session.session_incarnation] as const;
+  try {
+    await act(async () => notePromptDelivery(...args, { ok: false }));
+    assert.match(trigger.title, /prompt was not sent/);
+    assert.equal(trigger.querySelector(".session-activity-text")?.textContent, "2m");
+  } finally {
+    await act(async () => notePromptDelivery(...args, { ok: true }));
+  }
+});

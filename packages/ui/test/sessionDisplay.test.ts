@@ -6,8 +6,8 @@ import {makeSession} from './support/fixtures.ts';
 
 test('every card status header contains only compact elapsed time', () => {
   const now=Date.parse('2026-10-07T02:18:00Z');
-  assert.equal(formatActivityHeaderText({kind:'waiting',primaryText:'Waiting 2h 18m',timerStartedAt:'2026-10-07T00:00:00Z'},now),'2h18m');
-  assert.equal(formatActivityHeaderText({kind:'unknown',primaryText:'State unknown'},now),'—');
+  assert.equal(formatActivityHeaderText({timerStartedAt:'2026-10-07T00:00:00Z'},now),'2h18m');
+  assert.equal(formatActivityHeaderText({},now),'—');
 });
 
 test('card states distinguish work, human input, unread completion, failure and stale evidence', async () => {
@@ -57,13 +57,13 @@ test('disconnected timers use observation age and prompt failures use local deli
   for (const kind of ['working','waiting','needs-input','completed'] as const) {
     const activity = {kind,primaryText:kind,timerStartedAt:semantic};
     const presentation = cardActivityPresentation(activity,session,true);
-    assert.equal(formatActivityHeaderText({...activity,timerStartedAt:presentation.timerStartedAt},now),'2h18m',kind);
+    assert.equal(formatActivityHeaderText(presentation,now),'2h18m',kind);
   }
   const approval = {kind:'needs-input' as const,primaryText:'Approval',attentionKind:'approval' as const,timerStartedAt:semantic};
   assert.equal(cardActivityPresentation(approval,session,true).timerStartedAt,semantic);
   const unknown = cardActivityPresentation(approval,session,false);
   assert.equal(unknown.timerStartedAt,observed);
-  assert.equal(formatActivityHeaderText({...approval,timerStartedAt:unknown.timerStartedAt},now),'12m');
+  assert.equal(formatActivityHeaderText(unknown,now),'12m');
   assert.equal(cardActivityPresentation(approval,session,true,{at:semantic,unknown:false}).timerStartedAt,semantic);
   assert.equal(cardActivityPresentation(approval,session,true,{at:semantic,unknown:true}).timerStartedAt,semantic);
 });

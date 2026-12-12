@@ -179,11 +179,11 @@ export function formatActivityDuration(timestamp: string | undefined, nowMs: num
 }
 
 export function formatActivityHeaderText(
-  activity: EffectiveSessionActivity,
+  presentation: { readonly timerStartedAt?: string; readonly headerText?: string },
   nowMs: number,
 ): string {
-  if (activity.kind === "unresponsive") return activity.primaryText;
-  const elapsed = elapsedMs(activity.timerStartedAt, nowMs);
+  if (presentation.headerText) return presentation.headerText;
+  const elapsed = elapsedMs(presentation.timerStartedAt, nowMs);
   return elapsed === null ? "—" : formatCardElapsedDuration(elapsed);
 }
 
@@ -205,7 +205,7 @@ export type CardStatus = "working" | "waiting" | "completed" | "blocked" | "stop
 export function cardActivityPresentation(
   activity: EffectiveSessionActivity, session: DashboardSession, machineReachable: boolean,
   promptFailure?: PromptDeliveryFailure,
-): {state: CardStatus; group: SessionStatusGroup | null; description: string; timerStartedAt?: string} {
+): {state: CardStatus; group: SessionStatusGroup | null; description: string; timerStartedAt?: string; headerText?: string} {
   const turn = parseTurnStateV1(session.turn_state);
   const observation = dashboardActivityObservation(session);
   const lastRead = observation?.daemonObservedAt ?? session.activity_observed_at;
@@ -221,11 +221,16 @@ export function cardActivityPresentation(
   };
   if (!machineReachable) return unknown("spoke disconnected");
   if (dashboardUnavailableSince(session)) return unknown("session missing from current snapshot");
-  if (activity.observationStale) return unknown("status observation expired");
+  if (activity.observationStale) {
+    const lastKnown = activity.kind === "unresponsive" ? ` (last known: ${activity.primaryText})` : "";
+    return unknown(`status observation expired${lastKnown}`);
+  }
   if (session.startup?.state === "failed") return {
     state: "blocked", group, description: `Blocked: ${session.startup.message}`, timerStartedAt: session.startup.occurred_at,
   };
-  if (activity.kind === "unresponsive") return { state: "blocked", group, description: activity.primaryText };
+  if (activity.kind === "unresponsive") return {
+    state: "blocked", group, description: activity.primaryText, headerText: activity.primaryText,
+  };
   if (["working-uncertain", "unknown", "active", "quiet", "connecting", "unavailable"].includes(activity.kind)) {
     const reason = activity.kind === "working-uncertain" ? "provider status expired"
       : turn?.diagnostic?.reason.replaceAll("_", " ") ?? "provider status unavailable";

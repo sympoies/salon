@@ -1257,7 +1257,7 @@ test("unresponsive activity shows a quiet status", () => {
   const activity = selectSessionActivity({ session, machineReachable: true, focused: false, nowMs: now });
   assert.equal(activity.primaryText, "Not responding");
   assert.equal(activity.kind, "unresponsive");
-  assert.equal(formatActivityHeaderText(activity, now), "Not responding");
+  assert.equal(formatActivityHeaderText(cardActivityPresentation(activity, session, true), now), "Not responding");
   assert.equal(activity.attentionText, undefined);
 });
 
