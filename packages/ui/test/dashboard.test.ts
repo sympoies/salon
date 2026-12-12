@@ -739,15 +739,10 @@ test("Dashboard slot header uses the accessible semantic activity cluster", () =
   assert.match(sessionActivityPopoverSource, /useSharedClock\(/);
   assert.doesNotMatch(dashboardSource, /useSharedClock\(/);
   assert.match(cssRuleFor(".session-activity-trigger"), /min-height: var\(--icon-compact-size\)/);
-  assert.match(
-    css,
-    /\.activity-working \.session-activity-glyph,\s*\.activity-working-attention \.session-activity-glyph\s*\{[^}]*background: var\(--ok\)/,
-  );
-  assert.match(cssRuleFor(".activity-waiting .session-activity-glyph"), /border-color: var\(--accent\)/);
+  assert.match(cssRuleFor(".card-state-working .card-status-icon"), /animation: activity-pulse/);
+  assert.match(cssRuleFor(".card-state-waiting"), /color: var\(--status-waiting\)/);
   assert.match(cssRuleFor(".activity-completed"), /background: rgba\(var\(--accent-rgb\), 0\.12\)/);
   assert.match(cssRuleFor(".activity-completed"), /font-weight: var\(--weight-bold\)/);
-  assert.match(cssRuleFor(".activity-completed .session-activity-glyph"), /background: var\(--accent\)/);
-  assert.match(cssRuleFor(".activity-completed .session-activity-glyph::after"), /content: "✓"/);
   assert.match(cssRuleFor(".activity-needs-input"), /color: var\(--warn\)/);
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)/);
 });

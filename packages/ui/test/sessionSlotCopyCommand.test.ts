@@ -199,7 +199,7 @@ test("SessionSlot renders honest terminal fallback activity in the header metada
 
   assert.match(html, /session-activity-trigger activity-quiet/);
   assert.match(html, /aria-label="Session activity: State unknown: provider status unavailable"/);
-  assert.match(html, /<span class="session-activity-text"><\/span>/);
+  assert.match(html, /<span class="session-activity-text">0m<\/span>/);
   assert.match(html, /aria-expanded="false"/);
 });
 

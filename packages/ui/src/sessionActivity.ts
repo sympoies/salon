@@ -49,7 +49,7 @@ export interface EffectiveSessionActivity {
   // Present only while an "Input requested" pill is shown; the popover records
   // it to dismiss that pill and a changed fingerprint restores a fresh request.
   readonly attentionDismissKey?: string;
-  readonly ripple: boolean;
+  readonly observationNowMs?: number;
   readonly lastKnown?: EffectiveSessionActivity;
   readonly observationStale?: boolean;
   readonly observationTransport?: "poll" | "stream";
@@ -82,8 +82,6 @@ export interface ActivityDetailGroup {
 }
 
 const ACTIVE_FALLBACK_MS = 30_000;
-const TERMINAL_RIPPLE_MS = 10_000;
-const COMPLETION_RIPPLE_MS = 15_000;
 // A `needs_input` phase renders as "Working" (alongside the pending-input cue)
 // only while provider progress is recent. Active turns emit progress well under a
 // minute apart, while a stopped or blocked agent stops emitting it, so this bounds
@@ -186,8 +184,7 @@ export function formatActivityHeaderText(
 ): string {
   if (activity.kind === "unresponsive") return activity.primaryText;
   const elapsed = elapsedMs(activity.timerStartedAt, nowMs);
-  return elapsed === null ? "" : formatCardElapsedDuration(elapsed);
-
+  return elapsed === null ? "—" : formatCardElapsedDuration(elapsed);
 }
 
 export function formatCardElapsedDuration(elapsed: number): string {
@@ -220,7 +217,7 @@ export function cardActivityPresentation(
   if (promptFailure) return {
     state: promptFailure.unknown ? "unknown" : "blocked", group,
     description: promptFailure.unknown ? "State unknown: prompt delivery not confirmed" : "Blocked: prompt was not sent",
-    timerStartedAt: promptFailure.unknown ? lastRead : promptFailure.at,
+    timerStartedAt: promptFailure.at,
   };
   if (!machineReachable) return unknown("spoke disconnected");
   if (dashboardUnavailableSince(session)) return unknown("session missing from current snapshot");
@@ -229,12 +226,15 @@ export function cardActivityPresentation(
     state: "blocked", group, description: `Blocked: ${session.startup.message}`, timerStartedAt: session.startup.occurred_at,
   };
   if (activity.kind === "unresponsive") return { state: "blocked", group, description: activity.primaryText };
-  if (activity.kind === "working-uncertain") return unknown("provider status expired");
-  if (["unknown", "active", "quiet", "connecting", "unavailable"].includes(activity.kind)) {
-    // Time an unknown provider state from its last evidence, not from the
-    // daemon's latest read, which is always "now" (#873).
-    return {...unknown(turn?.diagnostic?.reason.replaceAll("_", " ") ?? "provider status unavailable"),
-      timerStartedAt: turn?.current_turn?.last_progress_at ?? turn?.semantic_event?.observed_at ?? turn?.phase_changed_at ?? lastRead};
+  if (["working-uncertain", "unknown", "active", "quiet", "connecting", "unavailable"].includes(activity.kind)) {
+    const reason = activity.kind === "working-uncertain" ? "provider status expired"
+      : turn?.diagnostic?.reason.replaceAll("_", " ") ?? "provider status unavailable";
+    // Poll timestamps describe delivery, not the last evidence of progress.
+    const timerStartedAt = turn?.phase === "starting"
+      ? (activity.kind === "connecting" ? turn.phase_changed_at : session.last_terminal_activity_at)
+      : turn?.current_turn?.last_progress_at ?? turn?.semantic_event?.observed_at
+        ?? turn?.phase_changed_at ?? session.last_terminal_activity_at;
+    return { ...unknown(reason), timerStartedAt };
   }
   const failed = turn?.last_turn?.outcome === "failed" && isActivityTurnWaitingPhase(turn.phase);
   // Any pending input request needs the human, whatever its certainty (#873).
@@ -256,11 +256,11 @@ export function cardActivityPresentation(
     timerStartedAt: activity.attentionTimerStartedAt ?? activity.timerStartedAt,
   };
   if (activity.kind === "stopped" || activity.kind === "resumable") {
-    return {state: "stopped", group, description: activity.kind === "resumable" ? "Session stopped; resume available" : "Session stopped", timerStartedAt: lastRead};
+    return {state: "stopped", group, description: activity.kind === "resumable" ? "Session stopped; resume available" : "Session stopped", timerStartedAt: session.updated_at};
   }
   const state = activity.kind === "completed" ? "completed"
     : activity.kind === "working" ? "working" : "waiting";
-  return {state, group, description: activity.ariaText ?? activity.primaryText, timerStartedAt: activity.timerStartedAt ?? turn?.phase_changed_at};
+  return {state, group, description: activity.ariaText ?? activity.primaryText, timerStartedAt: activity.timerStartedAt};
 }
 
 // Fingerprints an attention so a manual dismiss stays scoped to that exact
@@ -281,8 +281,7 @@ function withTimer(
   return {
     kind,
     primaryText: duration ? `${label} ${duration}` : label,
-    timerStartedAt: duration ? timestamp : undefined,
-    ripple: false,
+    timerStartedAt: timestamp,
     ...extra,
   };
 }
@@ -312,12 +311,9 @@ function fallbackActivity(session: DashboardSession, nowMs: number): EffectiveSe
       active ? "Terminal active" : "Terminal quiet",
       session.last_terminal_activity_at,
       nowMs,
-      {
-      ripple: elapsed <= TERMINAL_RIPPLE_MS,
-      },
     );
   }
-  return { kind: "unknown", primaryText: "State unknown", ripple: false };
+  return { kind: "unknown", primaryText: "State unknown" };
 }
 
 export function completionAcknowledgementKey(session: DashboardSession): string | null {
@@ -349,7 +345,7 @@ function providerActivity(
     confidence: state.source?.confidence,
   };
   if (state.phase === "unresponsive") {
-    return { kind: "unresponsive", primaryText: "Not responding", ripple: false, ...metadata };
+    return { kind: "unresponsive", primaryText: "Not responding", ...metadata };
   }
   if (state.phase === "starting") {
     // Phase dwell, so `phase_changed_at` alone: `semantic_event` carries provider
@@ -362,10 +358,9 @@ function providerActivity(
     if (startingElapsed !== null && startingElapsed >= STARTING_PHASE_FRESH_MS) {
       return fallbackActivity(session, nowMs);
     }
-    return { kind: "connecting", primaryText: "Connecting…", ripple: false, ...metadata };
+    return { kind: "connecting", primaryText: "Connecting…", ...metadata };
   }
   if (state.phase === "working") {
-    const terminalElapsed = elapsedMs(session.last_terminal_activity_at, nowMs);
     // Older daemons do not emit `semantic_event`; phase_changed_at is the
     // conservative semantic clock in that compatibility path.
     const semanticElapsed = elapsedMs(
@@ -374,19 +369,12 @@ function providerActivity(
     );
     const evidenceOld =
       semanticElapsed !== null && semanticElapsed >= PROVIDER_SEMANTIC_EVIDENCE_FRESH_MS;
-    return withTimer(evidenceOld ? "working-uncertain" : "working", evidenceOld ? "Working · evidence old" : "Working", state.phase_changed_at, nowMs, {
-      ...metadata,
-      ripple: terminalElapsed !== null && terminalElapsed <= TERMINAL_RIPPLE_MS,
-    });
+    return withTimer(evidenceOld ? "working-uncertain" : "working", evidenceOld ? "Working · evidence old" : "Working", state.phase_changed_at, nowMs, metadata);
   }
   if (state.phase === "idle" || state.phase === "waiting") {
     if (state.last_turn?.outcome === "completed") {
-      const completedElapsed = elapsedMs(state.last_turn.completed_at, nowMs);
       const acknowledged = completionAcknowledgementKey(session) === acknowledgedCompletionKey;
-      return withTimer(acknowledged ? "waiting" : "completed", acknowledged ? "Waiting" : "Done", state.last_turn.completed_at, nowMs, {
-        ...metadata,
-        ripple: !acknowledged && completedElapsed !== null && completedElapsed <= COMPLETION_RIPPLE_MS,
-      });
+      return withTimer(acknowledged ? "waiting" : "completed", acknowledged ? "Waiting" : "Done", state.last_turn.completed_at, nowMs, metadata);
     }
     // A failed turn (e.g. a usage limit) is not plain waiting (#937).
     if (state.last_turn?.outcome === "failed") {
@@ -406,13 +394,11 @@ function providerActivity(
     compareTimestamps(progressAt, requestedAt) > 0 &&
     nowMs - progressAt.milliseconds <= WORKING_ATTENTION_PROGRESS_FRESH_MS
   ) {
-    const terminalElapsed = elapsedMs(session.last_terminal_activity_at, nowMs);
-    const ripple = terminalElapsed !== null && terminalElapsed <= TERMINAL_RIPPLE_MS;
     const attentionDismissKey = attentionFingerprint(attention?.requested_at, attention?.pending_count);
     // The user manually dismissed this exact attention; fall back to a plain
     // Working cue. A later attention has a different fingerprint, so it reappears.
     if (dismissedAttentionKey !== undefined && dismissedAttentionKey === attentionDismissKey) {
-      return withTimer("working", "Working", state.current_turn?.started_at, nowMs, { ...metadata, ripple });
+      return withTimer("working", "Working", state.phase_changed_at, nowMs, metadata);
     }
     const working = withTimer("working-attention", "Working", state.current_turn?.started_at, nowMs, {
       ...metadata,
@@ -420,7 +406,6 @@ function providerActivity(
       attentionCertainty: attention?.certainty,
       pendingCount: attention?.pending_count,
       attentionDismissKey,
-      ripple,
     });
     const attentionDuration = formatActivityDuration(attention?.requested_at, nowMs);
     const attentionLabel = attentionExact ? "Input requested" : "Input may be needed";
@@ -457,8 +442,8 @@ export function selectSessionActivity(input: SelectSessionActivityInput): Effect
     clientReceivedMonotonicMs: observation.receivedMonotonicMs,
   }) : null;
   const monotonicNowMs = input.monotonicNowMs ?? (typeof performance === "undefined" ? 0 : performance.now());
-  const semanticNowMs = observation?.frozenSemanticNowMs ??
-    (anchor ? activitySemanticNowMs(anchor, monotonicNowMs) : nowMs);
+  const observationNowMs = anchor ? activitySemanticNowMs(anchor, monotonicNowMs) : nowMs;
+  const semanticNowMs = observation?.frozenSemanticNowMs ?? observationNowMs;
   const legacyUnavailableNowMs = timestampMs(unavailableSince) ?? nowMs;
   const phase = providerActivity(
     session,
@@ -467,6 +452,7 @@ export function selectSessionActivity(input: SelectSessionActivityInput): Effect
     input.acknowledgedCompletionKey,
   );
   const observationMetadata = anchor ? {
+    observationNowMs,
     observationStale: isActivityObservationStale(anchor, monotonicNowMs, ACTIVITY_OBSERVATION_STALE_MS),
     observationTransport: observation?.transport,
   } : {};
@@ -481,16 +467,15 @@ export function selectSessionActivity(input: SelectSessionActivityInput): Effect
     return {
       kind: (session.resumable === true && isResumeProvider(session.agent)) ? "resumable" : "stopped",
       primaryText: (session.resumable === true && isResumeProvider(session.agent)) ? "Stopped · resumable" : "Stopped",
-      ripple: false,
       lastKnown: phase,
       ...observationMetadata,
     };
   }
   if (status !== "running") {
-    return { kind: "unavailable", primaryText: "Unavailable", ripple: false, lastKnown: phase, ...observationMetadata };
+    return { kind: "unavailable", primaryText: "Unavailable", lastKnown: phase, ...observationMetadata };
   }
   if (focused && terminalStatus && terminalStatus !== "open") {
-    return { kind: "connecting", primaryText: "Connecting…", ripple: false, lastKnown: phase, ...observationMetadata };
+    return { kind: "connecting", primaryText: "Connecting…", lastKnown: phase, ...observationMetadata };
   }
   return { ...phase, ...observationMetadata };
 }

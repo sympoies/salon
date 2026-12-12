@@ -339,7 +339,7 @@ export function SessionActivityPopover({
       <button
         type="button"
         ref={triggerRef}
-        className={`control-counter session-activity-trigger activity-${effective.kind} card-state-${statusClass} ${effective.ripple ? "has-ripple" : ""}`}
+        className={`control-counter session-activity-trigger activity-${effective.kind} card-state-${statusClass}`}
         aria-label={`Session activity: ${statusDescription}`}
         title={statusDescription}
         aria-haspopup="dialog"
@@ -352,7 +352,10 @@ export function SessionActivityPopover({
           <CardStatusIcon state={iconState} />
         </span>
         <span className="session-activity-text">
-          {formatActivityHeaderText({...effective,timerStartedAt:presentation.timerStartedAt}, effectiveNowMs)}
+          {formatActivityHeaderText(
+            { ...effective, timerStartedAt: presentation.timerStartedAt },
+            promptFailure ? effectiveNowMs : effective.observationNowMs ?? effectiveNowMs,
+          )}
         </span>
       </button>
       {open ? (
