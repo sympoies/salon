@@ -6758,6 +6758,7 @@ function sharedReplyAdmissionMockPlugin(): Plugin {
 // dashboard. The wrapper keeps the per-tile overrides the way App does.
 async function mountTileDisplayDashboard(options: {
   readonly width?: number;
+  readonly readOnlyA?: boolean;
   readonly defaultDisplay?: "terminal" | "conversation";
   readonly stored?: ReadonlyMap<string, "terminal" | "conversation">;
   readonly submitSessionPrompt?: DashboardBehaviorApiMock["submitSessionPrompt"];
@@ -6768,7 +6769,7 @@ async function mountTileDisplayDashboard(options: {
   const ssr = createUiSsrHarness([dashboardApiMockPlugin(), terminalPaneMockPlugin(), sharedReplyAdmissionMockPlugin()]);
   cleanupStack.push(ssr.close);
   const live = [
-    makeSession({ id: "a", machine: "summit", title: "Live A", session_incarnation: "inc-a", provider_resume: { provider: "codex", session_id: "provider-a" } }),
+    makeSession({ id: "a", machine: "summit", title: "Live A", session_incarnation: "inc-a", provider_resume: { provider: "codex", session_id: "provider-a" }, ...(options.readOnlyA ? { read_only: true } : {}) }),
     makeSession({ id: "b", machine: "summit", title: "Live B", session_incarnation: "inc-b", provider_resume: { provider: "codex", session_id: "provider-b" } }),
   ];
   globalThis.__agentConsoleDashboardBehaviorApiMock = {
@@ -6934,6 +6935,19 @@ test("a phone's Conversation menu item keeps the phone conversation mode and wri
   await waitForCondition(() => mounted.container.querySelector(".phone-conversation-pane") !== null, "the phone conversation");
   assert.equal(stored().size, 0);
   assertNoDesktopPanel(mounted.container);
+});
+
+test("a read-only tile is always a conversation and its menu offers only the checked Conversation item", async () => {
+  const { mounted, isConversation, isTerminal } = await mountTileDisplayDashboard({
+    readOnlyA: true, stored: new Map([["summit/a", "terminal" as const]]),
+  });
+  await waitForCondition(() => isConversation("a") && isTerminal("b"), "read-only A conversation, B terminal");
+  await act(async () => {
+    mounted.container.querySelector<HTMLElement>('summary[aria-label="Session menu for Live A"]')?.click();
+    await flushPromises();
+  });
+  const radios = [...mounted.container.querySelectorAll<HTMLElement>('.terminal-slot[data-slot-key="summit/a"] [role="menuitemradio"]')];
+  assert.deepEqual(radios.map((node) => [node.textContent?.trim(), node.getAttribute("aria-checked")]), [["Conversation", "true"]]);
 });
 
 test("a mid-width dashboard switches in place too and renders no modal", async () => {
