@@ -5,6 +5,6 @@ export * from "./title.ts";
 export * from "./parseSessionNotice.ts";
 export * from "./mailboxEvent.ts";
 export * from "./runtimeCommand.ts";
-export { normalizeHistoryRowClass, normalizeHistoryCompaction, normalizeHistoryToolParts, normalizeHistoryTextParts, type HistoryToolPart, type HistoryTextPart, type HistoryRowClass, type HistoryCompaction } from "./resources.ts";
+export { normalizeHistoryRowClass, normalizeHistoryCompaction, normalizeHistoryShellCommand, normalizeHistoryToolParts, normalizeHistoryTextParts, type HistoryToolPart, type HistoryTextPart, type HistoryRowClass, type HistoryCompaction, type HistoryShellCommand } from "./resources.ts";
 export { normalizeSavedDraft, normalizeSavedDraftInventory } from "./savedDraft.ts";
 export type { SavedDraft } from "./savedDraft.ts";

@@ -30,7 +30,8 @@
         "enum": [
           "runtime_command",
           "compaction",
-          "notice"
+          "notice",
+          "shell_command"
         ]
       },
       "compaction": {
@@ -44,6 +45,53 @@
           }
         },
         "additionalProperties": false
+      },
+      "shell_command": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "phase",
+              "command"
+            ],
+            "properties": {
+              "phase": {
+                "const": "input"
+              },
+              "command": {
+                "type": "string",
+                "maxLength": 65536
+              }
+            },
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "required": [
+              "phase",
+              "stdout",
+              "stderr",
+              "truncated"
+            ],
+            "properties": {
+              "phase": {
+                "const": "output"
+              },
+              "stdout": {
+                "type": "string",
+                "maxLength": 65536
+              },
+              "stderr": {
+                "type": "string",
+                "maxLength": 65536
+              },
+              "truncated": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          }
+        ]
       }
     },
     "additionalProperties": true,
@@ -112,6 +160,56 @@
             "row_class"
           ]
         }
+      },
+      {
+        "if": {
+          "required": [
+            "row_class"
+          ],
+          "properties": {
+            "row_class": {
+              "const": "shell_command"
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "shell_command"
+          ],
+          "properties": {
+            "role": {
+              "const": "user"
+            },
+            "text": {
+              "maxLength": 65536
+            }
+          },
+          "if": {
+            "properties": {
+              "shell_command": {
+                "properties": {
+                  "phase": {
+                    "const": "output"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "text": {
+                "const": ""
+              }
+            }
+          }
+        },
+        "else": {
+          "not": {
+            "required": [
+              "shell_command"
+            ]
+          }
+        }
       }
     ]
   },
@@ -152,6 +250,40 @@
       "role": "notice",
       "text": "Stored mailbox event body",
       "row_class": "notice"
+    },
+    {
+      "id": "shell-input",
+      "role": "user",
+      "text": "ls -la",
+      "row_class": "shell_command",
+      "shell_command": {
+        "phase": "input",
+        "command": "ls -la"
+      }
+    },
+    {
+      "id": "shell-output",
+      "role": "user",
+      "text": "",
+      "row_class": "shell_command",
+      "shell_command": {
+        "phase": "output",
+        "stdout": "total 0\n",
+        "stderr": "warning\n",
+        "truncated": false
+      }
+    },
+    {
+      "id": "shell-output-empty",
+      "role": "user",
+      "text": "",
+      "row_class": "shell_command",
+      "shell_command": {
+        "phase": "output",
+        "stdout": "",
+        "stderr": "",
+        "truncated": false
+      }
     }
   ],
   "invalid_rows": [
@@ -206,6 +338,96 @@
       "text": "",
       "compaction": {
         "summary_truncated": false
+      }
+    },
+    {
+      "id": "shell-missing-object",
+      "role": "user",
+      "text": "ls",
+      "row_class": "shell_command"
+    },
+    {
+      "id": "shell-wrong-phase",
+      "role": "user",
+      "text": "ls",
+      "row_class": "shell_command",
+      "shell_command": {
+        "phase": "run",
+        "command": "ls"
+      }
+    },
+    {
+      "id": "shell-extra-key",
+      "role": "user",
+      "text": "ls",
+      "row_class": "shell_command",
+      "shell_command": {
+        "phase": "input",
+        "command": "ls",
+        "cwd": "/workspace"
+      }
+    },
+    {
+      "id": "shell-input-with-output-fields",
+      "role": "user",
+      "text": "ls",
+      "row_class": "shell_command",
+      "shell_command": {
+        "phase": "input",
+        "command": "ls",
+        "stdout": ""
+      }
+    },
+    {
+      "id": "shell-output-missing-truncated",
+      "role": "user",
+      "text": "",
+      "row_class": "shell_command",
+      "shell_command": {
+        "phase": "output",
+        "stdout": "",
+        "stderr": ""
+      }
+    },
+    {
+      "id": "shell-output-with-text",
+      "role": "user",
+      "text": "total 0",
+      "row_class": "shell_command",
+      "shell_command": {
+        "phase": "output",
+        "stdout": "total 0",
+        "stderr": "",
+        "truncated": false
+      }
+    },
+    {
+      "id": "shell-assistant",
+      "role": "assistant",
+      "text": "ls",
+      "row_class": "shell_command",
+      "shell_command": {
+        "phase": "input",
+        "command": "ls"
+      }
+    },
+    {
+      "id": "shell-object-on-command",
+      "role": "user",
+      "text": "/compact",
+      "row_class": "runtime_command",
+      "shell_command": {
+        "phase": "input",
+        "command": "/compact"
+      }
+    },
+    {
+      "id": "shell-object-unclassified",
+      "role": "user",
+      "text": "ls",
+      "shell_command": {
+        "phase": "input",
+        "command": "ls"
       }
     }
   ],
@@ -607,7 +829,309 @@
       "runtime_input": "/new keep focus"
     }
   ],
+  "shell_commands": [
+    {
+      "name": "input",
+      "provider": "claude",
+      "content": "<bash-input>ls -la</bash-input>",
+      "expected": {
+        "id": "shell",
+        "role": "user",
+        "text": "ls -la",
+        "row_class": "shell_command",
+        "shell_command": {
+          "phase": "input",
+          "command": "ls -la"
+        }
+      }
+    },
+    {
+      "name": "input-multiline",
+      "provider": "claude",
+      "content": "<bash-input>echo a\necho b</bash-input>",
+      "expected": {
+        "id": "shell",
+        "role": "user",
+        "text": "echo a\necho b",
+        "row_class": "shell_command",
+        "shell_command": {
+          "phase": "input",
+          "command": "echo a\necho b"
+        }
+      }
+    },
+    {
+      "name": "input-edge-whitespace-kept",
+      "provider": "claude",
+      "content": "<bash-input>  echo a  </bash-input>",
+      "expected": {
+        "id": "shell",
+        "role": "user",
+        "text": "  echo a  ",
+        "row_class": "shell_command",
+        "shell_command": {
+          "phase": "input",
+          "command": "  echo a  "
+        }
+      }
+    },
+    {
+      "name": "output-stdout-and-stderr",
+      "provider": "claude",
+      "content": "<bash-stdout>total 0\n</bash-stdout><bash-stderr>warning\n</bash-stderr>",
+      "expected": {
+        "id": "shell",
+        "role": "user",
+        "text": "",
+        "row_class": "shell_command",
+        "shell_command": {
+          "phase": "output",
+          "stdout": "total 0\n",
+          "stderr": "warning\n",
+          "truncated": false
+        }
+      }
+    },
+    {
+      "name": "output-stderr-only",
+      "provider": "claude",
+      "content": "<bash-stdout></bash-stdout><bash-stderr>boom\n</bash-stderr>",
+      "expected": {
+        "id": "shell",
+        "role": "user",
+        "text": "",
+        "row_class": "shell_command",
+        "shell_command": {
+          "phase": "output",
+          "stdout": "",
+          "stderr": "boom\n",
+          "truncated": false
+        }
+      }
+    },
+    {
+      "name": "output-stdout-only-with-empty-stderr",
+      "provider": "claude",
+      "content": "<bash-stdout>done\n</bash-stdout><bash-stderr></bash-stderr>",
+      "expected": {
+        "id": "shell",
+        "role": "user",
+        "text": "",
+        "row_class": "shell_command",
+        "shell_command": {
+          "phase": "output",
+          "stdout": "done\n",
+          "stderr": "",
+          "truncated": false
+        }
+      }
+    },
+    {
+      "name": "output-empty",
+      "provider": "claude",
+      "content": "<bash-stdout></bash-stdout><bash-stderr></bash-stderr>",
+      "expected": {
+        "id": "shell",
+        "role": "user",
+        "text": "",
+        "row_class": "shell_command",
+        "shell_command": {
+          "phase": "output",
+          "stdout": "",
+          "stderr": "",
+          "truncated": false
+        }
+      }
+    },
+    {
+      "name": "output-multiline-bytes-kept",
+      "provider": "claude",
+      "content": "<bash-stdout>\n a \n\n</bash-stdout><bash-stderr>\n</bash-stderr>",
+      "expected": {
+        "id": "shell",
+        "role": "user",
+        "text": "",
+        "row_class": "shell_command",
+        "shell_command": {
+          "phase": "output",
+          "stdout": "\n a \n\n",
+          "stderr": "\n",
+          "truncated": false
+        }
+      }
+    },
+    {
+      "name": "output-with-foreign-tags",
+      "provider": "claude",
+      "content": "<bash-stdout><b>x</b> <bash-input>y</bash-input></bash-stdout><bash-stderr></bash-stderr>",
+      "expected": {
+        "id": "shell",
+        "role": "user",
+        "text": "",
+        "row_class": "shell_command",
+        "shell_command": {
+          "phase": "output",
+          "stdout": "<b>x</b> <bash-input>y</bash-input>",
+          "stderr": "",
+          "truncated": false
+        }
+      }
+    },
+    {
+      "name": "malformed-input-unclosed",
+      "provider": "claude",
+      "content": "<bash-input>ls",
+      "expected": null,
+      "outcome": "excluded"
+    },
+    {
+      "name": "malformed-input-empty",
+      "provider": "claude",
+      "content": "<bash-input></bash-input>",
+      "expected": null,
+      "outcome": "excluded"
+    },
+    {
+      "name": "malformed-input-leading-prose",
+      "provider": "claude",
+      "content": "run <bash-input>ls</bash-input>",
+      "expected": null,
+      "outcome": "plain_row"
+    },
+    {
+      "name": "malformed-input-trailing-prose",
+      "provider": "claude",
+      "content": "<bash-input>ls</bash-input> done",
+      "expected": null,
+      "outcome": "excluded"
+    },
+    {
+      "name": "malformed-input-nested-open",
+      "provider": "claude",
+      "content": "<bash-input>a<bash-input>b</bash-input>",
+      "expected": null,
+      "outcome": "excluded"
+    },
+    {
+      "name": "malformed-input-nested-close",
+      "provider": "claude",
+      "content": "<bash-input>a</bash-input>b</bash-input>",
+      "expected": null,
+      "outcome": "excluded"
+    },
+    {
+      "name": "malformed-input-doubled",
+      "provider": "claude",
+      "content": "<bash-input>a</bash-input><bash-input>b</bash-input>",
+      "expected": null,
+      "outcome": "excluded"
+    },
+    {
+      "name": "malformed-output-stdout-only",
+      "provider": "claude",
+      "content": "<bash-stdout>out</bash-stdout>",
+      "expected": null,
+      "outcome": "excluded"
+    },
+    {
+      "name": "malformed-output-stderr-only",
+      "provider": "claude",
+      "content": "<bash-stderr>err</bash-stderr>",
+      "expected": null,
+      "outcome": "excluded"
+    },
+    {
+      "name": "malformed-output-reversed",
+      "provider": "claude",
+      "content": "<bash-stderr>err</bash-stderr><bash-stdout>out</bash-stdout>",
+      "expected": null,
+      "outcome": "excluded"
+    },
+    {
+      "name": "malformed-output-whitespace-between",
+      "provider": "claude",
+      "content": "<bash-stdout>out</bash-stdout>\n<bash-stderr>err</bash-stderr>",
+      "expected": null,
+      "outcome": "excluded"
+    },
+    {
+      "name": "malformed-output-leading-prose",
+      "provider": "claude",
+      "content": "x <bash-stdout>out</bash-stdout><bash-stderr>err</bash-stderr>",
+      "expected": null,
+      "outcome": "plain_row"
+    },
+    {
+      "name": "malformed-output-trailing-prose",
+      "provider": "claude",
+      "content": "<bash-stdout>out</bash-stdout><bash-stderr>err</bash-stderr>\n",
+      "expected": null,
+      "outcome": "excluded"
+    },
+    {
+      "name": "malformed-output-doubled-separator",
+      "provider": "claude",
+      "content": "<bash-stdout>a</bash-stdout><bash-stderr>b</bash-stdout><bash-stderr>c</bash-stderr>",
+      "expected": null,
+      "outcome": "excluded"
+    },
+    {
+      "name": "malformed-output-stdout-contains-close",
+      "provider": "claude",
+      "content": "<bash-stdout>a</bash-stdout>b</bash-stdout><bash-stderr>c</bash-stderr>",
+      "expected": null,
+      "outcome": "excluded"
+    },
+    {
+      "name": "malformed-output-stderr-contains-close",
+      "provider": "claude",
+      "content": "<bash-stdout>a</bash-stdout><bash-stderr>b</bash-stderr>c</bash-stderr>",
+      "expected": null,
+      "outcome": "excluded"
+    },
+    {
+      "name": "malformed-output-unclosed",
+      "provider": "claude",
+      "content": "<bash-stdout>out</bash-stdout><bash-stderr>err",
+      "expected": null,
+      "outcome": "excluded"
+    },
+    {
+      "name": "malformed-input-leading-whitespace",
+      "provider": "claude",
+      "content": " <bash-input>ls</bash-input>",
+      "expected": null,
+      "outcome": "excluded"
+    },
+    {
+      "name": "codex-input-same-text",
+      "provider": "codex",
+      "content": "<bash-input>ls</bash-input>",
+      "expected": null,
+      "outcome": "plain_row"
+    },
+    {
+      "name": "codex-output-same-text",
+      "provider": "codex",
+      "content": "<bash-stdout>out</bash-stdout><bash-stderr>err</bash-stderr>",
+      "expected": null,
+      "outcome": "plain_row"
+    }
+  ],
   "notice_recognition": [
+    {
+      "name": "total-unread-mailbox",
+      "providers": [
+        "claude",
+        "codex"
+      ],
+      "input": "Mailbox: 4 unread; agent-session message inbox",
+      "expected": {
+        "id": "fixed-mailbox",
+        "role": "user",
+        "text": "Mailbox: 4 unread; agent-session message inbox"
+      }
+    },
     {
       "name": "title-mailbox-Mailbox",
       "providers": [
@@ -618,8 +1142,7 @@
       "expected": {
         "id": "plain-notice",
         "role": "user",
-        "text": "※ Mailbox：Synthetic summary\r\n  detail \n",
-        "row_class": "notice"
+        "text": "※ Mailbox：Synthetic summary\r\n  detail \n"
       }
     },
     {
@@ -632,8 +1155,7 @@
       "expected": {
         "id": "plain-notice",
         "role": "user",
-        "text": "※ Mailbox：Synthetic summary\r\n  detail \n",
-        "row_class": "notice"
+        "text": "※ Mailbox：Synthetic summary\r\n  detail \n"
       }
     },
     {
@@ -646,8 +1168,7 @@
       "expected": {
         "id": "plain-notice",
         "role": "user",
-        "text": "※ Mailbox wake：Synthetic summary\r\n  detail \n",
-        "row_class": "notice"
+        "text": "※ Mailbox wake：Synthetic summary\r\n  detail \n"
       }
     },
     {
@@ -660,8 +1181,7 @@
       "expected": {
         "id": "plain-notice",
         "role": "user",
-        "text": "※ Mailbox read：Synthetic summary\r\n  detail \n",
-        "row_class": "notice"
+        "text": "※ Mailbox read：Synthetic summary\r\n  detail \n"
       }
     },
     {
@@ -674,8 +1194,7 @@
       "expected": {
         "id": "plain-notice",
         "role": "user",
-        "text": "※ Mailbox alert：Synthetic summary\r\n  detail \n",
-        "row_class": "notice"
+        "text": "※ Mailbox alert：Synthetic summary\r\n  detail \n"
       }
     },
     {
@@ -688,8 +1207,7 @@
       "expected": {
         "id": "plain-notice",
         "role": "user",
-        "text": "※ Mailbox bounce：Synthetic summary\r\n  detail \n",
-        "row_class": "notice"
+        "text": "※ Mailbox bounce：Synthetic summary\r\n  detail \n"
       }
     },
     {
@@ -702,8 +1220,7 @@
       "expected": {
         "id": "plain-notice",
         "role": "user",
-        "text": "※ Patrol：Synthetic summary\r\n  detail \n",
-        "row_class": "notice"
+        "text": "※ Patrol：Synthetic summary\r\n  detail \n"
       }
     },
     {
@@ -716,8 +1233,7 @@
       "expected": {
         "id": "plain-notice",
         "role": "user",
-        "text": "※ Pulse：Synthetic summary\r\n  detail \n",
-        "row_class": "notice"
+        "text": "※ Pulse：Synthetic summary\r\n  detail \n"
       }
     },
     {
@@ -730,8 +1246,7 @@
       "expected": {
         "id": "plain-notice",
         "role": "user",
-        "text": "※ Schedule：Synthetic summary\r\n  detail \n",
-        "row_class": "notice"
+        "text": "※ Schedule：Synthetic summary\r\n  detail \n"
       }
     },
     {
@@ -744,8 +1259,7 @@
       "expected": {
         "id": "plain-notice",
         "role": "user",
-        "text": "※ Compact reminder：Synthetic summary\r\n  detail \n",
-        "row_class": "notice"
+        "text": "※ Compact reminder：Synthetic summary\r\n  detail \n"
       }
     },
     {
@@ -758,8 +1272,7 @@
       "expected": {
         "id": "plain-notice",
         "role": "user",
-        "text": "※ Compact resume：Synthetic summary\r\n  detail \n",
-        "row_class": "notice"
+        "text": "※ Compact resume：Synthetic summary\r\n  detail \n"
       }
     },
     {
@@ -772,8 +1285,7 @@
       "expected": {
         "id": "plain-notice",
         "role": "user",
-        "text": "※ Resume：Synthetic summary\r\n  detail \n",
-        "row_class": "notice"
+        "text": "※ Resume：Synthetic summary\r\n  detail \n"
       }
     },
     {
@@ -786,8 +1298,7 @@
       "expected": {
         "id": "plain-notice",
         "role": "user",
-        "text": "※ Continue：Synthetic summary\r\n  detail \n",
-        "row_class": "notice"
+        "text": "※ Continue：Synthetic summary\r\n  detail \n"
       }
     },
     {
@@ -800,8 +1311,7 @@
       "expected": {
         "id": "plain-notice",
         "role": "user",
-        "text": "※ Dispatch start：Synthetic summary\r\n  detail \n",
-        "row_class": "notice"
+        "text": "※ Dispatch start：Synthetic summary\r\n  detail \n"
       }
     },
     {
@@ -814,8 +1324,7 @@
       "expected": {
         "id": "plain-notice",
         "role": "user",
-        "text": "※ Role dispatch：Synthetic summary\r\n  detail \n",
-        "row_class": "notice"
+        "text": "※ Role dispatch：Synthetic summary\r\n  detail \n"
       }
     },
     {
@@ -828,8 +1337,7 @@
       "expected": {
         "id": "plain-notice",
         "role": "user",
-        "text": "※ Handover：Synthetic summary\r\n  detail \n",
-        "row_class": "notice"
+        "text": "※ Handover：Synthetic summary\r\n  detail \n"
       }
     },
     {
@@ -842,8 +1350,7 @@
       "expected": {
         "id": "plain-notice",
         "role": "user",
-        "text": "※ Monitoring：Synthetic summary\r\n  detail \n",
-        "row_class": "notice"
+        "text": "※ Monitoring：Synthetic summary\r\n  detail \n"
       }
     },
     {
@@ -856,8 +1363,7 @@
       "expected": {
         "id": "plain-notice",
         "role": "user",
-        "text": "※ Monitoring mirror：Synthetic summary\r\n  detail \n",
-        "row_class": "notice"
+        "text": "※ Monitoring mirror：Synthetic summary\r\n  detail \n"
       }
     },
     {
@@ -870,8 +1376,7 @@
       "expected": {
         "id": "plain-notice",
         "role": "user",
-        "text": "※ Monitoring delivery：Synthetic summary\r\n  detail \n",
-        "row_class": "notice"
+        "text": "※ Monitoring delivery：Synthetic summary\r\n  detail \n"
       }
     },
     {
@@ -884,8 +1389,7 @@
       "expected": {
         "id": "plain-notice",
         "role": "user",
-        "text": "※ Role restart：Synthetic summary\r\n  detail \n",
-        "row_class": "notice"
+        "text": "※ Role restart：Synthetic summary\r\n  detail \n"
       }
     },
     {
@@ -898,8 +1402,7 @@
       "expected": {
         "id": "plain-notice",
         "role": "user",
-        "text": "※ Role unavailable：Synthetic summary\r\n  detail \n",
-        "row_class": "notice"
+        "text": "※ Role unavailable：Synthetic summary\r\n  detail \n"
       }
     },
     {
@@ -912,8 +1415,7 @@
       "expected": {
         "id": "fixed-mailbox",
         "role": "user",
-        "text": "Mailbox: agent-session message inbox",
-        "row_class": "notice"
+        "text": "Mailbox: agent-session message inbox"
       }
     },
     {
@@ -926,8 +1428,7 @@
       "expected": {
         "id": "dated-mailbox",
         "role": "user",
-        "text": "Mailbox: 2026-11-02T01:02:03Z; agent-session message inbox",
-        "row_class": "notice"
+        "text": "Mailbox: 2026-11-02T01:02:03Z; agent-session message inbox"
       }
     },
     {
@@ -940,8 +1441,7 @@
       "expected": {
         "id": "compact-count-mailbox",
         "role": "user",
-        "text": "Mailbox: b=1 h=2 p=3",
-        "row_class": "notice"
+        "text": "Mailbox: b=1 h=2 p=3"
       }
     },
     {
@@ -954,8 +1454,7 @@
       "expected": {
         "id": "explained-count-mailbox",
         "role": "user",
-        "text": "Mailbox: 1 blocker, 2 handoff, 3 progress; agent-session message inbox",
-        "row_class": "notice"
+        "text": "Mailbox: 1 blocker, 2 handoff, 3 progress; agent-session message inbox"
       }
     },
     {
@@ -968,8 +1467,7 @@
       "expected": {
         "id": "earlier-unread",
         "role": "user",
-        "text": "Coordination mailbox has unread messages; run agent-session message inbox.",
-        "row_class": "notice"
+        "text": "Coordination mailbox has unread messages; run agent-session message inbox."
       }
     },
     {
@@ -982,8 +1480,7 @@
       "expected": {
         "id": "earlier-dated-unread",
         "role": "user",
-        "text": "Coordination mailbox has unread messages (newest queued 2026-11-02T01:02:03Z); run agent-session message inbox.",
-        "row_class": "notice"
+        "text": "Coordination mailbox has unread messages (newest queued 2026-11-02T01:02:03Z); run agent-session message inbox."
       }
     },
     {
@@ -996,8 +1493,7 @@
       "expected": {
         "id": "earlier-continuation",
         "role": "user",
-        "text": "壓縮完成；執行自己角色的 session-start，接著續做。",
-        "row_class": "notice"
+        "text": "壓縮完成；執行自己角色的 session-start，接著續做。"
       }
     },
     {
@@ -1010,8 +1506,7 @@
       "expected": {
         "id": "public-bootstrap",
         "role": "user",
-        "text": "※ Dispatch start：Perform the synthetic task.\nDetails follow.",
-        "row_class": "notice"
+        "text": "※ Dispatch start：Perform the synthetic task.\nDetails follow."
       }
     },
     {
@@ -1640,6 +2135,28 @@
     },
     "trim": false
   },
+  "shell_command_bound": {
+    "unit": "Unicode scalar values",
+    "limit": 65536,
+    "fields": [
+      "command",
+      "stdout",
+      "stderr"
+    ],
+    "at_limit": {
+      "truncated": false,
+      "output_scalars": 65536
+    },
+    "over_limit": {
+      "truncated": true,
+      "output_scalars": 65536
+    },
+    "command_over_limit": {
+      "output_scalars": 65536,
+      "reports_truncation": false
+    },
+    "trim": false
+  },
   "paging": {
     "provider": "claude",
     "case": "claude-command-and-one-compaction",
@@ -2026,8 +2543,15 @@
     }
   ],
   "known_gaps": [
-    "A private producer bootstrap sentinel has no public recognizer and leaves row_class absent."
+    "A private producer bootstrap sentinel has no public recognizer and leaves row_class absent.",
+    "A busy-session shell-escape command is recorded as a plain queue-operation enqueue whose content has no shell marker. The enqueue is not a history row, and no heuristic ties it to the later input row. It still counts as a human prompt for acceptance matching, last-prompt recovery and the live card preview last_prompt until the next human prompt."
   ],
+  "retired_forms": {
+    "classification": "ordinary provider input; row_class absent",
+    "writer_gate_off": "send nothing",
+    "unsupported_transport": "send nothing",
+    "codex_context_frames": "retained provider context"
+  },
   "migration": {
     "consumer_target": "2026-11-09",
     "review_date": "2026-11-30",

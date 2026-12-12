@@ -180,6 +180,8 @@ export interface HistoryMessage {
   readonly prompt_request?: import("@agent-console/shared/prompt-receipt").PromptRequestBinding;
   readonly files?: readonly import("@agent-console/shared/conversation-images").ConversationFile[];
   readonly row_class?: import("@agent-console/shared").HistoryRowClass;
+  /** Present exactly on a `shell_command` row: the command, or its output. */
+  readonly shell_command?: import("@agent-console/shared").HistoryShellCommand;
   readonly compaction?: import("@agent-console/shared").HistoryCompaction;
   readonly images?: readonly import("@agent-console/shared/conversation-images").ConversationImage[];
   readonly id: string;

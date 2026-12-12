@@ -21,9 +21,35 @@ export function resourceKey(subscription: ResourceSubscription): string {
 // The same normalized latest-page shape as the history HTTP response. Larger
 // pages stay on HTTP so an eight-conversation stream remains bounded.
 export const CONVERSATION_SNAPSHOT_MAX_BYTES = 60 * 1024;
-export type HistoryRowClass = "runtime_command" | "compaction" | "notice";
+export type HistoryRowClass = "runtime_command" | "shell_command" | "compaction" | "notice";
 export function normalizeHistoryRowClass(value: unknown): HistoryRowClass | undefined {
-  return value === "runtime_command" || value === "compaction" || value === "notice" ? value : undefined;
+  return value === "runtime_command" || value === "shell_command" || value === "compaction" || value === "notice" ? value : undefined;
+}
+
+/** A Claude shell-escape (`!cmd`) row: the command, or its output (nils-cli history-row-classes-v1). */
+export type HistoryShellCommand =
+  | { readonly phase: "input"; readonly command: string }
+  | { readonly phase: "output"; readonly stdout: string; readonly stderr: string; readonly truncated: boolean };
+/** Each shell field holds at most this many Unicode scalars. */
+const SHELL_FIELD_SCALARS = 64 * 1024;
+const shellField = (value: unknown): value is string => typeof value === "string" && [...value].length <= SHELL_FIELD_SCALARS;
+/**
+ * The closed shell_command object of a user row classed `shell_command`, or
+ * undefined. An input row's text is its command; an output row's text is empty.
+ * A classed row without a valid object is malformed and must be dropped.
+ */
+export function normalizeHistoryShellCommand(row: { readonly role?: unknown; readonly text?: unknown; readonly row_class?: unknown; readonly shell_command?: unknown }): HistoryShellCommand | undefined {
+  const value = row.shell_command;
+  if (row.row_class !== "shell_command" || row.role !== "user" || !value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>, keys = Object.keys(raw).sort().join();
+  if (raw.phase === "input" && keys === "command,phase" && shellField(raw.command) && raw.command && row.text === raw.command) {
+    return { phase: "input", command: raw.command };
+  }
+  if (raw.phase === "output" && keys === "phase,stderr,stdout,truncated" && shellField(raw.stdout) && shellField(raw.stderr)
+    && typeof raw.truncated === "boolean" && row.text === "") {
+    return { phase: "output", stdout: raw.stdout, stderr: raw.stderr, truncated: raw.truncated };
+  }
+  return undefined;
 }
 
 export interface HistoryCompaction { readonly summary_truncated: boolean }
@@ -34,7 +60,7 @@ export function normalizeHistoryCompaction(value: unknown, rowClass: HistoryRowC
 }
 
 export interface ConversationSnapshot {
-  readonly messages: Array<{ readonly id: string; readonly role: "user" | "assistant" | "goal" | "notice"; readonly text: string; readonly row_class?: HistoryRowClass; readonly compaction?: HistoryCompaction; readonly images?: readonly ConversationImage[]; readonly files?: readonly ConversationFile[]; /** Optional display tools with edge-authorized owner siblings; absent when the runtime supplies no typed parts. */ readonly tool_parts?: readonly HistoryToolPart[]; /** Assistant text parts; reasoning parts carry presentation "summary". */ readonly text_parts?: readonly HistoryTextPart[]; readonly timestamp?: string; readonly mailbox?: MailboxEvent; readonly prompt_request?: PromptRequestBinding }>;
+  readonly messages: Array<{ readonly id: string; readonly role: "user" | "assistant" | "goal" | "notice"; readonly text: string; readonly row_class?: HistoryRowClass; readonly shell_command?: HistoryShellCommand; readonly compaction?: HistoryCompaction; readonly images?: readonly ConversationImage[]; readonly files?: readonly ConversationFile[]; /** Optional display tools with edge-authorized owner siblings; absent when the runtime supplies no typed parts. */ readonly tool_parts?: readonly HistoryToolPart[]; /** Assistant text parts; reasoning parts carry presentation "summary". */ readonly text_parts?: readonly HistoryTextPart[]; readonly timestamp?: string; readonly mailbox?: MailboxEvent; readonly prompt_request?: PromptRequestBinding }>;
   readonly next_cursor?: string;
   readonly older_cursor?: string;
 }
@@ -56,12 +82,14 @@ export function normalizeConversationSnapshot(value: unknown): ConversationSnaps
     const toolParts = item.role === "assistant" ? normalizeHistoryToolParts(item.tool_parts) : [];
     const textParts = item.role === "assistant" ? normalizeHistoryTextParts(item.text_parts) : [];
     const rowClass = normalizeHistoryRowClass(item.row_class);
+    const shellCommand = normalizeHistoryShellCommand(item);
     if (item.role === "notice" && (images.length || (!rowClass && !parseSessionNotice(item.text)))) continue;
+    if (rowClass === "shell_command" && !shellCommand) continue;
     ids.add(item.id);
     const compaction = normalizeHistoryCompaction(item.compaction, rowClass);
     const mailbox = item.role === "notice" ? normalizeMailboxEvent(item.mailbox) : undefined;
     const promptRequest = item.role === "user" && !rowClass ? normalizePromptRequestBinding(item.prompt_request) : undefined;
-    messages.push({ id: item.id, role: item.role as "user" | "assistant" | "goal" | "notice", text: item.text, ...(rowClass ? { row_class: rowClass } : {}), ...(compaction ? { compaction } : {}), ...(images.length ? { images } : {}), ...(files.length ? { files } : {}), ...(toolParts.length ? { tool_parts: toolParts } : {}), ...(textParts.length ? { text_parts: textParts } : {}),
+    messages.push({ id: item.id, role: item.role as "user" | "assistant" | "goal" | "notice", text: item.text, ...(rowClass ? { row_class: rowClass } : {}), ...(shellCommand ? { shell_command: shellCommand } : {}), ...(compaction ? { compaction } : {}), ...(images.length ? { images } : {}), ...(files.length ? { files } : {}), ...(toolParts.length ? { tool_parts: toolParts } : {}), ...(textParts.length ? { text_parts: textParts } : {}),
       ...(typeof item.timestamp === "string" ? { timestamp: item.timestamp } : {}), ...(mailbox ? { mailbox } : {}), ...(promptRequest ? { prompt_request: promptRequest } : {}) });
   }
   const snapshot: ConversationSnapshot = { messages };

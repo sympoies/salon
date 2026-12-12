@@ -217,9 +217,9 @@ test("image-only history messages retain bounded opaque descriptors", () => {
   ] }), { messages: [{ id: "image-only", role: "user", text: "", images: [{ id }] }] });
 });
 
-// Source: sympoies/nils-cli@f1cacbf8dd5d8e4a1dbe6cdcabdd8d926b6cf6db,
+// Source: sympoies/nils-cli@v1.47.0 (10a56fecd1f3ece3e25ce34cb0976fd834c39262),
 // crates/agent-session/docs/specs/fixtures/history-row-classes-v1.json
-// SHA-256: ddfba0daa882f4b196ed24f6441e45f8f2a31f7e9dc8582191925ad29b583b17
+// SHA-256: 217d0432664caf879f3248d1d3a3acfcd67b2f96c20cca2e8e68ea5c51395ba9
 test("history projection preserves frozen classified rows and ignores unknown classes", () => {
   const fixture = JSON.parse(readFileSync(new URL("../../shared/test/fixtures/history-row-classes-v1.json", import.meta.url), "utf8"));
   const rows = fixture.compactions.flatMap((entry: { expected: unknown }) => Array.isArray(entry.expected) ? entry.expected : [entry.expected]);
@@ -230,6 +230,34 @@ test("history projection preserves frozen classified rows and ignores unknown cl
   const malformed = { id: "invalid", role: "notice", text: "summary", row_class: "compaction", compaction: { summary_truncated: "yes" } };
   assert.deepEqual(projectHistoryMessagesDaemonData({ messages: [...rows, ...notices, unknown, unrelated, malformed] }),
     { messages: [...rows, ...notices, { id: "unknown", role: "user", text: "ordinary" }, { id: "ordinary", role: "user", text: "hello" }, { id: "invalid", role: "notice", text: "summary", row_class: "compaction" }] });
+});
+
+test("history projection keeps frozen shell command rows and drops malformed ones", () => {
+  const fixture = JSON.parse(readFileSync(new URL("../../shared/test/fixtures/history-row-classes-v1.json", import.meta.url), "utf8"));
+  const valid = [
+    ...fixture.valid_rows.filter((row: { row_class?: string }) => row.row_class === "shell_command"),
+    ...fixture.shell_commands.filter((entry: { expected: unknown }) => entry.expected).map((entry: { name: string; expected: object }) => ({ ...entry.expected, id: entry.name })),
+  ];
+  assert.deepEqual(projectHistoryMessagesDaemonData({ messages: valid.map(row => ({ ...row, parts: [] })) }), { messages: valid });
+  const invalid = fixture.invalid_rows.filter((row: { id: string }) => row.id.startsWith("shell-"));
+  const { shell_command: _command, ...onCommand } = invalid.find((row: { id: string }) => row.id === "shell-object-on-command");
+  const { shell_command: _plain, ...unclassified } = invalid.find((row: { id: string }) => row.id === "shell-object-unclassified");
+  assert.deepEqual(projectHistoryMessagesDaemonData({ messages: invalid }), { messages: [onCommand, unclassified] });
+});
+
+test("history projection bounds shell command fields by Unicode scalars", () => {
+  const { limit } = JSON.parse(readFileSync(new URL("../../shared/test/fixtures/history-row-classes-v1.json", import.meta.url), "utf8")).shell_command_bound;
+  const command = "😀".repeat(limit), output = "😀".repeat(limit);
+  const rows = [
+    { id: "input", role: "user", text: command, row_class: "shell_command", shell_command: { phase: "input", command } },
+    { id: "output", role: "user", text: "", row_class: "shell_command", shell_command: { phase: "output", stdout: output, stderr: output, truncated: true } },
+  ];
+  assert.deepEqual(projectHistoryMessagesDaemonData({ messages: rows }), { messages: rows }, "the limit counts scalars, not UTF-16 units");
+  assert.deepEqual(projectHistoryMessagesDaemonData({ messages: [
+    { ...rows[0], text: `${command}a`, shell_command: { phase: "input", command: `${command}a` } },
+    { ...rows[1], shell_command: { ...rows[1]!.shell_command, stdout: `${output}a` } },
+    { ...rows[0], id: "mismatch", text: "other" },
+  ] }), { messages: [] });
 });
 
 test("history projection keeps the allow-listed summary presentation on assistant text parts", () => {

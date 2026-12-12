@@ -1,5 +1,6 @@
 import { parseSessionNotice } from "./parseSessionNotice.ts";
 import { parseRuntimeCommand } from "./runtimeCommand.ts";
+import { normalizeHistoryShellCommand } from "./resources.ts";
 import { unwrapPastedContent } from "./pastedContent.ts";
 import { normalizeSessionModelSettings } from "./sessionModel.ts";
 import { normalizeActivityTurnState } from "./activity.ts";
@@ -343,6 +344,7 @@ function normalizePublicLastPrompt(value: unknown): Record<string, unknown> | un
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const raw = value as Record<string, unknown>;
   if (typeof raw.text !== "string" || raw.row_class === "compaction" || raw.row_class === "notice" || raw.row_class === "runtime_command") return undefined;
+  if (raw.row_class === "shell_command") return publicShellPreview(raw);
   const prompt = unwrapPastedContent(raw.text);
   const notice = parseSessionNotice(prompt);
   const body = notice ? notice.body.split(/\r?\n/, 1)[0]! : prompt;
@@ -357,6 +359,18 @@ function normalizePublicLastPrompt(value: unknown): Record<string, unknown> | un
     ...(typeof raw.truncated === "boolean" ? { truncated: raw.truncated } : {}),
     ...(submittedAt ? { submitted_at: submittedAt } : {}),
   };
+}
+
+/** One-line card preview of a shell-escape row, from its shell_command object; an output row's text is empty. */
+function publicShellPreview(raw: Record<string, unknown>): Record<string, unknown> | undefined {
+  const shell = normalizeHistoryShellCommand(raw);
+  if (!shell) return undefined;
+  const body = (shell.phase === "input" ? shell.command : shell.stdout.trim() ? shell.stdout : shell.stderr).replace(/\s+/g, " ").trim();
+  if (/\p{Cc}/u.test(body)) return undefined;
+  const text = shell.phase === "input" ? `Shell: ${body}` : body ? `Shell output: ${body}` : "Shell output";
+  const submittedAt = publicSessionString(raw.submitted_at, 64);
+  return { text: text.length > MAX_PUBLIC_LAST_PROMPT ? text.slice(0, MAX_PUBLIC_LAST_PROMPT) : text,
+    ...(submittedAt ? { submitted_at: submittedAt } : {}) };
 }
 
 function normalizePublicProviderResume(value: unknown): Record<string, unknown> | null {

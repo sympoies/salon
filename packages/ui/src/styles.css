@@ -480,6 +480,20 @@
   overflow-wrap: anywhere;
 }
 
+.shell-command > pre {
+  margin: 0 var(--space-md) var(--space-xs);
+  max-height: 24em;
+  overflow: auto;
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: var(--text-xs);
+}
+
+.shell-command-input::before { content: "$ "; color: var(--conversation-meta); }
+.shell-command-stderr { color: var(--danger-fg); }
+.shell-command-truncated { margin: 0; font-size: var(--text-2xs); color: var(--conversation-meta); }
+
 .session-notice-body {
   padding-inline: var(--space-md);
   text-align: left;

@@ -457,6 +457,28 @@ export function HistoryConversationView({
     }
   }, [showWorking, conversation.viewportRef]);
   const renderRow = ({ message, tools }: typeof rows[number], index: number, suppressDay = false, suppressAvatar = false) => {
+          const shell = message.row_class === "shell_command" ? message.shell_command : undefined;
+          if (shell) {
+            // A command and the output row right after it are one block.
+            const prior = rows[index - 1]?.message, next = rows[index + 1]?.message;
+            if (shell.phase === "output" && prior?.shell_command?.phase === "input") return null;
+            const output = shell.phase === "output" ? shell : next?.shell_command?.phase === "output" ? next.shell_command : undefined;
+            const date = messageDate(message.timestamp), sentAt = messageTimeLabel(date);
+            const newDay = Boolean(date && date.toDateString() !== messageDate(prior?.timestamp)?.toDateString());
+            return <Fragment key={message.id}>
+              {newDay && date && !suppressDay ? <div className="history-day-separator"><span>{messageDayLabel(date)}</span></div> : null}
+              <article data-history-message-id={message.id} aria-label="Shell command" className="history-message is-notice">
+                <div className="session-notice shell-command">
+                  <h3 className="session-notice-title"><span className="session-notice-label">Shell command</span>
+                    {sentAt ? <time dateTime={message.timestamp}>{sentAt}</time> : null}</h3>
+                  {shell.phase === "input" ? <pre className="shell-command-input"><code>{shell.command}</code></pre> : null}
+                  {output?.stdout ? <pre className="shell-command-stdout">{output.stdout}</pre> : null}
+                  {output?.stderr ? <pre className="shell-command-stderr">{output.stderr}</pre> : null}
+                  {output?.truncated ? <p className="shell-command-truncated">Output truncated</p> : null}
+                </div>
+              </article>
+            </Fragment>;
+          }
           const notice = message.row_class === "notice" || (!message.row_class && message.role === "notice") ? parseSessionNotice(message.text) : null;
           const runtime = message.row_class === "runtime_command"
             ? { title: parseRuntimeCommand(message.text)?.title ?? "Runtime command", text: message.text }

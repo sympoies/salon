@@ -3530,6 +3530,14 @@ test("history messages retain compaction truncation metadata", async () => {
   assert.deepEqual(await listHistoryMessages("fixture", "history"), { ok: true, messages: rows });
 });
 
+test("history messages keep frozen shell command rows, including empty-text output", async () => {
+  const fixture = JSON.parse(await readFile(new URL("../../shared/test/fixtures/history-row-classes-v1.json", import.meta.url), "utf8"));
+  const rows = fixture.valid_rows.filter((row: { row_class?: string }) => row.row_class === "shell_command");
+  const malformed = fixture.invalid_rows.find((row: { id: string }) => row.id === "shell-output-missing-truncated");
+  setFetchMock(async () => jsonResponse({ ok: true, data: { messages: [...rows, malformed] } }));
+  assert.deepEqual(await listHistoryMessages("fixture", "history"), { ok: true, messages: rows });
+});
+
 test("saved draft reads preserve UTF-8 text including a leading BOM and trailing spaces", async () => {
   setFetchMock(async () => new Response(new TextEncoder().encode("\ufeff雪  "), { status: 200 }));
   assert.equal(await fetchSavedDraftText("fixture", "session-1", "draft-1"), "\ufeff雪  ");
