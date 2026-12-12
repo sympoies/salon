@@ -15,6 +15,7 @@ export type DashboardShortcutAction =
   | "shortcut-help"
   | "page-prev"
   | "page-next"
+  | "page-rail-toggle"
   | "session-prev"
   | "session-next"
   | `open-${1 | 2 | 3 | 4 | 6}`;
@@ -74,6 +75,8 @@ export function resolveDashboardShortcutAction(
   // The page keys work from a reply composer too; they type nothing.
   if (!input.shiftKey && input.key === ",") return "page-prev";
   if (!input.shiftKey && input.key === ".") return "page-next";
+  // Toggles the rail for this run only; it types nothing, so it also works from a composer.
+  if (!input.shiftKey && input.key.toLowerCase() === "b") return "page-rail-toggle";
 
   if (input.editableTarget) {
     return null;
