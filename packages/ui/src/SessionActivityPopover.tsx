@@ -10,6 +10,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type FocusEvent,
   type MouseEvent,
 } from "react";
@@ -242,9 +243,37 @@ export function usePreviewPinnedPopover(onOpenChange?: (open: boolean) => void) 
   };
 }
 
+// A dismissal lives only while this session incarnation has a mounted card or index entry.
+const attentionDismissals = new Map<string, { key: string | null; listeners: Set<() => void> }>();
+
+function useAttentionDismissal(session: DashboardSession) {
+  const identity = JSON.stringify([sessionKey(session), session.session_incarnation]);
+  const subscribe = useCallback((listener: () => void) => {
+    let entry = attentionDismissals.get(identity);
+    if (!entry) {
+      entry = { key: null, listeners: new Set() };
+      attentionDismissals.set(identity, entry);
+    }
+    entry.listeners.add(listener);
+    return () => {
+      entry.listeners.delete(listener);
+      if (!entry.listeners.size) attentionDismissals.delete(identity);
+    };
+  }, [identity]);
+  const dismissedAttentionKey = useSyncExternalStore(subscribe, () => attentionDismissals.get(identity)?.key ?? null, () => null);
+  function dismissAttention(key: string | undefined) {
+    const entry = attentionDismissals.get(identity);
+    if (!entry || !key) return;
+    entry.key = key;
+    for (const listener of entry.listeners) listener();
+  }
+  return { dismissedAttentionKey, dismissAttention };
+}
+
 function useActivityPill(input: SelectSessionActivityInput) {
   const { session, machineReachable, nowMs: effectiveNowMs } = input;
-  const effective = selectSessionActivity(input);
+  const { dismissedAttentionKey, dismissAttention } = useAttentionDismissal(session);
+  const effective = selectSessionActivity({ ...input, dismissedAttentionKey });
   const promptFailure = usePromptDeliveryFailure(session);
   const presentation = cardActivityPresentation(effective, session, machineReachable, promptFailure);
   const statusClass = (presentation.state === "working" || presentation.state === "waiting")
@@ -267,7 +296,7 @@ function useActivityPill(input: SelectSessionActivityInput) {
       )}
     </span>
   </>;
-  return { effective, statusDescription, className, contents };
+  return { effective, statusDescription, className, contents, dismissAttention };
 }
 
 // The enclosing page button owns all interaction. Only the indicator subscribes to the shared clock.
@@ -295,7 +324,6 @@ export function SessionActivityPopover({
   activityDeliveryState,
   onOpenChange,
 }: SessionActivityPopoverProps) {
-  const [dismissedAttentionKey, setDismissedAttentionKey] = useState<string | null>(null);
   const acknowledgementSessionKey = sessionKey(session);
   const completionKey = completionAcknowledgementKey(session);
   const [acknowledgedCompletionKey, setAcknowledgedCompletionKey] = useState<string | null>(
@@ -334,7 +362,7 @@ export function SessionActivityPopover({
       setAcknowledgedCompletionKey(completionKey);
     }
   }, [acknowledgementSessionKey, completionKey, focused]);
-  const { effective, statusDescription, className, contents } = useActivityPill({
+  const { effective, statusDescription, className, contents, dismissAttention } = useActivityPill({
     session,
     machineReachable,
     focused,
@@ -342,7 +370,6 @@ export function SessionActivityPopover({
     nowMs: effectiveNowMs,
     monotonicNowMs,
     activityDeliveryState,
-    dismissedAttentionKey,
     acknowledgedCompletionKey,
   });
 
@@ -404,7 +431,7 @@ export function SessionActivityPopover({
           </span>
           {effective.attentionText ? <span className="session-activity-attention">
             <span>{effective.attentionText}</span>
-            <IconButton preset="compact" type="button" className="session-activity-attention-dismiss" aria-label="Dismiss the input-requested notice" onClick={event=>{event.stopPropagation();setDismissedAttentionKey(effective.attentionDismissKey ?? null)}}><CloseIcon /></IconButton>
+            <IconButton preset="compact" type="button" className="session-activity-attention-dismiss" aria-label="Dismiss the input-requested notice" onClick={event=>{event.stopPropagation();dismissAttention(effective.attentionDismissKey)}}><CloseIcon /></IconButton>
           </span> : null}
           {details.map((group) => (
             <span className="session-activity-group" key={group.title}>
