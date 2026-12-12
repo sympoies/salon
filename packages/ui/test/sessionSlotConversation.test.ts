@@ -70,16 +70,15 @@ test("keyboard-selected tiles keep the same blue focus outline in Terminal and C
   assert.match(styles, /\.terminal-slot\.is-cmd-focus-target::after,\s*\.session-workspace\.desktop \.terminal-slot\.is-grid-focus::after\s*\{[^}]*border:\s*1px solid var\(--accent\)/);
 });
 
-test("Terminal default and phone or focused sessions keep their terminal view", async () => {
+test("Terminal default and phone sessions keep their terminal view", async () => {
   const SessionSlot = await loadSessionSlot();
   const session = makeSession();
   for (const overrides of [
     {},
     { viewport: { mobile: true } },
-    { focused: true, focusedKey: "summit/hs-1" },
   ]) {
     const props = makeSessionSlotProps({ session, options: [session], ...overrides });
-    const html = renderComponent(SessionSlot, overrides.focused || overrides.viewport
+    const html = renderComponent(SessionSlot, "viewport" in overrides
       ? { ...props, view: { ...props.view, sessionListDisplay: "conversation" as const } }
       : props);
     assert.match(html, /terminal-pane-mock/);
@@ -125,7 +124,7 @@ test("the session title menu has no Empty slot item on desktop or mobile", async
   }
 });
 
-test("choosing Conversation closes the menu and opens that session's conversation", async () => {
+test("choosing Conversation closes the menu and passes that session to the callback", async () => {
   const SessionSlot = await loadSessionSlot();
   const session = makeSession();
   const window = new Window({ url: "http://localhost" });
@@ -173,12 +172,31 @@ test("choosing Conversation closes the menu and opens that session's conversatio
       item.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }));
     });
     assert.deepEqual(opened, [session]);
-    assert.ok(menuKeys.includes(null), "the menu closes before the panel opens");
+    assert.ok(menuKeys.includes(null), "the menu closes before the callback runs");
   } finally {
     await act(async () => root.unmount());
     Object.assign(globalThis, previous);
     window.close();
   }
+});
+
+test("a desktop tile menu marks the current display as the checked radio item and phone keeps plain items", async () => {
+  const SessionSlot = await loadSessionSlot();
+  const session = makeSession();
+  const items = (html: string) => [...html.matchAll(/<button[^>]*role="(menuitemradio|menuitem)"[^>]*>(?:(?!<\/button>).)*?<span class="slot-menu-label">(Conversation|Terminal)<\/span>/g)]
+    .map((match) => [match[2], match[1], /aria-checked="(true|false)"/.exec(match[0])?.[1] ?? null]);
+  for (const [display, expected] of [
+    ["terminal", [["Conversation", "menuitemradio", "false"], ["Terminal", "menuitemradio", "true"]]],
+    ["conversation", [["Conversation", "menuitemradio", "true"], ["Terminal", "menuitemradio", "false"]]],
+  ] as const) {
+    const props = makeSessionSlotProps({ session, options: [session], openSlotMenuKey: "slot-0", onConversation: () => {}, onTerminal: () => {} });
+    const html = renderComponent(SessionSlot, { ...props, view: { ...props.view, sessionListDisplay: display } });
+    assert.deepEqual(items(html), expected);
+  }
+  const phone = makeSessionSlotProps({ session, options: [session], openSlotMenuKey: "slot-0", viewport: { mobile: true }, onConversation: () => {} });
+  const phoneHtml = renderComponent(SessionSlot, phone);
+  assert.deepEqual(items(phoneHtml), [["Conversation", "menuitem", null]]);
+  assert.doesNotMatch(phoneHtml, /aria-checked/);
 });
 
 test("#921 a stopped Conversation tile offers Recover through the slot's resume", async () => {
@@ -198,8 +216,7 @@ test("#921 the phone pane and the Dashboard conversation panel get the same Reco
   const slot = uiSource("SessionSlot.tsx");
   assert.match(slot, /const conversationRecovery = s \? \{ onRecover: \(\) => void onResume\(s\), pending: resumingKey === sessionKey\(s\) \|\| repairingSessions \}/);
   assert.match(slot, /<PhoneConversationPane[^>]*recovery=\{conversationRecovery\}/);
-  const dashboard = uiSource("Dashboard.tsx");
-  assert.match(dashboard, /<LiveConversationPanel[\s\S]*?recovery=\{\{ onRecover: \(\) => void onResume\(conversationSession\),\s*pending: resumingKey === sessionKey\(conversationSession\) \|\| repairingSessions \}\}/);
+  assert.doesNotMatch(uiSource("Dashboard.tsx"), /LiveConversationPanel/);
 });
 
 test("#921 the phone pane and the mobile conversation panel pass their terminal switch to Possibly stuck", () => {

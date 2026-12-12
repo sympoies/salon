@@ -352,7 +352,6 @@ interface SessionSlotView {
   readonly machineColors: MachineColorMap;
   readonly focused: boolean;
   readonly sessionListDisplay?: SessionListDisplay;
-  readonly conversationActive?: boolean;
   readonly contentVisible?: boolean;
   readonly contentActive?: boolean;
   /** A focused phone session shows its Conversation instead of the terminal. */
@@ -434,9 +433,9 @@ interface SessionSlotActions {
   readonly beginTitleEdit: (session: Session) => void;
   readonly saveTitleEdit: (session: Session, nextTitle: string | null) => Promise<void>;
   readonly cancelTitleEdit: () => void;
-  /** Open the full conversation panel for this session. */
+  /** Show this session's conversation: in place on desktop, the phone Conversation mode on a phone. */
   readonly onConversation?: (session: Session) => void;
-  /** Return a phone Conversation to the session's terminal. */
+  /** Show this session's terminal: in place on desktop, back from the phone Conversation on a phone. */
   readonly onTerminal?: (session: Session) => void;
   readonly onConversationBusyChange?: (busy: boolean) => void;
   /** Follow this session's lineage marker. */
@@ -482,7 +481,6 @@ export function SessionSlot({
     machineColors,
     focused,
     sessionListDisplay = "terminal",
-    conversationActive = true,
     contentVisible = true,
     contentActive = true,
     phoneConversation = false,
@@ -572,7 +570,7 @@ export function SessionSlot({
   const mobileFocused = Boolean(s && focused && viewport.mobile);
   const showPhoneConversation = mobileFocused && phoneConversation;
   const conversationRefreshRef = useRef<(() => void) | null>(null);
-  const conversationTile = !viewport.mobile && !focused && sessionListDisplay === "conversation";
+  const conversationTile = !viewport.mobile && sessionListDisplay === "conversation";
   // A running focused session swipes via the terminal touch bridge (TerminalPane's
   // onSessionSwipe). A non-running session renders slot-session-state with no
   // terminal, so it carries its own swipe handlers to keep the same left/right
@@ -703,7 +701,8 @@ export function SessionSlot({
           onOpenChange={(next) => setOpenSlotMenuKey(next ? slotMenuKey : null)}
           beginTitleEdit={beginTitleEdit} onAccount={onAccount}
           onConversation={showPhoneConversation ? undefined : onConversation}
-          onTerminal={showPhoneConversation ? onTerminal : undefined}
+          onTerminal={showPhoneConversation || !viewport.mobile ? onTerminal : undefined}
+          currentDisplay={viewport.mobile ? undefined : sessionListDisplay}
           // A session's menu navigates in the shared sort order and never
           // reassigns a slot or the ranking; Move here is the explicit swap
           // (#870).
@@ -882,8 +881,7 @@ export function SessionSlot({
         event.preventDefault();
         setOpenSlotMenuKey(null);
         rememberSessionInteraction(slot);
-        if (conversationTile) onConversation?.(s);
-        else setFocusedKey((current) => (current === slot ? null : current === null ? slot : current));
+        setFocusedKey((current) => (current === slot ? null : current === null ? slot : current));
       }}
       onDragOver={(event) => handleSlotDragOver(event, index)}
       onDrop={(event) => handleSlotDrop(event, index)}
@@ -1012,7 +1010,7 @@ export function SessionSlot({
             onBusyChange={onConversationBusyChange} refreshRef={conversationRefreshRef} commandBarOpen={commandBarOpen} />
         ) : conversationTile ? (
           <SessionConversationPane key={`${sessionKey(s)}:${s.provider_resume?.session_id ?? ""}`}
-            session={s} machineReachable={machineReachable} active={contentActive && conversationActive} replyDrafts={conversationReplyDrafts}
+            session={s} machineReachable={machineReachable} active={contentActive} replyDrafts={conversationReplyDrafts}
             recovery={conversationRecovery} commandBarOpen={commandBarOpen} />
         ) : s.status === "running" && !readOnly ? (
           <>

@@ -164,6 +164,7 @@ export function makeSessionSlotProps(overrides: Partial<SessionSlotFixtureProps>
       saveTitleEdit: props.saveTitleEdit,
       cancelTitleEdit: props.cancelTitleEdit,
       onConversation: props.onConversation,
+      onTerminal: props.onTerminal,
     },
     terminal: {
       terminalLayoutKey: props.terminalLayoutKey,

@@ -13,6 +13,7 @@ import { loadAndroidLayout, saveAndroidLayout, type AndroidLayout } from "./andr
 import { loadPhoneFocusCounts, savePhoneFocusCounts } from "./phoneFocusCounts.ts";
 import { loadCardPreview, saveCardPreview, type CardPreview } from "./cardPreview.ts";
 import { loadSessionListDisplay, saveSessionListDisplay, type SessionListDisplay } from "./sessionListDisplay.ts";
+import { clearSessionTileDisplay, loadSessionTileDisplays, saveSessionTileDisplay, type SessionTileDisplays } from "./sessionTileDisplay.ts";
 import { Dashboard } from "./Dashboard.tsx";
 import { DebugPanel } from "./DebugPanel.tsx";
 import { UsagePanel } from "./UsagePanel.tsx";
@@ -161,6 +162,7 @@ export default function App() {
   const [phoneFocusCounts, setPhoneFocusCounts] = useState(() => loadPhoneFocusCounts());
   const [cardPreview, setCardPreview] = useState<CardPreview>(() => loadCardPreview());
   const [sessionListDisplay, setSessionListDisplay] = useState<SessionListDisplay>(() => loadSessionListDisplay());
+  const [sessionTileDisplays, setSessionTileDisplays] = useState<SessionTileDisplays>(() => loadSessionTileDisplays());
   const [androidLayout, setAndroidLayout] = useState<AndroidLayout>(() => loadAndroidLayout());
   const [terminalRenderMode, setTerminalRenderMode] = useState<TerminalRenderMode>(() => loadTerminalRenderMode());
   const [terminalSelectedPaneRealtime, setTerminalSelectedPaneRealtime] = useState(
@@ -224,6 +226,10 @@ export default function App() {
   }, []);
   const updateSessionListDisplay = useCallback((display: SessionListDisplay) => {
     if (saveSessionListDisplay(display)) setSessionListDisplay(display);
+  }, []);
+  const updateSessionTileDisplay = useCallback((key: string, display: SessionListDisplay | null) => {
+    const next = display === null ? clearSessionTileDisplay(key) : saveSessionTileDisplay(key, display);
+    if (next) setSessionTileDisplays(next);
   }, []);
   const updateTerminalSelectedPaneRealtime = useCallback((enabled: boolean) => {
     if (saveTerminalSelectedPaneRealtime(enabled)) {
@@ -293,6 +299,7 @@ export default function App() {
       setDefaultAutoResume(loadDefaultAutoResume());
       setAttentionAlerts(loadAttentionAlerts());
       setSessionListDisplay(loadSessionListDisplay());
+      setSessionTileDisplays(loadSessionTileDisplays());
       setCardPreview(loadCardPreview());
       setPhoneSessionOpen(loadPhoneSessionOpen());
       setPhoneFocusCounts(loadPhoneFocusCounts());
@@ -417,6 +424,8 @@ export default function App() {
         machineColors={machineColors}
         defaultAutoResume={defaultAutoResume}
         attentionAlerts={attentionAlerts}
+        sessionTileDisplays={sessionTileDisplays}
+        onSessionTileDisplayChange={updateSessionTileDisplay}
         phoneSessionOpen={phoneSessionOpen}
         phoneFocusCounts={phoneFocusCounts}
         sessionListDisplay={sessionListDisplay}

@@ -103,6 +103,7 @@ import { SessionSlot } from "./SessionSlot.tsx";
 import type { CardPreview } from "./cardPreview.ts";
 import type { AndroidLayout } from "./androidLayout.ts";
 import type { SessionListDisplay } from "./sessionListDisplay.ts";
+import type { SessionTileDisplays } from "./sessionTileDisplay.ts";
 import { SessionListNavigator } from "./SessionListNavigator.tsx";
 import { SessionPageIndex, SessionPageRailFrame } from "./SessionPageIndex.tsx";
 import { useShowPageRail } from "./pageRailPreference.ts";
@@ -181,7 +182,6 @@ import { MachineFilter } from "./MachineFilter.tsx";
 import { isReadOnlySession } from "./readOnlySession.ts";
 import { HeaderMenu } from "./HeaderMenu.tsx";
 import { HistoryPanel } from "./HistoryPanel.tsx";
-import { LiveConversationPanel } from "./LiveConversationPanel.tsx";
 import { useConversationOutboxDelivery } from "./conversationOutbox.ts";
 import type { ConversationReplyDrafts } from "./ConversationComposer.tsx";
 import { projectFocusedGridSlots } from "./focusedGridProjection.ts";
@@ -554,6 +554,10 @@ export interface DashboardProps {
   /** Phones show the single-session count row unless this device hid it (#938). */
   readonly phoneFocusCounts?: boolean;
   readonly sessionListDisplay?: SessionListDisplay;
+  /** Per-session desktop tile display choices on this device; a tile without one follows `sessionListDisplay`. */
+  readonly sessionTileDisplays?: SessionTileDisplays;
+  /** Stores a tile's own display, or clears it with `null` so the tile follows `sessionListDisplay` again. */
+  readonly onSessionTileDisplayChange?: (key: string, display: SessionListDisplay | null) => void;
   /** The Android app's per-device Session layout from Settings (#238); the phone list by default. */
   readonly androidLayout?: AndroidLayout;
   readonly cardPreview?: CardPreview;
@@ -567,6 +571,7 @@ export interface DashboardProps {
   readonly onShell?: () => void;
 }
 
+const NO_TILE_DISPLAYS: SessionTileDisplays = new Map();
 const DEFAULT_OPERATOR_CAPABILITIES = {
   debug: true,
   usage: true,
@@ -587,6 +592,8 @@ export function Dashboard({
   phoneSessionOpen = "conversation",
   phoneFocusCounts = true,
   sessionListDisplay = "terminal",
+  sessionTileDisplays = NO_TILE_DISPLAYS,
+  onSessionTileDisplayChange,
   androidLayout = "mobile",
   cardPreview = "latest-message",
   operatorCapabilities = DEFAULT_OPERATOR_CAPABILITIES,
@@ -641,16 +648,6 @@ export function Dashboard({
   const { notice: statusNotice, dismiss: dismissStatusNotice } = useStatusNotice(error, undefined, { loaded: sessionsLoaded, machines });
   const [showCreate, setShowCreate] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
-  const [conversationKey, setConversationKey] = useState<string | null>(null);
-  // The docked panel follows the user's selection until pinned. Pinning is not
-  // persisted: each opening starts unpinned.
-  const [conversationPinned, setConversationPinned] = useState(false);
-  const [conversationFollowKey, setConversationFollowKey] = useState<string | null>(null);
-  const userSelectedKeyRef = useRef<string | null>(null);
-  const noteUserSelection = useCallback((key: string) => {
-    userSelectedKeyRef.current = key;
-    setConversationFollowKey(key);
-  }, []);
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState<string | undefined>(undefined);
   const [unsubmittedCreatePrompts, setUnsubmittedCreatePrompts] = useState<readonly CreatedPromptRecovery[]>([]);
@@ -672,13 +669,13 @@ export function Dashboard({
   }, [androidDesktop]);
   // The list screen uses the desktop grid; an opened session is the phone view.
   useEffect(() => {
-    const onList = androidDesktop && focusedKey === null && conversationKey === null;
+    const onList = androidDesktop && focusedKey === null;
     setAndroidTileGridState(onList);
     // Lets the phone-width header keep its layout trigger on the Android Desktop list.
     if (onList) document.documentElement.dataset.androidDesktop = "true";
     else delete document.documentElement.dataset.androidDesktop;
     return () => { delete document.documentElement.dataset.androidDesktop; };
-  }, [androidDesktop, focusedKey, conversationKey]);
+  }, [androidDesktop, focusedKey]);
   const pollingMachinesKey = permittedMachines.join("\0");
   const pollingMachines = useMemo(() => pollingMachinesKey ? pollingMachinesKey.split("\0") : [], [pollingMachinesKey]);
   // Keep all permitted hosts available for creation and host-specific pages;
@@ -808,10 +805,9 @@ export function Dashboard({
   }, []);
 
   const requestPromptTargetFocus = useCallback((key: string) => {
-    noteUserSelection(key);
     nextTerminalFocusRequestTokenRef.current += 1;
     setTerminalFocusRequest({ key, token: nextTerminalFocusRequestTokenRef.current });
-  }, [noteUserSelection]);
+  }, []);
 
   const leaveFocusedSession = useCallback(() => {
     cancelPendingCreatedFocus();
@@ -880,12 +876,11 @@ export function Dashboard({
   }, [closeOpenSlotMenus]);
 
   const rememberSessionInteraction = useCallback((key: string) => {
-    noteUserSelection(key);
     const pendingCreatedKey = pendingCreatedFocusKeyRef.current;
     if (pendingCreatedKey && pendingCreatedKey !== key) {
       cancelPendingCreatedFocus();
     }
-  }, [cancelPendingCreatedFocus, noteUserSelection]);
+  }, [cancelPendingCreatedFocus]);
 
   const setFocusedKeyFromUser = useCallback<Dispatch<SetStateAction<string | null>>>((next) => {
     cancelPendingCreatedFocus();
@@ -1052,8 +1047,15 @@ export function Dashboard({
       ? autoDesktopMode
       : layoutMode;
 
-  // The Android app's tiles are conversation tiles, whatever the list preference.
-  const tileListDisplay: SessionListDisplay = androidTileGrid ? "conversation" : sessionListDisplay;
+  // A desktop tile shows its own choice, else the Settings default. A focused
+  // tile without a choice stays a terminal, and the Android app's tiles are
+  // conversation tiles whatever the preference.
+  // A read-only session has no terminal, so it is always a conversation.
+  const tileDisplay = useCallback((session: Session, focused: boolean): SessionListDisplay => (
+    androidTileGrid || isReadOnlySession(session)
+      ? "conversation"
+      : sessionTileDisplays.get(sessionKey(session)) ?? (focused ? "terminal" : sessionListDisplay)
+  ), [androidTileGrid, sessionListDisplay, sessionTileDisplays]);
 
   const sessionsByKey = useMemo(() => {
     return new Map(visible.map((s) => [sessionKey(s), s] as const));
@@ -1068,41 +1070,6 @@ export function Dashboard({
     }
   }, [liveSessionKeys]);
 
-  // Looked up in the full list so a view filter never closes an open panel;
-  // the panel follows the live record for turn-completion refreshes.
-  const conversationSession = conversationKey
-    ? sessions.find((candidate) => sessionKey(candidate) === conversationKey)
-    : undefined;
-  const closeConversation = useCallback(() => {
-    if (conversationBusy) return false;
-    setConversationKey(null);
-  }, [conversationBusy]);
-  // An unpinned panel moves to the latest user selection that has a
-  // conversation view, waiting out a reply in flight; any other selection
-  // leaves it on its session. Only the docked panel follows.
-  useEffect(() => {
-    if (conversationFollowKey === null) return;
-    if (conversationPinned || conversationKey === null || viewport.width < 1100) {
-      setConversationFollowKey(null);
-      return;
-    }
-    if (conversationBusy) return;
-    setConversationFollowKey(null);
-    const target = sessions.find((candidate) => sessionKey(candidate) === conversationFollowKey);
-    if (target && conversationFollowKey !== conversationKey && historyMachineNames.has(target.machine)) {
-      setConversationKey(conversationFollowKey);
-    }
-  }, [conversationBusy, conversationFollowKey, conversationKey, conversationPinned, historyMachineNames, sessions, viewport.width]);
-  const toggleConversationPin = useCallback(() => {
-    setConversationPinned((pinned) => !pinned);
-    // Pinning drops any selection still waiting; unpinning applies the current one.
-    setConversationFollowKey(conversationPinned ? userSelectedKeyRef.current : null);
-  }, [conversationPinned]);
-  // A session that leaves the list takes its panel with it, so a later session
-  // under the same key never reopens a panel the user did not ask for.
-  useEffect(() => {
-    if (conversationKey !== null && conversationSession === undefined) setConversationKey(null);
-  }, [conversationKey, conversationSession]);
   // A phone shows Conversation as a mode of the focused session screen, so it
   // keeps the session header, and swiping or choosing another session keeps the
   // mode (#892). Leaving the session resets it; the list
@@ -1114,46 +1081,41 @@ export function Dashboard({
   const openConversation = useCallback((session: Session) => {
     // A reply in flight keeps its session and composer on screen.
     if (conversationBusy) return;
-    if (viewport.mobile) {
-      setPhoneConversationMode(true);
-      enterSession(sessionKey(session), session.machine);
-      return;
-    }
-    setConversationKey(sessionKey(session));
-    setConversationPinned(false);
-    setConversationFollowKey(null);
-  }, [conversationBusy, enterSession, viewport.mobile]);
-  // Crossing the phone tier keeps an open conversation: the wide panel becomes
-  // the focused session's Conversation mode, and back. The tier itself is held
-  // while a reply is in flight (see `viewport`), so the transfer waits for it.
-  const wasMobileRef = useRef(viewport.mobile);
+    setPhoneConversationMode(true);
+    enterSession(sessionKey(session), session.machine);
+  }, [conversationBusy, enterSession]);
+  // The phone's Conversation mode does not carry over to the desktop tiers.
   useEffect(() => {
-    if (wasMobileRef.current === viewport.mobile) return;
-    wasMobileRef.current = viewport.mobile;
-    if (viewport.mobile) {
-      if (conversationSession === undefined) return;
-      setConversationKey(null);
-      setPhoneConversationMode(true);
-      enterSession(sessionKey(conversationSession), conversationSession.machine);
-    } else if (phoneConversationMode && focusedKey !== null) {
-      setPhoneConversationMode(false);
-      setConversationKey(focusedKey);
-      setConversationPinned(false);
-      setConversationFollowKey(null);
-    }
-  }, [conversationSession, enterSession, focusedKey, phoneConversationMode, viewport.mobile]);
+    if (!viewport.mobile) setPhoneConversationMode(false);
+  }, [viewport.mobile]);
+  // A touch-primary wide grid has no session list: its "Open session as
+  // Conversation" preference focuses the session and shows that tile's
+  // conversation in place.
+  const chooseTileConversation = useCallback((session: Session) => {
+    onSessionTileDisplayChange?.(sessionKey(session), "conversation");
+  }, [onSessionTileDisplayChange]);
+  const chooseTileTerminal = useCallback((session: Session) => {
+    onSessionTileDisplayChange?.(sessionKey(session), "terminal");
+  }, [onSessionTileDisplayChange]);
+  // A touch-primary wide grid has no session list: its "Open session as
+  // Conversation" preference focuses the session and shows that tile's
+  // conversation in place. The Android app's tile list opens the phone view.
+  const openTileConversation = useCallback((session: Session) => {
+    const key = sessionKey(session);
+    if (androidTileGrid) setPhoneConversationMode(true);
+    else onSessionTileDisplayChange?.(key, "conversation");
+    enterSession(key, session.machine);
+  }, [androidTileGrid, enterSession, onSessionTileDisplayChange]);
   const [phoneConversationNotice, setPhoneConversationNotice] = useState<string>();
-  // A wide grid has no session list: a touch-primary device selects a session
-  // with its card, and that opens the conversation like the phone list does.
   const setSlotFocusedKey = useCallback<Dispatch<SetStateAction<string | null>>>((next) => {
     const key = typeof next === "function" ? next(focusedKey) : next;
     const session = key !== null && key !== focusedKey ? sessionsByKey.get(key) : undefined;
     if (session && !viewport.mobile && viewport.touchPrimary && phoneSessionOpen === "conversation" && historyMachineNames.has(session.machine)) {
-      openConversation(session);
+      openTileConversation(session);
       return;
     }
     setFocusedKeyFromUser(next);
-  }, [focusedKey, historyMachineNames, openConversation, phoneSessionOpen, sessionsByKey, setFocusedKeyFromUser, viewport.mobile, viewport.touchPrimary]);
+  }, [focusedKey, historyMachineNames, openTileConversation, phoneSessionOpen, sessionsByKey, setFocusedKeyFromUser, viewport.mobile, viewport.touchPrimary]);
   // Hook notices have higher severity than the phone history fallback (info).
   const visibleStatusNotice = statusNotice ?? resultNotice ?? (viewport.mobile && phoneConversationNotice
     ? { kind: "info" as const, message: phoneConversationNotice } : null);
@@ -1163,7 +1125,6 @@ export function Dashboard({
     onDismiss={statusNotice ? dismissStatusNotice : resultNotice ? dismissResults : () => setPhoneConversationNotice(undefined)} surface="dashboard" inline={!repositoryNotice} /> : null;
   const openPhoneTerminal = useCallback((session: Session, unavailable = false) => {
     if (conversationBusy) return;
-    setConversationKey(null);
     setPhoneConversationMode(false);
     setPhoneConversationNotice(unavailable ? "Conversation history is unavailable for this session. Opened terminal." : undefined);
     enterSession(sessionKey(session), session.machine);
@@ -1176,17 +1137,16 @@ export function Dashboard({
     const hasHistory = historyMachineNames.has(session.machine);
     if (!hasHistory && !terminalFallback) return false;
     setPhoneConversationNotice(undefined);
-    if (hasHistory) openConversation(session);
+    if (hasHistory) (viewport.mobile ? openConversation : openTileConversation)(session);
     else openPhoneTerminal(session, viewport.mobile);
     return true;
-  }, [historyMachineNames, openConversation, openPhoneTerminal, phoneSessionOpen, viewport.mobile, viewport.touchPrimary]);
+  }, [historyMachineNames, openConversation, openPhoneTerminal, openTileConversation, phoneSessionOpen, viewport.mobile, viewport.touchPrimary]);
   const openByPhonePreferenceRef = useRef(openByPhonePreference);
   openByPhonePreferenceRef.current = openByPhonePreference;
   // Sending or dictating a phone reply keeps its session on screen, as the
   // Conversation modal did while busy.
   const phoneConversationLocked = viewport.mobile && phoneConversationMode && conversationBusy;
   phoneConversationLockedRef.current = phoneConversationLocked;
-  useAndroidBackEntry("session-conversation-dock", active && conversationSession !== undefined && viewport.width >= 1100, closeConversation);
 
   const rememberTerminalStatus = useCallback((key: string, status: TerminalConnectionStatus) => {
     setTerminalStatusByKey((prev) => {
@@ -2633,14 +2593,13 @@ export function Dashboard({
       if (session) openPhoneTerminal(session);
       return;
     }
-    if (conversationSession !== undefined) {
-      closeConversation();
-      return;
-    }
     const key = sessionShortcutTarget();
     const session = key ? sessionsByKey.get(key) : undefined;
-    if (session && historyMachineNames.has(session.machine)) openConversation(session);
-  }, [closeConversation, conversationSession, focusedKey, historyMachineNames, openConversation, openPhoneTerminal, phoneConversationMode, sessionShortcutTarget, sessionsByKey, viewport.mobile]);
+    if (!key || !session) return;
+    if (isReadOnlySession(session)) return;
+    if (tileDisplay(session, key === focusedKey) === "conversation") chooseTileTerminal(session);
+    else if (historyMachineNames.has(session.machine)) chooseTileConversation(session);
+  }, [chooseTileConversation, chooseTileTerminal, focusedKey, historyMachineNames, openPhoneTerminal, phoneConversationMode, sessionShortcutTarget, sessionsByKey, tileDisplay, viewport.mobile]);
 
   // In the overview, walk only the rendered page and keep the grid open.
   // Fullscreen navigation keeps the complete shortcut ordering.
@@ -2827,8 +2786,6 @@ export function Dashboard({
   }, [focusedKey, overviewPage.sessionKeys, promptTargetKey]);
   const terminalDisplay = resolveDashboardTerminalDisplay({ focusedKey });
   const visibleDocument = useSyncExternalStore(subscribeDocumentVisibility, documentIsVisible, documentIsVisible);
-  // The native picker can hide the document while its file input is awaiting a result.
-  const paneContentVisible = active && !showHistory && !showCreate;
   const hiddenFocusedSlot = focusedKey && !focusedGridSlots.includes(focusedKey) ? focusedKey : null;
   const overviewDesktopSlots: SlotKey[] = [
     ...overviewPage.sessionKeys,
@@ -2917,7 +2874,7 @@ export function Dashboard({
     <SessionRefreshContext.Provider value={sessionRefreshControl}>
     <DashboardUsageProvider enabled={operatorCapabilities.usage}>
       <div
-        className={`dash workspace-shell ${active ? "" : "is-backgrounded"} ${conversationSession && viewport.width >= 1100 ? "has-conversation-dock" : ""}`}
+        className={`dash workspace-shell ${active ? "" : "is-backgrounded"}`}
         aria-hidden={!active ? "true" : undefined}
         inert={!active ? true : undefined}
       >
@@ -3216,6 +3173,7 @@ export function Dashboard({
               : focusedKey === null
                 ? new Set(overviewPage.sessionKeys)
                 : new Set(slots.filter((key, i): key is string => i !== slotAssignmentIndex && key !== null));
+            const slotDisplay = s ? tileDisplay(s, focused) : sessionListDisplay;
             const options = (focusedKey === null ? overviewFilteredSessions : visible).filter((candidate) => {
               const key = sessionKey(candidate);
               return key === slot || !usedElsewhere.has(key);
@@ -3234,10 +3192,9 @@ export function Dashboard({
                   options,
                   machineColors,
                   focused,
-                  sessionListDisplay: tileListDisplay,
-                  conversationActive: conversationKey === null,
+                  sessionListDisplay: slotDisplay,
                   contentActive: visibleDocument,
-                  contentVisible: !showHistory && !showCreate && (!focusedKey || focused) && (!conversationKey || viewport.width >= 1100),
+                  contentVisible: !showHistory && !showCreate && (!focusedKey || focused),
                   phoneConversation: Boolean(focused && viewport.mobile && phoneConversationMode && s
                     && historyMachineNames.has(s.machine)),
                   conversationReplyDrafts: conversationReplyDrafts.current,
@@ -3294,9 +3251,9 @@ export function Dashboard({
                   beginTitleEdit,
                   saveTitleEdit,
                   cancelTitleEdit,
-                  onConversation: s && (historyMachineNames.has(s.machine) || (!viewport.mobile && tileListDisplay === "conversation"))
-                    ? openConversation : undefined,
-                  onTerminal: openPhoneTerminal,
+                  onConversation: viewport.mobile ? s && historyMachineNames.has(s.machine) ? openConversation : undefined
+                    : s && !androidTileGrid && (historyMachineNames.has(s.machine) || slotDisplay === "conversation") ? chooseTileConversation : undefined,
+                  onTerminal: viewport.mobile ? openPhoneTerminal : androidTileGrid ? undefined : chooseTileTerminal,
                   onConversationBusyChange: setConversationBusy,
                   onLineageMarker: (session, navigation) => { if (!phoneConversationLocked) followLineageMarker(session, navigation); },
                 }}
@@ -3391,25 +3348,6 @@ export function Dashboard({
           liveSessions={sessions}
           onClose={() => setShowHistory(false)}
           onResumed={focusResumedSession}
-        />
-      ) : null}
-
-      {conversationSession ? (
-        <LiveConversationPanel
-          key={conversationKey}
-          session={conversationSession}
-          active={paneContentVisible && visibleDocument}
-          docked={viewport.width >= 1100}
-          showComposer={viewport.mobile}
-          onTerminal={viewport.mobile && !isReadOnlySession(conversationSession) ? () => openPhoneTerminal(conversationSession) : undefined}
-          replyDrafts={conversationReplyDrafts.current}
-          recovery={{ onRecover: () => void onResume(conversationSession),
-            pending: resumingKey === sessionKey(conversationSession) || repairingSessions }}
-          machineReachable={reachableMachineNames.has(conversationSession.machine)}
-          onBusyChange={setConversationBusy}
-          onClose={closeConversation}
-          pinned={conversationPinned}
-          onTogglePin={viewport.width >= 1100 ? toggleConversationPin : undefined}
         />
       ) : null}
 

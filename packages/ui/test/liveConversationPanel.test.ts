@@ -617,15 +617,6 @@ test("the live panel is a drawer on desktop and full screen on mobile", () => {
   );
 });
 
-test("Dashboard opens the live panel from the session menu and closes it with Android back", () => {
-  const dashboard = uiSource("Dashboard.tsx");
-  assert.match(dashboard, /useAndroidBackEntry\("session-conversation-dock", active && conversationSession !== undefined && viewport.width >= 1100/);
-  assert.match(uiSource("LiveConversationPanel.tsx"), /androidBackEntry="session-conversation"/);
-  assert.match(dashboard, /<LiveConversationPanel[\s\S]*?session=\{conversationSession\}/);
-  assert.match(dashboard, /onConversation: s && \(historyMachineNames\.has\(s\.machine\) \|\| \(!viewport\.mobile && tileListDisplay === "conversation"\)\)/);
-  assert.match(dashboard, /\? openConversation : undefined/);
-});
-
 function loadPanel(ssr: ReturnType<typeof createUiSsrHarness>) {
   return ssr.loadModule<typeof import("../src/LiveConversationPanel.tsx")>("/src/LiveConversationPanel.tsx");
 }

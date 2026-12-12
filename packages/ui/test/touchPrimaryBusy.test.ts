@@ -7,9 +7,9 @@ import { createRoot } from "react-dom/client";
 import type { Plugin } from "vite";
 import { createUiSsrHarness } from "./support/ssr.ts";
 import { makeSession } from "./support/fixtures.ts";
+import { withTileDisplays } from "./support/tileDisplayHost.ts";
 
-// #198 review F1: a reply in flight keeps its conversation mounted across a width-tier
-// change, and a wide card selection waits for it.
+// #198 review F1: a reply in flight keeps the phone conversation mounted across a width-tier change.
 declare global {
   var __touchBusySubmit: ((...args: unknown[]) => Promise<unknown>) | undefined;
   var __touchBusyMac: boolean | undefined;
@@ -86,12 +86,11 @@ async function waitFor(condition: () => boolean, message: string) {
 const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
 
 const editor = (h: H) => h.window.document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply to session"]');
-const wideShows = (h: H, id: string) => h.window.document.querySelector(".conversation-modal")?.textContent?.includes(`Answer from ${id}`) === true;
 const phoneShows = (h: H, id: string) => h.container.querySelector(".phone-conversation-pane")?.textContent?.includes(`Answer from ${id}`) === true;
 
 async function openFirst(h: H) {
   const { Dashboard } = await h.ssr.loadModule<typeof import("../src/Dashboard.tsx")>("/src/Dashboard.tsx");
-  await act(async () => h.root.render(createElement(Dashboard, { phoneSessionOpen: "conversation", active: true, machines: ["fixture"], enabledMachines: ["fixture"], machineColors: {}, defaultAutoResume: false, terminalRenderMode: "realtime", terminalSelectedPaneRealtime: true, onDebug() {}, onUsage() {}, onSettings() {} })));
+  await act(async () => h.root.render(withTileDisplays(Dashboard, { phoneSessionOpen: "conversation", active: true, machines: ["fixture"], enabledMachines: ["fixture"], machineColors: {}, defaultAutoResume: false, terminalRenderMode: "realtime", terminalSelectedPaneRealtime: true, onDebug() {}, onUsage() {}, onSettings() {} })));
   await waitFor(() => h.container.querySelector('[aria-label="Open First work"]') !== null, "the session list renders");
   await act(async () => h.container.querySelector<HTMLButtonElement>('[aria-label="Open First work"]')!.click());
 }
@@ -111,21 +110,6 @@ async function startPendingReply(h: H) {
   return async () => { await act(async () => acknowledge({ ok: true, queued: false })); await settle(); };
 }
 
-test("a reply in flight keeps the wide conversation mounted when rotating into the phone tier", async () => {
-  const h = await harness(1180);
-  try {
-    await openFirst(h);
-    await waitFor(() => wideShows(h, "history-one"), "wide conversation open");
-    const field = editor(h)!;
-    const release = await startPendingReply(h);
-    await h.resize(820);
-    await settle();
-    assert.equal(field.isConnected, true, "the composer with the reply in flight stays mounted");
-    await release();
-    await waitFor(() => phoneShows(h, "history-one"), "the conversation transfers once the reply is accepted");
-  } finally { delete globalThis.__touchBusySubmit; await h.close(); }
-});
-
 test("a reply in flight keeps the phone conversation mounted when widening", async () => {
   const h = await harness(820);
   try {
@@ -137,39 +121,7 @@ test("a reply in flight keeps the phone conversation mounted when widening", asy
     await settle();
     assert.equal(field.isConnected, true, "the composer with the reply in flight stays mounted");
     await release();
-    await waitFor(() => wideShows(h, "history-one"), "the conversation transfers once the reply is accepted");
-  } finally { delete globalThis.__touchBusySubmit; await h.close(); }
-});
-
-test("a wide card selection waits for a reply in flight", async () => {
-  const h = await harness(1180);
-  try {
-    await openFirst(h);
-    await waitFor(() => wideShows(h, "history-one"), "wide conversation open");
-    const release = await startPendingReply(h);
-    await act(async () => h.container.querySelector<HTMLButtonElement>('[aria-label="Open Second work"]')!.click());
-    await settle();
-    assert.ok(wideShows(h, "history-one"), "the conversation stays on the session with the reply in flight");
-    assert.equal(wideShows(h, "history-two"), false);
-    await release();
-  } finally { delete globalThis.__touchBusySubmit; await h.close(); }
-});
-
-test("a wide card menu selection waits for a reply in flight", async () => {
-  const h = await harness(1180);
-  try {
-    await openFirst(h);
-    await waitFor(() => wideShows(h, "history-one"), "wide conversation open");
-    const field = editor(h)!;
-    const release = await startPendingReply(h);
-    const trigger = [...h.container.querySelectorAll<HTMLElement>('[aria-label="Session menu for First work"]')][0];
-    await act(async () => trigger.click());
-    const item = [...h.container.querySelectorAll<HTMLElement>(".slot-title-dropdown [role=menuitem]")].find(node => node.textContent?.includes("Second work"));
-    assert.ok(item, "the card menu lists the other session");
-    await act(async () => item.click());
-    await settle();
-    assert.equal(field.isConnected, true, "the composer with the reply in flight stays mounted");
-    assert.equal(wideShows(h, "history-two"), false);
-    await release();
+    await waitFor(() => h.container.querySelector('.terminal-slot.is-focused .terminal-pane[data-session="one"]') !== null, "the wide grid shows the focused session once the reply is accepted");
+    assert.equal(phoneShows(h, "history-one"), false);
   } finally { delete globalThis.__touchBusySubmit; await h.close(); }
 });
