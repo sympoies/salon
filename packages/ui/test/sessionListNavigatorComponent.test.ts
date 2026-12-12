@@ -215,20 +215,24 @@ test("keys and drags step from the rendered rail width after the window is resiz
  const { SessionPageRailFrame } = await ssr.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");
  const dom=installDom(); cleanupStack.push(dom.cleanup);
  Object.defineProperty(dom.window,"innerWidth",{value:1920,configurable:true});
- let rendered=224;
- dom.window.HTMLElement.prototype.getBoundingClientRect=function(){return {width:rendered,height:0,top:0,left:0,right:rendered,bottom:0,x:0,y:0,toJSON(){return {};}};};
+ // The rendered width is the stored style width, limited by the stylesheet cap once the window narrows.
+ let cap=Infinity;
+ dom.window.HTMLElement.prototype.getBoundingClientRect=function(this:HTMLElement){const width=Math.min(parseFloat(this.style.width)||224,cap);return {width,height:0,top:0,left:0,right:width,bottom:0,x:0,y:0,toJSON(){return {};}};};
  await act(async()=>{dom.root.render(createElement(SessionPageRailFrame,{rail:createElement("span",null,"pages"),children:createElement("ol",{className:"session-workspace"})}));});
  const nav=dom.container.querySelector<HTMLElement>(".session-page-rail")!;
  const handle=dom.container.querySelector<HTMLElement>('[role="separator"]')!;
  const fire=async(type:string,init:object)=>act(async()=>{handle.dispatchEvent(type==="keydown"?new dom.window.KeyboardEvent(type,{...init,bubbles:true}):new dom.window.MouseEvent(type,{...init,bubbles:true}));});
  await fire("keydown",{key:"End"});
  assert.equal(nav.style.width,"480px");
+ assert.equal(handle.getAttribute("aria-valuenow"),"480");
  // The window narrows afterwards: the stylesheet cap now shows 400px while the stored width is still 480.
  Object.defineProperty(dom.window,"innerWidth",{value:1000,configurable:true});
- rendered=400;
+ cap=400;
+ await act(async()=>{dom.window.dispatchEvent(new dom.window.Event("resize"));});
+ assert.equal(handle.getAttribute("aria-valuenow"),"400","the reported width follows what the cap now shows, not the stored 480");
  await fire("pointerdown",{clientX:100}); await fire("pointermove",{clientX:80}); await fire("pointerup",{clientX:80});
  assert.equal(nav.style.width,"380px","the drag starts from the visible width, not the stale stored one");
- rendered=380;
+ assert.equal(handle.getAttribute("aria-valuenow"),"380","the reported width is re-measured after each width change");
  await fire("keydown",{key:"ArrowRight"});
  assert.equal(nav.style.width,"396px","a key step starts from the visible width");
 });

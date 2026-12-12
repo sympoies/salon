@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { AgentBadge } from "./AgentBadge.tsx";
 import type { SessionPageSlice } from "./sessionListNavigation.ts";
 
@@ -27,6 +27,7 @@ export function SessionPageIndex({ pages, currentPage, variant, onSelect }: Sess
 export const RAIL_MIN_WIDTH = 128;
 export const RAIL_MAX_WIDTH = 480;
 const RAIL_DEFAULT_WIDTH = 224;
+const useIsomorphicLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect;
 const RAIL_KEY_STEP = 16;
 // The one maximum for keys, drags and aria-valuemax: 480px, or 40% of the viewport where that is narrower.
 // The stylesheet keeps the same 40vw cap so a width set on a wide window cannot outgrow a narrowed one.
@@ -44,10 +45,11 @@ function ResizablePageRail({ children }: { readonly children: ReactNode }) {
   const measure = () => Math.round(navRef.current?.getBoundingClientRect().width ?? 0) || null;
   useEffect(() => {
     const update = () => setRendered(measure());
-    update();
     window.addEventListener("resize", update);
     return () => window.removeEventListener("resize", update);
   }, []);
+  // Re-measure after the DOM reflects each width change (a layout effect, so it is not one render behind).
+  useIsomorphicLayoutEffect(() => { setRendered(measure()); }, [width]);
   // Steps start from what is on screen: the stylesheet cap can differ from the stored width after a window resize.
   const current = () => measure() ?? width ?? rendered ?? RAIL_DEFAULT_WIDTH;
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
@@ -68,7 +70,7 @@ function ResizablePageRail({ children }: { readonly children: ReactNode }) {
   return <>
     <nav ref={navRef} className="session-page-rail" aria-label="Session pages" style={width === null ? undefined : { width }}>{children}</nav>
     <div className="session-page-rail-handle" role="separator" aria-orientation="vertical" aria-label="Resize page rail" tabIndex={0}
-      aria-valuemin={RAIL_MIN_WIDTH} aria-valuemax={railMaxWidth()} aria-valuenow={width ?? rendered ?? RAIL_DEFAULT_WIDTH}
+      aria-valuemin={RAIL_MIN_WIDTH} aria-valuemax={railMaxWidth()} aria-valuenow={rendered ?? width ?? RAIL_DEFAULT_WIDTH}
       onKeyDown={onKeyDown} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={endDrag} onPointerCancel={endDrag} />
   </>;
 }
