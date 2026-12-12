@@ -556,8 +556,7 @@ export interface DashboardProps {
   readonly sessionListDisplay?: SessionListDisplay;
   /** Per-session desktop tile display choices on this device; a tile without one follows `sessionListDisplay`. */
   readonly sessionTileDisplays?: SessionTileDisplays;
-  /** Stores a tile's own display, or clears it with `null` so the tile follows `sessionListDisplay` again. */
-  readonly onSessionTileDisplayChange?: (key: string, display: SessionListDisplay | null) => void;
+  readonly onSessionTileDisplayChange?: (key: string, display: SessionListDisplay) => void;
   /** The Android app's per-device Session layout from Settings (#238); the phone list by default. */
   readonly androidLayout?: AndroidLayout;
   readonly cardPreview?: CardPreview;

@@ -36,9 +36,3 @@ export function saveSessionTileDisplay(key: string, display: SessionListDisplay,
   displays.set(key, display);
   return persist(displays, storage);
 }
-
-/** Returns the new map, or null when the write failed. */
-export function clearSessionTileDisplay(key: string, storage?: StorageLike): SessionTileDisplays | null {
-  const displays = new Map(loadSessionTileDisplays(storage));
-  return displays.delete(key) ? persist(displays, storage) : displays;
-}

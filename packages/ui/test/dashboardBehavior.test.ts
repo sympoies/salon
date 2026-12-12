@@ -6792,10 +6792,8 @@ async function mountTileDisplayDashboard(options: {
     mounted.root.render(createElement(Dashboard, {
       active: true, machines: ["summit"], enabledMachines: ["summit"], machineColors: {}, defaultAutoResume: false,
       sessionListDisplay: defaultDisplay, sessionTileDisplays: tiles,
-      onSessionTileDisplayChange: (key: string, display: "terminal" | "conversation" | null) => {
-        const next = new Map(tiles);
-        if (display === null) next.delete(key); else next.set(key, display);
-        tiles = next;
+      onSessionTileDisplayChange: (key: string, display: "terminal" | "conversation") => {
+        tiles = new Map(tiles).set(key, display);
         void render();
       },
       terminalRenderMode: "realtime" as const, terminalSelectedPaneRealtime: true,

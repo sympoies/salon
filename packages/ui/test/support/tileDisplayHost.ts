@@ -9,11 +9,7 @@ export function withTileDisplays<P extends object>(Dashboard: ComponentType<P>, 
     return createElement(Dashboard, {
       ...props,
       sessionTileDisplays: tiles,
-      onSessionTileDisplayChange: (key: string, display: Display | null) => setTiles((current) => {
-        const next = new Map(current);
-        if (display === null) next.delete(key); else next.set(key, display);
-        return next;
-      }),
+      onSessionTileDisplayChange: (key: string, display: Display) => setTiles((current) => new Map(current).set(key, display)),
     } as P);
   }
   return createElement(Host);

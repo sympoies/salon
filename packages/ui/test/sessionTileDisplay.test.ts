@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
-  clearSessionTileDisplay, loadSessionTileDisplays, saveSessionTileDisplay, SESSION_TILE_DISPLAY_STORAGE_KEY,
+  loadSessionTileDisplays, saveSessionTileDisplay, SESSION_TILE_DISPLAY_STORAGE_KEY,
 } from "../src/sessionTileDisplay.ts";
 import { setPrincipalStorageNamespace } from "../src/storage.ts";
 
@@ -23,13 +23,11 @@ test("tile displays load empty from missing, invalid or unknown stored values", 
   assert.equal(loadSessionTileDisplays(store).size, 0);
 });
 
-test("a saved tile display round-trips and clearing removes only its session", () => {
+test("a saved tile display round-trips", () => {
   const store = storage();
   assert.deepEqual([...saveSessionTileDisplay("a/1", "conversation", store)!], [["a/1", "conversation"]]);
   saveSessionTileDisplay("a/2", "terminal", store);
   assert.deepEqual([...loadSessionTileDisplays(store)], [["a/1", "conversation"], ["a/2", "terminal"]]);
-  assert.deepEqual([...clearSessionTileDisplay("a/1", store)!], [["a/2", "terminal"]]);
-  assert.deepEqual([...loadSessionTileDisplays(store)], [["a/2", "terminal"]]);
 });
 
 test("tile displays stay isolated in each principal namespace", () => {

@@ -13,7 +13,7 @@ import { loadAndroidLayout, saveAndroidLayout, type AndroidLayout } from "./andr
 import { loadPhoneFocusCounts, savePhoneFocusCounts } from "./phoneFocusCounts.ts";
 import { loadCardPreview, saveCardPreview, type CardPreview } from "./cardPreview.ts";
 import { loadSessionListDisplay, saveSessionListDisplay, type SessionListDisplay } from "./sessionListDisplay.ts";
-import { clearSessionTileDisplay, loadSessionTileDisplays, saveSessionTileDisplay, type SessionTileDisplays } from "./sessionTileDisplay.ts";
+import { loadSessionTileDisplays, saveSessionTileDisplay, type SessionTileDisplays } from "./sessionTileDisplay.ts";
 import { Dashboard } from "./Dashboard.tsx";
 import { DebugPanel } from "./DebugPanel.tsx";
 import { UsagePanel } from "./UsagePanel.tsx";
@@ -227,8 +227,8 @@ export default function App() {
   const updateSessionListDisplay = useCallback((display: SessionListDisplay) => {
     if (saveSessionListDisplay(display)) setSessionListDisplay(display);
   }, []);
-  const updateSessionTileDisplay = useCallback((key: string, display: SessionListDisplay | null) => {
-    const next = display === null ? clearSessionTileDisplay(key) : saveSessionTileDisplay(key, display);
+  const updateSessionTileDisplay = useCallback((key: string, display: SessionListDisplay) => {
+    const next = saveSessionTileDisplay(key, display);
     if (next) setSessionTileDisplays(next);
   }, []);
   const updateTerminalSelectedPaneRealtime = useCallback((enabled: boolean) => {
