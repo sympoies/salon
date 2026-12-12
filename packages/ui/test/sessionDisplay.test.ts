@@ -28,6 +28,9 @@ test('card states distinguish work, human input, unread completion, failure and 
   assert.equal(cardActivityPresentation(activity('unknown'), makeSession({startup: {schema_version:'agent-session.startup.v1', state:'failed', stage:'runtime', started_at:at, occurred_at:at, failure_code:'provider-client-exited', message:'Provider failed', retry_safe:true}}), true).state, 'blocked');
   assert.equal(formatCardElapsedDuration(12 * 60_000), '12m');
   assert.equal(formatCardElapsedDuration(27 * 3600_000), '1d3h');
+  assert.equal(formatCardElapsedDuration((99 * 24 + 23) * 3600_000), '99d23h');
+  assert.equal(formatCardElapsedDuration((100 * 24 + 23) * 3600_000), '100d');
+  assert.equal(formatCardElapsedDuration(10000 * 86400_000), '9999d+');
 });
 
 

@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { useAutoHideScrollbar } from "./autoHideScrollbar.ts";
+import { SessionActivityIndicator } from "./SessionActivityPopover.tsx";
+import type { ActivityDeliveryState } from "./activityStream.ts";
 import { AgentBadge } from "./AgentBadge.tsx";
 import { SessionBadges } from "./extensions.tsx";
 import { RepoBadge } from "./RepoBadge.tsx";
@@ -11,6 +13,11 @@ export interface SessionPageIndexProps {
   readonly currentPage: number;
   /** "menu" renders menu items for the page picker; "rail" renders plain buttons for the side rail. */
   readonly variant: "menu" | "rail";
+  readonly activity?: {
+    readonly reachableMachineNames: ReadonlySet<string>;
+    readonly activityDeliveryByMachine: ReadonlyMap<string, ActivityDeliveryState>;
+    readonly clockActive: boolean;
+  };
   readonly machineColors: MachineColorMap;
   /** Choosing a page lands on it; its sessions are listed inside the one target. */
   readonly onSelect: (page: number) => void;
@@ -32,7 +39,7 @@ function pageChipCapacity(strip: HTMLElement) {
 }
 
 /** Pages with the sessions on each, shared by the page picker menu and the left page rail. */
-export function SessionPageIndex({ pages, currentPage, variant, machineColors, onSelect }: SessionPageIndexProps) {
+export function SessionPageIndex({ pages, currentPage, variant, machineColors, activity, onSelect }: SessionPageIndexProps) {
   const menu = variant === "menu";
   const strip = useRef<HTMLSpanElement>(null);
   const [capacity, setCapacity] = useState<ReturnType<typeof pageChipCapacity> | null>(null);
@@ -48,7 +55,10 @@ export function SessionPageIndex({ pages, currentPage, variant, machineColors, o
 
   return <>{pages.map(({ page, sessions }, index) => {
     const visible = menu && capacity && sessions.length > capacity.full ? sessions.slice(0, capacity.withCount) : sessions;
-    const rows = visible.map(session => <span key={session.key} className="session-page-index-session" title={menu ? chipLabel(session) : session.label}>
+    const rows = visible.map(session => <span key={session.key} className="session-page-index-session" title={chipLabel(session)}>
+      <SessionActivityIndicator session={session.session} clockActive={activity?.clockActive}
+        machineReachable={activity?.reachableMachineNames.has(session.session.machine) ?? true}
+        activityDeliveryState={activity?.activityDeliveryByMachine.get(session.session.machine) ?? "polling"} />
       <AgentBadge agent={session.agent} decorative />
       {!menu && <>
         <SessionBadges item={session.session} surface="page-index" />
@@ -59,7 +69,7 @@ export function SessionPageIndex({ pages, currentPage, variant, machineColors, o
     return <button key={page} type="button" role={menu ? "menuitem" : undefined}
       className={`control-menu slot-menu-item session-page-index-group${index % 2 ? " is-alt" : ""}`} aria-current={page === currentPage ? "true" : undefined}
       aria-label={`Page ${page}: ${sessions.map(session => session.label).join(", ")}`} onClick={() => onSelect(page)}
-      aria-description={menu ? sessions.map(chipLabel).join(", ") : undefined}>
+      aria-description={sessions.map(chipLabel).join(", ")}>
       <span className="session-page-index-page">Page {page}</span>
       {menu ? <span className="session-page-index-chips" ref={index === 0 ? strip : undefined}>
         {rows}

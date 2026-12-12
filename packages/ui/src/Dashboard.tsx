@@ -2761,6 +2761,7 @@ export function Dashboard({
 
   useShortcutClose("repair-sessions", () => setPendingRepair(null), pendingRepair !== null && !repairingSessions);
 
+  const pageActivity = { reachableMachineNames, activityDeliveryByMachine, clockActive: active };
   // The rail only exists on the desktop overview while it has pages; Cmd+B does nothing elsewhere.
   const pageRailAvailable = focusedKey === null && !viewport.mobile && overviewPageSlices.length > 0;
 
@@ -2909,6 +2910,7 @@ export function Dashboard({
               page={overviewPage.page ?? 1}
               pageCount={overviewPage.pageCount}
               pages={overviewPageSlices}
+              activity={pageActivity}
               machineColors={machineColors}
               records={overviewFilterRecords}
               countRecords={overviewCountRecords}
@@ -3149,7 +3151,7 @@ export function Dashboard({
         />
       ) : (
         <SessionPageRailFrame rail={showPageRail && pageRailAvailable
-          ? <SessionPageIndex pages={overviewPageSlices} currentPage={overviewPage.page ?? 1} variant="rail" machineColors={machineColors} onSelect={changeOverviewPage} />
+          ? <SessionPageIndex activity={pageActivity} pages={overviewPageSlices} currentPage={overviewPage.page ?? 1} variant="rail" machineColors={machineColors} onSelect={changeOverviewPage} />
           : null}>
         <ol
           className={`session-workspace mode-${workspaceSlotCount} slots-${workspaceSlotCount} ${

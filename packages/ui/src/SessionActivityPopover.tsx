@@ -3,6 +3,7 @@ import { IconButton } from "./IconButton.tsx";
 import { usePromptDeliveryFailure } from "./promptDelivery.ts";
 import {CardStatusIcon} from "./CardStatusIcon.tsx";
 import {
+  memo,
   useCallback,
   useEffect,
   useId,
@@ -19,6 +20,7 @@ import {
   formatActivityHeaderText,
   cardActivityPresentation,
   selectSessionActivity,
+  type SelectSessionActivityInput,
 } from "./sessionActivity.ts";
 import { sessionKey } from "./layout.ts";
 import { localStorageGetItem, localStorageSetItem } from "./storage.ts";
@@ -240,6 +242,48 @@ export function usePreviewPinnedPopover(onOpenChange?: (open: boolean) => void) 
   };
 }
 
+function useActivityPill(input: SelectSessionActivityInput) {
+  const { session, machineReachable, nowMs: effectiveNowMs } = input;
+  const effective = selectSessionActivity(input);
+  const promptFailure = usePromptDeliveryFailure(session);
+  const presentation = cardActivityPresentation(effective, session, machineReachable, promptFailure);
+  const statusClass = (presentation.state === "working" || presentation.state === "waiting")
+    && (presentation.group === "working" || presentation.group === "waiting")
+    ? presentation.group : presentation.state;
+  const iconState = statusClass === "working" ? "working" : statusClass === "waiting" ? "waiting"
+    : statusClass === "unknown" ? "unknown" : statusClass === "completed" ? "completed"
+      : statusClass === "stopped" ? "stopped" : "blocked";
+  const activityClass = effective.kind === "unresponsive" && !presentation.headerText ? presentation.state : effective.kind;
+  const statusDescription = presentation.description;
+  const className = `control-counter session-activity-trigger activity-${activityClass} card-state-${statusClass}`;
+  const contents = <>
+    <span className="session-activity-marker" aria-hidden="true">
+      <CardStatusIcon state={iconState} />
+    </span>
+    <span className="session-activity-text">
+      {formatActivityHeaderText(
+        presentation,
+        promptFailure ? effectiveNowMs : effective.observationNowMs ?? effectiveNowMs,
+      )}
+    </span>
+  </>;
+  return { effective, statusDescription, className, contents };
+}
+
+// The enclosing page button owns all interaction. Only the indicator subscribes to the shared clock.
+export const SessionActivityIndicator = memo(function SessionActivityIndicator({
+  session, machineReachable, activityDeliveryState, clockActive = true,
+}: Pick<SessionActivityPopoverProps, "session" | "machineReachable" | "activityDeliveryState" | "clockActive">) {
+  const nowMs = useSharedClock(clockActive);
+  const { className, statusDescription, contents } = useActivityPill({
+    session, machineReachable, activityDeliveryState, nowMs, focused: false,
+    acknowledgedCompletionKey: readCompletionAcknowledgement(sessionKey(session)),
+  });
+  return <span className={`${className} session-activity-fixed`} role="img" title={statusDescription} aria-label={statusDescription}>
+    {contents}
+  </span>;
+});
+
 export function SessionActivityPopover({
   session,
   machineReachable,
@@ -290,7 +334,7 @@ export function SessionActivityPopover({
       setAcknowledgedCompletionKey(completionKey);
     }
   }, [acknowledgementSessionKey, completionKey, focused]);
-  const effective = selectSessionActivity({
+  const { effective, statusDescription, className, contents } = useActivityPill({
     session,
     machineReachable,
     focused,
@@ -302,18 +346,8 @@ export function SessionActivityPopover({
     acknowledgedCompletionKey,
   });
 
-  const promptFailure = usePromptDeliveryFailure(session);
   const provider = session.provider_resume?.provider || session.agent;
   const providerName = provider === "codex" ? "Codex" : provider === "claude" ? "Claude" : provider;
-  const presentation = cardActivityPresentation(effective, session, machineReachable, promptFailure);
-  const statusClass = (presentation.state === "working" || presentation.state === "waiting")
-    && (presentation.group === "working" || presentation.group === "waiting")
-    ? presentation.group : presentation.state;
-  const iconState = statusClass === "working" ? "working" : statusClass === "waiting" ? "waiting"
-    : statusClass === "unknown" ? "unknown" : statusClass === "completed" ? "completed"
-      : statusClass === "stopped" ? "stopped" : "blocked";
-  const activityClass = effective.kind === "unresponsive" && !presentation.headerText ? presentation.state : effective.kind;
-  const statusDescription = presentation.description;
   const details = open
     ? buildSessionActivityDetails({
         session,
@@ -340,7 +374,7 @@ export function SessionActivityPopover({
       <button
         type="button"
         ref={triggerRef}
-        className={`control-counter session-activity-trigger activity-${activityClass} card-state-${statusClass}`}
+        className={className}
         aria-label={`Session activity: ${statusDescription}`}
         title={statusDescription}
         aria-haspopup="dialog"
@@ -349,15 +383,7 @@ export function SessionActivityPopover({
         aria-describedby={open && !pinned ? popoverId : undefined}
         onClick={onClick}
       >
-        <span className="session-activity-marker" aria-hidden="true">
-          <CardStatusIcon state={iconState} />
-        </span>
-        <span className="session-activity-text">
-          {formatActivityHeaderText(
-            presentation,
-            promptFailure ? effectiveNowMs : effective.observationNowMs ?? effectiveNowMs,
-          )}
-        </span>
+        {contents}
       </button>
       {open ? (
         <span

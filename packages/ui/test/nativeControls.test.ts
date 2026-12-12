@@ -68,7 +68,7 @@ const composedTitleHints = [
   'HeaderUsage.tsx span {`${w.label} resets in ${formatResetCountdown(w.resets_at, now)}`}',
   'HistoryPanel.tsx span {session.cwd}', // The selected session shows the full path.
   'HistoryPanel.tsx span {session.cwd}',
-  'SessionPageIndex.tsx span {menu ? chipLabel(session) : session.label}', // Page name lists every title, menu description includes role and repo.
+  'SessionPageIndex.tsx span {chipLabel(session)}', // Page name lists every title, page description includes role and repo.
   'SessionPageIndex.tsx span {sessions.slice(visible.length).map(chipLabel).join(", ")}', // Hidden chips remain in the page description.
   'LayoutPicker.tsx IconButton "Auto layout — grid follows the session count"', // Auto option description.
   'LayoutPicker.tsx IconButton "Choose layout"', // Name includes the current layout.

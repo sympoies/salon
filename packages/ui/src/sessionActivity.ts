@@ -192,7 +192,10 @@ export function formatCardElapsedDuration(elapsed: number): string {
   if (minutes < 60) return `${minutes}m`;
   const hours = Math.floor(minutes / 60);
   if (hours < 24) return `${hours}h${minutes % 60}m`;
-  return `${Math.floor(hours / 24)}d${hours % 24}h`;
+  const days = Math.floor(hours / 24);
+  // Keep elapsed text within the shared six-character slot.
+  if (days >= 100) return days > 9999 ? "9999d+" : `${days}d`;
+  return `${days}d${hours % 24}h`;
 }
 
 /** Names only the failure kinds the daemon sends; anything else stays unexplained. */

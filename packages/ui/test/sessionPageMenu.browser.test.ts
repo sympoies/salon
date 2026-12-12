@@ -22,7 +22,7 @@ test("page menu labels stay readable when the pager is at the window edge or aft
   const fixture = await headerFixture();
   const menuMarkup5 = await pageIndexMarkup("menu", 5);
   try {
-    for (const [width, mac] of [[1920, true], [1440, true], [1024, true], [761, true], [1440, false], [761, false], [412, false], [360, true]] as const) {
+    for (const [width, mac] of [[1920, true], [1440, true], [1024, true], [761, true], [1440, false], [761, false], [412, false], [360, true], [320, true], [320, false]] as const) {
       let markup = fixture.markup(width);
       // The macOS shell renders the brand in its title bar and portals the status counts
       // into #mac-titlebar-counts (MacTitleBar), leaving the pager first in the row.
@@ -42,14 +42,14 @@ test("page menu labels stay readable when the pager is at the window edge or aft
         const clipped=[...menu.querySelectorAll('.session-page-index-title')].filter(title=>getComputedStyle(title).textOverflow!=='ellipsis'||title.getBoundingClientRect().height>24).length;
         const box=menu.getBoundingClientRect();
         const titleGap=Math.max(...[...menu.querySelectorAll('.session-page-index-session')].map(row=>row.querySelector('.session-page-index-title').getBoundingClientRect().left-row.querySelector('.agent-badge').getBoundingClientRect().right));
-        const leftInset=Math.max(...[...document.querySelectorAll('.session-page-index-group')].flatMap(g=>[g.querySelector('.session-page-index-page'),g.querySelector('.agent-badge')].map(el=>el.getBoundingClientRect().left-g.getBoundingClientRect().left)));
+        const leftInset=Math.max(...[...document.querySelectorAll('.session-page-index-group')].flatMap(g=>[g.querySelector('.session-page-index-page'),g.querySelector('.session-activity-fixed')].map(el=>el.getBoundingClientRect().left-g.getBoundingClientRect().left)));
         const result={unreadable,clipped,titleGap,leftInset,menuLeft:box.left,menuRight:box.right,countsInRow:!!document.querySelector('.workspace-head .session-status-counts')};
       `, "");
       const label = `${mac ? "macOS" : "web"} ${width}px`;
       assert.equal(m.countsInRow, !mac, `${label}: status counts placement matches the shell`);
       assert.deepEqual(m.unreadable, [], `${label}: every page label is fully on screen and hit-testable`);
       assert.equal(m.clipped, 0, `${label}: session titles truncate with an ellipsis on one line`);
-      assert.ok(m.leftInset <= 32, `${label}: page heading and badges start at the group's left edge (inset ${m.leftInset}px)`);
+      assert.ok(m.leftInset <= 32, `${label}: page heading and activity indicators start at the group's left edge (inset ${m.leftInset}px)`);
       assert.ok(m.titleGap <= 12, `${label}: session titles sit right after the harness badge, not at the row's right edge (gap ${m.titleGap}px)`);
       assert.ok(m.menuLeft >= 0 && m.menuRight <= m.viewportWidth, `${label}: menu inside viewport (${m.menuLeft}..${m.menuRight})`);
     }
@@ -97,13 +97,13 @@ test("the page rail sits left of the workspace without overflowing the page", as
         + `<ol class="session-workspace desktop mode-2 slots-2"><li>one</li><li>two</li></ol></div></main>`;
       const m = await measureHeaderMarkupWhenReady<{ railRight: number; workspaceLeft: number; workspaceRight: number; overflow: number; railScrolls: boolean; titlesClipped: number; frameBottom: number; viewportHeight: number; currentBg: string; altBg: string; leftInset: number }>(markup, width, `
         const rail=document.querySelector('.session-page-rail').getBoundingClientRect(),space=document.querySelector('.session-workspace').getBoundingClientRect();
-        const result={leftInset:Math.max(...[...document.querySelectorAll('.session-page-index-group')].flatMap(g=>[g.querySelector('.session-page-index-page'),g.querySelector('.agent-badge')].map(el=>el.getBoundingClientRect().left-g.getBoundingClientRect().left))),railRight:rail.right,workspaceLeft:space.left,workspaceRight:space.right,overflow:document.documentElement.scrollWidth-innerWidth,
+        const result={leftInset:Math.max(...[...document.querySelectorAll('.session-page-index-group')].flatMap(g=>[g.querySelector('.session-page-index-page'),g.querySelector('.session-activity-fixed')].map(el=>el.getBoundingClientRect().left-g.getBoundingClientRect().left))),railRight:rail.right,workspaceLeft:space.left,workspaceRight:space.right,overflow:document.documentElement.scrollWidth-innerWidth,
           railScrolls:document.querySelector('.session-page-rail').scrollHeight>document.querySelector('.session-page-rail').clientHeight,
           titlesClipped:[...document.querySelectorAll('.session-page-index-title')].filter(title=>title.scrollWidth>title.clientWidth).length,
           currentBg:getComputedStyle(document.querySelector('.session-page-rail [aria-current="true"].is-alt')).backgroundColor,altBg:getComputedStyle([...document.querySelectorAll('.session-page-rail .is-alt:not([aria-current])')][0]).backgroundColor,
           frameBottom:document.querySelector('.session-page-rail-frame').getBoundingClientRect().bottom,viewportHeight:innerHeight};
       `, "");
-      assert.ok(m.leftInset <= 32, `${width}px: rail headings and badges start at the group's left edge (inset ${m.leftInset}px)`);
+      assert.ok(m.leftInset <= 32, `${width}px: rail headings and activity indicators start at the group's left edge (inset ${m.leftInset}px)`);
       assert.notEqual(m.altBg, "rgba(0, 0, 0, 0)", `${width}px: alternate rail groups are tinted`);
       assert.notEqual(m.currentBg, m.altBg, `${width}px: the current page keeps its highlight when it is an alternate group`);
       assert.ok(m.railRight <= m.workspaceLeft, `${width}px: the rail does not overlap the workspace`);
@@ -136,16 +136,16 @@ test("page rail rows keep harness, role, repo and title on one line at the defau
         const rowBox=row.getBoundingClientRect();
         const titleBox=row.querySelector('.session-page-index-title').getBoundingClientRect();
         const repoLine=row.querySelector('.repo-badge-line');
-        const result={oneLine:[...row.children].every(child=>{const box=child.getBoundingClientRect();return box.top>=rowBox.top-1&&box.bottom<=rowBox.bottom+1;})&&rowBox.height<=34,
+        const result={oneLine:[...row.children].every(child=>{if(!child.getClientRects().length)return true;const box=child.getBoundingClientRect();return box.top>=rowBox.top-1&&box.bottom<=rowBox.bottom+1;})&&rowBox.height<=34,
           titleWidth:titleBox.width,titleInside:titleBox.right<=rowBox.right+1,
-          repoTruncated:repoLine.scrollWidth>repoLine.clientWidth,
+          repoTruncated:rail.clientWidth===128?!repoLine.getClientRects().length&&row.title.includes("a-very-long-repository-name"):repoLine.scrollWidth>repoLine.clientWidth,
           railOverflow:rail.scrollWidth-rail.clientWidth,pageOverflow:document.documentElement.scrollWidth-innerWidth};
       `, "");
       const label = width === 1920 ? "default rail width" : "128px rail width";
       assert.ok(m.oneLine, `${label}: the session row stays on one line`);
       assert.ok(m.titleWidth >= 16, `${label}: the title stays visible (${m.titleWidth}px)`);
       assert.ok(m.titleInside, `${label}: the title stays inside the row`);
-      assert.ok(m.repoTruncated, `${label}: the long repo label truncates`);
+      assert.ok(m.repoTruncated, `${label}: the long repo label truncates or moves to the narrow row tooltip`);
       assert.ok(m.railOverflow <= 0 && m.pageOverflow <= 0, `${label}: nothing overflows horizontally (rail ${m.railOverflow}px, page ${m.pageOverflow}px)`);
     }
   } finally { await closeHeaderMeasurementPage(); }
@@ -172,9 +172,9 @@ test("page rail rows keep a short title visible while role and repo give way at 
         const rowBox=row.getBoundingClientRect();
         const title=row.querySelector('.session-page-index-title'),titleBox=title.getBoundingClientRect();
         const role=row.querySelector('.session-role-chip'),repoLine=row.querySelector('.repo-badge-line');
-        const result={oneLine:[...row.children].every(child=>{const box=child.getBoundingClientRect();return box.top>=rowBox.top-1&&box.bottom<=rowBox.bottom+1;})&&rowBox.height<=34,
+        const result={oneLine:[...row.children].every(child=>{if(!child.getClientRects().length)return true;const box=child.getBoundingClientRect();return box.top>=rowBox.top-1&&box.bottom<=rowBox.bottom+1;})&&rowBox.height<=34,
           titleWidth:titleBox.width,titleFull:title.scrollWidth<=title.clientWidth,
-          roleTruncated:role.scrollWidth>role.clientWidth,repoTruncated:repoLine.scrollWidth>repoLine.clientWidth,
+          roleTruncated:rail.clientWidth===128?!role.getClientRects().length&&row.title.includes("domain-coordinator"):role.scrollWidth>role.clientWidth,repoTruncated:rail.clientWidth===128?!repoLine.getClientRects().length&&row.title.includes("a-very-long-repository-name"):repoLine.scrollWidth>repoLine.clientWidth,
           railOverflow:rail.scrollWidth-rail.clientWidth,pageOverflow:document.documentElement.scrollWidth-innerWidth};
       `, "");
       const label = width === 1920 ? "default rail width" : "128px rail width";
