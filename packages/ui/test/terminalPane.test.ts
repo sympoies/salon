@@ -1136,22 +1136,19 @@ test("TerminalPane does not read full terminal selection during touch toolbar re
   assert.match(useTerminalClipboardSource, /currentSelection: termRef\.current \? readTerminalSelection\(termRef\.current\) : "",/);
 });
 
-test("TerminalPane auto-hides the terminal scrollbar three seconds after scroll activity", () => {
-  assert.match(terminalInstanceSource, /const SCROLLBAR_VISIBLE_MS = 3000;/);
-  assert.match(terminalInstanceSource, /paneRef\.current\?\.classList\.add\("is-scrolling"\);/);
-  assert.match(terminalInstanceSource, /window\.setTimeout\(hideTerminalScrollbar, SCROLLBAR_VISIBLE_MS\)/);
+test("TerminalPane auto-hides the terminal scrollbar through the shared reveal on scroll activity", () => {
+  assert.match(terminalInstanceSource, /const scrollbarReveal = createScrollbarReveal\(\(\) => deps\.paneRef\.current\);/);
   assert.match(terminalInstanceSource, /const onViewportScroll = \(\) => \{/);
-  assert.match(terminalInstanceSource, /updateBottomPinIntentFromBuffer\(\);\s*showTerminalScrollbar\(\);/);
+  assert.match(terminalInstanceSource, /updateBottomPinIntentFromBuffer\(\);\s*scrollbarReveal\.show\(\);/);
   assert.match(terminalInstanceSource, /viewport\?\.addEventListener\("scroll", onViewportScroll, \{ passive: true \}\);/);
   assert.match(terminalInstanceSource, /hostEl\.addEventListener\("wheel", onWheel, \{ capture: true, passive: false \}\);/);
 });
 
 test("TerminalPane CSS hides only the xterm viewport scrollbar until activity", () => {
-  assert.match(css, /\.terminal-pane \.xterm \.xterm-viewport \{/);
-  assert.match(css, /scrollbar-color: transparent transparent;/);
-  assert.match(css, /\.terminal-pane\.is-scrolling \.xterm \.xterm-viewport \{/);
-  assert.match(css, /\.terminal-pane \.xterm \.xterm-viewport::-webkit-scrollbar-thumb \{/);
-  assert.match(css, /\.terminal-pane\.is-scrolling \.xterm \.xterm-viewport::-webkit-scrollbar-thumb \{/);
+  assert.match(css, /\.auto-hide-scrollbar,\s*\.auto-hide-scrollbar \.xterm-viewport \{\s*scrollbar-color: transparent transparent;/);
+  assert.match(css, /\.auto-hide-scrollbar\.is-scrolling \.xterm-viewport \{/);
+  assert.match(css, /\.auto-hide-scrollbar \.xterm-viewport::-webkit-scrollbar-thumb \{/);
+  assert.match(css, /\.auto-hide-scrollbar\.is-scrolling \.xterm-viewport::-webkit-scrollbar-thumb \{/);
   assert.match(css, /\.terminal-pane \.xterm \.xterm-scrollable-element > \.scrollbar\.vertical > \.slider \{\s*background: transparent !important;\s*border-radius: 999px;\s*\}/);
   assert.match(css, /\.terminal-pane \.xterm \.xterm-scrollable-element > \.scrollbar\.vertical > \.slider::before \{\s*content: "";\s*position: absolute;\s*inset: 0 4px;\s*border-radius: 999px;\s*background: rgba\(var\(--edge-rgb\), 0\.5\);\s*\}/);
 });

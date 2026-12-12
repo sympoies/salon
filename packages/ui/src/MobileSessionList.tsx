@@ -1,5 +1,6 @@
 import { SessionWorkRefs } from "./SessionWorkRefs.tsx";
 import { SessionModelBadge } from "./SessionModelBadge.tsx";
+import { useAutoHideScrollbar } from "./autoHideScrollbar.ts";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { AgentBadge } from "./AgentBadge.tsx";
 import { SessionActivityPopover } from "./SessionActivityPopover.tsx";
@@ -99,6 +100,7 @@ export function MobileSessionList({
   const nowMs = useSharedClock(clockActive);
   const listRef = useRef<HTMLOListElement>(null);
   const listId = useId();
+  useAutoHideScrollbar(listRef);
 
   useLayoutEffect(() => {
     const list = listRef.current;
@@ -110,7 +112,7 @@ export function MobileSessionList({
   return (
     <ol
       ref={listRef}
-      className="mobile-session-list"
+      className="mobile-session-list auto-hide-scrollbar"
       inert={inert ? true : undefined}
       aria-hidden={inert ? "true" : undefined}
       onScroll={(event) => onScrollTopChange(event.currentTarget.scrollTop)}

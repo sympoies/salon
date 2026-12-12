@@ -1793,6 +1793,29 @@ body {
 *::-webkit-scrollbar-corner {
   background: transparent;
 }
+/* Auto-hide scrollbars: the thumb is transparent at rest and painted while
+   autoHideScrollbar.ts keeps .is-scrolling on the element (scrolling, or a
+   mouse pointer near the scrollbar gutter so it can still be grabbed). Only
+   colors change, so the gutter width stays constant. The xterm viewport is
+   the terminal pane's scroller. */
+.auto-hide-scrollbar,
+.auto-hide-scrollbar .xterm-viewport {
+  scrollbar-color: transparent transparent;
+}
+.auto-hide-scrollbar.is-scrolling,
+.auto-hide-scrollbar.is-scrolling .xterm-viewport {
+  scrollbar-color: rgba(var(--edge-rgb), 0.5) transparent;
+}
+.auto-hide-scrollbar::-webkit-scrollbar-thumb,
+.auto-hide-scrollbar .xterm-viewport::-webkit-scrollbar-thumb {
+  background: transparent;
+  background-clip: padding-box;
+}
+.auto-hide-scrollbar.is-scrolling::-webkit-scrollbar-thumb,
+.auto-hide-scrollbar.is-scrolling .xterm-viewport::-webkit-scrollbar-thumb {
+  background: rgba(var(--edge-rgb), 0.5);
+  background-clip: padding-box;
+}
 body::before,
 body::after {
   content: "";
@@ -6975,22 +6998,6 @@ textarea {
 .terminal-pane.is-preview-inert {
   pointer-events: none;
   user-select: none;
-}
-.terminal-pane .xterm .xterm-viewport {
-  scrollbar-color: transparent transparent;
-}
-.terminal-pane.is-scrolling .xterm .xterm-viewport {
-  scrollbar-color: rgba(var(--edge-rgb), 0.5) transparent;
-}
-.terminal-pane .xterm .xterm-viewport::-webkit-scrollbar-thumb {
-  background: transparent;
-  border: 2px solid transparent;
-  border-radius: var(--r-md);
-  background-clip: padding-box;
-}
-.terminal-pane.is-scrolling .xterm .xterm-viewport::-webkit-scrollbar-thumb {
-  background: rgba(var(--edge-rgb), 0.5);
-  background-clip: padding-box;
 }
 /* xterm 6 renders its own 14px-wide DOM slider. Keep that generous drag target
    and its built-in auto-hide, but paint only a slim rounded pill inside it. */

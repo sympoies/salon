@@ -76,6 +76,7 @@ import {
   type TerminalTransportStatus,
 } from "./terminalTransport.ts";
 import type { ProviderPromptSubmittedFrame, SpecialKey } from "./frames.ts";
+import { createScrollbarReveal } from "./autoHideScrollbar.ts";
 import { classifyTerminalData } from "./terminalInput.ts";
 import { createTerminalLinkRegistry, type TerminalLinkEntry } from "./terminalLinkRegistry.ts";
 import { readTerminalSelection, resolveTerminalCopyText } from "./terminalClipboard.ts";
@@ -154,7 +155,6 @@ interface TerminalInstanceDeps {
 const MONO_FONT =
   '"BlexMono Nerd Font Mono", ui-monospace, SFMono-Regular, Menlo, monospace';
 
-const SCROLLBAR_VISIBLE_MS = 3000;
 
 // Normal-buffer touch scrollback and mouse-tracking TUIs both render whole rows.
 // Move the rendered layer by finger pixels between row changes, then absorb each
@@ -346,7 +346,6 @@ export function createTerminalInstance(hostEl: HTMLDivElement, deps: TerminalIns
     helperTextarea?.setAttribute("spellcheck", "false");
     const viewport = term.element?.querySelector<HTMLElement>(".xterm-viewport");
     const wheelTarget = term.element?.querySelector<HTMLElement>(".xterm-screen") ?? term.element ?? hostEl;
-    let scrollbarTimer: number | undefined;
     const bottomPinTarget = createPlainBottomPinTarget(term);
     let keepBottomPinned = true;
     let forceNextBottomPin = true;
@@ -354,17 +353,7 @@ export function createTerminalInstance(hostEl: HTMLDivElement, deps: TerminalIns
     let lastColsWidth = 0;
     let forceNextColumnRefit = true;
     const firstPayloadSync = { pending: true };
-    const hideTerminalScrollbar = () => {
-      deps.paneRef.current?.classList.remove("is-scrolling");
-      scrollbarTimer = undefined;
-    };
-    const showTerminalScrollbar = () => {
-      deps.paneRef.current?.classList.add("is-scrolling");
-      if (scrollbarTimer !== undefined) {
-        window.clearTimeout(scrollbarTimer);
-      }
-      scrollbarTimer = window.setTimeout(hideTerminalScrollbar, SCROLLBAR_VISIBLE_MS);
-    };
+    const scrollbarReveal = createScrollbarReveal(() => deps.paneRef.current);
     // The single owner of the bottom-tracking intent. Every viewport observation
     // — xterm's own onScroll and the .xterm-viewport scrollbar — routes here.
     const updateBottomPinIntentFromBuffer = () => {
@@ -1349,7 +1338,7 @@ export function createTerminalInstance(hostEl: HTMLDivElement, deps: TerminalIns
       scrollViewportPixels,
       wheelStepPx: terminalCellHeightPx,
       now: () => performance.now(),
-      showActivity: showTerminalScrollbar,
+      showActivity: scrollbarReveal.show,
       clearMenu: () => deps.setTerminalTouchMenu(null),
       openMenu: showTouchMenuAt,
       beginSelection: selectWordAtPoint,
@@ -1439,7 +1428,7 @@ export function createTerminalInstance(hostEl: HTMLDivElement, deps: TerminalIns
       if (dispatchingSyntheticWheel) {
         return;
       }
-      showTerminalScrollbar();
+      scrollbarReveal.show();
       if (term.modes.mouseTrackingMode === "none") {
         return;
       }
@@ -1456,7 +1445,7 @@ export function createTerminalInstance(hostEl: HTMLDivElement, deps: TerminalIns
     };
     const onViewportScroll = () => {
       updateBottomPinIntentFromBuffer();
-      showTerminalScrollbar();
+      scrollbarReveal.show();
     };
 
     const onContextMenu = (event: Event) => {
@@ -1543,9 +1532,6 @@ export function createTerminalInstance(hostEl: HTMLDivElement, deps: TerminalIns
       linkRegistry.clear();
       disclosingLinkHoverTarget.dispose();
       term.options.linkHandler = null;
-      if (scrollbarTimer !== undefined) {
-        window.clearTimeout(scrollbarTimer);
-      }
       bottomPin.dispose();
       layoutSync.dispose();
       if (deps.requestTerminalLayoutSyncRef.current === forceTerminalLayoutSync) {
@@ -1564,7 +1550,7 @@ export function createTerminalInstance(hostEl: HTMLDivElement, deps: TerminalIns
         deps.flushTerminalOutputRef.current = null;
       }
       deps.setSelectionHandles(null);
-      hideTerminalScrollbar();
+      scrollbarReveal.dispose();
       ro.disconnect();
       dataSub.dispose();
       selectionSub.dispose();

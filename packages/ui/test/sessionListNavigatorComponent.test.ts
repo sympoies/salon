@@ -158,7 +158,7 @@ test("without a rail the workspace renders exactly as before; with a rail it sit
  const workspace=createElement("ol",{className:"session-workspace"});
  assert.equal(renderComponent(SessionPageRailFrame,{rail:null,children:workspace}),'<ol class="session-workspace"></ol>');
  const framed=renderComponent(SessionPageRailFrame,{rail:createElement("span",null,"pages"),children:workspace});
- assert.match(framed,/^<div class="session-page-rail-frame"><nav class="session-page-rail" aria-label="Session pages"><span>pages<\/span><\/nav><div class="session-page-rail-handle" role="separator"[^>]*><\/div><ol class="session-workspace"><\/ol><\/div>$/);
+ assert.match(framed,/^<div class="session-page-rail-frame"><nav class="session-page-rail auto-hide-scrollbar" aria-label="Session pages"><span>pages<\/span><\/nav><div class="session-page-rail-handle" role="separator"[^>]*><\/div><ol class="session-workspace"><\/ol><\/div>$/);
 });
 
 test("the page rail width follows keyboard and pointer drags within its clamp and resets when the rail is toggled off and on",async()=>{

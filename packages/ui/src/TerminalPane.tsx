@@ -655,7 +655,7 @@ export function TerminalPane({
   return (
     <div
       ref={paneRef}
-      className={`terminal-pane ${showKeyBar ? "with-key-bar" : ""} ${!interactive ? "is-preview-inert" : ""} ${
+      className={`terminal-pane auto-hide-scrollbar ${showKeyBar ? "with-key-bar" : ""} ${!interactive ? "is-preview-inert" : ""} ${
         className ?? ""
       }`}
       onPasteCapture={readOnly ? (event) => event.preventDefault() : handlePaste}
