@@ -260,9 +260,10 @@ export function SessionFiltersBar({ records, countRecords, offlineCountMachines 
                 <span className={chips.length === 0 ? "session-filter-placeholder" : "sr-only"}>Filter sessions</span>
               </button>
               <span className="session-filter-search-chips" aria-label="Active session filters">
-                {chips.map(chip => <button key={chip.key} type="button" className="control-chip control-chip--dense btn session-filter-chip" aria-label={`Remove ${chip.label}`}
-                  data-filter-chip={chip.key} title={chip.label}
-                  onClick={event => { event.stopPropagation(); applyImmediate({ ...filters, ...chip.reset }, chip.reset); }}><span className="session-filter-chip-label">{chip.compact}</span><span aria-hidden="true"> ×</span></button>)}
+                {chips.map(chip => <span key={chip.key} className="control-chip control-chip--dense btn session-filter-chip"
+                  data-filter-chip={chip.key} title={chip.label}><span className="session-filter-chip-label">{chip.compact}</span>
+                  <button type="button" className="session-filter-chip-remove" aria-label={`Remove ${chip.label}`}
+                    onClick={event => { event.stopPropagation(); applyImmediate({ ...filters, ...chip.reset }, chip.reset); }}>×</button></span>)}
               </span>
               {noticeCue ? <span className="session-filter-notice-indicator" aria-hidden="true">!</span> : null}
               {fieldNotice ? <div className="session-filter-field-notice" onClick={event => event.stopPropagation()}>{statusNotice}</div> : null}

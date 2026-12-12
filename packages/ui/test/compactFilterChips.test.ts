@@ -8,7 +8,7 @@ import { createUiSsrHarness } from "./support/ssr.ts";
 const LONG = "workspace-with-an-exceptionally-long-descriptive-name-that-cannot-fit";
 const CJK = "工作区甲";
 
-async function mount(filters: SessionFilters, compactHeader: boolean, onChange: (next: SessionFilters) => void = () => {}) {
+async function mount(filters: SessionFilters, compactHeader: boolean, onChange: (next: SessionFilters) => void = () => {}, mobile = false) {
   const window = new Window({ url: "http://localhost", width: 390 });
   const globals = { window, document: window.document, HTMLElement: window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true };
   const previous = new Map(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
@@ -17,7 +17,7 @@ async function mount(filters: SessionFilters, compactHeader: boolean, onChange: 
   const container = window.document.createElement("div"); window.document.body.append(container);
   const root = createRoot(container), harness = createUiSsrHarness();
   const { SessionFiltersBar } = await harness.loadModule<typeof import("../src/SessionFiltersBar.tsx")>("/src/SessionFiltersBar.tsx");
-  await act(() => root.render(createElement(SessionFiltersBar, { filters, mobile: false, compactHeader, machines: ["host-a", "host-b", "host-c"],
+  await act(() => root.render(createElement(SessionFiltersBar, { filters, mobile, compactHeader, machines: ["host-a", "host-b", "host-c"],
     roles: ["steward", "reviewer"], harnesses: [{ id: "codex", label: "Codex" }, { id: "claude", label: "Claude" }, { id: "other", label: "Other" }], resultCount: 1, onChange })));
   return { container, async close() {
     await act(() => root.unmount()); await harness.close(); await window.happyDOM.close();
@@ -25,8 +25,8 @@ async function mount(filters: SessionFilters, compactHeader: boolean, onChange: 
   } };
 }
 
-const chipOf = (container: Element, key: string) => container.querySelector<HTMLButtonElement>(`.session-filter-chip[aria-label^="Remove ${key}"]`)!;
-const labelOf = (chip: Element) => chip.textContent!.replace(/\s×$/, "");
+const chipOf = (container: Element, key: string) => container.querySelector<HTMLElement>(`.session-filter-chip[aria-label^="Remove ${key}"]`)!;
+const labelOf = (chip: Element) => chip.querySelector<HTMLElement>(".session-filter-chip-label")!.textContent!;
 
 for (const compactHeader of [false, true]) test(`session filter chips are compact one-line labels with the full list in title and name (${compactHeader ? "search bar" : "chip row"})`, async () => {
   const cases: [SessionFilters, string, string, string][] = [
@@ -42,10 +42,16 @@ for (const compactHeader of [false, true]) test(`session filter chips are compac
   for (const [filters, key, compact, full] of cases) {
     const mounted = await mount(filters, compactHeader);
     try {
-      const chip = chipOf(mounted.container, key);
-      assert.ok(chip, `${key} chip renders for ${full}`);
+      // The search bar chip carries its accessible name on the dedicated remove button;
+      // the chip row chip is itself the remove button.
+      const remove = compactHeader
+        ? mounted.container.querySelector<HTMLElement>(`.session-filter-search-chips .session-filter-chip-remove[aria-label="Remove ${full}"]`)
+        : chipOf(mounted.container, key);
+      assert.ok(remove, `${key} chip renders for ${full}`);
+      const chip = remove.closest<HTMLElement>(".session-filter-chip")!;
+      assert.ok(chip);
       assert.equal(labelOf(chip), compact);
-      assert.equal(chip.getAttribute("aria-label"), `Remove ${full}`);
+      assert.equal(remove.getAttribute("aria-label"), `Remove ${full}`);
       assert.equal(chip.getAttribute("title"), full, "the tooltip carries the full list");
     } finally { await mounted.close(); }
   }
@@ -95,4 +101,34 @@ test("the Harness facet selects two harnesses with Hosts-style counts, applies t
     await act(() => view.container.querySelector<HTMLButtonElement>(".session-filter-panel-actions .btn")!.click());
     assert.equal(applied.harnesses, null);
   } finally { await view.close(); }
+});
+
+for (const mobile of [false, true]) test(`clicking a search bar chip label opens the filter panel without changing the filters (${mobile ? "phone" : "desktop"} header)`, async () => {
+  let applied: SessionFilters | undefined;
+  const mounted = await mount({ ...CLEAR_SESSION_FILTERS, workspaces: ["alpha"] }, true, next => { applied = next; }, mobile);
+  try {
+    assert.equal(Boolean(mounted.container.querySelector(".session-filter-panel")), false, "the panel starts closed");
+    const label = mounted.container.querySelector<HTMLElement>('[data-filter-chip="workspace"] .session-filter-chip-label');
+    assert.ok(label, "the chip renders a label");
+    await act(() => label.click());
+    assert.ok(mounted.container.querySelector(".session-filter-panel"), "clicking the chip label opens the filter panel");
+    assert.equal(applied, undefined, "opening the panel leaves the applied filters unchanged");
+  } finally { await mounted.close(); }
+});
+
+for (const mobile of [false, true]) test(`only the chip remove button removes the filter and keeps the panel state (${mobile ? "phone" : "desktop"} header)`, async () => {
+  let applied: SessionFilters | undefined;
+  const mounted = await mount({ ...CLEAR_SESSION_FILTERS, hosts: ["host-a"] }, true, next => { applied = next; }, mobile);
+  try {
+    await act(() => mounted.container.querySelector<HTMLElement>(".session-filter-search-open")!.click());
+    assert.ok(mounted.container.querySelector(".session-filter-panel"), "the panel is open");
+    const remove = mounted.container.querySelector<HTMLElement>('[data-filter-chip="hosts"] .session-filter-chip-remove');
+    assert.ok(remove, "the chip renders its own remove button");
+    assert.equal(remove.getAttribute("aria-label"), "Remove Hosts: host-a");
+    const chip = remove.closest<HTMLElement>(".session-filter-chip")!;
+    assert.equal(chip.querySelectorAll("button").length, 1, "the chip exposes exactly one focusable control, its remove button");
+    await act(() => remove.click());
+    assert.equal(applied?.hosts, null, "the remove button removes the hosts filter");
+    assert.ok(mounted.container.querySelector(".session-filter-panel"), "removing does not change the open panel state");
+  } finally { await mounted.close(); }
 });
