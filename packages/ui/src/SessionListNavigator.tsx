@@ -10,8 +10,8 @@ import { SessionFiltersBar, type SessionFiltersBarProps } from "./SessionFilters
 export interface SessionListNavigatorProps extends SessionFiltersBarProps {
   readonly page: number;
   readonly pageCount: number;
-  /** Sessions on each page, in list order, for the page picker. */
   readonly activity?: SessionPageIndexProps["activity"];
+  /** Sessions on each page, in list order, for the page picker. */
   readonly pages: readonly SessionPageSlice[];
   readonly machineColors: MachineColorMap;
   readonly onPageChange: (page: number) => void;

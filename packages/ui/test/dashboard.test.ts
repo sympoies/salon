@@ -735,7 +735,7 @@ test("Dashboard close confirmation uses the styled danger modal", () => {
 
 test("Dashboard slot header uses the accessible semantic activity cluster", () => {
   assert.match(sessionSlotSource, /<SessionActivityPopover/);
-  assert.match(sessionActivityPopoverSource, /selectSessionActivity\(\{/);
+  assert.match(sessionActivityPopoverSource, /selectSessionActivity\(input\)/);
   assert.match(sessionActivityPopoverSource, /useSharedClock\(/);
   assert.doesNotMatch(dashboardSource, /useSharedClock\(/);
   assert.match(cssRuleFor(".session-activity-trigger"), /min-height: var\(--icon-compact-size\)/);
