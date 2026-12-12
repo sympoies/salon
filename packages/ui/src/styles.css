@@ -2725,10 +2725,17 @@ textarea {
 .session-list-page-label:hover, .session-list-page-label:focus-visible, .session-list-page-label[aria-expanded="true"] { background: var(--state-hover); outline: none; color: var(--fg); }
 /* Opens from the picker's left edge: in the macOS shell the pager starts the row, so a centred menu left the window (#937). */
 .session-list-page-menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 95; display: grid; min-width: 7rem; max-height: min(60vh, 24rem); overflow-y: auto; padding: var(--space-3xs); border: 1px solid var(--border-default); border-radius: var(--r-md); background: var(--surface-floating); box-shadow: 0 8px 24px rgba(var(--shadow-rgb), calc(0.533 * var(--shadow-strength))); }
-.slot-menu-item.session-page-index-group { flex-direction: column; min-width: 0; align-items: stretch; justify-content: flex-start; gap: 0; max-width: 100%; }
+.slot-menu-item.session-page-index-group { flex-direction: column; min-width: 0; align-items: stretch; justify-content: flex-start; gap: var(--space-xs); max-width: 100%; padding: 0 0 var(--space-xs); background: color-mix(in srgb, var(--fg) 3%, transparent); }
+.session-page-index-group + .session-page-index-group { margin-top: var(--space-sm); }
 .session-page-index-group.is-alt { background: color-mix(in srgb, var(--fg) 5%, transparent); }
-.session-page-index-page { font-weight: var(--weight-bold); }
-.session-page-index-session { display: flex; align-items: center; gap: var(--space-xs); min-width: 0; max-width: 100%; padding-left: var(--space-md); }
+.session-page-index-page {
+  padding: var(--space-2xs) var(--space-sm);
+  border-radius: var(--r-sm) var(--r-sm) 0 0;
+  background: color-mix(in srgb, var(--fg) 9%, transparent);
+  font-weight: var(--weight-bold);
+}
+.session-page-index-group[aria-current="true"] .session-page-index-page { color: var(--accent); }
+.session-page-index-session { display: flex; align-items: center; gap: var(--space-xs); min-width: 0; max-width: 100%; padding-inline: var(--space-sm); }
 .session-page-index-session .agent-badge { flex: none; }
 /* The title keeps a minimum visible width so the role chip and repo badge give way first at narrow widths (#1027). */
 .session-page-index-title { min-width: 2rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
