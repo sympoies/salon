@@ -3435,6 +3435,39 @@ test("Command-B hides and shows the page rail without touching Settings, and the
   assert.ok(rail(), "Cmd+B on a focused session did not change what the overview shows");
 });
 
+test("Command-B on an empty filtered overview does not hide the rail once the filters are cleared", async () => {
+  const mounted = installDom();
+  cleanupStack.push(mounted.cleanup);
+  const ssr = createUiSsrHarness([dashboardApiMockPlugin(), terminalPaneMockPlugin()]);
+  cleanupStack.push(ssr.close);
+  const sessions = Array.from({ length: 8 }, (_, index) => makeSession({
+    id: `page-${index + 1}`, machine: "fixture", title: `Page fixture ${index + 1}`,
+  }));
+  globalThis.__agentConsoleDashboardBehaviorApiMock = {
+    listSessions: async () => ({ ok: true, sessions, machines: [{ name: "fixture", ok: true }, { name: "idle", ok: true }] }),
+  };
+  mounted.window.localStorage.setItem(AUTO_STORAGE, "0");
+  mounted.window.localStorage.setItem(MODE_STORAGE, "2");
+  mounted.window.localStorage.setItem("ac.showPageRail", "1");
+  const { Dashboard } = await ssr.loadModule<typeof import("../src/Dashboard.tsx")>("/src/Dashboard.tsx");
+  await act(async () => {
+    mounted.root.render(createElement(Dashboard, {
+      active: true, machines: ["fixture", "idle"], enabledMachines: ["fixture", "idle"], machineColors: {},
+      onDebug() {}, onUsage() {}, onSettings() {},
+    }));
+    await flushPromises();
+  });
+  await waitForCondition(() => mounted.container.querySelector(".session-page-rail") !== null, "the rail on the unfiltered overview");
+  // A host filter that matches no session leaves the overview without pages, so the rail is gone.
+  await openSessionFilters(mounted);
+  await setVisibleHosts(mounted, ["idle"]);
+  assert.match(mounted.container.querySelector(".session-list-empty")!.textContent!, /No matching sessions/);
+  assertNoElement(mounted.container, ".session-page-rail");
+  await act(async () => { mounted.window.dispatchEvent(metaKey(mounted.window, "b")); await flushPromises(); });
+  await act(async () => { findTextButton(mounted.container, "Clear all").click(); await flushPromises(); });
+  await waitForCondition(() => mounted.container.querySelector(".session-page-rail") !== null, "the rail follows Settings after the filters are cleared");
+});
+
 test("a visible later-page terminal can become the overview prompt target", async () => {
   const mounted = installDom();
   cleanupStack.push(mounted.cleanup);

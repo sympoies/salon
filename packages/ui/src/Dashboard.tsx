@@ -2750,8 +2750,8 @@ export function Dashboard({
 
   useShortcutClose("repair-sessions", () => setPendingRepair(null), pendingRepair !== null && !repairingSessions);
 
-  // The rail only exists on the desktop overview; Cmd+B does nothing elsewhere.
-  const pageRailAvailable = focusedKey === null && !viewport.mobile;
+  // The rail only exists on the desktop overview while it has pages; Cmd+B does nothing elsewhere.
+  const pageRailAvailable = focusedKey === null && !viewport.mobile && overviewPageSlices.length > 0;
 
   useDashboardKeyboard({
     active: active && !showCreate,
@@ -3136,7 +3136,7 @@ export function Dashboard({
           onLineageMarker={followLineageMarker}
         />
       ) : (
-        <SessionPageRailFrame rail={showPageRail && pageRailAvailable && overviewPageSlices.length > 0
+        <SessionPageRailFrame rail={showPageRail && pageRailAvailable
           ? <SessionPageIndex pages={overviewPageSlices} currentPage={overviewPage.page ?? 1} variant="rail" onSelect={changeOverviewPage} />
           : null}>
         <ol
