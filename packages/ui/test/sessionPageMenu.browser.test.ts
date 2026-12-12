@@ -93,13 +93,15 @@ test("the page rail sits left of the workspace without overflowing the page", as
     for (const width of [1920, 1100]) {
       const markup = `<main class="dash workspace-shell"><div class="session-page-rail-frame"><nav class="session-page-rail" aria-label="Session pages">${railMarkup}</nav>`
         + `<ol class="session-workspace desktop mode-2 slots-2"><li>one</li><li>two</li></ol></div></main>`;
-      const m = await measureHeaderMarkupWhenReady<{ railRight: number; workspaceLeft: number; workspaceRight: number; overflow: number; railScrolls: boolean; titlesClipped: number; frameBottom: number; viewportHeight: number }>(markup, width, `
+      const m = await measureHeaderMarkupWhenReady<{ railRight: number; workspaceLeft: number; workspaceRight: number; overflow: number; railScrolls: boolean; titlesClipped: number; frameBottom: number; viewportHeight: number; currentBg: string; altBg: string }>(markup, width, `
         const rail=document.querySelector('.session-page-rail').getBoundingClientRect(),space=document.querySelector('.session-workspace').getBoundingClientRect();
         const result={railRight:rail.right,workspaceLeft:space.left,workspaceRight:space.right,overflow:document.documentElement.scrollWidth-innerWidth,
           railScrolls:document.querySelector('.session-page-rail').scrollHeight>document.querySelector('.session-page-rail').clientHeight,
           titlesClipped:[...document.querySelectorAll('.session-page-index-title')].filter(title=>title.scrollWidth>title.clientWidth).length,
+          currentBg:getComputedStyle(document.querySelector('.session-page-rail [aria-current="true"].is-alt')).backgroundColor,altBg:getComputedStyle([...document.querySelectorAll('.session-page-rail .is-alt:not([aria-current])')][0]).backgroundColor,
           frameBottom:document.querySelector('.session-page-rail-frame').getBoundingClientRect().bottom,viewportHeight:innerHeight};
       `, "");
+      assert.notEqual(m.currentBg, m.altBg, `${width}px: the current page keeps its highlight when it is an alternate group`);
       assert.ok(m.railRight <= m.workspaceLeft, `${width}px: the rail does not overlap the workspace`);
       assert.ok(m.workspaceRight <= width, `${width}px: the workspace stays inside the viewport`);
       assert.equal(m.overflow, 0, `${width}px: no horizontal page overflow`);

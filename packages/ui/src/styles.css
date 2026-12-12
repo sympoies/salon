@@ -2699,7 +2699,7 @@ textarea {
 .session-page-rail { flex: none; width: clamp(9rem, 20vw, 14rem); overflow-y: auto; }
 .session-page-rail .session-page-index-group { border: 0; background: transparent; color: var(--fg); text-align: left; font-family: inherit; cursor: pointer; }
 .session-page-rail .session-page-index-group.is-alt { background: color-mix(in srgb, var(--fg) 5%, transparent); }
-.session-page-rail .session-page-index-group:hover, .session-page-rail .session-page-index-group:focus-visible, .session-page-rail [aria-current="true"] { background: var(--state-hover); outline: none; }
+.session-page-rail .session-page-index-group:hover, .session-page-rail .session-page-index-group:focus-visible, .session-page-rail .session-page-index-group[aria-current="true"] { background: var(--state-hover); outline: none; }
 .session-list-page-menu { width: max-content; max-width: min(20rem, calc(100vw - 9rem)); }
 .session-list-page-menu button { border: 0; background: transparent; color: var(--fg); text-align: left; font-family: inherit; cursor: pointer; }
 .session-list-page-menu button.is-alt { background: color-mix(in srgb, var(--fg) 5%, transparent); }
