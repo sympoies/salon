@@ -529,10 +529,14 @@ test("the session list includes the agy provider label", async () => {
 
 test("page slices cut the filtered list exactly as the pager does", async () => {
   const { paginateSessionList, sessionPageSlices } = await import("../src/sessionListNavigation.ts");
-  const sessions = ["a", "b", "c", "d", "e"].map(id => ({ id, machine: "host", agent: id === "b" ? "claude" : "codex", title: id === "c" ? null : `Task ${id}` })) as never[];
+  const sessions = ["a", "b", "c", "d", "e"].map(id => ({ id, machine: "host", agent: id === "b" ? "claude" : "codex", title: id === "c" ? null : `Task ${id}`, repo_name: id === "b" ? "widget-app" : null, role: id === "a" ? "coordinator" : undefined })) as never[];
   const slices = sessionPageSlices(sessions, 2);
   assert.deepEqual(slices.map(slice => slice.sessions.map(entry => entry.label)), [["Task a", "Task b"], ["c", "Task d"], ["Task e"]]);
   assert.deepEqual(slices.map(slice => slice.page), [1, 2, 3]);
+  const entries = slices.flatMap(slice => slice.sessions);
+  assert.deepEqual(entries.map(entry => entry.repo), ["unknown", "widget-app", "unknown", "unknown", "unknown"], "each entry carries its precomputed repo label");
+  assert.ok(entries.every((entry, index) => entry.session === sessions[index]), "entries carry the session objects the badges read");
+  assert.equal(entries[0]!.session.role, "coordinator", "the role reaches the badge item through the carried session");
   for (const page of [1, 2, 3]) assert.deepEqual(slices[page - 1]!.sessions.map(entry => entry.key), paginateSessionList({ sessions, requestedPage: page, pageSize: 2 }).sessionKeys);
   assert.deepEqual(sessionPageSlices([], 2), []);
 });

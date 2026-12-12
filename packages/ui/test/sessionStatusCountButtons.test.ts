@@ -21,7 +21,7 @@ for (const mode of ["list", "header"] as const) {
           window.document.body.innerHTML = mode === "list"
             ? renderComponent(SessionListNavigator, {
               filters: { ...CLEAR_SESSION_FILTERS, statusGroup: "unknown" }, machines: [], harnesses: [],
-              resultCount: 0, countsAvailable: true, statusCounts: counts, offlineCountMachines,
+              resultCount: 0, countsAvailable: true, statusCounts: counts, offlineCountMachines, machineColors: {},
               mobile: true, page: 1, pageCount: 1, onPageChange() {}, onChange() {},
             })
             : renderComponent(SessionStatusCountButtons, {
