@@ -29,6 +29,7 @@ export const RAIL_MAX_WIDTH = 480;
 const RAIL_DEFAULT_WIDTH = 224;
 const RAIL_KEY_STEP = 16;
 // The one maximum for keys, drags and aria-valuemax: 480px, or 40% of the viewport where that is narrower.
+// The stylesheet keeps the same 40vw cap so a width set on a wide window cannot outgrow a narrowed one.
 const railMaxWidth = () => typeof window === "undefined" ? RAIL_MAX_WIDTH
   : Math.max(RAIL_MIN_WIDTH, Math.min(RAIL_MAX_WIDTH, Math.floor(window.innerWidth * 0.4)));
 const clampRailWidth = (width: number) => Math.min(railMaxWidth(), Math.max(RAIL_MIN_WIDTH, Math.round(width)));
