@@ -116,7 +116,7 @@ for (const width of [360, 384, 412, 1280]) {
     const dom = await mount(width), title = mobile ? ".mobile-session-card-title" : ".slot-title-label";
     await dom.click(title); assert.ok(dom.container.querySelector(".slot-title-menu[open]")); assert.deepEqual(dom.events, []);
     const activate = async (text: string) => {
-      const item = [...dom.container.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(el => el.textContent?.trim() === text);
+      const item = [...dom.container.querySelectorAll<HTMLElement>('[role="menuitem"], [role="menuitemradio"]')].find(el => el.textContent?.trim() === text);
       assert.ok(item, text); await act(async () => item.click());
     };
     await activate("Conversation"); assert.deepEqual(dom.events, ["conversation"]);
