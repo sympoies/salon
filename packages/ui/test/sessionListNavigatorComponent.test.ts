@@ -396,7 +396,7 @@ test("a host chip resets only host coverage and a single host can be isolated",a
  const dom=await mount({filters:{...CLEAR_SESSION_FILTERS,harnesses:["codex"]}});await click(dom.container.querySelector<HTMLButtonElement>(".session-filters-trigger")!);
  const second=dom.container.querySelector<HTMLInputElement>('input[value="host-b"]')!;await click(second);await click(button(dom.container,"Apply filters"));
  assert.deepEqual(dom.commits[0]?.hosts,["host-b"]);await click(dom.container.querySelector<HTMLButtonElement>(".session-filters-trigger")!);
- await click(button(dom.container,"Hosts: host-b ×"));assert.equal(dom.commits.at(-1)?.hosts,null);assert.deepEqual(dom.commits.at(-1)?.harnesses, ["codex"]);
+ await click(dom.container.querySelector<HTMLElement>('[data-filter-chip="hosts"] .session-filter-chip-remove')!);assert.equal(dom.commits.at(-1)?.hosts,null);assert.deepEqual(dom.commits.at(-1)?.harnesses, ["codex"]);
 });
 test("applying after removing an active chip preserves the committed removal",async()=>{
  const dom=await mount({filters:{...CLEAR_SESSION_FILTERS,hosts:["host-a"],harnesses:["codex"]}});

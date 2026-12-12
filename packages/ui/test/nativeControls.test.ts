@@ -80,7 +80,7 @@ const composedTitleHints = [
   'SessionActivityPopover.tsx button {statusDescription}', // Name includes the status.
   'SessionCopyMenu.tsx IconButton {title}', // Action names in the copy menu.
   'SessionFiltersBar.tsx button {chip.label}', // Full names in the filter panel.
-  'SessionFiltersBar.tsx button {chip.label}',
+  'SessionFiltersBar.tsx span {chip.label}', // Search bar chip; the full list is the remove button's name.
   'SessionFiltersBar.tsx span {entry.label}',
   'SessionSlot.tsx button "Choose a session"', // Current position in the chooser name.
   'SessionSlot.tsx IconButton "Open session"', // Name includes the session.
