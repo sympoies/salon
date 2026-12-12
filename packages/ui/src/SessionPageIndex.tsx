@@ -41,8 +41,15 @@ function ResizablePageRail({ children }: { readonly children: ReactNode }) {
   const [width, setWidth] = useState<number | null>(null);
   // The stylesheet default is responsive, so report what is rendered; the constant only covers unmeasurable environments.
   const [rendered, setRendered] = useState<number | null>(null);
-  useEffect(() => { setRendered(Math.round(navRef.current?.getBoundingClientRect().width ?? 0) || null); }, []);
-  const current = () => width ?? rendered ?? RAIL_DEFAULT_WIDTH;
+  const measure = () => Math.round(navRef.current?.getBoundingClientRect().width ?? 0) || null;
+  useEffect(() => {
+    const update = () => setRendered(measure());
+    update();
+    window.addEventListener("resize", update);
+    return () => window.removeEventListener("resize", update);
+  }, []);
+  // Steps start from what is on screen: the stylesheet cap can differ from the stored width after a window resize.
+  const current = () => measure() ?? width ?? rendered ?? RAIL_DEFAULT_WIDTH;
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     const next = event.key === "ArrowLeft" ? current() - RAIL_KEY_STEP : event.key === "ArrowRight" ? current() + RAIL_KEY_STEP
       : event.key === "Home" ? RAIL_MIN_WIDTH : event.key === "End" ? railMaxWidth() : null;
@@ -61,7 +68,7 @@ function ResizablePageRail({ children }: { readonly children: ReactNode }) {
   return <>
     <nav ref={navRef} className="session-page-rail" aria-label="Session pages" style={width === null ? undefined : { width }}>{children}</nav>
     <div className="session-page-rail-handle" role="separator" aria-orientation="vertical" aria-label="Resize page rail" tabIndex={0}
-      aria-valuemin={RAIL_MIN_WIDTH} aria-valuemax={railMaxWidth()} aria-valuenow={current()}
+      aria-valuemin={RAIL_MIN_WIDTH} aria-valuemax={railMaxWidth()} aria-valuenow={width ?? rendered ?? RAIL_DEFAULT_WIDTH}
       onKeyDown={onKeyDown} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={endDrag} onPointerCancel={endDrag} />
   </>;
 }

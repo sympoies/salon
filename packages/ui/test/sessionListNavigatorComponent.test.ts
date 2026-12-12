@@ -195,7 +195,7 @@ test("on a narrow desktop viewport the rail clamps to the width that fits, and t
  const { SessionPageRailFrame, RAIL_MIN_WIDTH } = await ssr.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");
  const dom=installDom(); cleanupStack.push(dom.cleanup);
  Object.defineProperty(dom.window,"innerWidth",{value:1000,configurable:true});
- dom.window.HTMLElement.prototype.getBoundingClientRect=function(){return {width:150,height:0,top:0,left:0,right:150,bottom:0,x:0,y:0,toJSON(){return {};}};};
+ dom.window.HTMLElement.prototype.getBoundingClientRect=function(this:HTMLElement){const width=parseFloat(this.style.width)||150;return {width,height:0,top:0,left:0,right:width,bottom:0,x:0,y:0,toJSON(){return {};}};};
  await act(async()=>{dom.root.render(createElement(SessionPageRailFrame,{rail:createElement("span",null,"pages"),children:createElement("ol",{className:"session-workspace"})}));});
  const nav=dom.container.querySelector<HTMLElement>(".session-page-rail")!;
  const handle=dom.container.querySelector<HTMLElement>('[role="separator"]')!;
@@ -209,6 +209,28 @@ test("on a narrow desktop viewport the rail clamps to the width that fits, and t
  assert.equal(nav.style.width,"384px","the first ArrowLeft after End is visible");
  await key("Home");
  assert.equal(nav.style.width,`${RAIL_MIN_WIDTH}px`);
+});
+
+test("keys and drags step from the rendered rail width after the window is resized",async()=>{
+ const { SessionPageRailFrame } = await ssr.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");
+ const dom=installDom(); cleanupStack.push(dom.cleanup);
+ Object.defineProperty(dom.window,"innerWidth",{value:1920,configurable:true});
+ let rendered=224;
+ dom.window.HTMLElement.prototype.getBoundingClientRect=function(){return {width:rendered,height:0,top:0,left:0,right:rendered,bottom:0,x:0,y:0,toJSON(){return {};}};};
+ await act(async()=>{dom.root.render(createElement(SessionPageRailFrame,{rail:createElement("span",null,"pages"),children:createElement("ol",{className:"session-workspace"})}));});
+ const nav=dom.container.querySelector<HTMLElement>(".session-page-rail")!;
+ const handle=dom.container.querySelector<HTMLElement>('[role="separator"]')!;
+ const fire=async(type:string,init:object)=>act(async()=>{handle.dispatchEvent(type==="keydown"?new dom.window.KeyboardEvent(type,{...init,bubbles:true}):new dom.window.MouseEvent(type,{...init,bubbles:true}));});
+ await fire("keydown",{key:"End"});
+ assert.equal(nav.style.width,"480px");
+ // The window narrows afterwards: the stylesheet cap now shows 400px while the stored width is still 480.
+ Object.defineProperty(dom.window,"innerWidth",{value:1000,configurable:true});
+ rendered=400;
+ await fire("pointerdown",{clientX:100}); await fire("pointermove",{clientX:80}); await fire("pointerup",{clientX:80});
+ assert.equal(nav.style.width,"380px","the drag starts from the visible width, not the stale stored one");
+ rendered=380;
+ await fire("keydown",{key:"ArrowRight"});
+ assert.equal(nav.style.width,"396px","a key step starts from the visible width");
 });
 
 test("Hosts and Roles start expanded with accurate summaries and toggle compact choices",async()=>{
