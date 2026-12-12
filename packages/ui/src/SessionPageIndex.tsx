@@ -4,7 +4,7 @@ import { AgentBadge } from "./AgentBadge.tsx";
 import { SessionBadges } from "./extensions.tsx";
 import { RepoBadge } from "./RepoBadge.tsx";
 import type { MachineColorMap } from "./machineColors.ts";
-import type { SessionPageSlice } from "./sessionListNavigation.ts";
+import type { SessionPageEntry, SessionPageSlice } from "./sessionListNavigation.ts";
 
 export interface SessionPageIndexProps {
   readonly pages: readonly SessionPageSlice[];
@@ -16,21 +16,57 @@ export interface SessionPageIndexProps {
   readonly onSelect: (page: number) => void;
 }
 
+const chipLabel = (entry: SessionPageEntry) => [entry.label, entry.session.role, entry.repo].filter(Boolean).join(" · ");
+
+// All page strips share a width. Reserve a trailing count only when the full page cannot fit.
+function pageChipCapacity(strip: HTMLElement) {
+  const style = getComputedStyle(strip);
+  const gap = parseFloat(style.columnGap);
+  const width = strip.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  const chip = parseFloat(getComputedStyle(strip.firstElementChild!).minWidth);
+  const count = parseFloat(style.fontSize) * 2;
+  return {
+    full: Math.floor((width + gap) / (chip + gap)),
+    withCount: Math.max(1, Math.floor((width - count) / (chip + gap))),
+  };
+}
+
 /** Pages with the sessions on each, shared by the page picker menu and the left page rail. */
 export function SessionPageIndex({ pages, currentPage, variant, machineColors, onSelect }: SessionPageIndexProps) {
-  const role = variant === "menu" ? "menuitem" : undefined;
-  return <>{pages.map(({ page, sessions }, index) => <button key={page} type="button" role={role}
-    className={`control-menu slot-menu-item session-page-index-group${index % 2 ? " is-alt" : ""}`} aria-current={page === currentPage ? "true" : undefined}
-    aria-label={`Page ${page}: ${sessions.map(session => session.label).join(", ")}`} onClick={() => onSelect(page)}>
-    <span className="session-page-index-page">Page {page}</span>
-    {sessions.map(session => <span key={session.key} className="session-page-index-session" title={session.label}>
+  const menu = variant === "menu";
+  const strip = useRef<HTMLSpanElement>(null);
+  const [capacity, setCapacity] = useState<ReturnType<typeof pageChipCapacity> | null>(null);
+  useIsomorphicLayoutEffect(() => {
+    const element = strip.current;
+    if (!element?.firstElementChild || typeof ResizeObserver === "undefined") return;
+    const update = () => setCapacity(pageChipCapacity(element));
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [menu, pages]);
+
+  return <>{pages.map(({ page, sessions }, index) => {
+    const visible = menu && capacity && sessions.length > capacity.full ? sessions.slice(0, capacity.withCount) : sessions;
+    const rows = visible.map(session => <span key={session.key} className="session-page-index-session" title={menu ? chipLabel(session) : session.label}>
       <AgentBadge agent={session.agent} decorative />
-      {/* The row is one button target: the badge surface is decorative and gets no lineage navigation. */}
-      <SessionBadges item={session.session} surface="page-index" />
-      <RepoBadge label={session.repo} machine={session.session.machine} machineColors={machineColors} singleLine />
+      {!menu && <>
+        <SessionBadges item={session.session} surface="page-index" />
+        <RepoBadge label={session.repo} machine={session.session.machine} machineColors={machineColors} singleLine />
+      </>}
       <span className="session-page-index-title">{session.label}</span>
-    </span>)}
-  </button>)}</>;
+    </span>);
+    return <button key={page} type="button" role={menu ? "menuitem" : undefined}
+      className={`control-menu slot-menu-item session-page-index-group${index % 2 ? " is-alt" : ""}`} aria-current={page === currentPage ? "true" : undefined}
+      aria-label={`Page ${page}: ${sessions.map(session => session.label).join(", ")}`} onClick={() => onSelect(page)}
+      aria-description={menu ? sessions.map(chipLabel).join(", ") : undefined}>
+      <span className="session-page-index-page">Page {page}</span>
+      {menu ? <span className="session-page-index-chips" ref={index === 0 ? strip : undefined}>
+        {rows}
+        {visible.length < sessions.length && <span className="session-page-index-more" title={sessions.slice(visible.length).map(chipLabel).join(", ")}>+{sessions.length - visible.length}</span>}
+      </span> : rows}
+    </button>;
+  })}</>;
 }
 
 export const RAIL_MIN_WIDTH = 128;

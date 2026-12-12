@@ -1,0 +1,59 @@
+import { build } from "vite";
+import react from "@vitejs/plugin-react";
+import { launchPage } from "./support/browserPage.ts";
+import { strict as assert } from "node:assert";
+import { test } from "node:test";
+import { hasHeadlessChrome } from "./support/browserLayout.ts";
+
+test("fourteen picker pages keep one line of chips and count overflow on resize", async t => {
+  if (!hasHeadlessChrome()) { t.skip("headless Chrome unavailable"); return; }
+  const entry = `
+    import React from "react";
+    import { createRoot } from "react-dom/client";
+    import { SessionPageIndex } from "/src/SessionPageIndex.tsx";
+    import "/src/styles.css";
+    const sessions = Array.from({length: 6}, (_, i) => ({
+      key: String(i), agent: "codex", label: "Session " + (i+1) + " with a long title", repo: "workspace",
+      session: {id: String(i), machine: "fixture", agent: "codex"}
+    }));
+    const pages = Array.from({length: 14}, (_, i) => ({page: i+1, sessions}));
+    createRoot(document.querySelector("main")).render(React.createElement(SessionPageIndex,
+      {variant: "menu", pages, currentPage: 2, machineColors: {}, onSelect() {}}));
+  `;
+  const bundle = await build({ root: new URL("..", import.meta.url).pathname, configFile: false, logLevel: "silent",
+    resolve: { conditions: ["source"] }, define: { "process.env.NODE_ENV": JSON.stringify("production") },
+    plugins: [react(), { name: "picker", resolveId(id) { if (id.endsWith("picker")) return "\0picker"; },
+      load(id) { if (id === "\0picker") return entry; } }],
+    build: { write: false, lib: { entry: "picker", name: "Picker", formats: ["iife"] } } });
+  const output = Array.isArray(bundle) ? bundle[0] : bundle;
+  assert.ok(output && "output" in output);
+  const code = output.output.filter(item => item.type === "chunk").map(item => item.code).join("\n");
+  const css = output.output.filter(item => item.type === "asset" && item.fileName.endsWith(".css")).map(item => String(item.source)).join("\n");
+  const page = await launchPage();
+  t.after(() => page.close());
+  const html = `<!doctype html><meta charset="utf-8"><style>${css}</style><main class="session-list-page-menu"></main><script>${code}</script>`;
+  await page.evaluate(`document.open();document.write(${JSON.stringify(html)});document.close();`);
+  for (const width of [1440, 360, 1440]) {
+    await page.setViewport(width, 900, 1);
+    const m = await page.evaluate<{ cards: number; height: number; fits: boolean; visible: number; more: string; label: string; description: string }>(`
+      new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+        const menu = document.querySelector('main'), card = menu.firstElementChild;
+        const chips = [...card.querySelectorAll('.session-page-index-session')];
+        resolve({cards: menu.childElementCount, height: menu.scrollHeight, visible: chips.length,
+          fits: menu.scrollWidth <= menu.clientWidth && chips.every(chip => chip.offsetTop === chips[0].offsetTop),
+          more: card.querySelector('.session-page-index-more')?.textContent ?? '', label: card.getAttribute('aria-label'),
+          description: card.getAttribute('aria-description')});
+      })))`);
+    assert.equal(m.cards, 14);
+    assert.ok(m.fits && m.height < 14 * 90, `${width}px: one compact chip line per card`);
+    assert.match(m.label, /Session 6 with a long title/);
+    assert.match(m.description, /Session 6 with a long title · workspace/);
+    if (width === 360) {
+      assert.ok(m.visible > 0 && m.visible < 6);
+      assert.equal(m.more, `+${6 - m.visible}`);
+    } else {
+      assert.equal(m.visible, 6);
+      assert.equal(m.more, "");
+    }
+  }
+});

@@ -132,13 +132,13 @@ test("choosing a session in the page picker lands on its page and closes the men
  assertNoElement(dom.container,'[role="menu"]');
 });
 
-test("the page menu and the page rail render identical entries for the same input",async()=>{
+test("the page menu and the page rail list the same sessions in the same order for the same input",async()=>{
  const { SessionPageIndex } = await ssr.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");
  const props={pages:pageSlices(3),currentPage:2,machineColors:{},onSelect:()=>{}};
  const entries=async(variant:"menu"|"rail")=>{
   const dom=installDom(); cleanupStack.push(dom.cleanup);
   await act(async()=>{dom.root.render(createElement(SessionPageIndex,{...props,variant}));});
-  return [...dom.container.querySelectorAll("button")].map(item=>[item.className,item.textContent,item.getAttribute("aria-current"),item.innerHTML.includes("agent-badge")]);
+  return [...dom.container.querySelectorAll("button")].map(item=>[item.getAttribute("aria-label"),[...item.querySelectorAll(".session-page-index-title")].map(title=>title.textContent),item.getAttribute("aria-current"),item.innerHTML.includes("agent-badge")]);
  };
  const menu=await entries("menu"), rail=await entries("rail");
  assert.equal(menu.length,3);
@@ -163,7 +163,7 @@ const badgeEntry=(agent:string,title:string,extra:{role?:string;repo?:string}={}
  return {key:`host-a:${agent}:${title}`,agent,label:title,repo:extra.repo??"unknown",session};
 };
 
-test("page index rows render harness, role, repo and title in DOM order for both variants with no nested controls or empty gaps",async()=>{
+test("page index chips keep role and repo in the tooltip and rail rows show them inline with no nested controls or empty gaps",async()=>{
  const { SessionPageIndex } = await ssr.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");
  const pages=[{page:1,sessions:[badgeEntry("codex","Coordinator task",{role:"coordinator",repo:"widget-app"}),badgeEntry("claude","Plain task")]}];
  for(const variant of ["menu","rail"] as const){
@@ -172,6 +172,16 @@ test("page index rows render harness, role, repo and title in DOM order for both
   const rows=[...dom.container.querySelectorAll<HTMLElement>(".session-page-index-session")];
   assert.equal(rows.length,2,`${variant}: one row per session`);
   const [roled,plain]=rows;
+  for(const row of rows) assertNoElement(row,'button, a, input, select, textarea, [role="link"], [role="button"], [tabindex]',`${variant}: no nested interactive elements inside the row`);
+  if(variant==="menu"){
+   assert.equal(dom.container.querySelectorAll(".session-page-index-chips > .session-page-index-session").length,2);
+   assert.equal(roled.title,"Coordinator task · coordinator · widget-app");
+   assert.equal(roled.closest("button")?.getAttribute("aria-description"),"Coordinator task · coordinator · widget-app, Plain task · unknown");
+   assert.equal(roled.children.length,2);
+   assert.ok(roled.children[0]?.classList.contains("agent-badge"));
+   assert.equal(roled.children[1]?.textContent,"Coordinator task");
+   continue;
+  }
   assert.ok(roled.children[0]?.classList.contains("agent-badge"),`${variant}: the row starts with the harness icon`);
   assert.ok(roled.children[1]?.classList.contains("session-role-chip"),`${variant}: the role follows the harness icon`);
   assert.equal(roled.children[1]?.textContent,"coordinator",`${variant}: the fallback role chip names the role`);
@@ -187,7 +197,6 @@ test("page index rows render harness, role, repo and title in DOM order for both
   assert.ok(plain.children[0]?.classList.contains("agent-badge"),`${variant}: the role-less row starts with the harness icon`);
   assert.ok(plain.children[1]?.classList.contains("repo-badge"),`${variant}: the role-less row shows the repo badge next`);
   assert.ok(plain.children[2]?.classList.contains("session-page-index-title"),`${variant}: the role-less row ends with the title`);
-  for(const row of rows) assertNoElement(row,'button, a, input, select, textarea, [role="link"], [role="button"], [tabindex]',`${variant}: no nested interactive elements inside the row`);
  }
 });
 
@@ -203,7 +212,7 @@ test("page index rows render a registered badge in its decorative page-index for
  }}]}]);
  const dom=installDom(); cleanupStack.push(dom.cleanup);
  const pages=[{page:1,sessions:[badgeEntry("codex","Coordinator task",{role:"coordinator",repo:"widget-app"})]}];
- await act(async()=>{dom.root.render(createElement(UiExtensionsProvider,{registry},createElement(SessionPageIndex,{pages,currentPage:1,variant:"menu",machineColors:{},onSelect:()=>{}})));});
+ await act(async()=>{dom.root.render(createElement(UiExtensionsProvider,{registry},createElement(SessionPageIndex,{pages,currentPage:1,variant:"rail",machineColors:{},onSelect:()=>{}})));});
  const row=dom.container.querySelector<HTMLElement>(".session-page-index-session");
  assert.ok(row?.querySelector(".fixture-role"),"the registered badge renders its decorative form in the row");
  assertNoElement(row!,"button","the row button nests no interactive element");
