@@ -3,7 +3,7 @@ import { normalizeAccountNickname } from "@agent-console/shared/api";
 import {normalizeSessionRole} from "@agent-console/shared/lineage";
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { OUTSIDE_COORDINATOR_TREE, type AccessStore, type SessionStartMark, type ResumeMoveReceiptKey } from "./accessStore.ts";
+import { OUTSIDE_COORDINATOR_TREE, publicDispatchedBy, type AccessStore, type SessionDispatcher, type SessionStartMark, type ResumeMoveReceiptKey } from "./accessStore.ts";
 import { singleBearerToken, timingSafeEqualStr } from "./auth.ts";
 import type { ConsoleStartServiceConfig, CoordinationRelayConfig, CrossOwnerMessagingRule, EdgeConfig, MachineConfig, MessagingSelector, PrincipalConfig, ServiceCapability } from "./config.ts";
 import { readJsonBody, readRawBody, sendJson } from "./http.ts";
@@ -1033,9 +1033,16 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
         const owner = store.sessionGrant(row.machine, row.session_id)?.principalId;
         return machines.includes(row.machine) && owner !== undefined && grant.owners.includes(owner);
       };
+      // A start-mark ref is published only when its session is inside the grant.
+      const markRef = (mark: SessionDispatcher | null | undefined) => {
+        const ref = publicDispatchedBy(mark);
+        return ref && permitted(ref) ? ref : null;
+      };
       const view = buildBoardView({ store: board.store, retention: board.retention, machines,
         include: permitted,
         rootVisible: permitted,
+        launcherOf: (machine, sessionId) => markRef(store.sessionGrant(machine, sessionId)?.launcher),
+        dispatcherOf: (machine, sessionId) => markRef(store.sessionGrant(machine, sessionId)?.dispatcher),
         messagingMachines: new Set((config.coordinationRelays ?? []).map(entry => entry.machine)), nowMs: board.now(),
       }, query);
       const visibleRef = (ref: BoardSessionRef | null): BoardSessionRef | null => ref && permitted(ref) ? ref : null;
