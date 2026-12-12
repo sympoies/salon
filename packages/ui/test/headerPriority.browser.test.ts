@@ -122,3 +122,30 @@ test("the filter field sizes to its content up to the panel width", async t => {
     }
   } finally { await fixture.close(); }
 });
+
+for (const width of [2560, 1440]) {
+  test(`desktop offline notice uses free space beside one filter at ${width}px`, async t => {
+    if (!hasHeadlessChrome()) { t.skip("headless Chrome unavailable"); return; }
+    const fixture = await headerFixture();
+    try {
+      const message = "fixture-a: offline";
+      const markup = fixture.markup(width, false, false, true, undefined, message);
+      const notice = await measureHeaderMarkupWhenReady<{
+        width: number; gap: number; text: string; visible: number; required: number; compact: string;
+      }>(markup, width, `
+        const layer = document.querySelector('.session-filter-trigger-row > .connection-notice-layer');
+        const label = layer.querySelector('.connection-notice-message-full');
+        const rect = layer.getBoundingClientRect();
+        const usage = document.querySelector('.header-usage').getBoundingClientRect();
+        const result = {width: rect.width, gap: (usage.width ? usage.left : document.querySelector('.dash-actions').getBoundingClientRect().left) - rect.right,
+          text: label.innerText, visible: label.clientWidth, required: label.scrollWidth,
+          compact: layer.querySelector('.connection-notice-message-compact').textContent};
+      `, desktopTier);
+      const detail = JSON.stringify(notice);
+      assert.ok(notice.width > 96, `notice grows beyond its minimum: ${detail}`);
+      assert.equal(notice.text, message);
+      assert.ok(notice.visible >= notice.required, `full offline message fits: ${detail}`);
+      assert.equal(notice.compact, "fixture-a", "compact label leaves the warning to the icon");
+    } finally { await fixture.close(); }
+  });
+}

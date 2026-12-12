@@ -3377,7 +3377,7 @@ textarea {
 .connection-notice.is-host-offline { border-color: var(--warn); color: var(--warn); }
 /* The host-offline toast lives in the filter trigger row's free space only, after the search bar. The bar
    never shrinks or moves while a toast shows; the toast takes the remaining width as one ellipsized line, with
-   the dismiss button always visible. Below about 150px it shows a compact "! host" label.
+   the dismiss button always visible. Below about 150px it shows a compact host label.
    The label opens the full message. */
 /* The spacing after the bar lives on the toast, so an empty slot adds no width and the page never scrolls sideways. */
 .session-filter-trigger-row.has-row-notice { flex-wrap: nowrap; }
@@ -3415,6 +3415,19 @@ textarea {
 @container (max-width: 150px) {
   .session-filter-field-notice > .connection-notice-layer.is-clipped .connection-notice-message-full, .session-filter-trigger-row > .connection-notice-layer.is-clipped .connection-notice-message-full { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .session-filter-field-notice > .connection-notice-layer.is-clipped .connection-notice-message-compact, .session-filter-trigger-row > .connection-notice-layer.is-clipped .connection-notice-message-compact { display: block; }
+}
+/* Keep the full message measurable when a clipped host label replaces it. */
+.session-filter-trigger-row > .connection-notice-layer.is-inline .is-host-offline .connection-notice-trigger {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.session-filter-trigger-row > .connection-notice-layer.is-inline .is-host-offline .connection-notice-trigger .connection-notice-message-full {
+  grid-area: 1 / 1;
+  visibility: hidden;
+}
+.session-filter-trigger-row > .connection-notice-layer.is-inline .is-host-offline .connection-notice-trigger .connection-notice-message-compact {
+  grid-area: 1 / 1;
+  display: block;
 }
 /* With no free space in the row (phone widths, where the search bar fills it) the toast is visually hidden, still
    announced, and a small red dot inside the search bar's right padding marks the offline host instead. The bar
@@ -7800,6 +7813,9 @@ textarea {
  :where(:root:not([data-phone-header="true"])) .workspace-head:has(.session-list-navigator) .dash-create-actions .header-menu-trigger, :where(:root:not([data-phone-header="true"])) .workspace-head .header-menu-trigger { width:var(--icon-standard-size); min-width:var(--icon-standard-size); height:var(--icon-standard-size); min-height:var(--icon-standard-size); padding:0; }
  :where(:root:not([data-phone-header="true"])) .workspace-head .machine-filter { order:3; }
  :where(:root:not([data-phone-header="true"])) .workspace-head .header-menu-compact-action { display:none; }
+ /* Cap the search field alone so an offline notice can use the rest of the column. */
+ :where(:root:not([data-phone-header="true"])) .workspace-head .session-filters-summary.is-compact-header .session-filter-trigger-row:has(> .connection-notice-layer.is-inline > .is-host-offline) { flex-grow:1; max-width:none; }
+ :where(:root:not([data-phone-header="true"])) .workspace-head .session-filter-trigger-row:has(> .connection-notice-layer.is-inline > .is-host-offline) > .session-filter-searchbar { flex-grow:0; max-width:var(--session-filter-panel-width); }
  :where(:root:not([data-phone-header="true"])) .workspace-head .session-filter-trigger-row:has(> .connection-notice-layer.is-inline) { min-width:182px; }
  :where(:root:not([data-phone-header="true"])) .workspace-head .session-filter-trigger-row:has(> .connection-notice-layer.is-inline) > .session-filter-searchbar { width:auto; min-width:0; flex:1 1 auto; }
  :where(:root:not([data-phone-header="true"])) .workspace-head[data-header-compact="5"] .session-filters-summary.is-compact-header .session-filter-trigger-row:has(> .connection-notice-layer.is-inline) { min-width:154px; }

@@ -25,7 +25,7 @@ export function StatusNotice({ notice, onDismiss, surface = "dashboard", inline 
   const restored = notice.kind === "restored";
   const ok = restored || notice.tone === "ok";
   const polite = restored || notice.kind === "info" || notice.kind === "transient";
-  const compactLabel = notice.kind === "host-offline" ? `! ${notice.message.split(":")[0]}`
+  const compactLabel = notice.kind === "host-offline" ? notice.message.split(":")[0]
     : restored ? "Restored" : notice.kind === "attention" ? "Attention" : notice.kind === "info" ? "Opened terminal" : notice.kind === "transient" ? notice.message : "Offline";
   const expandable = notice.kind === "host-offline" || inline;
   const unreachable = notice.kind === "unreachable";

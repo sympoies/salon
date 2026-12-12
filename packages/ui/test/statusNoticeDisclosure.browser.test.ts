@@ -16,7 +16,7 @@ import {StatusNotice} from '/src/StatusNotice.tsx';
 import '/src/styles.css';
 const message = location.hash === '#short' ? 'Ready' : ${JSON.stringify(longMessage)};
 const root = createRoot(document.getElementById('root'));
-window.renderNotice = (kind, inline) => root.render(React.createElement(StatusNotice,{inline,notice:{kind,message},onDismiss(){}}));
+window.renderNotice = (kind, inline, text = message) => root.render(React.createElement(StatusNotice,{inline,notice:{kind,message:text},onDismiss(){}}));
 window.renderNotice('attention', true);`;
 
 test("notice disclosure follows clipping and keyboard focus", async t => {
@@ -76,6 +76,13 @@ test("notice disclosure follows clipping and keyboard focus", async t => {
     await page.pressEnter();
     await page.pressEscape();
     assert.equal(await page.evaluate("document.querySelector('.connection-notice-trigger').getAttribute('aria-expanded') === 'false'"), true);
+    await page.evaluate("window.renderNotice('host-offline', true, 'fixture-with-a-long-host-name: offline')");
+    await page.evaluate("new Promise(resolve => setTimeout(resolve, 100))");
+    assert.equal(await page.evaluate(`(() => {
+      const label = document.querySelector('.connection-notice-message-compact');
+      return label.textContent === 'fixture-with-a-long-host-name' && label.clientWidth > 0
+        && label.scrollWidth > label.clientWidth && getComputedStyle(label).textOverflow === 'ellipsis';
+    })()`), true, "a clipped host name ends in an ellipsis");
     await page.evaluate("window.renderNotice('host-offline', false)");
     await page.evaluate("new Promise(resolve => setTimeout(resolve, 100))");
     await page.evaluate("document.querySelector('.connection-notice-trigger').click()");
