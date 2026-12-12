@@ -109,10 +109,12 @@ test("page label opens a page picker, selecting a page jumps and closes it, arro
  assert.ok(label,"the page label is an interactive picker control");
  assert.equal(label.getAttribute("aria-expanded"),"false");
  await click(label);
- assert.equal(dom.container.querySelectorAll(".session-page-index-page").length,5);
- assert.equal(dom.container.querySelectorAll('[role="menuitem"]').length,15,"every page entry and its two sessions are menu items");
- assert.equal(dom.container.querySelector('[aria-current="true"]')?.textContent,"Page 2","the current page is marked");
- await click(button(dom.container,"Page 4"));
+ assert.equal(dom.container.querySelectorAll(".session-page-index-group").length,5);
+ assert.equal(dom.container.querySelectorAll('[role="menuitem"]').length,5,"each page is one menu item, not one per session");
+ assert.equal(dom.container.querySelectorAll("button button").length,0,"sessions inside a page are not nested controls");
+ const current=dom.container.querySelector('[aria-current="true"]');
+ assert.equal(current?.getAttribute("aria-label"),"Page 2: Codex task 2, Claude task 2","the current page is marked and named with its sessions");
+ await click(dom.container.querySelector<HTMLButtonElement>('[aria-label^="Page 4:"]')!);
  assert.deepEqual(dom.pages,[4]);
  assertNoElement(dom.container,'[role="menu"]');
  await click(dom.container.querySelector<HTMLButtonElement>('button[aria-label="Next page"]')!);
@@ -122,7 +124,7 @@ test("page label opens a page picker, selecting a page jumps and closes it, arro
 test("choosing a session in the page picker lands on its page and closes the menu",async()=>{
  const dom=await mount({page:1,pageCount:3,pages:pageSlices(3)});
  await click(dom.container.querySelector<HTMLButtonElement>(".session-list-page-label")!);
- const row=[...dom.container.querySelectorAll<HTMLButtonElement>(".session-page-index-session")].find(item=>item.textContent==="Claude task 3");
+ const row=[...dom.container.querySelectorAll<HTMLButtonElement>(".session-page-index-group")].find(item=>item.textContent?.includes("Claude task 3"));
  assert.ok(row,"the session title is listed under its page");
  assert.ok(row.querySelector(".agent-badge-icon, .agent-badge-fallback"),"the row shows the agent icon");
  await click(row);
@@ -139,8 +141,16 @@ test("the page menu and the page rail render identical entries for the same inpu
   return [...dom.container.querySelectorAll("button")].map(item=>[item.className,item.textContent,item.getAttribute("aria-current"),item.innerHTML.includes("agent-badge")]);
  };
  const menu=await entries("menu"), rail=await entries("rail");
- assert.equal(menu.length,9);
+ assert.equal(menu.length,3);
  assert.deepEqual(rail,menu);
+});
+
+test("adjacent page groups alternate so page boundaries are visible",async()=>{
+ const { SessionPageIndex } = await ssr.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");
+ const dom=installDom(); cleanupStack.push(dom.cleanup);
+ await act(async()=>{dom.root.render(createElement(SessionPageIndex,{pages:pageSlices(4),currentPage:1,variant:"menu",onSelect:()=>{}}));});
+ const alt=[...dom.container.querySelectorAll(".session-page-index-group")].map(item=>item.classList.contains("is-alt"));
+ assert.deepEqual(alt,[false,true,false,true]);
 });
 
 test("without a rail the workspace renders exactly as before; with a rail it sits beside it",async()=>{

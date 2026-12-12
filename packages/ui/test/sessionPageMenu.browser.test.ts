@@ -29,24 +29,26 @@ test("page menu labels stay readable when the pager is at the window edge or aft
       if (mac) markup = `<script>document.documentElement.dataset.macTitlebar="true"</script>${markup.replace(/<div class="brand-title".*?<\/h1><\/div>/s, "")}`
         + `<div class="mac-titlebar"><div id="mac-titlebar-counts"></div></div><script>document.getElementById("mac-titlebar-counts").append(document.querySelector(".session-status-counts"))</script>`;
       assert.equal(markup.includes("brand-title"), !mac, `${width}px brand placement matches the shell`);
-      const m = await measureHeaderMarkupWhenReady<{ unreadable: string[]; clipped: number; menuLeft: number; menuRight: number; viewportWidth: number; countsInRow: boolean }>(markup, width, `
+      const m = await measureHeaderMarkupWhenReady<{ unreadable: string[]; clipped: number; titleGap: number; menuLeft: number; menuRight: number; viewportWidth: number; countsInRow: boolean }>(markup, width, `
         const picker=document.querySelector('.session-list-page-picker'),menu=document.createElement('div');
         menu.className='session-list-page-menu';menu.setAttribute('role','menu');
         menu.innerHTML=${JSON.stringify(menuMarkup5)};
         picker.append(menu);
         // The menu scrolls vertically; only rows inside its visible box can be hit-tested.
         const box0=menu.getBoundingClientRect(),items=[...menu.querySelectorAll('button')].filter(item=>item.getBoundingClientRect().bottom<=box0.bottom);
-        if(items.length<5)throw new Error('too few visible menu rows');
+        if(items.length<3)throw new Error('too few visible menu rows');
         const unreadable=items.filter(item=>{const r=item.getBoundingClientRect();
           return r.left<0||r.right>innerWidth||![0.02,0.5,0.98].every(f=>item.contains(document.elementFromPoint(r.left+r.width*f,r.top+r.height/2)));}).map(item=>item.textContent);
         const clipped=[...menu.querySelectorAll('.session-page-index-title')].filter(title=>getComputedStyle(title).textOverflow!=='ellipsis'||title.getBoundingClientRect().height>24).length;
         const box=menu.getBoundingClientRect();
-        const result={unreadable,clipped,menuLeft:box.left,menuRight:box.right,countsInRow:!!document.querySelector('.workspace-head .session-status-counts')};
+        const titleGap=Math.max(...[...menu.querySelectorAll('.session-page-index-session')].map(row=>row.querySelector('.session-page-index-title').getBoundingClientRect().left-row.querySelector('.agent-badge').getBoundingClientRect().right));
+        const result={unreadable,clipped,titleGap,menuLeft:box.left,menuRight:box.right,countsInRow:!!document.querySelector('.workspace-head .session-status-counts')};
       `, "");
       const label = `${mac ? "macOS" : "web"} ${width}px`;
       assert.equal(m.countsInRow, !mac, `${label}: status counts placement matches the shell`);
       assert.deepEqual(m.unreadable, [], `${label}: every page label is fully on screen and hit-testable`);
       assert.equal(m.clipped, 0, `${label}: session titles truncate with an ellipsis on one line`);
+      assert.ok(m.titleGap <= 12, `${label}: session titles sit right after the badge, not at the row's right edge (gap ${m.titleGap}px)`);
       assert.ok(m.menuLeft >= 0 && m.menuRight <= m.viewportWidth, `${label}: menu inside viewport (${m.menuLeft}..${m.menuRight})`);
     }
   } finally { await closeHeaderMeasurementPage(); await fixture.close(); }

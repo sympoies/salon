@@ -2688,19 +2688,21 @@ textarea {
 .session-list-page-label:hover, .session-list-page-label:focus-visible, .session-list-page-label[aria-expanded="true"] { background: var(--state-hover); outline: none; color: var(--fg); }
 /* Opens from the picker's left edge: in the macOS shell the pager starts the row, so a centred menu left the window (#937). */
 .session-list-page-menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 95; display: grid; min-width: 7rem; max-height: min(60vh, 24rem); overflow-y: auto; padding: var(--space-3xs); border: 1px solid var(--border-default); border-radius: var(--r-md); background: var(--surface-floating); box-shadow: 0 8px 24px rgba(var(--shadow-rgb), calc(0.533 * var(--shadow-strength))); }
-.session-page-index-group { display: grid; }
+.session-page-index-group { flex-direction: column; min-width: 0; align-items: stretch; justify-content: flex-start; gap: 0; max-width: 100%; }
+.session-page-index-group.is-alt { background: color-mix(in srgb, var(--fg) 5%, transparent); }
 .session-page-index-page { font-weight: var(--weight-bold); }
-.session-page-index-session { display: flex; align-items: center; gap: var(--space-xs); min-width: 0; padding-left: var(--space-md); }
+.session-page-index-session { display: flex; align-items: center; gap: var(--space-xs); min-width: 0; max-width: 100%; padding-left: var(--space-md); }
 .session-page-index-session .agent-badge { flex: none; }
 .session-page-index-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.session-page-index-page, .session-page-index-session { max-width: 100%; }
 .session-page-rail-frame { flex: 1; min-height: 0; display: flex; gap: var(--space-sm); }
 .session-page-rail-frame > .session-workspace { flex: 1; min-width: 0; }
 .session-page-rail { flex: none; width: clamp(9rem, 20vw, 14rem); overflow-y: auto; }
-.session-page-rail .session-page-index-page, .session-page-rail .session-page-index-session { border: 0; background: transparent; color: var(--fg); text-align: left; font-family: inherit; cursor: pointer; }
-.session-page-rail .session-page-index-page:hover, .session-page-rail .session-page-index-session:hover, .session-page-rail .session-page-index-page:focus-visible, .session-page-rail .session-page-index-session:focus-visible, .session-page-rail [aria-current="true"] { background: var(--state-hover); outline: none; }
+.session-page-rail .session-page-index-group { border: 0; background: transparent; color: var(--fg); text-align: left; font-family: inherit; cursor: pointer; }
+.session-page-rail .session-page-index-group.is-alt { background: color-mix(in srgb, var(--fg) 5%, transparent); }
+.session-page-rail .session-page-index-group:hover, .session-page-rail .session-page-index-group:focus-visible, .session-page-rail [aria-current="true"] { background: var(--state-hover); outline: none; }
 .session-list-page-menu { width: max-content; max-width: min(20rem, calc(100vw - 9rem)); }
 .session-list-page-menu button { border: 0; background: transparent; color: var(--fg); text-align: left; font-family: inherit; cursor: pointer; }
+.session-list-page-menu button.is-alt { background: color-mix(in srgb, var(--fg) 5%, transparent); }
 .session-list-page-menu button:hover, .session-list-page-menu button:focus-visible, .session-list-page-menu button[aria-current="true"] { background: var(--state-hover); outline: none; }
 .session-list-group-picker {
   position: relative;
