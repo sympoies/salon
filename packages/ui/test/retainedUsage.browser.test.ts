@@ -57,7 +57,7 @@ function Fixture() {
     h("main", { className: "dash workspace-shell" },
       h("header", { className: "dash-head workspace-head" },
         h("div", { className: "workspace-head-start" }, h(BrandTitle, { onMarkClick: noop }),
-          h(SessionListNavigator, { filters: CLEAR_SESSION_FILTERS, machines: [], harnesses: [], resultCount: 120,
+          h(SessionListNavigator, { filters: CLEAR_SESSION_FILTERS, machines: [], harnesses: [], resultCount: 120, machineColors: {},
             statusCounts: { working: 40, waiting: 50, attention: 10, unknown: 0, stopped: 20 }, countsAvailable: true,
             mobile: innerWidth <= 760, page: 1, pageCount: 5, open: false, onPageChange: noop, onChange: noop, onOpenChange: noop })),
         h(HeaderUsageReadout, { providers: window.providers, now: Date.now(), onOpen: () => setUsageOpen(true) }),

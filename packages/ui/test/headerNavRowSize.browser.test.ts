@@ -26,7 +26,7 @@ test("the pager and filter row uses the header type size and a compact height at
       const mobile = width <= 760 || (coarse && width <= 1024);
       for (const [chips, filters] of [[0, CLEAR_SESSION_FILTERS], [3, CHIP_FILTERS]] as const) {
         const navigator = renderComponent(SessionListNavigator, {
-          filters, machines: ["summit", "beta"], harnesses: [{ id: "codex", label: "Codex" }], resultCount: 30,
+          filters, machines: ["summit", "beta"], harnesses: [{ id: "codex", label: "Codex" }], resultCount: 30, machineColors: {},
           statusCounts: { working: 2, waiting: 3, attention: 1, unknown: 0, stopped: 0 }, mobile, page: 1, pageCount: 3, open: false,
           onPageChange() {}, onChange() {}, onOpenChange() {},
         } as never);

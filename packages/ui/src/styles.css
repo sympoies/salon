@@ -4011,6 +4011,9 @@ textarea {
   flex: 0 1 auto;
   min-width: 0;
 }
+/* The page-index row keeps the title in priority at narrow widths: the role chip and repo badge truncate first. */
+.session-page-index-session .session-role-chip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-page-index-session .repo-badge { flex: 0 1 auto; min-width: 0; }
 .slot-title-dropdown {
   /* Anchored to .slot-head (not the offset title trigger) and pinned to both
      head insets so the menu can never exceed the header width, and thus never

@@ -70,7 +70,7 @@ function installDom(): {
 
 async function loadNavigator() { return (await ssr.loadModule<typeof import("../src/SessionListNavigator.tsx")>("/src/SessionListNavigator.tsx")).SessionListNavigator; }
 const base: SessionListNavigatorProps = { filters: CLEAR_SESSION_FILTERS, machines: ["host-a", "host-b"], harnesses: [{id:"codex",label:"Codex"},{id:"claude",label:"Claude"}],
- resultCount: 4, mobile: true, page: 1, pageCount: 2, pages: [] as SessionListNavigatorProps["pages"], onPageChange: () => {}, onChange: () => {} };
+ machineColors: {}, resultCount: 4, mobile: true, page: 1, pageCount: 2, pages: [] as SessionListNavigatorProps["pages"], onPageChange: () => {}, onChange: () => {} };
 async function mount(options: Partial<SessionListNavigatorProps> = {}) {
  const Navigator = await loadNavigator(), dom = installDom(); cleanupStack.push(dom.cleanup);
  const commits: SessionFilters[] = [];
@@ -99,8 +99,8 @@ test("desktop pagination always shows: one page or no sessions render 1 / 1 with
 });
 
 const pageSlices = (count: number) => Array.from({ length: count }, (_, index) => ({ page: index + 1, sessions: [
-  { key: `host-a:codex-${index}`, agent: "codex", label: `Codex task ${index + 1}` },
-  { key: `host-a:claude-${index}`, agent: "claude", label: `Claude task ${index + 1}` },
+  { key: `host-a:codex-${index}`, agent: "codex", label: `Codex task ${index + 1}`, repo: "widget-app", session: { id: `host-a:codex-${index}`, machine: "host-a", agent: "codex", title: `Codex task ${index + 1}` } },
+  { key: `host-a:claude-${index}`, agent: "claude", label: `Claude task ${index + 1}`, repo: "widget-app", session: { id: `host-a:claude-${index}`, machine: "host-a", agent: "claude", title: `Claude task ${index + 1}` } },
 ] }));
 
 test("page label opens a page picker, selecting a page jumps and closes it, arrows still step",async()=>{
@@ -134,7 +134,7 @@ test("choosing a session in the page picker lands on its page and closes the men
 
 test("the page menu and the page rail render identical entries for the same input",async()=>{
  const { SessionPageIndex } = await ssr.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");
- const props={pages:pageSlices(3),currentPage:2,onSelect:()=>{}};
+ const props={pages:pageSlices(3),currentPage:2,machineColors:{},onSelect:()=>{}};
  const entries=async(variant:"menu"|"rail")=>{
   const dom=installDom(); cleanupStack.push(dom.cleanup);
   await act(async()=>{dom.root.render(createElement(SessionPageIndex,{...props,variant}));});
@@ -148,9 +148,68 @@ test("the page menu and the page rail render identical entries for the same inpu
 test("adjacent page groups alternate so page boundaries are visible",async()=>{
  const { SessionPageIndex } = await ssr.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");
  const dom=installDom(); cleanupStack.push(dom.cleanup);
- await act(async()=>{dom.root.render(createElement(SessionPageIndex,{pages:pageSlices(4),currentPage:1,variant:"menu",onSelect:()=>{}}));});
+ await act(async()=>{dom.root.render(createElement(SessionPageIndex,{pages:pageSlices(4),currentPage:1,variant:"menu",machineColors:{},onSelect:()=>{}}));});
  const alt=[...dom.container.querySelectorAll(".session-page-index-group")].map(item=>item.classList.contains("is-alt"));
  assert.deepEqual(alt,[false,true,false,true]);
+});
+
+// #1027: a row shows harness, role, repo, then title; the row stays one non-interactive target.
+const badgeSession=(agent:string,title:string,extra:{role?:string;repo?:string}={})=>({
+ id:title,agent,status:"idle",machine:"host-a",title,
+ ...(extra.role?{role:extra.role}:{}),...(extra.repo?{repo_name:extra.repo}:{}),
+});
+const badgeEntry=(agent:string,title:string,extra:{role?:string;repo?:string}={})=>{
+ const session=badgeSession(agent,title,extra);
+ return {key:`host-a:${agent}:${title}`,agent,label:title,repo:extra.repo??"unknown",session};
+};
+
+test("page index rows render harness, role, repo and title in DOM order for both variants with no nested controls or empty gaps",async()=>{
+ const { SessionPageIndex } = await ssr.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");
+ const pages=[{page:1,sessions:[badgeEntry("codex","Coordinator task",{role:"coordinator",repo:"widget-app"}),badgeEntry("claude","Plain task")]}];
+ for(const variant of ["menu","rail"] as const){
+  const dom=installDom(); cleanupStack.push(dom.cleanup);
+  await act(async()=>{dom.root.render(createElement(SessionPageIndex,{pages,currentPage:1,variant,machineColors:{},onSelect:()=>{}}));});
+  const rows=[...dom.container.querySelectorAll<HTMLElement>(".session-page-index-session")];
+  assert.equal(rows.length,2,`${variant}: one row per session`);
+  const [roled,plain]=rows;
+  assert.ok(roled.children[0]?.classList.contains("agent-badge"),`${variant}: the row starts with the harness icon`);
+  assert.ok(roled.children[1]?.classList.contains("session-role-chip"),`${variant}: the role follows the harness icon`);
+  assert.equal(roled.children[1]?.textContent,"coordinator",`${variant}: the fallback role chip names the role`);
+  const repo=roled.children[2];
+  assert.ok(repo?.classList.contains("repo-badge"),`${variant}: the repo badge follows the role`);
+  assert.equal(repo?.querySelectorAll(".repo-badge-line").length,1,`${variant}: the repo badge is one line`);
+  assert.equal(repo?.textContent,"widget-app",`${variant}: the repo badge names the repository`);
+  assert.ok(repo?.getAttribute("style")?.includes("--machine-accent"),`${variant}: the repo badge carries the machine accent`);
+  assert.ok(roled.children[3]?.classList.contains("session-page-index-title"),`${variant}: the title follows the repo badge`);
+  assert.equal(roled.children[3]?.textContent,"Coordinator task",`${variant}: the title is the session label`);
+  assert.equal(roled.children.length,4,`${variant}: a session with a role renders exactly four parts`);
+  assert.equal(plain.children.length,3,`${variant}: a session without a role renders harness, repo and title with no empty gap`);
+  assert.ok(plain.children[0]?.classList.contains("agent-badge"),`${variant}: the role-less row starts with the harness icon`);
+  assert.ok(plain.children[1]?.classList.contains("repo-badge"),`${variant}: the role-less row shows the repo badge next`);
+  assert.ok(plain.children[2]?.classList.contains("session-page-index-title"),`${variant}: the role-less row ends with the title`);
+  for(const row of rows) assertNoElement(row,'button, a, input, select, textarea, [role="link"], [role="button"], [tabindex]',`${variant}: no nested interactive elements inside the row`);
+ }
+});
+
+test("page index rows render a registered badge in its decorative page-index form without lineage navigation",async()=>{
+ const { SessionPageIndex } = await ssr.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");
+ const { createUiExtensionRegistry, UiExtensionsProvider } = await ssr.loadModule<typeof import("../src/extensions.tsx")>("/src/extensions.tsx");
+ const contexts:{readonly surface:string;readonly onLineage?:unknown}[]=[];
+ const registry=createUiExtensionRegistry([{id:"fixture",sessionBadges:[{id:"role",render(item,context){
+  contexts.push(context);
+  return context.surface==="page-index"
+   ? createElement("span",{className:"fixture-role"},item.role??"")
+   : createElement("button",{type:"button"},item.role??"");
+ }}]}]);
+ const dom=installDom(); cleanupStack.push(dom.cleanup);
+ const pages=[{page:1,sessions:[badgeEntry("codex","Coordinator task",{role:"coordinator",repo:"widget-app"})]}];
+ await act(async()=>{dom.root.render(createElement(UiExtensionsProvider,{registry},createElement(SessionPageIndex,{pages,currentPage:1,variant:"menu",machineColors:{},onSelect:()=>{}})));});
+ const row=dom.container.querySelector<HTMLElement>(".session-page-index-session");
+ assert.ok(row?.querySelector(".fixture-role"),"the registered badge renders its decorative form in the row");
+ assertNoElement(row!,"button","the row button nests no interactive element");
+ assert.ok(contexts.length>0,"the row asks the registered badge to render");
+ assert.ok(contexts.every(context=>context.surface==="page-index"),"the badge sees the page-index surface");
+ assert.ok(contexts.every(context=>context.onLineage===undefined),"the badge receives no lineage navigation");
 });
 
 test("without a rail the workspace renders exactly as before; with a rail it sits beside it",async()=>{

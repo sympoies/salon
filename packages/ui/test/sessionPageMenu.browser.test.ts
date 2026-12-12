@@ -10,8 +10,8 @@ async function pageIndexMarkup(variant: "menu" | "rail", pageCount: number): Pro
   const harness = createUiSsrHarness();
   try {
     const { SessionPageIndex } = await harness.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");
-    const pages = Array.from({ length: pageCount }, (_, index) => ({ page: index + 1, sessions: TITLES.map((label, i) => ({ key: `fixture:${index}-${i}`, agent: i ? "claude" : "codex", label })) }));
-    return renderComponent(SessionPageIndex, { pages, currentPage: 2, variant, onSelect() {} });
+    const pages = Array.from({ length: pageCount }, (_, index) => ({ page: index + 1, sessions: TITLES.map((label, i) => ({ key: `fixture:${index}-${i}`, agent: i ? "claude" : "codex", label, repo: "widget-app", session: { id: `fixture:${index}-${i}`, machine: "fixture-host", agent: i ? "claude" : "codex", title: label } })) }));
+    return renderComponent(SessionPageIndex, { pages, currentPage: 2, variant, machineColors: {}, onSelect() {} });
   } finally { await harness.close(); }
 }
 
@@ -41,7 +41,7 @@ test("page menu labels stay readable when the pager is at the window edge or aft
           return r.left<0||r.right>innerWidth||![0.02,0.5,0.98].every(f=>item.contains(document.elementFromPoint(r.left+r.width*f,r.top+r.height/2)));}).map(item=>item.textContent);
         const clipped=[...menu.querySelectorAll('.session-page-index-title')].filter(title=>getComputedStyle(title).textOverflow!=='ellipsis'||title.getBoundingClientRect().height>24).length;
         const box=menu.getBoundingClientRect();
-        const titleGap=Math.max(...[...menu.querySelectorAll('.session-page-index-session')].map(row=>row.querySelector('.session-page-index-title').getBoundingClientRect().left-row.querySelector('.agent-badge').getBoundingClientRect().right));
+        const titleGap=Math.max(...[...menu.querySelectorAll('.session-page-index-session')].map(row=>row.querySelector('.session-page-index-title').getBoundingClientRect().left-row.querySelector('.repo-badge').getBoundingClientRect().right));
         const leftInset=Math.max(...[...document.querySelectorAll('.session-page-index-group')].flatMap(g=>[g.querySelector('.session-page-index-page'),g.querySelector('.agent-badge')].map(el=>el.getBoundingClientRect().left-g.getBoundingClientRect().left)));
         const result={unreadable,clipped,titleGap,leftInset,menuLeft:box.left,menuRight:box.right,countsInRow:!!document.querySelector('.workspace-head .session-status-counts')};
       `, "");
@@ -50,7 +50,7 @@ test("page menu labels stay readable when the pager is at the window edge or aft
       assert.deepEqual(m.unreadable, [], `${label}: every page label is fully on screen and hit-testable`);
       assert.equal(m.clipped, 0, `${label}: session titles truncate with an ellipsis on one line`);
       assert.ok(m.leftInset <= 32, `${label}: page heading and badges start at the group's left edge (inset ${m.leftInset}px)`);
-      assert.ok(m.titleGap <= 12, `${label}: session titles sit right after the badge, not at the row's right edge (gap ${m.titleGap}px)`);
+      assert.ok(m.titleGap <= 12, `${label}: session titles sit right after the repo badge, not at the row's right edge (gap ${m.titleGap}px)`);
       assert.ok(m.menuLeft >= 0 && m.menuRight <= m.viewportWidth, `${label}: menu inside viewport (${m.menuLeft}..${m.menuRight})`);
     }
   } finally { await closeHeaderMeasurementPage(); await fixture.close(); }
@@ -112,6 +112,41 @@ test("the page rail sits left of the workspace without overflowing the page", as
       assert.ok(m.railScrolls, `${width}px: a long page list scrolls inside the rail`);
       assert.ok(m.frameBottom <= m.viewportHeight, `${width}px: the rail frame stays inside the viewport height`);
       assert.equal(m.titlesClipped, 12, `${width}px: only the long titles are truncated (${m.titlesClipped})`);
+    }
+  } finally { await closeHeaderMeasurementPage(); }
+});
+
+// #1027: a row shows harness, role, repo and title on one line; the title stays visible even at the minimum rail width.
+test("page rail rows keep harness, role, repo and title on one line at the default and minimum rail width", async t => {
+  if (!hasHeadlessChrome()) { t.skip("headless Chrome unavailable"); return; }
+  const harness = createUiSsrHarness();
+  let railMarkup: string;
+  try {
+    const { SessionPageIndex } = await harness.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");
+    const title = "A very long session title that keeps going well past any sensible rail width";
+    const pages = [{ page: 1, sessions: [{ key: "fixture:0", agent: "codex", label: title, repo: "a-very-long-repository-name", session: { id: "fixture:0", machine: "fixture-host", agent: "codex", title, role: "domain-coordinator" } }] }];
+    railMarkup = renderComponent(SessionPageIndex, { pages, currentPage: 1, variant: "rail", machineColors: {}, onSelect() {} });
+  } finally { await harness.close(); }
+  try {
+    for (const [width, style] of [[1920, ""], [1280, ` style="width:128px"`]] as const) {
+      const markup = `<main class="dash workspace-shell"><div class="session-page-rail-frame"><nav class="session-page-rail" aria-label="Session pages"${style}>${railMarkup}</nav>`
+        + `<ol class="session-workspace desktop mode-2 slots-2"><li>one</li></ol></div></main>`;
+      const m = await measureHeaderMarkupWhenReady<{ oneLine: boolean; titleWidth: number; titleInside: boolean; repoTruncated: boolean; railOverflow: number; pageOverflow: number }>(markup, width, `
+        const rail=document.querySelector('.session-page-rail'),row=document.querySelector('.session-page-index-session');
+        const rowBox=row.getBoundingClientRect();
+        const titleBox=row.querySelector('.session-page-index-title').getBoundingClientRect();
+        const repoLine=row.querySelector('.repo-badge-line');
+        const result={oneLine:[...row.children].every(child=>{const box=child.getBoundingClientRect();return box.top>=rowBox.top-1&&box.bottom<=rowBox.bottom+1;})&&rowBox.height<=34,
+          titleWidth:titleBox.width,titleInside:titleBox.right<=rowBox.right+1,
+          repoTruncated:repoLine.scrollWidth>repoLine.clientWidth,
+          railOverflow:rail.scrollWidth-rail.clientWidth,pageOverflow:document.documentElement.scrollWidth-innerWidth};
+      `, "");
+      const label = width === 1920 ? "default rail width" : "128px rail width";
+      assert.ok(m.oneLine, `${label}: the session row stays on one line`);
+      assert.ok(m.titleWidth >= 16, `${label}: the title stays visible (${m.titleWidth}px)`);
+      assert.ok(m.titleInside, `${label}: the title stays inside the row`);
+      assert.ok(m.repoTruncated, `${label}: the long repo label truncates`);
+      assert.ok(m.railOverflow <= 0 && m.pageOverflow <= 0, `${label}: nothing overflows horizontally (rail ${m.railOverflow}px, page ${m.pageOverflow}px)`);
     }
   } finally { await closeHeaderMeasurementPage(); }
 });

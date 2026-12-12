@@ -2898,6 +2898,7 @@ export function Dashboard({
               page={overviewPage.page ?? 1}
               pageCount={overviewPage.pageCount}
               pages={overviewPageSlices}
+              machineColors={machineColors}
               records={overviewFilterRecords}
               countRecords={overviewCountRecords}
               offlineCountMachines={headerCounts.offlineMachines}
@@ -3137,7 +3138,7 @@ export function Dashboard({
         />
       ) : (
         <SessionPageRailFrame rail={showPageRail && pageRailAvailable
-          ? <SessionPageIndex pages={overviewPageSlices} currentPage={overviewPage.page ?? 1} variant="rail" onSelect={changeOverviewPage} />
+          ? <SessionPageIndex pages={overviewPageSlices} currentPage={overviewPage.page ?? 1} variant="rail" machineColors={machineColors} onSelect={changeOverviewPage} />
           : null}>
         <ol
           className={`session-workspace mode-${workspaceSlotCount} slots-${workspaceSlotCount} ${

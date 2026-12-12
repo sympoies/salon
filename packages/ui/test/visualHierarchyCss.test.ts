@@ -5,7 +5,7 @@ import { makeCssRuleLookup, uiSource, uiStyles } from "./support/source.ts";
 const css = uiStyles();
 const cssRuleFor = makeCssRuleLookup(css);
 const root = cssRuleFor(":root");
-const sessionSlotSource = uiSource("SessionSlot.tsx");
+const repoBadgeSource = uiSource("RepoBadge.tsx");
 const mobileSessionListSource = uiSource("MobileSessionList.tsx");
 
 function baseRuleFor(selector: string): string {
@@ -150,7 +150,7 @@ test("shared controls keep a distinct control surface and default edge", () => {
 
 test("machine colour stays local to identity badges instead of resembling selection", () => {
   assert.equal(
-    [...sessionSlotSource.matchAll(/style=\{machineAccentStyle\(/g)].length,
+    [...repoBadgeSource.matchAll(/style=\{machineAccentStyle\(/g)].length,
     1,
     "only the desktop repo badge should receive the machine accent",
   );

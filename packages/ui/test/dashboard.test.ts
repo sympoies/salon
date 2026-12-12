@@ -9,6 +9,7 @@ import {
 
 const dashboardSource = uiSource("Dashboard.tsx");
 const sessionSlotSource = uiSource("SessionSlot.tsx");
+const repoBadgeSource = uiSource("RepoBadge.tsx");
 const titleMenuSource = uiSource("SessionTitleMenu.tsx");
 const sessionActivityPopoverSource = uiSource("SessionActivityPopover.tsx");
 const layoutSyncSource = uiSource("useLayoutSync.ts");
@@ -90,9 +91,9 @@ test("Dashboard passes the device terminal rendering mode to every live pane", (
 
 test("Dashboard renders repo context before session titles", () => {
   assert.match(source, /sessionRepoLabel/);
-  assert.match(source, /function RepoBadge/);
+  assert.match(repoBadgeSource, /function RepoBadge/);
   assert.match(source, /function RepoBadgeLink/);
-  assert.match(source, /className=\{`repo-badge \$\{lines\.length > 1 \? "split" : ""\}`\}/);
+  assert.match(repoBadgeSource, /className=\{`repo-badge \$\{lines\.length > 1 \? "split" : ""\}`\}/);
   assert.match(
     source,
     /<RepoBadgeLink label=\{sessionRepoLabel\(s\)\} session=\{s\} machineColors=\{machineColors\} \/>[\s\S]*?<span className="slot-title-label">/,
