@@ -108,7 +108,7 @@ The [source manifest](core-source-manifest.json) records baseline hashes and fin
 retained local adaptations across package metadata, owner command entrypoints, and existing
 license/comment/EOF adjustments. It records implementation input/final hashes for the image-toolbar
 files and preserves the original reviewed snapshot and completed downstream distribution-test
-transfer. The three package metadata adaptation hashes reflect the final 0.1.137 versions.
+transfer. The three package metadata adaptation hashes reflect the final 0.1.138 versions.
 The manifest also retains the upstream hashes and historical/input identities.
 
 No upstream Git history, private composition or environment files are imported.
@@ -214,7 +214,29 @@ continues to expire after ten minutes, as do windows without the opt-in.
 ## Publish and consume the public SDK
 
 Publication is reserved for the authorized publisher after designated review and merge. The
-checked-in SDK version is `0.1.137`. The publisher creates a GitHub prerelease with `latest=false`.
+checked-in SDK version is `0.1.138`. The publisher creates a GitHub prerelease with `latest=false`.
+
+### Changes in SDK 0.1.138
+
+No database migration is required. Only Claude shell escapes depend on daemon support.
+If your daemon does not emit `shell_command` history rows, upgrade it to one that
+implements the nils-cli v1.47.0 history contract.
+
+- Claude replies starting with `!` are confirmed when a matching command input
+  arrives. The conversation groups the command with its output (pull #999).
+- Service board records include `dispatched_by` and `launched_by` only when the
+  service grant covers the referenced sessions (pull #1015).
+- Desktop tiles can switch between conversation and terminal in place. The device
+  remembers the choice for each session (pull #1022).
+- In the page menu and rail, each page and its sessions form one left-aligned
+  button that opens the page (pull #1021).
+- Drag the edge of the desktop page rail to resize it (pull #1023). On macOS,
+  Command-B toggles the rail in the overview without changing the saved setting
+  (pull #1025).
+- Scrollbars in conversations, terminals, the mobile session list, the page menu
+  and the rail hide when idle and reappear on scroll or near the gutter (pull #1026).
+- Click a search bar chip label to open the filter panel. Only the × button removes
+  the filter (pull #1028).
 
 ### Changes in SDK 0.1.137
 
