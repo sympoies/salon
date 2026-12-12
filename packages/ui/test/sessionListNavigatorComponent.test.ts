@@ -158,7 +158,36 @@ test("without a rail the workspace renders exactly as before; with a rail it sit
  const workspace=createElement("ol",{className:"session-workspace"});
  assert.equal(renderComponent(SessionPageRailFrame,{rail:null,children:workspace}),'<ol class="session-workspace"></ol>');
  const framed=renderComponent(SessionPageRailFrame,{rail:createElement("span",null,"pages"),children:workspace});
- assert.match(framed,/^<div class="session-page-rail-frame"><nav class="session-page-rail" aria-label="Session pages"><span>pages<\/span><\/nav><ol class="session-workspace"><\/ol><\/div>$/);
+ assert.match(framed,/^<div class="session-page-rail-frame"><nav class="session-page-rail" aria-label="Session pages"><span>pages<\/span><\/nav><div class="session-page-rail-handle" role="separator"[^>]*><\/div><ol class="session-workspace"><\/ol><\/div>$/);
+});
+
+test("the page rail width follows keyboard and pointer drags within its clamp and resets when the rail is toggled off and on",async()=>{
+ const { SessionPageRailFrame, RAIL_MIN_WIDTH, RAIL_MAX_WIDTH } = await ssr.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");
+ const dom=installDom(); cleanupStack.push(dom.cleanup);
+ const render=async(rail:boolean)=>act(async()=>{dom.root.render(createElement(SessionPageRailFrame,{rail:rail?createElement("span",null,"pages"):null,children:createElement("ol",{className:"session-workspace"})}));});
+ const nav=()=>dom.container.querySelector<HTMLElement>(".session-page-rail")!;
+ const handle=()=>dom.container.querySelector<HTMLElement>('[role="separator"]')!;
+ const key=async(name:string)=>act(async()=>{handle().dispatchEvent(new dom.window.KeyboardEvent("keydown",{key:name,bubbles:true}));});
+ const pointer=async(type:string,x:number)=>act(async()=>{handle().dispatchEvent(new dom.window.MouseEvent(type,{clientX:x,bubbles:true}));});
+ await render(true);
+ assert.ok(dom.container.querySelector('[role="separator"]'),"the rail has a resize handle");
+ assert.equal(nav().style.width,"","the default width comes from the stylesheet");
+ const start=Number(handle().getAttribute("aria-valuenow"));
+ await key("ArrowRight");
+ assert.ok(Number(handle().getAttribute("aria-valuenow"))>start,"ArrowRight widens the rail");
+ assert.equal(nav().style.width,`${handle().getAttribute("aria-valuenow")}px`);
+ for(let i=0;i<60;i++) await key("ArrowRight");
+ assert.equal(nav().style.width,`${RAIL_MAX_WIDTH}px`,"the rail stops at the maximum");
+ for(let i=0;i<90;i++) await key("ArrowLeft");
+ assert.equal(nav().style.width,`${RAIL_MIN_WIDTH}px`,"the rail stops at the minimum");
+ await pointer("pointerdown",100); await pointer("pointermove",160);
+ assert.equal(nav().style.width,`${RAIL_MIN_WIDTH+60}px`,"dragging right widens the rail live");
+ await pointer("pointerup",160); await pointer("pointermove",400);
+ assert.equal(nav().style.width,`${RAIL_MIN_WIDTH+60}px`,"moving after release changes nothing");
+ await render(false);
+ assertNoElement(dom.container,".session-page-rail");
+ await render(true);
+ assert.equal(nav().style.width,"","toggling the rail off and on restores the default width");
 });
 
 test("Hosts and Roles start expanded with accurate summaries and toggle compact choices",async()=>{

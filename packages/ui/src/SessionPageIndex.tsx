@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { AgentBadge } from "./AgentBadge.tsx";
 import type { SessionPageSlice } from "./sessionListNavigation.ts";
 
@@ -24,11 +24,46 @@ export function SessionPageIndex({ pages, currentPage, variant, onSelect }: Sess
   </button>)}</>;
 }
 
+export const RAIL_MIN_WIDTH = 128;
+export const RAIL_MAX_WIDTH = 480;
+const RAIL_DEFAULT_WIDTH = 224;
+const RAIL_KEY_STEP = 16;
+const clampRailWidth = (width: number) => Math.min(RAIL_MAX_WIDTH, Math.max(RAIL_MIN_WIDTH, Math.round(width)));
+
+/** The rail with a drag handle on its right edge. The width is local state, so closing the rail resets it to the stylesheet default. */
+function ResizablePageRail({ children }: { readonly children: ReactNode }) {
+  const navRef = useRef<HTMLElement>(null);
+  const drag = useRef<{ readonly x: number; readonly width: number } | null>(null);
+  const [width, setWidth] = useState<number | null>(null);
+  const current = () => width ?? (navRef.current?.getBoundingClientRect().width || RAIL_DEFAULT_WIDTH);
+  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
+    const next = event.key === "ArrowLeft" ? current() - RAIL_KEY_STEP : event.key === "ArrowRight" ? current() + RAIL_KEY_STEP
+      : event.key === "Home" ? RAIL_MIN_WIDTH : event.key === "End" ? RAIL_MAX_WIDTH : null;
+    if (next === null) return;
+    event.preventDefault();
+    setWidth(clampRailWidth(next));
+  };
+  const onPointerDown = (event: PointerEvent<HTMLElement>) => {
+    drag.current = { x: event.clientX, width: current() };
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+  };
+  const onPointerMove = (event: PointerEvent<HTMLElement>) => {
+    if (drag.current) setWidth(clampRailWidth(drag.current.width + event.clientX - drag.current.x));
+  };
+  const endDrag = () => { drag.current = null; };
+  return <>
+    <nav ref={navRef} className="session-page-rail" aria-label="Session pages" style={width === null ? undefined : { width }}>{children}</nav>
+    <div className="session-page-rail-handle" role="separator" aria-orientation="vertical" aria-label="Resize page rail" tabIndex={0}
+      aria-valuemin={RAIL_MIN_WIDTH} aria-valuemax={RAIL_MAX_WIDTH} aria-valuenow={width ?? RAIL_DEFAULT_WIDTH}
+      onKeyDown={onKeyDown} onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={endDrag} onPointerCancel={endDrag} />
+  </>;
+}
+
 /** Lays the rail beside the session workspace; without a rail the workspace renders unchanged. */
 export function SessionPageRailFrame({ rail, children }: { readonly rail: ReactNode; readonly children: ReactNode }) {
   if (rail === null) return <>{children}</>;
   return <div className="session-page-rail-frame">
-    <nav className="session-page-rail" aria-label="Session pages">{rail}</nav>
+    <ResizablePageRail>{rail}</ResizablePageRail>
     {children}
   </div>;
 }
