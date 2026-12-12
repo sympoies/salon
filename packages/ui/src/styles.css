@@ -2708,9 +2708,11 @@ textarea {
 .session-page-index-session { display: flex; align-items: center; gap: var(--space-xs); min-width: 0; max-width: 100%; padding-left: var(--space-md); }
 .session-page-index-session .agent-badge { flex: none; }
 .session-page-index-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.session-page-rail-frame { flex: 1; min-height: 0; display: flex; gap: var(--space-sm); }
+.session-page-rail-frame { flex: 1; min-height: 0; display: flex; gap: 0; }
 .session-page-rail-frame > .session-workspace { flex: 1; min-width: 0; }
-.session-page-rail { flex: none; width: clamp(9rem, 20vw, 14rem); overflow-y: auto; }
+.session-page-rail { flex: none; width: clamp(9rem, 20vw, 14rem); max-width: 40vw; overflow-y: auto; }
+.session-page-rail-handle { flex: none; width: var(--space-sm); cursor: col-resize; touch-action: none; }
+.session-page-rail-handle:hover, .session-page-rail-handle:focus-visible, .session-page-rail-handle:active { background: var(--state-hover); outline: none; }
 .session-page-rail .session-page-index-group { border: 0; color: var(--fg); text-align: left; font-family: inherit; cursor: pointer; }
 .session-page-rail .session-page-index-group:hover, .session-page-rail .session-page-index-group:focus-visible, .session-page-rail .session-page-index-group[aria-current="true"] { background: var(--state-hover); outline: none; }
 .session-list-page-menu { width: max-content; max-width: min(20rem, calc(100vw - 9rem)); }

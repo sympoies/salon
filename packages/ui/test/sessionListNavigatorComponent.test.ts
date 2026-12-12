@@ -158,7 +158,100 @@ test("without a rail the workspace renders exactly as before; with a rail it sit
  const workspace=createElement("ol",{className:"session-workspace"});
  assert.equal(renderComponent(SessionPageRailFrame,{rail:null,children:workspace}),'<ol class="session-workspace"></ol>');
  const framed=renderComponent(SessionPageRailFrame,{rail:createElement("span",null,"pages"),children:workspace});
- assert.match(framed,/^<div class="session-page-rail-frame"><nav class="session-page-rail" aria-label="Session pages"><span>pages<\/span><\/nav><ol class="session-workspace"><\/ol><\/div>$/);
+ assert.match(framed,/^<div class="session-page-rail-frame"><nav class="session-page-rail" aria-label="Session pages"><span>pages<\/span><\/nav><div class="session-page-rail-handle" role="separator"[^>]*><\/div><ol class="session-workspace"><\/ol><\/div>$/);
+});
+
+test("the page rail width follows keyboard and pointer drags within its clamp and resets when the rail is toggled off and on",async()=>{
+ const { SessionPageRailFrame, RAIL_MIN_WIDTH, RAIL_MAX_WIDTH } = await ssr.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");
+ const dom=installDom(); cleanupStack.push(dom.cleanup);
+ Object.defineProperty(dom.window,"innerWidth",{value:1920,configurable:true});
+ const render=async(rail:boolean)=>act(async()=>{dom.root.render(createElement(SessionPageRailFrame,{rail:rail?createElement("span",null,"pages"):null,children:createElement("ol",{className:"session-workspace"})}));});
+ const nav=()=>dom.container.querySelector<HTMLElement>(".session-page-rail")!;
+ const handle=()=>dom.container.querySelector<HTMLElement>('[role="separator"]')!;
+ const key=async(name:string)=>act(async()=>{handle().dispatchEvent(new dom.window.KeyboardEvent("keydown",{key:name,bubbles:true}));});
+ const pointer=async(type:string,x:number)=>act(async()=>{handle().dispatchEvent(new dom.window.MouseEvent(type,{clientX:x,bubbles:true}));});
+ await render(true);
+ assert.ok(dom.container.querySelector('[role="separator"]'),"the rail has a resize handle");
+ assert.equal(nav().style.width,"","the default width comes from the stylesheet");
+ const start=Number(handle().getAttribute("aria-valuenow"));
+ await key("ArrowRight");
+ assert.ok(Number(handle().getAttribute("aria-valuenow"))>start,"ArrowRight widens the rail");
+ assert.equal(nav().style.width,`${handle().getAttribute("aria-valuenow")}px`);
+ for(let i=0;i<60;i++) await key("ArrowRight");
+ assert.equal(nav().style.width,`${RAIL_MAX_WIDTH}px`,"the rail stops at the maximum");
+ for(let i=0;i<90;i++) await key("ArrowLeft");
+ assert.equal(nav().style.width,`${RAIL_MIN_WIDTH}px`,"the rail stops at the minimum");
+ await pointer("pointerdown",100); await pointer("pointermove",160);
+ assert.equal(nav().style.width,`${RAIL_MIN_WIDTH+60}px`,"dragging right widens the rail live");
+ await pointer("pointerup",160); await pointer("pointermove",400);
+ assert.equal(nav().style.width,`${RAIL_MIN_WIDTH+60}px`,"moving after release changes nothing");
+ await render(false);
+ assertNoElement(dom.container,".session-page-rail");
+ await render(true);
+ assert.equal(nav().style.width,"","toggling the rail off and on restores the default width");
+});
+
+test("on a narrow desktop viewport the rail clamps to the width that fits, and the handle reports the rendered width",async()=>{
+ const { SessionPageRailFrame, RAIL_MIN_WIDTH } = await ssr.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");
+ const dom=installDom(); cleanupStack.push(dom.cleanup);
+ Object.defineProperty(dom.window,"innerWidth",{value:1000,configurable:true});
+ dom.window.HTMLElement.prototype.getBoundingClientRect=function(this:HTMLElement){const width=parseFloat(this.style.width)||150;return {width,height:0,top:0,left:0,right:width,bottom:0,x:0,y:0,toJSON(){return {};}};};
+ await act(async()=>{dom.root.render(createElement(SessionPageRailFrame,{rail:createElement("span",null,"pages"),children:createElement("ol",{className:"session-workspace"})}));});
+ const nav=dom.container.querySelector<HTMLElement>(".session-page-rail")!;
+ const handle=dom.container.querySelector<HTMLElement>('[role="separator"]')!;
+ const key=async(name:string)=>act(async()=>{handle.dispatchEvent(new dom.window.KeyboardEvent("keydown",{key:name,bubbles:true}));});
+ assert.equal(handle.getAttribute("aria-valuenow"),"150","the handle reports the rendered width, not a constant");
+ assert.equal(handle.getAttribute("aria-valuemax"),"400","the maximum is the width that fits a 1000px viewport");
+ await key("End");
+ assert.equal(nav.style.width,"400px","End stops at the width that fits");
+ assert.equal(handle.getAttribute("aria-valuenow"),"400");
+ await key("ArrowLeft");
+ assert.equal(nav.style.width,"384px","the first ArrowLeft after End is visible");
+ await key("Home");
+ assert.equal(nav.style.width,`${RAIL_MIN_WIDTH}px`);
+});
+
+test("keys and drags step from the rendered rail width after the window is resized",async()=>{
+ const { SessionPageRailFrame } = await ssr.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");
+ const dom=installDom(); cleanupStack.push(dom.cleanup);
+ Object.defineProperty(dom.window,"innerWidth",{value:1920,configurable:true});
+ // The rendered width is the stored style width, limited by the stylesheet cap once the window narrows.
+ let cap=Infinity;
+ dom.window.HTMLElement.prototype.getBoundingClientRect=function(this:HTMLElement){const width=Math.min(parseFloat(this.style.width)||224,cap);return {width,height:0,top:0,left:0,right:width,bottom:0,x:0,y:0,toJSON(){return {};}};};
+ await act(async()=>{dom.root.render(createElement(SessionPageRailFrame,{rail:createElement("span",null,"pages"),children:createElement("ol",{className:"session-workspace"})}));});
+ const nav=dom.container.querySelector<HTMLElement>(".session-page-rail")!;
+ const handle=dom.container.querySelector<HTMLElement>('[role="separator"]')!;
+ const fire=async(type:string,init:object)=>act(async()=>{handle.dispatchEvent(type==="keydown"?new dom.window.KeyboardEvent(type,{...init,bubbles:true}):new dom.window.MouseEvent(type,{...init,bubbles:true}));});
+ await fire("keydown",{key:"End"});
+ assert.equal(nav.style.width,"480px");
+ assert.equal(handle.getAttribute("aria-valuenow"),"480");
+ // The window narrows afterwards: the stylesheet cap now shows 400px while the stored width is still 480.
+ Object.defineProperty(dom.window,"innerWidth",{value:1000,configurable:true});
+ cap=400;
+ await act(async()=>{dom.window.dispatchEvent(new dom.window.Event("resize"));});
+ assert.equal(handle.getAttribute("aria-valuenow"),"400","the reported width follows what the cap now shows, not the stored 480");
+ await fire("pointerdown",{clientX:100}); await fire("pointermove",{clientX:80}); await fire("pointerup",{clientX:80});
+ assert.equal(nav.style.width,"380px","the drag starts from the visible width, not the stale stored one");
+ assert.equal(handle.getAttribute("aria-valuenow"),"380","the reported width is re-measured after each width change");
+ await fire("keydown",{key:"ArrowRight"});
+ assert.equal(nav.style.width,"396px","a key step starts from the visible width");
+});
+
+test("the unsized rail reports and steps from its rendered width after the window is resized",async()=>{
+ const { SessionPageRailFrame } = await ssr.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");
+ const dom=installDom(); cleanupStack.push(dom.cleanup);
+ Object.defineProperty(dom.window,"innerWidth",{value:1920,configurable:true});
+ let rendered=200;
+ dom.window.HTMLElement.prototype.getBoundingClientRect=function(){return {width:rendered,height:0,top:0,left:0,right:rendered,bottom:0,x:0,y:0,toJSON(){return {};}};};
+ await act(async()=>{dom.root.render(createElement(SessionPageRailFrame,{rail:createElement("span",null,"pages"),children:createElement("ol",{className:"session-workspace"})}));});
+ const nav=dom.container.querySelector<HTMLElement>(".session-page-rail")!;
+ const handle=dom.container.querySelector<HTMLElement>('[role="separator"]')!;
+ assert.equal(handle.getAttribute("aria-valuenow"),"200");
+ rendered=160;
+ await act(async()=>{dom.window.dispatchEvent(new dom.window.Event("resize"));});
+ assert.equal(handle.getAttribute("aria-valuenow"),"160","the reported width follows the resized default");
+ await act(async()=>{handle.dispatchEvent(new dom.window.KeyboardEvent("keydown",{key:"ArrowRight",bubbles:true}));});
+ assert.equal(nav.style.width,"176px","the first key step starts from the width now on screen");
 });
 
 test("Hosts and Roles start expanded with accurate summaries and toggle compact choices",async()=>{
