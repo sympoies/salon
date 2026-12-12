@@ -708,3 +708,39 @@ test("stale observations and prompt failures take precedence over Not responding
     await act(async () => notePromptDelivery(...args, { ok: true }));
   }
 });
+
+test("page indexes follow a card dismissal, including a picker opened afterwards", async () => {
+  const mounted = installDom();
+  cleanupStack.push(mounted.cleanup);
+  const { SessionActivityPopover } = await ssr.loadModule<typeof import("../src/SessionActivityPopover.tsx")>("/src/SessionActivityPopover.tsx");
+  const { SessionPageIndex } = await ssr.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");
+  const { session, nowMs } = fixture();
+  const originalNow = Date.now;
+  Date.now = () => nowMs;
+  cleanupStack.push(async () => { Date.now = originalNow; });
+  const active = { ...session, turn_state: { ...session.turn_state, phase_changed_at: "2026-07-10T12:08:00Z" } };
+  const render = async (open: boolean, current = active) => {
+    const pages = [{ page: 1, sessions: [current, { ...active, id: "other" }].map(item => ({
+      session: item, key: item.id, agent: item.agent, label: item.id, repo: "workspace",
+    })) }];
+    await act(async () => mounted.root.render(createElement("div", null,
+      createElement(SessionActivityPopover, { session: current, focused: false, machineReachable: true }),
+      ...(["rail", "menu"] as const).slice(0, open ? 2 : 1).map(variant =>
+        createElement(SessionPageIndex, { key: variant, pages, currentPage: 1, machineColors: {}, variant, onSelect() {} })))));
+  };
+  await render(false);
+  const states = () => [...mounted.container.querySelectorAll(".session-activity-trigger")].map(pill =>
+    [pill.classList.contains("activity-working"), pill.textContent]);
+  assert.deepEqual(states(), [[false, "0m"], [false, "0m"], [false, "0m"]]);
+  await act(async () => mounted.container.querySelector<HTMLButtonElement>(".session-activity-trigger")!.click());
+  await act(async () => mounted.container.querySelector<HTMLButtonElement>(".session-activity-attention-dismiss")!.click());
+  assert.deepEqual(states(), [[true, "2m"], [true, "2m"], [false, "0m"]]);
+  await render(true);
+  assert.deepEqual(states(), [[true, "2m"], [true, "2m"], [false, "0m"], [true, "2m"], [false, "0m"]]);
+  const turn = active.turn_state.current_turn;
+  await render(true, { ...active, turn_state: { ...active.turn_state, current_turn: {
+    ...turn, attention: { ...turn.attention, pending_count: 2 },
+  } } });
+  assert.deepEqual(states(), Array(5).fill([false, "0m"]));
+  assert.equal(mounted.container.querySelectorAll(".card-state-blocked").length, 5);
+});

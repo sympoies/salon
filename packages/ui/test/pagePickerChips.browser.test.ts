@@ -33,7 +33,7 @@ test("fourteen picker pages keep one line of chips and count overflow on resize"
   t.after(() => page.close());
   const html = `<!doctype html><meta charset="utf-8"><style>${css}</style><main class="session-list-page-menu"></main><script>${code}</script>`;
   await page.evaluate(`document.open();document.write(${JSON.stringify(html)});document.close();`);
-  for (const width of [1440, 360, 1440]) {
+  for (const width of [1440, 360, 320, 1440]) {
     await page.setViewport(width, 900, 1);
     const m = await page.evaluate<{ cards: number; height: number; fits: boolean; visible: number; more: string; label: string; description: string }>(`
       new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -48,7 +48,7 @@ test("fourteen picker pages keep one line of chips and count overflow on resize"
     assert.ok(m.fits && m.height < 14 * 90, `${width}px: one compact chip line per card`);
     assert.match(m.label, /Session 6 with a long title/);
     assert.match(m.description, /Session 6 with a long title · workspace/);
-    if (width === 360) {
+    if (width <= 360) {
       assert.ok(m.visible > 0 && m.visible < 6);
       assert.equal(m.more, `+${6 - m.visible}`);
     } else {

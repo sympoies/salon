@@ -172,31 +172,32 @@ test("page index chips keep role and repo in the tooltip and rail rows show them
   const rows=[...dom.container.querySelectorAll<HTMLElement>(".session-page-index-session")];
   assert.equal(rows.length,2,`${variant}: one row per session`);
   const [roled,plain]=rows;
+  for(const row of rows) assert.ok(row.firstElementChild?.classList.contains("session-activity-fixed"));
   for(const row of rows) assertNoElement(row,'button, a, input, select, textarea, [role="link"], [role="button"], [tabindex]',`${variant}: no nested interactive elements inside the row`);
   if(variant==="menu"){
    assert.equal(dom.container.querySelectorAll(".session-page-index-chips > .session-page-index-session").length,2);
    assert.equal(roled.title,"Coordinator task · coordinator · widget-app");
    assert.equal(roled.closest("button")?.getAttribute("aria-description"),"Coordinator task · coordinator · widget-app, Plain task · unknown");
-   assert.equal(roled.children.length,2);
-   assert.ok(roled.children[0]?.classList.contains("agent-badge"));
-   assert.equal(roled.children[1]?.textContent,"Coordinator task");
+   assert.equal(roled.children.length,3);
+   assert.ok(roled.children[1]?.classList.contains("agent-badge"));
+   assert.equal(roled.children[2]?.textContent,"Coordinator task");
    continue;
   }
-  assert.ok(roled.children[0]?.classList.contains("agent-badge"),`${variant}: the row starts with the harness icon`);
-  assert.ok(roled.children[1]?.classList.contains("session-role-chip"),`${variant}: the role follows the harness icon`);
-  assert.equal(roled.children[1]?.textContent,"coordinator",`${variant}: the fallback role chip names the role`);
-  const repo=roled.children[2];
+  assert.ok(roled.children[1]?.classList.contains("agent-badge"),`${variant}: the harness icon follows activity`);
+  assert.ok(roled.children[2]?.classList.contains("session-role-chip"),`${variant}: the role follows the harness icon`);
+  assert.equal(roled.children[2]?.textContent,"coordinator",`${variant}: the fallback role chip names the role`);
+  const repo=roled.children[3];
   assert.ok(repo?.classList.contains("repo-badge"),`${variant}: the repo badge follows the role`);
   assert.equal(repo?.querySelectorAll(".repo-badge-line").length,1,`${variant}: the repo badge is one line`);
   assert.equal(repo?.textContent,"widget-app",`${variant}: the repo badge names the repository`);
   assert.ok(repo?.getAttribute("style")?.includes("--machine-accent"),`${variant}: the repo badge carries the machine accent`);
-  assert.ok(roled.children[3]?.classList.contains("session-page-index-title"),`${variant}: the title follows the repo badge`);
-  assert.equal(roled.children[3]?.textContent,"Coordinator task",`${variant}: the title is the session label`);
-  assert.equal(roled.children.length,4,`${variant}: a session with a role renders exactly four parts`);
-  assert.equal(plain.children.length,3,`${variant}: a session without a role renders harness, repo and title with no empty gap`);
-  assert.ok(plain.children[0]?.classList.contains("agent-badge"),`${variant}: the role-less row starts with the harness icon`);
-  assert.ok(plain.children[1]?.classList.contains("repo-badge"),`${variant}: the role-less row shows the repo badge next`);
-  assert.ok(plain.children[2]?.classList.contains("session-page-index-title"),`${variant}: the role-less row ends with the title`);
+  assert.ok(roled.children[4]?.classList.contains("session-page-index-title"),`${variant}: the title follows the repo badge`);
+  assert.equal(roled.children[4]?.textContent,"Coordinator task",`${variant}: the title is the session label`);
+  assert.equal(roled.children.length,5,`${variant}: a session with a role renders exactly five parts`);
+  assert.equal(plain.children.length,4,`${variant}: a session without a role renders activity, harness, repo and title with no empty gap`);
+  assert.ok(plain.children[1]?.classList.contains("agent-badge"),`${variant}: the role-less row places the harness after activity`);
+  assert.ok(plain.children[2]?.classList.contains("repo-badge"),`${variant}: the role-less row shows the repo badge next`);
+  assert.ok(plain.children[3]?.classList.contains("session-page-index-title"),`${variant}: the role-less row ends with the title`);
  }
 });
 
@@ -633,4 +634,49 @@ test("title-area counts keep staged filter edits and return inside the inactive 
  await act(async()=>dom.root.render(createElement(Host,{active:false})));
  assert.equal(target.querySelectorAll('.session-status-count').length,0,"inactive Dashboard leaves no interactive counts outside its inert subtree");
  assert.equal(dom.container.querySelectorAll('.session-status-count').length,4);
+});
+
+test("page activity matches the card for working, idle and offline sessions without a second control", async () => {
+  const { SessionPageIndex } = await ssr.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");
+  const { SessionActivityPopover } = await ssr.loadModule<typeof import("../src/SessionActivityPopover.tsx")>("/src/SessionActivityPopover.tsx");
+  const dom = installDom();
+  cleanupStack.push(dom.cleanup);
+  const originalNow = Date.now;
+  const now = originalNow();
+  Date.now = () => now;
+  cleanupStack.push(() => { Date.now = originalNow; });
+  const ticks: Array<() => void> = [];
+  dom.window.setInterval = ((callback: () => void) => ticks.push(callback)) as typeof dom.window.setInterval;
+  const started = (minutes: number) => new Date(Date.now() - minutes * 60000 - 10000).toISOString();
+  const sessions = [1, 155, 1342].map((minutes, i) => {
+    const entry = badgeEntry("codex", "Task " + i);
+    const at = started(minutes);
+    return { ...entry, session: { ...entry.session, machine: i === 2 ? "offline" : "online", status: "running",
+      activity_observed_at: at, turn_state: { schema_version: "agent-session.turn-state.v1", revision: 1,
+        phase: i ? "idle" : "working", phase_changed_at: at, current_turn: i ? undefined : { started_at: at }, source: { kind: "provider_hook", provider: "codex", confidence: "observed" } } } };
+  });
+  const activity = { reachableMachineNames: new Set(["online"]), clockActive: true, activityDeliveryByMachine: new Map() };
+  for (const variant of ["menu", "rail"] as const) {
+    await act(async () => dom.root.render(createElement("div", null,
+      createElement(SessionPageIndex, { pages: [{page: 1, sessions}], variant, activity, currentPage: 1, machineColors: {}, onSelect() {} }),
+      ...sessions.map(({ session }) => createElement(SessionActivityPopover, { session, focused: false, machineReachable: session.machine === "online" })))));
+    const pills = [...dom.container.querySelectorAll(".session-page-index-session > .session-activity-trigger")];
+    const cards = [...dom.container.querySelectorAll(".session-activity-root button")];
+    assert.equal(pills.length, 3);
+    assert.deepEqual(pills.map(pill => pill.textContent), ["1m", "2h35m", "22h22m"]);
+    for (const [i, pill] of pills.entries()) {
+      assert.equal(pill.innerHTML, cards[i].innerHTML);
+      assert.equal(pill.getAttribute("title"), cards[i].getAttribute("title"));
+      assert.equal(pill.tagName, "SPAN");
+      assert.equal(pill.hasAttribute("aria-haspopup"), false);
+    }
+    assert.match(pills[0].className, /card-state-working/);
+    assert.match(pills[1].className, /card-state-waiting/);
+    assert.match(pills[2].className, /card-state-unknown/);
+  }
+  assert.equal(ticks.length, 1, "cards and index share one interval");
+  Date.now = () => now + 60000;
+  await act(async () => ticks[0]());
+  assert.equal(dom.container.querySelector(".session-page-index-session .session-activity-text")?.textContent, "2m");
+  assert.equal(dom.container.querySelector(".session-activity-root .session-activity-text")?.textContent, "2m");
 });
