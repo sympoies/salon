@@ -106,6 +106,7 @@ async function fixture(options: {
   inactiveMachine?: string;
   secondRelay?: boolean;
   consoleAdmission?: boolean;
+  startMarks?: ReadonlyArray<{ sessionId: string; dispatcher?: { machine: string; sessionId: string; repoName?: string }; launcher?: { machine: string; sessionId: string; repoName?: string } }>;
 } = {}): Promise<Fixture> {
   const dir = join(tempRoot, `case-${++counter}`);
   const accessDb = join(dir, "access.sqlite");
@@ -121,6 +122,13 @@ async function fixture(options: {
   for (const [machine, sessionId] of [...OWNER_SESSIONS, ...(options.ownerSessions ?? [])]) insert.run(machine, sessionId, `${sessionId}-inc`);
   db.exec("COMMIT");
   db.close();
+  if (options.startMarks) {
+    const marked = new AccessStore(accessDb);
+    for (const { sessionId, ...mark } of options.startMarks) {
+      marked.claimSession({ principalId: "tess", machine: "host-a", sessionId, incarnation: `${sessionId}-inc`, ...mark });
+    }
+    marked.close();
+  }
   if (options.board !== false) {
     const store = new BoardStore(boardDb);
     // host-a is fresh; host-b was last seen long ago and is unavailable.
@@ -719,6 +727,34 @@ test("service board excludes inactive and ungranted machines and unowned records
       assert.ok(keys(body).every(key => key.startsWith("host-a/") && key !== "host-a/unowned"));
     } finally { await f.cleanup(); }
   }
+});
+
+test("service board publishes dispatched_by and launched_by only for sessions inside the grant", async () => {
+  const startMarks = [{
+    sessionId: "a-live",
+    dispatcher: { machine: "host-a", sessionId: "a-newer", repoName: "agent-console" },
+    launcher: { machine: "host-b", sessionId: "b-live" },
+  }];
+  const selector = "source_service_id=reader&source_service_generation=1";
+  const serviceRecord = async (options: { serviceOwners?: string[] }) => {
+    const f = await fixture({ serviceGrant: true, startMarks, ...options });
+    try {
+      const response = await fetch(`${f.base}/api/coordination/board/service/v1?${selector}`, { headers: { authorization: "Bearer host-a-relay-token" } });
+      assert.equal(response.status, 200);
+      const record = ((await response.json()) as View).records.find(item => item.session_id === "a-live") as any;
+      const relay = (await relayBoard(f.base)).body.records.find((item: any) => item.session_id === "a-live");
+      return { record, relay };
+    } finally { await f.cleanup(); }
+  };
+  const inside = await serviceRecord({});
+  assert.deepEqual(inside.record.dispatched_by, { machine: "host-a", session_id: "a-newer", repo_name: "agent-console" });
+  assert.deepEqual(inside.record.launched_by, { machine: "host-b", session_id: "b-live" });
+  assert.deepEqual(inside.record.dispatched_by, inside.relay.dispatched_by);
+  assert.deepEqual(inside.record.launched_by, inside.relay.launched_by);
+  // The launcher is owned by a principal the grant does not cover.
+  const outside = await serviceRecord({ serviceOwners: ["tess"] });
+  assert.deepEqual(outside.record.dispatched_by, inside.record.dispatched_by);
+  assert.equal("launched_by" in outside.record, false);
 });
 
 test("console and relay board root filtering do equal scope work for hidden and unknown roots", async t => {
