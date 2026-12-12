@@ -2750,6 +2750,9 @@ export function Dashboard({
 
   useShortcutClose("repair-sessions", () => setPendingRepair(null), pendingRepair !== null && !repairingSessions);
 
+  // The rail only exists on the desktop overview; Cmd+B does nothing elsewhere.
+  const pageRailAvailable = focusedKey === null && !viewport.mobile;
+
   useDashboardKeyboard({
     active: active && !showCreate,
     autoLayout,
@@ -2764,7 +2767,7 @@ export function Dashboard({
     onUsage,
     onPagePrevious: () => stepPage(-1),
     onPageNext: () => stepPage(1),
-    onPageRailToggle: () => setPageRailOverride(!showPageRail),
+    onPageRailToggle: () => { if (pageRailAvailable) setPageRailOverride(!showPageRail); },
     onVoice: openFocusedVoicePrompt,
     onConversation: toggleFocusedConversation,
     onShortcutHelp: () => setShowShortcutHelp(true),
@@ -3133,7 +3136,7 @@ export function Dashboard({
           onLineageMarker={followLineageMarker}
         />
       ) : (
-        <SessionPageRailFrame rail={showPageRail && focusedKey === null && !viewport.mobile && overviewPageSlices.length > 0
+        <SessionPageRailFrame rail={showPageRail && pageRailAvailable && overviewPageSlices.length > 0
           ? <SessionPageIndex pages={overviewPageSlices} currentPage={overviewPage.page ?? 1} variant="rail" onSelect={changeOverviewPage} />
           : null}>
         <ol

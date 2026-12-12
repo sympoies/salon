@@ -3425,6 +3425,14 @@ test("Command-B hides and shows the page rail without touching Settings, and the
     await flushPromises();
   });
   await waitForCondition(() => rail() !== null, "a remount follows Settings");
+  // Where the rail cannot show, Cmd+B does nothing: it must not leave the rail hidden on return.
+  await act(async () => { mounted.window.dispatchEvent(metaKey(mounted.window, "f")); await flushPromises(); });
+  await waitForCondition(() => mounted.container.querySelector(".terminal-slot.is-focused") !== null, "a session is focused");
+  assertNoElement(mounted.container, ".session-page-rail");
+  await press();
+  await act(async () => { mounted.window.dispatchEvent(metaKey(mounted.window, "`")); await flushPromises(); });
+  await waitForCondition(() => mounted.container.querySelector(".terminal-slot.is-focused") === null, "back on the overview");
+  assert.ok(rail(), "Cmd+B on a focused session did not change what the overview shows");
 });
 
 test("a visible later-page terminal can become the overview prompt target", async () => {
