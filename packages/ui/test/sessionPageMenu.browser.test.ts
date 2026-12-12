@@ -29,7 +29,7 @@ test("page menu labels stay readable when the pager is at the window edge or aft
       if (mac) markup = `<script>document.documentElement.dataset.macTitlebar="true"</script>${markup.replace(/<div class="brand-title".*?<\/h1><\/div>/s, "")}`
         + `<div class="mac-titlebar"><div id="mac-titlebar-counts"></div></div><script>document.getElementById("mac-titlebar-counts").append(document.querySelector(".session-status-counts"))</script>`;
       assert.equal(markup.includes("brand-title"), !mac, `${width}px brand placement matches the shell`);
-      const m = await measureHeaderMarkupWhenReady<{ unreadable: string[]; clipped: number; titleGap: number; menuLeft: number; menuRight: number; viewportWidth: number; countsInRow: boolean }>(markup, width, `
+      const m = await measureHeaderMarkupWhenReady<{ unreadable: string[]; clipped: number; titleGap: number; leftInset: number; menuLeft: number; menuRight: number; viewportWidth: number; countsInRow: boolean }>(markup, width, `
         const picker=document.querySelector('.session-list-page-picker'),menu=document.createElement('div');
         menu.className='session-list-page-menu';menu.setAttribute('role','menu');
         menu.innerHTML=${JSON.stringify(menuMarkup5)};
@@ -42,12 +42,14 @@ test("page menu labels stay readable when the pager is at the window edge or aft
         const clipped=[...menu.querySelectorAll('.session-page-index-title')].filter(title=>getComputedStyle(title).textOverflow!=='ellipsis'||title.getBoundingClientRect().height>24).length;
         const box=menu.getBoundingClientRect();
         const titleGap=Math.max(...[...menu.querySelectorAll('.session-page-index-session')].map(row=>row.querySelector('.session-page-index-title').getBoundingClientRect().left-row.querySelector('.agent-badge').getBoundingClientRect().right));
-        const result={unreadable,clipped,titleGap,menuLeft:box.left,menuRight:box.right,countsInRow:!!document.querySelector('.workspace-head .session-status-counts')};
+        const leftInset=Math.max(...[...document.querySelectorAll('.session-page-index-group')].flatMap(g=>[g.querySelector('.session-page-index-page'),g.querySelector('.agent-badge')].map(el=>el.getBoundingClientRect().left-g.getBoundingClientRect().left)));
+        const result={unreadable,clipped,titleGap,leftInset,menuLeft:box.left,menuRight:box.right,countsInRow:!!document.querySelector('.workspace-head .session-status-counts')};
       `, "");
       const label = `${mac ? "macOS" : "web"} ${width}px`;
       assert.equal(m.countsInRow, !mac, `${label}: status counts placement matches the shell`);
       assert.deepEqual(m.unreadable, [], `${label}: every page label is fully on screen and hit-testable`);
       assert.equal(m.clipped, 0, `${label}: session titles truncate with an ellipsis on one line`);
+      assert.ok(m.leftInset <= 32, `${label}: page heading and badges start at the group's left edge (inset ${m.leftInset}px)`);
       assert.ok(m.titleGap <= 12, `${label}: session titles sit right after the badge, not at the row's right edge (gap ${m.titleGap}px)`);
       assert.ok(m.menuLeft >= 0 && m.menuRight <= m.viewportWidth, `${label}: menu inside viewport (${m.menuLeft}..${m.menuRight})`);
     }
@@ -93,14 +95,16 @@ test("the page rail sits left of the workspace without overflowing the page", as
     for (const width of [1920, 1100]) {
       const markup = `<main class="dash workspace-shell"><div class="session-page-rail-frame"><nav class="session-page-rail" aria-label="Session pages">${railMarkup}</nav>`
         + `<ol class="session-workspace desktop mode-2 slots-2"><li>one</li><li>two</li></ol></div></main>`;
-      const m = await measureHeaderMarkupWhenReady<{ railRight: number; workspaceLeft: number; workspaceRight: number; overflow: number; railScrolls: boolean; titlesClipped: number; frameBottom: number; viewportHeight: number; currentBg: string; altBg: string }>(markup, width, `
+      const m = await measureHeaderMarkupWhenReady<{ railRight: number; workspaceLeft: number; workspaceRight: number; overflow: number; railScrolls: boolean; titlesClipped: number; frameBottom: number; viewportHeight: number; currentBg: string; altBg: string; leftInset: number }>(markup, width, `
         const rail=document.querySelector('.session-page-rail').getBoundingClientRect(),space=document.querySelector('.session-workspace').getBoundingClientRect();
-        const result={railRight:rail.right,workspaceLeft:space.left,workspaceRight:space.right,overflow:document.documentElement.scrollWidth-innerWidth,
+        const result={leftInset:Math.max(...[...document.querySelectorAll('.session-page-index-group')].flatMap(g=>[g.querySelector('.session-page-index-page'),g.querySelector('.agent-badge')].map(el=>el.getBoundingClientRect().left-g.getBoundingClientRect().left))),railRight:rail.right,workspaceLeft:space.left,workspaceRight:space.right,overflow:document.documentElement.scrollWidth-innerWidth,
           railScrolls:document.querySelector('.session-page-rail').scrollHeight>document.querySelector('.session-page-rail').clientHeight,
           titlesClipped:[...document.querySelectorAll('.session-page-index-title')].filter(title=>title.scrollWidth>title.clientWidth).length,
           currentBg:getComputedStyle(document.querySelector('.session-page-rail [aria-current="true"].is-alt')).backgroundColor,altBg:getComputedStyle([...document.querySelectorAll('.session-page-rail .is-alt:not([aria-current])')][0]).backgroundColor,
           frameBottom:document.querySelector('.session-page-rail-frame').getBoundingClientRect().bottom,viewportHeight:innerHeight};
       `, "");
+      assert.ok(m.leftInset <= 32, `${width}px: rail headings and badges start at the group's left edge (inset ${m.leftInset}px)`);
+      assert.notEqual(m.altBg, "rgba(0, 0, 0, 0)", `${width}px: alternate rail groups are tinted`);
       assert.notEqual(m.currentBg, m.altBg, `${width}px: the current page keeps its highlight when it is an alternate group`);
       assert.ok(m.railRight <= m.workspaceLeft, `${width}px: the rail does not overlap the workspace`);
       assert.ok(m.workspaceRight <= width, `${width}px: the workspace stays inside the viewport`);
