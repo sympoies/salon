@@ -34,7 +34,7 @@ export async function headerFixture() {
       const nav = focused ? "" : renderComponent(SessionListNavigator, {
         filters: chips === "many" ? { ...CLEAR_SESSION_FILTERS, hosts: ["fixture-a"], repo: "a-long-repository-name", statusGroup: "working" }
           : chips ? { ...CLEAR_SESSION_FILTERS, repo: "agent-runtime-kit" } : CLEAR_SESSION_FILTERS,
-        machines: ["fixture-a", "fixture-b"], harnesses: [], resultCount: 120,
+        machines: ["fixture-a", "fixture-b"], harnesses: [], resultCount: 120, machineColors: {},
         statusCounts, countsAvailable: true,
         mobile: width <= 760 || (coarse && width <= 1024), page: 1, pageCount: 5, open: false,
         onPageChange() {}, onChange() {}, onOpenChange() {},

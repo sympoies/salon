@@ -10,7 +10,6 @@ import {
   useState,
   type Dispatch,
   type DragEvent,
-  type CSSProperties,
   type ReactNode,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
@@ -28,7 +27,6 @@ import {
   sessionLabel,
   sessionRepoLabel,
   sessionStatusLabel,
-  compactRepoBadgeLines,
 } from "./format.ts";
 import { CloseIcon, AutoResumeIcon, OpenSessionIcon, RefreshIcon } from "./icons.tsx";
 import { sessionKey, type SlotKey } from "./layout.ts";
@@ -39,7 +37,8 @@ import type { ConversationReplyDrafts } from "./ConversationComposer.tsx";
 import { SessionConversationPane } from "./SessionConversationPane.tsx";
 import { PhoneConversationPane } from "./PhoneConversationPane.tsx";
 import type { SessionListDisplay } from "./sessionListDisplay.ts";
-import { machineColorRgb, resolveMachineColor, type MachineColorMap } from "./machineColors.ts";
+import type { MachineColorMap } from "./machineColors.ts";
+import { RepoBadge } from "./RepoBadge.tsx";
 import { SessionActivityPopover } from "./SessionActivityPopover.tsx";
 import { SessionActions, SessionBadges, useUiExtensions, type SessionBadgeNavigation } from "./extensions.tsx";
 import { groupNavigableSessionKeys } from "./sessionNavigator.ts";
@@ -67,46 +66,6 @@ import { isSessionCardControl } from "./sessionCardInteraction.ts";
 import { SessionCopyMenu } from "./SessionCopyMenu.tsx";
 import { sessionCardCopyActions, type SessionCardCopyAction } from "./sessionCardCopy.ts";
 import "./sessionCardRows.css";
-
-function machineAccentStyle(machine: string | undefined, machineColors: MachineColorMap, defaults: MachineColorMap): CSSProperties | undefined {
-  if (!machine) {
-    return undefined;
-  }
-  const color = resolveMachineColor(machine, machineColors, defaults);
-  return {
-    "--machine-accent": color,
-    "--machine-accent-rgb": machineColorRgb(color),
-  } as CSSProperties;
-}
-
-export function RepoBadge({
-  label,
-  machine,
-  machineColors,
-  singleLine = false,
-}: {
-  readonly label: string;
-  readonly machine?: string;
-  readonly machineColors: MachineColorMap;
-  readonly singleLine?: boolean;
-}) {
-  const lines = singleLine ? [label.trim() || "unknown"] : compactRepoBadgeLines(label);
-  const { machineColorDefaults } = useUiExtensions();
-  return (
-    <span
-      className={`repo-badge ${lines.length > 1 ? "split" : ""}`}
-      style={machineAccentStyle(machine, machineColors, machineColorDefaults)}
-      title={label}
-      aria-label={label}
-    >
-      {lines.map((line, index) => (
-        <span className="repo-badge-line" key={`${line}-${index}`}>
-          {line}
-        </span>
-      ))}
-    </span>
-  );
-}
 
 function preopenBrowserRepoTab(): Window | null {
   if (typeof window === "undefined" || isTauri()) {

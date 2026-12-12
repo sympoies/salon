@@ -1,7 +1,7 @@
 import { autoLayoutMode, sessionKey, type LayoutMode } from "./layout.ts";
 import type { Session } from "./types.ts";
 import { isCoordinatorTreeMember } from "./coordinatorTree.ts";
-import { sessionLabel } from "./format.ts";
+import { sessionLabel, sessionRepoLabel } from "./format.ts";
 
 export interface SessionListHarnessOption {
   readonly id: string;
@@ -297,6 +297,10 @@ export interface SessionPageEntry {
   readonly key: string;
   readonly agent: string;
   readonly label: string;
+  /** The repo label for the row's repo badge, computed once with the slice. */
+  readonly repo: string;
+  /** The session the row represents; badge extensions read their facts from it. */
+  readonly session: Session;
 }
 
 export interface SessionPageSlice {
@@ -311,7 +315,7 @@ export function sessionPageSlices(sessions: readonly Session[], pageSize: number
   for (let start = 0; start < sessions.length; start += size) {
     pages.push({
       page: pages.length + 1,
-      sessions: sessions.slice(start, start + size).map(session => ({ key: sessionKey(session), agent: session.agent, label: sessionLabel(session) })),
+      sessions: sessions.slice(start, start + size).map(session => ({ key: sessionKey(session), agent: session.agent, label: sessionLabel(session), repo: sessionRepoLabel(session), session })),
     });
   }
   return pages;

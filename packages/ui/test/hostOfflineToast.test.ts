@@ -182,7 +182,7 @@ test("the navigator uses the phone count row and desktop filter-row end for stat
   const { SessionListNavigator } = await ssr.loadModule<typeof import("../src/SessionListNavigator.tsx")>("/src/SessionListNavigator.tsx");
   for (const mobile of [false, true]) {
     const html = renderComponent(SessionListNavigator, {
-      filters: CLEAR_SESSION_FILTERS, machines: ["host-a"], harnesses: [], resultCount: 1, mobile,
+      filters: CLEAR_SESSION_FILTERS, machines: ["host-a"], harnesses: [], resultCount: 1, mobile, machineColors: {},
       page: 1, pageCount: 1, onPageChange() {}, onChange() {},
       statusNotice: createElement("div", { className: "connection-notice-layer" }, "host-a: offline"),
     } as never);
@@ -199,7 +199,7 @@ test("the navigator uses the phone count row and desktop filter-row end for stat
 test("the optional desktop field notice keeps its contract while phone notices use the count row (#761)", async () => {
   const { SessionListNavigator } = await ssr.loadModule<typeof import("../src/SessionListNavigator.tsx")>("/src/SessionListNavigator.tsx");
   const render = (mobile: boolean, noticeInField: boolean) => renderComponent(SessionListNavigator, {
-    filters: CLEAR_SESSION_FILTERS, machines: ["host-a"], harnesses: [], resultCount: 1, mobile, noticeInField,
+    filters: CLEAR_SESSION_FILTERS, machines: ["host-a"], harnesses: [], resultCount: 1, mobile, noticeInField, machineColors: {},
     page: 1, pageCount: 1, onPageChange() {}, onChange() {},
     statusNotice: createElement("div", { className: "connection-notice-layer" }, "host-a: offline"),
   } as never);

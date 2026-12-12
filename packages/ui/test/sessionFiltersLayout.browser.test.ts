@@ -49,7 +49,7 @@ test("page picker and Session filters share Settings form sizing and preserve ph
       const mobile = width <= 760;
       const navigator = renderComponent(SessionListNavigator, {
         filters: CLEAR_SESSION_FILTERS, machines: ["host-a", "host-b"], harnesses: [{ id: "codex", label: "Codex" }],
-        resultCount: 4, statusCounts: { working: 2, waiting: 0, attention: 1, unknown: 0, stopped: 1 }, mobile,
+        resultCount: 4, statusCounts: { working: 2, waiting: 0, attention: 1, unknown: 0, stopped: 1 }, mobile, machineColors: {},
         page: 1, pageCount: 6, open: true, onPageChange() {}, onChange() {}, onOpenChange() {},
       });
       const markup = `<main class="dash workspace-shell"><header class="workspace-head"><div class="workspace-head-start"><div class="brand-title"><button class="brand-title-mark"></button><h1>Agent Console</h1></div>${navigator}</div><div class="session-list-page-menu" role="menu"><button class="slot-menu-item session-list-page-menu-item" role="menuitem">Page 1</button></div></header></main>`;
@@ -97,7 +97,7 @@ test("open Dashboard filters stay inside the 1200x820 desktop viewport with Repo
       harnesses: [{ id: "codex", label: "Codex" }, { id: "claude", label: "Claude" }],
       resultCount: 2,
       statusCounts: { working: 1, waiting: 0, attention: 0, unknown: 0, stopped: 1 },
-      mobile: false,
+      mobile: false, machineColors: {},
       page: 1,
       pageCount: 1,
       open: true,
@@ -162,7 +162,7 @@ test("Hosts and Roles start expanded with compact choices on desktop and phone",
       const navigator = renderComponent(SessionListNavigator, {
         filters: { ...CLEAR_SESSION_FILTERS, hosts: ["host-a", "host-b", "host-c"], roles: ["reviewer", null] },
         machines: ["host-a", "host-b", "host-c", "host-d"], roles: ["analyst", "reviewer", "tester"],
-        harnesses: [{ id: "codex", label: "Codex" }], resultCount: 4, mobile: width <= 760, open: true,
+        harnesses: [{ id: "codex", label: "Codex" }], resultCount: 4, mobile: width <= 760, open: true, machineColors: {},
         page: 1, pageCount: 6, onPageChange() {}, onChange() {},
       });
       const markup = `<main class="dash workspace-shell" style="width:${width}px"><header class="workspace-head"><div class="workspace-head-start">${navigator}</div></header></main>`;
@@ -197,7 +197,7 @@ test("long active workspace chips keep their label inside padding and the remove
     for (const [width, height] of [[360, 780], [412, 915], [760, 915], [761, 915], [1500, 982]]) {
       const navigator = renderComponent(SessionListNavigator, {
         filters: { ...CLEAR_SESSION_FILTERS, workspaces: ["sample-workspace-alpha", "sample-workspace-beta", null] },
-        machines: [], harnesses: [], resultCount: 4, mobile: width <= 760,
+        machines: [], harnesses: [], resultCount: 4, mobile: width <= 760, machineColors: {},
         page: 1, pageCount: 3, open: false, onPageChange() {}, onChange() {},
       });
       const markup = `<main class="dash workspace-shell"><header class="workspace-head"><div class="workspace-head-start"><div class="brand-title"><button class="brand-title-mark"></button><h1>Salon</h1></div>${navigator}</div><div class="dash-actions"><button class="btn dashboard-new-session">+</button></div></header></main>`;

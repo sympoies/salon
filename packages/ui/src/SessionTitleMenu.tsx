@@ -6,7 +6,7 @@ import { useHarnessCompact } from "./harnessCompact.ts";
 import { IconButton } from "./IconButton.tsx";
 import { SessionAccountChip } from "./SessionAccountBadge.tsx";
 import { SessionModelBadge } from "./SessionModelBadge.tsx";
-import { RepoBadge } from "./SessionSlot.tsx";
+import { RepoBadge } from "./RepoBadge.tsx";
 import { sessionLabel, sessionRepoLabel } from "./format.ts";
 import { sessionKey } from "./layout.ts";
 import { sessionAccountView } from "./sessionAccounts.ts";

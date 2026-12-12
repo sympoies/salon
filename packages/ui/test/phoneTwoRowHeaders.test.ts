@@ -102,7 +102,7 @@ async function renderSlot(item: Session, overrides: Partial<SessionSlotProps>): 
 async function renderNavigator(mobile: boolean, pageCount: number): Promise<string> {
   const module = await ssr.loadModule<{ SessionListNavigator: ComponentType<SessionListNavigatorProps> }>("/src/SessionListNavigator.tsx");
   return renderComponent(module.SessionListNavigator, {
-    records: [], countsAvailable: true, filters: CLEAR_SESSION_FILTERS, machines: [], roles: [], harnesses: [], resultCount: 0,
+    records: [], countsAvailable: true, filters: CLEAR_SESSION_FILTERS, machines: [], roles: [], harnesses: [], resultCount: 0, machineColors: {},
     mobile, page: 1, pageCount, onPageChange: () => {}, onChange: () => {},
   } as never);
 }

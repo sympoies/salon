@@ -1,6 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { useAutoHideScrollbar } from "./autoHideScrollbar.ts";
 import { AgentBadge } from "./AgentBadge.tsx";
+import { SessionBadges } from "./extensions.tsx";
+import { RepoBadge } from "./RepoBadge.tsx";
+import type { MachineColorMap } from "./machineColors.ts";
 import type { SessionPageSlice } from "./sessionListNavigation.ts";
 
 export interface SessionPageIndexProps {
@@ -8,19 +11,24 @@ export interface SessionPageIndexProps {
   readonly currentPage: number;
   /** "menu" renders menu items for the page picker; "rail" renders plain buttons for the side rail. */
   readonly variant: "menu" | "rail";
+  readonly machineColors: MachineColorMap;
   /** Choosing a page lands on it; its sessions are listed inside the one target. */
   readonly onSelect: (page: number) => void;
 }
 
 /** Pages with the sessions on each, shared by the page picker menu and the left page rail. */
-export function SessionPageIndex({ pages, currentPage, variant, onSelect }: SessionPageIndexProps) {
+export function SessionPageIndex({ pages, currentPage, variant, machineColors, onSelect }: SessionPageIndexProps) {
   const role = variant === "menu" ? "menuitem" : undefined;
   return <>{pages.map(({ page, sessions }, index) => <button key={page} type="button" role={role}
     className={`control-menu slot-menu-item session-page-index-group${index % 2 ? " is-alt" : ""}`} aria-current={page === currentPage ? "true" : undefined}
     aria-label={`Page ${page}: ${sessions.map(session => session.label).join(", ")}`} onClick={() => onSelect(page)}>
     <span className="session-page-index-page">Page {page}</span>
     {sessions.map(session => <span key={session.key} className="session-page-index-session" title={session.label}>
-      <AgentBadge agent={session.agent} decorative /><span className="session-page-index-title">{session.label}</span>
+      <AgentBadge agent={session.agent} decorative />
+      {/* The row is one button target: the badge surface is decorative and gets no lineage navigation. */}
+      <SessionBadges item={session.session} surface="page-index" />
+      <RepoBadge label={session.repo} machine={session.session.machine} machineColors={machineColors} singleLine />
+      <span className="session-page-index-title">{session.label}</span>
     </span>)}
   </button>)}</>;
 }

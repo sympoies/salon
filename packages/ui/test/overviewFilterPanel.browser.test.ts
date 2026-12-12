@@ -25,7 +25,7 @@ test("overview filters open on demand with expanded toggleable facets and staged
         React.createElement('header',{className:'workspace-head'},
           React.createElement('div',{className:'workspace-head-start'},
             React.createElement('div',{className:'brand-title'},React.createElement('button',{className:'brand-title-mark'}),React.createElement('h1',{},'Agent Console')),
-            React.createElement(SessionListNavigator,{filters,mobile:innerWidth<=760,machines:['host-a','host-b'],roles:['role-a','role-b'],harnesses:[{id:'codex',label:'Codex'},{id:'claude',label:'Claude'}],resultCount:4,countsAvailable:true,
+            React.createElement(SessionListNavigator,{filters,mobile:innerWidth<=760,machines:['host-a','host-b'],roles:['role-a','role-b'],harnesses:[{id:'codex',label:'Codex'},{id:'claude',label:'Claude'}],resultCount:4,countsAvailable:true,machineColors:{},
               page:1,pageCount:2,onPageChange(){},onChange(next){window.commits.push(next);setFilters(next);}})),
           React.createElement('div',{className:'dash-actions'},React.createElement('button',{className:'btn'},'New'))),
         React.createElement('section',{className:'fixture-grid'},'Session grid'));

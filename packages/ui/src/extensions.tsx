@@ -19,8 +19,8 @@ export {
 
 const EXTENSION_ID = /^[a-z][a-z0-9-]*$/;
 
-/** Where a session badge is drawn. */
-export type SessionBadgeSurface = "card" | "mobile-card" | "history";
+/** Where a session badge is drawn. "page-index" rows are one button target, so badges render decoratively there. */
+export type SessionBadgeSurface = "card" | "mobile-card" | "history" | "page-index";
 
 /** The session facts a badge may read: a live session or a history row's marker item. */
 export interface SessionBadgeItem {

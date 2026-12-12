@@ -36,7 +36,7 @@ export async function controlSizeFixture(width: number, root = new URL("../..", 
     const { PlusIcon } = await harness.loadModule<typeof import("../../src/icons.tsx")>("/src/icons.tsx");
     const menu = renderComponent(HeaderMenu, { open: false, onOpenChange() {}, historyAvailable: true, onHistory() {}, onUsage() {}, onDebug() {}, onSettings() {} });
     const newButton = require("react-dom/server").renderToStaticMarkup(require("react").createElement(IconButton ?? "button", { preset:"standard", className: "btn dashboard-new-session", "aria-label": "New session", title:"New session" }, require("react").createElement(PlusIcon)));
-    const nav = renderComponent(SessionListNavigator, { filters: CLEAR_SESSION_FILTERS, machines: ["host-a", "host-b"], roles: ["steward", "reviewer"], harnesses: [{ id: "codex", label: "Codex" }], resultCount: 48,
+    const nav = renderComponent(SessionListNavigator, { filters: CLEAR_SESSION_FILTERS, machines: ["host-a", "host-b"], roles: ["steward", "reviewer"], harnesses: [{ id: "codex", label: "Codex" }], resultCount: 48, machineColors: {},
       mobile, countsAvailable: true, statusCounts: { working: 2, waiting: 3, attention: 1, unknown: 0, stopped: 1 }, page: 1, pageCount: 3, open, onChange() {}, onOpenChange() {}, onPageChange() {} });
     const now = Date.parse("2026-10-14T00:00:00Z");
     const session = makeSession({ id: "11111111-1111-4111-8111-111111111111", managed_resume_command_available: true, machine: "host-a", repo_name: "console", title: "Review the session layout", model: "example-model", reasoning_effort: "high", role: "steward",

@@ -2730,7 +2730,8 @@ textarea {
 .session-page-index-page { font-weight: var(--weight-bold); }
 .session-page-index-session { display: flex; align-items: center; gap: var(--space-xs); min-width: 0; max-width: 100%; padding-left: var(--space-md); }
 .session-page-index-session .agent-badge { flex: none; }
-.session-page-index-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The title keeps a minimum visible width so the role chip and repo badge give way first at narrow widths (#1027). */
+.session-page-index-title { min-width: 2rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-page-rail-frame { flex: 1; min-height: 0; display: flex; gap: 0; }
 .session-page-rail-frame > .session-workspace { flex: 1; min-width: 0; }
 .session-page-rail { flex: none; width: clamp(9rem, 20vw, 14rem); max-width: 40vw; overflow-y: auto; }
@@ -4011,6 +4012,9 @@ textarea {
   flex: 0 1 auto;
   min-width: 0;
 }
+/* The page-index row keeps the title in priority at narrow widths: the role chip and repo badge truncate first. */
+.session-page-index-session .session-role-chip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-page-index-session .repo-badge { flex: 0 1 auto; min-width: 0; }
 .slot-title-dropdown {
   /* Anchored to .slot-head (not the offset title trigger) and pinned to both
      head insets so the menu can never exceed the header width, and thus never
