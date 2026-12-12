@@ -150,3 +150,40 @@ test("page rail rows keep harness, role, repo and title on one line at the defau
     }
   } finally { await closeHeaderMeasurementPage(); }
 });
+
+// #1027 review F1: badges and title must not shrink proportionally. A short title keeps
+// its minimum visible width at both rail widths; the role chip and repo badge give way.
+test("page rail rows keep a short title visible while role and repo give way at both rail widths", async t => {
+  if (!hasHeadlessChrome()) { t.skip("headless Chrome unavailable"); return; }
+  const harness = createUiSsrHarness();
+  let railMarkup: string;
+  try {
+    const { SessionPageIndex } = await harness.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");
+    const title = "Fix";
+    const pages = [{ page: 1, sessions: [{ key: "fixture:0", agent: "codex", label: title, repo: "a-very-long-repository-name", session: { id: "fixture:0", machine: "fixture-host", agent: "codex", title, role: "domain-coordinator" } }] }];
+    railMarkup = renderComponent(SessionPageIndex, { pages, currentPage: 1, variant: "rail", machineColors: {}, onSelect() {} });
+  } finally { await harness.close(); }
+  try {
+    for (const [width, style] of [[1920, ""], [1280, ` style="width:128px"`]] as const) {
+      const markup = `<main class="dash workspace-shell"><div class="session-page-rail-frame"><nav class="session-page-rail" aria-label="Session pages"${style}>${railMarkup}</nav>`
+        + `<ol class="session-workspace desktop mode-2 slots-2"><li>one</li></ol></div></main>`;
+      const m = await measureHeaderMarkupWhenReady<{ oneLine: boolean; titleWidth: number; titleFull: boolean; roleTruncated: boolean; repoTruncated: boolean; railOverflow: number; pageOverflow: number }>(markup, width, `
+        const rail=document.querySelector('.session-page-rail'),row=document.querySelector('.session-page-index-session');
+        const rowBox=row.getBoundingClientRect();
+        const title=row.querySelector('.session-page-index-title'),titleBox=title.getBoundingClientRect();
+        const role=row.querySelector('.session-role-chip'),repoLine=row.querySelector('.repo-badge-line');
+        const result={oneLine:[...row.children].every(child=>{const box=child.getBoundingClientRect();return box.top>=rowBox.top-1&&box.bottom<=rowBox.bottom+1;})&&rowBox.height<=34,
+          titleWidth:titleBox.width,titleFull:title.scrollWidth<=title.clientWidth,
+          roleTruncated:role.scrollWidth>role.clientWidth,repoTruncated:repoLine.scrollWidth>repoLine.clientWidth,
+          railOverflow:rail.scrollWidth-rail.clientWidth,pageOverflow:document.documentElement.scrollWidth-innerWidth};
+      `, "");
+      const label = width === 1920 ? "default rail width" : "128px rail width";
+      assert.ok(m.titleWidth >= 16, `${label}: a short title keeps its minimum visible width (${m.titleWidth}px)`);
+      assert.ok(m.titleFull, `${label}: a short title is not squeezed into truncation`);
+      assert.ok(m.roleTruncated, `${label}: the role chip gives way before the title`);
+      assert.ok(m.repoTruncated, `${label}: the repo badge gives way before the title`);
+      assert.ok(m.oneLine, `${label}: the session row stays on one line`);
+      assert.ok(m.railOverflow <= 0 && m.pageOverflow <= 0, `${label}: nothing overflows horizontally (rail ${m.railOverflow}px, page ${m.pageOverflow}px)`);
+    }
+  } finally { await closeHeaderMeasurementPage(); }
+});
