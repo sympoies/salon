@@ -6,15 +6,15 @@ import {makeSession} from './support/fixtures.ts';
 
 test('every card status header contains only compact elapsed time', () => {
   const now=Date.parse('2026-10-07T02:18:00Z');
-  assert.equal(formatActivityHeaderText({kind:'waiting',primaryText:'Waiting 2h 18m',timerStartedAt:'2026-10-07T00:00:00Z',ripple:false},now),'2h18m');
-  assert.equal(formatActivityHeaderText({kind:'unknown',primaryText:'State unknown',ripple:false},now),'');
+  assert.equal(formatActivityHeaderText({timerStartedAt:'2026-10-07T00:00:00Z'},now),'2h18m');
+  assert.equal(formatActivityHeaderText({},now),'—');
 });
 
 test('card states distinguish work, human input, unread completion, failure and stale evidence', async () => {
   const {cardActivityPresentation, formatCardElapsedDuration} = await import('../src/sessionActivity.ts');
   const at = '2026-10-07T00:00:00Z';
   const session = makeSession({updated_at: at,activity_observed_at:at});
-  const activity = (kind: import('../src/sessionActivity.ts').SessionActivityKind) => ({kind, primaryText: kind, timerStartedAt: at, ripple: false});
+  const activity = (kind: import('../src/sessionActivity.ts').SessionActivityKind) => ({kind, primaryText: kind, timerStartedAt: at});
   assert.equal(cardActivityPresentation(activity('working'), session, true).state, 'working');
   assert.equal(cardActivityPresentation(activity('needs-input'), session, true).state, 'blocked', 'a pending request needs the human (#873)');
   assert.equal(cardActivityPresentation(activity('completed'), session, true).state, 'completed');
@@ -36,7 +36,7 @@ test('unsent prompts remain blocked until confirmed delivery and never leak into
   const {notePromptDelivery, promptDeliveryFailure} = await import('../src/promptDelivery.ts');
   const {cardActivityPresentation} = await import('../src/sessionActivity.ts');
   const session = makeSession({id:'delivery-fixture'});
-  const activity = {kind:'waiting' as const,primaryText:'Waiting',ripple:false};
+  const activity = {kind:'waiting' as const,primaryText:'Waiting'};
   notePromptDelivery(session.machine,session.id,session.session_incarnation,{ok:false});
   assert.equal(cardActivityPresentation(activity,session,true,promptDeliveryFailure(session)).state,'blocked');
   assert.equal(promptDeliveryFailure({...session,session_incarnation:'new-incarnation'}),undefined);
@@ -47,7 +47,7 @@ test('unsent prompts remain blocked until confirmed delivery and never leak into
 });
 
 
-test('known state timers use semantic duration and only unknown uses successful observation age', async () => {
+test('disconnected timers use observation age and prompt failures use local delivery time', async () => {
   const {cardActivityPresentation} = await import('../src/sessionActivity.ts');
   const {withDashboardActivityObservation} = await import('../src/dashboardSessions.ts');
   const observed = '2026-10-07T02:06:00Z';
@@ -55,23 +55,23 @@ test('known state timers use semantic duration and only unknown uses successful 
   const now = Date.parse('2026-10-07T02:18:00Z');
   const session = withDashboardActivityObservation(makeSession(), {daemonObservedAt:observed,receivedMonotonicMs:0,transport:'poll'});
   for (const kind of ['working','waiting','needs-input','completed'] as const) {
-    const activity = {kind,primaryText:kind,timerStartedAt:semantic,ripple:false};
+    const activity = {kind,primaryText:kind,timerStartedAt:semantic};
     const presentation = cardActivityPresentation(activity,session,true);
-    assert.equal(formatActivityHeaderText({...activity,timerStartedAt:presentation.timerStartedAt},now),'2h18m',kind);
+    assert.equal(formatActivityHeaderText(presentation,now),'2h18m',kind);
   }
-  const approval = {kind:'needs-input' as const,primaryText:'Approval',attentionKind:'approval' as const,timerStartedAt:semantic,ripple:false};
+  const approval = {kind:'needs-input' as const,primaryText:'Approval',attentionKind:'approval' as const,timerStartedAt:semantic};
   assert.equal(cardActivityPresentation(approval,session,true).timerStartedAt,semantic);
   const unknown = cardActivityPresentation(approval,session,false);
   assert.equal(unknown.timerStartedAt,observed);
-  assert.equal(formatActivityHeaderText({...approval,timerStartedAt:unknown.timerStartedAt},now),'12m');
+  assert.equal(formatActivityHeaderText(unknown,now),'12m');
   assert.equal(cardActivityPresentation(approval,session,true,{at:semantic,unknown:false}).timerStartedAt,semantic);
-  assert.equal(cardActivityPresentation(approval,session,true,{at:semantic,unknown:true}).timerStartedAt,observed);
+  assert.equal(cardActivityPresentation(approval,session,true,{at:semantic,unknown:true}).timerStartedAt,semantic);
 });
 
 test('healthy stopped or resumable sessions never claim provider or permission failure', async () => {
   const {cardActivityPresentation} = await import('../src/sessionActivity.ts');
   for (const kind of ['stopped','resumable'] as const) {
-    const presentation = cardActivityPresentation({kind,primaryText:kind,ripple:false},makeSession({status:'stopped'}),true);
+    const presentation = cardActivityPresentation({kind,primaryText:kind},makeSession({status:'stopped'}),true);
     assert.equal(presentation.state,'stopped');
     assert.equal(presentation.group,'stopped');
     assert.match(presentation.description,/stopped/);
@@ -81,20 +81,20 @@ test('healthy stopped or resumable sessions never claim provider or permission f
 test('card status groups use the same classifier as header counts', async () => {
   const {cardActivityPresentation} = await import('../src/sessionActivity.ts');
   const sessionWithPhase = (phase: string) => makeSession({status:'running',turn_state:{schema_version:'agent-session.turn-state.v1',phase:phase as never,phase_changed_at:'2026-10-07T00:00:00Z',revision:1,source:{kind:'runtime',confidence:'authoritative'},...(['idle','waiting'].includes(phase) ? {last_turn:{completed_at:'2026-10-07T00:00:00Z',outcome:'completed' as const}} : {}),...(phase === 'working' ? {current_turn:{started_at:'2026-10-07T00:00:00Z'}} : {}),...(phase === 'needs_input' ? {current_turn:{started_at:'2026-10-07T00:00:00Z',attention:{kind:'clarification' as const,requested_at:'2026-10-07T00:00:00Z',pending_count:1,certainty:'exact' as const}}} : {})}});
-  assert.equal(cardActivityPresentation({kind:'working',primaryText:'Working',ripple:false},sessionWithPhase('working'),true).group,'working');
+  assert.equal(cardActivityPresentation({kind:'working',primaryText:'Working'},sessionWithPhase('working'),true).group,'working');
   for (const phase of ['idle','waiting']) {
-    assert.equal(cardActivityPresentation({kind:'waiting',primaryText:'Waiting',ripple:false},sessionWithPhase(phase),true).group,'waiting');
+    assert.equal(cardActivityPresentation({kind:'waiting',primaryText:'Waiting'},sessionWithPhase(phase),true).group,'waiting');
   }
-  assert.equal(cardActivityPresentation({kind:'needs-input',primaryText:'Needs input',ripple:false},sessionWithPhase('needs_input'),true).group,'attention');
+  assert.equal(cardActivityPresentation({kind:'needs-input',primaryText:'Needs input'},sessionWithPhase('needs_input'),true).group,'attention');
   const starting = cardActivityPresentation(
-    {kind:'unknown',primaryText:'State unknown',ripple:false},
+    {kind:'unknown',primaryText:'State unknown'},
     makeSession({status:'running',turn_state:{schema_version:'agent-session.turn-state.v1',phase:'starting',phase_changed_at:'2026-10-07T00:00:00Z',revision:1,source:{kind:'runtime',confidence:'authoritative'}}}),
     true,
   );
   assert.equal(starting.group,'attention');
-  const unresponsive = cardActivityPresentation({kind:'unresponsive',primaryText:'Not responding',ripple:false},sessionWithPhase('unresponsive'),true);
+  const unresponsive = cardActivityPresentation({kind:'unresponsive',primaryText:'Not responding'},sessionWithPhase('unresponsive'),true);
   assert.deepEqual([unresponsive.state, unresponsive.group, unresponsive.description], ['blocked','attention','Not responding'], 'a stopped pane needs the human (#975)');
-  assert.equal(cardActivityPresentation({kind:'unknown',primaryText:'Unknown',ripple:false},sessionWithPhase('future-phase'),true).group,'unknown');
+  assert.equal(cardActivityPresentation({kind:'unknown',primaryText:'Unknown'},sessionWithPhase('future-phase'),true).group,'unknown');
 });
 
 test('failed waiting turns use Attention for the card status group', async () => {
@@ -105,7 +105,7 @@ test('failed waiting turns use Attention for the card status group', async () =>
     source:{kind:'runtime',confidence:'authoritative'},
     last_turn:{completed_at:at,outcome:'failed'},
   }});
-  const presentation = cardActivityPresentation({kind:'waiting',primaryText:'Waiting',ripple:false},session,true);
+  const presentation = cardActivityPresentation({kind:'waiting',primaryText:'Waiting'},session,true);
   assert.equal(presentation.state,'blocked');
   assert.equal(presentation.group,'attention');
 });

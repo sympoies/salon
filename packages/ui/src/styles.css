@@ -4319,32 +4319,8 @@ textarea {
   height: 14px;
   flex: none;
 }
-.session-activity-glyph {
-  position: relative;
-  display: block;
-  box-sizing: border-box;
-  width: 10px;
-  height: 10px;
-  border: 2px solid var(--muted);
-  border-radius: 50%;
-}
-.activity-working .session-activity-glyph,
-.activity-working-attention .session-activity-glyph {
-  border-color: var(--ok);
-  background: var(--ok);
-  animation: session-activity-pulse 2.4s ease-in-out infinite;
-}
 .activity-working-uncertain {
   color: var(--warn);
-}
-.activity-working-uncertain .session-activity-glyph {
-  border-color: var(--warn);
-  border-style: dashed;
-  background: transparent;
-}
-.activity-waiting .session-activity-glyph {
-  border-color: var(--accent);
-  background: transparent;
 }
 .activity-completed {
   color: var(--accent);
@@ -4352,125 +4328,20 @@ textarea {
   background: rgba(var(--accent-rgb), 0.12);
   font-weight: var(--weight-bold);
 }
-.activity-completed .session-activity-glyph {
-  width: 13px;
-  height: 13px;
-  border-color: var(--accent);
-  background: var(--accent);
-}
-.activity-completed .session-activity-glyph::after {
-  content: "✓";
-  position: absolute;
-  inset: -2px 0 0;
-  color: var(--panel);
-  font-size: 9px;
-  font-weight: var(--weight-heavy);
-  text-align: center;
-}
-.session-activity-trigger.activity-completed.has-ripple .session-activity-marker::after {
-  border-color: var(--accent);
-}
 .activity-needs-input {
   color: var(--warn);
 }
 .activity-attention-unconfirmed {
   color: var(--warn);
 }
-.activity-attention-unconfirmed .session-activity-glyph {
-  width: 13px;
-  height: 13px;
-  border-color: var(--warn);
-  border-style: dashed;
-}
-.activity-attention-unconfirmed .session-activity-glyph::after {
-  content: "?";
-  position: absolute;
-  inset: -3px 0 0;
-  color: var(--warn);
-  font-size: 9px;
-  font-weight: var(--weight-heavy);
-  text-align: center;
-}
-.activity-needs-input .session-activity-glyph {
-  width: 13px;
-  height: 13px;
-  border-color: var(--warn);
-}
-.activity-needs-input .session-activity-glyph::after {
-  content: "!";
-  position: absolute;
-  inset: -3px 0 0;
-  color: var(--warn);
-  font-size: 9px;
-  font-weight: var(--weight-heavy);
-  text-align: center;
-}
-.activity-connecting .session-activity-glyph {
-  width: 12px;
-  height: 12px;
-  border-color: rgba(var(--accent-rgb), 0.3);
-  border-top-color: var(--accent);
-  animation: session-activity-spin 0.9s linear infinite;
-}
-.activity-resumable .session-activity-glyph {
-  width: 0;
-  height: 0;
-  border: 5px solid transparent;
-  border-left: 8px solid var(--warn);
-  border-radius: 0;
-  transform: translateX(2px);
-}
-.activity-stopped .session-activity-glyph {
-  border-radius: 2px;
-}
 .activity-unavailable {
   color: var(--err);
 }
-.activity-unavailable .session-activity-glyph {
-  border: 0;
-  border-radius: 0;
-}
-.activity-unavailable .session-activity-glyph::before,
-.activity-unavailable .session-activity-glyph::after {
-  content: "";
-  position: absolute;
-  left: 4px;
-  top: -1px;
-  width: 2px;
-  height: 12px;
-  border-radius: 2px;
-  background: var(--err);
-  transform: rotate(45deg);
-}
-.activity-unavailable .session-activity-glyph::after {
-  transform: rotate(-45deg);
-}
-.activity-active .session-activity-glyph {
-  border-color: var(--ok);
-  background: var(--ok);
-}
-.activity-quiet .session-activity-glyph {
-  border-color: var(--accent);
-}
-.activity-unknown .session-activity-glyph::after {
-  content: "?";
-  position: absolute;
-  inset: -4px 0 0;
-  color: var(--muted);
-  font-size: 9px;
-  font-weight: var(--weight-bold);
+.session-activity-trigger:not(.activity-unresponsive) .session-activity-text {
+  width: 6ch;
+  min-width: max-content;
+  font-variant-numeric: tabular-nums;
   text-align: center;
-}
-.session-activity-trigger.has-ripple .session-activity-marker::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border: 1px solid var(--ok);
-  border-radius: 50%;
-  animation: session-activity-ripple 1.2s ease-out infinite;
-}
-.session-activity-trigger.activity-working-uncertain.has-ripple .session-activity-marker::after {
-  border-color: var(--warn);
 }
 .session-activity-text {
   white-space: nowrap;
@@ -4528,6 +4399,9 @@ textarea {
 @container terminal-slot (max-width: 420px) {
   .session-activity-attention-copy {
     display: none;
+  }
+  .session-activity-trigger:not(.activity-unresponsive) .session-activity-text {
+    width: 3ch;
   }
 }
 .session-activity-popover,
@@ -4758,23 +4632,8 @@ textarea {
   display: block;
   margin-top: var(--space-2xs);
 }
-@keyframes session-activity-pulse {
-  50% { opacity: 0.5; transform: scale(0.82); }
-}
 @keyframes session-activity-spin {
   to { transform: rotate(360deg); }
-}
-@keyframes session-activity-ripple {
-  from { opacity: 0.8; transform: scale(0.45); }
-  to { opacity: 0; transform: scale(1.5); }
-}
-@media (prefers-reduced-motion: reduce) {
-  .activity-working .session-activity-glyph,
-  .activity-working-attention .session-activity-glyph,
-  .activity-connecting .session-activity-glyph,
-  .session-activity-trigger.has-ripple .session-activity-marker::after {
-    animation: none;
-  }
 }
 .session-command-copy-button {
   flex: none;
@@ -7670,7 +7529,6 @@ textarea {
 .card-state-completed { color: var(--status-completed); }
 .card-state-blocked { color: var(--status-blocked); }
 .card-state-unknown { color: var(--status-unknown); }
-.session-activity-trigger.card-state-unknown .session-activity-marker::after { content: none; }
 @keyframes activity-pulse { 50% { opacity: .4; } }
 @media (prefers-reduced-motion: reduce) { .card-state-working .card-status-icon { animation: none; } }
 

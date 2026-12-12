@@ -220,14 +220,14 @@ test("Activity identities retain the exact selectable value after clipboard reje
 });
 
 for (const machineReachable of [true, false]) {
-  test(`missing timing keeps the activity header icon alone (reachable=${machineReachable})`, async () => {
+  test(`missing timing keeps a placeholder beside the activity icon (reachable=${machineReachable})`, async () => {
     const mounted = await renderPopover({
       session: makeSession({ status: "stopped", created_at: undefined, updated_at: undefined,
         runtime_started_at: undefined, last_terminal_activity_at: undefined, activity_observed_at: undefined, turn_state: null }),
       machineReachable, focused: false,
     });
     const trigger = mounted.container.querySelector<HTMLButtonElement>(".session-activity-trigger")!;
-    assert.equal(trigger.querySelector(".session-activity-text")?.textContent ?? "", "");
+    assert.equal(trigger.querySelector(".session-activity-text")?.textContent, "—");
     assert.ok(trigger.querySelector(".session-activity-marker"), "state icon remains identifiable");
     assert.ok(trigger.getAttribute("aria-label")?.startsWith("Session activity:"), "details remain accessible");
   });
@@ -399,7 +399,7 @@ test("dismissing the attention pill hides it until a new attention arrives", asy
   assertNoElement(mounted.container, ".session-activity-attention", "clicking dismiss suppresses the pill");
   const trigger = mounted.container.querySelector<HTMLButtonElement>(".session-activity-trigger");
   assert.ok(trigger);
-  assert.equal(trigger.querySelector(".session-activity-text")?.textContent, "2m");
+  assert.equal(trigger.querySelector(".session-activity-text")?.textContent, "0m");
   assert.doesNotMatch(trigger.textContent ?? "", /Input requested/);
 
   // A new attention (different requested_at + pending_count) must reappear so a
@@ -506,6 +506,7 @@ test("focusing a completed session acknowledges only that completion on this dev
     mounted.container.querySelector(".session-activity-trigger")?.getAttribute("aria-label") ?? "",
     /Done 10s/,
   );
+  assert.equal(mounted.container.querySelector(".session-activity-trigger")?.classList.contains("has-ripple"), false, "a fresh check must be static");
 });
 
 test("a failed device-local acknowledgement write does not hide Done", async () => {
@@ -557,15 +558,7 @@ test("mixed activity CSS keeps non-color cues and honors reduced motion", async 
   const css = await readFile(new URL("../src/styles.css", import.meta.url), "utf8");
   assert.match(css, /\.session-activity-attention\s*\{[\s\S]*?border:\s*1px solid var\(--warn\)/);
   assert.match(css, /\.session-activity-attention-mark[\s\S]*?font-weight:\s*var\(--weight-heavy\)/);
-  assert.match(
-    css,
-    /\.session-activity-trigger\.activity-working-uncertain\.has-ripple \.session-activity-marker::after\s*\{[^}]*border-color:\s*var\(--warn\)/,
-  );
-  const reducedMotion = css.slice(css.indexOf("@media (prefers-reduced-motion: reduce)"));
-  assert.match(
-    reducedMotion,
-    /\.activity-working \.session-activity-glyph,\s*\.activity-working-attention \.session-activity-glyph,[^{]*\{[^}]*animation:\s*none/,
-  );
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.card-state-working \.card-status-icon\s*\{\s*animation: none/);
   assert.match(css, /\.terminal-slot\s*\{[^}]*container-type:\s*inline-size[^}]*container-name:\s*terminal-slot/);
   assert.match(
     css,
@@ -666,4 +659,52 @@ test("desktop popovers stay inside the viewport and recompute after resize", asy
   left = -110;
   await act(async () => mounted.window.dispatchEvent(new mounted.window.Event("resize")));
   assert.equal(popover.style.transform, "", "mobile bottom sheets keep their safe-area positioning");
+});
+
+test("a completion uses daemon time despite client skew", async () => {
+  const { nowMs } = fixture();
+  const { withDashboardActivityObservation } = await ssr.loadModule<typeof import("../src/dashboardSessions.ts")>("/src/dashboardSessions.ts");
+  const session = withDashboardActivityObservation(makeSession({ turn_state: {
+    schema_version: "agent-session.turn-state.v1", phase: "waiting", revision: 1,
+    phase_changed_at: "2026-07-10T12:08:00Z",
+    source: { kind: "provider_hook", provider: "codex", confidence: "observed" },
+    last_turn: { completed_at: "2026-07-10T12:09:50Z", outcome: "completed" },
+  } }), { daemonObservedAt: new Date(nowMs).toISOString(), receivedMonotonicMs: 0, transport: "stream" });
+  const mounted = await renderPopover({ session, nowMs: nowMs + 3600_000, monotonicNowMs: 0, focused: false });
+  const trigger = mounted.container.querySelector(".session-activity-trigger")!;
+  assert.ok(trigger.querySelector(".card-status-icon path"));
+
+  assert.equal(trigger.querySelector(".session-activity-text")?.textContent, "0m");
+});
+
+test("stale observations and prompt failures take precedence over Not responding", async () => {
+  const { nowMs } = fixture();
+  const { withDashboardActivityObservation } = await ssr.loadModule<typeof import("../src/dashboardSessions.ts")>("/src/dashboardSessions.ts");
+  const { notePromptDelivery } = await ssr.loadModule<typeof import("../src/promptDelivery.ts")>("/src/promptDelivery.ts");
+  const session = withDashboardActivityObservation(makeSession({ id: "expired", turn_state: {
+    schema_version: "agent-session.turn-state.v1", phase: "unresponsive", revision: 1,
+    phase_changed_at: "2026-07-10T12:08:00Z",
+    source: { kind: "provider_hook", provider: "codex", confidence: "observed" },
+  } }), { daemonObservedAt: new Date(nowMs).toISOString(), receivedMonotonicMs: 1000, transport: "poll" });
+  const module = await ssr.loadModule<typeof import("../src/SessionActivityPopover.tsx")>("/src/SessionActivityPopover.tsx");
+  const props = { session, nowMs: Date.now() + 150_000, machineReachable: true, focused: false };
+  const mounted = await renderPopover({ ...props, monotonicNowMs: 1000 });
+  const trigger = mounted.container.querySelector<HTMLButtonElement>(".session-activity-trigger")!;
+  assert.equal(trigger.querySelector(".session-activity-text")?.textContent, "Not responding");
+  await act(async () => mounted.root.render(createElement(module.SessionActivityPopover, {
+    ...props, monotonicNowMs: 61_000,
+  })));
+  assert.match(trigger.title, /observation expired/);
+  assert.match(trigger.getAttribute("aria-label") ?? "", /Not responding/);
+  assert.ok(trigger.classList.contains("card-state-unknown"));
+  assert.equal(trigger.classList.contains("activity-unresponsive"), false);
+  assert.equal(trigger.querySelector(".session-activity-text")?.textContent, "1m");
+  const args = [session.machine, session.id, session.session_incarnation] as const;
+  try {
+    await act(async () => notePromptDelivery(...args, { ok: false }));
+    assert.match(trigger.title, /prompt was not sent/);
+    assert.equal(trigger.querySelector(".session-activity-text")?.textContent, "2m");
+  } finally {
+    await act(async () => notePromptDelivery(...args, { ok: true }));
+  }
 });

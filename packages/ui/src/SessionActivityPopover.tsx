@@ -312,6 +312,7 @@ export function SessionActivityPopover({
   const iconState = statusClass === "working" ? "working" : statusClass === "waiting" ? "waiting"
     : statusClass === "unknown" ? "unknown" : statusClass === "completed" ? "completed"
       : statusClass === "stopped" ? "stopped" : "blocked";
+  const activityClass = effective.kind === "unresponsive" && !presentation.headerText ? presentation.state : effective.kind;
   const statusDescription = presentation.description;
   const details = open
     ? buildSessionActivityDetails({
@@ -339,7 +340,7 @@ export function SessionActivityPopover({
       <button
         type="button"
         ref={triggerRef}
-        className={`control-counter session-activity-trigger activity-${effective.kind} card-state-${statusClass} ${effective.ripple ? "has-ripple" : ""}`}
+        className={`control-counter session-activity-trigger activity-${activityClass} card-state-${statusClass}`}
         aria-label={`Session activity: ${statusDescription}`}
         title={statusDescription}
         aria-haspopup="dialog"
@@ -352,7 +353,10 @@ export function SessionActivityPopover({
           <CardStatusIcon state={iconState} />
         </span>
         <span className="session-activity-text">
-          {formatActivityHeaderText({...effective,timerStartedAt:presentation.timerStartedAt}, effectiveNowMs)}
+          {formatActivityHeaderText(
+            presentation,
+            promptFailure ? effectiveNowMs : effective.observationNowMs ?? effectiveNowMs,
+          )}
         </span>
       </button>
       {open ? (

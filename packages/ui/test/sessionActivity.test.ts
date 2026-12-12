@@ -84,7 +84,6 @@ test("provider waiting before the first turn shows Waiting without completion or
   assert.equal(activity.primaryText, "Waiting 2m");
   assert.equal(activity.pendingCount, undefined);
   assert.equal(activity.attentionText, undefined);
-  assert.equal(activity.ripple, false);
   assert.equal(completionAcknowledgementKey(session), null);
   const card = cardActivityPresentation(activity, session, true);
   assert.equal(card.state, "waiting");
@@ -116,7 +115,6 @@ test("selectSessionActivity maps provider phases to semantic timers", () => {
   });
   assert.equal(waiting.kind, "completed");
   assert.equal(waiting.primaryText, "Done 5m");
-  assert.equal(waiting.ripple, false);
 
   const attention = selectSessionActivity({
     session: makeSession({ turn_state: providerState("needs_input") }),
@@ -352,7 +350,7 @@ test("Done is scoped to an unacknowledged completion identity", () => {
   assert.equal(later.primaryText, "Done 30s");
 });
 
-test("completed activity uses a bounded halo while non-success outcomes remain waiting", () => {
+test("completed activity keeps its completion timestamp while non-success outcomes remain waiting", () => {
   const recent = selectSessionActivity({
     session: makeSession({
       turn_state: {
@@ -366,7 +364,7 @@ test("completed activity uses a bounded halo while non-success outcomes remain w
   });
   assert.equal(recent.kind, "completed");
   assert.equal(recent.primaryText, "Done 10s");
-  assert.equal(recent.ripple, true);
+  assert.equal(recent.timerStartedAt, "2026-07-10T12:09:50Z");
 
   const settled = selectSessionActivity({
     session: makeSession({
@@ -380,7 +378,7 @@ test("completed activity uses a bounded halo while non-success outcomes remain w
     nowMs: now + 20_000,
   });
   assert.equal(settled.primaryText, "Done 30s");
-  assert.equal(settled.ripple, false);
+  assert.equal(settled.timerStartedAt, recent.timerStartedAt);
 
   for (const outcome of ["interrupted", "failed", "unknown"] as const) {
     const waiting = selectSessionActivity({
@@ -397,7 +395,6 @@ test("completed activity uses a bounded halo while non-success outcomes remain w
     assert.equal(waiting.kind, "waiting", outcome);
     // #937: a failed last turn is not plain waiting.
     assert.equal(waiting.primaryText, outcome === "failed" ? "Failed 5m" : "Waiting 5m", outcome);
-    assert.equal(waiting.ripple, false, outcome);
   }
   for (const [kind, label] of [["authentication", "Failed (sign-in required) 5m"], ["provider_capacity", "Failed (provider at capacity) 5m"], ["usage_exhausted", "Failed (usage exhausted) 5m"]] as const) {
     const failed = selectSessionActivity({
@@ -517,7 +514,6 @@ test("mixed activity requires safe progress later than pending attention", () =>
   assert.equal(mixed.ariaText, "Working 2m 14s; input requested 42s; 2 pending");
   assert.equal(mixed.timerStartedAt, "2026-07-10T12:07:46Z");
   assert.equal(mixed.attentionTimerStartedAt, "2026-07-10T12:09:18Z");
-  assert.equal(mixed.ripple, true, "mixed state preserves the bounded terminal activity ripple");
   assert.deepEqual(mixedState, original, "the presentation selector must stay pure");
 
   const reloaded = selectSessionActivity({
@@ -774,7 +770,6 @@ test("old, corrupt, and future state degrade to honest activity fallback", () =>
   });
   assert.equal(active.kind, "active");
   assert.equal(active.primaryText, "Terminal active 8s");
-  assert.equal(active.ripple, true);
 
   const quiet = selectSessionActivity({
     session: makeSession({
@@ -851,10 +846,6 @@ test("selector priority and fallback thresholds are exact", () => {
       focused: false,
       nowMs: now,
     });
-  assert.deepEqual(
-    [9_999, 10_000, 10_001].map((elapsed) => fallbackAt(elapsed).ripple),
-    [true, true, false],
-  );
   assert.deepEqual(
     [29_999, 30_000, 30_001].map((elapsed) => fallbackAt(elapsed).kind),
     ["active", "active", "quiet"],
@@ -1147,11 +1138,10 @@ test("dismissing the active attention key suppresses the input-requested pill", 
     dismissedAttentionKey: active.attentionDismissKey,
   });
   assert.equal(dismissed.kind, "working", "dismissing the pill falls back to plain Working");
-  assert.equal(dismissed.primaryText, "Working 2m 14s", "the working timer is preserved across dismissal");
+  assert.equal(dismissed.primaryText, "Working 2m", "dismissal returns to the phase clock");
   assert.equal(dismissed.attentionText, undefined, "the input-requested pill is suppressed");
   assert.equal(dismissed.pendingCount, undefined);
   assert.equal(dismissed.attentionDismissKey, undefined);
-  assert.equal(dismissed.ripple, true, "the terminal ripple is preserved");
 });
 
 test("a new attention fingerprint restores a previously dismissed pill", () => {
@@ -1249,7 +1239,6 @@ test("a starting phase stops reading as Connecting once it goes stale", () => {
   assert.deepEqual(activityAt(STARTING_PHASE_FRESH_MS), {
     kind: "unknown",
     primaryText: "State unknown",
-    ripple: false,
   });
 
   // The bound measures phase dwell, so `semantic_event` must not move it in
@@ -1268,8 +1257,7 @@ test("unresponsive activity shows a quiet status", () => {
   const activity = selectSessionActivity({ session, machineReachable: true, focused: false, nowMs: now });
   assert.equal(activity.primaryText, "Not responding");
   assert.equal(activity.kind, "unresponsive");
-  assert.equal(formatActivityHeaderText(activity, now), "Not responding");
-  assert.equal(activity.ripple, false);
+  assert.equal(formatActivityHeaderText(cardActivityPresentation(activity, session, true), now), "Not responding");
   assert.equal(activity.attentionText, undefined);
 });
 
@@ -1278,4 +1266,59 @@ test("agy does not advertise unsupported recovery", () => {
   const activity = selectSessionActivity({ session, machineReachable: true, focused: false, nowMs: now });
   assert.equal(activity.kind, "stopped");
   assert.equal(activity.primaryText, "Stopped");
+});
+
+test("polls never reset stopped or expired working timers", () => {
+  const updated = "2026-07-10T11:35:00Z";
+  const progress = "2026-07-10T11:59:00Z";
+  const working = providerState("working");
+  const expired = makeSession({ turn_state: {
+    ...working, current_turn: { ...working.current_turn, last_progress_at: progress },
+    semantic_event: { kind: "progress", observed_at: "2026-07-10T12:00:00Z" },
+  } });
+  for (const [session, base] of [
+    [makeSession({ status: "stopped", updated_at: updated }), updated],
+    [expired, progress],
+  ] as const) {
+    for (const nowMs of [now, now + 60_000]) {
+      const polled = withDashboardActivityObservation(session, {
+        daemonObservedAt: new Date(nowMs).toISOString(), receivedMonotonicMs: 0, transport: "poll",
+      });
+      const activity = selectSessionActivity({ session: polled, machineReachable: true, focused: false, nowMs, monotonicNowMs: 0 });
+      assert.equal(cardActivityPresentation(activity, polled, true).timerStartedAt, base, activity.kind);
+    }
+  }
+});
+
+test("the card keeps its state timestamp even when completion is ahead of the clock", () => {
+  const completion = "2026-07-10T12:10:01Z";
+  const session = makeSession({ turn_state: { ...providerState("waiting"),
+    last_turn: { completed_at: completion, outcome: "completed" } } });
+  for (const nowMs of [now, now + 1000]) {
+    const activity = selectSessionActivity({ session, machineReachable: true, focused: false, nowMs });
+    const card = cardActivityPresentation(activity, session, true);
+    assert.equal(card.timerStartedAt, completion);
+    assert.equal(formatActivityHeaderText(activity, nowMs), nowMs === now ? "—" : "0m");
+  }
+});
+
+test("card timer bases follow state evidence", () => {
+  const waiting = providerState("waiting");
+  const input = providerState("needs_input");
+  const terminal = "2026-07-10T12:03:13Z";
+  for (const [session, state, base] of [
+    [makeSession({ turn_state: waiting }), "completed", waiting.last_turn.completed_at],
+    [makeSession({ turn_state: { ...waiting, last_turn: undefined } }), "waiting", waiting.phase_changed_at],
+    [makeSession({ turn_state: { ...waiting, last_turn: { ...waiting.last_turn, outcome: "failed" } } }), "blocked", waiting.last_turn.completed_at],
+    [makeSession({ turn_state: input }), "blocked", input.current_turn.attention?.requested_at],
+    [makeSession({ turn_state: startingStateChangedMsAgo(60_000, 500_000) }), "unknown", "2026-07-10T12:09:00.000Z"],
+    [makeSession({ turn_state: startingStateChangedMsAgo(100_000), last_terminal_activity_at: terminal }), "unknown", terminal],
+    [makeSession({ last_terminal_activity_at: terminal }), "unknown", terminal],
+    [makeSession({ activity_observed_at: terminal }), "unknown", undefined],
+  ] as const) {
+    const activity = selectSessionActivity({ session, machineReachable: true, focused: false, nowMs: now });
+    const card = cardActivityPresentation(activity, session, true);
+    assert.equal(card.state, state, activity.kind);
+    assert.equal(card.timerStartedAt, base, activity.kind);
+  }
 });

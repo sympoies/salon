@@ -51,7 +51,7 @@ test("real header shows a neutral unknown ring for expired provider evidence and
       assert.equal(result.label, `Session activity: State unknown: ${reason}`);
       assert.equal(result.title, `State unknown: ${reason}`);
       assert.match(result.kind, /card-state-unknown/);
-      if (index === 0) assert.match(result.kind, /activity-working-uncertain.*has-ripple/);
+      assert.doesNotMatch(result.kind, /has-ripple/);
       assert.equal(result.paths, 0, "question-mark path is absent");
       assert.equal(result.circles, 1, "status is one ring");
       assert.equal(result.fill, "none", "unknown status is hollow, not a filled request dot");
@@ -59,8 +59,7 @@ test("real header shows a neutral unknown ring for expired provider evidence and
       assert.equal(result.color, "rgb(143, 163, 191)", "unknown status is neutral, not the orange warning color");
       assert.equal(result.ring, "none", "unknown status has no outer ripple ring");
       assert.equal(result.hidden, "true", "accessible state comes from the descriptive button label");
-      assert.equal(result.timer, index === 0 ? "0m" : "10m",
-        index === 0 ? "expired evidence keeps the successful observation" : "an unknown phase is timed from its last evidence");
+      assert.equal(result.timer, "10m", "unknown states count from provider evidence");
     }
   } finally { rmSync(temp, { recursive: true, force: true }); }
 });
