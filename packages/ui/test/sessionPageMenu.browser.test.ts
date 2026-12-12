@@ -41,7 +41,7 @@ test("page menu labels stay readable when the pager is at the window edge or aft
           return r.left<0||r.right>innerWidth||![0.02,0.5,0.98].every(f=>item.contains(document.elementFromPoint(r.left+r.width*f,r.top+r.height/2)));}).map(item=>item.textContent);
         const clipped=[...menu.querySelectorAll('.session-page-index-title')].filter(title=>getComputedStyle(title).textOverflow!=='ellipsis'||title.getBoundingClientRect().height>24).length;
         const box=menu.getBoundingClientRect();
-        const titleGap=Math.max(...[...menu.querySelectorAll('.session-page-index-session')].map(row=>row.querySelector('.session-page-index-title').getBoundingClientRect().left-row.querySelector('.repo-badge').getBoundingClientRect().right));
+        const titleGap=Math.max(...[...menu.querySelectorAll('.session-page-index-session')].map(row=>row.querySelector('.session-page-index-title').getBoundingClientRect().left-row.querySelector('.agent-badge').getBoundingClientRect().right));
         const leftInset=Math.max(...[...document.querySelectorAll('.session-page-index-group')].flatMap(g=>[g.querySelector('.session-page-index-page'),g.querySelector('.agent-badge')].map(el=>el.getBoundingClientRect().left-g.getBoundingClientRect().left)));
         const result={unreadable,clipped,titleGap,leftInset,menuLeft:box.left,menuRight:box.right,countsInRow:!!document.querySelector('.workspace-head .session-status-counts')};
       `, "");
@@ -50,7 +50,7 @@ test("page menu labels stay readable when the pager is at the window edge or aft
       assert.deepEqual(m.unreadable, [], `${label}: every page label is fully on screen and hit-testable`);
       assert.equal(m.clipped, 0, `${label}: session titles truncate with an ellipsis on one line`);
       assert.ok(m.leftInset <= 32, `${label}: page heading and badges start at the group's left edge (inset ${m.leftInset}px)`);
-      assert.ok(m.titleGap <= 12, `${label}: session titles sit right after the repo badge, not at the row's right edge (gap ${m.titleGap}px)`);
+      assert.ok(m.titleGap <= 12, `${label}: session titles sit right after the harness badge, not at the row's right edge (gap ${m.titleGap}px)`);
       assert.ok(m.menuLeft >= 0 && m.menuRight <= m.viewportWidth, `${label}: menu inside viewport (${m.menuLeft}..${m.menuRight})`);
     }
   } finally { await closeHeaderMeasurementPage(); await fixture.close(); }
@@ -199,7 +199,7 @@ test("page cards separate the header and rows inside one target in both the rail
         const header=card.querySelector('.session-page-index-page');
         const [first,last]=card.querySelectorAll('.session-page-index-session');
         const gap=(a,b)=>b.getBoundingClientRect().top-a.getBoundingClientRect().bottom;
-        const result={headerGap:gap(header,first),rowGap:gap(first,last),cardGap:gap(card,current),
+        const result={headerGap:gap(header,first),rowGap:card.querySelector('.session-page-index-chips')?last.getBoundingClientRect().left-first.getBoundingClientRect().right:gap(first,last),cardGap:gap(card,current),
           headerTint:getComputedStyle(header).backgroundColor,color:getComputedStyle(header).color,
           currentColor:getComputedStyle(current.querySelector('.session-page-index-page')).color};
       `, "");
