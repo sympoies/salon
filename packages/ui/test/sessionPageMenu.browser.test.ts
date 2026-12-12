@@ -187,3 +187,27 @@ test("page rail rows keep a short title visible while role and repo give way at 
     }
   } finally { await closeHeaderMeasurementPage(); }
 });
+
+test("page cards separate the header and rows inside one target in both the rail and picker", async t => {
+  if (!hasHeadlessChrome()) { t.skip("headless Chrome unavailable"); return; }
+  try {
+    for (const variant of ["rail", "menu"] as const) {
+      const container = variant === "rail" ? "session-page-rail" : "session-list-page-menu";
+      const markup = `<div class="${container}">${await pageIndexMarkup(variant, 2)}</div>`;
+      const m = await measureHeaderMarkupWhenReady<{ headerGap: number; rowGap: number; cardGap: number; headerTint: string; currentColor: string; color: string }>(markup, 1280, `
+        const [card,current]=document.querySelectorAll('button.session-page-index-group');
+        const header=card.querySelector('.session-page-index-page');
+        const [first,last]=card.querySelectorAll('.session-page-index-session');
+        const gap=(a,b)=>b.getBoundingClientRect().top-a.getBoundingClientRect().bottom;
+        const result={headerGap:gap(header,first),rowGap:gap(first,last),cardGap:gap(card,current),
+          headerTint:getComputedStyle(header).backgroundColor,color:getComputedStyle(header).color,
+          currentColor:getComputedStyle(current.querySelector('.session-page-index-page')).color};
+      `, "");
+      assert.ok(m.headerGap > 0, `${variant}: space below the header`);
+      assert.ok(m.rowGap > 0, `${variant}: space between sessions`);
+      assert.ok(m.cardGap >= m.rowGap, `${variant}: cards are at least as far apart as rows`);
+      assert.notEqual(m.headerTint, "rgba(0, 0, 0, 0)", `${variant}: tinted header`);
+      assert.notEqual(m.currentColor, m.color, `${variant}: current header has an accent`);
+    }
+  } finally { await closeHeaderMeasurementPage(); }
+});
