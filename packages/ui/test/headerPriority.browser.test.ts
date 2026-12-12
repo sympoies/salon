@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { after, test } from "node:test";
-import { hasHeadlessChrome } from "./support/browserLayout.ts";
+import { hasHeadlessChrome, noticeFixtureFontScript } from "./support/browserLayout.ts";
 import { closeHeaderMeasurementPage, headerFixture, measureHeaderMarkupWhenReady } from "./support/headerFixture.ts";
 
 after(() => closeHeaderMeasurementPage());
@@ -9,8 +9,8 @@ after(() => closeHeaderMeasurementPage());
 // above the desktop row in styles.css). Kept longest: pager, New and More; then
 // status counts; then the filter field; then Usage; the brand shows its mark only.
 // The layout picker collapses to its menu before anything else.
-const desktopTier = 'document.documentElement.dataset.phoneTier="false";document.documentElement.dataset.phoneHeader="false";';
-const macTier = 'document.documentElement.dataset.phoneTier="true";document.documentElement.dataset.phoneHeader="true";document.documentElement.dataset.macTitlebar="true";';
+const desktopTier = noticeFixtureFontScript + 'document.documentElement.dataset.phoneTier="false";document.documentElement.dataset.phoneHeader="false";';
+const macTier = noticeFixtureFontScript + 'document.documentElement.dataset.phoneTier="true";document.documentElement.dataset.phoneHeader="true";document.documentElement.dataset.macTitlebar="true";';
 
 interface Row {
   readonly stage: number;
