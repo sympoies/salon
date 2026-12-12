@@ -62,6 +62,19 @@ test("useAutoHideScrollbar reveals the scrolled element and detaches on unmount"
   assert.ok(probe.classList.contains("is-scrolling"));
   mock.timers.tick(SCROLLBAR_VISIBLE_MS);
   assert.equal(probe.classList.contains("is-scrolling"), false);
+  mock.timers.tick(SCROLLBAR_VISIBLE_MS);
+  Object.defineProperties(probe, { offsetWidth: { value: 200 }, clientWidth: { value: 190 } });
+  probe.getBoundingClientRect = () => ({ right: 300 }) as DOMRect;
+  const move = (clientX: number, pointerType = "mouse") =>
+    probe.dispatchEvent(new window.PointerEvent("pointermove", { clientX, pointerType }));
+  move(150);
+  assert.equal(probe.classList.contains("is-scrolling"), false, "a mouse over the interior does not reveal the thumb");
+  move(299, "touch");
+  assert.equal(probe.classList.contains("is-scrolling"), false, "only a mouse reveals through the gutter");
+  move(295);
+  assert.ok(probe.classList.contains("is-scrolling"), "a mouse in the scrollbar gutter reveals the thumb");
+  mock.timers.tick(SCROLLBAR_VISIBLE_MS);
+  assert.equal(probe.classList.contains("is-scrolling"), false);
   await act(async () => root.render(createElement(Probe, { active: false })));
   probe.dispatchEvent(new window.Event("scroll"));
   assert.equal(probe.classList.contains("is-scrolling"), false, "inactive hook ignores scroll");
@@ -69,11 +82,11 @@ test("useAutoHideScrollbar reveals the scrolled element and detaches on unmount"
   Object.assign(globalThis, previous);
 });
 
-test("the shared CSS pair hides the thumb at rest and shows it while scrolling or hovered, without changing the gutter", () => {
+test("the shared CSS pair hides the thumb at rest and shows it while scrolling, without changing the gutter", () => {
   const css = uiStyles();
   const rule = makeCssRuleLookup(css);
   assert.match(rule(".auto-hide-scrollbar,\n.auto-hide-scrollbar .xterm-viewport"), /scrollbar-color: transparent transparent;/);
-  assert.match(rule(".auto-hide-scrollbar.is-scrolling,\n.auto-hide-scrollbar:hover,\n.auto-hide-scrollbar.is-scrolling .xterm-viewport"), /scrollbar-color: rgba\(var\(--edge-rgb\), 0\.5\) transparent;/);
+  assert.match(rule(".auto-hide-scrollbar.is-scrolling,\n.auto-hide-scrollbar.is-scrolling .xterm-viewport"), /scrollbar-color: rgba\(var\(--edge-rgb\), 0\.5\) transparent;/);
   assert.doesNotMatch(css, /\.auto-hide-scrollbar[^{]*\{[^}]*scrollbar-width/, "hidden and visible states share one gutter width");
 });
 
