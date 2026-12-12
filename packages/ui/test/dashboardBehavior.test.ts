@@ -7561,14 +7561,18 @@ async function extendedDashboard(ssr: ReturnType<typeof createUiSsrHarness>, ext
 }
 
 
-test("a focused page shortcut keeps its destination on return to overview", async () => {
-  const mounted = await mountOverviewShortcutDashboard();
+test("a focused page shortcut keeps its destination after a list refresh", async () => {
+  const mounted = await mountOverviewShortcutDashboard(["a", "b", "c", "d"]);
   const press = async (key: string) => {
     await act(async () => { mounted.window.dispatchEvent(metaKey(mounted.window, key)); await flushPromises(); });
   };
-  await press("f");
   await press(".");
+  await press("l");
+  await press("f");
   assert.equal(mounted.container.querySelector<HTMLElement>(".terminal-slot.is-focused")?.dataset.slotKey, "summit/c");
+  await mounted.closeSession("a");
+  await press(".");
+  assert.equal(mounted.container.querySelector<HTMLElement>(".terminal-slot.is-focused")?.dataset.slotKey, "summit/d");
   await press("f");
   assert.equal(mounted.container.querySelector(".session-list-page-label")?.textContent?.trim(), "2 / 2");
 });

@@ -1250,10 +1250,11 @@ export function Dashboard({
     resultCount: overviewFilteredSessions.length,
   });
   // Follow the selected tile through refreshes before off-page targets are cleared.
-  const targetIndex = focusedKey === null && !viewport.mobile && promptTargetKey !== null
+  const targetIndex = !viewport.mobile && promptTargetKey !== null
     ? shortcutSessionKeys.indexOf(promptTargetKey)
     : -1;
-  const requestedPage = targetIndex < 0 ? sessionListPage : Math.floor(targetIndex / sessionListPageSize) + 1;
+  const targetPage = targetIndex < 0 ? null : Math.floor(targetIndex / sessionListPageSize) + 1;
+  const requestedPage = focusedKey === null && targetPage !== null ? targetPage : sessionListPage;
   const overviewPage = useMemo(
     () => paginateSessionList({
       sessions: overviewFilteredSessions,
@@ -2672,7 +2673,8 @@ export function Dashboard({
       direction,
     });
     if (!step) return;
-    if (step.page !== overviewPage.page) setPromptTargetKey(null);
+    // The previous overview page number can be stale after a focused refresh.
+    if (targetPage !== null && step.page !== targetPage) setPromptTargetKey(null);
     setSessionListPage(step.page);
     enterSession(step.sessionKey, sessionsByKey.get(step.sessionKey)?.machine);
   };
