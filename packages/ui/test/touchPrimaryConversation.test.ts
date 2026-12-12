@@ -8,6 +8,7 @@ import type { AndroidLayout } from "../src/androidLayout.ts";
 import { createUiSsrHarness } from "./support/ssr.ts";
 import { assertNoElement } from "./support/domAssert.ts";
 import { makeSession } from "./support/fixtures.ts";
+import { withTileDisplays } from "./support/tileDisplayHost.ts";
 
 // #198: a primary coarse pointer decides how a session opens, whatever the
 // width; the width tiers still decide layout. Rotating keeps an open conversation.
@@ -78,14 +79,13 @@ async function waitFor(condition: () => boolean, message: string) {
 
 async function openFirst(h: H, phoneSessionOpen: "conversation" | "terminal" = "conversation") {
   const { Dashboard } = await h.ssr.loadModule<typeof import("../src/Dashboard.tsx")>("/src/Dashboard.tsx");
-  await act(async () => h.root.render(createElement(Dashboard, { phoneSessionOpen, active: true, machines: ["fixture"], enabledMachines: ["fixture"], machineColors: {}, defaultAutoResume: false, terminalRenderMode: "realtime", terminalSelectedPaneRealtime: true, onDebug() {}, onUsage() {}, onSettings() {} })));
+  await act(async () => h.root.render(withTileDisplays(Dashboard, { phoneSessionOpen, active: true, machines: ["fixture"], enabledMachines: ["fixture"], machineColors: {}, defaultAutoResume: false, terminalRenderMode: "realtime", terminalSelectedPaneRealtime: true, onDebug() {}, onUsage() {}, onSettings() {} })));
   await waitFor(() => h.container.querySelector('[aria-label="Open First work"]') !== null, "the session list renders");
   await act(async () => h.container.querySelector<HTMLButtonElement>('[aria-label="Open First work"]')!.click());
 }
 
-// The wide layout shows a conversation as a panel; the phone layout as a mode of the focused session.
-const panel = (h: H) => h.container.querySelector(".conversation-modal")?.textContent?.includes("Answer from history-one") === true
-  || h.window.document.querySelector(".conversation-modal")?.textContent?.includes("Answer from history-one") === true;
+// The wide layout shows a conversation in the focused tile; the phone layout as a mode of the focused session.
+const panel = (h: H) => h.container.querySelector(".terminal-slot.is-focused .slot-conversation-pane")?.textContent?.includes("Answer from history-one") === true;
 const phonePane = (h: H) => h.container.querySelector(".phone-conversation-pane")?.textContent?.includes("Answer from history-one") === true;
 // The wide grid mounts every terminal; opening one as a terminal focuses it.
 const terminal = (h: H) => h.container.querySelector('.terminal-slot.is-focused .terminal-pane[data-session="one"]') !== null;
@@ -121,7 +121,7 @@ for (const width of [1180, 1366]) {
 
 // #207: the Android app is always a touch client, even when its WebView reports a fine pointer (stylus).
 // The Android app takes the phone layout at any width; browsers keep the width and pointer tiers.
-const noGrid = (h: H) => h.container.querySelector(".terminal-pane") === null && h.container.querySelector(".conversation-modal") === null;
+const noGrid = (h: H) => h.container.querySelector(".terminal-pane") === null && h.container.querySelector(".slot-conversation-pane") === null;
 
 test("the Android app at 900px with a fine pointer uses the phone layout and opens a session in conversation", async () => {
   const h = await harness(900, false, true);
@@ -193,27 +193,29 @@ test("a coarse pointer at 1180px opens the terminal on a machine without history
   } finally { await h.close(); }
 });
 
-test("rotating a wide conversation into the phone tier and back keeps it open", async () => {
+test("rotating a wide conversation into the phone tier shows the session's terminal and back restores the tile choice", async () => {
   const h = await harness(1180, true);
   try {
     await openFirst(h);
     await waitFor(() => panel(h), "wide conversation open");
     await h.resize(820);
-    await waitFor(() => phonePane(h), "the conversation follows into the phone tier");
-    assert.equal(terminal(h), false);
+    await waitFor(() => terminal(h), "the phone tier shows the focused session's terminal");
+    assert.equal(phonePane(h), false);
     await h.resize(1180);
-    await waitFor(() => panel(h), "the conversation returns to the wide panel");
+    await waitFor(() => panel(h), "the tile's stored choice returns in the wide grid");
     assert.equal(phonePane(h), false);
   } finally { await h.close(); }
 });
 
-test("rotating a phone-tier conversation to a wide width keeps it open", async () => {
+test("rotating a phone-tier conversation to a wide width leaves the focused session's tile choice, not a panel", async () => {
   const h = await harness(820, true);
   try {
     await openFirst(h);
     await waitFor(() => phonePane(h), "phone conversation open");
     await h.resize(1366);
-    await waitFor(() => panel(h), "the conversation follows into the wide panel");
+    await waitFor(() => terminal(h), "the wide grid shows the focused tile as a terminal");
+    assert.equal(phonePane(h), false);
+    assertNoElement(h.container, ".conversation-modal");
   } finally { await h.close(); }
 });
 
@@ -254,7 +256,7 @@ test("the phone tier published for a browser at 900px with a fine pointer is des
 // conversation tiles with the layout control; opening a tile enters the phone conversation.
 async function renderDashboard(h: H, androidLayout: AndroidLayout) {
   const { Dashboard } = await h.ssr.loadModule<typeof import("../src/Dashboard.tsx")>("/src/Dashboard.tsx");
-  await act(async () => h.root.render(createElement(Dashboard, { phoneSessionOpen: "conversation", androidLayout, active: true, machines: ["fixture"], enabledMachines: ["fixture"], machineColors: {}, defaultAutoResume: false, terminalRenderMode: "realtime", terminalSelectedPaneRealtime: true, onDebug() {}, onUsage() {}, onSettings() {} })));
+  await act(async () => h.root.render(withTileDisplays(Dashboard, { phoneSessionOpen: "conversation", androidLayout, active: true, machines: ["fixture"], enabledMachines: ["fixture"], machineColors: {}, defaultAutoResume: false, terminalRenderMode: "realtime", terminalSelectedPaneRealtime: true, onDebug() {}, onUsage() {}, onSettings() {} })));
   await waitFor(() => h.container.querySelector('[aria-label="Open First work"]') !== null, "the session list renders");
 }
 const tier = (h: H) => h.window.document.documentElement.dataset.phoneTier;

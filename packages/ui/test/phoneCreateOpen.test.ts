@@ -7,6 +7,7 @@ import type { Plugin } from "vite";
 import { createUiSsrHarness } from "./support/ssr.ts";
 import { assertNoElement } from "./support/domAssert.ts";
 import { makeSession } from "./support/fixtures.ts";
+import { withTileDisplays } from "./support/tileDisplayHost.ts";
 
 declare global {
   var __createOpenHistory: boolean | undefined;
@@ -71,7 +72,7 @@ async function create(width: number, phoneSessionOpen: "conversation" | "termina
   const h = await harness(width, coarse);
   globalThis.__createOpenHistory = history;
   const { Dashboard } = await h.ssr.loadModule<typeof import("../src/Dashboard.tsx")>("/src/Dashboard.tsx");
-  await act(async () => h.root.render(createElement(Dashboard, { phoneSessionOpen, active: true, machines: ["fixture"], enabledMachines: ["fixture"], machineColors: {}, defaultAutoResume: false, terminalRenderMode: "realtime", terminalSelectedPaneRealtime: true, onDebug() {}, onUsage() {}, onSettings() {} })));
+  await act(async () => h.root.render(withTileDisplays(Dashboard, { phoneSessionOpen, active: true, machines: ["fixture"], enabledMachines: ["fixture"], machineColors: {}, defaultAutoResume: false, terminalRenderMode: "realtime", terminalSelectedPaneRealtime: true, onDebug() {}, onUsage() {}, onSettings() {} })));
   await waitFor(() => h.container.querySelector('[aria-label="New session"]') !== null, "the dashboard renders");
   await act(async () => h.container.querySelector<HTMLButtonElement>('[aria-label="New session"]')!.click());
   await waitFor(() => h.container.querySelector('[aria-label="Submit create"]') !== null, "the create dialog opens");
@@ -119,7 +120,8 @@ test("a wide create ignores the phone preference", async () => {
 test("a touch-primary wide create with the conversation preference opens the created conversation", async () => {
   const h = await create(1440, "conversation", true, true);
   try {
-    await waitFor(() => h.window.document.querySelector(".conversation-modal #conversation-title")?.textContent?.includes(created.title) === true, "the created conversation opens");
+    await waitFor(() => h.container.querySelector('.terminal-slot.is-focused[data-slot-key="fixture/new"] .slot-conversation-pane') !== null, "the created conversation opens in its tile");
     assertNoElement(h.container, ".phone-conversation-pane");
+    assertNoElement(h.container, ".conversation-modal");
   } finally { await h.close(); }
 });

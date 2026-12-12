@@ -6740,96 +6740,6 @@ test("Dashboard lands on the session a History resume created", async () => {
   );
 });
 
-test("Dashboard opens a live conversation from the title menu, closes it with Cmd+Y, and forgets it when the session leaves", async () => {
-  const mounted = installDom();
-  cleanupStack.push(mounted.cleanup);
-  const ssr = createUiSsrHarness([dashboardApiMockPlugin(), asyncPollMockPlugin(), terminalPaneMockPlugin()]);
-  cleanupStack.push(ssr.close);
-  const session = makeSession({
-    id: "a",
-    title: "Live A",
-    provider_resume: { provider: "codex", session_id: "provider-a" },
-  });
-  let live: Session[] = [session];
-  globalThis.__agentConsoleDashboardBehaviorApiMock = {
-    listSessions: async () => ({
-      ok: true,
-      sessions: live,
-      machines: [{ name: "summit", ok: true, capabilities: { history: true } }],
-    }),
-    listHistorySessions: async (machine) => ({
-      ok: true,
-      truncated: false,
-      latestMessagePaging: true,
-      sessions: [{
-        id: "history-a",
-        machine,
-        provider: "codex",
-        provider_session_id: "provider-a",
-        cwd: "/work",
-        created_at: "2026-09-26T00:00:00Z",
-        updated_at: "2026-09-26T00:00:00Z",
-        resumable: false,
-      }],
-    }),
-    listHistoryMessages: async () => ({ ok: true, messages: [{ id: "maple", role: "assistant", text: "report A" }] }),
-  };
-
-  const { Dashboard } = await ssr.loadModule<typeof import("../src/Dashboard.tsx")>("/src/Dashboard.tsx");
-  await act(async () => {
-    mounted.root.render(createElement(Dashboard, {
-      active: true,
-      machines: ["summit"],
-      enabledMachines: ["summit"],
-      machineColors: {},
-      onDebug: () => {},
-      onUsage: () => {},
-      onSettings: () => {},
-    }));
-    await flushPromises();
-  });
-  const openConversation = async () => {
-    await act(async () => {
-      mounted.container.querySelector<HTMLElement>('summary[aria-label="Session menu for Live A"]')?.click();
-      await flushPromises();
-    });
-    await act(async () => {
-      findTextButton(mounted.container, "Conversation").click();
-      await flushPromises();
-    });
-    await waitForCondition(
-      () => (mounted.container.querySelector(".conversation-modal")?.textContent ?? "").includes("report A"),
-      "the live conversation to load",
-    );
-  };
-  const poll = async () => {
-    await act(async () => {
-      await globalThis.__agentConsoleDashboardPollTask?.();
-      await flushPromises();
-    });
-  };
-
-  await openConversation();
-  const dialog = mounted.container.querySelector<HTMLElement>(".conversation-modal");
-  assert.ok(dialog);
-  // Focus sits inside the dialog, which the dashboard shortcut layer treats as
-  // an editable target; Cmd+Y must still close the panel it opened.
-  await act(async () => {
-    dialog.dispatchEvent(metaKey(mounted.window, "y"));
-    await flushPromises();
-  });
-  assertNoElement(mounted.container, ".conversation-modal");
-
-  await openConversation();
-  live = [];
-  await poll();
-  assertNoElement(mounted.container, ".conversation-modal");
-  live = [session];
-  await poll();
-  assert.ok(mounted.container.querySelector('summary[aria-label="Session menu for Live A"]'));
-  assertNoElement(mounted.container, ".conversation-modal", "a returning session does not reopen a forgotten panel");
-});
-
 // Component-only seam that holds a reply in flight; the real journal and HTTP
 // admission are covered by sharedOutboxClient.test.ts.
 function sharedReplyAdmissionMockPlugin(): Plugin {
@@ -6844,188 +6754,228 @@ function sharedReplyAdmissionMockPlugin(): Plugin {
   };
 }
 
-// Three sessions on a desktop-width dashboard: two on a history-capable host and
-// one on a host without conversation views.
-async function mountPinnedConversationDashboard(
-  options: { readonly submitSessionPrompt?: DashboardBehaviorApiMock["submitSessionPrompt"] } = {},
-) {
+// Two history-capable sessions and one without a conversation view on a desktop
+// dashboard. The wrapper keeps the per-tile overrides the way App does.
+async function mountTileDisplayDashboard(options: {
+  readonly width?: number;
+  readonly readOnlyA?: boolean;
+  readonly defaultDisplay?: "terminal" | "conversation";
+  readonly stored?: ReadonlyMap<string, "terminal" | "conversation">;
+  readonly submitSessionPrompt?: DashboardBehaviorApiMock["submitSessionPrompt"];
+} = {}) {
   const mounted = installDom();
-  Object.defineProperty(mounted.window, "innerWidth", { configurable: true, value: 1440 });
+  Object.defineProperty(mounted.window, "innerWidth", { configurable: true, value: options.width ?? 1440 });
   cleanupStack.push(mounted.cleanup);
   const ssr = createUiSsrHarness([dashboardApiMockPlugin(), terminalPaneMockPlugin(), sharedReplyAdmissionMockPlugin()]);
   cleanupStack.push(ssr.close);
   const live = [
-    makeSession({ id: "a", machine: "summit", title: "Live A", session_incarnation: "inc-a", provider_resume: { provider: "codex", session_id: "provider-a" } }),
+    makeSession({ id: "a", machine: "summit", title: "Live A", session_incarnation: "inc-a", provider_resume: { provider: "codex", session_id: "provider-a" }, ...(options.readOnlyA ? { read_only: true } : {}) }),
     makeSession({ id: "b", machine: "summit", title: "Live B", session_incarnation: "inc-b", provider_resume: { provider: "codex", session_id: "provider-b" } }),
-    makeSession({ id: "c", machine: "plain", title: "Live C" }),
   ];
   globalThis.__agentConsoleDashboardBehaviorApiMock = {
-    listSessions: async () => ({
-      ok: true,
-      sessions: live,
-      machines: [{ name: "summit", ok: true, capabilities: { history: true } }, { name: "plain", ok: true }],
-    }),
+    listSessions: async () => ({ ok: true, sessions: live, machines: [{ name: "summit", ok: true, capabilities: { history: true } }] }),
     listHistorySessions: async (machine) => ({
-      ok: true,
-      truncated: false,
-      latestMessagePaging: true,
+      ok: true, truncated: false, latestMessagePaging: true,
       sessions: ["a", "b"].map((id) => ({
-        id: `history-${id}`,
-        machine,
-        provider: "codex" as const,
-        provider_session_id: `provider-${id}`,
-        cwd: "/work",
-        created_at: "2026-09-26T00:00:00Z",
-        updated_at: "2026-09-26T00:00:00Z",
-        resumable: false,
+        id: `history-${id}`, machine, provider: "codex" as const, provider_session_id: `provider-${id}`, cwd: "/work",
+        created_at: "2026-09-26T00:00:00Z", updated_at: "2026-09-26T00:00:00Z", resumable: false,
       })),
     }),
     listHistoryMessages: async (_machine, id) => ({
-      ok: true,
-      messages: [{ id: `message-${id}`, role: "assistant", text: `report ${id.slice(-1).toUpperCase()}` }],
+      ok: true, messages: [{ id: `message-${id}`, role: "assistant", text: `report ${id.slice(-1).toUpperCase()}` }],
     }),
     submitSessionPrompt: options.submitSessionPrompt,
   };
   const { Dashboard } = await ssr.loadModule<typeof import("../src/Dashboard.tsx")>("/src/Dashboard.tsx");
-  await act(async () => {
+  let tiles = options.stored ?? new Map<string, "terminal" | "conversation">();
+  let defaultDisplay = options.defaultDisplay ?? "terminal";
+  const render = () => act(async () => {
     mounted.root.render(createElement(Dashboard, {
-      active: true,
-      machines: ["summit", "plain"],
-      enabledMachines: ["summit", "plain"],
-      machineColors: {},
-      defaultAutoResume: false,
-      sessionListDisplay: "terminal",
-      terminalRenderMode: "realtime" as const,
-      terminalSelectedPaneRealtime: true,
-      onDebug: () => {},
-      onUsage: () => {},
-      onSettings: () => {},
+      active: true, machines: ["summit"], enabledMachines: ["summit"], machineColors: {}, defaultAutoResume: false,
+      sessionListDisplay: defaultDisplay, sessionTileDisplays: tiles,
+      onSessionTileDisplayChange: (key: string, display: "terminal" | "conversation") => {
+        tiles = new Map(tiles).set(key, display);
+        void render();
+      },
+      terminalRenderMode: "realtime" as const, terminalSelectedPaneRealtime: true,
+      onDebug: () => {}, onUsage: () => {}, onSettings: () => {},
     }));
     await flushPromises();
   });
-  await waitForCondition(() => mounted.container.querySelectorAll(".terminal-slot .terminal-pane").length === 3, "three terminal tiles");
-  const panelText = () => mounted.container.querySelector(".conversation-dock")?.textContent ?? "";
-  const panelTitle = () => mounted.container.querySelector(".conversation-dock #conversation-title")?.textContent ?? "";
-  const openPanel = async (title: string, report: string) => {
+  await render();
+  const slot = (id: string) => `.terminal-slot[data-slot-key="summit/${id}"]`;
+  const isConversation = (id: string) => mounted.container.querySelector(`${slot(id)} .slot-conversation-pane`) !== null;
+  const isTerminal = (id: string) => mounted.container.querySelector(`${slot(id)} .terminal-pane`) !== null;
+  const choose = async (title: string, item: "Conversation" | "Terminal") => {
+    const summary = mounted.container.querySelector<HTMLElement>(`summary[aria-label="Session menu for ${title}"]`);
+    assert.ok(summary, `menu of ${title}`);
+    await act(async () => { summary.click(); await flushPromises(); });
     await act(async () => {
-      mounted.container.querySelector<HTMLElement>(`summary[aria-label="Session menu for ${title}"]`)?.click();
+      findTextButton(summary.closest(".slot-title-menu")!, item).click();
       await flushPromises();
     });
-    await act(async () => {
-      findTextButton(mounted.container, "Conversation").click();
-      await flushPromises();
-    });
-    await waitForCondition(() => panelText().includes(report), `${title} conversation to load`);
   };
   const select = async (id: string) => {
-    const wrap = mounted.container.querySelector<HTMLElement>(`.terminal-slot[data-slot-key="${id}"] .slot-terminal-wrap`);
-    assert.ok(wrap, `tile ${id}`);
-    await act(async () => {
-      wrap.dispatchEvent(primaryPointerDown(mounted.window));
-      await flushPromises();
-    });
+    const target = mounted.container.querySelector<HTMLElement>(`${slot(id)} .slot-terminal-wrap, ${slot(id)} .slot-conversation-pane`);
+    assert.ok(target, `tile ${id}`);
+    await act(async () => { target.dispatchEvent(primaryPointerDown(mounted.window)); await flushPromises(); });
   };
-  const togglePin = async (label: "Pin conversation" | "Unpin conversation") => {
-    await act(async () => {
-      findAriaButton(mounted.container.querySelector<HTMLElement>(".conversation-dock")!, label).click();
-      await flushPromises();
-    });
-  };
-  const draftEditor = () => {
-    const node = mounted.container.querySelector<HTMLTextAreaElement>('.conversation-dock textarea[aria-label="Reply to session"]');
-    assert.ok(node, "the docked panel offers a reply editor");
+  const draftEditor = (id: string) => {
+    const node = mounted.container.querySelector<HTMLTextAreaElement>(`${slot(id)} textarea[aria-label="Reply to session"]`);
+    assert.ok(node, `tile ${id} offers a reply editor`);
     return node;
   };
-  const writeDraft = (text: string) => act(async () => {
-    const node = draftEditor();
+  const writeDraft = (id: string, text: string) => act(async () => {
+    const node = draftEditor(id);
     const key = Object.keys(node).find((item) => item.startsWith("__reactProps$"))!;
     (node as unknown as Record<string, { onChange(event: { target: { value: string } }): void }>)[key].onChange({ target: { value: text } });
     await flushPromises();
   });
-  return { mounted, panelText, panelTitle, openPanel, select, togglePin, draftEditor, writeDraft };
+  const setDefault = async (display: "terminal" | "conversation") => { defaultDisplay = display; await render(); };
+  const remount = async () => { await act(async () => mounted.root.render(null)); await render(); };
+  return { mounted, choose, select, isConversation, isTerminal, draftEditor, writeDraft, setDefault, remount, stored: () => tiles, render };
 }
 
-test("an unpinned docked conversation follows the selected session and keeps its session for one without a conversation", async () => {
-  const { mounted, panelText, panelTitle, openPanel, select } = await mountPinnedConversationDashboard();
-  await openPanel("Live A", "report A");
-  assert.ok(mounted.container.querySelector(".conversation-dock"), "the panel is docked at a desktop width");
-  assert.ok(findAriaButton(mounted.container, "Pin conversation"), "the panel opens unpinned");
+function assertNoDesktopPanel(container: ParentNode): void {
+  for (const selector of [".conversation-dock", ".conversation-modal", ".has-conversation-dock"]) {
+    assertNoElement(container, selector);
+  }
+}
 
-  await select("summit/b");
-  await waitForCondition(() => panelText().includes("report B"), "the panel to follow the selection");
-  assert.equal(panelTitle(), "Live B");
-  assert.doesNotMatch(panelText(), /report A/, "no content from the previous session remains");
+test("a desktop tile menu switches only that tile to Conversation in place and marks the current mode", async () => {
+  const { mounted, choose, isConversation, isTerminal, stored } = await mountTileDisplayDashboard();
+  await waitForCondition(() => isTerminal("a") && isTerminal("b"), "two terminal tiles");
+  await choose("Live A", "Conversation");
+  await waitForCondition(() => isConversation("a") && (mounted.container.textContent ?? "").includes("report A"), "tile A conversation");
+  assert.ok(isTerminal("b"), "the other tile keeps its terminal");
+  assert.equal(isTerminal("a"), false);
+  assertNoDesktopPanel(mounted.container);
+  assert.deepEqual([...stored()], [["summit/a", "conversation"]]);
 
-  await select("plain/c");
-  assert.equal(panelTitle(), "Live B", "a session without a conversation view leaves the panel where it is");
-  assert.match(panelText(), /report B/);
+  await act(async () => {
+    mounted.container.querySelector<HTMLElement>('summary[aria-label="Session menu for Live A"]')?.click();
+    await flushPromises();
+  });
+  const radios = [...mounted.container.querySelectorAll<HTMLElement>('.terminal-slot[data-slot-key="summit/a"] [role="menuitemradio"]')];
+  assert.deepEqual(radios.map((node) => [node.textContent?.trim(), node.getAttribute("aria-checked")]),
+    [["Conversation", "true"], ["Terminal", "false"]]);
+
+  await choose("Live A", "Terminal");
+  await waitForCondition(() => isTerminal("a"), "tile A back to terminal");
+  assert.equal(isConversation("a"), false);
+  assert.ok(isTerminal("b"));
 });
 
-test("a pinned docked conversation stays on its session until it is unpinned", async () => {
-  const { panelText, panelTitle, openPanel, select, togglePin, mounted } = await mountPinnedConversationDashboard();
-  await openPanel("Live A", "report A");
-  await togglePin("Pin conversation");
-  assert.ok(findAriaButton(mounted.container, "Unpin conversation"), "the pinned state is announced by the control");
+test("tile choices survive a remount and Settings default changes never rewrite them", async () => {
+  const { mounted, choose, isConversation, isTerminal, setDefault, remount, stored } = await mountTileDisplayDashboard({
+    defaultDisplay: "conversation",
+    stored: new Map([["summit/a", "terminal" as const]]),
+  });
+  await waitForCondition(() => isTerminal("a") && isConversation("b"), "override A terminal, default B conversation");
+  await setDefault("terminal");
+  await waitForCondition(() => isTerminal("b"), "tile B follows the new default");
+  assert.ok(isTerminal("a"));
+  assert.deepEqual([...stored()], [["summit/a", "terminal"]], "the default change keeps the stored overrides");
 
-  await select("summit/b");
-  assert.equal(panelTitle(), "Live A");
-  assert.match(panelText(), /report A/);
-  assert.doesNotMatch(panelText(), /report B/);
+  await choose("Live B", "Conversation");
+  await waitForCondition(() => isConversation("b"), "tile B conversation");
+  await remount();
+  await waitForCondition(() => isConversation("b") && isTerminal("a"), "tiles restore their stored modes");
+  assertNoDesktopPanel(mounted.container);
 });
 
-test("unpinning retargets the docked conversation to the current selection", async () => {
-  const { panelText, panelTitle, openPanel, select, togglePin } = await mountPinnedConversationDashboard();
-  await openPanel("Live A", "report A");
-  await togglePin("Pin conversation");
-  await select("summit/b");
-  assert.equal(panelTitle(), "Live A");
-
-  await togglePin("Unpin conversation");
-  await waitForCondition(() => panelText().includes("report B"), "the panel to move to the current selection");
-  assert.equal(panelTitle(), "Live B");
-  assert.doesNotMatch(panelText(), /report A/);
+test("an unsent conversation draft survives switching a tile to Terminal and back", async () => {
+  const { mounted, choose, isConversation, isTerminal, draftEditor, writeDraft } = await mountTileDisplayDashboard({
+    stored: new Map([["summit/a", "conversation" as const]]),
+  });
+  await waitForCondition(() => isConversation("a"), "tile A conversation");
+  await writeDraft("a", "draft for A");
+  await choose("Live A", "Terminal");
+  await waitForCondition(() => isTerminal("a"), "tile A terminal");
+  await choose("Live A", "Conversation");
+  await waitForCondition(() => isConversation("a") && (mounted.container.textContent ?? "").includes("report A"), "tile A conversation again");
+  assert.equal(draftEditor("a").value, "draft for A");
 });
 
-test("a docked conversation with a reply in flight defers following until it is idle, then applies the latest selection", async () => {
+test("Cmd+Y toggles the selected tile in place without a panel", async () => {
+  const { mounted, select, isConversation, isTerminal } = await mountTileDisplayDashboard();
+  await waitForCondition(() => isTerminal("a") && isTerminal("b"), "two terminal tiles");
+  await select("b");
+  await act(async () => { mounted.window.document.dispatchEvent(metaKey(mounted.window, "y")); await flushPromises(); });
+  await waitForCondition(() => isConversation("b"), "tile B conversation");
+  assert.ok(isTerminal("a"));
+  assertNoDesktopPanel(mounted.container);
+  await act(async () => { mounted.window.document.dispatchEvent(metaKey(mounted.window, "y")); await flushPromises(); });
+  await waitForCondition(() => isTerminal("b"), "tile B terminal again");
+});
+
+test("double-clicking a Conversation tile focuses it instead of opening a panel", async () => {
+  const { mounted, isTerminal } = await mountTileDisplayDashboard({ defaultDisplay: "conversation" });
+  await waitForCondition(() => mounted.container.querySelectorAll(".slot-conversation-pane").length === 2, "two conversation tiles");
+  await act(async () => {
+    mounted.container.querySelector<HTMLElement>('.terminal-slot[data-slot-key="summit/a"]')!
+      .dispatchEvent(doubleClick(mounted.window));
+    await flushPromises();
+  });
+  await waitForCondition(() => mounted.container.querySelector('.terminal-slot[data-slot-key="summit/a"].is-focused') !== null, "tile A focused");
+  assert.ok(isTerminal("a"), "a focused tile without its own choice shows the terminal");
+  assertNoDesktopPanel(mounted.container);
+});
+
+test("a phone's Conversation menu item keeps the phone conversation mode and writes no tile choice", async () => {
+  const { mounted, stored } = await mountTileDisplayDashboard({ width: 390 });
+  await waitForCondition(() => mounted.container.querySelector('summary[aria-label="Session menu for Live A"]') !== null, "the phone list");
+  await act(async () => {
+    mounted.container.querySelector<HTMLElement>('summary[aria-label="Session menu for Live A"]')!.click();
+    await flushPromises();
+  });
+  const menu = mounted.container.querySelector<HTMLElement>('summary[aria-label="Session menu for Live A"]')!.closest(".slot-title-menu")!;
+  assert.equal(menu.querySelectorAll('[role="menuitemradio"]').length, 0, "the phone menu keeps plain items");
+  await act(async () => { findTextButton(menu, "Conversation").click(); await flushPromises(); });
+  await waitForCondition(() => mounted.container.querySelector(".phone-conversation-pane") !== null, "the phone conversation");
+  assert.equal(stored().size, 0);
+  assertNoDesktopPanel(mounted.container);
+});
+
+test("a read-only tile is always a conversation and its menu offers only the checked Conversation item", async () => {
+  const { mounted, isConversation, isTerminal } = await mountTileDisplayDashboard({
+    readOnlyA: true, stored: new Map([["summit/a", "terminal" as const]]),
+  });
+  await waitForCondition(() => isConversation("a") && isTerminal("b"), "read-only A conversation, B terminal");
+  await act(async () => {
+    mounted.container.querySelector<HTMLElement>('summary[aria-label="Session menu for Live A"]')?.click();
+    await flushPromises();
+  });
+  const radios = [...mounted.container.querySelectorAll<HTMLElement>('.terminal-slot[data-slot-key="summit/a"] [role="menuitemradio"]')];
+  assert.deepEqual(radios.map((node) => [node.textContent?.trim(), node.getAttribute("aria-checked")]), [["Conversation", "true"]]);
+});
+
+test("a mid-width dashboard switches in place too and renders no modal", async () => {
+  const { mounted, choose, isConversation } = await mountTileDisplayDashboard({ width: 900 });
+  await waitForCondition(() => mounted.container.querySelectorAll(".terminal-slot .terminal-pane").length > 0, "terminal tiles");
+  await choose("Live A", "Conversation");
+  await waitForCondition(() => isConversation("a"), "tile A conversation");
+  assertNoDesktopPanel(mounted.container);
+});
+
+test("a reply in flight is still delivered after its tile switches to Terminal", async () => {
   const submission = deferred<{ readonly ok: boolean }>();
-  const { mounted, panelText, panelTitle, openPanel, select, writeDraft } = await mountPinnedConversationDashboard({
-    submitSessionPrompt: () => submission.promise,
+  const submitted: string[] = [];
+  const { mounted, choose, isConversation, isTerminal, writeDraft } = await mountTileDisplayDashboard({
+    stored: new Map([["summit/a", "conversation" as const]]),
+    submitSessionPrompt: async (...args) => { submitted.push(JSON.stringify(args)); return submission.promise; },
   });
-  await openPanel("Live A", "report A");
-  await writeDraft("working on it");
+  await waitForCondition(() => isConversation("a"), "tile A conversation");
+  await writeDraft("a", "working on it");
   await act(async () => {
-    findAriaButton(mounted.container.querySelector<HTMLElement>(".conversation-dock")!, "Send reply").click();
+    findAriaButton(mounted.container.querySelector<HTMLElement>('.terminal-slot[data-slot-key="summit/a"]')!, "Send reply").click();
     await flushPromises();
   });
-
-  await select("summit/b");
-  assert.equal(panelTitle(), "Live A", "a switch never interrupts a reply in flight");
-  assert.match(panelText(), /report A/);
-
-  await act(async () => {
-    submission.resolve({ ok: true });
-    await flushPromises();
-  });
-  await waitForCondition(() => panelText().includes("report B"), "the deferred selection to apply once idle");
-  assert.equal(panelTitle(), "Live B");
-});
-
-test("each session keeps its own unsent reply draft while the docked conversation follows the selection", async () => {
-  const { panelText, panelTitle, openPanel, select, draftEditor, writeDraft } = await mountPinnedConversationDashboard();
-  await openPanel("Live A", "report A");
-  await writeDraft("draft for A");
-
-  await select("summit/b");
-  await waitForCondition(() => panelText().includes("report B"), "the panel to follow the selection");
-  assert.equal(draftEditor().value, "", "another session's draft is not shown");
-  await writeDraft("draft for B");
-
-  await select("summit/a");
-  await waitForCondition(() => panelTitle() === "Live A" && panelText().includes("report A"), "the panel to return to the first session");
-  assert.equal(draftEditor().value, "draft for A");
-  await select("summit/b");
-  await waitForCondition(() => panelTitle() === "Live B" && panelText().includes("report B"), "the panel to return to the second session");
-  assert.equal(draftEditor().value, "draft for B");
+  await choose("Live A", "Terminal");
+  await waitForCondition(() => isTerminal("a"), "tile A terminal");
+  await act(async () => { submission.resolve({ ok: true }); await flushPromises(); });
+  await waitForCondition(() => submitted.length === 1, "the admitted reply to reach the submit");
+  assert.match(submitted[0]!, /working on it/);
 });
 
 async function mountOverviewShortcutDashboard() {
