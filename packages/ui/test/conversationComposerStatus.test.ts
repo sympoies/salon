@@ -6,7 +6,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import type { Plugin } from "vite";
 import type { Session } from "../src/types.ts";
-import { assertActiveElement } from "./support/domAssert.ts";
+import { assertActiveElement, assertNoLookupResult } from "./support/domAssert.ts";
 import { makeSession } from "./support/fixtures.ts";
 import { createUiSsrHarness } from "./support/ssr.ts";
 
@@ -139,20 +139,20 @@ test("errors remain visible as a single line", async () => {
   } finally { await h.close(); }
 });
 
-const button = (container: HTMLElement, label: string) => container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+const button = (container: HTMLElement, label: string): HTMLButtonElement | null => container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
 test("#942 an empty composer shows the paperclip and the mic; text adds send beside the mic", async () => {
   const h = await mount();
   try {
     await h.render("idle");
     assert.ok(button(h.container, "Attach files"), "the paperclip is always there");
     assert.ok(button(h.container, "Voice"), "an empty composer offers the mic");
-    assert.equal(button(h.container, "Send reply"), null, "and no send button");
+    assertNoLookupResult(button(h.container, "Send reply"), "and no send button");
     await h.write("next task");
     assert.ok(button(h.container, "Attach files"), "the paperclip stays while typing");
     assert.ok(button(h.container, "Send reply"));
     assert.ok(button(h.container, "Voice"), "the mic stays beside send");
     await h.write("   ");
-    assert.equal(button(h.container, "Send reply"), null, "blank text counts as empty");
+    assertNoLookupResult(button(h.container, "Send reply"), "blank text counts as empty");
   } finally { await h.close(); }
 });
 test("#942 attaching files uploads them to the session host and adds chips to the draft", async () => {

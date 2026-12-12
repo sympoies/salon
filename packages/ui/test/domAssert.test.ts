@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { Window } from "happy-dom";
-import { assertActiveElement, assertNoElement } from "./support/domAssert.ts";
+import { assertActiveElement, assertNoElement, assertNoLookupResult } from "./support/domAssert.ts";
 
 // The safe helper must keep failure diagnostics small no matter how large the
 // matched subtree is. If a failure ever serialized the Happy DOM object graph the
@@ -92,6 +92,71 @@ test("assertNoElement honors a custom failure message", () => {
       () => assertNoElement(container as unknown as { querySelector(s: string): Element | null }, "button", "custom boom"),
       /custom boom/,
     );
+  });
+});
+
+test("assertNoLookupResult passes for null and undefined lookups", () => {
+  withWindow((window) => {
+    const container = window.document.createElement("div");
+    assertNoLookupResult(container.querySelector(".missing"));
+    assertNoLookupResult(null);
+    assertNoLookupResult(undefined);
+  });
+});
+
+test("assertNoLookupResult fails normally when the lookup found an element", () => {
+  withWindow((window) => {
+    const button = window.document.createElement("button");
+    button.className = "send-reply";
+
+    let thrown: unknown;
+    try {
+      assertNoLookupResult(button);
+    } catch (error) {
+      thrown = error;
+    }
+
+    assert.ok(thrown instanceof assert.AssertionError, "expected an AssertionError");
+    assert.equal((thrown as { code?: string }).code, "ERR_ASSERTION");
+    assert.match(thrown.message, /expected no element from the lookup, but found <button\.send-reply>/);
+  });
+});
+
+test("assertNoLookupResult keeps diagnostics bounded for a huge found element", () => {
+  withWindow((window) => {
+    const container = window.document.createElement("div");
+    const slot = window.document.createElement("div");
+    slot.className = "huge-slot";
+    // A subtree big enough that serializing it (or the window graph) would blow
+    // the diagnostic bound many times over.
+    for (let i = 0; i < 5000; i += 1) {
+      const child = window.document.createElement("p");
+      child.textContent = `line ${i} with some padding text to grow the outerHTML`;
+      slot.append(child);
+    }
+    container.append(slot);
+    const found = container.querySelector(".huge-slot");
+
+    let thrown: unknown;
+    try {
+      assertNoLookupResult(found);
+    } catch (error) {
+      thrown = error;
+    }
+
+    assert.ok(thrown instanceof assert.AssertionError, "expected an AssertionError");
+    assert.ok(
+      thrown.message.length < MAX_DIAGNOSTIC_LENGTH,
+      `diagnostic message must stay bounded, got ${thrown.message.length} chars`,
+    );
+    assert.match(thrown.message, /\[\+\d+ chars\]/, "expected the outerHTML to be truncated");
+  });
+});
+
+test("assertNoLookupResult honors a custom failure message", () => {
+  withWindow((window) => {
+    const button = window.document.createElement("button");
+    assert.throws(() => assertNoLookupResult(button, "custom boom"), /custom boom/);
   });
 });
 

@@ -5,7 +5,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import type { Plugin } from "vite";
 import { createUiSsrHarness } from "./support/ssr.ts";
-import { assertNoElement } from "./support/domAssert.ts";
+import { assertNoElement, assertNoLookupResult } from "./support/domAssert.ts";
 import { makeSession } from "./support/fixtures.ts";
 
 // exampleOrg/agent-console#892: phone Conversation is a mode of the focused
@@ -80,7 +80,7 @@ async function openTitleMenu(h: Awaited<ReturnType<typeof harness>>, title: stri
   await act(async () => trigger.click());
 }
 
-function menuItem(h: Awaited<ReturnType<typeof harness>>, label: string) {
+function menuItem(h: Awaited<ReturnType<typeof harness>>, label: string): HTMLElement | undefined {
   return [...focused(h)!.querySelectorAll<HTMLElement>(".slot-title-dropdown [role=menuitem]")]
     .find(item => item.textContent?.includes(label));
 }
@@ -130,7 +130,7 @@ test("phone Conversation header buttons match session mode", async () => {
     await waitFor(() => conversationShows(h, "history-one"));
     assert.deepEqual(headerActions(h), terminalActions);
     await openTitleMenu(h, "First work");
-    assert.equal(menuItem(h, "Conversation"), undefined);
+    assertNoLookupResult(menuItem(h, "Conversation"));
     const toTerminal = menuItem(h, "Terminal");
     assert.ok(toTerminal, "Conversation's dropdown switches back to session mode");
     await act(async () => toTerminal.click());

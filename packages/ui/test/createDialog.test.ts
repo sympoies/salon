@@ -6,7 +6,7 @@ import { act, createElement, type ComponentType } from "react";
 import { createRoot } from "react-dom/client";
 import type { CreateBody } from "../src/types.ts";
 import { copySessionCommandToClipboard } from "../src/resumeClipboard.ts";
-import { assertNoElement } from "./support/domAssert.ts";
+import { assertNoElement, assertNoLookupResult } from "./support/domAssert.ts";
 import { createUiSsrHarness } from "./support/ssr.ts";
 import { uiSource } from "./support/source.ts";
 
@@ -122,7 +122,7 @@ test("CreateDialog scopes a launch-profile choice to machines advertising it rea
         trigger.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }));
       });
     };
-    const option = (label: string) => [...container.querySelectorAll<HTMLButtonElement>('button[role="option"]')]
+    const option = (label: string): HTMLButtonElement | undefined => [...container.querySelectorAll<HTMLButtonElement>('button[role="option"]')]
       .find((candidate) => candidate.textContent?.trim() === label);
 
     await openSelect("Agent");
@@ -140,7 +140,7 @@ test("CreateDialog scopes a launch-profile choice to machines advertising it rea
     });
 
     await openSelect("Agent");
-    assert.equal(option("Custom Claude"), undefined);
+    assertNoLookupResult(option("Custom Claude"));
 
     await openSelect("Machine");
     const machineOne = option("maple");
@@ -156,7 +156,7 @@ test("CreateDialog scopes a launch-profile choice to machines advertising it rea
     });
     await openSelect("Agent");
     assert.ok(option("Custom Claude"));
-    assert.equal(option("Claude Legacy"), undefined);
+    assertNoLookupResult(option("Claude Legacy"));
     await act(async () => {
       option("Custom Claude")?.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }));
     });

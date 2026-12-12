@@ -78,6 +78,26 @@ export function assertNoElement(root: ElementQueryRoot, selector: string, messag
 }
 
 /**
+ * Assert that an element lookup found nothing.
+ *
+ * For lookups whose result is already in hand — `querySelector`, a `.find(...)`
+ * over a collection, or a test-local helper annotated to return an element —
+ * this reduces the comparison to a boolean BEFORE `node:assert` sees it, so a
+ * failure never serializes the DOM object graph. On failure the message carries
+ * a bounded description of the element that was unexpectedly found.
+ */
+export function assertNoLookupResult(result: DomElementLike | null | undefined, message?: string): void {
+  const found = result !== null && result !== undefined;
+  assert.equal(
+    found,
+    false,
+    found
+      ? (message ?? `expected no element from the lookup, but found ${describeElement(result)}`)
+      : message,
+  );
+}
+
+/**
  * Assert that `scope.document.activeElement` is exactly `expected`.
  *
  * The identity check is reduced to a boolean before `node:assert`; on failure the
