@@ -1,6 +1,6 @@
 import {strict as assert} from 'node:assert';
 import {test} from 'node:test';
-import {formatActivityHeaderText} from '../src/sessionActivity.ts';
+import {formatActivityDuration, formatActivityHeaderText} from '../src/sessionActivity.ts';
 import {makeSession} from './support/fixtures.ts';
 
 
@@ -166,9 +166,18 @@ test('header count, filter and card agree for every harness and turn state (#873
   }
 });
 
-test("page indicators floor elapsed hours even across days", () => {
+test("page indicators show one short unit: minutes, hours, then days", () => {
   const timerStartedAt = new Date(0).toISOString();
   const labels = [0, 59, 60, 239, 2955].map(minutes =>
     formatActivityHeaderText({ timerStartedAt }, minutes * 60_000, "page"));
-  assert.deepEqual(labels, ["0m", "59m", ">1h", ">3h", ">49h"]);
+  assert.deepEqual(labels, ["0m", "59m", "1h", "3h", "2d"]);
+});
+
+test("page indicators switch unit at the hour and day boundaries and cap days at 99d", () => {
+  const timerStartedAt = new Date(0).toISOString();
+  const day = 24 * 3_600_000;
+  const label = (elapsed: number) => formatActivityHeaderText({ timerStartedAt }, elapsed, "page");
+  assert.deepEqual([23 * 3_600_000 + 59 * 60_000, day, 99 * day, 100 * day, 5000 * day].map(label), ["23h", "1d", "99d", "99d", "99d"]);
+  // The tooltip text keeps full precision above the cap.
+  assert.equal(formatActivityDuration(timerStartedAt, 100 * day), "2400h");
 });

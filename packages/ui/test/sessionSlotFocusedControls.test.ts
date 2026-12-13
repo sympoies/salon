@@ -63,11 +63,11 @@ test("a focused session can refresh its own terminal from the toolbar", () => {
   // Reconnecting was keyboard-only, so a phone had no way to rebuild a pane that
   // had gone stale. The button reuses the shortcut's action rather than adding a
   // second reconnect path.
-  assert.match(slotSource, /const refreshButton = s && focused \?/);
+  assert.match(slotSource, /const refreshButton = s && \(focused \|\| !viewport\.mobile\) \?/);
   assert.match(slotSource, /className="slot-action slot-refresh"/);
   // Phone Conversation reuses the button for its history (#892).
-  assert.match(slotSource, /aria-label=\{showPhoneConversation \? "Refresh conversation" : `Refresh \$\{sessionLabel\(s\)\}`\}/);
-  assert.match(slotSource, /onClick=\{\(e\) => \{\s*e\.stopPropagation\(\);\s*if \(showPhoneConversation\) conversationRefreshRef\.current\?\.\(\);\s*else onReconnect\(\);/);
+  assert.match(slotSource, /aria-label=\{refreshesConversation \? "Refresh conversation" : `Refresh \$\{sessionLabel\(s\)\}`\}/);
+  assert.match(slotSource, /onClick=\{\(e\) => \{\s*e\.stopPropagation\(\);\s*if \(refreshesConversation\) conversationRefreshRef\.current\?\.\(\);\s*else onReconnect\(\);/);
   assert.match(
     slotSource,
     /className="slot-focus-actions"[\s\S]*?\{refreshButton\}[\s\S]*?\{copyButton\}[\s\S]*?\{closeButton\}/,

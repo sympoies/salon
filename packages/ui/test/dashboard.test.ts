@@ -741,8 +741,8 @@ test("Dashboard slot header uses the accessible semantic activity cluster", () =
   assert.match(cssRuleFor(".session-activity-trigger"), /min-height: var\(--icon-compact-size\)/);
   assert.match(cssRuleFor(".card-state-working .card-status-icon"), /animation: activity-pulse/);
   assert.match(cssRuleFor(".card-state-waiting"), /color: var\(--status-waiting\)/);
-  assert.match(cssRuleFor(".activity-completed"), /background: rgba\(var\(--accent-rgb\), 0\.12\)/);
-  assert.match(cssRuleFor(".activity-completed"), /font-weight: var\(--weight-bold\)/);
+  assert.match(cssRuleFor(".card-state-completed"), /color: var\(--status-waiting\)/);
+  assert.doesNotMatch(css, /\.activity-completed \{/, "completed has no outlined chip");
   assert.match(cssRuleFor(".activity-needs-input"), /color: var\(--warn\)/);
   assert.match(css, /@media \(prefers-reduced-motion: reduce\)/);
 });

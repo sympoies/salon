@@ -776,15 +776,17 @@ export function SessionSlot({
   // Reconnecting was keyboard-only (⌘R via useDashboardKeyboard), so a phone had
   // no way to rebuild a pane whose render had gone stale. Same action, given a
   // touch target.
-  const refreshButton = s && focused ? (
+  // Desktop cards carry it too (#1061); a phone card list keeps its focused-only toolbar button.
+  const refreshesConversation = showPhoneConversation || conversationTile;
+  const refreshButton = s && (focused || !viewport.mobile) ? (
     <IconButton preset="compact"
       className="slot-action slot-refresh"
       type="button"
-      aria-label={showPhoneConversation ? "Refresh conversation" : `Refresh ${sessionLabel(s)}`}
-      title={showPhoneConversation ? "Refresh conversation" : "Refresh terminal"}
+      aria-label={refreshesConversation ? "Refresh conversation" : `Refresh ${sessionLabel(s)}`}
+      title={refreshesConversation ? "Refresh conversation" : "Refresh terminal"}
       onClick={(e) => {
         e.stopPropagation();
-        if (showPhoneConversation) conversationRefreshRef.current?.();
+        if (refreshesConversation) conversationRefreshRef.current?.();
         else onReconnect();
       }}
     >
@@ -908,6 +910,7 @@ export function SessionSlot({
             <div className="slot-session-card-header">
               <div className="slot-session-card-row-one">
                 {titleControlFor(false)}
+                {refreshButton}
                 {copyButton}
                 {openButton}
                 {closeButton}
@@ -925,7 +928,6 @@ export function SessionSlot({
                 {s ? <SessionModelBadge session={s} /> : null}
                 {autoResumeBadge}
                 {activityBadge}
-                {refreshButton}
                                 {resumeButton}
               </div>
             </div>
@@ -970,7 +972,7 @@ export function SessionSlot({
         ) : conversationTile ? (
           <SessionConversationPane key={`${sessionKey(s)}:${s.provider_resume?.session_id ?? ""}`}
             session={s} machineReachable={machineReachable} active={contentActive} replyDrafts={conversationReplyDrafts}
-            recovery={conversationRecovery} commandBarOpen={commandBarOpen} />
+            recovery={conversationRecovery} commandBarOpen={commandBarOpen} refreshRef={conversationRefreshRef} />
         ) : s.status === "running" && !readOnly ? (
           <>
           {runtimeFallbackNotice}

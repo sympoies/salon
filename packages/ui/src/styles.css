@@ -1545,7 +1545,6 @@ button.history-outgoing-bubble {
   /* Session state (card icon, status counts) and remaining-capacity meters. */
   --status-working: #3ddc84;
   --status-waiting: #4c8dff;
-  --status-completed: #2ec4b6;
   --status-blocked: #ff865d;
   --status-unknown: #8fa3bf;
   --meter-empty: #637777;
@@ -1709,7 +1708,6 @@ button.history-outgoing-bubble {
 
   --status-working: #1f7a45;
   --status-waiting: #2457a7;
-  --status-completed: #0c655b;
   --status-blocked: #a8431a;
   --status-unknown: #5d645c;
   --meter-empty: #7c837b;
@@ -2743,7 +2741,7 @@ textarea {
 .session-page-index-session .agent-badge { flex: none; width: 1.25rem; height: 1.25rem; }
 .session-page-index-session .agent-badge .agent-badge-icon { width: 70%; height: 70%; }
 /* The title keeps a minimum visible width so the role chip and repo badge give way first at narrow widths (#1027). */
-.session-page-index-title { min-width: 2rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-page-index-title { min-width: 2rem; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-page-rail-frame { flex: 1; min-height: 0; display: flex; gap: 0; }
 .session-page-rail-frame > .session-workspace { flex: 1; min-width: 0; }
 .session-page-rail { container: page-rail / inline-size; flex: none; width: clamp(9rem, 20vw, 14rem); max-width: 40vw; overflow-y: auto; }
@@ -2760,12 +2758,13 @@ textarea {
 .session-page-rail-handle:hover, .session-page-rail-handle:focus-visible, .session-page-rail-handle:active { background: var(--state-hover); outline: none; }
 .session-page-rail .session-page-index-group { border: 0; color: var(--fg); text-align: left; font-family: inherit; cursor: pointer; }
 .slot-menu-item.session-page-index-group:is(:hover, :focus-visible) { background: var(--state-hover); outline: none; }
-.session-list-page-menu { width: min(62rem, calc(100vw - 17rem)); }
+/* The menu is as wide as its widest page group, up to the viewport cap (#1061). */
+.session-list-page-menu { width: max-content; max-width: min(62rem, calc(100vw - 17rem)); }
 @media (max-width: 760px) {
-  .session-list-page-menu { width: calc(100vw - 9rem); }
+  .session-list-page-menu { width: calc(100vw - 9rem); max-width: none; }
 }
 @media (max-width: 350px) {
-  .session-list-page-menu { left: -2rem; width: calc(100vw - 7rem); }
+  .session-list-page-menu { left: -2rem; width: calc(100vw - 7rem); max-width: none; }
 }
 .session-page-index-chips { display: flex; align-items: center; gap: var(--space-xs); padding-inline: var(--space-sm); min-width: 0; }
 .session-page-index-chips .session-page-index-session {
@@ -2776,6 +2775,8 @@ textarea {
   border-radius: var(--r-md);
   background: transparent;
 }
+/* A thin divider tells neighbouring sessions in one page group apart (#1061). */
+.session-page-index-chips .session-page-index-session + .session-page-index-session { border-left: 1px solid var(--border-default); border-radius: 0; }
 .session-page-index-more { flex: none; font-weight: var(--weight-bold); }
 .session-list-page-menu button { border: 0; background: transparent; color: var(--fg); text-align: left; font-family: inherit; cursor: pointer; }
 .session-list-group-picker {
@@ -4351,12 +4352,6 @@ button.session-activity-trigger:hover,
 .activity-working-uncertain {
   color: var(--warn);
 }
-.activity-completed {
-  color: var(--accent);
-  border-color: rgba(var(--accent-rgb), 0.42);
-  background: rgba(var(--accent-rgb), 0.12);
-  font-weight: var(--weight-bold);
-}
 .activity-needs-input {
   color: var(--warn);
 }
@@ -4378,6 +4373,10 @@ button.session-activity-trigger:hover,
 .session-page-index-session .session-activity-trigger { min-height: 1.375rem; gap: var(--space-3xs); padding: 0 var(--space-3xs); }
 .session-page-index-session .session-activity-marker { --card-status-icon-size: 12px; width: 12px; height: 12px; }
 .session-page-index-session .session-role-chip :is(svg, img) { width: 1em; height: 1em; }
+/* One width for every value the page formatter can produce ("59m", "23h" and "99d" are at most three characters), so later columns line up (#1061). */
+.session-page-index-session .session-activity-trigger .session-activity-text { display: inline-block; box-sizing: content-box; width: 4ch; min-width: 0; overflow: hidden; text-align: center; }
+/* The repo badge is hidden with display:none when four characters do not fit, so it leaves no gap. */
+.session-page-index-session .repo-badge[hidden] { display: none; }
 .session-activity-fixed { flex: none; cursor: inherit; }
 .session-activity-trigger.session-activity-fixed .session-activity-text {
   max-width: 6ch;
@@ -7567,7 +7566,7 @@ button.session-activity-trigger:hover,
 .card-state-stopped .card-status-icon { color: var(--muted); }
 .card-state-waiting { color: var(--status-waiting); }
 .card-state-attention { color: var(--warn); }
-.card-state-completed { color: var(--status-completed); }
+.card-state-completed { color: var(--status-waiting); }
 .card-state-blocked { color: var(--status-blocked); }
 .card-state-unknown { color: var(--status-unknown); }
 @keyframes activity-pulse { 50% { opacity: .4; } }

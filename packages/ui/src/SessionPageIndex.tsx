@@ -26,21 +26,28 @@ export interface SessionPageIndexProps {
 const chipLabel = (entry: SessionPageEntry) => [entry.label, entry.session.role, entry.repo].filter(Boolean).join(" · ");
 
 let badgeMeasureContext: CanvasRenderingContext2D | null;
-// Measure the flexed content box so the role and title can vary independently.
-// Keeping the box in layout lets the observer restore it when the rail grows.
+// A row shows its repo badge whenever four characters (and the ellipsis) fit beside the other items as laid out.
+// Each pass restores the badge, reads its flexed width, then hides it with display:none so no gap remains. The
+// decision never depends on the previous one, and watching the row and its other items covers a rail resize
+// as well as a title or role change.
 function observeRepoBadge(row: HTMLSpanElement | null) {
   const badge = row?.querySelector<HTMLElement>(".repo-badge");
-  if (!badge || typeof ResizeObserver === "undefined") return;
+  if (!row || !badge || typeof ResizeObserver === "undefined") return;
   const context = badgeMeasureContext ??= document.createElement("canvas").getContext("2d");
   if (!context) return;
-  const observer = new ResizeObserver(([entry]) => {
-    if (!entry) return;
-    context.font = window.getComputedStyle(badge).font;
-    const label = Array.from(badge.textContent ?? "");
-    const minimum = label.length > 4 ? label.slice(0, 4).join("") + "…" : label.join("");
-    badge.style.visibility = entry.contentRect.width < context.measureText(minimum).width ? "hidden" : "";
-  });
-  observer.observe(badge);
+  const fit = () => {
+    badge.hidden = false;
+    const style = window.getComputedStyle(badge);
+    context.font = style.font;
+    const text = badge.textContent ?? "";
+    const label = Array.from(text);
+    // Four characters and an ellipsis, or the whole label when that is narrower.
+    const needed = Math.min(context.measureText(text).width, context.measureText(label.length > 4 ? label.slice(0, 4).join("") + "…" : text).width);
+    const chrome = ["paddingLeft", "paddingRight", "borderLeftWidth", "borderRightWidth"].reduce((sum, key) => sum + parseFloat(style[key as "paddingLeft"]), 0);
+    badge.hidden = badge.getBoundingClientRect().width < needed + chrome - 0.5;
+  };
+  const observer = new ResizeObserver(fit);
+  for (const element of [row, ...Array.from(row.children)]) if (element !== badge) observer.observe(element);
   return () => observer.disconnect();
 }
 
@@ -48,7 +55,11 @@ function observeRepoBadge(row: HTMLSpanElement | null) {
 function pageChipCapacity(strip: HTMLElement) {
   const style = getComputedStyle(strip);
   const gap = parseFloat(style.columnGap);
-  const width = strip.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  // The menu is as wide as its visible chips, so size against its cap; otherwise hiding chips would shrink the menu and hide more.
+  const menu = strip.closest<HTMLElement>(".session-list-page-menu");
+  const cap = menu ? parseFloat(getComputedStyle(menu).maxWidth) : NaN;
+  const available = Number.isFinite(cap) ? cap - (menu!.offsetWidth - strip.clientWidth) : strip.clientWidth;
+  const width = available - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
   const chip = parseFloat(getComputedStyle(strip.firstElementChild!).minWidth);
   const count = parseFloat(style.fontSize) * 2;
   return {
@@ -65,7 +76,10 @@ export function SessionPageIndex({ pages, currentPage, variant, machineColors, a
   useIsomorphicLayoutEffect(() => {
     const element = strip.current;
     if (!element?.firstElementChild || typeof ResizeObserver === "undefined") return;
-    const update = () => setCapacity(pageChipCapacity(element));
+    const update = () => setCapacity(previous => {
+      const next = pageChipCapacity(element);
+      return previous && previous.full === next.full && previous.withCount === next.withCount ? previous : next;
+    });
     update();
     const observer = new ResizeObserver(update);
     observer.observe(element);

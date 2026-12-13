@@ -86,7 +86,7 @@ const composedTitleHints = [
   'SessionSlot.tsx button "Choose a session"', // Current position in the chooser name.
   'SessionSlot.tsx IconButton "Open session"', // Name includes the session.
   'SessionSlot.tsx summary {s ? "Open session menu" : "Open slot menu"}', // Trigger names.
-  'SessionSlot.tsx IconButton {showPhoneConversation ? "Refresh conversation" : "Refresh terminal"}',
+  'SessionSlot.tsx IconButton {refreshesConversation ? "Refresh conversation" : "Refresh terminal"}',
   'SessionSlot.tsx SessionCopyMenu {copyAction ? copyAction.kind === "command" ? "Copy session command" : "Copy provider session ID" : copyActions[0]!.label}',
   'SessionSlot.tsx AsyncButton {`${actionLabel}. ${accessibleLabel}`}', // Name and status details.
   'SessionTitleMenu.tsx IconButton "Move here: swap into the current position"', // Named move action.

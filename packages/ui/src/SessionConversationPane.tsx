@@ -1,5 +1,6 @@
 import { SharedOutgoingReplies } from "./SharedOutgoingReplies.tsx";
-import { useId, useState } from "react";
+import { useEffect, useId, useState, type MutableRefObject } from "react";
+import { sharedOutboxClient } from "./sharedOutboxClient.ts";
 import { ConversationComposer, type ConversationRecovery, type ConversationReplyDrafts } from "./ConversationComposer.tsx";
 import { conversationTurnWorking, HistoryConversationView } from "./HistoryConversation.tsx";
 import { OutgoingReplies } from "./OutgoingReplies.tsx";
@@ -10,7 +11,7 @@ import type { Session } from "./types.ts";
 const ignoreBusyChange = () => {};
 
 /** Provider history and the same reply controls as the full conversation panel. */
-export function SessionConversationPane({ session, machineReachable, replyDrafts, recovery, active = true, commandBarOpen = false }: {
+export function SessionConversationPane({ session, machineReachable, replyDrafts, recovery, active = true, commandBarOpen = false, refreshRef }: {
   readonly session: Session;
   /** The Dashboard's resume of this session, for a stopped one (#921). */
   readonly recovery?: ConversationRecovery;
@@ -19,12 +20,23 @@ export function SessionConversationPane({ session, machineReachable, replyDrafts
   /** The provider command bar is open. */
   readonly commandBarOpen?: boolean;
   readonly replyDrafts?: ConversationReplyDrafts;
+  /** Receives the action that re-reads the newest messages now, for the card's Refresh button. */
+  readonly refreshRef?: MutableRefObject<(() => void) | null>;
 }) {
   const composerId = useId();
   const [voiceOpen, setVoiceOpen] = useState(false);
   const { conversation, providerSessionId, error, resolving } = useLiveConversation(session, {
     machineReachable, paused: !active || voiceOpen,
   });
+  const { session: historySession, latestMessagePaging, open: openConversation } = conversation;
+  useEffect(() => {
+    if (!refreshRef) return;
+    refreshRef.current = historySession ? () => {
+      void openConversation(historySession, latestMessagePaging, true);
+      void sharedOutboxClient().refreshConversation(session);
+    } : null;
+    return () => { refreshRef.current = null; };
+  }, [historySession, latestMessagePaging, openConversation, refreshRef, session]);
   const outgoing = <><OutgoingReplies session={session} messages={conversation.messages} /><SharedOutgoingReplies replyDrafts={replyDrafts} session={session} messages={conversation.messages} older={conversation.session ? { machine: conversation.session.machine, historyId: conversation.session.id, cursor: conversation.olderCursor } : undefined} /></>;
   return (
     <section className="slot-conversation-pane history-viewer" aria-label={`Conversation for ${sessionLabel(session)}`}
