@@ -222,12 +222,32 @@ test("page index rows render a registered badge in its decorative page-index for
  assert.ok(contexts.every(context=>context.onLineage===undefined),"the badge receives no lineage navigation");
 });
 
-test("without a rail the workspace renders exactly as before; with a rail it sits beside it",async()=>{
- const { SessionPageRailFrame } = await ssr.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");
- const workspace=createElement("ol",{className:"session-workspace"});
- assert.equal(renderComponent(SessionPageRailFrame,{rail:null,children:workspace}),'<ol class="session-workspace"></ol>');
- const framed=renderComponent(SessionPageRailFrame,{rail:createElement("span",null,"pages"),children:workspace});
- assert.match(framed,/^<div class="session-page-rail-frame"><nav class="session-page-rail auto-hide-scrollbar" aria-label="Session pages"><span>pages<\/span><\/nav><div class="session-page-rail-handle" role="separator"[^>]*><\/div><ol class="session-workspace"><\/ol><\/div>$/);
+test("toggling the page rail keeps the workspace and its tile mounted", async () => {
+  const { SessionPageRailFrame } = await ssr.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");
+  const dom = installDom();
+  cleanupStack.push(dom.cleanup);
+  const render = async (visible: boolean) => act(async () => {
+    dom.root.render(createElement(SessionPageRailFrame, {
+      rail: visible ? createElement("span", null, "pages") : null,
+      children: createElement("ol", { className: "session-workspace" }, createElement("li", null, "tile")),
+    }));
+  });
+
+  await render(false);
+  const workspace = dom.container.querySelector(".session-workspace")!;
+  const tile = workspace.querySelector("li");
+  assert.ok(tile);
+  for (const visible of [true, false]) {
+    await render(visible);
+    assert.equal(dom.container.querySelector(".session-page-rail") !== null, visible);
+    assert.equal(dom.container.querySelector('[role="separator"]') !== null, visible);
+    assert.ok(dom.container.querySelector(".session-workspace") === workspace, "workspace stays mounted");
+    assert.ok(workspace.querySelector("li") === tile, "tile stays mounted");
+    if (visible) {
+      assert.ok(workspace.matches('.session-page-rail + [role="separator"] + .session-workspace'),
+        "the rail and its resize handle precede the workspace");
+    }
+  }
 });
 
 test("the page rail width follows keyboard and pointer drags within its clamp and resets when the rail is toggled off and on",async()=>{

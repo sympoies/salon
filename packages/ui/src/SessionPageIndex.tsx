@@ -133,9 +133,8 @@ function ResizablePageRail({ children }: { readonly children: ReactNode }) {
 
 /** Lays the rail beside the session workspace; without a rail the workspace renders unchanged. */
 export function SessionPageRailFrame({ rail, children }: { readonly rail: ReactNode; readonly children: ReactNode }) {
-  if (rail === null) return <>{children}</>;
   return <div className="session-page-rail-frame">
-    <ResizablePageRail>{rail}</ResizablePageRail>
+    {rail !== null && <ResizablePageRail>{rail}</ResizablePageRail>}
     {children}
   </div>;
 }
