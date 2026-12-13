@@ -524,8 +524,7 @@
   display: none;
 }
 
-.session-filter-multi-select > summary::before,
-.mailbox-event-disclosure > summary::before {
+.session-filter-multi-select > summary::before {
   content: "";
   flex: none;
   align-self: center;
@@ -534,10 +533,35 @@
   border-color: transparent transparent transparent currentColor;
 }
 
-.session-filter-multi-select[open] > summary::before,
-.mailbox-event-disclosure[open] > summary::before {
+.session-filter-multi-select[open] > summary::before {
   border-width: 0.45em 0.3em 0 0.3em;
   border-color: currentColor transparent transparent transparent;
+}
+
+/* The triangle is a 24px touch target around the drawn shape; the margins cancel the extra size so the row's layout
+   is that of the triangle alone. */
+.mailbox-event-disclosure > summary::before {
+  content: "";
+  flex: none;
+  align-self: center;
+  inline-size: 24px;
+  block-size: 24px;
+  margin: calc((0.6em - 24px) / 2) calc((0.45em - 24px) / 2);
+  background: currentColor;
+  /* A mask, not a clip-path: a clipped box would not receive touches outside the drawn triangle. */
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 12'%3E%3Cpath d='M0 0 9 6 0 12Z'/%3E%3C/svg%3E") center / 0.45em 0.6em no-repeat;
+}
+
+.mailbox-event-disclosure[open] > summary::before {
+  margin: calc((0.45em - 24px) / 2) calc((0.6em - 24px) / 2);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 9'%3E%3Cpath d='M0 0H12L6 9Z'/%3E%3C/svg%3E") center / 0.6em 0.45em no-repeat;
+}
+
+/* The press scale would shrink the row under the finger: a touch that starts on the triangle ends outside the
+   summary, and the click then lands on the <details> without toggling it. Press feedback is a flash instead. */
+.mailbox-event-disclosure > summary:active {
+  transform: none;
+  filter: brightness(1.2);
 }
 
 .mailbox-event > .mailbox-event-disclosure > summary {
