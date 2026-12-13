@@ -2724,8 +2724,8 @@ textarea {
 .session-list-page-label { border: 0; background: transparent; font: inherit; cursor: pointer; }
 .session-list-page-label:hover, .session-list-page-label:focus-visible, .session-list-page-label[aria-expanded="true"] { background: var(--state-hover); outline: none; color: var(--fg); }
 /* Opens from the picker's left edge: in the macOS shell the pager starts the row, so a centred menu left the window (#937). */
-.session-list-page-menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 95; display: grid; min-width: 7rem; max-height: min(60vh, 24rem); overflow-y: auto; padding: var(--space-3xs); border: 1px solid var(--border-default); border-radius: var(--r-md); background: var(--surface-floating); box-shadow: 0 8px 24px rgba(var(--shadow-rgb), calc(0.533 * var(--shadow-strength))); }
-.slot-menu-item.session-page-index-group { flex-direction: column; min-width: 0; align-items: stretch; justify-content: flex-start; gap: var(--space-xs); max-width: 100%; padding: 0 0 var(--space-xs); background: color-mix(in srgb, var(--fg) 3%, transparent); }
+.session-list-page-menu { position: absolute; top: calc(100% + 4px); left: 0; z-index: 95; display: grid; min-width: 7rem; max-height: min(60vh, 24rem); overflow-y: auto; padding: var(--space-3xs); border: 1px solid var(--border-default); border-radius: var(--r-md); background: var(--bg); box-shadow: 0 8px 24px rgba(var(--shadow-rgb), calc(0.533 * var(--shadow-strength))); }
+.slot-menu-item.session-page-index-group { font-size: var(--text-xs); flex-direction: column; min-width: 0; align-items: stretch; justify-content: flex-start; gap: var(--space-2xs); max-width: 100%; padding: 0 0 var(--space-2xs); background: color-mix(in srgb, var(--fg) 3%, transparent); }
 .session-page-index-group + .session-page-index-group { margin-top: var(--space-sm); }
 .session-page-index-group.is-alt { background: color-mix(in srgb, var(--fg) 5%, transparent); }
 .session-page-index-page {
@@ -2734,9 +2734,14 @@ textarea {
   background: color-mix(in srgb, var(--fg) 9%, transparent);
   font-weight: var(--weight-bold);
 }
-.session-page-index-group[aria-current="true"] .session-page-index-page { color: var(--accent); }
-.session-page-index-session { display: flex; align-items: center; gap: var(--space-xs); min-width: 0; max-width: 100%; padding-inline: var(--space-sm); }
-.session-page-index-session .agent-badge { flex: none; }
+.session-page-index-group[aria-current="true"] .session-page-index-page {
+  color: var(--accent);
+  background: var(--state-selected);
+  box-shadow: inset 3px 0 var(--accent);
+}
+.session-page-index-session { display: flex; align-items: center; gap: var(--space-2xs); min-width: 0; max-width: 100%; padding-inline: var(--space-xs); }
+.session-page-index-session .agent-badge { flex: none; width: 1.25rem; height: 1.25rem; }
+.session-page-index-session .agent-badge .agent-badge-icon { width: 70%; height: 70%; }
 /* The title keeps a minimum visible width so the role chip and repo badge give way first at narrow widths (#1027). */
 .session-page-index-title { min-width: 2rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-page-rail-frame { flex: 1; min-height: 0; display: flex; gap: 0; }
@@ -2749,12 +2754,12 @@ textarea {
   .session-page-index-session { padding-inline: var(--space-3xs); gap: var(--space-3xs); }
   .session-page-index-session .agent-badge { width: 1rem; height: 1rem; }
   .session-page-index-session :is(.session-role-chip, .repo-badge) { display: none; }
-  .session-page-index-session .session-page-index-title { min-width: 0; }
+  .session-page-index-session .session-page-index-title { min-width: 1rem; }
 }
 .session-page-rail-handle { flex: none; width: var(--space-sm); cursor: col-resize; touch-action: none; }
 .session-page-rail-handle:hover, .session-page-rail-handle:focus-visible, .session-page-rail-handle:active { background: var(--state-hover); outline: none; }
 .session-page-rail .session-page-index-group { border: 0; color: var(--fg); text-align: left; font-family: inherit; cursor: pointer; }
-.session-page-rail .session-page-index-group:hover, .session-page-rail .session-page-index-group:focus-visible, .session-page-rail .session-page-index-group[aria-current="true"] { background: var(--state-hover); outline: none; }
+.slot-menu-item.session-page-index-group:is(:hover, :focus-visible) { background: var(--state-hover); outline: none; }
 .session-list-page-menu { width: min(62rem, calc(100vw - 17rem)); }
 @media (max-width: 760px) {
   .session-list-page-menu { width: calc(100vw - 9rem); }
@@ -2767,13 +2772,12 @@ textarea {
   flex: 0 1 auto;
   min-width: 9.625rem;
   gap: var(--space-2xs);
-  padding: var(--space-3xs) var(--space-xs);
+  padding: 0 var(--space-2xs);
   border-radius: var(--r-md);
-  background: color-mix(in srgb, var(--fg) 7%, transparent);
+  background: transparent;
 }
 .session-page-index-more { flex: none; font-weight: var(--weight-bold); }
 .session-list-page-menu button { border: 0; background: transparent; color: var(--fg); text-align: left; font-family: inherit; cursor: pointer; }
-.session-list-page-menu button:hover, .session-list-page-menu button:focus-visible, .session-list-page-menu button[aria-current="true"] { background: var(--state-hover); outline: none; }
 .session-list-group-picker {
   position: relative;
   min-width: 0;
@@ -4363,14 +4367,20 @@ button.session-activity-trigger:hover,
   color: var(--err);
 }
 .session-activity-trigger:not(.activity-unresponsive) .session-activity-text {
-  width: 6ch;
   min-width: max-content;
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
+.session-page-index-session .session-role-chip,
+.session-page-index-session .repo-badge,
+.session-page-index-session .session-activity-trigger { font-size: var(--text-2xs); }
+.session-page-index-session .repo-badge { height: 1.375rem; padding-inline: var(--space-2xs); }
+.session-page-index-session .session-activity-trigger { min-height: 1.375rem; gap: var(--space-3xs); padding: 0 var(--space-3xs); }
+.session-page-index-session .session-activity-marker { --card-status-icon-size: 12px; width: 12px; height: 12px; }
+.session-page-index-session .session-role-chip :is(svg, img) { width: 1em; height: 1em; }
 .session-activity-fixed { flex: none; cursor: inherit; }
 .session-activity-trigger.session-activity-fixed .session-activity-text {
-  width: 6ch;
+  max-width: 6ch;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -4433,9 +4443,6 @@ button.session-activity-trigger:hover,
 @container terminal-slot (max-width: 420px) {
   .session-activity-attention-copy {
     display: none;
-  }
-  .session-activity-trigger:not(.activity-unresponsive) .session-activity-text {
-    width: 3ch;
   }
 }
 .session-activity-popover,
