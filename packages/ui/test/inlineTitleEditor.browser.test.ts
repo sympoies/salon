@@ -249,18 +249,15 @@ test("inline title editor actions save, cancel and cancel on blur at desktop and
   await settled(6, generation);
   assert.equal((await results())[5], "cancelled", "Escape cancels the edit");
 
-  // Focus-loss probe: a click on non-focusable page content. The spec keeps
-  // window/app blur alive (null relatedTarget); record what the browser
-  // reports so the behaviour stays explicit.
+  // A click on non-focusable page content cancels the edit: the blur arrives
+  // with relatedTarget null while the document still has focus, which is the
+  // issue's "clicking elsewhere" case. (A real window/app blur, where the
+  // document loses focus, is not reproducible in headless Chrome; the unit
+  // tests cover that branch with a stubbed document.hasFocus.)
   await focusSlotInput();
   await typeDraft('.slot-title-form input', "background draft");
   await page.click(...(await point("#slot-label")));
-  await page.evaluate(`(async () => {
-    const deadline = performance.now() + 500;
-    while (window.lastBlurRelated === 'none') {
-      if (performance.now() > deadline) break;
-      await new Promise(resolve => setTimeout(resolve, 20));
-    }
-  })()`);
-  console.log(`focus-loss probe: relatedTarget=${await page.evaluate<string>("window.lastBlurRelated")} outcomes=${await outcomeCount()}`);
+  generation += 1;
+  await settled(7, generation);
+  assert.equal((await results())[6], "cancelled", "clicking non-focusable page content cancels the edit");
 });

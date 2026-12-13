@@ -165,6 +165,27 @@ async function blurTo(handle: EditorHandle, relatedTarget: EventTarget | null): 
   });
 }
 
+// document.hasFocus() separates a window/app blur (the document loses focus)
+// from a click on non-focusable page content (the document keeps focus). Both
+// arrive as a blur with relatedTarget null, so the tests stub it to exercise
+// each branch deterministically.
+async function withHasFocus(handle: EditorHandle, value: boolean, run: () => Promise<void>): Promise<void> {
+  const doc = handle.window.document as Document & { hasFocus: () => boolean };
+  const original = doc.hasFocus;
+  doc.hasFocus = () => value;
+  try {
+    await run();
+  } finally {
+    doc.hasFocus = original;
+  }
+}
+
+async function pressEscapeFrom(handle: EditorHandle, target: HTMLElement): Promise<void> {
+  await act(async () => {
+    target.dispatchEvent(new handle.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+  });
+}
+
 test("Confirm saves the normalised title and does not cancel", async () => {
   const handle = await mountEditor();
   await typeDraft(handle, "  padded title  ");
@@ -204,9 +225,21 @@ test("Blur to outside the editor cancels and never saves the draft", async () =>
 
 test("Window or app blur keeps the edit open", async () => {
   const handle = await mountEditor();
-  await blurTo(handle, null);
+  await withHasFocus(handle, false, async () => {
+    await blurTo(handle, null);
+  });
   assert.equal(handle.cancelCount(), 0, "switching away from the window must not discard the draft");
   assert.deepEqual(handle.saved, []);
+});
+
+test("A click on non-focusable page content cancels the edit", async () => {
+  const handle = await mountEditor();
+  await typeDraft(handle, "background draft");
+  await withHasFocus(handle, true, async () => {
+    await blurTo(handle, null);
+  });
+  assert.equal(handle.cancelCount(), 1, "clicking elsewhere in the page cancels the edit");
+  assert.deepEqual(handle.saved, [], "blur must never save the draft");
 });
 
 test("Enter submits the normalised draft", async () => {
@@ -221,10 +254,22 @@ test("Enter submits the normalised draft", async () => {
 
 test("Escape cancels the edit", async () => {
   const handle = await mountEditor();
-  await act(async () => {
-    handle.input.dispatchEvent(new handle.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
-  });
+  await pressEscapeFrom(handle, handle.input);
   assert.equal(handle.cancelCount(), 1);
+  assert.deepEqual(handle.saved, []);
+});
+
+test("Escape from the Save button cancels the edit", async () => {
+  const handle = await mountEditor();
+  await pressEscapeFrom(handle, actionButton(handle, SAVE_LABEL));
+  assert.equal(handle.cancelCount(), 1, "Escape cancels from the Confirm button too");
+  assert.deepEqual(handle.saved, []);
+});
+
+test("Escape from the Cancel button cancels the edit", async () => {
+  const handle = await mountEditor();
+  await pressEscapeFrom(handle, actionButton(handle, CANCEL_LABEL));
+  assert.equal(handle.cancelCount(), 1, "Escape cancels from the Cancel button too");
   assert.deepEqual(handle.saved, []);
 });
 

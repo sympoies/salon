@@ -33,7 +33,9 @@ export function InlineTitleEditor({
     void onSave(normalizeSessionTitle(draft));
   };
 
-  const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+  // Escape is handled on the form so it cancels from the input and from either
+  // action button (a keydown on a button bubbles to the form).
+  const handleKeyDown = (event: KeyboardEvent<HTMLFormElement>) => {
     if (event.key === "Escape") {
       event.preventDefault();
       onCancel();
@@ -44,9 +46,17 @@ export function InlineTitleEditor({
     const next = event.relatedTarget;
     // Focus moving between the input and the buttons keeps the edit alive.
     if (next && event.currentTarget.contains(next)) return;
-    // A missing relatedTarget means focus left the document (window or app
-    // blur, browser UI): switching away must not discard the draft.
-    if (!next) return;
+    if (next) {
+      // Focus moved to a control outside the editor: cancel.
+      onCancel();
+      return;
+    }
+    // A missing relatedTarget means focus left the element without a focus
+    // target. document.hasFocus() separates the two cases: it turns false for
+    // a window or app blur (switching away must not discard the draft) and
+    // stays true for a click on non-focusable page content, which is the
+    // issue's "clicking elsewhere" and cancels the edit.
+    if (!document.hasFocus()) return;
     onCancel();
   };
 
@@ -56,6 +66,7 @@ export function InlineTitleEditor({
       onClick={stopClickPropagation ? (event) => event.stopPropagation() : undefined}
       onSubmit={submit}
       onBlur={handleBlur}
+      onKeyDown={handleKeyDown}
     >
       <input
         className={inputClassName}
@@ -63,7 +74,6 @@ export function InlineTitleEditor({
         autoFocus
         maxLength={MAX_SESSION_TITLE_LEN}
         onChange={(event) => setDraft(event.target.value)}
-        onKeyDown={handleKeyDown}
       />
       <IconButton
         preset="compact"
