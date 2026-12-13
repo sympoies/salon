@@ -130,7 +130,7 @@ test("the page rail sits left of the workspace without overflowing the page", as
       `, "");
       assert.ok(m.leftInset <= 32, `${width}px: rail headings and activity indicators start at the group's left edge (inset ${m.leftInset}px)`);
       assert.notEqual(m.altBg, "rgba(0, 0, 0, 0)", `${width}px: alternate rail groups are tinted`);
-      assert.notEqual(m.currentBg, m.altBg, `${width}px: the current page keeps its highlight when it is an alternate group`);
+      assert.equal(m.currentBg, m.altBg, `${width}px: selection leaves the alternate group tint intact`);
       assert.ok(m.railRight <= m.workspaceLeft, `${width}px: the rail does not overlap the workspace`);
       assert.ok(m.workspaceRight <= width, `${width}px: the workspace stays inside the viewport`);
       assert.equal(m.overflow, 0, `${width}px: no horizontal page overflow`);
@@ -218,20 +218,25 @@ test("page cards separate the header and rows inside one target in both the rail
   try {
     for (const variant of ["rail", "menu"] as const) {
       const container = variant === "rail" ? "session-page-rail" : "session-list-page-menu";
-      const markup = `<div class="${container}">${await pageIndexMarkup(variant, 2)}</div>`;
-      const m = await measureHeaderMarkupWhenReady<{ headerGap: number; rowGap: number; cardGap: number; headerTint: string; currentColor: string; color: string }>(markup, 1280, `
+      const markup = `<div class="${container}">${await pageIndexMarkup(variant, 4)}</div>`;
+      const m = await measureHeaderMarkupWhenReady<{ headerGap: number; rowGap: number; cardGap: number; headerTint: string; currentTint: string; currentShadow: string; sameGroupTint: boolean; currentColor: string; color: string }>(markup, 1280, `
         const [card,current]=document.querySelectorAll('button.session-page-index-group');
         const header=card.querySelector('.session-page-index-page');
+        const selected=getComputedStyle(current.querySelector(".session-page-index-page"));
         const [first,last]=card.querySelectorAll('.session-page-index-session');
         const gap=(a,b)=>b.getBoundingClientRect().top-a.getBoundingClientRect().bottom;
         const result={headerGap:gap(header,first),rowGap:card.querySelector('.session-page-index-chips')?last.getBoundingClientRect().left-first.getBoundingClientRect().right:gap(first,last),cardGap:gap(card,current),
           headerTint:getComputedStyle(header).backgroundColor,color:getComputedStyle(header).color,
-          currentColor:getComputedStyle(current.querySelector('.session-page-index-page')).color};
+          sameGroupTint:getComputedStyle(current).backgroundColor===getComputedStyle(current.parentElement.children[3]).backgroundColor,
+          currentColor:selected.color,currentTint:selected.backgroundColor,currentShadow:selected.boxShadow};
       `, "");
       assert.ok(m.headerGap > 0, `${variant}: space below the header`);
       assert.ok(m.rowGap > 0, `${variant}: space between sessions`);
       assert.ok(m.cardGap >= m.rowGap, `${variant}: cards are at least as far apart as rows`);
       assert.notEqual(m.headerTint, "rgba(0, 0, 0, 0)", `${variant}: tinted header`);
+      assert.ok(m.sameGroupTint, `${variant}: only the header marks selection`);
+      assert.notEqual(m.currentTint, m.headerTint, `${variant}: selection tints the header`);
+      assert.match(m.currentShadow, /inset/, `${variant}: selection marks the inside edge`);
       assert.notEqual(m.currentColor, m.color, `${variant}: current header has an accent`);
     }
   } finally { await closeHeaderMeasurementPage(); }
