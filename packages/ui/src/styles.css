@@ -4158,6 +4158,13 @@ textarea {
   padding: var(--space-xs) var(--space-xs);
   font-size: var(--text-md);
 }
+/* Inline title editor action buttons: the same surface tokens as the tile
+   header icon buttons (.slot-action), sized by the compact icon preset. */
+.title-editor-action {
+  border: 1px solid var(--border-default);
+  background: var(--surface-control);
+  color: var(--fg);
+}
 .slot-meta {
   display: inline-flex;
   align-items: center;
@@ -6854,9 +6861,15 @@ button.session-activity-trigger:hover,
   cursor: text;
 }
 .term-title-form {
+  flex: 1;
   min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
 }
 .term-title-input {
+  flex: 1;
+  min-width: 0;
   min-height: var(--control-compact-height);
   padding: var(--space-xs) var(--space-xs);
   font-size: var(--text-base);

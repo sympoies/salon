@@ -1,4 +1,6 @@
-import { useEffect, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useState, type FocusEvent, type FormEvent, type KeyboardEvent } from "react";
+import { IconButton } from "./IconButton.tsx";
+import { CheckIcon, CloseIcon } from "./icons.tsx";
 import { useShortcutClose } from "./useShortcutClose.ts";
 import { MAX_SESSION_TITLE_LEN, normalizeSessionTitle } from "./sessionTitle.ts";
 
@@ -38,11 +40,22 @@ export function InlineTitleEditor({
     }
   };
 
+  const handleBlur = (event: FocusEvent<HTMLFormElement>) => {
+    const next = event.relatedTarget;
+    // Focus moving between the input and the buttons keeps the edit alive.
+    if (next && event.currentTarget.contains(next)) return;
+    // A missing relatedTarget means focus left the document (window or app
+    // blur, browser UI): switching away must not discard the draft.
+    if (!next) return;
+    onCancel();
+  };
+
   return (
     <form
       className={formClassName}
       onClick={stopClickPropagation ? (event) => event.stopPropagation() : undefined}
       onSubmit={submit}
+      onBlur={handleBlur}
     >
       <input
         className={inputClassName}
@@ -52,6 +65,23 @@ export function InlineTitleEditor({
         onChange={(event) => setDraft(event.target.value)}
         onKeyDown={handleKeyDown}
       />
+      <IconButton
+        preset="compact"
+        className="title-editor-action"
+        type="submit"
+        aria-label="Save title"
+      >
+        <CheckIcon />
+      </IconButton>
+      <IconButton
+        preset="compact"
+        className="title-editor-action"
+        type="button"
+        aria-label="Cancel rename"
+        onClick={onCancel}
+      >
+        <CloseIcon />
+      </IconButton>
     </form>
   );
 }
