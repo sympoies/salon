@@ -6934,7 +6934,12 @@ function assertNoDesktopPanel(container: ParentNode): void {
   }
 }
 
-test("a desktop tile menu switches only that tile to Conversation in place and marks the current mode", async () => {
+function tileDisplayActions(container: HTMLElement) {
+  return [...container.querySelectorAll('.terminal-slot[data-slot-key="summit/a"] .slot-menu-label')]
+    .map(node => node.textContent?.trim()).filter(label => label === "Conversation" || label === "Terminal");
+}
+
+test("a desktop tile menu switches only that tile to Conversation in place and offers a switch back", async () => {
   const { mounted, choose, isConversation, isTerminal, stored } = await mountTileDisplayDashboard();
   await waitForCondition(() => isTerminal("a") && isTerminal("b"), "two terminal tiles");
   await choose("Live A", "Conversation");
@@ -6948,9 +6953,7 @@ test("a desktop tile menu switches only that tile to Conversation in place and m
     mounted.container.querySelector<HTMLElement>('summary[aria-label="Session menu for Live A"]')?.click();
     await flushPromises();
   });
-  const radios = [...mounted.container.querySelectorAll<HTMLElement>('.terminal-slot[data-slot-key="summit/a"] [role="menuitemradio"]')];
-  assert.deepEqual(radios.map((node) => [node.textContent?.trim(), node.getAttribute("aria-checked")]),
-    [["Conversation", "true"], ["Terminal", "false"]]);
+  assert.deepEqual(tileDisplayActions(mounted.container), ["Terminal"]);
 
   await choose("Live A", "Terminal");
   await waitForCondition(() => isTerminal("a"), "tile A back to terminal");
@@ -7029,7 +7032,7 @@ test("a phone's Conversation menu item keeps the phone conversation mode and wri
   assertNoDesktopPanel(mounted.container);
 });
 
-test("a read-only tile is always a conversation and its menu offers only the checked Conversation item", async () => {
+test("a read-only tile is always a conversation and its menu offers only the Conversation action", async () => {
   const { mounted, isConversation, isTerminal } = await mountTileDisplayDashboard({
     readOnlyA: true, stored: new Map([["summit/a", "terminal" as const]]),
   });
@@ -7038,8 +7041,7 @@ test("a read-only tile is always a conversation and its menu offers only the che
     mounted.container.querySelector<HTMLElement>('summary[aria-label="Session menu for Live A"]')?.click();
     await flushPromises();
   });
-  const radios = [...mounted.container.querySelectorAll<HTMLElement>('.terminal-slot[data-slot-key="summit/a"] [role="menuitemradio"]')];
-  assert.deepEqual(radios.map((node) => [node.textContent?.trim(), node.getAttribute("aria-checked")]), [["Conversation", "true"]]);
+  assert.deepEqual(tileDisplayActions(mounted.container), ["Conversation"]);
 });
 
 test("a mid-width dashboard switches in place too and renders no modal", async () => {

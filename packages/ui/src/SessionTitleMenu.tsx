@@ -11,7 +11,6 @@ import { sessionLabel, sessionRepoLabel } from "./format.ts";
 import { sessionKey } from "./layout.ts";
 import { sessionAccountView } from "./sessionAccounts.ts";
 import type { MachineColorMap } from "./machineColors.ts";
-import type { SessionListDisplay } from "./sessionListDisplay.ts";
 import type { DashboardSession, Session } from "./types.ts";
 import { READ_ONLY_LABEL, isReadOnlySession } from "./readOnlySession.ts";
 import { useDismissOnOutside } from "./useDismissOnOutside.ts";
@@ -88,7 +87,7 @@ const SESSION_MENU_MIN_TITLE_PX = 120;
 // An ordered menu (the focused header) lists the sessions in the shared sort
 // order with their positions, and choosing one navigates to it.
 export function SessionTitleMenu({ session, options, machineColors, accounts, accountPendingKey,
-  currentKey, open, onOpenChange, beginTitleEdit, onConversation, onTerminal, currentDisplay, onAccount, onSelect, onNewSession,
+  currentKey, open, onOpenChange, beginTitleEdit, onConversation, onTerminal, onAccount, onSelect, onNewSession,
   selectionEnabled = true, ordered = false, onMoveHere, mobile = false, descriptionId,
 }: {
   readonly session: Session;
@@ -103,8 +102,6 @@ export function SessionTitleMenu({ session, options, machineColors, accounts, ac
   readonly onConversation?: (session: Session) => void;
   /** Switches the tile back to its terminal (phone Conversation's way back to session mode). */
   readonly onTerminal?: (session: Session) => void;
-  /** Desktop tiles mark their current display as the checked radio item; absent on the phone. */
-  readonly currentDisplay?: SessionListDisplay;
   readonly onAccount: (session: Session, account: string) => Promise<void>;
   readonly onSelect: (key: string) => void;
   readonly onNewSession: () => void;
@@ -172,8 +169,7 @@ export function SessionTitleMenu({ session, options, machineColors, accounts, ac
               key={display}
               className="control-menu slot-menu-item"
               type="button"
-              role={currentDisplay ? "menuitemradio" : "menuitem"}
-              aria-checked={currentDisplay ? currentDisplay === display : undefined}
+              role="menuitem"
               tabIndex={-1}
               onClick={() => {
                 closeMenu();
