@@ -138,6 +138,7 @@ export async function daemonFetch(
   path: string,
   init?: DaemonFetchOptions,
 ): Promise<DaemonResult> {
+  if (machine.fixtureOffline) throw new Error("offline (test fixture host is never contacted)");
   let body: string | Buffer | undefined;
   let contentType = init?.contentType;
   if (init?.body !== undefined) {
@@ -204,6 +205,7 @@ export async function daemonFetch(
 
 /** Read a draft without decoding or re-encoding its response bytes. */
 export async function daemonFetchBytes(machine: MachineConfig, path: string): Promise<{ status: number; body: Buffer; contentType: string }> {
+  if (machine.fixtureOffline) throw new Error("offline (test fixture host is never contacted)");
   return authedFetch(`${machine.url}${path}`, async response => ({
     status: response.status,
     body: Buffer.from(await response.arrayBuffer()),
@@ -300,6 +302,9 @@ export async function aggregateSessions(
   const results = await Promise.all(
     machines.map(async (m): Promise<{ status: MachineStatus; sessions: Array<Record<string, unknown>> }> => {
       if (m.active === false) return { status: { name: m.name, ok: false, active: false }, sessions: [] };
+      if (m.fixtureOffline) {
+        return { status: { name: m.name, ok: false, error: "offline (cooling down after a failed probe)" }, sessions: [] };
+      }
       if (health && !health.shouldProbe(m.name)) {
         return {
           status: { name: m.name, ok: false, error: "offline (cooling down after a failed probe)" },
