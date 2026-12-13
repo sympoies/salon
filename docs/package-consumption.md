@@ -108,7 +108,7 @@ The [source manifest](core-source-manifest.json) records baseline hashes and fin
 retained local adaptations across package metadata, owner command entrypoints, and existing
 license/comment/EOF adjustments. It records implementation input/final hashes for the image-toolbar
 files and preserves the original reviewed snapshot and completed downstream distribution-test
-transfer. The three package metadata adaptation hashes reflect the final 0.1.138 versions.
+transfer. The three package metadata adaptation hashes reflect the final 0.1.139 versions.
 The manifest also retains the upstream hashes and historical/input identities.
 
 No upstream Git history, private composition or environment files are imported.
@@ -214,7 +214,31 @@ continues to expire after ten minutes, as do windows without the opt-in.
 ## Publish and consume the public SDK
 
 Publication is reserved for the authorized publisher after designated review and merge. The
-checked-in SDK version is `0.1.138`. The publisher creates a GitHub prerelease with `latest=false`.
+checked-in SDK version is `0.1.139`. The publisher creates a GitHub prerelease with `latest=false`.
+
+### Changes in SDK 0.1.139
+
+No database migration is required. None of these changes need daemon support;
+every change is a workspace UI change.
+
+- Page index rows show each session's harness and role badges and its repository
+  label, tinted with the session's machine colour (pull #1032).
+- The header priority browser fixtures pin the Liberation Sans proportional font
+  before measuring, so the layout checks no longer depend on the host default
+  font (pull #1035). Fixture only; no consumer-visible change.
+- The offline host notice uses the free space beside the search bar in the header
+  row instead of shrinking it, and its compact label drops the leading `!`
+  (pull #1036).
+- Overview refreshes keep the selected session tile visible by following it
+  across pages (pull #1037).
+- Page index groups separate their session rows and highlight the page header;
+  the current page's header takes the accent colour (pull #1042).
+- Completed sessions show a static check; only the working dot pulses, and
+  observation polls no longer reset stopped and uncertain timers (pull #1043).
+- The page picker lists each page's sessions as one line of compact chips, with
+  a `+N` count when they do not all fit (pull #1044).
+- The page rail and header picker show each listed session's live status icon and
+  elapsed time, matching its session card (pull #1045).
 
 ### Changes in SDK 0.1.138
 
