@@ -52,7 +52,11 @@ function TooltipBubble({ anchor, text, id, onHide }: {
   }, [anchor, text]);
   useEffect(() => {
     // Escape is observed, never consumed: the owning modal or menu still closes.
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") onHide(); };
+    // Enter or Space on the trigger activates it, and an opened popup owns the space under it.
+    const onKey = (event: KeyboardEvent) => {
+      const activates = (event.key === "Enter" || event.key === " ") && anchor.contains(event.target as Node | null);
+      if (event.key === "Escape" || activates) onHide();
+    };
     document.addEventListener("keydown", onKey);
     window.addEventListener("scroll", onHide, true);
     window.addEventListener("resize", onHide);
@@ -61,7 +65,7 @@ function TooltipBubble({ anchor, text, id, onHide }: {
       window.removeEventListener("scroll", onHide, true);
       window.removeEventListener("resize", onHide);
     };
-  }, [onHide]);
+  }, [anchor, onHide]);
   return (
     <div ref={ref} id={id} role="tooltip" className="ui-tooltip" data-placement={pos?.placement}
       style={pos ? { top: pos.top, left: pos.left } : { top: 0, left: 0, visibility: "hidden" }}>{text}</div>

@@ -113,8 +113,9 @@ test("Escape, scroll, resize and trigger pointerdown hide it; Escape is not swal
       assert.equal(tip(window).length, 1);
     };
     let seen: KeyboardEvent | null = null;
-    window.document.addEventListener("keydown", (event) => { if (event.key === "Escape") seen = event as unknown as KeyboardEvent; });
     await show();
+    // Registered on window after the tooltip's own document listener, so it only fires if Escape still propagates.
+    window.addEventListener("keydown", (event) => { if (event.key === "Escape") seen = event as unknown as KeyboardEvent; });
     await act(async () => window.document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
     assert.equal(tip(window).length, 0);
     assert.ok(seen, "Escape still reaches other listeners");
@@ -129,6 +130,29 @@ test("Escape, scroll, resize and trigger pointerdown hide it; Escape is not swal
     await show();
     await act(async () => b.dispatchEvent(mouse(window, "pointerdown")));
     assert.equal(tip(window).length, 0);
+  });
+});
+
+test("a focus tooltip hides when Enter or Space activates the trigger, other keys leave it", async () => {
+  await withDom(async (ctx) => {
+    const { window, container, mount } = ctx;
+    await mount(buttons(ctx));
+    const sum = container.querySelector<HTMLElement>("#sum")!;
+    const focus = async () => {
+      window.document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+      await act(async () => sum.dispatchEvent(new window.FocusEvent("focusin", { bubbles: true })));
+      assert.equal(tip(window).length, 1);
+    };
+    const press = (key: string) => act(async () => sum.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true })));
+    await focus();
+    await press("ArrowDown");
+    assert.equal(tip(window).length, 1, "a navigation key does not hide it");
+    await press("Enter");
+    assert.equal(tip(window).length, 0, "Enter opens the popup, so the tooltip must not stay over it");
+    await act(async () => sum.dispatchEvent(new window.FocusEvent("focusout", { bubbles: true })));
+    await focus();
+    await press(" ");
+    assert.equal(tip(window).length, 0, "Space activates too");
   });
 });
 
