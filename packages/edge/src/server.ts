@@ -93,6 +93,7 @@ import {
 } from "@agent-console/shared/maintenance";
 import { DebugEventBuffer, isDebugRoute, requestIdFromHeader } from "./debugEvents.ts";
 import { matchApiRoute, routeParam } from "./apiRoutes.ts";
+import { repairUnownedSession } from "./scopedSessionClaim.ts";
 import { createEdgeExtensionRegistry, type EdgeExtension, type EdgeOutboxError, type EdgeRouteMethod } from "./extensions.ts";
 import { createExtensionConversation } from "./extensionConversation.ts";
 import { createExtensionOutbox, type ExtensionOutboxOptions } from "./extensionOutbox.ts";
@@ -2781,6 +2782,64 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         return;
       }
 
+      case "session-claim": {
+        // Root-only repair surface for a running session the edge observes but
+        // no ownership row covers (#881). The generic gate above already
+        // refused every non-root caller that does not own the session.
+        if (!csrfExempt(req)) return forbidCrossOrigin(res);
+        if (!config.multiUser || !accessStore || !isRootPrincipal(_principal)) {
+          sendJson(res, 403, { ok: false, error: { message: "forbidden" } });
+          return;
+        }
+        const sessionId = routeParam(route, "id");
+        const raw = await readJsonBody(req).catch(() => undefined);
+        const expected = objectProp(raw)?.expected_session_incarnation;
+        if (typeof expected !== "string" || expected.length < 1 || expected.length > 256) {
+          sendJson(res, 422, {
+            ok: false,
+            error: { message: "expected_session_incarnation is required" },
+          });
+          return;
+        }
+        await withMachine(res, routeParam(route, "machine"), async (machine) => {
+          // The audited repair verifies the exact live incarnation against the
+          // daemon and refuses any session with an owner or pending intent;
+          // nothing here transfers an existing ownership row.
+          const refused = new Set([
+            "exact daemon session was not found",
+            "daemon session runtime changed",
+            "session is already owned by another principal",
+            "provider is already owned by another principal",
+            "session is already owned or has pending intent",
+          ]);
+          const unavailable = new Set([
+            "daemon inventory request failed",
+            "daemon session inventory is invalid",
+          ]);
+          try {
+            await repairUnownedSession(config, _principal.id, {
+              machine: machine.name,
+              sessionId,
+              expectedIncarnation: expected,
+              operator: _principal.id,
+            });
+          } catch (error) {
+            const message = error instanceof Error ? error.message : "";
+            if (refused.has(message)) {
+              sendJson(res, 409, { ok: false, error: { code: "session-claim-refused", message } });
+            } else if (unavailable.has(message)) {
+              sendJson(res, 502, { ok: false, error: { code: "session-claim-unavailable", message } });
+            } else {
+              throw error;
+            }
+            return;
+          }
+          assertRequestAuthorized();
+          sendJson(res, 200, { ok: true, data: { machine: machine.name, session_id: sessionId, session_incarnation: expected } });
+        });
+        return;
+      }
+
       case "maintenance-preview": {
         const sessionId = routeParam(route, "id");
         const operation = url.searchParams.get("operation") as MaintenanceOperation | null;
@@ -3743,6 +3802,9 @@ function observedSessions(sessions: Array<Record<string, unknown>>, store: Acces
       ...session,
       ...(dispatchedBy ? { dispatched_by: dispatchedBy } : {}),
       ...(launchedBy ? { launched_by: launchedBy } : {}),
+      // A session without an ownership row stays listed and marked, so the
+      // console can point at the repairable gap instead of hiding it.
+      ...(grant ? {} : { unowned: true }),
       ...publicCoordinatorTree(store.coordinatorTreeDepth(machine, id,
         typeof session.repo_name === "string" ? session.repo_name : null)),
     };

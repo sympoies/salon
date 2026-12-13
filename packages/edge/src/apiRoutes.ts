@@ -102,6 +102,12 @@ const API_ROUTES = [
     params: ["machine", "id"],
   },
   {
+    id: "session-claim",
+    pattern: "/api/sessions/:machine/:id/claim",
+    methods: ["POST"],
+    params: ["machine", "id"],
+  },
+  {
     id: "maintenance-preview",
     pattern: "/api/sessions/:machine/:id/maintenance",
     methods: ["GET"],

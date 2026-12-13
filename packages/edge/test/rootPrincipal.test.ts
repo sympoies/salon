@@ -160,3 +160,64 @@ test("root archive does not assign a reused runtime's history to its stale prior
     } finally { access.close(); }
   } finally { await f.cleanup(); }
 });
+
+
+const rowOf = (data: { sessions: Array<Record<string, unknown>> }, machine: string, id: string) =>
+  data.sessions.find((session) => session.machine === machine && session.id === id);
+
+test("root session list marks every unowned running session; non-root principals never see it", async () => {
+  const f = await fixture();
+  try {
+    const root = (await (await fetch(`${f.base}/api/sessions`, { headers: auth("root-token") })).json()).data;
+    assert.equal(rowOf(root, "cedar", "unowned-session")?.unowned, true);
+    assert.equal(rowOf(root, "maple", "unowned-session")?.unowned, true);
+    assert.equal(Object.hasOwn(rowOf(root, "cedar", "tess-session") ?? {}, "unowned"), false);
+    assert.equal(Object.hasOwn(rowOf(root, "maple", "dana-session") ?? {}, "unowned"), false);
+    const tess = (await (await fetch(`${f.base}/api/sessions`, { headers: auth("tess-token") })).json()).data;
+    assert.equal(tess.sessions.some((session) => session.id === "unowned-session"), false);
+    const dana = (await (await fetch(`${f.base}/api/sessions`, { headers: auth("dana-token") })).json()).data;
+    assert.equal(dana.sessions.some((session) => session.id === "unowned-session"), false);
+  } finally { await f.cleanup(); }
+});
+
+
+test("root claims one unowned session through the audited path; refusals never transfer ownership", async () => {
+  const f = await fixture();
+  const claim = async (token: string, machine: string, id: string, body: unknown) => fetch(
+    `${f.base}/api/sessions/${machine}/${id}/claim`,
+    { method: "POST", headers: { ...auth(token), "content-type": "application/json" }, body: JSON.stringify(body) },
+  );
+  try {
+    // A non-root principal cannot reach the route for a session it does not own.
+    assert.equal((await claim("tess-token", "cedar", "unowned-session", { expected_session_incarnation: "unknown-inc" })).status, 404);
+    // Claiming a session another principal owns is refused; ownership never transfers.
+    assert.equal((await claim("root-token", "maple", "dana-session", { expected_session_incarnation: "dana-inc" })).status, 409);
+    // A stale incarnation is refused.
+    assert.equal((await claim("root-token", "cedar", "unowned-session", { expected_session_incarnation: "stale-inc" })).status, 409);
+    // The exact incarnation is a required part of the claim.
+    assert.equal((await claim("root-token", "cedar", "unowned-session", {})).status, 422);
+    // Root claims the unowned session through the audited repair path.
+    assert.equal((await claim("root-token", "maple", "unowned-session", { expected_session_incarnation: "unknown-inc" })).status, 200);
+    const access = new AccessStore(f.path);
+    const { DatabaseSync } = await import("node:sqlite");
+    const db = new DatabaseSync(f.path);
+    try {
+      assert.equal(access.sessionGrant("maple", "unowned-session")?.principalId, "root");
+      assert.equal(access.sessionGrant("maple", "unowned-session")?.incarnation, "unknown-inc");
+      const audits = db.prepare(
+        "SELECT operator_id, principal_id, machine, session_id, new_incarnation, result FROM ownership_repair_audit",
+      ).all();
+      assert.deepEqual([...audits].map(row => ({ ...row })), [{
+        operator_id: "root", principal_id: "root", machine: "maple",
+        session_id: "unowned-session", new_incarnation: "unknown-inc", result: "claimed",
+      }]);
+      // The claimed session lists normally for its new owner; the other stays marked.
+      const after = (await (await fetch(`${f.base}/api/sessions`, { headers: auth("root-token") })).json()).data;
+      assert.equal(Object.hasOwn(rowOf(after, "maple", "unowned-session") ?? {}, "unowned"), false);
+      assert.equal(rowOf(after, "cedar", "unowned-session")?.unowned, true);
+      // Existing ownership is untouched by the claim.
+      assert.equal(access.sessionGrant("maple", "dana-session")?.principalId, "dana");
+      assert.equal(access.sessionGrant("cedar", "tess-session")?.principalId, "tess");
+    } finally { db.close(); access.close(); }
+  } finally { await f.cleanup(); }
+});
