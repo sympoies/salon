@@ -11,6 +11,7 @@ import type { TimeoutScheduler } from "../src/scheduler.ts";
 import { useStatusNotice } from "../src/useStatusNotice.ts";
 import * as statusNotice from "../src/statusNoticeModel.ts";
 import { CLEAR_SESSION_FILTERS } from "../src/sessionFilters.ts";
+import { describeUnreachable } from "../src/format.ts";
 
 type FakeTimer = { readonly delayMs: number; readonly callback: () => void; cleared: boolean };
 function createFakeScheduler(): TimeoutScheduler<FakeTimer> & { timers: FakeTimer[] } {
@@ -249,4 +250,24 @@ test("a suppressed host failure clears the notice that was on screen", async () 
   assert.match(mounted.container.textContent ?? "", /Session list unavailable/);
   await act(async () => { mounted.root.render(createElement(Probe, { error: HOST_DOWN, loaded: false })); });
   assert.equal(mounted.container.textContent, "", "a host failure held by the startup grace must not leave the old notice on screen");
+});
+
+test("the edge's test-only fixture host status produces the host-offline notice, and clearing it removes the notice", async () => {
+  const StatusNotice = await loadStatusNotice();
+  const scheduler = createFakeScheduler(); const mounted = installDom(); cleanupStack.push(mounted.cleanup);
+  let nowMs = 0; const now = () => nowMs;
+  // The machine statuses the edge reports for the test principal with the switch on, then off.
+  const withSwitch = [{ name: "summit", ok: true }, { name: "fixture-offline-host", ok: false, error: "offline (cooling down after a failed probe)" }];
+  const withoutSwitch = [{ name: "summit", ok: true }];
+  function Probe({ machines }: { machines: typeof withSwitch }) {
+    const { notice, dismiss } = useStatusNotice(describeUnreachable(machines), scheduler,
+      { now, loaded: true, machines: machines.map(machine => machine.name) });
+    return notice ? createElement(StatusNotice, { notice, onDismiss: dismiss }) : null;
+  }
+  await act(async () => { mounted.root.render(createElement(Probe, { machines: withSwitch })); });
+  nowMs = 5_000;
+  await act(async () => { for (const timer of liveTimers(scheduler, 5_000)) timer.callback(); });
+  assert.match(mounted.container.textContent ?? "", /fixture-offline-host: offline/);
+  await act(async () => { mounted.root.render(createElement(Probe, { machines: withoutSwitch })); });
+  assert.equal(mounted.container.textContent, "", "no notice once the fixture host is gone");
 });

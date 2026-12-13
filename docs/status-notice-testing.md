@@ -3,7 +3,7 @@
 Use an isolated test principal and resources for these checks. Do not stop a shared
 machine, change another principal's sessions, or send malformed requests outside the test
 principal's own authenticated edge session. The recipes below use existing Salon behavior
-and require no product code or special build.
+and, except for the host-offline switch below, require no product code or special build.
 
 For each notice, open the installed client as the test principal.
 
@@ -18,29 +18,30 @@ Dismiss with the close button to repeat sooner where noted.
 
 ## Host offline
 
-1. Have Ops provision a test-only endpoint/profile and an active machine entry
-   with a unique display name, visible only to the test principal in its client
-   configuration. Before acceptance, Ops must verify from the edge that the
-   endpoint's probe stalls for more than 1,000 ms before failing. The breaker
-   ignores failures shorter than its default 1,000 ms threshold; an unreachable
-   documentation-network address or immediate connection refusal is not enough.
-   Keep all other configured machines unchanged; do not stop or reconfigure a
-   shared host.
-2. Open or reload the client, allow its initial successful load, then wait for
-   the verified stalled probe to fail and open the breaker. On a subsequent
-   poll while the breaker is cooling down, the notice text is
-   `<test-machine>: offline (cooling down after a failed probe)`.
-3. Confirm the placement above. The notice auto-dismisses after 8 seconds.
-   While that machine remains down, it is suppressed for 120 seconds from the
-   previous display. Host-offline notices wait for the first successful load
-   or 5 seconds from hook mount, whichever is later; failures before then do
-   not display a notice. After 120 seconds, the next polling update can display
-   it again.
-4. Remove the test machine entry when finished.
+Use the test-only fixture host. It needs no real host to stop and changes no real
+host's state.
 
-The machine name must be one of the configured names: the client only treats known-machine
-failures as host-offline notices. The edge's failed-probe breaker produces the
-cooling-down reason without requiring a real host to be stopped.
+1. Enable: the operator sets `AGENT_CONSOLE_TEST_OFFLINE_HOST=<test principal id>` in
+   the edge environment and restarts the edge. The principal must be configured and
+   not root; the edge refuses to start otherwise. The switch is off when unset, and
+   only an operator with edge environment access can set it.
+2. Observe: open or reload the installed client as that test principal. The principal
+   gains one extra machine named `fixture-offline-host` that the session status path
+   always reports as `offline (cooling down after a failed probe)`. After the initial
+   successful load, the notice text is
+   `fixture-offline-host: offline (cooling down after a failed probe)`.
+3. Confirm the placement above. The notice auto-dismisses after 8 seconds. While the
+   fixture host remains offline, it is suppressed for 120 seconds from the previous
+   display. Host-offline notices wait for the first successful load or 5 seconds from
+   hook mount, whichever is later. After 120 seconds, the next polling update can
+   display it again.
+4. Disable: unset `AGENT_CONSOLE_TEST_OFFLINE_HOST` and restart the edge. The fixture
+   host and its notice are gone. Other principals never see the fixture host.
+
+The edge never contacts the fixture host. It flows through the same machine status
+list and header notice as a genuinely offline host; the client only treats
+known-machine failures as host-offline notices, and the fixture name is a known
+machine for the test principal.
 
 ## Attention
 
@@ -78,7 +79,8 @@ This fallback is phone-only; it does not appear on desktop or native macOS.
 
 ## Source behavior
 
-The edge machine probe reports a cooling-down error after a failed probe;
+The edge machine probe reports a cooling-down error after a failed probe, and the
+test-only fixture host reports the same error without a probe;
 `useStatusNotice` recognizes errors for configured machine names and applies the 8-second
 expiry, 120-second repeat window, and 5-second startup grace.
 

@@ -1,6 +1,7 @@
 import { isPromptRequestId } from "@agent-console/shared/prompt-receipt";
 import { defaults as remoteImageDefaults, type RemoteImageConfig } from "./remoteImage/service.ts";
 import { parseAllowList } from "./remoteImage/address.ts";
+import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { isIP } from "node:net";
 import { join } from "node:path";
@@ -22,6 +23,8 @@ export interface MachineConfig {
   readonly token: string;
   /** An explicit machine retirement/maintenance switch; never inferred from reachability. */
   readonly active?: boolean;
+  /** Test-only fixture host that is never contacted and always reports offline. */
+  readonly fixtureOffline?: true;
 }
 
 export interface CoordinationRelayConfig {
@@ -718,6 +721,35 @@ export interface LoadConfigOptions {
   readonly extraPermissions?: readonly string[];
 }
 
+export const TEST_OFFLINE_HOST_NAME = "fixture-offline-host";
+
+// Test-only switch (AGENT_CONSOLE_TEST_OFFLINE_HOST=<principal id>): gives that one
+// principal a fixture host that the session status path always reports offline, so
+// the header host-offline notice can be checked without stopping a real host. The
+// fixture is never contacted; unset the variable and restart to remove it.
+function applyTestOfflineHost(
+  raw: string | undefined, machines: MachineConfig[], principals: PrincipalConfig[],
+): { machines: MachineConfig[]; principals: PrincipalConfig[] } {
+  const id = raw?.trim();
+  if (!id) return { machines, principals };
+  const target = principals.find(principal => principal.id === id);
+  if (!target || isRootPrincipal(target)) {
+    throw new Error("AGENT_CONSOLE_TEST_OFFLINE_HOST must name a configured non-root principal");
+  }
+  if (machines.some(machine => machine.name === TEST_OFFLINE_HOST_NAME)) {
+    throw new Error(`AGENT_CONSOLE_TEST_OFFLINE_HOST conflicts with a configured machine named ${TEST_OFFLINE_HOST_NAME}`);
+  }
+  const fixture: MachineConfig = { name: TEST_OFFLINE_HOST_NAME, url: "http://127.0.0.1:0", token: randomUUID(), fixtureOffline: true };
+  return {
+    machines: [...machines, fixture],
+    principals: principals.map(principal => principal !== target ? principal : {
+      ...principal,
+      machines: [...principal.machines, TEST_OFFLINE_HOST_NAME],
+      ...(principal.defaultVisibleMachines ? { defaultVisibleMachines: [...principal.defaultVisibleMachines, TEST_OFFLINE_HOST_NAME] } : {}),
+    }),
+  };
+}
+
 export function loadConfig(env: Env, options: LoadConfigOptions = {}): EdgeConfig {
   const pairingTrustedProxyPeers = env.AGENT_CONSOLE_PAIRING_TRUSTED_PROXY_PEERS === undefined
     ? [] : env.AGENT_CONSOLE_PAIRING_TRUSTED_PROXY_PEERS.split(",").map(value => value.trim());
@@ -730,9 +762,9 @@ export function loadConfig(env: Env, options: LoadConfigOptions = {}): EdgeConfi
   }
   const openAccess = truthy(env.AGENT_CONSOLE_NO_AUTH);
   const clientToken = env.AGENT_CONSOLE_TOKEN ?? "";
-  const machines = parseMachines(env.AGENT_CONSOLE_MACHINES);
-
-  const principals = parsePrincipals(env.AGENT_CONSOLE_PRINCIPALS, machines, options.extraPermissions);
+  const configuredMachines = parseMachines(env.AGENT_CONSOLE_MACHINES);
+  const configuredPrincipals = parsePrincipals(env.AGENT_CONSOLE_PRINCIPALS, configuredMachines, options.extraPermissions);
+  const { machines, principals } = applyTestOfflineHost(env.AGENT_CONSOLE_TEST_OFFLINE_HOST, configuredMachines, configuredPrincipals);
   const multiUser = principals.length > 0;
   const accessDbPath = (env.AGENT_CONSOLE_STATE_DB ?? "").trim();
   if (multiUser && openAccess) {

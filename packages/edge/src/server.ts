@@ -2180,7 +2180,8 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         const permitted = config.multiUser
           ? config.machines.filter((machine) => principalCanReadMachine(_principal, machine.name))
           : config.machines;
-        const only = selectMachines(permitted, url.searchParams.get("machines")).filter(machine => machine.active !== false);
+        // The test-only fixture host has no activity stream and is never contacted.
+        const only = selectMachines(permitted, url.searchParams.get("machines")).filter(machine => machine.active !== false && !machine.fixtureOffline);
         const controller = new AbortController();
         const abort = () => controller.abort();
         res.on("close", abort);
