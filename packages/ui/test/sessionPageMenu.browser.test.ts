@@ -1,5 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
+import { createElement } from "react";
 import { hasHeadlessChrome } from "./support/browserLayout.ts";
 import { closeHeaderMeasurementPage, headerFixture, measureHeaderMarkupWhenReady } from "./support/headerFixture.ts";
 import { createUiSsrHarness, renderComponent } from "./support/ssr.ts";
@@ -85,6 +86,30 @@ test("opening the page menu keeps the header's compaction, logo and centered quo
       assert.deepEqual(m.open, m.closed, `${label}: [stage, logo, quotas, pager] stay the same with the menu open`);
     }
   } finally { await closeHeaderMeasurementPage(); await fixture.close(); }
+});
+
+test("a hidden page rail leaves the workspace bounds unchanged", async t => {
+  if (!hasHeadlessChrome()) { t.skip("headless Chrome unavailable"); return; }
+  const harness = createUiSsrHarness();
+  try {
+    const { SessionPageRailFrame } = await harness.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");
+    for (const [width, layout] of [[1100, "desktop mode-2"], [390, "mobile"]] as const) {
+      const children = createElement("ol", { className: `session-workspace ${layout} slots-2` },
+        createElement("li", null, "one"), createElement("li", null, "two"));
+      const frame = renderComponent(SessionPageRailFrame, { rail: null, children });
+      const markup = `<main class="dash workspace-shell">${frame}</main>`;
+      const bounds = await measureHeaderMarkupWhenReady<{ hidden: DOMRect; bare: DOMRect }>(markup, width, `
+        const workspace = document.querySelector(".session-workspace");
+        const hidden = workspace.getBoundingClientRect();
+        document.querySelector("main").replaceChildren(workspace);
+        const result = { hidden, bare: workspace.getBoundingClientRect() };
+      `, "");
+      assert.deepEqual(bounds.hidden, bounds.bare, `${width}px: hiding the rail preserves workspace bounds`);
+    }
+  } finally {
+    await harness.close();
+    await closeHeaderMeasurementPage();
+  }
 });
 
 // #1010: the optional rail sits left of the workspace, keeps its width and truncates titles.
