@@ -83,8 +83,10 @@ export interface TerminalPaneProps {
   readonly onStatusChange?: (status: TerminalConnectionStatus) => void;
   readonly onPromptFocus?: () => void;
   readonly onSessionSwipe?: (direction: TerminalSessionSwipeDirection) => void;
-  /** The provider command bar is open (toggled by the session header's provider icon). */
+  /** The provider command bar is open (toggled by the Provider commands button). */
   readonly commandBarOpen?: boolean;
+  readonly commandsAvailable?: boolean;
+  readonly onToggleCommandBar?: () => void;
 }
 
 export function TerminalPane({
@@ -112,6 +114,8 @@ export function TerminalPane({
   onPromptFocus,
   onSessionSwipe,
   commandBarOpen = false,
+  commandsAvailable = false,
+  onToggleCommandBar,
 }: TerminalPaneProps) {
   const readOnly = terminalInput === "read_only";
   const readOnlyRef = useRef(readOnly);
@@ -818,6 +822,15 @@ export function TerminalPane({
               }} />
             ) : null}
             <nav className="key-bar" aria-label="Special keys">
+              {onToggleCommandBar ? <button
+                type="button"
+                className="control-key key command-key"
+                aria-label="Provider commands"
+                aria-pressed={commandBarOpen}
+                disabled={!commandsAvailable}
+                onMouseDown={preventKeyBarMouseFocus}
+                onClick={onToggleCommandBar}
+              >/</button> : null}
               {sessionIncarnation ? <SpeechComposer machine={machine} id={id} agent={agent} sessionIncarnation={sessionIncarnation} onBeforeOpen={blurTerminal} /> : null}
               {agent !== "shell" ? <button
                 type="button"

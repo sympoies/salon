@@ -53,6 +53,7 @@ test("desktop Conversation tiles mount the shared reply composer without a termi
   assert.doesNotMatch(html, /terminal-pane-mock/, "Conversation mode must not mount TerminalPane");
   assert.match(html, /slot-conversation-pane/);
   assert.match(html, /conversation-composer/);
+  assert.match(html, /aria-label="Attach files"[^>]*>[\s\S]*?<\/button><button[^>]*aria-label="Provider commands"/, "the tile composer carries the command toggle right of Attach");
   assert.match(html, /has not reported a provider session ID yet/);
 });
 
@@ -192,6 +193,26 @@ for (const [display, other] of [["terminal", "Conversation"], ["conversation", "
     assert.deepEqual(displayItems(html), [[other, "menuitem", null]]);
   });
 }
+
+test("the provider icon offers no Terminal switch for a read-only conversation tile", async () => {
+  const SessionSlot = await loadSessionSlot();
+  const iconDisabled = (overrides: Partial<Session>) => {
+    const session = makeSession(overrides);
+    const props = makeSessionSlotProps({ session, options: [session], onConversation: () => {}, onTerminal: () => {} });
+    const html = renderComponent(SessionSlot, { ...props, view: { ...props.view, sessionListDisplay: "conversation" as const } });
+    return /<button[^>]*agent-retitle-button[^>]*>/.exec(html)![0].includes("disabled");
+  };
+  assert.equal(iconDisabled({}), false, "a writable tile can switch to the terminal");
+  assert.equal(iconDisabled({ read_only: true }), true, "the title menu hides Terminal for a read-only session");
+});
+
+test("the phone conversation view carries the Provider commands button right of Attach", async () => {
+  const SessionSlot = await loadSessionSlot();
+  const session = makeSession();
+  const props = makeSessionSlotProps({ session, options: [session], focused: true, viewport: { mobile: true }, onTerminal: () => {} });
+  const html = renderComponent(SessionSlot, { ...props, view: { ...props.view, phoneConversation: true, sessionListDisplay: "conversation" as const } });
+  assert.match(html, /aria-label="Attach files"[^>]*>[\s\S]*?<\/button><button[^>]*aria-label="Provider commands"/);
+});
 
 test("the phone title menu keeps a plain Conversation action", async () => {
   const SessionSlot = await loadSessionSlot();

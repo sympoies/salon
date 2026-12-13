@@ -1241,6 +1241,10 @@
   color: var(--accent);
 }
 
+.conversation-composer-row > .conversation-commands[aria-pressed="true"] {
+  color: var(--accent);
+}
+
 .conversation-composer-row > button:disabled {
   opacity: 0.45;
   cursor: default;

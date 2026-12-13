@@ -11,7 +11,7 @@ import type { Session } from "./types.ts";
 const ignoreBusyChange = () => {};
 
 /** Provider history and the same reply controls as the full conversation panel. */
-export function SessionConversationPane({ session, machineReachable, replyDrafts, recovery, active = true, commandBarOpen = false, refreshRef }: {
+export function SessionConversationPane({ session, machineReachable, replyDrafts, recovery, active = true, commandBarOpen = false, onToggleCommandBar, refreshRef }: {
   readonly session: Session;
   /** The Dashboard's resume of this session, for a stopped one (#921). */
   readonly recovery?: ConversationRecovery;
@@ -19,6 +19,7 @@ export function SessionConversationPane({ session, machineReachable, replyDrafts
   readonly active?: boolean;
   /** The provider command bar is open. */
   readonly commandBarOpen?: boolean;
+  readonly onToggleCommandBar?: () => void;
   readonly replyDrafts?: ConversationReplyDrafts;
   /** Receives the action that re-reads the newest messages now, for the card's Refresh button. */
   readonly refreshRef?: MutableRefObject<(() => void) | null>;
@@ -62,7 +63,7 @@ export function SessionConversationPane({ session, machineReachable, replyDrafts
       </div>
       <ConversationComposer session={session} machineReachable={machineReachable} replyDrafts={replyDrafts} messages={conversation.messages}
         messagesReady={conversation.messagesLoaded && !resolving && !conversation.loading && !conversation.browsingOlder && conversation.messagePage === 0} recovery={recovery} composerId={composerId}
-        commandBarOpen={commandBarOpen} onBusyChange={ignoreBusyChange} onVoiceOpenChange={setVoiceOpen} />
+        commandBarOpen={commandBarOpen} onToggleCommandBar={onToggleCommandBar} onBusyChange={ignoreBusyChange} onVoiceOpenChange={setVoiceOpen} />
     </section>
   );
 }
