@@ -243,6 +243,10 @@ test("toggling the page rail keeps the workspace and its tile mounted", async ()
     assert.equal(dom.container.querySelector('[role="separator"]') !== null, visible);
     assert.ok(dom.container.querySelector(".session-workspace") === workspace, "workspace stays mounted");
     assert.ok(workspace.querySelector("li") === tile, "tile stays mounted");
+    if (visible) {
+      assert.ok(workspace.matches('.session-page-rail + [role="separator"] + .session-workspace'),
+        "the rail and its resize handle precede the workspace");
+    }
   }
 });
 
