@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client";
 import { Window } from "happy-dom";
 import type { Plugin } from "vite";
 import { sessionKey } from "../src/layout.ts";
+import type { Session } from "../src/types.ts";
 import { makeSession, makeSessionSlotProps } from "./support/fixtures.ts";
 
 
@@ -23,7 +24,7 @@ const session = makeSession({ title: "Card interaction", model: "gpt-example", r
 });
 const accounts = [{ account: "alpha" }, { account: "beta" }];
 const key = sessionKey(session);
-async function mount(width: number, focused = false, stopped = false, noPrompt = false) {
+async function mount(width: number, focused = false, stopped = false, noPrompt = false, sessionPatch?: Partial<Session>) {
   const Mobile = (await ssr.loadModule<typeof import("../src/MobileSessionList.tsx")>("/src/MobileSessionList.tsx")).MobileSessionList;
   const Slot = (await ssr.loadModule<typeof import("../src/SessionSlot.tsx")>("/src/SessionSlot.tsx")).SessionSlot;
   const window = new Window({ url: "http://localhost" });
@@ -34,11 +35,12 @@ async function mount(width: number, focused = false, stopped = false, noPrompt =
   Object.assign(globalThis, globals);
   const events: string[] = [], previousFetch = globalThis.fetch;
   globalThis.fetch = async (input) => { assert.match(String(input), /\/repo-url\?cwd=/); return new Response(JSON.stringify({ data: { url: "https://github.com/example/card-fixture" } }), { status: 200 }); };
-  window.open = (() => ({ opener: null, location: { replace: (url: string) => events.push(`repo:${url}`) }, close() {} })) as never;
+  const openedUrls: string[] = [];
+  window.open = ((url: string) => { openedUrls.push(url); return { opener: null, location: { replace: (repoUrl: string) => events.push(`repo:${repoUrl}`) }, close() {} }; }) as never;
   const container = window.document.createElement("div"); window.document.body.append(container);
   const root = createRoot(container);
   cleanup = async () => { await act(async () => root.unmount()); await window.happyDOM.abort(); Object.assign(globalThis, previous); globalThis.fetch = previousFetch; };
-  const base = noPrompt ? { ...session, last_prompt: undefined } : session;
+  const base = noPrompt ? { ...session, last_prompt: undefined, ...sessionPatch } : { ...session, ...sessionPatch };
   const item = stopped ? { ...base, status: "stopped" as const, resumable: true, auto_resume_control_available: true, auto_resume: { schema_version: "agent-session.auto-resume.v1", supported: true, enabled: false, state: "disabled" } } : base;
   const open = () => events.push(`open:${key}`);
   function Harness() {
@@ -71,7 +73,7 @@ async function mount(width: number, focused = false, stopped = false, noPrompt =
     const element = container.querySelector(selector); assert.ok(element, `${width}px renders ${selector}`);
     await act(async () => { element.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true })); await new Promise(resolve => setTimeout(resolve, 0)); });
   };
-  return { container, events, click, window };
+  return { container, events, click, window, openedUrls };
 }
 for (const width of [360, 384, 412, 1280]) {
   const mobile = width < 600, row = mobile ? ".mobile-session-card-row-two" : ".slot-session-card-row-two";
@@ -126,6 +128,27 @@ for (const width of [360, 384, 412, 1280]) {
     // Choosing a listed session navigates: a phone card opens it, a desktop card hands it to the overview navigator.
     await dom.click(title); await dom.click('[role="menuitem"][aria-current="true"]'); assert.equal(dom.events.at(-1), mobile ? `open:${key}` : `select:${key}`);
     await dom.click(title); await activate("+ New session..."); assert.equal(dom.events.at(-1), "new");
+  });
+  test(`${width}px: title work reference is a link that opens without opening the session`, async () => {
+    const dom = await mount(width, false, false, false, {
+      title: "fix example/project#7 now",
+      work: { program: null, issues: [{ provider: "github", repository: "example/project", number: 7 }], inherited: false },
+    });
+    const title = mobile ? ".mobile-session-card-title" : ".slot-title-label";
+    const link = dom.container.querySelector<HTMLElement>(`${title} a`);
+    assert.ok(link, "the title occurrence of the work reference is a link");
+    assert.equal(link.getAttribute("href"), "https://github.com/example/project/issues/7");
+    assert.match(link.textContent ?? "", /example\/project#7/);
+    assert.ok(!dom.container.querySelector(".session-work-refs"), "a linked title reference shows no duplicate chip");
+    // happy-dom toggles <details> from its own summary listener before React's
+    // delegated handler runs, so the raw open attribute is a harness artifact;
+    // assert the canceled click and the untouched menu state instead.
+    const clickEvent = new dom.window.MouseEvent("click", { bubbles: true, cancelable: true });
+    await act(async () => { link.dispatchEvent(clickEvent); });
+    assert.ok(clickEvent.defaultPrevented, "the title link click is canceled so the menu stays shut");
+    assert.deepEqual(dom.events, []);
+    assert.ok(!dom.container.querySelector(".slot-menu-session"), "the title link click does not open the session menu");
+    assert.ok(dom.openedUrls.includes("https://github.com/example/project/issues/7"), "the title link opens the issue");
   });
   test(`${width}px: account badge pins usage and switches accounts without opening the session`, async () => {
     const dom = await mount(width); await dom.click(".account-status"); assert.ok(dom.container.querySelector(".account-usage-popover.is-pinned")); assert.deepEqual(dom.events, []);

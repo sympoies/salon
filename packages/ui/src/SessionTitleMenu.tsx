@@ -6,6 +6,7 @@ import { useHarnessCompact } from "./harnessCompact.ts";
 import { IconButton } from "./IconButton.tsx";
 import { SessionAccountChip } from "./SessionAccountBadge.tsx";
 import { SessionModelBadge } from "./SessionModelBadge.tsx";
+import { workRefTitleNodes } from "./SessionWorkRefs.tsx";
 import { RepoBadge } from "./RepoBadge.tsx";
 import { sessionLabel, sessionRepoLabel } from "./format.ts";
 import { sessionKey } from "./layout.ts";
@@ -142,7 +143,9 @@ export function SessionTitleMenu({ session, options, machineColors, accounts, ac
         }}
       >
         <span className="slot-title-text">
-          <span className={mobile ? "mobile-session-card-title" : "slot-title-label"}>{sessionLabel(session)}</span>
+          {/* A work reference carried by the title links to its issue; the
+              plain label stays the fallback when nothing is linkable. */}
+          <span className={mobile ? "mobile-session-card-title" : "slot-title-label"}>{workRefTitleNodes(session.title, session.work) ?? sessionLabel(session)}</span>
           {savedDraftLabel ? <span className="saved-draft-marker" title={savedDraftLabel}>{savedDraftLabel}</span> : null}
         </span>
       </summary>

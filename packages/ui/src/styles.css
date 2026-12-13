@@ -4016,6 +4016,8 @@ textarea {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* A work reference carried by the title links to its issue like the card chips do. */
+.slot-title-label a, .mobile-session-card-title a { color: var(--accent); }
 .slot-title-text,
 .slot-menu-main {
   min-width: 0;
