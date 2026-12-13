@@ -110,3 +110,38 @@ test("non-GitHub and unsafe repositories stay plain text", async () => {
   assert.doesNotMatch(unsafeChips, /<a /);
   assert.match(unsafeChips, /example#7/);
 });
+
+test("a bare number after a different repository name does not link", async () => {
+  const { workRefTitleNodes, SessionWorkRefs } = await ssr.loadModule<typeof import("../src/SessionWorkRefs.tsx")>("/src/SessionWorkRefs.tsx");
+  const work: WorkFixture = { program: null, issues: [{ provider: "github", repository: "example/mine", number: 7 }], inherited: false };
+  assert.equal(workRefTitleNodes("other-repo#7 triage", work), null, "a number glued to another repository is not this reference");
+  assert.equal(workRefTitleNodes("port to C#7", work), null, "a non-repository word before the number is not this reference");
+  assert.equal(workRefTitleNodes("see page#7", work), null, "a URL fragment is not this reference");
+  const chips = renderToStaticMarkup(createElement(SessionWorkRefs, { title: "other-repo#7 triage", work }));
+  assert.match(chips, /mine#7/, "the unlinked reference keeps its chip");
+  const standalone = renderToStaticMarkup(createElement("span", null, workRefTitleNodes("see #7 for details", work)));
+  assert.match(standalone, /<a[^>]*href="https:\/\/github\.com\/example\/mine\/issues\/7"[^>]*>#7<\/a>/, "a standalone bare number still links");
+});
+
+test("a qualified reference does not match inside a longer repository name", async () => {
+  const { workRefTitleNodes, SessionWorkRefs } = await ssr.loadModule<typeof import("../src/SessionWorkRefs.tsx")>("/src/SessionWorkRefs.tsx");
+  const work: WorkFixture = { program: null, issues: [
+    { provider: "github", repository: "xa/b", number: 7 },
+    { provider: "github", repository: "a/b", number: 7 },
+  ], inherited: false };
+  const title = "xa/b#7 and a/b#7";
+  const html = renderToStaticMarkup(createElement("span", null, workRefTitleNodes(title, work)));
+  assert.match(html, /<a[^>]*href="https:\/\/github\.com\/xa\/b\/issues\/7"[^>]*>xa\/b#7<\/a>/);
+  assert.match(html, /<a[^>]*href="https:\/\/github\.com\/a\/b\/issues\/7"[^>]*>a\/b#7<\/a>/);
+  assert.equal(renderToStaticMarkup(createElement(SessionWorkRefs, { title, work })), "", "both references are linked, so neither chip is shown");
+});
+
+test("a program reference carried by the title is deduplicated from the chips", async () => {
+  const { workRefTitleNodes, SessionWorkRefs } = await ssr.loadModule<typeof import("../src/SessionWorkRefs.tsx")>("/src/SessionWorkRefs.tsx");
+  const work = { program: ref(5), issues: [] as ReturnType<typeof ref>[], inherited: false };
+  const title = "Review #5";
+  const titleHtml = renderToStaticMarkup(createElement("span", null, workRefTitleNodes(title, work)));
+  assert.match(titleHtml, /<a[^>]*href="https:\/\/github\.com\/example\/project\/issues\/5"[^>]*>#5<\/a>/);
+  const chips = renderToStaticMarkup(createElement(SessionWorkRefs, { title, work }));
+  assert.doesNotMatch(chips, /project#5/, "the program chip is dropped when the title carries its number");
+});

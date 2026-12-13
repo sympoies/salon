@@ -20,6 +20,21 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+const REPO_TOKEN_RE = /[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)?$/;
+
+/**
+ * Whether a bare `#n` occurrence starting at `hashIndex` may link to `ref`. A
+ * bare number links only when it stands on its own (no repository-shaped text in
+ * front of it) or when that text names this reference's repository — the full
+ * `owner/repo` or its name part. Any other repository name in front of it,
+ * including a same-number issue in a different repository, keeps the chip.
+ */
+function bareOccurrenceIsLinkable(title: string, hashIndex: number, ref: SessionWorkRef): boolean {
+  const token = title.slice(0, hashIndex).match(REPO_TOKEN_RE)?.[0];
+  if (token === undefined) return true;
+  return token === ref.repository || token === ref.repository.split("/").at(-1);
+}
+
 interface WorkRefTitleMatch {
   readonly ref: SessionWorkRef;
   readonly start: number;
@@ -49,7 +64,7 @@ function matchWorkRefsInTitle(title: string | null | undefined, work: SessionWor
   const linkedKeys = new Set<string>();
   const covered: [number, number][] = [];
   for (const ref of distinct.values()) {
-    const pattern = new RegExp(`${escapeRegExp(`${ref.repository}#${ref.number}`)}(?![A-Za-z0-9_])`);
+    const pattern = new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(`${ref.repository}#${ref.number}`)}(?![A-Za-z0-9_])`);
     const found = pattern.exec(title);
     if (!found) continue;
     const start = found.index;
@@ -69,6 +84,7 @@ function matchWorkRefsInTitle(title: string | null | undefined, work: SessionWor
       const start = found.index;
       const end = start + found[0].length;
       if (covered.some(([coveredStart, coveredEnd]) => start < coveredEnd && coveredStart < end)) continue;
+      if (!bareOccurrenceIsLinkable(title, start, ref)) continue;
       linkedKeys.add(key);
       matches.push({ ref, start, end });
       break;
