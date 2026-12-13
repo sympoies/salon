@@ -337,6 +337,13 @@ attested create older than 24 hours or a resume move whose origin caller grant i
 be settled, so operator repair remains refused for that session. A reservation for the target
 principal does not block this operator repair.
 
+The root principal can start the same audited repair from the console API:
+`POST /api/sessions/<machine>/<session>/claim` with the exact current incarnation as
+`expected_session_incarnation`. Root's session list marks every session without an ownership
+row as `unowned`, so the gap is visible before repairing. The claim records the authenticated
+root principal as the operator and refuses a session that has an owner, a pending claim or a
+changed runtime exactly as the command does.
+
 [move-start]: https://github.com/sympoies/nils-cli/blob/77a6e22bd3a524716f24d81b243f95b0f8bf11f0/crates/agent-session/docs/specs/console-resume-move-v1.md
 [move-transport]: https://github.com/sympoies/nils-cli/blob/77a6e22bd3a524716f24d81b243f95b0f8bf11f0/crates/agent-session/docs/specs/console-resume-move-transport-v1.md
 

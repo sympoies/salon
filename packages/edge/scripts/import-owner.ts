@@ -2,7 +2,21 @@ import { pathToFileURL } from "node:url";
 import { AccessStore } from "../src/accessStore.ts";
 import { loadConfig, type EdgeConfig, type MachineConfig } from "../src/config.ts";
 import type { EdgeExtension } from "../src/extensions.ts";
+import {
+  claimSessionOwner,
+  daemonData,
+  repairUnownedSession,
+  validRepairOperator,
+  type OwnershipImportResult,
+  type ScopedSessionClaim,
+  type ScopedUnownedRepair,
+} from "../src/scopedSessionClaim.ts";
 import { daemonFetch } from "../src/upstream.ts";
+
+// The scoped claim entry points live in src so the server reuses the exact
+// audited repair path; this CLI keeps exporting them under the same names.
+export { claimSessionOwner, repairUnownedSession };
+export type { OwnershipImportResult, ScopedSessionClaim, ScopedUnownedRepair };
 
 interface LiveRecord {
   readonly machine: string;
@@ -20,21 +34,6 @@ interface HistoryRecord {
   readonly providerSessionId: string;
 }
 
-export interface OwnershipImportResult {
-  readonly principals: 1;
-  readonly machines: number;
-  readonly liveSessions: number;
-  readonly historySessions: number;
-  readonly repairMode?: "check" | "apply";
-  // The grant change a scoped session repair plans (check) or made (apply).
-  readonly change?: {
-    readonly fromIncarnation: string;
-    readonly toIncarnation: string;
-    readonly fromProviderSessionId: string | null;
-    readonly toProviderSessionId: string;
-  };
-}
-
 export interface ScopedOwnershipRepair {
   readonly machine: string;
   readonly sessionId: string;
@@ -43,21 +42,6 @@ export interface ScopedOwnershipRepair {
   // Required to move a grant to a changed provider conversation.
   readonly expectedCurrentProviderSessionId?: string;
   readonly checkOnly?: boolean;
-}
-
-export interface ScopedSessionClaim {
-  readonly machine: string;
-  readonly sessionId: string;
-  readonly expectedIncarnation: string;
-  readonly checkOnly?: boolean;
-}
-
-export interface ScopedUnownedRepair extends ScopedSessionClaim {
-  readonly operator: string;
-}
-
-function validRepairOperator(operator: string): boolean {
-  return operator.trim().length > 0 && [...operator].length <= 64 && !/[\p{C}\p{Zl}\p{Zp}]/u.test(operator);
 }
 
 export interface ScopedProviderImport {
@@ -153,69 +137,6 @@ export async function revokeSessionOwner(config: EdgeConfig, principalId: string
   return { principals: 1, machines: 1, liveSessions: 1, historySessions: 0, repairMode: scope.checkOnly ? "check" : "apply" };
 }
 
-// Grants one running session that has no owner, such as a session an agent
-// started with `agent-session start` before owned child sessions existed. The
-// exact current incarnation is required, and a session another principal owns
-// is refused, never transferred.
-export async function claimSessionOwner(
-  config: EdgeConfig, principalId: string, scope: ScopedSessionClaim,
-): Promise<OwnershipImportResult> {
-  return claimSessionOwnerInternal(config, principalId, scope);
-}
-
-async function claimSessionOwnerInternal(
-  config: EdgeConfig, principalId: string, scope: ScopedSessionClaim, repairOperator?: string,
-): Promise<OwnershipImportResult> {
-  if (!config.multiUser || !config.accessDbPath) throw new Error("multi-user state is not configured");
-  const principal = config.principals.find((candidate) => candidate.id === principalId);
-  if (!principal) throw new Error("unknown principal");
-  if (!scope.machine || !scope.sessionId || !scope.expectedIncarnation) {
-    throw new Error("exact session identity is required");
-  }
-  if (!principal.machines.includes(scope.machine)) throw new Error("machine is not allowed for principal");
-  const machine = config.machines.find((candidate) => candidate.name === scope.machine);
-  if (!machine) throw new Error("machine is not configured");
-  const data = daemonData(await daemonFetch(machine, "/sessions"));
-  if (!Array.isArray(data.sessions)) throw new Error("daemon session inventory is invalid");
-  const matches = data.sessions.filter((value) => (
-    value && typeof value === "object" && !Array.isArray(value)
-    && (value as Record<string, unknown>).id === scope.sessionId
-  ));
-  if (matches.length !== 1) throw new Error("exact daemon session was not found");
-  const session = matches[0] as Record<string, unknown>;
-  if (session.status !== "running" || session.session_incarnation !== scope.expectedIncarnation) {
-    throw new Error("daemon session runtime changed");
-  }
-  const resume = session.provider_resume as { provider?: unknown; session_id?: unknown } | undefined;
-  const provider = typeof resume?.provider === "string" && resume.provider
-    && typeof resume.session_id === "string" && resume.session_id
-    ? { provider: resume.provider, providerSessionId: resume.session_id } : undefined;
-  const store = new AccessStore(config.accessDbPath);
-  try {
-    store.claimImport({
-      principalId,
-      sessions: [{
-        principalId, machine: machine.name, sessionId: scope.sessionId, incarnation: scope.expectedIncarnation,
-        ...(typeof session.runtime_started_at === "string" ? { runtimeStartedAt: session.runtime_started_at } : {}),
-        ...provider,
-      }],
-      providers: provider ? [{ machine: machine.name, ...provider }] : [],
-      histories: [],
-    }, scope.checkOnly, repairOperator);
-  } finally {
-    store.close();
-  }
-  return {
-    principals: 1, machines: 1, liveSessions: 1, historySessions: 0,
-    repairMode: scope.checkOnly ? "check" : "apply",
-  };
-}
-
-export async function repairUnownedSession(config: EdgeConfig, principalId: string, scope: ScopedUnownedRepair): Promise<OwnershipImportResult> {
-  if (typeof scope.operator !== "string" || !validRepairOperator(scope.operator)) throw new Error("valid operator identity is required");
-  return claimSessionOwnerInternal(config, principalId, scope, scope.operator);
-}
-
 export async function importProviderOwner(
   config: EdgeConfig, principalId: string, scope: ScopedProviderImport,
 ): Promise<OwnershipImportResult> {
@@ -244,18 +165,6 @@ export async function importProviderOwner(
     principals: 1, machines: 1, liveSessions: 0, historySessions: 1,
     repairMode: scope.checkOnly ? "check" : "apply",
   };
-}
-
-function daemonData(result: { readonly status: number; readonly body: unknown }): Record<string, unknown> {
-  const body = result.body as { ok?: unknown; data?: unknown } | undefined;
-  if (
-    result.status < 200 || result.status >= 300
-    || body?.ok === false
-    || !body?.data
-    || typeof body.data !== "object"
-    || Array.isArray(body.data)
-  ) throw new Error("daemon inventory request failed");
-  return body.data as Record<string, unknown>;
 }
 
 async function collectExactProviderHistory(
