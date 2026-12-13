@@ -242,6 +242,5 @@ export async function streamActivityEvents(
   machines: readonly MachineConfig[],
   options: ActivityStreamOptions,
 ): Promise<void> {
-  // The test-only fixture host is never contacted.
-  await Promise.all(machines.filter((machine) => !machine.fixtureOffline).map((machine) => streamMachine(machine, options)));
+  await Promise.all(machines.map((machine) => streamMachine(machine, options)));
 }

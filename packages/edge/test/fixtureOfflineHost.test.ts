@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { loadConfig } from "../src/config.ts";
+import { openBoardService } from "../src/board/service.ts";
 import { daemonFetch, daemonFetchBytes } from "../src/upstream.ts";
 import { createEdgeServer } from "../src/server.ts";
 import { closeServers, listenOnLoopback } from "./support.ts";
@@ -65,8 +66,12 @@ test("the fixture host is never contacted, including by the activity stream", as
     const control = new AbortController();
     const res = await fetch(`${f.base}/api/activity/events`, { headers: { authorization: "Bearer tess-token" }, signal: control.signal });
     assert.equal(res.status, 200);
-    await new Promise(resolve => setTimeout(resolve, 300));
-    control.abort();
+    const reader = res.body!.getReader();
+    let streamed = "";
+    const stop = setTimeout(() => control.abort(), 2_500);
+    try { for (;;) { const { done, value } = await reader.read(); if (done) break; streamed += new TextDecoder().decode(value); } } catch { /* aborted */ }
+    clearTimeout(stop);
+    assert.ok(!streamed.includes(FIXTURE_HOST), "no activity frames are produced for the fixture host over several reconcile ticks");
     assert.ok(urls.some(url => url.endsWith("/activity/events") && !url.startsWith(f.base)), "the real host stream was opened");
     assert.deepEqual(urls.filter(url => url.startsWith("http://127.0.0.1:0")), [], "no request reaches the fixture host");
   } finally { globalThis.fetch = realFetch; await f.cleanup(); }
@@ -87,6 +92,27 @@ test("direct daemon requests to the fixture host are refused without a network c
     await assert.rejects(daemonFetchBytes(fixture, "/x"), /offline/);
     assert.deepEqual(urls, []);
   } finally { globalThis.fetch = realFetch; }
+});
+
+test("the board aggregator never polls the fixture host", async () => {
+  const realFetch = globalThis.fetch;
+  const urls: string[] = [];
+  globalThis.fetch = ((input: Parameters<typeof fetch>[0]) => { urls.push(String(input)); return Promise.reject(new Error("unexpected network call")); }) as typeof fetch;
+  const dir = mkdtempSync(join(tmpdir(), "fixture-offline-board-"));
+  const config = loadConfig({
+    AGENT_CONSOLE_MACHINES: JSON.stringify([{ name: "cedar", url: "http://127.0.0.1:1", token: "t" }]),
+    AGENT_CONSOLE_PRINCIPALS: JSON.stringify([{ id: "tess", token: "tess-token", machines: ["cedar"], permissions: [] }]),
+    AGENT_CONSOLE_STATE_DB: join(dir, "access.sqlite"),
+    AGENT_CONSOLE_BOARD_DB: join(dir, "board.sqlite"),
+    AGENT_CONSOLE_TEST_OFFLINE_HOST: "tess",
+  });
+  const board = openBoardService(config);
+  try {
+    assert.ok(board, "the board is enabled");
+    await new Promise(resolve => setTimeout(resolve, 500));
+    assert.ok(urls.some(url => url.startsWith("http://127.0.0.1:1")), "the real host is polled");
+    assert.deepEqual(urls.filter(url => url.startsWith("http://127.0.0.1:0")), []);
+  } finally { await board?.close(); globalThis.fetch = realFetch; rmSync(dir, { recursive: true, force: true }); }
 });
 
 test("without the test switch there is no fixture host and no offline status", async () => {
