@@ -2754,7 +2754,7 @@ textarea {
   .session-page-index-session { padding-inline: var(--space-3xs); gap: var(--space-3xs); }
   .session-page-index-session .agent-badge { width: 1rem; height: 1rem; }
   .session-page-index-session :is(.session-role-chip, .repo-badge) { display: none; }
-  .session-page-index-session .session-page-index-title { min-width: 0; }
+  .session-page-index-session .session-page-index-title { min-width: 1rem; }
 }
 .session-page-rail-handle { flex: none; width: var(--space-sm); cursor: col-resize; touch-action: none; }
 .session-page-rail-handle:hover, .session-page-rail-handle:focus-visible, .session-page-rail-handle:active { background: var(--state-hover); outline: none; }

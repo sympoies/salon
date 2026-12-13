@@ -184,7 +184,8 @@ test("page rail rows keep a short title visible while role and repo give way at 
   let railMarkup: string;
   try {
     const { SessionPageIndex } = await harness.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");
-    const title = "Fix";
+    // Exercise the minimum even when the title glyphs occupy less than 1rem.
+    const title = "Hi";
     const pages = [{ page: 1, sessions: [{ key: "fixture:0", agent: "codex", label: title, repo: "a-very-long-repository-name", session: { id: "fixture:0", machine: "fixture-host", agent: "codex", title, role: "domain-coordinator" } }] }];
     railMarkup = renderComponent(SessionPageIndex, { pages, currentPage: 1, variant: "rail", machineColors: {}, onSelect() {} });
   } finally { await harness.close(); }
