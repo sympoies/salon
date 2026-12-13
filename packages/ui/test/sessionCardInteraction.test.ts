@@ -148,7 +148,7 @@ for (const width of [360, 384, 412, 1280]) {
     assert.ok(clickEvent.defaultPrevented, "the title link click is canceled so the menu stays shut");
     assert.deepEqual(dom.events, []);
     assert.ok(!dom.container.querySelector(".slot-menu-session"), "the title link click does not open the session menu");
-    assert.ok(dom.openedUrls.includes("https://github.com/example/project/issues/7"), "the title link opens the issue");
+    assert.deepEqual(dom.openedUrls, ["https://github.com/example/project/issues/7"], "the title link opens exactly the issue");
   });
   test(`${width}px: account badge pins usage and switches accounts without opening the session`, async () => {
     const dom = await mount(width); await dom.click(".account-status"); assert.ok(dom.container.querySelector(".account-usage-popover.is-pinned")); assert.deepEqual(dom.events, []);
