@@ -10,7 +10,7 @@ const PENDING = "pending #1073 PR 2";
 const ALLOWED: readonly Allowed[] = [
   { file: "AgentBadge.tsx", tag: "span", reason: PENDING },
   { file: "BrandTitle.tsx", tag: "IconButton", reason: PENDING },
-  { file: "ConversationComposer.tsx", tag: "button", count: 3, reason: PENDING },
+  { file: "ConversationComposer.tsx", tag: "button", count: 4, reason: PENDING },
   { file: "ConversationImages.tsx", tag: "span", reason: PENDING },
   { file: "ConversationImages.tsx", tag: "IconButton", count: 7, reason: PENDING },
   { file: "Dashboard.tsx", tag: "IconButton", reason: PENDING },

@@ -624,7 +624,7 @@ export function SessionSlot({
       className="agent-retitle-button"
       type="button"
       aria-label={viewSwitch.label}
-      title={viewSwitch.label}
+      tooltip={viewSwitch.label}
       disabled={!viewSwitch.choose}
       onClick={(e) => {
         e.stopPropagation();

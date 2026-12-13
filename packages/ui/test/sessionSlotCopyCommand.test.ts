@@ -387,14 +387,14 @@ test("the provider icon switches between the conversation and terminal views", a
   try {
     await mount();
     assert.equal(icon().getAttribute("aria-label"), "Switch to conversation");
-    assert.equal(icon().getAttribute("title"), "Switch to conversation");
+    assert.equal(icon().getAttribute("data-tooltip"), "Switch to conversation");
     assert.equal(icon().getAttribute("aria-pressed"), null);
     await click();
     assert.deepEqual(calls, ["conversation"]);
 
     await mount({}, "conversation");
     assert.equal(icon().getAttribute("aria-label"), "Switch to terminal");
-    assert.equal(icon().getAttribute("title"), "Switch to terminal");
+    assert.equal(icon().getAttribute("data-tooltip"), "Switch to terminal");
     await click();
     assert.deepEqual(calls, ["conversation", "terminal"]);
 
