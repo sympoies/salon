@@ -5,7 +5,9 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import type { Plugin } from "vite";
 import type { MachineStatus } from "@agent-console/shared/api";
+import { READ_ONLY_HINT } from "../src/readOnlySession.ts";
 import type { CreateBody } from "../src/types.ts";
+import { assertNoElement } from "./support/domAssert.ts";
 import { createUiSsrHarness } from "./support/ssr.ts";
 import { makeSession } from "./support/fixtures.ts";
 import { jsonResponse, restoreFetch, setFetchMock } from "./fetchHelper.ts";
@@ -256,6 +258,28 @@ test("Command-I closes the Voice prompt from inside it", async () => {
     await h.settle(() => has(h, '[aria-label="Voice prompt"]') !== null, "Command-I did not open the prompt");
     await h.press({ key: "i", code: "KeyI" }, has(h, '[aria-label="Voice prompt"] button')!);
     await h.settle(() => has(h, '[aria-label="Voice prompt"]') === null, "Command-I did not close the prompt");
+  } finally { await h.close(); }
+});
+
+test("a read-only session ignores the rename, close and voice shortcuts and says why", async () => {
+  const sessions = SESSIONS.map((session, index) => index === 0 ? { ...session, read_only: true } : session);
+  const h = await mountDashboard(true, sessions);
+  try {
+    await h.press({ key: "1", code: "Digit1" });
+    await h.settle(() => /s1$/.test(h.focusedSlot() ?? ""), "Command-1 did not focus the read-only session");
+    // The transient hint notice repeats the message in its full and compact spans,
+    // so check containment on the notice rather than exact text on one span.
+    const hint = () => [...h.container.querySelectorAll(".connection-notice.is-transient")]
+      .some((node) => Boolean(node.textContent?.includes(READ_ONLY_HINT)));
+    await h.press({ key: "e", code: "KeyE" });
+    assertNoElement(h.container, ".slot-title-input", "rename stays hidden for a session the viewer does not own");
+    await h.settle(() => hint(), "the rename shortcut showed no read-only hint");
+    await h.press({ key: "w", code: "KeyW" });
+    assertNoElement(h.window.document, ".close-session-modal", "close stays hidden for a session the viewer does not own");
+    await h.settle(() => hint(), "the close shortcut showed no read-only hint");
+    await h.press({ key: "i", code: "KeyI" });
+    assertNoElement(h.window.document, '[aria-label="Voice prompt"]', "voice stays hidden for a session the viewer does not own");
+    await h.settle(() => hint(), "the voice shortcut showed no read-only hint");
   } finally { await h.close(); }
 });
 
