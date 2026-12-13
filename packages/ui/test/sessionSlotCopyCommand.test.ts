@@ -185,7 +185,7 @@ test("SessionSlot renders the current repo badge as an open-repository link", as
 
   assert.match(html, /role="link"/);
   assert.match(html, /aria-label="Open agent-console repository"/);
-  assert.match(html, /title="Open agent-console repository"/);
+  assert.match(html, /data-tooltip="Open agent-console repository"/);
 });
 
 test("SessionSlot renders honest terminal fallback activity in the header metadata", async () => {
@@ -649,7 +649,7 @@ test("SessionSlot places the Open icon action between copy and close", async () 
   assert.ok(copyIndex < openIndex);
   assert.ok(openIndex < closeIndex);
   assert.match(html, /aria-label="Open Codex session"/);
-  assert.match(html, /title="Open session"/);
+  assert.match(html, /data-tooltip="Open session"/);
   assert.match(html, /class="open-session-icon"/);
   assert.doesNotMatch(html, />\s*Open\s*<\/button>/);
 });
@@ -962,7 +962,7 @@ test("SessionSlot collapses resting auto-resume states to a glyph-only badge", a
   assert.match(enabledHtml, /aria-label="Cancel auto-resume for Test session"/);
   assert.match(enabledHtml, /aria-describedby="[^"]+"/);
   assert.match(enabledHtml, /class="sr-only"[^>]*>Auto-resume on<\/span>/);
-  assert.match(enabledHtml, /title="Cancel auto-resume for Test session\. Auto-resume on"/);
+  assert.match(enabledHtml, /data-tooltip="Cancel auto-resume for Test session\. Auto-resume on"/);
 });
 
 test("read-only slot-header status elements use the default cursor, not the header grab", async () => {
@@ -1034,7 +1034,7 @@ test("SessionSlot preserves icon-only steady-state detail in the accessible labe
   }));
   assert.match(html, /auto-resume-icon-only/);
   assert.match(html, /aria-label="Auto-resume off: Controls unavailable"/);
-  assert.match(html, /title="Auto-resume off: Controls unavailable"/);
+  assert.match(html, /data-tooltip="Auto-resume off: Controls unavailable"/);
   // The detail is accessibility-only for the compact badge: no visible column.
   assert.doesNotMatch(html, /auto-resume-status-detail/);
 });

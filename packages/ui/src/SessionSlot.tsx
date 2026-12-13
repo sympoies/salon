@@ -1,6 +1,7 @@
 import { isResumeProvider } from "@agent-console/shared/api";
 import { SessionWorkRefs } from "./SessionWorkRefs.tsx";
 import { IconButton } from "./IconButton.tsx";
+import { useTooltip } from "./useTooltip.tsx";
 import { SessionModelBadge } from "./SessionModelBadge.tsx";
 import {
   useCallback,
@@ -94,6 +95,8 @@ export function RepoBadgeLink({
   readonly singleLine?: boolean;
 }) {
   const { show } = useContext(TransientNoticeContext);
+  const openLabel = `Open ${label} repository`;
+  const repoTip = useTooltip(session.cwd?.trim() ? openLabel : null);
   if (!session.cwd?.trim()) {
     return <RepoBadge label={label} machine={session.machine} machineColors={machineColors} singleLine={singleLine} />;
   }
@@ -116,7 +119,6 @@ export function RepoBadgeLink({
     }
     void openExternalTerminalUrl(url);
   };
-  const openLabel = `Open ${label} repository`;
   const open = (event: ReactMouseEvent<HTMLSpanElement>) => {
     event.preventDefault();
     event.stopPropagation();
@@ -131,17 +133,20 @@ export function RepoBadgeLink({
     void openRepository();
   };
   return (
+    <>
     <span
       className="repo-badge-link"
       role="link"
       tabIndex={0}
-      title={openLabel}
+      {...repoTip.triggerProps}
       aria-label={openLabel}
       onClick={open}
       onKeyDown={keyOpen}
     >
       <RepoBadge label={label} machine={session.machine} machineColors={machineColors} singleLine={singleLine} />
     </span>
+    {repoTip.tooltip}
+    </>
   );
 }
 
@@ -189,6 +194,7 @@ export function SessionPager({
   const menuRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const groupId = useId();
+  const chooseTip = useTooltip("Choose a session", { describe: true });
   const close = useCallback(() => onOpenChange(false), [onOpenChange]);
   useDismissOnOutside(open, ".slot-session-nav-menu", close);
   const menuFocus = useMenuFocus({
@@ -236,7 +242,7 @@ export function SessionPager({
           className="slot-session-nav-button"
           type="button"
           aria-label="Previous session"
-          title="Previous session"
+          tooltip="Previous session"
           onClick={(event) => {
             event.stopPropagation();
             close();
@@ -254,7 +260,7 @@ export function SessionPager({
           aria-haspopup="menu"
           aria-expanded={open}
           aria-label={`${promptTargetLabel}. Choose a session.`}
-          title="Choose a session"
+          {...chooseTip.triggerProps}
           onClick={(event) => {
             event.stopPropagation();
             onOpenChange(!open);
@@ -262,11 +268,12 @@ export function SessionPager({
         >
           {sessionOrdinal ?? "–"} / {sessionCount}
         </button>
+        {chooseTip.tooltip}
         <IconButton preset="compact"
           className="slot-session-nav-button"
           type="button"
           aria-label="Next session"
-          title="Next session"
+          tooltip="Next session"
           onClick={(event) => {
             event.stopPropagation();
             close();
@@ -558,6 +565,7 @@ export function SessionSlot({
   const open = openSlotMenuKey === slotMenuKey;
   const menuRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
+  const slotTitleTip = useTooltip(s ? "Open session menu" : "Open slot menu", { describe: true });
   const closeSlotMenu = useCallback(() => setOpenSlotMenuKey(null), [setOpenSlotMenuKey]);
   useDismissOnOutside(open && !s, ".slot-title-menu", closeSlotMenu);
   const menuFocus = useMenuFocus({ open: open && !s, menuRef, triggerRef, onClose: closeSlotMenu });
@@ -631,7 +639,7 @@ export function SessionSlot({
       className="slot-action slot-open"
       type="button"
       aria-label={`Open ${sessionLabel(s)}`}
-      title="Open session"
+      tooltip="Open session"
       onClick={(e) => {
         e.stopPropagation();
         if (slot) {
@@ -691,7 +699,7 @@ export function SessionSlot({
           ref={triggerRef}
           className="control-trigger slot-title"
           aria-label={s ? `Session menu for ${sessionLabel(s)}` : `Session menu for slot ${index + 1}`}
-          title={s ? "Open session menu" : "Open slot menu"}
+          {...slotTitleTip.triggerProps}
           onClick={(e) => {
             e.preventDefault();
             e.stopPropagation();
@@ -700,6 +708,7 @@ export function SessionSlot({
         >
           <span className="slot-title-label">{`Slot ${index + 1}`}</span>
         </summary>
+        {slotTitleTip.tooltip}
         <div ref={menuRef} className="slot-title-dropdown" role="menu" onKeyDown={menuFocus.onKeyDown}>
           {slotAssignmentEnabled && open ? options.map((candidate) => {
             const key = sessionKey(candidate);
@@ -789,7 +798,7 @@ export function SessionSlot({
       className="slot-action slot-refresh"
       type="button"
       aria-label={refreshesConversation ? "Refresh conversation" : `Refresh ${sessionLabel(s)}`}
-      title={refreshesConversation ? "Refresh conversation" : "Refresh terminal"}
+      tooltip={refreshesConversation ? "Refresh conversation" : "Refresh terminal"}
       onClick={(e) => {
         e.stopPropagation();
         if (refreshesConversation) conversationRefreshRef.current?.();
@@ -804,7 +813,7 @@ export function SessionSlot({
       open={openSlotMenuKey === `${slotMenuKey}:copy`}
       onOpenChange={(open) => setOpenSlotMenuKey(open ? `${slotMenuKey}:copy` : null)}
       ariaLabel={`${copyAction ? copyAction.kind === "command" ? "Copy session command" : "Copy provider session ID" : copyActions[0]!.label} for ${sessionLabel(s)}`}
-      title={copyAction ? copyAction.kind === "command" ? "Copy session command" : "Copy provider session ID" : copyActions[0]!.label}
+      tooltip={copyAction ? copyAction.kind === "command" ? "Copy session command" : "Copy provider session ID" : copyActions[0]!.label}
       onCopy={(action) => copySessionCommand(s, action)} />
   ) : null;
 
@@ -1258,7 +1267,7 @@ export function AutoResumeBadge({
           iconOnly={iconOnly}
           aria-label={actionLabel}
           aria-describedby={descriptionId}
-          title={`${actionLabel}. ${accessibleLabel}`}
+          tooltip={`${actionLabel}. ${accessibleLabel}`}
           onClick={handleToggle}
         >
           {content}
@@ -1272,19 +1281,17 @@ export function AutoResumeBadge({
   }
   return (
     <>
-      <span
-        className={className}
-        role="status"
-        aria-label={accessibleLabel}
-        title={accessibleLabel}
-      >
-        {content}
-      </span>
+      <AutoResumeStatusText className={className} label={accessibleLabel}>{content}</AutoResumeStatusText>
       <span className="sr-only" role="status" aria-live="polite" aria-atomic="true">
         {announcement.message ? <span key={announcement.revision}>{announcement.message}</span> : null}
       </span>
     </>
   );
+}
+
+function AutoResumeStatusText({ className, label, children }: { readonly className: string; readonly label: string; readonly children: ReactNode }) {
+  const tip = useTooltip(label, { describe: false });
+  return <><span className={className} role="status" aria-label={label} {...tip.triggerProps}>{children}</span>{tip.tooltip}</>;
 }
 
 function autoResumeFailureLabel(

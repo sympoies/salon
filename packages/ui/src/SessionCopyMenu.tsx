@@ -14,10 +14,10 @@ function lastCopyAction(): string | null {
   try { return window.localStorage.getItem(PREFERENCE_KEY); } catch { return null; }
 }
 
-export function SessionCopyMenu({ actions, ariaLabel, title, mobile, open, copied, onOpenChange, onCopy }: {
+export function SessionCopyMenu({ actions, ariaLabel, tooltip, mobile, open, copied, onOpenChange, onCopy }: {
   readonly actions: readonly SessionCardCopyAction[];
   readonly ariaLabel: string;
-  readonly title: string;
+  readonly tooltip: string;
   readonly mobile: boolean;
   readonly open: boolean;
   readonly copied: boolean;
@@ -75,7 +75,7 @@ export function SessionCopyMenu({ actions, ariaLabel, title, mobile, open, copie
   return (
     <span className="session-copy-root">
       <IconButton preset="compact" ref={triggerRef} className={`session-command-copy-button ${copied ? "copied" : ""}`}
-        type="button" aria-label={ariaLabel} title={title} aria-haspopup="menu" aria-expanded={open}
+        type="button" aria-label={ariaLabel} tooltip={tooltip} aria-haspopup="menu" aria-expanded={open}
         disabled={busy}
         onClick={(event) => { event.stopPropagation(); if (open) close(); else show(); }}
         onKeyDown={(event) => {

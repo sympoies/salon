@@ -3930,7 +3930,7 @@ test("Dashboard drives durable auto-resume controls and a shared-clock scheduled
   assert.ok(cancelledBadge, "expected the badge to reflect the cancelled state");
   assert.ok(cancelledBadge.classList.contains("auto-resume-icon-only"));
   assert.equal(cancelledBadge.getAttribute("aria-label"), "Enable auto-resume for Test session");
-  assert.match(cancelledBadge.getAttribute("title") ?? "", /Auto-resume cancelled/);
+  assert.match(cancelledBadge.getAttribute("data-tooltip") ?? "", /Auto-resume cancelled/);
   assert.match(mounted.container.textContent ?? "", /Auto-resume cancelled for Test session/);
 
   const reenable = findAriaButton(mounted.container, "Enable auto-resume for Test session");
@@ -3946,7 +3946,7 @@ test("Dashboard drives durable auto-resume controls and a shared-clock scheduled
   const reenabledBadge = mounted.container.querySelector(".auto-resume-status.auto-resume-enabled");
   assert.ok(reenabledBadge, "expected the badge to reflect the re-enabled state");
   assert.equal(reenabledBadge.getAttribute("aria-label"), "Cancel auto-resume for Test session");
-  assert.match(reenabledBadge.getAttribute("title") ?? "", /Auto-resume on/);
+  assert.match(reenabledBadge.getAttribute("data-tooltip") ?? "", /Auto-resume on/);
   assert.match(mounted.container.textContent ?? "", /Auto-resume enabled for Test session/);
 });
 
@@ -4003,7 +4003,7 @@ test("Dashboard disables completed auto-resume without cancelling an already-sub
   });
 
   const disable = findAriaButton(mounted.container, "Disable auto-resume for Test session");
-  assert.match(disable.getAttribute("title") ?? "", /Auto-resume resumed/);
+  assert.match(disable.getAttribute("data-tooltip") ?? "", /Auto-resume resumed/);
   await act(async () => {
     disable.dispatchEvent(new mounted.window.MouseEvent("click", { bubbles: true, cancelable: true }));
     await flushPromises();
@@ -4287,7 +4287,7 @@ test("Dashboard surfaces auto-resume mutation failures without changing daemon-o
   assert.ok(badge, "expected the badge to stay in the disabled state");
   assert.ok(badge.classList.contains("auto-resume-icon-only"));
   assert.equal(badge.getAttribute("aria-label"), "Enable auto-resume for Test session");
-  assert.match(badge.getAttribute("title") ?? "", /Auto-resume off/);
+  assert.match(badge.getAttribute("data-tooltip") ?? "", /Auto-resume off/);
   assert.match(mounted.container.textContent ?? "", /Could not enable auto-resume for Test session/);
 });
 

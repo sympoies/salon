@@ -1409,7 +1409,7 @@ test('the conversation header offers equal square icon actions: Refresh, Reply, 
     const visible = button.cloneNode(true) as HTMLButtonElement;
     for (const hidden of visible.querySelectorAll('.sr-only')) hidden.remove();
     assert.equal(visible.textContent?.trim(), '', `${label} carries no visible text label`);
-    assert.ok(button.getAttribute('title'), `${label} has a tooltip`);
+    assert.ok(button.getAttribute('data-tooltip'), `${label} has a tooltip`);
   }
   const reply = actions()[1]!;
   assert.equal(reply.textContent?.trim(), 'Reply', 'the disclosure has name text for WebView mapping');

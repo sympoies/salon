@@ -72,25 +72,14 @@ const composedTitleHints = [
   'SessionPageIndex.tsx span {sessions.slice(visible.length).map(chipLabel).join(", ")}', // Hidden chips remain in the page description.
   'LayoutPicker.tsx IconButton "Auto layout — grid follows the session count"', // Auto option description.
   'LayoutPicker.tsx IconButton "Choose layout"', // Name includes the current layout.
-  'LiveConversationPanel.tsx IconButton "Refresh"', // Named conversation actions.
-  'LiveConversationPanel.tsx IconButton "Close"',
   'MessageMarkdown.tsx a {title}', // Optional author-supplied link metadata.
   'MessageMarkdown.tsx button "Copy path"', // Name includes the attachment.
   'OutgoingBubble.tsx div "Reply actions: right-click, long-press or press Enter"', // Visible reply action button.
   'SessionAccountBadge.tsx span {view.statusLabel}', // Account popover on the session.
   'SessionActivityPopover.tsx button {statusDescription}', // Name includes the status.
-  'SessionCopyMenu.tsx IconButton {title}', // Action names in the copy menu.
   'SessionFiltersBar.tsx button {chip.label}', // Full names in the filter panel.
   'SessionFiltersBar.tsx span {chip.label}', // Search bar chip; the full list is the remove button's name.
   'SessionFiltersBar.tsx span {entry.label}',
-  'SessionSlot.tsx button "Choose a session"', // Current position in the chooser name.
-  'SessionSlot.tsx IconButton "Open session"', // Name includes the session.
-  'SessionSlot.tsx summary {s ? "Open session menu" : "Open slot menu"}', // Trigger names.
-  'SessionSlot.tsx IconButton {refreshesConversation ? "Refresh conversation" : "Refresh terminal"}',
-  'SessionSlot.tsx SessionCopyMenu {copyAction ? copyAction.kind === "command" ? "Copy session command" : "Copy provider session ID" : copyActions[0]!.label}',
-  'SessionSlot.tsx AsyncButton {`${actionLabel}. ${accessibleLabel}`}', // Name and status details.
-  'SessionTitleMenu.tsx IconButton "Move here: swap into the current position"', // Named move action.
-  'SessionTitleMenu.tsx summary "Open session menu"', // Name includes the session.
   'SessionTitleMenu.tsx span {savedDraftLabel}', // Visible draft text.
   'StatusNotice.tsx span {notice.message}', // Clipped messages expose the full text through the disclosure.
   'TerminalPane.tsx button {`Copy ${visibleTouchMenu.linkUrl}`}', // URL in the Links picker.

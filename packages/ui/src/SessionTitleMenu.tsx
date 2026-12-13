@@ -4,6 +4,7 @@ import { AgentBadge } from "./AgentBadge.tsx";
 import { AsyncButton } from "./AsyncButton.tsx";
 import { useHarnessCompact } from "./harnessCompact.ts";
 import { IconButton } from "./IconButton.tsx";
+import { useTooltip } from "./useTooltip.tsx";
 import { SessionAccountChip } from "./SessionAccountBadge.tsx";
 import { SessionModelBadge } from "./SessionModelBadge.tsx";
 import { workRefTitleNodes } from "./SessionWorkRefs.tsx";
@@ -62,7 +63,7 @@ export function SessionMenuOption({ session, ordinal, current, machineColors, on
           role="menuitem"
           tabIndex={-1}
           aria-label={`Move ${label} here`}
-          title="Move here: swap into the current position"
+          tooltip="Move here: swap into the current position"
           onClick={(event) => {
             event.stopPropagation();
             onMoveHere();
@@ -115,6 +116,7 @@ export function SessionTitleMenu({ session, options, machineColors, accounts, ac
 }) {
   const menuRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
+  const titleTip = useTooltip("Open session menu", { describe: true, describedBy: descriptionId });
   const closeMenu = useCallback(() => onOpenChange(false), [onOpenChange]);
   useDismissOnOutside(open, ".slot-title-menu", closeMenu);
   const menuFocus = useMenuFocus({ open, menuRef, triggerRef, onClose: closeMenu });
@@ -134,8 +136,7 @@ export function SessionTitleMenu({ session, options, machineColors, accounts, ac
         ref={triggerRef}
         className={"control-trigger " + (mobile ? "mobile-session-card-open" : "slot-title")}
         aria-label={`Session menu for ${sessionLabel(session)}`}
-        title="Open session menu"
-        aria-describedby={descriptionId}
+        {...titleTip.triggerProps}
         onClick={(e) => {
           e.preventDefault();
           e.stopPropagation();
@@ -149,6 +150,7 @@ export function SessionTitleMenu({ session, options, machineColors, accounts, ac
           {savedDraftLabel ? <span className="saved-draft-marker" title={savedDraftLabel}>{savedDraftLabel}</span> : null}
         </span>
       </summary>
+      {titleTip.tooltip}
       <div ref={menuRef} className="slot-title-dropdown" role="menu" onKeyDown={menuFocus.onKeyDown}>
         {readOnly ? (
           <span className="slot-menu-section-label" role="status">{READ_ONLY_LABEL}</span>
