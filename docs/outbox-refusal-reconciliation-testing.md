@@ -1,0 +1,39 @@
+# Refused-after-delivery send acceptance recipe
+
+This recipe checks that a send the provider delivered, but that the edge reports as
+refused, ends as one delivered bubble with no Retry or Discard row. It uses a test-only
+edge setting that is off by default and cannot be set from the client or any HTTP
+request.
+
+The setting is `AGENT_CONSOLE_TEST_REFUSE_DELIVERED_SEND`, a JSON object with exactly a
+configured `machine` name and a `session_id`. After the provider accepts the next send to
+that exact session, the edge records a definite refusal with the code
+`test-refused-after-delivery` instead of a receipt. The existing outbox settlement and
+History reconciliation then run unchanged. The setting converts one send per edge
+process and is then spent. A real refusal, an unknown result or a transport error passes
+through unchanged and does not spend it.
+
+## Requirements
+
+- A disposable session on a machine whose provider reports `prompt_request` on History
+  user rows. Without it the row never reconciles and keeps its Retry action.
+- The test principal's installed client, and edge restart access.
+
+## Steps
+
+1. **Enable.** Set `AGENT_CONSOLE_TEST_REFUSE_DELIVERED_SEND='{"machine":"<test-machine>","session_id":"<disposable-session>"}'`
+   in the edge environment and restart the edge. A machine name the edge does not
+   configure, or any other key, stops startup with a message that names the variable.
+2. **Send.** Send one reply to the disposable session from the installed client.
+3. **Expect.** The reply may briefly show as refused. Once History shows the user turn,
+   exactly one delivered bubble remains, with no Retry or Discard row, and the provider
+   received the text once. Do not press Retry: it would send the text a second time.
+4. **Disable.** Unset the variable, restart the edge and delete the disposable session.
+
+## Notes
+
+- A later send in the same session is delivered normally.
+- The server row stays `refused`. Each device hides it after its own History view shows
+  the bound turn, so another device of the same owner may show the row until it also
+  loads that turn.
+- Leaving the variable set refuses the first send to that session after every restart.

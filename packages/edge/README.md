@@ -121,3 +121,11 @@ request timeout errors use the shared edge responses.
 
 Provider URLs, credentials, headers and error bodies stay on the server.
 The edge does not log synthesis text or audio.
+
+## Test-only delivered-send refusal
+
+`AGENT_CONSOLE_TEST_REFUSE_DELIVERED_SEND` is off unless set. It lets a tester make one
+send to one disposable session end as refused after the provider delivered it, to check
+outbox reconciliation on a real deployment. See
+[the acceptance recipe](../../docs/outbox-refusal-reconciliation-testing.md). Never leave
+it set on a shared deployment.
