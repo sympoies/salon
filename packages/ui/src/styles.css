@@ -8254,4 +8254,14 @@ button.session-activity-trigger:hover,
 .composer-attachment button { flex:none; border:0; background:transparent; color:inherit; cursor:pointer; font:inherit; font-size:var(--text-xl); }
 
 .session-model-badge { position: relative; cursor: default; }
-.session-model-popover { position: fixed; top: 0; right: auto; bottom: auto; left: 0; white-space: pre-line; }
+.session-model-popover {
+  position: fixed;
+  top: 0;
+  right: auto;
+  bottom: auto;
+  left: 0;
+  font-size: var(--text-xs);
+  line-height: 1.35;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
