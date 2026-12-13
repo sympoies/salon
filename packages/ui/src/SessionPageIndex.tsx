@@ -25,6 +25,24 @@ export interface SessionPageIndexProps {
 
 const chipLabel = (entry: SessionPageEntry) => [entry.label, entry.session.role, entry.repo].filter(Boolean).join(" · ");
 
+let badgeMeasureContext: CanvasRenderingContext2D | null;
+// Measure the flexed content box so the role and title can vary independently.
+// Keeping the box in layout lets the observer restore it when the rail grows.
+function observeRepoBadge(row: HTMLSpanElement | null) {
+  const badge = row?.querySelector<HTMLElement>(".repo-badge");
+  if (!badge || typeof ResizeObserver === "undefined") return;
+  const context = badgeMeasureContext ??= document.createElement("canvas").getContext("2d");
+  if (!context) return;
+  const observer = new ResizeObserver(([entry]) => {
+    context.font = window.getComputedStyle(badge).font;
+    const label = Array.from(badge.textContent ?? "");
+    const minimum = label.length > 4 ? label.slice(0, 4).join("") + "…" : label.join("");
+    badge.style.visibility = entry.contentRect.width < context.measureText(minimum).width ? "hidden" : "";
+  });
+  observer.observe(badge);
+  return () => observer.disconnect();
+}
+
 // All page strips share a width. Reserve a trailing count only when the full page cannot fit.
 function pageChipCapacity(strip: HTMLElement) {
   const style = getComputedStyle(strip);
@@ -55,7 +73,7 @@ export function SessionPageIndex({ pages, currentPage, variant, machineColors, a
 
   return <>{pages.map(({ page, sessions }, index) => {
     const visible = menu && capacity && sessions.length > capacity.full ? sessions.slice(0, capacity.withCount) : sessions;
-    const rows = visible.map(session => <span key={session.key} className="session-page-index-session" title={chipLabel(session)}>
+    const rows = visible.map(session => <span key={session.key} ref={menu ? undefined : observeRepoBadge} className="session-page-index-session" title={chipLabel(session)}>
       <SessionActivityIndicator session={session.session} clockActive={activity?.clockActive}
         machineReachable={activity?.reachableMachineNames.has(session.session.machine) ?? true}
         activityDeliveryState={activity?.activityDeliveryByMachine.get(session.session.machine) ?? "polling"} />

@@ -181,10 +181,13 @@ export function formatActivityDuration(timestamp: string | undefined, nowMs: num
 export function formatActivityHeaderText(
   presentation: { readonly timerStartedAt?: string; readonly headerText?: string },
   nowMs: number,
+  surface: "card" | "page" = "card",
 ): string {
   if (presentation.headerText) return presentation.headerText;
   const elapsed = elapsedMs(presentation.timerStartedAt, nowMs);
-  return elapsed === null ? "—" : formatCardElapsedDuration(elapsed);
+  if (elapsed === null) return "—";
+  if (surface === "page" && elapsed >= 3_600_000) return `>${Math.floor(elapsed / 3_600_000)}h`;
+  return formatCardElapsedDuration(elapsed);
 }
 
 export function formatCardElapsedDuration(elapsed: number): string {
@@ -193,7 +196,7 @@ export function formatCardElapsedDuration(elapsed: number): string {
   const hours = Math.floor(minutes / 60);
   if (hours < 24) return `${hours}h${minutes % 60}m`;
   const days = Math.floor(hours / 24);
-  // Keep elapsed text within the shared six-character slot.
+  // Limit card durations to six characters.
   if (days >= 100) return days > 9999 ? "9999d+" : `${days}d`;
   return `${days}d${hours % 24}h`;
 }

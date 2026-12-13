@@ -19,6 +19,7 @@ import {
   buildSessionActivityDetails,
   completionAcknowledgementKey,
   formatActivityHeaderText,
+  formatActivityDuration,
   cardActivityPresentation,
   selectSessionActivity,
   type SelectSessionActivityInput,
@@ -270,7 +271,7 @@ function useAttentionDismissal(session: DashboardSession) {
   return { dismissedAttentionKey, dismissAttention };
 }
 
-function useActivityPill(input: SelectSessionActivityInput) {
+function useActivityPill(input: SelectSessionActivityInput, surface: "card" | "page" = "card") {
   const { session, machineReachable, nowMs: effectiveNowMs } = input;
   const { dismissedAttentionKey, dismissAttention } = useAttentionDismissal(session);
   const effective = selectSessionActivity({ ...input, dismissedAttentionKey });
@@ -283,17 +284,16 @@ function useActivityPill(input: SelectSessionActivityInput) {
     : statusClass === "unknown" ? "unknown" : statusClass === "completed" ? "completed"
       : statusClass === "stopped" ? "stopped" : "blocked";
   const activityClass = effective.kind === "unresponsive" && !presentation.headerText ? presentation.state : effective.kind;
-  const statusDescription = presentation.description;
+  const timerNow = promptFailure ? effectiveNowMs : effective.observationNowMs ?? effectiveNowMs;
+  const duration = surface === "page" && formatActivityDuration(presentation.timerStartedAt, timerNow);
+  const statusDescription = duration ? `${presentation.description} · ${duration}` : presentation.description;
   const className = `control-counter session-activity-trigger activity-${activityClass} card-state-${statusClass}`;
   const contents = <>
     <span className="session-activity-marker" aria-hidden="true">
       <CardStatusIcon state={iconState} />
     </span>
     <span className="session-activity-text">
-      {formatActivityHeaderText(
-        presentation,
-        promptFailure ? effectiveNowMs : effective.observationNowMs ?? effectiveNowMs,
-      )}
+      {formatActivityHeaderText(presentation, timerNow, surface)}
     </span>
   </>;
   return { effective, statusDescription, className, contents, dismissAttention };
@@ -307,7 +307,7 @@ export const SessionActivityIndicator = memo(function SessionActivityIndicator({
   const { className, statusDescription, contents } = useActivityPill({
     session, machineReachable, activityDeliveryState, nowMs, focused: false,
     acknowledgedCompletionKey: readCompletionAcknowledgement(sessionKey(session)),
-  });
+  }, "page");
   return <span className={`${className} session-activity-fixed`} role="img" title={statusDescription} aria-label={statusDescription}>
     {contents}
   </span>;
