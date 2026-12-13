@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { loadConfig } from "../src/config.ts";
+import { daemonFetch, daemonFetchBytes } from "../src/upstream.ts";
 import { createEdgeServer } from "../src/server.ts";
 import { closeServers, listenOnLoopback } from "./support.ts";
 
@@ -13,9 +14,7 @@ const OFFLINE_ERROR = "offline (cooling down after a failed probe)";
 
 async function listMachines(testSwitch: string | undefined) {
   const dir = mkdtempSync(join(tmpdir(), "fixture-offline-host-"));
-  const requests: string[] = [];
   const daemon = createServer((req, res) => {
-    requests.push(`${req.method} ${req.url}`);
     res.setHeader("content-type", "application/json");
     res.end(JSON.stringify({ ok: true, data: { sessions: [] } }));
   });
@@ -39,7 +38,7 @@ async function listMachines(testSwitch: string | undefined) {
     assert.equal(res.status, 200);
     return (await res.json()).data.machines as Array<{ name: string; ok: boolean; error?: string }>;
   };
-  return { read, requests, cleanup: async () => { await closeServers(edge, daemon); rmSync(dir, { recursive: true, force: true }); } };
+  return { base, read, cleanup: async () => { await closeServers(edge, daemon); rmSync(dir, { recursive: true, force: true }); } };
 }
 
 test("the test switch adds one always-offline fixture host for the named principal only, through the real status path", async () => {
@@ -51,6 +50,43 @@ test("the test switch adds one always-offline fixture host for the named princip
     assert.equal(tess.find(machine => machine.name === "cedar")?.ok, true, "the real host is untouched");
     assert.deepEqual((await f.read("dana-token")).map(machine => machine.name), ["cedar"], "other principals do not see it");
   } finally { await f.cleanup(); }
+});
+
+test("the fixture host is never contacted, including by the activity stream", async () => {
+  const realFetch = globalThis.fetch;
+  const urls: string[] = [];
+  globalThis.fetch = ((input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    urls.push(String(input instanceof Request ? input.url : input));
+    return realFetch(input, init);
+  }) as typeof fetch;
+  const f = await listMachines("tess");
+  try {
+    await f.read("tess-token");
+    const control = new AbortController();
+    const res = await fetch(`${f.base}/api/activity/events`, { headers: { authorization: "Bearer tess-token" }, signal: control.signal });
+    assert.equal(res.status, 200);
+    await new Promise(resolve => setTimeout(resolve, 300));
+    control.abort();
+    assert.ok(urls.some(url => url.endsWith("/activity/events") && !url.startsWith(f.base)), "the real host stream was opened");
+    assert.deepEqual(urls.filter(url => url.startsWith("http://127.0.0.1:0")), [], "no request reaches the fixture host");
+  } finally { globalThis.fetch = realFetch; await f.cleanup(); }
+});
+
+test("direct daemon requests to the fixture host are refused without a network call", async () => {
+  const realFetch = globalThis.fetch;
+  const urls: string[] = [];
+  globalThis.fetch = ((input: Parameters<typeof fetch>[0]) => { urls.push(String(input)); return Promise.reject(new Error("unexpected network call")); }) as typeof fetch;
+  try {
+    const fixture = loadConfig({
+      AGENT_CONSOLE_MACHINES: JSON.stringify([{ name: "cedar", url: "http://127.0.0.1:1", token: "t" }]),
+      AGENT_CONSOLE_PRINCIPALS: JSON.stringify([{ id: "tess", token: "tess-token", machines: ["cedar"], permissions: [] }]),
+      AGENT_CONSOLE_STATE_DB: "/tmp/fixture-offline-host-direct.sqlite",
+      AGENT_CONSOLE_TEST_OFFLINE_HOST: "tess",
+    }).machines.find(machine => machine.name === FIXTURE_HOST)!;
+    await assert.rejects(daemonFetch(fixture, "/sessions"), /offline/);
+    await assert.rejects(daemonFetchBytes(fixture, "/x"), /offline/);
+    assert.deepEqual(urls, []);
+  } finally { globalThis.fetch = realFetch; }
 });
 
 test("without the test switch there is no fixture host and no offline status", async () => {
