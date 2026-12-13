@@ -5,6 +5,7 @@ import { normalizePromptReceipt, type PromptReceipt } from "@agent-console/share
 import { CLAUDE_COMPACTION_IN_PROGRESS, type SharedOutboxItem } from "@agent-console/shared/shared-outbox";
 import type { MachineConfig, PrincipalConfig } from "./config.ts";
 import { daemonFetch, type DaemonResult } from "./upstream.ts";
+import type { DeliveredSendRefusal } from "./outboxTestRefusal.ts";
 import { OutboxStore, type ExtensionOutboxGrant, type OutboxAttempt, type OutboxTarget } from "./outboxStore.ts";
 
 export function outboxCredentialGeneration(principal: PrincipalConfig, machine: MachineConfig): string {
@@ -75,6 +76,8 @@ export interface OutboxDispatchOptions {
    * scope hook, which keeps the static checks alone.
    */
   readonly extensionScopeActive?: (target: OutboxTarget, grant: ExtensionOutboxGrant, principal: PrincipalConfig) => Promise<boolean>;
+  /** Test-only, operator-configured one-shot conversion of a delivered send into a refusal. */
+  readonly deliveredSendRefusal?: DeliveredSendRefusal;
 }
 
 /** A durable claim is never re-POSTed, even if the process died before POST. */
@@ -229,12 +232,13 @@ export class SharedOutboxDispatcher {
             || !this.#credentialActive(attempt) || !this.#extensionGrantActive(attempt, after.principal)) {
             store.settle(attempt, null); continue;
           }
-          const envelope = result.body as { ok?: unknown; error?: { code?: unknown } } | undefined;
+          const observed = this.#options.deliveredSendRefusal?.convert(result, attempt) ?? result;
+          const envelope = observed.body as { ok?: unknown; error?: { code?: unknown } } | undefined;
           const errorCode = envelope?.error?.code;
-          if (result.status === 409 && errorCode === "request-id-conflict") store.refuse(attempt, "request-id-conflict");
-          else if (result.status === 400 && errorCode === "invalid-json-body") store.refuse(attempt, "keyed-prompt-unsupported");
-          else store.settle(attempt, outboxReceipt(result, attempt, false),
-            result.status === 409 && envelope?.ok === false && errorCode === CLAUDE_COMPACTION_IN_PROGRESS);
+          if (observed.status === 409 && errorCode === "request-id-conflict") store.refuse(attempt, "request-id-conflict");
+          else if (observed.status === 400 && errorCode === "invalid-json-body") store.refuse(attempt, "keyed-prompt-unsupported");
+          else store.settle(attempt, outboxReceipt(observed, attempt, false),
+            observed.status === 409 && envelope?.ok === false && errorCode === CLAUDE_COMPACTION_IN_PROGRESS);
         } catch {
           if (!this.#stopped) store.settle(attempt, null);
         } finally {

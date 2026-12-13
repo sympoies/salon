@@ -1,3 +1,4 @@
+import { isPromptRequestId } from "@agent-console/shared/prompt-receipt";
 import { defaults as remoteImageDefaults, type RemoteImageConfig } from "./remoteImage/service.ts";
 import { parseAllowList } from "./remoteImage/address.ts";
 import { homedir } from "node:os";
@@ -180,6 +181,9 @@ export interface EdgeConfig {
   // Operator opt-in (AGENT_CONSOLE_RESUME_MOVE) for the resume-move start relay
   // routes under /api/coordination/resume-move/v1. Off unless set.
   readonly resumeMove?: boolean;
+  // Test-only (AGENT_CONSOLE_TEST_REFUSE_DELIVERED_SEND), off unless set: report the first
+  // delivered send to this exact session as refused. Never reachable over HTTP.
+  readonly testRefuseDeliveredSend?: { readonly machine: string; readonly session_id: string } | null;
   readonly crossOwnerMessaging?: readonly CrossOwnerMessagingRule[];
   readonly crossOwnerSessionAccess?: readonly CrossOwnerSessionAccessRule[];
   readonly consoleStartServices?: readonly ConsoleStartServiceConfig[];
@@ -260,6 +264,17 @@ export function parseCrossOwnerMessaging(raw: string | undefined, principals: re
     return { from: v.from, to: v.to, recipients,
       ...("senders" in v ? { senders: selectors(v.senders) } : {}) };
   });
+}
+
+export function parseTestRefuseDeliveredSend(raw: string | undefined, machines: readonly MachineConfig[]): { machine: string; session_id: string } | null {
+  if (!raw?.trim()) return null;
+  const invalid = (): never => { throw new Error("AGENT_CONSOLE_TEST_REFUSE_DELIVERED_SEND must be a JSON object with exactly a configured machine and a session_id"); };
+  let value: unknown;
+  try { value = JSON.parse(raw); } catch { return invalid(); }
+  if (!value || typeof value !== "object" || Array.isArray(value)) return invalid();
+  const v = value as Record<string, unknown>;
+  if (Object.keys(v).length !== 2 || typeof v.machine !== "string" || !machines.some(m => m.name === v.machine) || !isPromptRequestId(v.session_id)) return invalid();
+  return { machine: v.machine, session_id: v.session_id };
 }
 
 export function parseCrossOwnerSessionAccess(
@@ -780,6 +795,7 @@ export function loadConfig(env: Env, options: LoadConfigOptions = {}): EdgeConfi
     machines,
     coordinationRelays,
     resumeMove: truthy(env.AGENT_CONSOLE_RESUME_MOVE),
+    testRefuseDeliveredSend: parseTestRefuseDeliveredSend(env.AGENT_CONSOLE_TEST_REFUSE_DELIVERED_SEND, machines),
     attestedCreateEnabled: truthy(env.AGENT_CONSOLE_ATTESTED_CREATE),
     ...attestedCreate,
     ...parseSuccessionStop(env, [...machines.map(machine => machine.token), ...coordinationRelays.flatMap(relay => [relay.token, relay.ingress_token]),

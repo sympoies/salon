@@ -1975,6 +1975,33 @@ for (const mismatch of ["request_id", "session_id", "session_incarnation", "outb
   });
 }
 
+// Guard, not a red test: pins that a refused row is reconciled only through the authoritative
+// prompt_request binding, so a test-injected refusal after real delivery never offers Retry or Discard.
+test("a refused reply bound by prompt_request shows one delivered bubble with no Retry or Discard", async () => {
+  const factory = new IDBFactory(); let h = await fixture(factory, false);
+  try {
+    const id = crypto.randomUUID(), requestId = crypto.randomUUID();
+    const item: SharedOutboxItem = { id, text: "Delivered then refused", state: "refused", revision: 3, session_incarnation: "inc-1",
+      created_at: 1, updated_at: 2, request_id: requestId, edit_hold: null, error_code: "test-refused-after-delivery",
+      receipt: { request_id: requestId, session_id: session.id, session_incarnation: "inc-1", outcome: "refused", code: "test-refused-after-delivery" } };
+    await h.ownServer({ revision: 3, compose_holds: [], items: [item] }); await h.client.sync(h.target);
+    await h.showReplies(session, []);
+    const labels = () => [...h.container.querySelectorAll("button")].map(button => button.textContent);
+    assert.ok(labels().includes("Retry") && labels().includes("Discard"), "before History catches up the refusal is actionable");
+    // The turn is far outside the proof window: only the authoritative binding can prove delivery.
+    const turn = { id: "delivered-turn", role: "user" as const, text: "Provider projected text", timestamp: new Date(60 * 60_000).toISOString(),
+      prompt_request: { request_id: requestId, session_id: session.id, session_incarnation: "inc-1", outbox_intent_id: id } };
+    await h.showReplies(session, [turn]);
+    assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 0);
+    assert.ok(!labels().includes("Retry") && !labels().includes("Discard"));
+    assert.equal(h.patches.length, 0, "no refused action reached the server");
+    assert.equal(h.admissions.length, 0, "nothing was submitted again");
+    await h.close(); h = await fixture(factory, false); h.online(false); await h.client.ready; await h.showReplies(session, []);
+    assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 0, "the proof survives remount");
+    assert.ok(!labels().includes("Retry") && !labels().includes("Discard"));
+  } finally { await h.close(); }
+});
+
 test("#452 history association clears a still-local admission without consuming a distinct identical reply", async () => {
   const factory = new IDBFactory(); let h = await fixture(factory, false);
   try {

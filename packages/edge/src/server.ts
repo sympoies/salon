@@ -14,6 +14,7 @@ import {isPromptRequestId,isPromptIncarnation,type PromptRequestBinding} from "@
 import {forwardPromptReceipt} from "./promptReceipts.ts";
 import { SHARED_OUTBOX_MAX_ITEMS, SHARED_OUTBOX_MAX_TEXT_BYTES, normalizeOutboxAdmission, normalizeOutboxTransfer, normalizeQueueOutboxAction, normalizeRefusedOutboxAction, normalizeSubmittedOutboxAction } from "@agent-console/shared/shared-outbox";
 import { OutboxError, OutboxStore, type ExtensionOutboxGrant, type OutboxTarget } from "./outboxStore.ts";
+import { DeliveredSendRefusal } from "./outboxTestRefusal.ts";
 import { outboxCredentialGeneration, SharedOutboxDispatcher } from "./sharedOutbox.ts";
 import { TestCredentialStore, testCredentialHash } from "./testCredentials.ts";
 import { normalizeEmergencyShell } from "@agent-console/shared/shell";
@@ -560,6 +561,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     deviceActive: (id, principal) => deviceCredentials.activeDevice(id, principal),
     extensionGrantActive,
     extensionScopeActive: (target, grant, principal) => submissionScopeActive(target, grant, principal.id),
+    deliveredSendRefusal: config.testRefuseDeliveredSend ? new DeliveredSendRefusal(config.testRefuseDeliveredSend) : undefined,
   }) : null;
   const stopSuccessionStopReconciler = config.successionStopEnabled && outboxStore
     ? startSuccessionStopReconciler(config, outboxStore, options.successionStopReconcileIntervalMs ?? 60_000) : undefined;
