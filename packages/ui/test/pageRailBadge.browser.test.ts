@@ -125,3 +125,21 @@ test("the page menu is as wide as its widest page group and separates neighbouri
   assert.equal(few.second, "1px", "a divider sits between neighbouring sessions");
   assert.notEqual(few.secondColor, "rgba(0, 0, 0, 0)", "the divider is visible");
 });
+
+test("a hidden repo badge returns when the rail widens or the title shortens", { timeout: 30_000 }, async t => {
+  const render = await open(t);
+  const page = await render("rail", 300, [{ title: "Short", repo: "widget", role: "coordinator" }]);
+  const settle = () => page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+  const shown = () => page.evaluate<boolean>(`(() => { const badge = document.querySelector('.repo-badge'); return getComputedStyle(badge).display !== 'none' && badge.getBoundingClientRect().width > 0; })()`);
+  const widthTo = async (px: number) => { await page.evaluate(`document.querySelector('.session-page-rail').style.width = '${px}px'`); await settle(); };
+  const titleTo = async (text: string) => { await page.evaluate(`document.querySelector('.session-page-index-title').textContent = ${JSON.stringify(text)}`); await settle(); };
+  assert.equal(await shown(), true, "shown with room");
+  await widthTo(200);
+  assert.equal(await shown(), false, "hidden when the rail narrows");
+  await widthTo(300);
+  assert.equal(await shown(), true, "returns when the rail widens");
+  await titleTo("A very long session title that takes the whole row for itself and more");
+  assert.equal(await shown(), false, "hidden when a long title takes the room");
+  await titleTo("Short");
+  assert.equal(await shown(), true, "returns when the title shortens");
+});
