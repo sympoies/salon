@@ -540,6 +540,7 @@ export function SessionSlot({
   );
   // A session this viewer may only read: every write and control action stays hidden.
   const readOnly = s ? isReadOnlySession(s) : false;
+  const offerTerminal = showPhoneConversation || (conversationTile && !readOnly);
   const resumeAvailable = s && !readOnly ? isSessionResumeAvailable(s) : false;
   // The conversation view recovers a stopped session through the same resume (#921).
   const conversationRecovery = s ? { onRecover: () => void onResume(s), pending: resumingKey === sessionKey(s) || repairingSessions } : undefined;
@@ -659,9 +660,8 @@ export function SessionSlot({
           accountPendingKey={accountPendingKey} currentKey={slot} open={open}
           onOpenChange={(next) => setOpenSlotMenuKey(next ? slotMenuKey : null)}
           beginTitleEdit={beginTitleEdit} onAccount={onAccount}
-          onConversation={showPhoneConversation ? undefined : onConversation}
-          onTerminal={showPhoneConversation || !viewport.mobile ? onTerminal : undefined}
-          currentDisplay={viewport.mobile ? undefined : sessionListDisplay}
+          onConversation={offerTerminal ? undefined : onConversation}
+          onTerminal={offerTerminal ? onTerminal : undefined}
           // A session's menu navigates in the shared sort order and never
           // reassigns a slot or the ranking; Move here is the explicit swap
           // (#870).

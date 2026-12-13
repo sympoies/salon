@@ -180,22 +180,25 @@ test("choosing Conversation closes the menu and passes that session to the callb
   }
 });
 
-test("a desktop tile menu marks the current display as the checked radio item and phone keeps plain items", async () => {
-  const SessionSlot = await loadSessionSlot();
-  const session = makeSession();
-  const items = (html: string) => [...html.matchAll(/<button[^>]*role="(menuitemradio|menuitem)"[^>]*>(?:(?!<\/button>).)*?<span class="slot-menu-label">(Conversation|Terminal)<\/span>/g)]
+const displayItems = (html: string) => [...html.matchAll(/<button[^>]*role="(menuitemradio|menuitem)"[^>]*>(?:(?!<\/button>).)*?<span class="slot-menu-label">(Conversation|Terminal)<\/span>/g)]
     .map((match) => [match[2], match[1], /aria-checked="(true|false)"/.exec(match[0])?.[1] ?? null]);
-  for (const [display, expected] of [
-    ["terminal", [["Conversation", "menuitemradio", "false"], ["Terminal", "menuitemradio", "true"]]],
-    ["conversation", [["Conversation", "menuitemradio", "true"], ["Terminal", "menuitemradio", "false"]]],
-  ] as const) {
+
+for (const [display, other] of [["terminal", "Conversation"], ["conversation", "Terminal"]] as const) {
+  test(`a desktop tile menu in ${display} offers only ${other} as a plain action`, async () => {
+    const SessionSlot = await loadSessionSlot();
+    const session = makeSession();
     const props = makeSessionSlotProps({ session, options: [session], openSlotMenuKey: "slot-0", onConversation: () => {}, onTerminal: () => {} });
     const html = renderComponent(SessionSlot, { ...props, view: { ...props.view, sessionListDisplay: display } });
-    assert.deepEqual(items(html), expected);
-  }
+    assert.deepEqual(displayItems(html), [[other, "menuitem", null]]);
+  });
+}
+
+test("the phone title menu keeps a plain Conversation action", async () => {
+  const SessionSlot = await loadSessionSlot();
+  const session = makeSession();
   const phone = makeSessionSlotProps({ session, options: [session], openSlotMenuKey: "slot-0", viewport: { mobile: true }, onConversation: () => {} });
   const phoneHtml = renderComponent(SessionSlot, phone);
-  assert.deepEqual(items(phoneHtml), [["Conversation", "menuitem", null]]);
+  assert.deepEqual(displayItems(phoneHtml), [["Conversation", "menuitem", null]]);
   assert.doesNotMatch(phoneHtml, /aria-checked/);
 });
 
