@@ -34,6 +34,7 @@ function observeRepoBadge(row: HTMLSpanElement | null) {
   const context = badgeMeasureContext ??= document.createElement("canvas").getContext("2d");
   if (!context) return;
   const observer = new ResizeObserver(([entry]) => {
+    if (!entry) return;
     context.font = window.getComputedStyle(badge).font;
     const label = Array.from(badge.textContent ?? "");
     const minimum = label.length > 4 ? label.slice(0, 4).join("") + "…" : label.join("");
