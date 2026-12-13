@@ -58,3 +58,22 @@ export function SessionNotice(props: Parameters<typeof NoticeContent>[0]) {
     <NoticeContent {...props} />
   </MessageMarkdownBoundary>;
 }
+
+/** A classified notice without an envelope header, such as the post-clear resume card: collapsed to its first line, full text on expand and on copy. */
+export function PlainNotice({ text, time }: { readonly text: string; readonly time: ReactNode }) {
+  const [expanded, setExpanded] = useState(false);
+  const body = text.replace(/^(?:[ \t]*\r?\n)+/, "");
+  const firstLine = body.split(/\r?\n/, 1)[0] ?? "";
+  const multiline = body.slice(firstLine.length).trim().length > 0;
+  return <MessageMarkdownBoundary text={text}>
+    <div className="session-notice" onCopy={event => { event.clipboardData.setData("text/plain", text); event.preventDefault(); }}>
+      <div className="session-notice-preview">
+        <span className="session-notice-label">System notice</span>
+        {time}
+        <div className="session-notice-first-line"><MessageMarkdown text={firstLine} /></div>
+        {multiline && <button type="button" className="session-notice-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? "Show less" : "Show more"}</button>}
+      </div>
+      {expanded && <div className="session-notice-body"><MessageMarkdown text={text} /></div>}
+    </div>
+  </MessageMarkdownBoundary>;
+}
