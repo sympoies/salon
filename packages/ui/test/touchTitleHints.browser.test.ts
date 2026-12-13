@@ -74,8 +74,8 @@ const fixture = `
       sessionIncarnation:'sample-launch',onExit:noop}),
     layout:h('div',{className:'workspace-head',style:{display:'flex',justifyContent:'flex-end'}},h('div',{className:'dash-create-actions'},
       h(LayoutPicker,{auto:true,mode:1,displayedMode:2,onToggleAuto:noop,onSelect:noop}))),
-    'model-desktop':h('div',{style:{position:'fixed',bottom:10,right:10,width:180,overflow:'hidden'}},h(SessionModelBadge,{session:makeSession({model:'example-model',reasoning_effort:'high',context_usage:{used_tokens:500,window_tokens:1000,source:'codex-rollout',observed_at:'2026-01-01T00:00:00Z'}})})),
-    model:h('div',{style:{position:'fixed',bottom:10,right:10,width:180,overflow:'hidden'}},h(SessionModelBadge,{session:makeSession({model:'example-model',reasoning_effort:'high',context_usage:{used_tokens:500,window_tokens:1000,source:'codex-rollout',observed_at:'2026-01-01T00:00:00Z'}})})),
+    'model-desktop':h('div',{style:{position:'fixed',bottom:10,right:10,width:180,overflow:'hidden'}},h(SessionModelBadge,{session:makeSession({model:'example-' + 'model'.repeat(18),reasoning_effort:'high',context_usage:{used_tokens:500,window_tokens:1000,source:'codex-rollout',observed_at:'2026-01-01T00:00:00Z'}})})),
+    model:h('div',{style:{position:'fixed',bottom:10,right:10,width:180,overflow:'hidden'}},h(SessionModelBadge,{session:makeSession({model:'example-' + 'model'.repeat(18),reasoning_effort:'high',context_usage:{used_tokens:500,window_tokens:1000,source:'codex-rollout',observed_at:'2026-01-01T00:00:00Z'}})})),
     activity:h(SessionActivityPopover,{session:makeSession({model:${JSON.stringify(model)},reasoning_effort:'high',
       context_usage:{used_tokens:12345,window_tokens:200000,source:'codex-rollout',observed_at:'2026-01-01T12:00:00Z'}}),machineReachable:true,focused:false,nowMs:0}),
   };
@@ -156,6 +156,22 @@ test("full details are readable on a touch-width viewport", async t => {
     return fits(node.getBoundingClientRect()) && (!panel || fits(panel.getBoundingClientRect()))
       && node.scrollWidth <= node.clientWidth + 1 && getComputedStyle(node).whiteSpace !== "nowrap";
   })()`);
+  const assertModelFont = async () => {
+    const sizes = await page.evaluate<{ model: string; compact: string; body: string }>(`(() => {
+      const probe = document.createElement("span");
+      probe.style.fontSize = "var(--text-xs)";
+      document.body.append(probe);
+      const compact = getComputedStyle(probe).fontSize;
+      probe.remove();
+      return {
+        model: getComputedStyle(document.querySelector(".session-model-popover")).fontSize,
+        compact,
+        body: getComputedStyle(document.body).fontSize,
+      };
+    })()`);
+    assert.equal(sizes.model, sizes.compact);
+    assert.ok(parseFloat(sizes.model) < parseFloat(sizes.body));
+  };
   for (const theme of ["paper", "dark"]) {
     const run = (view: string, check: () => Promise<void>) => t.test(`${theme} ${view}`, async () => {
       const file = join(dir, `${theme}-${view}.html`);
@@ -271,6 +287,7 @@ test("full details are readable on a touch-width viewport", async t => {
       await tap(".session-model-badge");
       await wait(".session-model-popover");
       await save(theme, "model");
+      await assertModelFont();
       assert.equal(await readable(".session-model-popover", "500 / 1,000 tokens"), true, "details escape the clipped header and fit the viewport");
       assert.equal(await page.evaluate("document.querySelector('.session-model-badge').hasAttribute('title')"), false);
       assert.notEqual(await page.evaluate("getComputedStyle(document.querySelector('.session-model-badge')).cursor"), "pointer");
@@ -283,6 +300,7 @@ test("full details are readable on a touch-width viewport", async t => {
       await wait(".session-model-badge");
       await page.evaluate(`document.querySelector('.session-model-badge').dispatchEvent(new PointerEvent('pointerover',{bubbles:true,pointerType:'mouse'}))`);
       await page.evaluate("new Promise(resolve => setTimeout(resolve, 300))");
+      await assertModelFont();
       assert.equal(await readable(".session-model-popover", "500 / 1,000 tokens"), true, "hover details fit despite clipped header");
       await save(theme, "model-desktop");
       await page.pressEscape();
