@@ -62,16 +62,14 @@ function matchWorkRefsInTitle(title: string | null | undefined, work: SessionWor
   for (const ref of refs) distinct.set(refKey(ref), ref);
   const matches: WorkRefTitleMatch[] = [];
   const linkedKeys = new Set<string>();
-  const covered: [number, number][] = [];
   for (const ref of distinct.values()) {
-    const pattern = new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(`${ref.repository}#${ref.number}`)}(?![A-Za-z0-9_])`);
+    const pattern = new RegExp(`(?<![A-Za-z0-9_./-])${escapeRegExp(`${ref.repository}#${ref.number}`)}(?![A-Za-z0-9_])`);
     const found = pattern.exec(title);
     if (!found) continue;
     const start = found.index;
     const end = start + found[0].length;
     linkedKeys.add(refKey(ref));
     matches.push({ ref, start, end });
-    covered.push([start, end]);
   }
   const numbers = new Map<number, number>();
   for (const ref of distinct.values()) numbers.set(ref.number, (numbers.get(ref.number) ?? 0) + 1);
@@ -83,7 +81,6 @@ function matchWorkRefsInTitle(title: string | null | undefined, work: SessionWor
     while ((found = pattern.exec(title)) !== null) {
       const start = found.index;
       const end = start + found[0].length;
-      if (covered.some(([coveredStart, coveredEnd]) => start < coveredEnd && coveredStart < end)) continue;
       if (!bareOccurrenceIsLinkable(title, start, ref)) continue;
       linkedKeys.add(key);
       matches.push({ ref, start, end });

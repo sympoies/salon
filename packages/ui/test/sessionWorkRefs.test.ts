@@ -136,6 +136,23 @@ test("a qualified reference does not match inside a longer repository name", asy
   assert.equal(renderToStaticMarkup(createElement(SessionWorkRefs, { title, work })), "", "both references are linked, so neither chip is shown");
 });
 
+test("a qualified reference does not match a repository whose name ends with it", async () => {
+  const { workRefTitleNodes, SessionWorkRefs } = await ssr.loadModule<typeof import("../src/SessionWorkRefs.tsx")>("/src/SessionWorkRefs.tsx");
+  const work: WorkFixture = { program: null, issues: [{ provider: "github", repository: "org/repo", number: 7 }], inherited: false };
+  assert.equal(workRefTitleNodes("my-org/repo#7 triage", work), null, "a hyphenated owner ending in the repository is a different repository");
+  assert.equal(workRefTitleNodes("x.org/repo#7 triage", work), null, "a dotted owner ending in the repository is a different repository");
+  const chips = renderToStaticMarkup(createElement(SessionWorkRefs, { title: "my-org/repo#7 triage", work }));
+  assert.match(chips, /repo#7/, "the unlinked reference keeps its chip");
+});
+
+test("a qualified reference with a longer number does not match a shorter reference", async () => {
+  const { workRefTitleNodes, SessionWorkRefs } = await ssr.loadModule<typeof import("../src/SessionWorkRefs.tsx")>("/src/SessionWorkRefs.tsx");
+  const work: WorkFixture = { program: null, issues: [ref(7)], inherited: false };
+  assert.equal(workRefTitleNodes("example/project#70 done", work), null, "a longer number is not a match for the shorter reference");
+  const chips = renderToStaticMarkup(createElement(SessionWorkRefs, { title: "example/project#70 done", work }));
+  assert.match(chips, /project#7/, "the unlinked reference keeps its chip");
+});
+
 test("a program reference carried by the title is deduplicated from the chips", async () => {
   const { workRefTitleNodes, SessionWorkRefs } = await ssr.loadModule<typeof import("../src/SessionWorkRefs.tsx")>("/src/SessionWorkRefs.tsx");
   const work = { program: ref(5), issues: [] as ReturnType<typeof ref>[], inherited: false };
