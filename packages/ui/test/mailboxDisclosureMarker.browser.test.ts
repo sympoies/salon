@@ -22,8 +22,9 @@ const script = `
 for (const theme of ["dark", "paper"]) for (const width of [384, 1500]) {
   test(`${theme} at ${width}px: the Mailbox row marker changes direction with the open state`, { skip: !hasHeadlessChrome() }, () => {
     const m = measureUiMarkup<Measurement>(markup, width, `document.documentElement.dataset.theme='${theme}';${script}`);
-    assert.match(m.collapsed.shape, /^url\(/, "the collapsed row draws a triangle");
-    assert.notEqual(m.collapsed.shape, m.expanded.shape, "the expanded shape points the other way");
+    // The collapsed mask is a right-pointing triangle (apex on the right edge); the expanded one points down (apex on the bottom edge).
+    assert.match(decodeURIComponent(m.collapsed.shape), /viewBox='0 0 9 12'.*d='M0 0 9 6 0 12Z'/, "the collapsed row points right");
+    assert.match(decodeURIComponent(m.expanded.shape), /viewBox='0 0 12 9'.*d='M0 0H12L6 9Z'/, "the expanded row points down");
     assert.deepEqual(m.collapsed, { shape: m.collapsed.shape, open: false });
     assert.deepEqual(m.expanded, { shape: m.expanded.shape, open: true }, "a row that starts expanded shows the down marker");
     assert.deepEqual(m.toggled, m.expanded, "the marker follows activation");
