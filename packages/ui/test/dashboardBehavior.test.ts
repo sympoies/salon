@@ -6354,6 +6354,40 @@ test("Dashboard repair uses the machine selected when its delayed preview resolv
   assert.deepEqual(resumed, ["host-b/repair-b"]);
 });
 
+test("Dashboard repair skips the sessions a read-only viewer cannot write", async () => {
+  const mounted = installDom();
+  Object.defineProperty(mounted.window, "innerWidth", { configurable: true, value: 1200 });
+  cleanupStack.push(mounted.cleanup);
+  const ssr = createUiSsrHarness([dashboardApiMockPlugin(), terminalPaneMockPlugin()]);
+  cleanupStack.push(ssr.close);
+  const sessions = [
+    makeSession({ id: "mine", machine: "host-a", status: "stopped", resumable: true }),
+    makeSession({ id: "theirs-stopped", machine: "host-a", status: "stopped", resumable: true, read_only: true }),
+    makeSession({ id: "theirs-running", machine: "host-a", status: "running", read_only: true }),
+  ];
+  const resumed: string[] = [];
+  globalThis.__agentConsoleDashboardBehaviorApiMock = {
+    listSessions: async () => ({ ok: true, sessions, machines: [{ name: "host-a", ok: true }] }),
+    resumeSession: async (machine, id) => { resumed.push(`${machine}/${id}`); return { ok: true }; },
+  };
+  const { Dashboard } = await ssr.loadModule<typeof import("../src/Dashboard.tsx")>("/src/Dashboard.tsx");
+  await act(async () => {
+    mounted.root.render(createElement(Dashboard, {
+      active: true, machines: ["host-a"], enabledMachines: ["host-a"], machineColors: {},
+      onDebug: () => {}, onUsage: () => {}, onSettings: () => {},
+    }));
+    await flushPromises();
+  });
+  await openRepairConfirmation(mounted);
+  const confirmation = mounted.container.querySelector<HTMLElement>('[role="dialog"][aria-labelledby="repair-session-title"]');
+  assert.ok(confirmation);
+  const text = confirmation.textContent ?? "";
+  assert.match(text, /Check 1 session matching/, "repair checks only the sessions the viewer can write");
+  assert.match(text, /Resume 1 stopped session and reconnect 0 running terminals/);
+  await confirmSessionRepair(mounted);
+  assert.deepEqual(resumed, ["host-a/mine"], "bulk Repair skips sessions the caller cannot write");
+});
+
 test("Dashboard mounts actionable Repair All failures and auto-dismisses successful summaries", async () => {
   const mounted = installDom();
   cleanupStack.push(mounted.cleanup);

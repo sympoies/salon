@@ -72,6 +72,18 @@ for (const view of ["terminal", "conversation"] as const) {
   });
 }
 
+test("a read-only quarantined session offers no Re-verify and names the read-only cause", async () => {
+  const seen: Session[] = [];
+  const h = await mount(() => claude({ read_only: true }), async s => { seen.push(s); return null; }, "terminal");
+  try {
+    assert.match(h.notice(), /authentication quarantine/i);
+    assert.equal([...h.container.querySelectorAll("button")].filter(button => button.textContent === "Re-verify").length, 0,
+      "the edge refuses a re-verify on a session the viewer does not own");
+    assert.match(h.notice(), /Read-only/, "the reader learns why the action is missing");
+    assert.equal(seen.length, 0);
+  } finally { await h.close(); }
+});
+
 test("a refused Re-verify shows the edge's safe text and keeps the action", async () => {
   const h = await mount(() => claude(), async () => "the account credentials have not been republished yet; the authentication quarantine was left unchanged", "terminal");
   try {

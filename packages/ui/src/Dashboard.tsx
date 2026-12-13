@@ -179,7 +179,7 @@ import { useLayoutSync } from "./useLayoutSync.ts";
 import { useSlotDrag } from "./useSlotDrag.ts";
 import { CloseIcon, PlusIcon, StarIcon, TrashIcon } from "./icons.tsx";
 import { MachineFilter } from "./MachineFilter.tsx";
-import { isReadOnlySession } from "./readOnlySession.ts";
+import { isReadOnlySession, READ_ONLY_HINT } from "./readOnlySession.ts";
 import { HeaderMenu } from "./HeaderMenu.tsx";
 import { HistoryPanel } from "./HistoryPanel.tsx";
 import { useConversationOutboxDelivery } from "./conversationOutbox.ts";
@@ -2116,8 +2116,11 @@ export function Dashboard({
         filters,
         createSessionRole?.(res.sessions.map(session => ({ ...session, session_id: session.id, created_at: session.created_at ?? "", provider: session.agent })), res.ext) ?? roleOf,
       );
+      // The edge refuses writes on sessions the viewer only reads, so bulk Repair
+      // checks, resumes and reconnects only the sessions the caller can write.
       const repairVisible = sortByDefaultSessionOrder(
-        selectedMachine === ALL ? repairRecords : repairRecords.filter(s => s.machine === selectedMachine), machines,
+        (selectedMachine === ALL ? repairRecords : repairRecords.filter(s => s.machine === selectedMachine))
+          .filter(session => !isReadOnlySession(session)), machines,
       );
       // Only this device can tell its stuck Sent replies from delivered ones; the server retire syncs to every device (#994).
       // A session reads its transcript only when it has a candidate reply.
@@ -2495,9 +2498,13 @@ export function Dashboard({
     if (!session) {
       return;
     }
+    if (isReadOnlySession(session)) {
+      showShortcutFeedback({ key, text: READ_ONLY_HINT });
+      return;
+    }
     closeOpenSlotMenus();
     beginTitleEdit(session);
-  }, [beginTitleEdit, closeOpenSlotMenus, sessionShortcutTarget, sessionsByKey]);
+  }, [beginTitleEdit, closeOpenSlotMenus, sessionShortcutTarget, sessionsByKey, showShortcutFeedback]);
 
   const reconnectFocusedSession = useCallback(() => {
     const key = sessionShortcutTarget();
@@ -2516,8 +2523,12 @@ export function Dashboard({
     if (!session) {
       return;
     }
+    if (isReadOnlySession(session)) {
+      showShortcutFeedback({ key, text: READ_ONLY_HINT });
+      return;
+    }
     beginCloseSessionConfirm(session);
-  }, [beginCloseSessionConfirm, sessionShortcutTarget, sessionsByKey]);
+  }, [beginCloseSessionConfirm, sessionShortcutTarget, sessionsByKey, showShortcutFeedback]);
 
   const openSessionByShortcutIndex = useCallback((index: number) => {
     const key = shortcutSessionKeys[index];
@@ -2584,6 +2595,10 @@ export function Dashboard({
     const key = sessionShortcutTarget();
     const session = key ? sessionsByKey.get(key) : undefined;
     if (!key || !session?.session_incarnation) return;
+    if (isReadOnlySession(session)) {
+      showShortcutFeedback({ key, text: READ_ONLY_HINT });
+      return;
+    }
     nextVoiceOpenRequestTokenRef.current += 1;
     setVoiceOpenRequest({
       key,
@@ -2594,12 +2609,16 @@ export function Dashboard({
       title: session.title?.trim() || `${session.agent} session`,
       token: nextVoiceOpenRequestTokenRef.current,
     });
-  }, [sessionShortcutTarget, sessionsByKey]);
+  }, [sessionShortcutTarget, sessionsByKey, showShortcutFeedback]);
 
   // Same target rule as the voice prompt: the pane the user is looking at.
   const toggleFocusedConversation = useCallback(() => {
     if (viewport.mobile && phoneConversationMode && focusedKey !== null) {
       const session = sessionsByKey.get(focusedKey);
+      if (session && isReadOnlySession(session)) {
+        showShortcutFeedback({ key: focusedKey, text: READ_ONLY_HINT });
+        return;
+      }
       if (session) openPhoneTerminal(session);
       return;
     }
@@ -2609,7 +2628,7 @@ export function Dashboard({
     if (isReadOnlySession(session)) return;
     if (tileDisplay(session, key === focusedKey) === "conversation") chooseTileTerminal(session);
     else if (historyMachineNames.has(session.machine)) chooseTileConversation(session);
-  }, [chooseTileConversation, chooseTileTerminal, focusedKey, historyMachineNames, openPhoneTerminal, phoneConversationMode, sessionShortcutTarget, sessionsByKey, tileDisplay, viewport.mobile]);
+  }, [chooseTileConversation, chooseTileTerminal, focusedKey, historyMachineNames, openPhoneTerminal, phoneConversationMode, sessionShortcutTarget, sessionsByKey, showShortcutFeedback, tileDisplay, viewport.mobile]);
 
   // In the overview, walk only the rendered page and keep the grid open.
   // Fullscreen navigation keeps the complete shortcut ordering.

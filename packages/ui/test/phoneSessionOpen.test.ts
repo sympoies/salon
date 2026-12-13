@@ -7,10 +7,12 @@ import type { Plugin } from "vite";
 import { createUiSsrHarness } from "./support/ssr.ts";
 import { assertNoElement } from "./support/domAssert.ts";
 import { makeSession } from "./support/fixtures.ts";
+import { READ_ONLY_HINT } from "../src/readOnlySession.ts";
 
 declare global {
   var __phoneHistoryAvailable: boolean | undefined;
   var __phoneHistoryMessageError: boolean | undefined;
+  var __phoneReadOnly: boolean | undefined;
 }
 
 const boundary: Plugin = {
@@ -27,7 +29,8 @@ const boundary: Plugin = {
     for (const name of ["listSessions", "listHistorySessions", "listHistoryMessages", "usage", "fetchLayoutOrder", "listAccounts"])
       code = code.replace(`export async function ${name}(`, `export async function original${name}(`);
     return code + `
-      export const listSessions = async () => ({ok:true,sessions:[${JSON.stringify(makeSession({id:"phone",machine:"fixture",title:"Phone work",provider_resume:{provider:"codex",session_id:"thread"}}))}],machines:[{name:"fixture",ok:true,capabilities:{history:globalThis.__phoneHistoryAvailable !== false}}]});
+      const phoneSession = ${JSON.stringify(makeSession({id:"phone",machine:"fixture",title:"Phone work",provider_resume:{provider:"codex",session_id:"thread"}}))};
+      export const listSessions = async () => ({ok:true,sessions:[globalThis.__phoneReadOnly === true ? { ...phoneSession, read_only: true } : phoneSession],machines:[{name:"fixture",ok:true,capabilities:{history:globalThis.__phoneHistoryAvailable !== false}}]});
       export const listHistorySessions = async () => ({ok:true,truncated:false,latestMessagePaging:true,sessions:[{id:"history",machine:"fixture",provider:"codex",provider_session_id:"thread",title:"Phone work",cwd:"/workspace",created_at:"2026-10-15T00:00:00Z",updated_at:"2026-10-15T00:00:00Z",resumable:true}]});
       export const listHistoryMessages = async () => {
         if (globalThis.__phoneHistoryMessageError) throw new Error("Temporary message fetch failure; retry available");
@@ -40,9 +43,11 @@ const boundary: Plugin = {
   },
 };
 
-async function harness(width = 412) {
+async function harness(width = 412, options: { readonly tauri?: boolean } = {}) {
   const window = new Window({url:"http://localhost"});
   Object.defineProperty(window,"innerWidth",{configurable:true,value:width});
+  // The macOS app shell is what enables the ⌘ shortcuts the toggle tests drive.
+  if (options.tauri) Object.defineProperty(window,"__TAURI__",{value:{},configurable:true});
   const names = ["window","document","Element","HTMLElement","HTMLInputElement","HTMLTextAreaElement","HTMLSelectElement","Event","MouseEvent","KeyboardEvent","localStorage","IS_REACT_ACT_ENVIRONMENT"] as const;
   const previous = Object.fromEntries(names.map(name => [name, globalThis[name]]));
   Object.assign(globalThis,{window,document:window.document,Element:window.Element,HTMLElement:window.HTMLElement,HTMLInputElement:window.HTMLInputElement,HTMLTextAreaElement:window.HTMLTextAreaElement,HTMLSelectElement:window.HTMLSelectElement,Event:window.Event,MouseEvent:window.MouseEvent,KeyboardEvent:window.KeyboardEvent,localStorage:window.localStorage,IS_REACT_ACT_ENVIRONMENT:true});
@@ -72,6 +77,42 @@ test("phone opens conversation by default with composer, then switches to termin
     const conversation=h.container.querySelector<HTMLButtonElement>('[aria-label="Switch to conversation"]');assert.ok(conversation);
     await act(async()=>conversation.click());
     await waitFor(()=>h.container.querySelector(".phone-conversation-pane")!==null);
+  } finally {await h.close();}
+});
+
+async function openPhoneConversation(h: Awaited<ReturnType<typeof harness>>) {
+  const {Dashboard}=await h.ssr.loadModule<typeof import("../src/Dashboard.tsx")>("/src/Dashboard.tsx");
+  await act(async()=>h.root.render(createElement(Dashboard,{active:true,machines:["fixture"],enabledMachines:["fixture"],machineColors:{},defaultAutoResume:false,terminalRenderMode:"realtime",terminalSelectedPaneRealtime:true,onDebug(){},onUsage(){},onSettings(){}})));
+  await waitFor(()=>h.container.querySelector('[aria-label="Open Phone work"]')!==null);
+  await act(async()=>h.container.querySelector<HTMLButtonElement>('[aria-label="Open Phone work"]')!.click());
+  await waitFor(()=>h.container.querySelector(".phone-conversation-pane")!==null);
+}
+
+const pressConversationToggle = async (h: Awaited<ReturnType<typeof harness>>) => {
+  await act(async()=>{h.window.dispatchEvent(new h.window.KeyboardEvent("keydown",{key:"y",metaKey:true,bubbles:true,cancelable:true}));});
+};
+
+test("the phone conversation-to-terminal shortcut ignores a read-only session and says why", async()=>{
+  const h=await harness(412,{tauri:true});
+  try {
+    globalThis.__phoneReadOnly=true;
+    await openPhoneConversation(h);
+    await pressConversationToggle(h);
+    // Let any state update settle before asserting what must stay closed.
+    await act(async()=>{await new Promise(resolve=>setTimeout(resolve,20));});
+    assertNoElement(h.container,".terminal-pane","the phone terminal must not open for a session the viewer does not own");
+    assert.ok(h.container.querySelector(".phone-conversation-pane"),"the conversation stays open");
+    await waitFor(()=>Boolean(h.container.querySelector(".connection-notice.is-transient")?.textContent?.includes(READ_ONLY_HINT)));
+  } finally {delete globalThis.__phoneReadOnly;await h.close();}
+});
+
+test("the phone conversation-to-terminal shortcut opens the terminal of a writable session", async()=>{
+  const h=await harness(412,{tauri:true});
+  try {
+    await openPhoneConversation(h);
+    await pressConversationToggle(h);
+    await waitFor(()=>h.container.querySelector(".terminal-pane")!==null);
+    assertNoElement(h.container,".phone-conversation-pane","the terminal replaces the conversation view");
   } finally {await h.close();}
 });
 
