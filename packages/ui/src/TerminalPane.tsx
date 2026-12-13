@@ -83,7 +83,7 @@ export interface TerminalPaneProps {
   readonly onStatusChange?: (status: TerminalConnectionStatus) => void;
   readonly onPromptFocus?: () => void;
   readonly onSessionSwipe?: (direction: TerminalSessionSwipeDirection) => void;
-  /** The provider command bar is open (toggled by the session header's provider icon). */
+  /** The provider command bar is open (toggled by the Provider commands button). */
   readonly commandBarOpen?: boolean;
   readonly commandsAvailable?: boolean;
   readonly onToggleCommandBar?: () => void;

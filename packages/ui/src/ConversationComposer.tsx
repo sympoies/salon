@@ -95,7 +95,7 @@ interface ConversationComposerProps {
   readonly onTerminal?: () => void;
   readonly composerId?: string;
   readonly hidden?: boolean;
-  /** The provider command bar is open (toggled by the session header's provider icon). */
+  /** The provider command bar is open (toggled by the Provider commands button). */
   readonly commandBarOpen?: boolean;
   readonly onToggleCommandBar?: () => void;
   readonly onBusyChange: (busy: boolean) => void;
