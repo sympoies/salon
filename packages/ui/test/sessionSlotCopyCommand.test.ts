@@ -45,6 +45,8 @@ function mockTerminalPanePlugin(): Plugin {
             "data-readable-fit": String(props.readableFit),
             "data-machine-reachable": String(props.machineReachable),
             "data-command-bar-open": String(props.commandBarOpen),
+            "data-commands-available": String(props.commandsAvailable),
+            onClick: props.onToggleCommandBar,
           });
         }
       `;
@@ -344,28 +346,70 @@ test("desktop and phone headers keep identity/actions before ordered harness inf
   }
 });
 
-test("SessionSlot renders the provider badge as the command bar toggle", async () => {
+test("SessionSlot renders the provider badge as the view switch", async () => {
   const SessionSlot = await loadSessionSlot();
-  const html = renderSlot(
-    SessionSlot,
-    makeSession({
-      agent: "codex",
-      title: "Codex session",
-    }),
-  );
+  const session = makeSession({ agent: "codex", title: "Codex session" });
+  const html = renderComponent(SessionSlot, makeSessionSlotProps({ session, options: [session], onConversation() {}, onTerminal() {} }));
 
-  // The badge keeps its tap-target class for a future command bar, but carries
-  // no action or label of its own; the non-decorative badge gives the button
-  // its accessible name from content.
   assert.match(html, /class="[^"]*\bagent-retitle-button\b[^"]*"/);
-  assert.match(html, /aria-label="Provider commands"/);
-  assert.match(html, /aria-pressed="false"/);
+  assert.match(html, /aria-label="Switch to conversation"/);
+  assert.doesNotMatch(html, /aria-label="Provider commands"/);
   assert.doesNotMatch(html, /Retitle/);
   assert.match(html, /<span class="agent-badge codex" aria-hidden="true"/);
-  assert.doesNotMatch(html, /class="agent-badge codex" role="img"/);
 });
 
-test("the provider icon toggles the command bar, and a provider without commands cannot", async () => {
+test("the provider icon switches between the conversation and terminal views", async () => {
+  const SessionSlot = await loadSessionSlot();
+  const window = new Window({ url: "http://localhost" });
+  const previous = {
+    window: globalThis.window, document: globalThis.document, Element: globalThis.Element,
+    HTMLElement: globalThis.HTMLElement, Event: globalThis.Event, MouseEvent: globalThis.MouseEvent,
+    IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT,
+  };
+  Object.assign(globalThis, {
+    window, document: window.document, Element: window.Element, HTMLElement: window.HTMLElement,
+    Event: window.Event, MouseEvent: window.MouseEvent, IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  const container = window.document.createElement("div");
+  window.document.body.append(container);
+  const root = createRoot(container);
+  const calls: string[] = [];
+  const session = makeSession({ agent: "claude", title: "Switch session", status: "running" });
+  const mount = async (overrides: Record<string, unknown> = {}, display: "terminal" | "conversation" = "terminal") => {
+    const props = makeSessionSlotProps({
+      session, options: [session], focused: true,
+      onConversation: () => { calls.push("conversation"); }, onTerminal: () => { calls.push("terminal"); }, ...overrides,
+    });
+    await act(async () => root.render(createElement(SessionSlot, { ...props, view: { ...props.view, sessionListDisplay: display } })));
+  };
+  const icon = () => container.querySelector<HTMLButtonElement>(".agent-retitle-button")!;
+  const click = () => act(async () => { icon().dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true })); });
+  try {
+    await mount();
+    assert.equal(icon().getAttribute("aria-label"), "Switch to conversation");
+    assert.equal(icon().getAttribute("title"), "Switch to conversation");
+    assert.equal(icon().getAttribute("aria-pressed"), null);
+    await click();
+    assert.deepEqual(calls, ["conversation"]);
+
+    await mount({}, "conversation");
+    assert.equal(icon().getAttribute("aria-label"), "Switch to terminal");
+    assert.equal(icon().getAttribute("title"), "Switch to terminal");
+    await click();
+    assert.deepEqual(calls, ["conversation", "terminal"]);
+
+    await mount({ onTerminal: undefined }, "conversation");
+    assert.equal(icon().disabled, true, "disabled where the title menu offers no terminal");
+    await mount({ onConversation: undefined });
+    assert.equal(icon().disabled, true, "disabled where the title menu offers no conversation");
+  } finally {
+    await act(async () => root.unmount());
+    Object.assign(globalThis, previous);
+    window.close();
+  }
+});
+
+test("the terminal view forwards the command bar toggle, and a provider without commands cannot toggle", async () => {
   const SessionSlot = await loadSessionSlot();
   const window = new Window({ url: "http://localhost" });
   const previous = {
@@ -384,17 +428,16 @@ test("the provider icon toggles the command bar, and a provider without commands
     const session = makeSession({ agent, title: `${agent} session`, status: "running" });
     await act(async () => root.render(createElement(SessionSlot, makeSessionSlotProps({ session, options: [session], focused: true }))));
   };
-  const icon = () => container.querySelector<HTMLButtonElement>(".agent-retitle-button")!;
-  const barOpen = () => container.querySelector(".terminal-pane-mock")?.getAttribute("data-command-bar-open");
-  const click = () => act(async () => { icon().dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true })); });
+  const pane = () => container.querySelector(".terminal-pane-mock")!;
+  const barOpen = () => pane().getAttribute("data-command-bar-open");
+  const toggle = () => act(async () => { pane().dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true })); });
   try {
     await mount("claude");
     assert.equal(barOpen(), "false");
-    await click(); assert.equal(barOpen(), "true"); assert.equal(icon().getAttribute("aria-pressed"), "true");
-    await click(); assert.equal(barOpen(), "false");
+    await toggle(); assert.equal(barOpen(), "true");
+    await toggle(); assert.equal(barOpen(), "false");
     await mount("shell");
-    assert.equal(icon().disabled, true, "no commands, nothing to toggle");
-    await click(); assert.equal(barOpen(), "false");
+    assert.equal(pane().getAttribute("data-commands-available"), "false", "no commands, nothing to toggle");
   } finally {
     await act(async () => root.unmount());
     Object.assign(globalThis, previous);

@@ -57,10 +57,10 @@ async function mount() {
   const sendButton = () => container.querySelector<HTMLButtonElement>('[aria-label="Send reply"]')!;
   const commands = () => [...container.querySelectorAll<HTMLButtonElement>('nav[aria-label="Provider command list"] button')];
   const lines = () => [...container.querySelectorAll('.conversation-composer [role="status"], .conversation-composer [role="alert"]')].map(node => node.textContent);
-  const render = async (phase: string, overrides: Partial<Session> = {}, commandBarOpen = false) => {
+  const render = async (phase: string, overrides: Partial<Session> = {}, commandBarOpen = false, onToggleCommandBar?: () => void) => {
     session = { ...session, ...overrides, turn_state: { schema_version: "agent-session.turn-state.v1", phase, revision: 1,
       phase_changed_at: "2030-01-01T00:00:00Z", ...(phase === "working" || phase === "starting" ? { current_turn: { started_at: "2030-01-01T00:00:00Z" } } : {}), source: { kind: "provider_hook", provider: "codex", confidence: "authoritative" } } as Session["turn_state"] };
-    await act(async () => root.render(createElement(ConversationComposer, { session, machineReachable: true, commandBarOpen, onBusyChange() {}, onVoiceOpenChange() {} })));
+    await act(async () => root.render(createElement(ConversationComposer, { session, machineReachable: true, commandBarOpen, onToggleCommandBar, onBusyChange() {}, onVoiceOpenChange() {} })));
   };
   return { window, container, textarea, sendButton, commands, lines, render, timers, calls: () => calls, sent: () => sent,
     response(value: typeof response) { response = value; },
@@ -331,6 +331,26 @@ test("the command bar shows only while open and lists the provider's commands", 
     await h.render("idle", {}, true);
     assert.deepEqual(h.commands().map(button => button.textContent), ["/clear", "/compact", "/model", "/effort", "/usage", "/context", "/status"]);
     await h.render("idle", { agent: "shell", provider_resume: undefined }, true); assert.equal(h.commands().length, 0, "a provider without a list shows no bar");
+  } finally { await h.close(); }
+});
+
+test("the Provider commands button sits right of Attach, toggles the bar and is disabled without commands", async () => {
+  const h = await mount();
+  try {
+    let toggles = 0;
+    const button = () => h.container.querySelector<HTMLButtonElement>('[aria-label="Provider commands"]')!;
+    await h.render("idle", {}, false, () => { toggles++; });
+    const attach = h.container.querySelector('[aria-label="Attach files"]')!;
+    assert.equal(button().getAttribute("aria-pressed"), "false");
+    assert.equal(button().disabled, false);
+    assert.ok(attach.compareDocumentPosition(button()) & h.window.Node.DOCUMENT_POSITION_FOLLOWING, "after Attach");
+    assert.ok(button().compareDocumentPosition(h.textarea()) & h.window.Node.DOCUMENT_POSITION_FOLLOWING, "before the reply box");
+    assert.equal(button().previousElementSibling?.getAttribute("aria-label"), "Attach files", "directly right of Attach");
+    button().click(); assert.equal(toggles, 1);
+    await h.render("idle", {}, true, () => { toggles++; });
+    assert.equal(button().getAttribute("aria-pressed"), "true");
+    await h.render("idle", { agent: "shell", provider_resume: undefined }, false, () => { toggles++; });
+    assert.equal(button().disabled, true);
   } finally { await h.close(); }
 });
 

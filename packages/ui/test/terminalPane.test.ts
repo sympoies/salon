@@ -1202,6 +1202,14 @@ test("TerminalPane inserts a provider command's text without Enter and sends a k
   assert.match(source, /const sendTerminalSequence = \(sequence: string\) => \{[\s\S]*?sendTransportInput\(\{ text: sequence \}\);/);
 });
 
+test("TerminalPane leads the key bar with the Provider commands toggle", () => {
+  // The terminal has no composer, so the toggle sits at the bottom-left of the existing key bar.
+  assert.match(
+    source,
+    /className="key-bar" aria-label="Special keys"[\s\S]*?aria-label="Provider commands"[\s\S]*?aria-pressed=\{commandBarOpen\}[\s\S]*?disabled=\{!commandsAvailable\}[\s\S]*?onClick=\{onToggleCommandBar\}[\s\S]*?className="[^"]*key upload-key"/,
+  );
+});
+
 test("TerminalPane shows only the auth quarantine refusal, with no way to clear a draft", () => {
   assert.match(source, /rejection\.code === AUTH_QUARANTINED_CODE\) \{\s*setAuthRefusal\(true\);\s*return;/);
   assert.match(source, /\{authRefusal \? \([\s\S]*?<span>\{AUTH_QUARANTINE_TERMINAL_TEXT\}<\/span>\s*<\/div>/);

@@ -159,7 +159,7 @@ test("Dashboard renders agent providers as icon badges", () => {
   assert.match(source, /className="agent-retitle-button"/);
   assert.doesNotMatch(badgeButtonBlock, /onPointerDown=/);
   assert.doesNotMatch(source, /onRetitle/);
-  assert.match(badgeButtonBlock, /onClick=\{\(e\) => \{\s*e\.stopPropagation\(\);\s*setCommandBarKey\(commandBarOpen \? null : sessionKey\(s\)\);\s*\}\}/);
+  assert.match(badgeButtonBlock, /onClick=\{\(e\) => \{\s*e\.stopPropagation\(\);\s*viewSwitch\.choose\?\.\(s\);\s*\}\}/);
   assert.match(badgeButtonBlock, /<AgentBadge[\s\S]*?agent=\{s\.agent\}[\s\S]*?decorative/);
   assert.match(source, /target\?\.closest\("button,input,textarea,select,a,\[role=dialog\],\[role=tooltip\]"\)/);
   assert.doesNotMatch(source, /<span className=\{`agent \$\{s\.agent\}`\}>\{s\.agent\}<\/span>/);

@@ -31,7 +31,7 @@ function hasTextSelection(): boolean {
  * The session header stays the focused slot's own, so only history, composer
  * and the horizontal session swipe live here.
  */
-export function PhoneConversationPane({ session, machineReachable, active = true, replyDrafts, recovery, onTerminal, swipeEnabled, onSwipe, onBusyChange, refreshRef, commandBarOpen = false }: {
+export function PhoneConversationPane({ session, machineReachable, active = true, replyDrafts, recovery, onTerminal, swipeEnabled, onSwipe, onBusyChange, refreshRef, commandBarOpen = false, onToggleCommandBar }: {
   readonly session: Session;
   /** The Dashboard's resume of this session, for a stopped one (#921). */
   readonly recovery?: ConversationRecovery;
@@ -41,6 +41,7 @@ export function PhoneConversationPane({ session, machineReachable, active = true
   readonly active?: boolean;
   /** The provider command bar is open. */
   readonly commandBarOpen?: boolean;
+  readonly onToggleCommandBar?: () => void;
   readonly replyDrafts?: ConversationReplyDrafts;
   readonly swipeEnabled: boolean;
   readonly onSwipe: (direction: SessionSwipeDirection) => void;
@@ -106,7 +107,7 @@ export function PhoneConversationPane({ session, machineReachable, active = true
       </section>
       <ConversationComposer session={session} machineReachable={machineReachable} replyDrafts={replyDrafts} messages={conversation.messages}
         messagesReady={conversation.messagesLoaded && !resolving && !conversation.loading && !conversation.browsingOlder && conversation.messagePage === 0} recovery={recovery} onTerminal={onTerminal}
-        commandBarOpen={commandBarOpen} onBusyChange={setSending} onVoiceOpenChange={setVoiceOpen} />
+        commandBarOpen={commandBarOpen} onToggleCommandBar={onToggleCommandBar} onBusyChange={setSending} onVoiceOpenChange={setVoiceOpen} />
     </div>
   );
 }

@@ -53,6 +53,7 @@ test("desktop Conversation tiles mount the shared reply composer without a termi
   assert.doesNotMatch(html, /terminal-pane-mock/, "Conversation mode must not mount TerminalPane");
   assert.match(html, /slot-conversation-pane/);
   assert.match(html, /conversation-composer/);
+  assert.match(html, /aria-label="Attach files"[^>]*>[\s\S]*?<\/button><button[^>]*aria-label="Provider commands"/, "the tile composer carries the command toggle right of Attach");
   assert.match(html, /has not reported a provider session ID yet/);
 });
 

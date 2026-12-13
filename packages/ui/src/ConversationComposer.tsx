@@ -7,7 +7,7 @@ import type { ClipboardEvent, DragEvent } from "react";
 import { conversationOutbox, useConversationOutbox } from "./conversationOutbox.ts";
 import { uploadAttachment, fetchSavedDrafts, fetchSavedDraftText, discardSavedDraft, submitGuardedSessionPrompt } from "./api.ts";
 import type { SavedDraft } from "@agent-console/shared";
-import { ConversationAttachIcon, ConversationMicIcon, ConversationSendIcon } from "./icons.tsx";
+import { ConversationAttachIcon, ConversationCommandsIcon, ConversationMicIcon, ConversationSendIcon } from "./icons.tsx";
 import { shellQuotePathForTerminal } from "./shellQuote.ts";
 import { plainVoiceOnlyMessage } from "./voicePrompt.ts";
 import { isMacTauri } from "./runtime.ts";
@@ -97,6 +97,7 @@ interface ConversationComposerProps {
   readonly hidden?: boolean;
   /** The provider command bar is open (toggled by the session header's provider icon). */
   readonly commandBarOpen?: boolean;
+  readonly onToggleCommandBar?: () => void;
   readonly onBusyChange: (busy: boolean) => void;
   readonly onVoiceOpenChange: (open: boolean) => void;
 }
@@ -112,7 +113,7 @@ export function ConversationComposer(props: ConversationComposerProps) {
   return <EditableConversationComposer {...props} />;
 }
 
-function EditableConversationComposer({ session, machineReachable, replyDrafts, messages = [], messagesReady = false, recovery, onTerminal, composerId = "conversation-composer", hidden = false, commandBarOpen = false, onBusyChange, onVoiceOpenChange }: ConversationComposerProps) {
+function EditableConversationComposer({ session, machineReachable, replyDrafts, messages = [], messagesReady = false, recovery, onTerminal, composerId = "conversation-composer", hidden = false, commandBarOpen = false, onToggleCommandBar, onBusyChange, onVoiceOpenChange }: ConversationComposerProps) {
   const key = sessionKey(session);
   const localDrafts = useRef<ConversationReplyDrafts>(new Map()).current;
   const drafts = replyDrafts ?? localDrafts;
@@ -465,6 +466,9 @@ function EditableConversationComposer({ session, machineReachable, replyDrafts, 
           <button type="button" className="conversation-attach" aria-label="Attach files" title="Attach files"
             disabled={attachBlocked}
             onClick={() => fileInputRef.current?.click()}><ConversationAttachIcon /></button>
+          {onToggleCommandBar ? <button type="button" className="conversation-commands" aria-label="Provider commands" title="Provider commands"
+            aria-pressed={commandBarOpen} disabled={providerCommands(session.agent).length === 0}
+            onClick={onToggleCommandBar}><ConversationCommandsIcon /></button> : null}
           <input ref={fileInputRef} type="file" multiple className="conversation-file-input" tabIndex={-1} aria-hidden="true"
             onChange={(event) => {
               const files = [...(event.currentTarget.files ?? [])];

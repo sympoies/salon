@@ -601,20 +601,26 @@ export function SessionSlot({
   ]
     .filter(Boolean)
     .join(" ");
-  // The provider icon toggles the command bar, in the terminal and the conversation view alike.
+  // The command bar toggle lives in the composer and the terminal key bar.
   const [commandBarKey, setCommandBarKey] = useState<string | null>(null);
-  const hasProviderCommands = s ? providerCommands(s.agent).length > 0 : false;
-  const commandBarOpen = s !== undefined && hasProviderCommands && commandBarKey === sessionKey(s);
+  const commandsAvailable = s ? providerCommands(s.agent).length > 0 : false;
+  const commandBarOpen = s !== undefined && commandsAvailable && commandBarKey === sessionKey(s);
+  const toggleCommandBar = s ? () => setCommandBarKey(commandBarOpen ? null : sessionKey(s)) : undefined;
+  // The provider icon runs the same switch as the title menu, and is disabled where the menu offers none.
+  const conversationView = showPhoneConversation || conversationTile;
+  const viewSwitch = conversationView
+    ? { label: "Switch to terminal", choose: (showPhoneConversation || !viewport.mobile) && !readOnly ? onTerminal : undefined }
+    : { label: "Switch to conversation", choose: onConversation };
   const agentRetitleButton = s ? (
     <IconButton preset="compact"
       className="agent-retitle-button"
       type="button"
-      aria-label="Provider commands"
-      aria-pressed={commandBarOpen}
-      disabled={!hasProviderCommands}
+      aria-label={viewSwitch.label}
+      title={viewSwitch.label}
+      disabled={!viewSwitch.choose}
       onClick={(e) => {
         e.stopPropagation();
-        setCommandBarKey(commandBarOpen ? null : sessionKey(s));
+        viewSwitch.choose?.(s);
       }}
     >
       <AgentBadge agent={s.agent} decorative />
@@ -968,11 +974,11 @@ export function SessionSlot({
             session={s} machineReachable={machineReachable} active={contentActive} replyDrafts={conversationReplyDrafts} recovery={conversationRecovery}
             onTerminal={onTerminal ? () => onTerminal(s) : undefined} swipeEnabled={sessionCount > 1}
             onSwipe={(direction) => (direction === "previous" ? onFocusPrevious() : onFocusNext())}
-            onBusyChange={onConversationBusyChange} refreshRef={conversationRefreshRef} commandBarOpen={commandBarOpen} />
+            onBusyChange={onConversationBusyChange} refreshRef={conversationRefreshRef} commandBarOpen={commandBarOpen} onToggleCommandBar={toggleCommandBar} />
         ) : conversationTile ? (
           <SessionConversationPane key={`${sessionKey(s)}:${s.provider_resume?.session_id ?? ""}`}
             session={s} machineReachable={machineReachable} active={contentActive} replyDrafts={conversationReplyDrafts}
-            recovery={conversationRecovery} commandBarOpen={commandBarOpen} refreshRef={conversationRefreshRef} />
+            recovery={conversationRecovery} commandBarOpen={commandBarOpen} onToggleCommandBar={toggleCommandBar} refreshRef={conversationRefreshRef} />
         ) : s.status === "running" && !readOnly ? (
           <>
           {runtimeFallbackNotice}
@@ -1006,6 +1012,8 @@ export function SessionSlot({
               renderMode={terminalRenderMode}
               showKeyBar={focused}
               commandBarOpen={commandBarOpen}
+              commandsAvailable={commandsAvailable}
+              onToggleCommandBar={toggleCommandBar}
               layoutSyncKey={terminalLayoutKey}
               reconnectToken={reconnectToken}
               focusRequestToken={focusRequestToken}
