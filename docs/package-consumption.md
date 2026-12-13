@@ -108,7 +108,7 @@ The [source manifest](core-source-manifest.json) records baseline hashes and fin
 retained local adaptations across package metadata, owner command entrypoints, and existing
 license/comment/EOF adjustments. It records implementation input/final hashes for the image-toolbar
 files and preserves the original reviewed snapshot and completed downstream distribution-test
-transfer. The three package metadata adaptation hashes reflect the final 0.1.140 versions.
+transfer. The three package metadata adaptation hashes reflect the final 0.1.141 versions.
 The manifest also retains the upstream hashes and historical/input identities.
 
 No upstream Git history, private composition or environment files are imported.
@@ -214,7 +214,26 @@ continues to expire after ten minutes, as do windows without the opt-in.
 ## Publish and consume the public SDK
 
 Publication is reserved for the authorized publisher after designated review and merge. The
-checked-in SDK version is `0.1.140`. The publisher creates a GitHub prerelease with `latest=false`.
+checked-in SDK version is `0.1.141`. The publisher creates a GitHub prerelease with `latest=false`.
+
+### Changes in SDK 0.1.141
+
+No daemon update or database migration is required. The edge gains one root-only route;
+the other changes affect the workspace UI or are off-by-default test switches.
+
+- The model badge details use the same text size as the session activity rows in both themes (pull #1059).
+- An off-by-default, one-shot test switch makes one delivered send take the refused-then-reconciled
+  path. Normal users cannot reach it (pull #1064).
+- A conversation row classified as a plain notice, such as the card shown after a clear, collapses to
+  its first line with a Show more control. Copy still returns the full text (pull #1067).
+- The page rail keeps repository badges whenever four characters fit, and the elapsed-time chip has a
+  fixed width with compact values. Completed and waiting rows share the Waiting colour, and
+  non-focused desktop cards show Refresh before Copy (pull #1068).
+- The root session list marks sessions without an ownership row as unowned. A new root-only claim
+  route starts the audited ownership repair for one session at its exact current incarnation.
+  Other principals are unchanged (pull #1070).
+- An off-by-default, test-only edge switch gives one principal a fixture host that always reports
+  offline, so the host-offline notice can be exercised without touching a real host (pull #1065).
 
 ### Changes in SDK 0.1.140
 
