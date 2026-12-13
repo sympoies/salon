@@ -193,6 +193,33 @@ test("classified compactions fold summaries and classified notices stay boxless"
 });
 
 
+const resetCard = "# Resume card\n\nContinue the synthetic task.\n\nSecond paragraph of the card.";
+
+test("a classified plain notice such as the post-clear card starts collapsed, expands, and copies in full", async () => {
+  for (const live of [true, false]) {
+    const { container, window } = await mount(resetCard, live, "notice", "notice");
+    assert.equal(Boolean(container.querySelector(".history-bubble")), false);
+    assert.equal(container.querySelector("article")?.getAttribute("aria-label"), "System notice");
+    assert.doesNotMatch(container.textContent ?? "", /Second paragraph/);
+    const button = container.querySelector<HTMLButtonElement>("button[aria-expanded]");
+    assert.ok(button);
+    assert.equal(button.getAttribute("aria-expanded"), "false");
+    await act(async () => button.dispatchEvent(new window.MouseEvent("click", { bubbles: true })));
+    assert.match(container.textContent ?? "", /Second paragraph/);
+    const copied: Record<string, string> = {};
+    const event = new window.Event("copy", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { setData: (type: string, value: string) => { copied[type] = value; } } });
+    container.querySelector(".session-notice")!.dispatchEvent(event as unknown as Event);
+    assert.equal(copied["text/plain"], resetCard);
+  }
+});
+
+test("a person's own message with the same text stays a user bubble", async () => {
+  const { container } = await mount(resetCard, true, "user");
+  assert.ok(container.querySelector(".history-message.is-user .history-bubble"));
+  assert.equal(Boolean(container.querySelector(".session-notice")), false);
+});
+
 test("conversation presentation applies to user and notice rows in live and history", async () => {
   const extension: import("../src/extensions.tsx").UiExtension = { id: "fixture", conversationRow: (row) => row.kind === "user"
     ? { label: "Source", text: row.text.replace(/^\[source\] /, "") }
