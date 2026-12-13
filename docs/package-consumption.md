@@ -108,7 +108,7 @@ The [source manifest](core-source-manifest.json) records baseline hashes and fin
 retained local adaptations across package metadata, owner command entrypoints, and existing
 license/comment/EOF adjustments. It records implementation input/final hashes for the image-toolbar
 files and preserves the original reviewed snapshot and completed downstream distribution-test
-transfer. The three package metadata adaptation hashes reflect the final 0.1.139 versions.
+transfer. The three package metadata adaptation hashes reflect the final 0.1.140 versions.
 The manifest also retains the upstream hashes and historical/input identities.
 
 No upstream Git history, private composition or environment files are imported.
@@ -214,7 +214,17 @@ continues to expire after ten minutes, as do windows without the opt-in.
 ## Publish and consume the public SDK
 
 Publication is reserved for the authorized publisher after designated review and merge. The
-checked-in SDK version is `0.1.139`. The publisher creates a GitHub prerelease with `latest=false`.
+checked-in SDK version is `0.1.140`. The publisher creates a GitHub prerelease with `latest=false`.
+
+### Changes in SDK 0.1.140
+
+All three changes affect the workspace UI. None require a daemon update or a database migration.
+
+- Desktop tile menus offer only the other view when switching between Conversation and Terminal (pull #1052).
+- Showing or hiding the page rail keeps session tiles mounted, preserving their state (pull #1053).
+- The page rail and picker use less space and highlight the current page header.
+  They shorten timers of an hour or more and keep the full duration in the tooltip.
+  The rail hides repository labels that no longer fit (pull #1055).
 
 ### Changes in SDK 0.1.139
 
