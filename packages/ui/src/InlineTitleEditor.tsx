@@ -1,4 +1,4 @@
-import { useEffect, useState, type FocusEvent, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useState, type FocusEvent, type FormEvent, type KeyboardEvent, type MouseEvent } from "react";
 import { IconButton } from "./IconButton.tsx";
 import { CheckIcon, CloseIcon } from "./icons.tsx";
 import { useShortcutClose } from "./useShortcutClose.ts";
@@ -42,6 +42,15 @@ export function InlineTitleEditor({
     }
   };
 
+  // In some webviews a press does not focus the button (macOS Safari and
+  // Firefox), so the press would blur the input with a null relatedTarget
+  // while the document keeps focus, and the blur handler below would cancel
+  // the edit before the click completes. Preventing the press's default
+  // keeps focus on the input so the click always finishes.
+  const preventPressFocusChange = (event: MouseEvent<HTMLButtonElement>) => {
+    event.preventDefault();
+  };
+
   const handleBlur = (event: FocusEvent<HTMLFormElement>) => {
     const next = event.relatedTarget;
     // Focus moving between the input and the buttons keeps the edit alive.
@@ -80,6 +89,7 @@ export function InlineTitleEditor({
         className="title-editor-action"
         type="submit"
         aria-label="Save title"
+        onMouseDown={preventPressFocusChange}
       >
         <CheckIcon />
       </IconButton>
@@ -89,6 +99,7 @@ export function InlineTitleEditor({
         type="button"
         aria-label="Cancel rename"
         onClick={onCancel}
+        onMouseDown={preventPressFocusChange}
       >
         <CloseIcon />
       </IconButton>

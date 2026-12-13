@@ -242,6 +242,35 @@ test("A click on non-focusable page content cancels the edit", async () => {
   assert.deepEqual(handle.saved, [], "blur must never save the draft");
 });
 
+// In a webview where a press does not focus the button (macOS Safari and
+// Firefox), an unguarded press blurs the input with a null relatedTarget
+// while the document keeps focus, and the blur handler cancels the edit
+// before the click completes. Preventing the press's default keeps focus on
+// the input so the click always finishes; headless Chrome focuses buttons on
+// click, so only this unit-level assertion can protect the guard.
+async function pressMouseDown(handle: EditorHandle, target: HTMLElement): Promise<MouseEvent> {
+  const event = new handle.window.MouseEvent("mousedown", { bubbles: true, cancelable: true });
+  await act(async () => {
+    target.dispatchEvent(event);
+  });
+  return event;
+}
+
+test("A press on the action buttons prevents the press default so the input keeps focus", async () => {
+  const handle = await mountEditor();
+  await typeDraft(handle, "webview draft");
+  const pressSave = await pressMouseDown(handle, actionButton(handle, SAVE_LABEL));
+  assert.equal(pressSave.defaultPrevented, true, "the Save press's default is prevented so the input keeps focus");
+  const pressCancel = await pressMouseDown(handle, actionButton(handle, CANCEL_LABEL));
+  assert.equal(pressCancel.defaultPrevented, true, "the Cancel press's default is prevented too");
+  assert.equal(handle.cancelCount(), 0, "a guarded press alone must not cancel");
+  assert.deepEqual(handle.saved, []);
+  // The guard must not break activation: the click still submits.
+  await click(handle, actionButton(handle, SAVE_LABEL));
+  assert.deepEqual(handle.saved, ["webview draft"], "Save still submits after the guarded press");
+  assert.equal(handle.cancelCount(), 0);
+});
+
 test("Enter submits the normalised draft", async () => {
   const handle = await mountEditor();
   await typeDraft(handle, "  enter rename  ");
