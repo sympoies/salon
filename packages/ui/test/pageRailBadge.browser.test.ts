@@ -1,0 +1,127 @@
+import { strict as assert } from "node:assert";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import react from "@vitejs/plugin-react";
+import { build } from "vite";
+import { launchPage, type Page } from "./support/browserPage.ts";
+
+// #1061: the real SessionPageIndex, rendered by React in Chrome, because the repo badge
+// visibility is decided from the laid-out row and cannot be checked on static markup.
+interface Row { readonly title: string; readonly repo: string; readonly role?: string }
+
+async function bundleFixture(): Promise<string> {
+  const bundle = await build({
+    root: fileURLToPath(new URL("..", import.meta.url)),
+    resolve: { conditions: ["source"] },
+    configFile: false,
+    logLevel: "silent",
+    define: { "process.env.NODE_ENV": JSON.stringify("production") },
+    plugins: [react(), {
+      name: "page-rail-fixture",
+      resolveId(id) { if (id.endsWith("/page-rail-fixture.tsx")) return "\0page-rail-fixture.tsx"; },
+      load(id) {
+        if (id !== "\0page-rail-fixture.tsx") return;
+        return `import React from 'react';
+          import { createRoot } from 'react-dom/client';
+          import { SessionPageIndex } from '/src/SessionPageIndex.tsx';
+          const params = new URLSearchParams(location.search);
+          const variant = params.get('variant');
+          const rows = JSON.parse(params.get('rows'));
+          const sessions = rows.map((row, i) => ({ key: 'fixture:' + i, agent: i % 2 ? 'claude' : 'codex', label: row.title, repo: row.repo,
+            session: { id: 'fixture:' + i, machine: 'fixture-host', agent: i % 2 ? 'claude' : 'codex', title: row.title, role: row.role } }));
+          const index = React.createElement(SessionPageIndex, { pages: [{ page: 1, sessions }], currentPage: 1, variant, machineColors: {}, onSelect() {} });
+          const container = variant === 'rail' ? 'session-page-rail' : 'session-list-page-menu';
+          createRoot(document.querySelector('#root')).render(React.createElement('nav', { className: container, style: Number(params.get('width')) ? { width: params.get('width') + 'px' } : undefined }, index));`;
+      },
+    }],
+    build: { write: false, minify: false, target: "esnext", lib: { entry: "page-rail-fixture.tsx", name: "Fixture", formats: ["iife"] } },
+  });
+  const output = Array.isArray(bundle) ? bundle[0] : bundle;
+  assert.ok(output && "output" in output);
+  const code = output.output.find(item => item.type === "chunk")?.code;
+  assert.ok(code);
+  const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
+  return `<!doctype html><html data-theme="dark"><meta charset="utf-8"><style>${css}</style>
+    <div id="root"></div><script>${code.replaceAll("</script", "<\\/script")}</script>`;
+}
+
+async function open(t: { after(fn: () => void | Promise<void>): void }): Promise<(variant: "rail" | "menu", width: number, rows: readonly Row[]) => Promise<Page>> {
+  const page = await launchPage();
+  t.after(() => page.close());
+  const temp = mkdtempSync(join(tmpdir(), "salon-page-rail-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const file = join(temp, "fixture.html");
+  writeFileSync(file, await bundleFixture());
+  return async (variant, width, rows) => {
+    await page.setViewport(1280, 900, 1);
+    await page.navigate(`${pathToFileURL(file).href}?variant=${variant}&width=${width}&rows=${encodeURIComponent(JSON.stringify(rows))}`);
+    await page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+    return page;
+  };
+}
+
+const MEASURE_ROWS = `[...document.querySelectorAll('.session-page-index-session')].map(row => {
+  const badge = row.querySelector('.repo-badge'), title = row.querySelector('.session-page-index-title');
+  const shown = el => { const s = getComputedStyle(el); return s.visibility !== 'hidden' && s.display !== 'none' && el.getBoundingClientRect().width > 0; };
+  const prev = [...row.children].filter(child => child !== title && shown(child)).at(-1);
+  return { badgeShown: shown(badge), badgeLeft: Math.round(badge.getBoundingClientRect().left), titleLeft: Math.round(title.getBoundingClientRect().left),
+    titleGap: title.getBoundingClientRect().left - prev.getBoundingClientRect().right };
+})`;
+
+test("a narrow page rail keeps the repo badge on every row with room and lines up the columns", { timeout: 30_000 }, async t => {
+  const render = await open(t);
+  const page = await render("rail", 300, [
+    { title: "Fix", repo: "widget" }, { title: "Ship it", repo: "frontend" }, { title: "Docs", repo: "api-x" }, { title: "Review", repo: "core" },
+  ]);
+  const rows = await page.evaluate<{ badgeShown: boolean; badgeLeft: number; titleLeft: number }[]>(MEASURE_ROWS);
+  assert.deepEqual(rows.map(row => row.badgeShown), [true, true, true, true], `every row with room keeps its badge (${JSON.stringify(rows)})`);
+  assert.equal(new Set(rows.map(row => row.badgeLeft)).size, 1, "badges start at one x position");
+});
+
+test("a repo badge that cannot show four characters is hidden without leaving a gap", { timeout: 30_000 }, async t => {
+  const render = await open(t);
+  const page = await render("rail", 200, [{ title: "A long session title that needs the whole row", repo: "widget-application", role: "coordinator" }]);
+  const [row] = await page.evaluate<{ badgeShown: boolean; titleGap: number }[]>(MEASURE_ROWS);
+  assert.equal(row?.badgeShown, false, "the badge is hidden when four characters do not fit");
+  assert.ok(row!.titleGap <= 8, `the title starts right after the previous item (gap ${row!.titleGap}px)`);
+});
+
+test("the rail and page menu elapsed-time chip has one width and titles are left-aligned", { timeout: 60_000 }, async t => {
+  const render = await open(t);
+  for (const variant of ["rail", "menu"] as const) {
+    const page = await render(variant, 400, [{ title: "Fix", repo: "widget" }]);
+    const m = await page.evaluate<{ widths: number[]; next: number[]; clipped: number; textAlign: string; titleAlign: string }>(`(() => {
+      const chip = document.querySelector('.session-page-index-session .session-activity-trigger'), text = chip.querySelector('.session-activity-text');
+      const next = chip.nextElementSibling, widths = [], positions = []; let clipped = 0;
+      for (const value of ['1m', '59m', '1h', '23h', '99d', '0m']) { text.textContent = value; widths.push(chip.getBoundingClientRect().width); positions.push(next.getBoundingClientRect().left); if (text.scrollWidth > text.clientWidth) clipped++; }
+      return { widths, next: positions, clipped, textAlign: getComputedStyle(text).textAlign,
+        titleAlign: getComputedStyle(document.querySelector('.session-page-index-title')).textAlign };
+    })()`);
+    assert.equal(new Set(m.widths).size, 1, `${variant}: chip width is constant (${m.widths})`);
+    assert.equal(new Set(m.next).size, 1, `${variant}: the next column does not move`);
+    assert.equal(m.clipped, 0, `${variant}: every value fits the chip without clipping`);
+    assert.equal(m.textAlign, "center", `${variant}: chip text is centered`);
+    assert.ok(m.titleAlign === "left" || m.titleAlign === "start", `${variant}: title text-align is ${m.titleAlign}`);
+  }
+});
+
+test("the page menu is as wide as its widest page group and separates neighbouring sessions", { timeout: 60_000 }, async t => {
+  const render = await open(t);
+  const row = (n: number): Row => ({ title: `Session ${n}`, repo: "widget" });
+  const measure = `(() => { const menu = document.querySelector('.session-list-page-menu'), chips = [...menu.querySelectorAll('.session-page-index-session')];
+    const last = chips.at(-1).getBoundingClientRect(), box = menu.getBoundingClientRect();
+    return { menu: box.width, trailing: box.right - last.right,
+      first: getComputedStyle(chips[0]).borderLeftWidth, second: chips[1] ? getComputedStyle(chips[1]).borderLeftWidth : null,
+      secondColor: chips[1] ? getComputedStyle(chips[1]).borderLeftColor : null }; })()`;
+  type Sizes = { menu: number; trailing: number; first: string; second: string | null; secondColor: string | null };
+  const few = await (await render("menu", 0, [row(1), row(2)])).evaluate<Sizes>(measure);
+  const many = await (await render("menu", 0, [1, 2, 3, 4, 5, 6].map(row))).evaluate<Sizes>(measure);
+  assert.ok(few.menu < many.menu, `two sessions (${few.menu}px) are narrower than six (${many.menu}px)`);
+  assert.ok(few.trailing <= 24, `no empty trailing slots (${few.trailing}px)`);
+  assert.equal(few.first, "0px", "the first session has no divider");
+  assert.equal(few.second, "1px", "a divider sits between neighbouring sessions");
+  assert.notEqual(few.secondColor, "rgba(0, 0, 0, 0)", "the divider is visible");
+});

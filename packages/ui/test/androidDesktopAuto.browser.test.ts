@@ -162,7 +162,7 @@ async function measureGrid(page: Page): Promise<Grid> {
       const visible = box(grid);
       const hit = document.elementFromPoint(reply.left + reply.width / 2, reply.top + reply.height / 2);
       return {
-        badgeAndActionsFit: actions.length === 3 && inside(box(row), badge)
+        badgeAndActionsFit: actions.length === 4 && inside(box(row), badge)
           && actions.every((action, index) => inside(box(row), action)
             && action.left >= (actions[index - 1]?.right ?? badge.right) - 1),
         modelFits: textFits(model) && inside(box(model.parentElement), box(effort)),

@@ -166,9 +166,9 @@ test('header count, filter and card agree for every harness and turn state (#873
   }
 });
 
-test("page indicators floor elapsed hours even across days", () => {
+test("page indicators show one short unit: minutes, hours, then days", () => {
   const timerStartedAt = new Date(0).toISOString();
   const labels = [0, 59, 60, 239, 2955].map(minutes =>
     formatActivityHeaderText({ timerStartedAt }, minutes * 60_000, "page"));
-  assert.deepEqual(labels, ["0m", "59m", ">1h", ">3h", ">49h"]);
+  assert.deepEqual(labels, ["0m", "59m", "1h", "3h", "2d"]);
 });

@@ -186,7 +186,12 @@ export function formatActivityHeaderText(
   if (presentation.headerText) return presentation.headerText;
   const elapsed = elapsedMs(presentation.timerStartedAt, nowMs);
   if (elapsed === null) return "—";
-  if (surface === "page" && elapsed >= 3_600_000) return `>${Math.floor(elapsed / 3_600_000)}h`;
+  if (surface === "page") {
+    // Rails and menus show one unit, at most three characters; the tooltip keeps full precision.
+    const hours = Math.floor(elapsed / 3_600_000);
+    if (hours >= 24) return `${Math.min(99, Math.floor(hours / 24))}d`;
+    if (hours >= 1) return `${hours}h`;
+  }
   return formatCardElapsedDuration(elapsed);
 }
 

@@ -684,7 +684,7 @@ test("page activity keeps card status and precise timing for working, idle and o
     const cards = [...dom.container.querySelectorAll(".session-activity-root button")];
     assert.equal(pills.length, 3);
     assert.deepEqual(cards.map(card => card.textContent), ["1m", "2h35m", "22h22m"]);
-    assert.deepEqual(pills.map(pill => pill.textContent), ["1m", ">2h", ">22h"]);
+    assert.deepEqual(pills.map(pill => pill.textContent), ["1m", "2h", "22h"]);
     for (const [i, pill] of pills.entries()) {
       assert.equal(pill.firstElementChild?.outerHTML, cards[i].firstElementChild?.outerHTML);
       const description = pill.getAttribute("title")!;
@@ -703,34 +703,4 @@ test("page activity keeps card status and precise timing for working, idle and o
   await act(async () => ticks[0]());
   assert.equal(dom.container.querySelector(".session-page-index-session .session-activity-text")?.textContent, "2m");
   assert.equal(dom.container.querySelector(".session-activity-root .session-activity-text")?.textContent, "2m");
-});
-
-test("rail hides the whole repo badge below four characters and restores it on resize", async () => {
-  const { SessionPageIndex } = await ssr.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");
-  const dom = installDom();
-  cleanupStack.push(dom.cleanup);
-  const original = globalThis.ResizeObserver;
-  cleanupStack.push(() => { globalThis.ResizeObserver = original; });
-  let resize = (_width: number) => {};
-  globalThis.ResizeObserver = class {
-    callback: ResizeObserverCallback;
-    constructor(callback: ResizeObserverCallback) { this.callback = callback; }
-    observe(target: Element) {
-      resize = width => this.callback([{ target, contentRect: { width } } as ResizeObserverEntry], this);
-    }
-    disconnect() {}
-    unobserve() {}
-  };
-  Object.defineProperty(dom.window.HTMLCanvasElement.prototype, "getContext", {
-    value: () => ({ measureText: (text: string) => ({ width: text.length * 6 }) }),
-  });
-  const pages = [{ page: 1, sessions: [badgeEntry("codex", "Task", { repo: "widget-app" })] }];
-  await act(async () => dom.root.render(createElement(SessionPageIndex, {
-    pages, currentPage: 1, variant: "rail", machineColors: {}, onSelect() {},
-  })));
-  const badge = dom.container.querySelector<HTMLElement>(".repo-badge")!;
-  resize(29);
-  assert.equal(badge.style.visibility, "hidden");
-  resize(30); // Four characters plus the ellipsis.
-  assert.notEqual(badge.style.visibility, "hidden");
 });
