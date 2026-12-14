@@ -4170,26 +4170,59 @@ textarea {
   align-items: center;
   gap: var(--space-xs);
 }
+/* The form is the positioning context for the trailing action cluster; it
+   carries no padding, so its padding box matches the input's border box. */
 .slot-title-form {
+  position: relative;
   flex: 1;
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: var(--space-xs);
 }
 .slot-title-input {
   flex: 1;
   min-width: 0;
   min-height: var(--control-compact-height);
-  padding: var(--space-xs) var(--space-xs);
+  padding: var(--space-xs);
+  /* Reserve the trailing action cluster so a long title never runs under it:
+     the cluster's right inset, both compact buttons, their gap, and one
+     padding step of breathing room. */
+  padding-right: calc(var(--icon-compact-size) * 2 + var(--space-2xs) + var(--space-3xs) + var(--space-xs));
   font-size: var(--text-md);
 }
-/* Inline title editor action buttons: the same surface tokens as the tile
-   header icon buttons (.slot-action), sized by the compact icon preset. */
+/* Inline title editor trailing actions: a cluster inside the input's border
+   at its right end, so the buttons read as part of the rename instead of as
+   tile-header buttons. Confirm is the accent primary; Cancel stays muted.
+   Both keep the compact icon preset's touch size. */
+.title-editor-actions {
+  position: absolute;
+  top: 50%;
+  right: var(--space-2xs);
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  gap: var(--space-3xs);
+}
 .title-editor-action {
-  border: 1px solid var(--border-default);
-  background: var(--surface-control);
-  color: var(--fg);
+  border: 1px solid transparent;
+  background: transparent;
+}
+.title-editor-action--confirm {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-fg);
+}
+.title-editor-action--confirm:hover,
+.title-editor-action--confirm:focus-visible {
+  filter: brightness(1.08);
+}
+.title-editor-action--cancel {
+  color: var(--muted);
+}
+.title-editor-action--cancel:hover,
+.title-editor-action--cancel:focus-visible {
+  color: var(--fg-2);
+  border-color: var(--accent);
 }
 .slot-meta {
   display: inline-flex;
@@ -6887,17 +6920,19 @@ button.session-activity-trigger:hover,
   cursor: text;
 }
 .term-title-form {
+  position: relative;
   flex: 1;
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: var(--space-xs);
 }
 .term-title-input {
   flex: 1;
   min-width: 0;
   min-height: var(--control-compact-height);
-  padding: var(--space-xs) var(--space-xs);
+  padding: var(--space-xs);
+  /* Reserve the trailing action cluster (see .slot-title-input). */
+  padding-right: calc(var(--icon-compact-size) * 2 + var(--space-2xs) + var(--space-3xs) + var(--space-xs));
   font-size: var(--text-base);
 }
 .title-button {
