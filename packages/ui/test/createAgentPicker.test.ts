@@ -118,6 +118,25 @@ test("an agy default falls back to the first option on a machine without agy", a
   });
 });
 
+test("an agy default is applied again when the machine changes to one that reports agy", async () => {
+  await withDialog({ ...machines, defaultMachine: "beta" }, "agy", async ({ agentTrigger, chooseMachine }) => {
+    assert.match(agentTrigger()?.getAttribute("aria-label") ?? "", /^Agent: claude/);
+    await chooseMachine("alpha");
+    assert.match(agentTrigger()?.getAttribute("aria-label") ?? "", /^Agent: agy/);
+    await chooseMachine("beta");
+    assert.match(agentTrigger()?.getAttribute("aria-label") ?? "", /^Agent: claude/);
+  });
+});
+
+test("an explicit pick is kept across a machine change that still lists it", async () => {
+  await withDialog(machines, undefined, async ({ container, click, agentTrigger, chooseMachine }) => {
+    await click(agentTrigger());
+    await click([...container.querySelectorAll('button[role="option"]')].find(option => option.getAttribute("aria-label") === "codex"));
+    await chooseMachine("beta");
+    assert.match(agentTrigger()?.getAttribute("aria-label") ?? "", /^Agent: codex/);
+  });
+});
+
 test("an agy default is preselected on a machine that reports agy", async () => {
   await withDialog(machines, "agy", async ({ agentTrigger }) => {
     assert.match(agentTrigger()?.getAttribute("aria-label") ?? "", /^Agent: agy/);

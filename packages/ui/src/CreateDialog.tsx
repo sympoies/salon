@@ -77,10 +77,8 @@ export function CreateDialog({
   const [machine, setMachine] = useState(initialMachine);
   const [mode, setMode] = useState<CreateSessionMode>("new");
   const defaultHarness = useDefaultHarness();
-  const [agentChoice, setAgentChoice] = useState<string>(() => createAgentKinds(defaultHarness, {
-    agyCreate: agyCreateMachines.has(initialMachine),
-    resumeOnly: false,
-  })[0]!);
+  // Unset until the user picks an agent; until then the default harness decides.
+  const [agentChoice, setAgentChoice] = useState<string | null>(null);
   const [title, setTitle] = useState("");
   const [workdirSelection, setWorkdirSelection] = useState<WorkdirSelection>({
     displayValue: "",
@@ -123,8 +121,9 @@ export function CreateDialog({
       icon: <AgentBadge agent={profile.agent} decorative />,
     })),
   ];
-  // A choice the machine or mode no longer lists falls back to the first option.
-  const choice = agentOptions.some((option) => option.value === agentChoice)
+  // The options list the default harness first, so with no pick, or one the
+  // machine or mode no longer lists, the first option is the default when available.
+  const choice = agentChoice !== null && agentOptions.some((option) => option.value === agentChoice)
     ? agentChoice
     : agentOptions[0]!.value;
   const selectedProfile = choice.startsWith("profile:")
@@ -133,8 +132,8 @@ export function CreateDialog({
   const agent = selectedProfile?.agent ?? choice as AgentKind;
 
   useEffect(() => {
-    if (choice !== agentChoice) {
-      setAgentChoice(choice);
+    if (agentChoice !== null && choice !== agentChoice) {
+      setAgentChoice(null);
     }
   }, [agentChoice, choice]);
 
