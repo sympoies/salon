@@ -2285,7 +2285,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             const requested = extension.usageProviders?.(ctx, forceUsageRefresh);
             if (requested) selected = selected.filter(provider => requested.includes(provider));
           }
-          const subset = selected.length === 1 ? selected : undefined;
+          const subset = selected.length < USAGE_PROVIDERS.length ? selected : undefined;
           let pending = fetchUsage(reader, forceUsageRefresh, subset);
           for (const extension of extensions.extensions) {
             if (extension.decorateUsage) pending = extension.decorateUsage(ctx, pending, forceUsageRefresh);

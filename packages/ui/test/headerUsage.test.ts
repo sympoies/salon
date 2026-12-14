@@ -993,3 +993,76 @@ test("the Usage page and header read every provider default from the shared prov
   assert.match(uiSource("App.tsx"), /<ExtensionAppProviders permissions=\{permissions\}>\{shell\}<\/ExtensionAppProviders>/);
   assert.doesNotMatch(uiSource("App.tsx"), /ClaudeDisplayAccount/);
 });
+
+// PROVISIONAL agy shape: mirrors the codex/claude entry (one entry per profile) plus an explicit
+// unknown entry. Align to the published reader fixture once it exists.
+const agyKnown = (): ProviderUsage => provider({
+  provider: "agy",
+  label: "Agy",
+  account: "work",
+  updated_at: 1_784_000_000,
+  windows: [usageWindow({ key: "weekly", label: "Weekly", used_percent: 40, window_minutes: 10080, resets_at: 1_784_100_000 })],
+});
+const agyUnknown = (): ProviderUsage => provider({
+  provider: "agy",
+  label: "Agy",
+  account: null,
+  ok: false,
+  stale: true,
+  updated_at: 1_784_000_000,
+  error: "Agy usage is unavailable.",
+});
+
+test("pickHeaderUsage lists agy after Claude and Codex, and orderUsageProviders keeps agy before unlisted providers", () => {
+  const claude = provider({ provider: "claude", label: "Claude" });
+  const codex = provider({ account: "acct-a" });
+  assert.deepEqual(
+    pickHeaderUsage([agyKnown(), codex, claude]).map((p) => p.provider),
+    ["claude", "codex", "agy"],
+  );
+  const other = provider({ provider: "gemini", label: "Gemini" });
+  assert.deepEqual(
+    orderUsageProviders([other, agyKnown(), codex, claude]).map((p) => p.provider),
+    ["claude", "codex", "agy", "gemini"],
+  );
+});
+
+test("an agy entry without readable usage is Unknown, never a percentage", async () => {
+  const presentation = providerUsagePresentation(agyUnknown(), 1_784_000_100_000);
+  assert.equal(presentation.compactStatus, "Unknown");
+  assert.equal(presentation.status, "Agy usage is unavailable.");
+  const module = await ssr.loadModule<{
+    HeaderUsageReadout: ComponentType<{
+      readonly providers: readonly ProviderUsage[];
+      readonly now: number;
+      readonly onOpen: () => void;
+    }>;
+  }>("/src/HeaderUsage.tsx");
+  const html = renderComponent(module.HeaderUsageReadout, {
+    providers: [agyUnknown()], now: 1_784_000_100_000, onOpen: () => {},
+  });
+  assert.match(html, /class="hu-state warn">Unknown/);
+  assert.match(html, /aria-label="[^"]*Agy[^"]*Unknown/);
+  assert.doesNotMatch(html, /\d+%/);
+});
+
+test("a known agy account renders its window beside Claude and Codex", async () => {
+  const module = await ssr.loadModule<{
+    HeaderUsageReadout: ComponentType<{
+      readonly providers: readonly ProviderUsage[];
+      readonly now: number;
+      readonly onOpen: () => void;
+    }>;
+  }>("/src/HeaderUsage.tsx");
+  const html = renderComponent(module.HeaderUsageReadout, {
+    providers: [
+      provider({ provider: "claude", label: "Claude", updated_at: 1_784_000_000, windows: [usageWindow({ used_percent: 10 })] }),
+      agyKnown(),
+    ],
+    now: 1_784_000_100_000,
+    onOpen: () => {},
+  });
+  assert.match(html, /data-provider="agy"/);
+  assert.match(html, /60%/);
+  assert.match(html, /aria-label="[^"]*Agy account work/);
+});

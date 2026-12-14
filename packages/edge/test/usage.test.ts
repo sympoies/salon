@@ -390,6 +390,28 @@ test("normalizeProviders keeps one window per model when scoped windows carry no
 });
 
 test("usage excludes unsupported providers", () => {
-  const providers = normalizeProviders({ providers: [{ provider: "agy" }, { provider: "codex" }] });
+  const providers = normalizeProviders({ providers: [{ provider: "gemini" }, { provider: "codex" }] });
   assert.deepEqual(providers.map(provider => provider.provider), ["codex"]);
+});
+
+// PROVISIONAL agy shape: same entry shape as codex/claude (one entry per profile) plus an explicit
+// unknown entry. Align to the published reader fixture once it exists.
+test("normalizeProviders keeps agy accounts and an explicit unknown agy entry", () => {
+  const out = normalizeProviders({
+    providers: [
+      {
+        provider: "agy", account: "work", label: "Agy", ok: true, stale: false, plan: null,
+        windows: [{ key: "weekly", label: "Weekly", used_percent: 40, window_minutes: 10080, resets_at: 1790003600 }],
+        updated_at: 1790000000, note: null, error: null, reason_code: null,
+      },
+      {
+        provider: "agy", account: null, label: "Agy", ok: false, stale: true, plan: null, windows: [],
+        updated_at: 1790000000, note: null, error: "Agy usage is unavailable.", reason_code: "unknown",
+      },
+    ],
+  });
+  assert.deepEqual(out.map(p => [p.provider, p.account, p.ok]), [["agy", "work", true], ["agy", null, false]]);
+  assert.equal(out[0]!.windows[0]!.used_percent, 40);
+  assert.deepEqual(out[1]!.windows, []);
+  assert.equal(out[1]!.error, "Agy usage is unavailable.");
 });
