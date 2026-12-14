@@ -73,7 +73,7 @@ test("the newest refused reply stays above the composer while following the conv
       const items = [{ id: "first", text: "Earlier reply", state: "queued" }];
       setItems(items);
       await waitFor(() => viewport().querySelector('[data-status="queued"]'));
-      const reply = { id: "newest", text: "/status", state: "queued" };
+      const reply = { id: "newest", text: "Newest reply", state: "queued" };
       setItems([...items, reply]);
       await waitFor(() => viewport().querySelectorAll('[data-status="queued"]').length === 2);
       await afterLayout();

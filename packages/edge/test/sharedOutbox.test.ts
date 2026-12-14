@@ -113,6 +113,11 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
         outcome: code ? "refused" : state.mode.startsWith("command") ? "command_dispatched" : "submitted",
         code, ...(!code && !state.mode.startsWith("command") ? { delivery_kind: "idle_boundary" } : {}),
         ...(state.observation ? { observation: state.observation } : {}) };
+      if (state.mode === "unknown-receipt") {
+        const unknown = { ...receipt, outcome: "unknown", code: "structured-prompt-outcome-unknown", confirmation_diagnostic: "acceptance_unobservable" };
+        state.receipts.set(requestId, unknown);
+        res.writeHead(409); return void res.end(JSON.stringify({ ok: false, error: { code: "structured-prompt-outcome-unknown", details: { receipt: unknown } } }));
+      }
       if (code) {
         if (compacting) compactionKeys.add(requestId);
         state.receipts.set(requestId, receipt);
@@ -429,6 +434,25 @@ test("lost or malformed acknowledgement reconciles the original key without a se
     await f.until(async () => (await f.list()).items[0]?.state === "submitted");
     assert.ok(f.state.lookups.every(key => key === first)); assert.equal(f.state.posts.length, 1);
   });
+});
+
+test("a slash command the daemon cannot confirm settles as dispatched; any other reply stays unknown (#952)", async t => {
+  for (const [text, expected] of [["/status", "command_dispatched"], ["/compact keep focus", "command_dispatched"],
+    ["!ls", "unknown"], ["status", "unknown"]] as const) await t.test(text, async t => {
+    const f = await fixture(t); f.state.mode = "unknown-receipt";
+    await f.admit("intent-a", text); f.advance();
+    await f.until(async () => (await f.list()).items[0]?.state === expected);
+    const done = (await f.list()).items[0]!;
+    if (expected === "command_dispatched") { assert.equal(done.receipt?.outcome, "command_dispatched"); assert.equal(done.error_code, null); }
+    assert.equal(f.state.posts.length, 1);
+  });
+});
+
+test("a slash command whose reply was lost without a receipt stays unknown (#952)", async t => {
+  const f = await fixture(t); f.state.mode = "lost"; f.state.lookup = "missing";
+  await f.admit("intent-a", "/status"); f.advance();
+  await f.until(async () => (await f.list()).items[0]?.state === "unknown");
+  assert.equal((await f.list()).items[0]?.receipt?.outcome, "unknown");
 });
 
 test("a command_dispatched receipt completes the reply without transcript proof, retry or a second POST", async t => {
