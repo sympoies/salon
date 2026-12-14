@@ -126,7 +126,42 @@ test("the page menu is as wide as its widest page group and separates neighbouri
   assert.notEqual(few.secondColor, "rgba(0, 0, 0, 0)", "the divider is visible");
 });
 
-test("a hidden repo badge returns when the rail widens or the title shortens", { timeout: 30_000 }, async t => {
+test("the rail badge decision is the same on every row at one rail width", { timeout: 60_000 }, async t => {
+  const render = await open(t);
+  // #1085: rows whose titles differ in length, over the same and different repos, must not split the badge decision.
+  const rows: Row[] = [
+    { title: "Alpha Lead", repo: "widget" },
+    { title: "Beta", repo: "widget" },
+    { title: "Gamma Coordinator", repo: "widget" },
+    { title: "Delta Review Pipeline", repo: "frontend" },
+    { title: "Epsilon", repo: "frontend" },
+  ];
+  const measure = `(() => {
+    const context = document.createElement("canvas").getContext("2d");
+    return [...document.querySelectorAll(".session-page-index-session")].map(row => {
+      const badge = row.querySelector(".repo-badge");
+      const style = getComputedStyle(badge);
+      context.font = style.font;
+      const label = (badge.textContent ?? "").trim();
+      const chrome = ["paddingLeft", "paddingRight", "borderLeftWidth", "borderRightWidth"].reduce((sum, key) => sum + parseFloat(style[key]), 0);
+      const minimum = context.measureText(label.length > 4 ? label.slice(0, 4) + "…" : label).width + chrome;
+      return { shown: style.display !== "none" && badge.getBoundingClientRect().width > 0, width: badge.getBoundingClientRect().width, minimum };
+    });
+  })()`;
+  type Measured = { shown: boolean; width: number; minimum: number };
+  for (const width of [270, 224, 400]) {
+    const page = await render("rail", width, rows);
+    const result = await page.evaluate<Measured[]>(measure);
+    assert.equal(result.length, rows.length, `all ${rows.length} rows rendered at ${width}px`);
+    assert.ok(new Set(result.map(row => row.shown)).size <= 1,
+      `rail at ${width}px: every row agrees on the badge decision (${JSON.stringify(result)})`);
+    if (result.every(row => row.shown)) for (const [index, row] of result.entries())
+      assert.ok(row.width >= row.minimum - 0.5,
+        `row ${index} keeps a badge at least four characters plus the ellipsis wide at ${width}px (${row.width.toFixed(1)} < ${row.minimum.toFixed(1)})`);
+  }
+});
+
+test("a hidden repo badge returns when the rail widens and titles no longer change the decision", { timeout: 30_000 }, async t => {
   const render = await open(t);
   const page = await render("rail", 300, [{ title: "Short", repo: "widget", role: "coordinator" }]);
   const settle = () => page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
@@ -139,7 +174,7 @@ test("a hidden repo badge returns when the rail widens or the title shortens", {
   await widthTo(300);
   assert.equal(await shown(), true, "returns when the rail widens");
   await titleTo("A very long session title that takes the whole row for itself and more");
-  assert.equal(await shown(), false, "hidden when a long title takes the room");
+  assert.equal(await shown(), true, "a long title no longer hides the badge (#1085)");
   await titleTo("Short");
-  assert.equal(await shown(), true, "returns when the title shortens");
+  assert.equal(await shown(), true, "still shown after the title shortens");
 });
