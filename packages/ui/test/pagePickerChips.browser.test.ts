@@ -56,4 +56,21 @@ test("fourteen picker pages keep one line of chips and count overflow on resize"
       assert.equal(m.more, "");
     }
   }
+
+  // #1094: hovering a chip or the "+N" count shows the shared tooltip, and no native title remains.
+  await page.setViewport(320, 900, 1);
+  await page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+  assert.equal(await page.evaluate<number>("document.querySelectorAll('.session-page-index-session[title], .session-page-index-more[title]').length"), 0);
+  for (const selector of [".session-page-index-session", ".session-page-index-more"]) {
+    const target = await page.evaluate<{ x: number; y: number; text: string }>(`(() => {
+      const el = document.querySelector(${JSON.stringify(selector)}); el.scrollIntoView({ block: "center" });
+      const rect = el.getBoundingClientRect();
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, text: el.getAttribute('data-tooltip') };
+    })()`);
+    assert.ok(target.text, `${selector} carries the tooltip text`);
+    await page.hover(0, 0);
+    await page.hover(target.x, target.y);
+    await page.evaluate("new Promise(resolve => setTimeout(resolve, 600))");
+    assert.equal(await page.evaluate<string | null>("document.querySelector('[role=\"tooltip\"].ui-tooltip')?.textContent ?? null"), target.text, `${selector}: shared tooltip shows the same text`);
+  }
 });
