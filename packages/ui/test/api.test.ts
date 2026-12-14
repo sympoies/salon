@@ -2074,6 +2074,14 @@ test("re-verify PUTs the current account and incarnation and does not interpret 
     error: { code: "claude-account-recheck-refused", message: "safe text" },
   }, { status: 422 }));
   assert.deepEqual(await reverifySessionAccount("maple", "claude-1", "alpha", "launch-1"), { ok: false, error: "safe text" });
+  setFetchMock(async () => jsonResponse({
+    ok: false,
+    error: { code: "claude-account-recheck-refused", message: "safe text",
+      details: { reason: "credentials_not_republished", state: "waiting_for_credential_sync", last_published_at: "2026-01-02T03:04:05Z" } },
+  }, { status: 422 }));
+  assert.deepEqual(await reverifySessionAccount("maple", "claude-1", "alpha", "launch-1"), {
+    ok: false, error: "safe text", recheck: { state: "waiting_for_credential_sync", last_published_at: "2026-01-02T03:04:05Z" },
+  });
   setFetchMock(async () => { throw new Error("offline"); });
   assert.deepEqual(await reverifySessionAccount("maple", "claude-1", "alpha", "launch-1"), {
     ok: false,

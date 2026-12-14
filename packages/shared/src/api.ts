@@ -432,18 +432,78 @@ export function normalizeSessionLaunchEnv(value: unknown): Readonly<Record<strin
   return Object.fromEntries(entries);
 }
 
+// agent-session claude-auth-recovery-v1, "Recheck restart and waiting contract
+// (v1, additive)". Every field below is absent on older daemons.
+const AUTH_RECHECK_STATES = [
+  "released", "restarted", "waiting_for_credential_sync", "restart_deferred", "restart_failed",
+  "provider_verification_required", "recovery_in_progress", "preflight_refused",
+] as const;
+export type AuthRecheckState = typeof AUTH_RECHECK_STATES[number];
+const SAME_ACCOUNT_RECOVERY_STAGES = [
+  "waiting_generation", "verifying", "deferred_until_idle", "stopping", "stopped", "resuming",
+  "awaiting_ready", "runtime_resumed", "recovered_in_place", "blocked",
+] as const;
+export type SameAccountRecoveryStage = typeof SAME_ACCOUNT_RECOVERY_STAGES[number];
+const AUTO_SETTLE_ATTEMPT_RESULTS = [
+  "started", "credentials_refreshed", "recovery_in_progress", "credentials_not_republished",
+  "provider_verification_required", "runtime_adoption_required", "credential_preflight_refused",
+  "recheck_unavailable", "restarted", "restart_deferred", "restart_failed",
+] as const;
+export type AutoSettleAttemptResult = typeof AUTO_SETTLE_ATTEMPT_RESULTS[number];
+
+function oneOf<T extends string>(values: readonly T[], value: unknown): T | undefined {
+  return (values as readonly unknown[]).includes(value) ? value as T : undefined;
+}
+
+/** Absent stays absent; a present value that is not RFC 3339 reads as unknown (null). */
+function lastPublishedAt(raw: Record<string, unknown>): { last_published_at?: string | null } {
+  return Object.hasOwn(raw, "last_published_at") ? { last_published_at: rfc3339(raw.last_published_at) ?? null } : {};
+}
+
+/** The recheck outcome a daemon reports: its state and the account's latest known publication time. */
+export interface AuthRecheck {
+  readonly state: AuthRecheckState;
+  readonly last_published_at?: string | null;
+}
+
+export function normalizeAuthRecheck(value: unknown): AuthRecheck | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  const state = oneOf(AUTH_RECHECK_STATES, raw.state);
+  return state ? { state, ...lastPublishedAt(raw) } : undefined;
+}
+
 /**
- * The public part of a session's authentication incident: its status only.
- * Identity, receipts and failover detail stay with the daemon.
+ * The public part of a session's authentication incident: its status, the
+ * same-account recovery stage with the latest known publication time, and the
+ * fixed results of scheduled recheck attempts. Identity, receipts and failover
+ * detail stay with the daemon.
  */
 export interface PublicAuthIncident {
   readonly status: string;
+  readonly same_account_recovery?: { readonly state: SameAccountRecoveryStage; readonly last_published_at?: string | null };
+  readonly auto_settle?: { readonly attempts: readonly { readonly result: AutoSettleAttemptResult }[] };
 }
 
 function normalizePublicAuthIncident(value: unknown): PublicAuthIncident | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const status = publicSessionString((value as Record<string, unknown>).status, 64);
-  return status === undefined ? undefined : { status };
+  const raw = value as Record<string, unknown>;
+  const status = publicSessionString(raw.status, 64);
+  if (status === undefined) return undefined;
+  const recovery = raw.same_account_recovery as Record<string, unknown> | null | undefined;
+  const stage = recovery && typeof recovery === "object" ? oneOf(SAME_ACCOUNT_RECOVERY_STAGES, recovery.state) : undefined;
+  const attemptsRaw = (raw.auto_settle as { attempts?: unknown } | null | undefined)?.attempts;
+  const attempts = Array.isArray(attemptsRaw)
+    ? attemptsRaw.flatMap((attempt) => {
+      const result = attempt && typeof attempt === "object" ? oneOf(AUTO_SETTLE_ATTEMPT_RESULTS, (attempt as { result?: unknown }).result) : undefined;
+      return result ? [{ result }] : [];
+    })
+    : [];
+  return {
+    status,
+    ...(stage && recovery ? { same_account_recovery: { state: stage, ...lastPublishedAt(recovery) } } : {}),
+    ...(attempts.length > 0 ? { auto_settle: { attempts } } : {}),
+  };
 }
 
 /**

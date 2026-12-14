@@ -84,7 +84,7 @@ export function makeSessionSlotProps(overrides: Partial<SessionSlotFixtureProps>
     onResume: async () => {},
     onAutoResume: async () => true,
     onAccount: async () => {},
-    onReverify: async () => null,
+    onReverify: async () => ({ error: null }),
     onKill: async () => {},
     copySessionCommand: async () => false,
     copyStartupDiagnostics: async () => {},

@@ -96,7 +96,7 @@ import { Modal } from "./Modal.tsx";
 import { DashboardUsageProvider, HeaderUsage } from "./HeaderUsage.tsx";
 import { mergeRefreshedSession } from "./sessionRefresh.ts";
 import { SessionRefreshContext, type SessionRefreshControl } from "./useSessionRefresh.ts";
-import { reverifyTarget } from "./authQuarantine.ts";
+import { reverifyTarget, type ReverifyOutcome } from "./authQuarantine.ts";
 import { accountRecoveryPolicy, sessionAccountChoices, sessionAccountProvider } from "./sessionAccounts.ts";
 import { accountMachineKeys, useAccountInventories } from "./useAccountInventories.ts";
 import { SessionSlot } from "./SessionSlot.tsx";
@@ -2064,12 +2064,13 @@ export function Dashboard({
 
   // Whether Re-verify released the quarantine is read from the refreshed
   // session's incident, so any answer here is followed by a refresh.
-  const onReverify = async (s: Session): Promise<string | null> => {
+  const onReverify = async (s: Session): Promise<ReverifyOutcome> => {
     const target = reverifyTarget(s);
-    if (!target) return "Re-verify is not available for this session.";
+    if (!target) return { error: "Re-verify is not available for this session." };
     const result = await reverifySessionAccount(s.machine, s.id, target.account, target.incarnation);
     await refresh();
-    return result.ok ? null : result.error ?? "Re-verify failed.";
+    if (result.ok) return { error: null };
+    return { error: result.error ?? "Re-verify failed.", ...(result.recheck ? { recheck: result.recheck } : {}) };
   };
 
   const copySessionCommand = async (s: Session, action?: SessionCardCopyAction) => {

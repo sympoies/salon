@@ -7,6 +7,7 @@ import { closeServers, jsonReader, listenOnLoopback, loginCookie, makeEdgeConfig
 
 let refusalDetails: unknown = {};
 let recheckReason: unknown = "credentials_not_republished";
+let recheckDetails: Record<string, unknown> = {};
 
 // Every browser create is a console root (session-lineage-work-v1).
 const CONSOLE_ROOT_LINEAGE = {
@@ -506,7 +507,7 @@ before(async () => {
             error: {
               code: "claude-account-recheck-refused",
               message: "private broker detail /home/runner/.claude-accounts/x",
-              details: { id: "claude-1", reason: recheckReason },
+              details: { id: "claude-1", reason: recheckReason, ...recheckDetails },
             },
           }));
           return;
@@ -1908,6 +1909,45 @@ test("a refused Claude re-verify names a safe cause and drops unlisted reasons",
     });
   }
   recheckReason = "credentials_not_republished";
+});
+
+test("a refused Claude re-verify forwards the allow-listed recheck state and publication time", async () => {
+  const put = () => request({
+    method: "PUT",
+    path: "/api/sessions/maple/claude-1/account",
+    ...jsonBody({ account: "recheck-refused", expected_session_incarnation: "launch-claude-1" }),
+  }, authHeaders({ origin: base }));
+  const at = "2026-01-02T03:04:05Z";
+  const unchanged = "; the authentication quarantine was left unchanged";
+  const cases: Array<[string, Record<string, unknown>, string, Record<string, unknown>]> = [
+    ["credentials_not_republished", { state: "waiting_for_credential_sync", restart_performed: false, last_published_at: at },
+      "the account credentials have not been republished yet",
+      { reason: "credentials_not_republished", state: "waiting_for_credential_sync", last_published_at: at }],
+    ["credentials_not_republished", { state: "waiting_for_credential_sync", restart_performed: false, last_published_at: null },
+      "the account credentials have not been republished yet",
+      { reason: "credentials_not_republished", state: "waiting_for_credential_sync", last_published_at: null }],
+    ["runtime_adoption_required", { state: "restart_deferred", restart_performed: false, last_published_at: at,
+      blocking_reason: "composer_not_empty", next_action: "restart_same_account" },
+      "newer credentials are published; the session restarts with them once it is idle with an empty composer (the composer has a draft)",
+      { reason: "runtime_adoption_required", state: "restart_deferred", last_published_at: at }],
+    ["same_account_restart_failed", { state: "restart_failed", restart_performed: true, last_published_at: at },
+      "the restart with refreshed sign-in did not reach readiness",
+      { reason: "same_account_restart_failed", state: "restart_failed", last_published_at: at }],
+    ["credentials_not_republished", { state: "/private/path", last_published_at: "/private/path", blocking_reason: "/private/path" },
+      "the account credentials have not been republished yet", { reason: "credentials_not_republished" }],
+  ];
+  for (const [reason, extra, message, details] of cases) {
+    recheckReason = reason;
+    recheckDetails = extra;
+    const refused = await put();
+    assert.equal(refused.status, 422);
+    assert.deepEqual(await bodyOf(refused), {
+      ok: false,
+      error: { code: "claude-account-recheck-refused", message: `${message}${unchanged}`, details },
+    });
+  }
+  recheckReason = "credentials_not_republished";
+  recheckDetails = {};
 });
 
 test("maintenance inspection serializes behind Resume and Delete for the same session", async () => {
