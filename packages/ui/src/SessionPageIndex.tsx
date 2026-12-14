@@ -111,7 +111,9 @@ function pageChipCapacity(strip: HTMLElement) {
   };
 }
 
-/** One session row. The hover text is the shared tooltip; the row's button already carries the full text as its description. */
+/** One session row. The hover text is the shared tooltip; the row's button already carries the full text as its description.
+ * Both variants show the session badges on the shared "page-index" surface (#1098); the repo badge stays
+ * rail-only so the picker menu keeps its compact chips. */
 function PageIndexRow({ entry, menu, machineColors, activity }: {
   readonly entry: SessionPageEntry;
   readonly menu: boolean;
@@ -124,10 +126,8 @@ function PageIndexRow({ entry, menu, machineColors, activity }: {
       machineReachable={activity?.reachableMachineNames.has(entry.session.machine) ?? true}
       activityDeliveryState={activity?.activityDeliveryByMachine.get(entry.session.machine) ?? "polling"} />
     <AgentBadge agent={entry.agent} decorative />
-    {!menu && <>
-      <SessionBadges item={entry.session} surface="page-index" />
-      <RepoBadge label={entry.repo} machine={entry.session.machine} machineColors={machineColors} singleLine />
-    </>}
+    <SessionBadges item={entry.session} surface="page-index" />
+    {!menu && <RepoBadge label={entry.repo} machine={entry.session.machine} machineColors={machineColors} singleLine />}
     <span className="session-page-index-title">{entry.label}</span>
     {tooltip}
   </span>;
