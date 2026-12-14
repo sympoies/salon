@@ -28,7 +28,6 @@ const ALLOWED: readonly Allowed[] = [
   { file: "RepoBadge.tsx", tag: "span", reason: PENDING },
   { file: "SessionFiltersBar.tsx", tag: "button", reason: PENDING },
   { file: "SessionFiltersBar.tsx", tag: "span", count: 2, reason: PENDING },
-  { file: "SessionPageIndex.tsx", tag: "span", count: 2, reason: PENDING },
   { file: "SessionStatusCountButtons.tsx", tag: "button", reason: PENDING },
   { file: "SessionTitleMenu.tsx", tag: "span", reason: PENDING },
   { file: "StatusNotice.tsx", tag: "span", reason: PENDING },
