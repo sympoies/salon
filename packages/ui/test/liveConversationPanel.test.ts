@@ -673,7 +673,7 @@ async function mountHealthyConversation(readLatest: () => Promise<HistoryMessage
   const timers = new Map<number, () => void>();
   const scheduleWindow = mounted.window.setTimeout.bind(mounted.window);
   Reflect.set(mounted.window, "setTimeout", (callback: () => void, ms: number) => {
-    if (ms !== 3000 && ms !== 30_000) return scheduleWindow(callback, ms);
+    if (ms !== 1000 && ms !== 3000 && ms !== 10_000 && ms !== 30_000) return scheduleWindow(callback, ms);
     timers.set(ms, callback);
     return 538;
   });
@@ -742,6 +742,49 @@ test("a latest read that never settles is bounded by a deadline and the next tri
   await act(async () => flush());
   assert.equal(reads, 3, "the queued trigger reads again once the deadline settles the stalled read");
   assert.match(mounted.container.textContent ?? "", /recovered report/);
+});
+
+test("a reconcile tick that lands during a stalled read is kept and reads again once the read settles", async () => {
+  let reads = 0;
+  const { mounted, timers, deadline } = await mountHealthyConversation(async () => {
+    reads += 1;
+    if (reads === 2) return new Promise<never>(() => undefined);
+    return latestPage(reads === 1 ? "first report" : "final report");
+  });
+  await act(async () => { globalThis.__agentConsoleConversationResourceChange?.(); await flush(); });
+  assert.equal(reads, 2, "the stalled read is pending");
+  const reconcile = timers.get(30_000);
+  assert.ok(reconcile, "a healthy stream schedules the reconcile read");
+  await act(async () => { reconcile(); await flush(); });
+  await act(async () => { deadline.fire?.(); await flush(); });
+  await act(async () => flush());
+  assert.equal(reads, 3, "the tick is not lost, so the final reply does not wait for the next 30 s tick");
+  assert.match(mounted.container.textContent ?? "", /final report/);
+});
+
+test("refocusing a window whose stream still reads healthy rereads the latest page", async () => {
+  let text = "first report"; let reads = 0;
+  const { mounted } = await mountHealthyConversation(async () => { reads += 1; return latestPage(text); });
+  assert.equal(reads, 1);
+  text = "missed report";
+  await act(async () => { mounted.window.dispatchEvent(new mounted.window.Event("focus")); await flush(); });
+  assert.equal(reads, 2, "a stream that looks healthy but delivers nothing must not make refocus a no-op");
+  assert.match(mounted.container.textContent ?? "", /missed report/);
+});
+
+test("a final message that lands after the turn-completion signal is picked up by the bounded follow-up reads", async () => {
+  let text = "last tool call"; let reads = 0;
+  const { mounted, render, timers } = await mountHealthyConversation(async () => { reads += 1; return latestPage(text); });
+  await render(liveSession({ turn_state: turnState("2026-09-26T00:02:00Z") }));
+  await act(async () => flush());
+  assert.equal(reads, 2, "the completion read races ahead of the final message");
+  assert.doesNotMatch(mounted.container.textContent ?? "", /final reply/);
+  text = "final reply";
+  const followUp = timers.get(1000);
+  assert.ok(followUp, "the completion schedules a follow-up read");
+  await act(async () => { followUp(); await flush(); });
+  assert.equal(reads, 3);
+  assert.match(mounted.container.textContent ?? "", /final reply/);
 });
 
 function deferred<T>() {

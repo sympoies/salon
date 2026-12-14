@@ -114,7 +114,14 @@ test("mailbox events do not count against the provider row limit, however many r
   assert.equal(projected.messages.length, 251, "all 100 rows and all 151 events");
   assert.equal(projected.messages.at(-1)?.id, "row-99", "the last element of the page is kept");
   const over = projectHistoryMessagesDaemonData({ messages: [...page, { id: "row-100", role: "assistant", text: "one more" }] }) as { messages: Array<{ id: string }> };
-  assert.equal(over.messages.filter((message) => message.id.startsWith("row-")).length, 100, "provider rows stay bounded at 100");
+  assert.equal(over.messages.filter((message) => message.id.startsWith("row-")).length, 101, "a page within the daemon's expanded-page contract is not cut");
+});
+
+test("a page above the daemon's row contract keeps its newest rows", () => {
+  const rows = Array.from({ length: 250 }, (_, index) => ({ id: `row-${index}`, role: "assistant", text: `row ${index}` }));
+  const projected = projectHistoryMessagesDaemonData({ messages: rows }) as { messages: Array<{ id: string }> };
+  assert.equal(projected.messages.length, 199);
+  assert.equal(projected.messages.at(-1)?.id, "row-249", "the newest row is the final reply");
 });
 
 test("archive projection requires matching delete acknowledgement and strips private fields", () => {

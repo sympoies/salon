@@ -1651,6 +1651,34 @@ test("latest and older history reads fill sparse pages without losing the contin
   }
 });
 
+test("a latest page a notice batch expanded past 100 rows reaches the client whole, and older paging continues with no gap", async () => {
+  const row = (index: number) => ({ id: `r${index}`, role: "assistant", text: `row ${index}` });
+  const daemon = createHttpServer((req, res) => {
+    const cursor = new URL(req.url!, "http://fixture").searchParams.get("cursor");
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ ok: true, data: cursor === "c"
+      ? { messages: Array.from({ length: 100 }, (_, i) => row(i)) }
+      : { messages: Array.from({ length: 150 }, (_, i) => row(100 + i)), older_cursor: "c" } } ));
+  });
+  const { port: daemonPort } = await listenOnLoopback(daemon);
+  const edge = createEdgeServer({ ...config, machines: [{ name: "maple", url: `http://127.0.0.1:${daemonPort}`, token: "fixture" }] });
+  const { base: edgeBase } = await listenOnLoopback(edge);
+  const read = async (query: string) => (await (await fetch(`${edgeBase}/api/history/sessions/maple/h1/messages?${query}`,
+    { headers: { authorization: "Bearer client-secret" } })).json() as { data: { messages: Array<{ id: string }>; older_cursor?: string } }).data;
+  try {
+    const latest = await read("direction=latest");
+    assert.equal(latest.messages.length, 150, "no row of a page within the daemon contract is dropped");
+    assert.equal(latest.messages[0]?.id, "r100");
+    assert.equal(latest.messages.at(-1)?.id, "r249", "the newest row, the final reply, arrives");
+    assert.equal(latest.older_cursor, "c");
+    const older = await read(`direction=older&cursor=${latest.older_cursor}`);
+    assert.equal(older.messages.at(-1)?.id, "r99", "older paging resumes right before the oldest row shown");
+  } finally {
+    edge.closeAllConnections(); daemon.closeAllConnections();
+    await Promise.all([edge, daemon].map(server => new Promise<void>(resolve => server.close(() => resolve()))));
+  }
+});
+
 test("byte and time bounds preserve the first unread older page", async () => {
   for (const bound of ["byte", "time"]) {
     const originalNow = Date.now;

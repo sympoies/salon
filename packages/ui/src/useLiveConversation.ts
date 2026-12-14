@@ -17,6 +17,9 @@ import type { Session } from "./types.ts";
  */
 const HISTORY_WAIT_MS = 60_000;
 
+/** Rereads after a completed turn, for a final message that reaches history after the completion signal. */
+const TURN_END_FOLLOW_UP_MS = [1000, 3000, 10_000] as const;
+
 /** Shared live-session history reader for the full panel and desktop tiles. */
 export function useLiveConversation(session: Session, {
   machineReachable = true, paused = false,
@@ -109,7 +112,8 @@ export function useLiveConversation(session: Session, {
   const applyLatestRef = useRef(conversation.applyLatest);
   applyLatestRef.current = conversation.applyLatest;
   const pollingPausedRef = useRef(false);
-  pollingPausedRef.current = conversation.loading || conversation.browsingOlder
+  // A tick during an in-flight read is not skipped: the refresh queues behind it and reads again.
+  pollingPausedRef.current = conversation.browsingOlder
     || (!conversation.latestMessagePaging && conversation.messagePage > 0);
   const conversationHealthy = useResourceEvents(
     machineReachable && session.status === "running" && !paused && conversation.session && !conversation.browsingOlder
@@ -124,8 +128,8 @@ export function useLiveConversation(session: Session, {
       }
     },
   );
-  // A healthy stream delivers changes, so reads fall back to the reconcile period; an unhealthy
-  // one polls every 3 s and reacts to focus. Either way a missed `changed` is recovered.
+  // A healthy stream delivers changes, so polling falls back to the reconcile period; an unhealthy
+  // one polls every 3 s. Refocus rereads in both cases, so a missed `changed` is recovered.
   useEffect(() => {
     if (!machineReachable || session.status !== "running" || paused) return;
     // The stream's own first notification covers the connect; only later ticks reconcile.
@@ -142,10 +146,9 @@ export function useLiveConversation(session: Session, {
       setTimeout: (callback, delay) => window.setTimeout(callback, delay),
       clearTimeout: (timer) => window.clearTimeout(timer) });
     poller.start();
-    if (!conversationHealthy) {
-      window.addEventListener("focus", refresh);
-      document.addEventListener("visibilitychange", refresh);
-    }
+    // A stream that reads healthy can be silently dead in a long-open window, so refocus rereads either way.
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
     return () => {
       poller.stop();
       window.removeEventListener("focus", refresh);
@@ -157,6 +160,9 @@ export function useLiveConversation(session: Session, {
     if (seenCompletedAtRef.current === completedAt) return;
     seenCompletedAtRef.current = completedAt;
     void refreshRef.current();
+    // The final message can land in history after the completion signal, so reread a few times.
+    const followUps = TURN_END_FOLLOW_UP_MS.map((delay) => window.setTimeout(() => void refreshRef.current(), delay));
+    return () => followUps.forEach((timer) => window.clearTimeout(timer));
   }, [completedAt]);
 
   return { conversation, providerSessionId, label, error, resolving: resolving || waiting };
