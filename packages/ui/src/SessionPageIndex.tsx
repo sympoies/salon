@@ -33,6 +33,11 @@ let badgeMeasureContext: CanvasRenderingContext2D | null;
 // previous item with no gap. Watching the row and its other items covers a rail resize as well as a title or
 // role change.
 interface BadgeRowRoom { readonly badge: HTMLElement; readonly room: number; readonly floor: number }
+// Every row's observer funnels into one scheduled pass per rail per frame: a rail resize fires every row's
+// observer at once, and running the whole decision from each callback would measure every row once per row
+// (the #1085 review found this quadratic on resize). The first row of a rail decides synchronously so the
+// first paint is already correct; later callbacks coalesce into a single pass on the next frame.
+const railBadgePasses = new WeakMap<HTMLElement, { scheduled: boolean }>();
 function observeRepoBadge(row: HTMLSpanElement | null) {
   if (!row) return;
   const rail = row.closest<HTMLElement>(".session-page-rail");
@@ -70,7 +75,19 @@ function observeRepoBadge(row: HTMLSpanElement | null) {
       item.badge.style.minWidth = show ? `${item.floor + 1}px` : "";
     }
   };
-  const observer = new ResizeObserver(decide);
+  let pass = railBadgePasses.get(rail);
+  if (!pass) {
+    pass = { scheduled: false };
+    railBadgePasses.set(rail, pass);
+    decide();
+  }
+  const shared = pass;
+  const schedule = () => {
+    if (shared.scheduled) return;
+    shared.scheduled = true;
+    requestAnimationFrame(() => { shared.scheduled = false; decide(); });
+  };
+  const observer = new ResizeObserver(schedule);
   const badge = row.querySelector<HTMLElement>(".repo-badge");
   for (const element of [row, ...Array.from(row.children)]) if (element !== badge) observer.observe(element);
   return () => observer.disconnect();
