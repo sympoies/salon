@@ -59,7 +59,7 @@ import { useSharedClock } from "./useSharedClock.ts";
 import { startupCleanupCaveat, startupFailureAction, startupStageLabel } from "./startupFailure.ts";
 import { codexRuntimeFallbackMessage } from "./codexRuntimeFallback.ts";
 import { AuthQuarantineNotice } from "./AuthQuarantineNotice.tsx";
-import { isAuthQuarantined } from "./authQuarantine.ts";
+import { isAuthQuarantined, type ReverifyOutcome } from "./authQuarantine.ts";
 import { SessionAccountBadge, SessionAccountQuota } from "./SessionAccountBadge.tsx";
 import { useHarnessCompact } from "./harnessCompact.ts";
 import { SessionMenuOption, SessionTitleMenu, useSessionMenuCompact } from "./SessionTitleMenu.tsx";
@@ -390,8 +390,8 @@ interface SessionSlotActions {
   readonly reportExtensionError?: (message: string | null) => void;
   readonly onAutoResume: (session: Session, enabled: boolean) => Promise<boolean>;
   readonly onAccount: (session: Session, account: string) => Promise<void>;
-  /** Re-verifies a quarantined session; resolves to a safe error text, or null after the refresh. */
-  readonly onReverify: (session: Session) => Promise<string | null>;
+  /** Re-verifies (or restarts) a quarantined session; resolves after the refresh with any safe error text and recheck state. */
+  readonly onReverify: (session: Session) => Promise<ReverifyOutcome>;
   readonly onKill: (session: Session) => Promise<void>;
   readonly copySessionCommand: (session: Session, action?: SessionCardCopyAction) => Promise<boolean>;
   readonly copyStartupDiagnostics: (session: Session) => Promise<void>;

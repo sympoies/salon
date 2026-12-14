@@ -27,6 +27,7 @@ import type {
   AccountProvider,
   AccountStatusByProvider,
   AgentConsolePrincipal,
+  AuthRecheck,
 } from "@agent-console/shared/api";
 import {
   ACCOUNT_PROVIDER_LABELS,
@@ -39,6 +40,7 @@ import {
   confirmsAccountSwitch,
   normalizeAccountStatus,
   normalizeAccountSummaries,
+  normalizeAuthRecheck,
   normalizeAgentLaunchProfiles,
   normalizeAgentLaunchProfileId,
   normalizeAgentSessionCapabilities,
@@ -1484,7 +1486,7 @@ export async function reverifySessionAccount(
   id: string,
   account: string,
   expectedSessionIncarnation: string,
-): Promise<ApiResult> {
+): Promise<ApiResult & { readonly recheck?: AuthRecheck }> {
   let response: Json;
   try {
     response = await req(
@@ -1499,7 +1501,9 @@ export async function reverifySessionAccount(
   } catch {
     return { ok: false, error: "Re-verify outcome is unknown. Check the session again." };
   }
-  return resultOf(response);
+  const result = resultOf(response);
+  const recheck = result.ok ? undefined : normalizeAuthRecheck((response.body as { error?: { details?: unknown } } | undefined)?.error?.details);
+  return recheck ? { ...result, recheck } : result;
 }
 
 export interface SendSessionInputBody {

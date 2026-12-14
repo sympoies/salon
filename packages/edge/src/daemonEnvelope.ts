@@ -14,6 +14,7 @@ import {
   confirmsCreatedAccountBinding,
   normalizeAccountStatus,
   normalizeAccountSummaries,
+  normalizeAuthRecheck,
   normalizeAgentLaunchProfileId,
   normalizeAutoResumeStatus,
   normalizeCodexAccountReadiness,
@@ -26,6 +27,8 @@ import {
   normalizeSessionLaunchEnv,
   projectPublicAgentSession,
   type AccountProvider,
+  type AuthRecheck,
+  type AuthRecheckState,
 } from "@agent-console/shared/api";
 import {
   MAINTENANCE_SCHEMA_VERSION,
@@ -697,13 +700,45 @@ const CLAUDE_RECHECK_REFUSED_REASONS: Readonly<Record<string, string>> = {
   recovery_in_progress: "an automatic recovery is still running",
 };
 
-function refusedClaudeRecheck(errorValue: { details?: unknown }): { code: string; message: string; details?: { reason: string } } {
-  const reason = (errorValue.details as { reason?: unknown } | null | undefined)?.reason;
-  const known = typeof reason === "string" && Object.hasOwn(CLAUDE_RECHECK_REFUSED_REASONS, reason) ? reason : undefined;
+// Reasons that are only named together with their additive recheck `state`; an
+// older daemon that sends the reason alone keeps the generic message.
+const CLAUDE_RECHECK_STATE_REASONS: Readonly<Partial<Record<AuthRecheckState, { reason: string; message: string }>>> = {
+  restart_deferred: {
+    reason: "runtime_adoption_required",
+    message: "newer credentials are published; the session restarts with them once it is idle with an empty composer",
+  },
+  restart_failed: { reason: "same_account_restart_failed", message: "the restart with refreshed sign-in did not reach readiness" },
+};
+const CLAUDE_RECHECK_BLOCKING_REASONS: Readonly<Record<string, string>> = {
+  turn_busy: "a turn is running",
+  turn_needs_input: "the session is waiting for input",
+  turn_starting: "a turn is starting",
+  turn_state_unavailable: "the turn state is unavailable",
+  session_status_unknown: "the session status is unknown",
+  composer_not_empty: "the composer has a draft",
+};
+
+function refusedClaudeRecheck(errorValue: { details?: unknown }): { code: string; message: string; details?: { reason: string } & Partial<AuthRecheck> } {
+  const details = errorValue.details as { reason?: unknown; blocking_reason?: unknown } | null | undefined;
+  const reason = details?.reason;
+  const recheck = normalizeAuthRecheck(details);
+  const byState = recheck ? CLAUDE_RECHECK_STATE_REASONS[recheck.state] : undefined;
+  let known: string | undefined;
+  let text = "the account credentials could not be confirmed";
+  if (byState && byState.reason === reason) {
+    const blocking = recheck?.state === "restart_deferred" && typeof details?.blocking_reason === "string"
+      && Object.hasOwn(CLAUDE_RECHECK_BLOCKING_REASONS, details.blocking_reason)
+      ? CLAUDE_RECHECK_BLOCKING_REASONS[details.blocking_reason] : undefined;
+    known = byState.reason;
+    text = `${byState.message}${blocking ? ` (${blocking})` : ""}`;
+  } else if (typeof reason === "string" && Object.hasOwn(CLAUDE_RECHECK_REFUSED_REASONS, reason)) {
+    known = reason;
+    text = CLAUDE_RECHECK_REFUSED_REASONS[reason] ?? text;
+  }
   return {
     code: "claude-account-recheck-refused",
-    message: `${known ? CLAUDE_RECHECK_REFUSED_REASONS[known] : "the account credentials could not be confirmed"}${RECHECK_LEFT_UNCHANGED}`,
-    ...(known ? { details: { reason: known } } : {}),
+    message: `${text}${RECHECK_LEFT_UNCHANGED}`,
+    ...(known ? { details: { reason: known, ...recheck } } : {}),
   };
 }
 
