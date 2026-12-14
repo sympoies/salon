@@ -165,6 +165,32 @@ test("the public session projection carries only the auth incident status", () =
   }
 });
 
+test("the public auth incident keeps only the recovery stage, publication time and attempt results", () => {
+  const at = "2026-01-02T03:04:05Z";
+  const project = (auth_incident: Record<string, unknown>) =>
+    projectPublicAgentSession({ id: "c1", agent: "claude", auth_incident: { status: "auth_failed", ...auth_incident } }).auth_incident;
+  assert.deepEqual(project({
+    same_account_recovery: { schema_version: "agent-session.claude-auth-recovery.v1", operation_id: "private",
+      state: "waiting_generation", last_published_at: at, baseline: { snapshot: "private" } },
+    auto_settle: { state: "scheduled", refusal: null, attempts: [
+      { attempted_at_epoch: 1, result: "credentials_not_republished" }, { attempted_at_epoch: 2, result: "restart_deferred" }] },
+  }), {
+    status: "auth_failed",
+    same_account_recovery: { state: "waiting_generation", last_published_at: at },
+    auto_settle: { attempts: [{ result: "credentials_not_republished" }, { result: "restart_deferred" }] },
+  });
+  assert.deepEqual(project({ same_account_recovery: { state: "verifying", last_published_at: null } }),
+    { status: "auth_failed", same_account_recovery: { state: "verifying", last_published_at: null } });
+  assert.deepEqual(project({ same_account_recovery: { state: "verifying" } }),
+    { status: "auth_failed", same_account_recovery: { state: "verifying" } }, "an older daemon omits the publication time");
+  assert.deepEqual(project({
+    same_account_recovery: { state: "/private/path", last_published_at: "/private/path" },
+    auto_settle: { attempts: [{ result: "/private/path" }, "x", { result: "restarted" }] },
+  }), { status: "auth_failed", auto_settle: { attempts: [{ result: "restarted" }] } });
+  assert.deepEqual(project({ same_account_recovery: { state: "verifying", last_published_at: "/private/path" } }),
+    { status: "auth_failed", same_account_recovery: { state: "verifying", last_published_at: null } });
+});
+
 test("only an auth_failed incident marks a session as auth quarantined", () => {
   assert.equal(isAuthQuarantined({ auth_incident: { status: "auth_failed" } }), true);
   for (const session of [{}, { auth_incident: undefined }, { auth_incident: { status: "recovered" } },
