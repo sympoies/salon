@@ -108,7 +108,7 @@ The [source manifest](core-source-manifest.json) records baseline hashes and fin
 retained local adaptations across package metadata, owner command entrypoints, and existing
 license/comment/EOF adjustments. It records implementation input/final hashes for the image-toolbar
 files and preserves the original reviewed snapshot and completed downstream distribution-test
-transfer. The three package metadata adaptation hashes reflect the final 0.1.143 versions.
+transfer. The three package metadata adaptation hashes reflect the final 0.1.144 versions.
 The manifest also retains the upstream hashes and historical/input identities.
 
 No upstream Git history, private composition or environment files are imported.
@@ -214,7 +214,44 @@ continues to expire after ten minutes, as do windows without the opt-in.
 ## Publish and consume the public SDK
 
 Publication is reserved for the authorized publisher after designated review and merge. The
-checked-in SDK version is `0.1.143`. The publisher creates a GitHub prerelease with `latest=false`.
+checked-in SDK version is `0.1.144`. The publisher creates a GitHub prerelease with `latest=false`.
+
+### Changes in SDK 0.1.144
+
+No daemon update or database migration is required. The edge and shared packages keep a completed
+turn's final reply visible, settle slash-command sends and surface the daemon's real quarantine
+recovery; the other changes affect the workspace UI.
+
+- The authentication quarantine notice offers the recovery the daemon can actually perform:
+  "Restart with refreshed sign-in" when a same-account restart is deferred or failed, and
+  "Waiting for credential sync" with the last publication time while credentials are not yet
+  republished; recovery states are read from the session projection, so a daemon-side attempt
+  shows and a recovery clears the notice without a click (pull #1096).
+- Page-index session rows and the "+N" chip use the shared themed tooltip instead of the native
+  `title`, matching the other controls in style, placement and delay (pull #1097).
+- A slash-command reply (for example `/status`) settles on submit as the existing terminal
+  `command_dispatched` state in the shared outbox instead of lingering as a "Delivery
+  unconfirmed" bubble that transcript confirmation could never clear; queued, sending and
+  submitted slash replies no longer echo into the conversation, while a refused or lost submit
+  stays visible (pull #1102).
+- The page picker menu lists session badges like the page rail, so sessions can be told apart at
+  a glance; the repo badge stays rail-only so the menu chips remain compact (pull #1103).
+- The inline title editor's Confirm and Cancel actions sit inside the input's border as a
+  trailing cluster and carry the shared themed tooltips ("Save title (Enter)" / "Cancel (Esc)");
+  Enter, Escape and blur behaviour is unchanged (pull #1105).
+- The themed tooltip hook is exported as the public subpath `@agent-console/ui/tooltip`
+  (`useTooltip`, `tooltipDescribes`, `TOOLTIP_SHOW_DELAY_MS`), so an installed consumer can
+  attach tooltip triggers to non-interactive elements such as decorative badges (pull #1108).
+- A completed turn is acknowledged when its session is the selected pane in the grid, as the
+  focused slot already did; the acknowledged idle "Waiting" state is a hollow ring, and the page
+  rail and picker menu gain a per-session check button that acknowledges one session without
+  changing the page (pull #1109).
+- The edge history page bound follows the daemon page contract (the requested limit plus up to
+  99 rows when notice batches expand) and keeps the newest rows, so a completed turn's final
+  reply is no longer dropped when a page expands past the former 100-row bound; a reconcile tick
+  that lands during an in-flight read is queued instead of dropped, and the UI rereads history
+  after a completed turn and attaches focus and visibility rereads whether or not the resource
+  stream reads healthy (pull #1110).
 
 ### Changes in SDK 0.1.143
 
