@@ -215,21 +215,24 @@ export function stripOwnerHistoryFields(value: unknown): unknown {
     .map(([key, child]) => [key, stripOwnerHistoryFields(child)]));
 }
 
+/**
+ * Provider rows a daemon page can hold: its requested limit of 100 plus up to 99 more when a notice
+ * batch expands (`MAX_ITEMS - 1`). A page within that contract is never cut; above it the newest rows
+ * survive, because the newest row is the final reply.
+ */
+const HISTORY_PAGE_ROW_CEILING = 199;
+
 export function projectHistoryMessagesDaemonData(value: unknown, resolveIntent?: (binding: PromptRequestBinding) => string | undefined, includeOwner = false): Record<string, unknown> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;
   if (!Array.isArray(raw.messages)) return null;
-  // Provider rows are bounded at 100; mailbox read events ride in addition to them, so count rows apart from events.
-  let rows = 0;
-  const messages = raw.messages.flatMap((message) => {
+  // Provider rows are bounded; mailbox read events ride in addition to them, so count rows apart from events.
+  const projectedRows = raw.messages.flatMap((message) => {
     const projected = projectHistoryMessage(message, resolveIntent, includeOwner);
-    if (!projected) return [];
-    if (projected.mailbox === undefined) {
-      if (rows === 100) return [];
-      rows += 1;
-    }
-    return [projected];
+    return projected ? [projected] : [];
   });
+  let skip = projectedRows.filter((message) => message.mailbox === undefined).length - HISTORY_PAGE_ROW_CEILING;
+  const messages = projectedRows.filter((message) => message.mailbox !== undefined || skip-- <= 0);
   const projected: Record<string, unknown> = { messages };
   const nextCursor = boundedHistoryString(raw.next_cursor, 256);
   if (nextCursor) projected.next_cursor = nextCursor;
