@@ -171,6 +171,23 @@ test("restart available: a scheduled restart that failed says so instead of prom
   } finally { await h.close(); }
 });
 
+test("a newer scheduled attempt replaces a stored restart answer within one incident", async () => {
+  let session = claude();
+  const h = await mount(() => session, async () => ({
+    error: `newer credentials are published; the session restarts with them once it is idle with an empty composer (a turn is running)${UNCHANGED}`,
+    recheck: { state: "restart_deferred", last_published_at: "2026-01-02T03:04:05Z" },
+  }), "terminal");
+  try {
+    await act(async () => h.button()!.click());
+    assert.match(h.notice(), /idle with an empty composer \(a turn is running\)/);
+    session = claude({ auth_incident: { status: "auth_failed", auto_settle: { attempts: [{ result: "restart_failed" }] } } });
+    await h.render();
+    assert.ok(h.button(RESTART));
+    assert.match(h.notice(), /The last restart with refreshed sign-in did not reach readiness\./);
+    assert.doesNotMatch(h.notice(), /idle with an empty composer/);
+  } finally { await h.close(); }
+});
+
 test("a click answer from a released incident does not carry over to a new quarantine", async () => {
   let session = claude();
   const h = await mount(() => session, async () => ({
