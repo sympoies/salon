@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CLAUDE_COMPACTION_IN_PROGRESS, OUTBOX_COMPACTION_RETRY_EXHAUSTED,
-  type SharedOutboxItem, type SharedOutboxState } from "@agent-console/shared/shared-outbox";
+  isSlashCommandReply, type SharedOutboxItem, type SharedOutboxState } from "@agent-console/shared/shared-outbox";
 import { AUTH_QUARANTINED_CODE } from "./authQuarantine.ts";
 import { listHistoryMessages } from "./api.ts";
 import { TRANSCRIPT_CLOCK_SKEW_MS } from "./conversationOutbox.ts";
@@ -99,7 +99,9 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
     const current = row.target.incarnation === session.session_incarnation;
     const ambiguous = new Set<string>();
     const proven = current ? client.submittedProof(row, messages, ambiguous) : {};
-    return { ...row, current, ambiguous, proven, admissions: row.admissions.filter(item => !Object.hasOwn(proven, item.id)), items: client.outgoingItems(row).filter(item => item.state !== "cancelled" && item.state !== "command_dispatched"
+    return { ...row, current, ambiguous, proven, admissions: row.admissions.filter(item => !Object.hasOwn(proven, item.id) && !isSlashCommandReply(item.text)), items: client.outgoingItems(row).filter(item => item.state !== "cancelled" && item.state !== "command_dispatched"
+      // A slash command is not echoed: it never reaches the transcript. Only a refusal or a lost submit stays visible (#952).
+      && (item.state === "refused" || item.state === "unknown" || !isSlashCommandReply(item.text))
       && (item.state === "unknown" && current || !client.isDismissed(row, item))
       && (item.state !== "submitted" || current)
       && (item.state === "unknown" || !Object.hasOwn(proven, item.id))) };

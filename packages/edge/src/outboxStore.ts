@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { CLAUDE_COMPACTION_IN_PROGRESS, OUTBOX_COMPACTION_RETRY_EXHAUSTED, SHARED_OUTBOX_MAX_ITEMS,
+import { isSlashCommandReply, CLAUDE_COMPACTION_IN_PROGRESS, OUTBOX_COMPACTION_RETRY_EXHAUSTED, SHARED_OUTBOX_MAX_ITEMS,
   validOutboxText, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot } from "@agent-console/shared/shared-outbox";
 import type { EdgeOutboxInputKey, EdgeOutboxSource } from "./extensions.ts";
 import { normalizePromptReceipt, type PromptReceipt } from "@agent-console/shared/prompt-receipt";
@@ -984,8 +984,12 @@ export class OutboxStore {
       const identity = { request_id: current.request_id!, session_id: attempt.target.sessionId, session_incarnation: attempt.target.incarnation };
       // A failed lookup cannot invalidate pending; a valid unknown receipt can.
       if (value == null && current.receipt?.outcome === "pending") return;
-      const receipt: PromptReceipt = normalizePromptReceipt(value, identity)
-        ?? { ...identity, outcome: "unknown", code: "structured-prompt-outcome-unknown" };
+      const reported = normalizePromptReceipt(value, identity);
+      // A slash command never reaches the transcript, so a daemon-reported unknown
+      // can never be confirmed. A lost reply (no receipt) stays unknown (#952).
+      const receipt: PromptReceipt = reported?.outcome === "unknown" && isSlashCommandReply(current.text)
+        ? { ...identity, outcome: "command_dispatched", code: null }
+        : reported ?? { ...identity, outcome: "unknown", code: "structured-prompt-outcome-unknown" };
       if ((current.state === "unknown" || (current.state === "sending" && receipt.outcome === "pending"))
         && JSON.stringify(current.receipt) === JSON.stringify(receipt)) return;
       this.#db.prepare("UPDATE outbox_attempts SET receipt=? WHERE request_id=?").run(JSON.stringify(receipt), identity.request_id);

@@ -9,6 +9,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import type { Plugin } from "vite";
 import type { SharedOutboxItem, SharedOutboxSnapshot } from "@agent-console/shared/shared-outbox";
+import type { PromptReceipt } from "@agent-console/shared/prompt-receipt";
 import type { HistoryMessage } from "../src/types.ts";
 import { makeSession } from "./support/fixtures.ts";
 import { createUiSsrHarness } from "./support/ssr.ts";
@@ -844,6 +845,26 @@ test("a command_dispatched shared reply is terminal: no bubble, no error, no pen
   } finally { await h.close(); }
 });
 
+test("a slash command leaves no pending bubble or banner; a refusal and a plain reply still show (#952)", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const item = (text: string, state: SharedOutboxItem["state"]): SharedOutboxItem => {
+      const id = crypto.randomUUID();
+      return { id, text, state, revision: 3, session_incarnation: "inc-1", created_at: 1, updated_at: 2, request_id: id,
+        edit_hold: null, error_code: state === "refused" ? "composer-not-empty" : null,
+        receipt: { request_id: id, session_id: session.id, session_incarnation: "inc-1",
+          outcome: state === "refused" ? "refused" : "submitted", code: state === "refused" ? "composer-not-empty" : null } as PromptReceipt };
+    };
+    await h.ownServer({ revision: 3, compose_holds: [], items: [item("/status", "queued"), item("/status", "sending"),
+      item("/context", "submitted"), item("/model", "refused"), item("plain reply", "submitted")] });
+    await h.client.sync(h.target);
+    await h.showReplies();
+    assert.deepEqual(rowText(h.container).map(text => text.replace(/\s+/g, " ")).filter(text => text.includes("/status") || text.includes("/context")), []);
+    assert.equal(rowText(h.container).filter(text => text.includes("/model")).length, 1, "a refused command still shows its error");
+    assert.equal(rowText(h.container).filter(text => text.includes("plain reply")).length, 1, "a text reply keeps its bubble");
+  } finally { await h.close(); }
+});
+
 test("a submitted compact command hands over once to classified history and stays settled after reload", async () => {
   const factory = new IDBFactory();
   let h = await fixture(factory, false);
@@ -862,14 +883,14 @@ test("a submitted compact command hands over once to classified history and stay
     await h.ownServer({ revision: 3, compose_holds: [], items: [item(first, command.text), item(second, command.text), item(ordinary, "ordinary reply")] });
     await h.client.sync(h.target);
     await h.showReplies(active, []);
-    assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 3, "receipts keep echoes until history arrives");
+    assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 1, "only the ordinary reply keeps an echo until history arrives; commands are not echoed (#952)");
     await h.showReplies(active, [command, compaction]);
-    assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 2, "one classified command takes over one submitted echo");
+    assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 1, "a classified command row does not consume the ordinary reply");
     assert.ok(h.container.textContent?.includes("ordinary reply"), "a system row cannot consume the ordinary reply");
     assert.deepEqual(Object.keys(h.client.state(h.target).submittedProofs ?? {}), [first]);
     await h.close(); h = await fixture(factory, false); h.online(false); await h.client.ready;
     await h.showReplies(active, [command, compaction]);
-    assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 2, "reload cannot spend the command on the second invocation");
+    assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 1, "reload cannot spend the command on the ordinary reply");
     await h.showReplies(active, [{ ...command, id: "next-command-960" },
       { id: "ordinary-turn", role: "user", text: "ordinary reply", timestamp: new Date(4).toISOString() }]);
     assertNoElement(h.container, ".history-outgoing-reply");

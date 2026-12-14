@@ -1,5 +1,12 @@
 import { isPromptIncarnation, isPromptRequestId, type PromptReceipt } from "./promptReceipt.ts";
 
+/**
+ * A reply starting with "/" is a provider slash command. It never enters the
+ * provider transcript, so transcript proof cannot confirm it: it is neither
+ * echoed as a pending reply nor held for confirmation (#952).
+ */
+export const isSlashCommandReply = (text: string): boolean => text.startsWith("/");
+
 /** Server admission is distinct from the daemon's provider submission receipt. */
 export type SharedOutboxState = "queued" | "sending" | "submitted" | "command_dispatched" | "refused" | "unknown" | "cancelled";
 export interface SharedOutboxItem {
