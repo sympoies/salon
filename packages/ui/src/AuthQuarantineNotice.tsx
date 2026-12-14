@@ -14,23 +14,31 @@ import type { Session } from "./types.ts";
  * viewer is offered no action: the edge refuses it on a session the viewer
  * does not own.
  */
+function scheduledAttempts(session: Session): number {
+  return session.auth_incident?.auto_settle?.attempts.length ?? 0;
+}
+
 export function AuthQuarantineNotice({ session, onReverify }: {
   readonly session: Session;
   /** Resolves once the session has been refreshed, with a safe error text when the recheck was refused. */
   readonly onReverify: (session: Session) => Promise<ReverifyOutcome>;
 }) {
   const [pending, setPending] = useState(false);
-  const [outcome, setOutcome] = useState<ReverifyOutcome | null>(null);
+  const [stored, setStored] = useState<{ readonly outcome: ReverifyOutcome; readonly attempts: number } | null>(null);
   if (!isAuthQuarantined(session)) return null;
+  // An answer describes the daemon as of the click: once the incident reports
+  // a different number of scheduled attempts, the live projection decides.
+  const outcome = stored && stored.attempts === scheduledAttempts(session) ? stored.outcome : null;
   const readOnly = isReadOnlySession(session);
   const target = readOnly ? null : reverifyTarget(session);
   const view = authRecoveryView(session, outcome?.recheck);
   const reverify = async () => {
     setPending(true);
+    const attempts = scheduledAttempts(session);
     try {
-      setOutcome(await onReverify(session));
+      setStored({ outcome: await onReverify(session), attempts });
     } catch {
-      setOutcome({ error: "Re-verify failed. Try again." });
+      setStored({ outcome: { error: "Re-verify failed. Try again." }, attempts });
     } finally {
       setPending(false);
     }
