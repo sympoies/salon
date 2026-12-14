@@ -1,4 +1,5 @@
 import { strict as assert } from "node:assert";
+import { readFileSync } from "node:fs";
 import { after, test } from "node:test";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
@@ -210,5 +211,14 @@ test("empty text attaches no handlers and renders no tooltip", async () => {
     assert.equal(z.hasAttribute("data-tooltip"), false);
     await act(async () => { z.dispatchEvent(mouse(window, "pointerover")); await wait(450); });
     assert.equal(tip(window).length, 0);
+  });
+});
+
+test("the package exports the tooltip hook so a consumer can tip a non-button trigger", () => {
+  const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { exports: Record<string, Record<string, string>> };
+  assert.deepEqual(pkg.exports["./tooltip"], {
+    source: "./src/useTooltip.tsx",
+    types: "./dist-package/src/useTooltip.d.ts",
+    default: "./dist-package/src/useTooltip.js",
   });
 });

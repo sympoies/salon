@@ -35,6 +35,11 @@
       "types": "./dist-package/src/IconButton.d.ts",
       "default": "./dist-package/src/IconButton.js"
     },
+    "./tooltip": {
+      "source": "./src/useTooltip.tsx",
+      "types": "./dist-package/src/useTooltip.d.ts",
+      "default": "./dist-package/src/useTooltip.js"
+    },
     "./theme": {
       "source": "./src/theme.ts",
       "types": "./dist-package/src/theme.d.ts",
