@@ -28,26 +28,33 @@ export interface ReverifyOutcome {
   readonly recheck?: AuthRecheck;
 }
 
-const RESTART_STATES: ReadonlySet<string> = new Set(["restart_deferred", "restart_failed"]);
+type RestartState = "restart_deferred" | "restart_failed";
+const isRestartState = (state: string | undefined): state is RestartState => state === "restart_deferred" || state === "restart_failed";
 
 /**
  * How the quarantine notice presents recovery, from the latest Re-verify
  * answer and the session's own incident (so a daemon-side attempt shows
- * without a click). A daemon without the additive recheck contract reports
- * neither signal, which keeps the plain Re-verify.
+ * without a click). Only a daemon with the additive recheck contract sends a
+ * recovery stage with `last_published_at`; an older daemon's bare stage, like
+ * a daemon without any of these fields, keeps the plain Re-verify. A projected
+ * stage that moved past waiting outranks a stored waiting answer.
  */
 export type AuthRecoveryView =
-  | { readonly kind: "restart" }
+  | { readonly kind: "restart"; readonly failed: boolean }
   | { readonly kind: "waiting"; readonly publishedAt: string | null }
   | { readonly kind: "reverify" };
 
 export function authRecoveryView(session: Session, recheck: AuthRecheck | undefined): AuthRecoveryView {
   const incident = session.auth_incident;
   const lastAttempt = incident?.auto_settle?.attempts.at(-1)?.result;
-  if ((recheck && RESTART_STATES.has(recheck.state)) || (lastAttempt && RESTART_STATES.has(lastAttempt))) return { kind: "restart" };
+  const restart = isRestartState(recheck?.state) ? recheck.state : isRestartState(lastAttempt) ? lastAttempt : undefined;
+  if (restart) return { kind: "restart", failed: restart === "restart_failed" };
   const recovery = incident?.same_account_recovery;
-  if (recheck?.state !== "waiting_for_credential_sync" && recovery?.state !== "waiting_generation") return { kind: "reverify" };
-  const times = [recheck?.last_published_at, recovery?.last_published_at].filter((at): at is string => typeof at === "string");
+  const projected = recovery && recovery.last_published_at !== undefined ? recovery : undefined;
+  const waiting = projected ? projected.state === "waiting_generation" : recheck?.state === "waiting_for_credential_sync";
+  if (!waiting) return { kind: "reverify" };
+  const times = [recheck?.state === "waiting_for_credential_sync" ? recheck.last_published_at : undefined, projected?.last_published_at]
+    .filter((at): at is string => typeof at === "string");
   const publishedAt = times.length > 0 ? times.reduce((a, b) => (Date.parse(b) > Date.parse(a) ? b : a)) : null;
   return { kind: "waiting", publishedAt };
 }

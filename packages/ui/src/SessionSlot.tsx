@@ -976,7 +976,8 @@ export function SessionSlot({
       </div>
 
 
-      {s ? <AuthQuarantineNotice session={s} onReverify={onReverify} /> : null}
+      {/* Mounted only while quarantined, so a click answer never outlives the incident it answered. */}
+      {s && isAuthQuarantined(s) ? <AuthQuarantineNotice session={s} onReverify={onReverify} /> : null}
       {s && contentVisible ? (
         showPhoneConversation ? (
           <PhoneConversationPane key={`${sessionKey(s)}:${s.provider_resume?.session_id ?? ""}`}

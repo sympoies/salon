@@ -48,7 +48,11 @@ export function AuthQuarantineNotice({ session, onReverify }: {
           ? view.publishedAt
             ? <> Waiting for credential sync; the account was last published <time dateTime={new Date(view.publishedAt).toISOString()}>{new Date(view.publishedAt).toLocaleString()}</time>.</>
             : " Waiting for credential sync. No credential publication is known yet."
-          : restart && !error ? " Newer credentials are published; the session restarts with them once it is idle with an empty composer." : null}
+          : view.kind === "restart" && !error
+            ? view.failed
+              ? " The last restart with refreshed sign-in did not reach readiness."
+              : " Newer credentials are published; the session restarts with them once it is idle with an empty composer."
+            : null}
         {error ? ` ${error}` : outcome?.error === null ? " The quarantine was not released." : ""}
       </span>
       {target
