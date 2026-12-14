@@ -125,7 +125,7 @@ test("the page rail sits left of the workspace without overflowing the page", as
         const result={leftInset:Math.max(...[...document.querySelectorAll('.session-page-index-group')].flatMap(g=>[g.querySelector('.session-page-index-page'),g.querySelector('.session-activity-fixed')].map(el=>el.getBoundingClientRect().left-g.getBoundingClientRect().left))),railRight:rail.right,workspaceLeft:space.left,workspaceRight:space.right,overflow:document.documentElement.scrollWidth-innerWidth,
           railScrolls:document.querySelector('.session-page-rail').scrollHeight>document.querySelector('.session-page-rail').clientHeight,
           titlesClipped:[...document.querySelectorAll('.session-page-index-title')].filter(title=>title.scrollWidth>title.clientWidth).length,
-          currentBg:getComputedStyle(document.querySelector('.session-page-rail [aria-current="true"].is-alt')).backgroundColor,altBg:getComputedStyle([...document.querySelectorAll('.session-page-rail .is-alt:not([aria-current])')][0]).backgroundColor,
+          currentBg:getComputedStyle(document.querySelector('.session-page-rail .is-current.is-alt')).backgroundColor,altBg:getComputedStyle([...document.querySelectorAll('.session-page-rail .is-alt:not(.is-current)')][0]).backgroundColor,
           frameBottom:document.querySelector('.session-page-rail-frame').getBoundingClientRect().bottom,viewportHeight:innerHeight};
       `, "");
       assert.ok(m.leftInset <= 32, `${width}px: rail headings and activity indicators start at the group's left edge (inset ${m.leftInset}px)`);

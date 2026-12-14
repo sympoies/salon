@@ -75,10 +75,11 @@ function subscribeCompletionAcknowledgements(listener: () => void): () => void {
     completionAcknowledgementCache = null;
     listener();
   };
-  window.addEventListener("storage", onStorage);
+  const target = window;
+  target.addEventListener("storage", onStorage);
   return () => {
     completionAcknowledgementListeners.delete(listener);
-    window.removeEventListener("storage", onStorage);
+    target.removeEventListener("storage", onStorage);
   };
 }
 
