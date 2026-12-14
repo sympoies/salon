@@ -119,7 +119,7 @@ test("session cards offer registered copy formats; core offers only its own acti
   const props = makeSessionSlotProps({ session, options: [session] });
   const html = renderToStaticMarkup(createElement(UiExtensionsProvider, { registry }, createElement(SessionSlot, props)));
   assert.match(html, /aria-label="Copy watch command for [^"]+"/);
-  assert.match(html, /title="Copy watch command"/);
+  assert.match(html, /data-tooltip="Copy watch command"/);
   const core = renderToStaticMarkup(createElement(SessionSlot, props));
   assert.doesNotMatch(core, /session-command-copy-button/, "without extensions a session with no core copy action has no copy menu");
 });

@@ -131,20 +131,20 @@ export function LiveConversationPanel({ session, onClose, machineReachable = tru
             </IconButton>
           ) : null}
           <IconButton type="button" className={refreshing ? "btn icon-btn conversation-refresh is-busy" : "btn icon-btn conversation-refresh"}
-            aria-label="Refresh conversation" title="Refresh" aria-busy={refreshing} aria-disabled={refreshing}
+            aria-label="Refresh conversation" tooltip="Refresh" aria-busy={refreshing} aria-disabled={refreshing}
             disabled={!historySession} onClick={() => void refreshNow()}>
             <RefreshIcon />
           </IconButton>
           {onTerminal ? <button type="button" className="btn" aria-label="Switch to terminal"
             disabled={sending || voiceOpen} onClick={onTerminal}>Terminal</button> : null}
           {docked || showComposer ? null : (
-            <IconButton type="button" className="btn icon-btn conversation-reply-toggle" aria-label="Reply" title="Reply"
+            <IconButton type="button" className="btn icon-btn conversation-reply-toggle" aria-label="Reply" tooltip="Reply"
               aria-expanded={composerOpen} aria-controls="conversation-composer"
               onClick={() => setComposerOpen((open) => !open)}>
               <ReplyIcon />
             </IconButton>
           )}
-          <IconButton type="button" className="btn icon-btn" aria-label="Close conversation" title="Close" disabled={sending}
+          <IconButton type="button" className="btn icon-btn" aria-label="Close conversation" tooltip="Close" disabled={sending}
             onClick={close}>
             <CloseIcon />
           </IconButton>

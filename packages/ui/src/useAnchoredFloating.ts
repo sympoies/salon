@@ -156,3 +156,40 @@ export function useAnchoredFloating(
 
   return { style };
 }
+
+/** Rendered tooltip size in px. */
+export interface TooltipSize {
+  readonly width: number;
+  readonly height: number;
+}
+
+/** A trigger rectangle with all four edges, as `getBoundingClientRect`. */
+export interface TooltipAnchor {
+  readonly top: number;
+  readonly bottom: number;
+  readonly left: number;
+  readonly right: number;
+}
+
+/**
+ * Pure geometry for a tooltip: below the trigger by default, flipped above when
+ * the space below is smaller than the tooltip and there is more room above,
+ * centred on the trigger, then clamped into the viewport margins. Unlike
+ * {@link computeAnchoredStyle} it keeps the tooltip's own width.
+ */
+export function computeTooltipPosition(
+  anchor: TooltipAnchor,
+  size: TooltipSize,
+  viewport: AnchorViewport,
+  { gap = 6, margin = 8 }: { readonly gap?: number; readonly margin?: number } = {},
+): { readonly top: number; readonly left: number; readonly placement: "below" | "above" } {
+  const spaceBelow = viewport.height - anchor.bottom - gap - margin;
+  const spaceAbove = anchor.top - gap - margin;
+  const placement = spaceBelow < size.height && spaceAbove > spaceBelow ? "above" : "below";
+  const rawTop = placement === "above" ? anchor.top - gap - size.height : anchor.bottom + gap;
+  const top = Math.max(margin, Math.min(rawTop, viewport.height - margin - size.height));
+  const center = (anchor.left + anchor.right) / 2 - size.width / 2;
+  const left = Math.max(margin, Math.min(center, viewport.width - margin - size.width));
+  // Floor so a fractional width can never push the far edge past the margin.
+  return { top: Math.floor(top), left: Math.floor(left), placement };
+}

@@ -50,7 +50,7 @@ test("Dashboard uses the slot title as the only session picker trigger", () => {
 test("Dashboard exposes title editing from the session picker menu", () => {
   assert.match(source, /Rename title/);
   assert.match(source, /beginTitleEdit\(session\)/);
-  assert.match(source, /title=\{s \? "Open session menu" : "Open slot menu"\}/);
+  assert.match(source, /useTooltip\(s \? "Open session menu" : "Open slot menu"/);
 });
 
 test("Dashboard composes the Task 7.2 hook lifts and grouped slot props", () => {
@@ -256,7 +256,7 @@ test("Dashboard shows an explicit Open icon button for running slots on desktop 
   assert.match(source, /const openButton = s && s\.status === "running" \? \(/);
   assert.match(source, /\{!focused \? openButton : null\}/);
   assert.match(source, /className="slot-action slot-open"/);
-  assert.match(source, /title="Open session"/);
+  assert.match(source, /tooltip="Open session"/);
   assert.match(source, /<OpenSessionIcon \/>/);
   assert.doesNotMatch(source, />\s*Open\s*<\/button>/);
 });

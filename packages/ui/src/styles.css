@@ -8307,3 +8307,22 @@ button.session-activity-trigger:hover,
   white-space: pre-line;
   overflow-wrap: anywhere;
 }
+
+/* Shared themed tooltip (useTooltip). Portalled to body and never takes pointer input. */
+.ui-tooltip {
+  position: fixed;
+  z-index: 1100;
+  box-sizing: border-box;
+  max-width: min(28rem, calc(100vw - 16px));
+  padding: var(--space-2xs) var(--space-sm);
+  border: 1px solid var(--border-default);
+  border-radius: var(--r-md);
+  background: var(--surface-floating);
+  box-shadow: var(--elev-2);
+  color: var(--fg-2);
+  font-size: var(--text-sm);
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}

@@ -1,5 +1,6 @@
 import type { ButtonHTMLAttributes, MouseEvent, ReactNode } from "react";
 import { useAsyncAction } from "./useAsyncAction.ts";
+import { composeHandlers, tooltipDescribes, useTooltip } from "./useTooltip.tsx";
 
 const NOOP = () => {};
 
@@ -15,6 +16,8 @@ interface AsyncButtonProps extends NativeButtonProps {
   readonly pending?: boolean;
   // Icon-only buttons hide their label and center the spinner while busy.
   readonly iconOnly?: boolean;
+  // Themed hover/focus tooltip; replaces a native `title`.
+  readonly tooltip?: string;
   readonly children?: ReactNode;
 }
 
@@ -26,6 +29,7 @@ export function AsyncButton({
   onClick,
   pending: controlledPending,
   iconOnly = false,
+  tooltip: tooltipText,
   className,
   disabled,
   children,
@@ -33,6 +37,10 @@ export function AsyncButton({
 }: AsyncButtonProps) {
   const { pending: internalPending, run } = useAsyncAction(onClick ?? NOOP);
   const controlled = controlledPending !== undefined;
+  const { triggerProps, tooltip } = useTooltip(tooltipText, {
+    describe: tooltipText ? tooltipDescribes(tooltipText, rest["aria-label"]) : false,
+    describedBy: rest["aria-describedby"],
+  });
   const busy = controlled ? controlledPending : internalPending;
 
   const handleClick = (event: MouseEvent<HTMLButtonElement>) => {
@@ -56,8 +64,15 @@ export function AsyncButton({
   const classes = [className, iconOnly ? "is-icon-busy" : null].filter(Boolean).join(" ");
 
   return (
+    <>
     <button
       {...rest}
+      {...triggerProps}
+      onPointerEnter={composeHandlers(rest.onPointerEnter, triggerProps.onPointerEnter)}
+      onPointerLeave={composeHandlers(rest.onPointerLeave, triggerProps.onPointerLeave)}
+      onPointerDown={composeHandlers(rest.onPointerDown, triggerProps.onPointerDown)}
+      onFocus={composeHandlers(rest.onFocus, triggerProps.onFocus)}
+      onBlur={composeHandlers(rest.onBlur, triggerProps.onBlur)}
       className={classes || undefined}
       disabled={disabled || busy}
       aria-busy={busy || undefined}
@@ -66,5 +81,7 @@ export function AsyncButton({
       {busy ? <span className="btn-spinner" aria-hidden="true" /> : null}
       {children}
     </button>
+    {tooltip}
+    </>
   );
 }
