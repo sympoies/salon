@@ -108,7 +108,7 @@ The [source manifest](core-source-manifest.json) records baseline hashes and fin
 retained local adaptations across package metadata, owner command entrypoints, and existing
 license/comment/EOF adjustments. It records implementation input/final hashes for the image-toolbar
 files and preserves the original reviewed snapshot and completed downstream distribution-test
-transfer. The three package metadata adaptation hashes reflect the final 0.1.141 versions.
+transfer. The three package metadata adaptation hashes reflect the final 0.1.142 versions.
 The manifest also retains the upstream hashes and historical/input identities.
 
 No upstream Git history, private composition or environment files are imported.
@@ -214,7 +214,30 @@ continues to expire after ten minutes, as do windows without the opt-in.
 ## Publish and consume the public SDK
 
 Publication is reserved for the authorized publisher after designated review and merge. The
-checked-in SDK version is `0.1.141`. The publisher creates a GitHub prerelease with `latest=false`.
+checked-in SDK version is `0.1.142`. The publisher creates a GitHub prerelease with `latest=false`.
+
+### Changes in SDK 0.1.142
+
+No daemon update or database migration is required. All six changes affect the workspace UI.
+
+- The provider icon in a session tile switches between the conversation and terminal views, the
+  same action as the title menu, and the provider commands toggle moves beside Attach files in the
+  composer and leads the terminal key bar (pull #1076).
+- A read-only global reader no longer sees write affordances it does not have: the rename, close
+  and voice shortcuts, the phone conversation-to-terminal toggle, Re-verify on an
+  authentication-quarantined session, and bulk Repair over sessions the reader cannot write; each
+  shows the shared read-only hint (pull #1083).
+- A touch on a mailbox or system event row disclosure triangle expands and collapses the row: the
+  triangle is a 24px touch target and the row flashes on press instead of scaling (pull #1082).
+- The inline title editor shows Confirm and Cancel icon buttons; leaving the editor cancels the
+  edit and restores the old title, while switching away from the app keeps the draft, and Escape
+  cancels from the input or either button (pull #1080).
+- Work reference numbers carried by session titles render as clickable issue links on desktop
+  slots, overview cards and the mobile session list; ambiguous or unsafe references keep their
+  plain chips (pull #1074).
+- Session tile header controls and the conversation panel actions use a shared themed tooltip
+  instead of a native title: it appears on mouse hover and keyboard focus, never for touch, and
+  is portalled so it never clips or shifts the layout (pull #1079).
 
 ### Changes in SDK 0.1.141
 
