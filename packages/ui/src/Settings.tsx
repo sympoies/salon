@@ -9,6 +9,7 @@ import { HostPreferencesSettings } from "./HostPreferencesSettings.tsx";
 import { SpeechEngineSettings } from "./SpeechEngineSettings.tsx";
 import { MailboxRowSettings } from "./MailboxRowSettings.tsx";
 import { saveShowPageRail, useShowPageRail } from "./pageRailPreference.ts";
+import { DEFAULT_HARNESSES, saveDefaultHarness, useDefaultHarness, type DefaultHarness } from "./defaultHarness.ts";
 import { useEffect, useRef, useState } from "react";
 import { AsyncButton } from "./AsyncButton.tsx";
 import { BrandTitle } from "./BrandTitle.tsx";
@@ -133,6 +134,7 @@ export function Settings({
   const { machineColorDefaults } = useUiExtensions();
   const phone = usePhoneLayout();
   const showPageRail = useShowPageRail();
+  const defaultHarness = useDefaultHarness();
   const theme = useTheme();
   const serverInput = useRef<HTMLInputElement>(null);
   const tokenInput = useRef<HTMLInputElement>(null);
@@ -527,6 +529,16 @@ export function Settings({
 
         <section className="settings-section">
           <h2 className="settings-section-title">Sessions</h2>
+          <label className="settings-field">
+            Default harness
+            <AppSelect aria-label="Default harness" value={defaultHarness}
+              onChange={event => saveDefaultHarness(event.currentTarget.value as DefaultHarness)}>
+              {DEFAULT_HARNESSES.map(harness => <option key={harness} value={harness}>{harness}</option>)}
+            </AppSelect>
+          </label>
+          <p className="settings-hint">
+            Choose the agent New session lists first and preselects. Agy appears only on machines that can launch it. The choice stays on this device.
+          </p>
           <label className="settings-field">
             Card preview
             <AppSelect aria-label="Card preview" value={cardPreview}

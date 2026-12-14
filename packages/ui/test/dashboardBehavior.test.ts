@@ -1891,6 +1891,56 @@ test("an old enabled-machine poll cannot mutate a replacement activity generatio
   assert.match(mounted.container.textContent ?? "", /Current MESA/);
 });
 
+test("Dashboard lists agy in New session only for a machine that reports agy_create", async () => {
+  const mounted = installDom();
+  cleanupStack.push(mounted.cleanup);
+  const ssr = createUiSsrHarness([dashboardApiMockPlugin(), terminalPaneMockPlugin()]);
+  cleanupStack.push(ssr.close);
+  globalThis.__agentConsoleDashboardBehaviorApiMock = {
+    listSessions: async () => ({
+      ok: true,
+      sessions: [makeSession({ id: "one", machine: "summit", title: "Existing session" })],
+      machines: [
+        { name: "summit", ok: true, observed_at: "2026-07-18T00:00:00Z", capabilities: { agy_create: true } },
+        { name: "mesa", ok: true, observed_at: "2026-07-18T00:00:00Z", capabilities: { history: true } },
+      ],
+    }),
+  };
+  const { Dashboard } = await ssr.loadModule<typeof import("../src/Dashboard.tsx")>("/src/Dashboard.tsx");
+  await act(async () => {
+    mounted.root.render(createElement(Dashboard, {
+      active: true,
+      machines: ["summit", "mesa"],
+      enabledMachines: ["summit", "mesa"],
+      machineColors: {},
+      defaultAutoResume: false,
+      terminalRenderMode: "fit",
+      terminalSelectedPaneRealtime: false,
+      onDebug: () => {},
+      onUsage: () => {},
+      onSettings: () => {},
+    }));
+    await flushPromises();
+  });
+  const click = async (element: Element | null | undefined) => {
+    assert.ok(element);
+    await act(async () => {
+      element.dispatchEvent(new mounted.window.MouseEvent("click", { bubbles: true, cancelable: true }));
+      await flushPromises();
+    });
+  };
+  const trigger = (label: string) => mounted.container.querySelector(`button[role="combobox"][aria-label^="${label}:"]`);
+  const optionLabels = () => [...mounted.container.querySelectorAll('button[role="option"]')]
+    .map((option) => option.getAttribute("aria-label") ?? "");
+  await click(findTextButton(mounted.container, "New"));
+  await click(trigger("Agent"));
+  assert.deepEqual(optionLabels(), ["claude", "agy", "codex"]);
+  await click(trigger("Machine"));
+  await click([...mounted.container.querySelectorAll('button[role="option"]')].find((option) => option.textContent?.trim() === "mesa"));
+  await click(trigger("Agent"));
+  assert.deepEqual(optionLabels(), ["claude", "codex"]);
+});
+
 test("Dashboard Copy feeds Resume by ID with the selected managed profile", async () => {
   const mounted = installDom();
   cleanupStack.push(mounted.cleanup);

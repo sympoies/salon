@@ -13,10 +13,9 @@ export type SpecialKey =
   | "right"
   | "tab";
 
-import { ACCOUNT_PROVIDERS, isOutboxProvider, type AgentProvider, type OutboxProvider } from "@agent-console/shared/api";
+import { isOutboxProvider, type AgentProvider, type OutboxProvider } from "@agent-console/shared/api";
 
 export type AgentKind = AgentProvider;
-export const AGENT_KINDS: readonly AgentKind[] = ACCOUNT_PROVIDERS;
 
 export const PROVIDER_PROMPT_CAPABILITY = "provider-prompt.v1";
 const PROVIDER_PROMPT_CAPABILITY_SCHEMA = "agent-session.attach.v1";

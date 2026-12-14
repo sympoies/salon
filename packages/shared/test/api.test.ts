@@ -454,6 +454,14 @@ test("shared capability normalization accepts lifecycle flags and drops non-true
   assert.deepEqual(normalizeAgentSessionCapabilities({ last_prompt: "true", group_archive: "true" }), {});
 });
 
+test("shared capability normalization keeps agy_create only when it is exactly true", () => {
+  assert.deepEqual(normalizeAgentSessionCapabilities({ agy_create: true }), { agy_create: true });
+  for (const value of [false, "true", 1, null]) {
+    assert.deepEqual(normalizeAgentSessionCapabilities({ agy_create: value }), {});
+  }
+  assert.deepEqual(normalizeAgentSessionCapabilities({}), {});
+});
+
 test("shared capability and blocking-reason normalization fails closed", () => {
   assert.deepEqual(normalizeAgentSessionCapabilities({
     profile_resume_import: true,
