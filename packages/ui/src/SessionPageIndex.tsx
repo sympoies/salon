@@ -6,6 +6,7 @@ import { AgentBadge } from "./AgentBadge.tsx";
 import { SessionBadges } from "./extensions.tsx";
 import { RepoBadge } from "./RepoBadge.tsx";
 import type { MachineColorMap } from "./machineColors.ts";
+import { useTooltip } from "./useTooltip.tsx";
 import type { SessionPageEntry, SessionPageSlice } from "./sessionListNavigation.ts";
 
 export interface SessionPageIndexProps {
@@ -110,6 +111,33 @@ function pageChipCapacity(strip: HTMLElement) {
   };
 }
 
+/** One session row. The hover text is the shared tooltip; the row's button already carries the full text as its description. */
+function PageIndexRow({ entry, menu, machineColors, activity }: {
+  readonly entry: SessionPageEntry;
+  readonly menu: boolean;
+  readonly machineColors: MachineColorMap;
+  readonly activity: SessionPageIndexProps["activity"];
+}) {
+  const { triggerProps, tooltip } = useTooltip(chipLabel(entry));
+  return <span ref={menu ? undefined : observeRepoBadge} className="session-page-index-session" {...triggerProps}>
+    <SessionActivityIndicator session={entry.session} clockActive={activity?.clockActive}
+      machineReachable={activity?.reachableMachineNames.has(entry.session.machine) ?? true}
+      activityDeliveryState={activity?.activityDeliveryByMachine.get(entry.session.machine) ?? "polling"} />
+    <AgentBadge agent={entry.agent} decorative />
+    {!menu && <>
+      <SessionBadges item={entry.session} surface="page-index" />
+      <RepoBadge label={entry.repo} machine={entry.session.machine} machineColors={machineColors} singleLine />
+    </>}
+    <span className="session-page-index-title">{entry.label}</span>
+    {tooltip}
+  </span>;
+}
+
+function PageIndexMore({ entries }: { readonly entries: readonly SessionPageEntry[] }) {
+  const { triggerProps, tooltip } = useTooltip(entries.map(chipLabel).join(", "));
+  return <span className="session-page-index-more" {...triggerProps}>+{entries.length}{tooltip}</span>;
+}
+
 /** Pages with the sessions on each, shared by the page picker menu and the left page rail. */
 export function SessionPageIndex({ pages, currentPage, variant, machineColors, activity, onSelect }: SessionPageIndexProps) {
   const menu = variant === "menu";
@@ -130,17 +158,7 @@ export function SessionPageIndex({ pages, currentPage, variant, machineColors, a
 
   return <>{pages.map(({ page, sessions }, index) => {
     const visible = menu && capacity && sessions.length > capacity.full ? sessions.slice(0, capacity.withCount) : sessions;
-    const rows = visible.map(session => <span key={session.key} ref={menu ? undefined : observeRepoBadge} className="session-page-index-session" title={chipLabel(session)}>
-      <SessionActivityIndicator session={session.session} clockActive={activity?.clockActive}
-        machineReachable={activity?.reachableMachineNames.has(session.session.machine) ?? true}
-        activityDeliveryState={activity?.activityDeliveryByMachine.get(session.session.machine) ?? "polling"} />
-      <AgentBadge agent={session.agent} decorative />
-      {!menu && <>
-        <SessionBadges item={session.session} surface="page-index" />
-        <RepoBadge label={session.repo} machine={session.session.machine} machineColors={machineColors} singleLine />
-      </>}
-      <span className="session-page-index-title">{session.label}</span>
-    </span>);
+    const rows = visible.map(session => <PageIndexRow key={session.key} entry={session} menu={menu} machineColors={machineColors} activity={activity} />);
     return <button key={page} type="button" role={menu ? "menuitem" : undefined}
       className={`control-menu slot-menu-item session-page-index-group${index % 2 ? " is-alt" : ""}`} aria-current={page === currentPage ? "true" : undefined}
       aria-label={`Page ${page}: ${sessions.map(session => session.label).join(", ")}`} onClick={() => onSelect(page)}
@@ -148,7 +166,7 @@ export function SessionPageIndex({ pages, currentPage, variant, machineColors, a
       <span className="session-page-index-page">Page {page}</span>
       {menu ? <span className="session-page-index-chips" ref={index === 0 ? strip : undefined}>
         {rows}
-        {visible.length < sessions.length && <span className="session-page-index-more" title={sessions.slice(visible.length).map(chipLabel).join(", ")}>+{sessions.length - visible.length}</span>}
+        {visible.length < sessions.length && <PageIndexMore entries={sessions.slice(visible.length)} />}
       </span> : rows}
     </button>;
   })}</>;

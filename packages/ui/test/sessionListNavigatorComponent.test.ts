@@ -176,7 +176,8 @@ test("page index chips keep role and repo in the tooltip and rail rows show them
   for(const row of rows) assertNoElement(row,'button, a, input, select, textarea, [role="link"], [role="button"], [tabindex]',`${variant}: no nested interactive elements inside the row`);
   if(variant==="menu"){
    assert.equal(dom.container.querySelectorAll(".session-page-index-chips > .session-page-index-session").length,2);
-   assert.equal(roled.title,"Coordinator task · coordinator · widget-app");
+   assert.equal(roled.getAttribute("data-tooltip"),"Coordinator task · coordinator · widget-app");
+   assert.equal(roled.hasAttribute("title"),false,"the row uses the shared tooltip, not the native title");
    assert.equal(roled.closest("button")?.getAttribute("aria-description"),"Coordinator task · coordinator · widget-app, Plain task · unknown");
    assert.equal(roled.children.length,3);
    assert.ok(roled.children[1]?.classList.contains("agent-badge"));

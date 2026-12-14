@@ -163,7 +163,7 @@ test("page rail rows keep harness, role, repo and title on one line at the defau
         const repoLine=row.querySelector('.repo-badge-line');
         const result={oneLine:[...row.children].every(child=>{if(!child.getClientRects().length)return true;const box=child.getBoundingClientRect();return box.top>=rowBox.top-1&&box.bottom<=rowBox.bottom+1;})&&rowBox.height<=34,
           titleWidth:titleBox.width,titleInside:titleBox.right<=rowBox.right+1,
-          repoTruncated:rail.clientWidth===128?!repoLine.getClientRects().length&&row.title.includes("a-very-long-repository-name"):repoLine.scrollWidth>repoLine.clientWidth,
+          repoTruncated:rail.clientWidth===128?!repoLine.getClientRects().length&&row.dataset.tooltip.includes("a-very-long-repository-name"):repoLine.scrollWidth>repoLine.clientWidth,
           railOverflow:rail.scrollWidth-rail.clientWidth,pageOverflow:document.documentElement.scrollWidth-innerWidth};
       `, "");
       const label = width === 1920 ? "default rail width" : "128px rail width";
@@ -200,7 +200,7 @@ test("page rail rows keep a short title visible while role and repo give way at 
         const role=row.querySelector('.session-role-chip'),repoLine=row.querySelector('.repo-badge-line');
         const result={oneLine:[...row.children].every(child=>{if(!child.getClientRects().length)return true;const box=child.getBoundingClientRect();return box.top>=rowBox.top-1&&box.bottom<=rowBox.bottom+1;})&&rowBox.height<=34,
           titleWidth:titleBox.width,titleFull:title.scrollWidth<=title.clientWidth,
-          roleTruncated:rail.clientWidth===128?!role.getClientRects().length&&row.title.includes("domain-coordinator"):role.scrollWidth>role.clientWidth,repoTruncated:rail.clientWidth===128?!repoLine.getClientRects().length&&row.title.includes("a-very-long-repository-name"):repoLine.scrollWidth>repoLine.clientWidth,
+          roleTruncated:rail.clientWidth===128?!role.getClientRects().length&&row.dataset.tooltip.includes("domain-coordinator"):role.scrollWidth>role.clientWidth,repoTruncated:rail.clientWidth===128?!repoLine.getClientRects().length&&row.dataset.tooltip.includes("a-very-long-repository-name"):repoLine.scrollWidth>repoLine.clientWidth,
           railOverflow:rail.scrollWidth-rail.clientWidth,pageOverflow:document.documentElement.scrollWidth-innerWidth};
       `, "");
       const label = width === 1920 ? "default rail width" : "128px rail width";
