@@ -470,7 +470,7 @@ test("failed background reads without admissions do not claim text is kept", asy
   } finally { await h.close(); }
 });
 
-for (const text of ["pending reply", "/status"]) test(`retry reconciles a pending admission with its original intent: ${text}`, async () => {
+async function retryReconcilesAdmission(text: string) {
   const h = await fixture(new IDBFactory(), false);
   try {
     h.online(false);
@@ -484,7 +484,10 @@ for (const text of ["pending reply", "/status"]) test(`retry reconciles a pendin
     assert.equal(h.admissions[0]?.id, id);
     assert.equal(h.client.error(h.target), undefined);
   } finally { await h.close(); }
-});
+}
+
+test("retry reconciles a pending admission with its original intent", () => retryReconcilesAdmission("pending reply"));
+test("retry reconciles a hidden slash admission with its original intent", () => retryReconcilesAdmission("/status"));
 
 for (const recovery of ["online", "focus", "visibilitychange"] as const) test(`${recovery} reconciles a pending warning`, async () => {
   const h = await fixture(new IDBFactory(), false);
