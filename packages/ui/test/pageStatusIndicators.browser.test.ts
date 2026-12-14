@@ -32,7 +32,7 @@ test("completed and waiting indicators use the title bar Waiting colour without 
       assert.equal(m[key].background, "rgba(0, 0, 0, 0)", `${key}: no chip background`);
     }
     assert.equal(m.done.paths, 1, "completed keeps the check glyph");
-    assert.equal(m.wait.paths, 0, "acknowledged waiting is a dot");
-    assert.ok(m.wait.filled, "the waiting dot is filled");
+    assert.equal(m.wait.paths, 0, "acknowledged waiting is a ring, not a check");
+    assert.ok(!m.wait.filled, "the waiting ring is hollow");
   } finally { await ssr.close(); }
 });

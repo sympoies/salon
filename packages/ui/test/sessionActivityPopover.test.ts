@@ -509,6 +509,109 @@ test("focusing a completed session acknowledges only that completion on this dev
   assert.equal(mounted.container.querySelector(".session-activity-trigger")?.classList.contains("has-ripple"), false, "a fresh check must be static");
 });
 
+function completedSession(id: string, title: string) {
+  return makeSession({
+    machine: "summit", id, title, session_incarnation: `incarnation-${id}`,
+    turn_state: {
+      schema_version: "agent-session.turn-state.v1", phase: "waiting", phase_changed_at: "2026-07-10T12:09:00Z", revision: 8,
+      source: { kind: "provider_hook", provider: "codex", confidence: "authoritative" },
+      last_turn: { provider_turn_id: `turn-${id}`, completed_at: "2026-07-10T12:09:00Z", outcome: "completed" },
+    },
+  });
+}
+
+test("selecting a pane acknowledges only that pane's completion, in its header and in the page rail", async () => {
+  const mounted = installDom();
+  cleanupStack.push(mounted.cleanup);
+  const module = await ssr.loadModule<{
+    SessionActivityPopover: ComponentType<SessionActivityPopoverProps>;
+    SessionActivityIndicator: ComponentType<Pick<SessionActivityPopoverProps, "session" | "machineReachable" | "clockActive">>;
+  }>("/src/SessionActivityPopover.tsx");
+  const one = completedSession("pane-one", "Pane one");
+  const two = completedSession("pane-two", "Pane two");
+  const render = async (selectedId: string | null) => act(async () => {
+    const pane = (session: typeof one) => createElement(module.SessionActivityPopover, {
+      key: session.id, session, machineReachable: true, focused: false, selected: session.id === selectedId, nowMs: Date.parse("2026-07-10T12:10:00Z"),
+    });
+    const rail = (session: typeof one) => createElement(module.SessionActivityIndicator, {
+      key: `rail-${session.id}`, session, machineReachable: true, clockActive: false,
+    });
+    mounted.root.render(createElement("div", null, pane(one), pane(two), rail(one), rail(two)));
+  });
+  const states = () => [
+    ...mounted.container.querySelectorAll(".session-activity-trigger, .session-activity-fixed"),
+  ].map((element) => /Done/.test(element.getAttribute("aria-label") ?? "") ? "Done" : "Waiting");
+
+  await render(null);
+  assert.deepEqual(states(), ["Done", "Done", "Done", "Done"], "no selected pane acknowledges nothing");
+  await render("pane-one");
+  assert.deepEqual(states(), ["Waiting", "Done", "Waiting", "Done"]);
+  await render("pane-two");
+  assert.deepEqual(states(), ["Waiting", "Waiting", "Waiting", "Waiting"]);
+});
+
+test("a completion arriving while the pane is selected is acknowledged on arrival", async () => {
+  const mounted = installDom();
+  cleanupStack.push(mounted.cleanup);
+  const module = await ssr.loadModule<{ SessionActivityPopover: ComponentType<SessionActivityPopoverProps> }>("/src/SessionActivityPopover.tsx");
+  const running = makeSession({ machine: "summit", id: "arrives", session_incarnation: "incarnation-arrives" });
+  const completed = completedSession("arrives", "Arrives");
+  const render = (session: typeof running) => act(async () => {
+    mounted.root.render(createElement(module.SessionActivityPopover, {
+      session, machineReachable: true, focused: false, selected: true, nowMs: Date.parse("2026-07-10T12:10:00Z"),
+    }));
+  });
+  await render(running);
+  await render(completed);
+  assert.doesNotMatch(mounted.container.querySelector(".session-activity-trigger")?.getAttribute("aria-label") ?? "", /Done/);
+});
+
+test("the page rail check is its own button that acknowledges one session without selecting the page", async () => {
+  const mounted = installDom();
+  cleanupStack.push(mounted.cleanup);
+  const module = await ssr.loadModule<{ SessionPageIndex: ComponentType<any> }>("/src/SessionPageIndex.tsx");
+  const one = completedSession("rail-one", "Rail one");
+  const two = completedSession("rail-two", "Rail two");
+  const working = makeSession({
+    machine: "summit", id: "rail-working", title: "Rail working", session_incarnation: "incarnation-rail-working",
+    turn_state: {
+      schema_version: "agent-session.turn-state.v1", phase: "working", phase_changed_at: "2026-07-10T12:09:00Z", revision: 2,
+      source: { kind: "provider_hook", provider: "codex", confidence: "authoritative" },
+    },
+  });
+  const entry = (session: typeof one) => ({ key: `summit/${session.id}`, session, label: session.title, agent: "codex", repo: "" });
+  const selected: number[] = [];
+  await act(async () => {
+    mounted.root.render(createElement(module.SessionPageIndex, {
+      pages: [{ page: 1, sessions: [entry(one), entry(two), entry(working)] }], currentPage: 2, variant: "rail", machineColors: {},
+      onSelect: (page: number) => selected.push(page),
+    }));
+  });
+  const acks = () => [...mounted.container.querySelectorAll("button.session-activity-ack")];
+  assert.deepEqual(acks().map((button) => button.getAttribute("aria-label")), ["Mark Rail one as seen", "Mark Rail two as seen"]);
+  assert.equal(mounted.container.querySelectorAll("button button, [role=button] button, button [role=button]").length, 0, "no nested interactive elements");
+  assert.ok(mounted.container.querySelector("button.session-page-index-hit"), "the page button is a sibling of the check buttons");
+
+  await act(async () => { (acks()[0] as HTMLElement).click(); });
+  assert.deepEqual(selected, [], "acknowledging does not change the page");
+  assert.deepEqual(acks().map((button) => button.getAttribute("aria-label")), ["Mark Rail two as seen"], "only the clicked row is acknowledged");
+  assert.equal(mounted.container.querySelectorAll(".session-page-index-session [aria-label*='Waiting']").length, 1);
+
+  await act(async () => { (mounted.container.querySelector(".session-page-index-session") as HTMLElement).click(); });
+  assert.deepEqual(selected, [1], "a row click still selects the page");
+});
+
+test("acknowledged Waiting is a hollow ring distinct from the working dot and the unknown ring", async () => {
+  const { renderToStaticMarkup } = await import("react-dom/server");
+  const module = await ssr.loadModule<{ CardStatusIcon: ComponentType<{ state: string }> }>("/src/CardStatusIcon.tsx");
+  const icon = (state: string) => renderToStaticMarkup(createElement(module.CardStatusIcon, { state }));
+  assert.match(icon("working"), /<circle[^>]*fill="currentColor"/);
+  assert.doesNotMatch(icon("waiting"), /fill="currentColor"|stroke-dasharray/);
+  assert.match(icon("waiting"), /<circle/);
+  assert.match(icon("unknown"), /stroke-dasharray/);
+  assert.match(icon("completed"), /<path d="m5 12 5 5L20 7"/);
+});
+
 test("a failed device-local acknowledgement write does not hide Done", async () => {
   const mounted = installDom();
   cleanupStack.push(mounted.cleanup);

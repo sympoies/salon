@@ -178,7 +178,7 @@ test("page index chips keep role and repo in the tooltip and rail rows show them
    assert.equal(dom.container.querySelectorAll(".session-page-index-chips > .session-page-index-session").length,2);
    assert.equal(roled.getAttribute("data-tooltip"),"Coordinator task · coordinator · widget-app");
    assert.equal(roled.hasAttribute("title"),false,"the row uses the shared tooltip, not the native title");
-   assert.equal(roled.closest("button")?.getAttribute("aria-description"),"Coordinator task · coordinator · widget-app, Plain task · unknown");
+   assert.equal(roled.closest(".session-page-index-group")?.querySelector(".session-page-index-hit")?.getAttribute("aria-description"),"Coordinator task · coordinator · widget-app, Plain task · unknown");
    // #1098: the menu shows the same session badges as the rail; only the rail-only repo badge stays out.
    assert.equal(roled.children.length,4,`${variant}: a session with a role renders activity, harness, role chip and title`);
    assert.ok(roled.children[1]?.classList.contains("agent-badge"));

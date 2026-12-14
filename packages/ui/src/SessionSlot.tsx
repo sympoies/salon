@@ -756,6 +756,7 @@ export function SessionSlot({
       session={s}
       machineReachable={machineReachable}
       focused={focused}
+      selected={cmdFocusTarget}
       terminalStatus={terminalStatus}
       clockActive={clockActive}
       nowMs={now}

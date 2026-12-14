@@ -2760,7 +2760,7 @@ textarea {
   background: color-mix(in srgb, var(--fg) 9%, transparent);
   font-weight: var(--weight-bold);
 }
-.session-page-index-group[aria-current="true"] .session-page-index-page {
+.session-page-index-group.is-current .session-page-index-page {
   color: var(--accent);
   background: var(--state-selected);
   box-shadow: inset 3px 0 var(--accent);
@@ -2785,7 +2785,13 @@ textarea {
 .session-page-rail-handle { flex: none; width: var(--space-sm); cursor: col-resize; touch-action: none; }
 .session-page-rail-handle:hover, .session-page-rail-handle:focus-visible, .session-page-rail-handle:active { background: var(--state-hover); outline: none; }
 .session-page-rail .session-page-index-group { border: 0; color: var(--fg); text-align: left; font-family: inherit; cursor: pointer; }
-.slot-menu-item.session-page-index-group:is(:hover, :focus-visible) { background: var(--state-hover); outline: none; }
+.slot-menu-item.session-page-index-group:is(:hover, :has(.session-page-index-hit:focus-visible)) { background: var(--state-hover); outline: none; }
+/* The page button covers its group; the label and rows sit above it so a row's acknowledge button is its sibling. */
+.session-page-index-group { position: relative; cursor: pointer; }
+.session-page-index-hit { position: absolute; inset: 0; padding: 0; border: 0; border-radius: inherit; background: transparent; cursor: pointer; }
+.session-page-index-hit:focus-visible { outline: none; }
+.session-page-index-group > :not(.session-page-index-hit) { position: relative; }
+.session-activity-ack { cursor: pointer; }
 /* The menu is as wide as its widest page group, up to the viewport cap (#1061). */
 .session-list-page-menu { width: max-content; max-width: min(62rem, calc(100vw - 17rem)); }
 @media (max-width: 760px) {

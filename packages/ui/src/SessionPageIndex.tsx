@@ -122,7 +122,7 @@ function PageIndexRow({ entry, menu, machineColors, activity }: {
 }) {
   const { triggerProps, tooltip } = useTooltip(chipLabel(entry));
   return <span ref={menu ? undefined : observeRepoBadge} className="session-page-index-session" {...triggerProps}>
-    <SessionActivityIndicator session={entry.session} clockActive={activity?.clockActive}
+    <SessionActivityIndicator session={entry.session} clockActive={activity?.clockActive} ackLabel={`Mark ${entry.label} as seen`}
       machineReachable={activity?.reachableMachineNames.has(entry.session.machine) ?? true}
       activityDeliveryState={activity?.activityDeliveryByMachine.get(entry.session.machine) ?? "polling"} />
     <AgentBadge agent={entry.agent} decorative />
@@ -159,16 +159,18 @@ export function SessionPageIndex({ pages, currentPage, variant, machineColors, a
   return <>{pages.map(({ page, sessions }, index) => {
     const visible = menu && capacity && sessions.length > capacity.full ? sessions.slice(0, capacity.withCount) : sessions;
     const rows = visible.map(session => <PageIndexRow key={session.key} entry={session} menu={menu} machineColors={machineColors} activity={activity} />);
-    return <button key={page} type="button" role={menu ? "menuitem" : undefined}
-      className={`control-menu slot-menu-item session-page-index-group${index % 2 ? " is-alt" : ""}`} aria-current={page === currentPage ? "true" : undefined}
-      aria-label={`Page ${page}: ${sessions.map(session => session.label).join(", ")}`} onClick={() => onSelect(page)}
-      aria-description={sessions.map(chipLabel).join(", ")}>
+    // The page button covers the group and the rows sit above it, so a row's own acknowledge button is a sibling of the
+    // page button, never inside it. A click on a row lands on the group and selects the page like a click on the button.
+    return <div key={page} className={`control-menu slot-menu-item session-page-index-group${index % 2 ? " is-alt" : ""}${page === currentPage ? " is-current" : ""}`}
+      onClick={() => onSelect(page)}>
+      <button type="button" role={menu ? "menuitem" : undefined} className="session-page-index-hit" aria-current={page === currentPage ? "true" : undefined}
+        aria-label={`Page ${page}: ${sessions.map(session => session.label).join(", ")}`} aria-description={sessions.map(chipLabel).join(", ")} />
       <span className="session-page-index-page">Page {page}</span>
       {menu ? <span className="session-page-index-chips" ref={index === 0 ? strip : undefined}>
         {rows}
         {visible.length < sessions.length && <PageIndexMore entries={sessions.slice(visible.length)} />}
       </span> : rows}
-    </button>;
+    </div>;
   })}</>;
 }
 

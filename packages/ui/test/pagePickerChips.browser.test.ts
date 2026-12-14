@@ -41,8 +41,8 @@ test("fourteen picker pages keep one line of chips and count overflow on resize"
         const chips = [...card.querySelectorAll('.session-page-index-session')];
         resolve({cards: menu.childElementCount, height: menu.scrollHeight, visible: chips.length,
           fits: menu.scrollWidth <= menu.clientWidth && chips.every(chip => chip.offsetTop === chips[0].offsetTop),
-          more: card.querySelector('.session-page-index-more')?.textContent ?? '', label: card.getAttribute('aria-label'),
-          description: card.getAttribute('aria-description')});
+          more: card.querySelector('.session-page-index-more')?.textContent ?? '', label: card.querySelector('.session-page-index-hit').getAttribute('aria-label'),
+          description: card.querySelector('.session-page-index-hit').getAttribute('aria-description')});
       })))`);
     assert.equal(m.cards, 14);
     assert.ok(m.fits && m.height < 14 * 90, `${width}px: one compact chip line per card`);
