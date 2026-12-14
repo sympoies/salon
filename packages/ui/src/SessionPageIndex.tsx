@@ -26,17 +26,28 @@ export interface SessionPageIndexProps {
 const chipLabel = (entry: SessionPageEntry) => [entry.label, entry.session.role, entry.repo].filter(Boolean).join(" · ");
 
 let badgeMeasureContext: CanvasRenderingContext2D | null;
-// A row shows its repo badge whenever four characters (and the ellipsis) fit beside the other items as laid out.
-// Each pass restores the badge, reads its flexed width, then hides it with display:none so no gap remains. The
-// decision never depends on the previous one, and watching the row and its other items covers a rail resize
-// as well as a title or role change.
+// The rail decides the repo badge once for all of its rows (#1085): every row keeps its badge when even the
+// tightest row fits the fixed items, the four-character badge minimum and the title minimum beside them, so
+// neighbouring rows never disagree because one title is longer. Each pass measures from the current layout
+// and reads nothing the previous decision wrote, and a hidden badge is display:none, so the title follows the
+// previous item with no gap. Watching the row and its other items covers a rail resize as well as a title or
+// role change.
+interface BadgeRowRoom { readonly badge: HTMLElement; readonly room: number; readonly floor: number }
+// Every row's observer funnels into one scheduled pass per rail per frame: a rail resize fires every row's
+// observer at once, and running the whole decision from each callback would measure every row once per row
+// (the #1085 review found this quadratic on resize). The first row of a rail decides synchronously so the
+// first paint is already correct; later callbacks coalesce into a single pass on the next frame.
+const railBadgePasses = new WeakMap<HTMLElement, { scheduled: boolean }>();
 function observeRepoBadge(row: HTMLSpanElement | null) {
-  const badge = row?.querySelector<HTMLElement>(".repo-badge");
-  if (!row || !badge || typeof ResizeObserver === "undefined") return;
+  if (!row) return;
+  const rail = row.closest<HTMLElement>(".session-page-rail");
+  if (!rail || typeof ResizeObserver === "undefined") return;
   const context = badgeMeasureContext ??= document.createElement("canvas").getContext("2d");
   if (!context) return;
-  const fit = () => {
-    badge.hidden = false;
+  const measure = (item: HTMLSpanElement): BadgeRowRoom | null => {
+    const badge = item.querySelector<HTMLElement>(".repo-badge");
+    const title = item.querySelector<HTMLElement>(".session-page-index-title");
+    if (!badge || !title) return null;
     const style = window.getComputedStyle(badge);
     context.font = style.font;
     const text = badge.textContent ?? "";
@@ -44,9 +55,40 @@ function observeRepoBadge(row: HTMLSpanElement | null) {
     // Four characters and an ellipsis, or the whole label when that is narrower.
     const needed = Math.min(context.measureText(text).width, context.measureText(label.length > 4 ? label.slice(0, 4).join("") + "…" : text).width);
     const chrome = ["paddingLeft", "paddingRight", "borderLeftWidth", "borderRightWidth"].reduce((sum, key) => sum + parseFloat(style[key as "paddingLeft"]), 0);
-    badge.hidden = badge.getBoundingClientRect().width < needed + chrome - 0.5;
+    const rowStyle = window.getComputedStyle(item);
+    // The fixed items keep their natural width (scrollWidth ignores the row's overflow), the title keeps its
+    // stylesheet minimum, and the gaps count the badge in the layout being decided, whatever the badge shows now.
+    const fixed = [...item.children].reduce((sum, child) => child === badge || child === title ? sum : sum + child.scrollWidth, 0);
+    const available = item.clientWidth - parseFloat(rowStyle.paddingLeft) - parseFloat(rowStyle.paddingRight) - (item.children.length - 1) * parseFloat(rowStyle.columnGap);
+    return { badge, room: available - fixed - parseFloat(window.getComputedStyle(title).minWidth), floor: needed + chrome };
   };
-  const observer = new ResizeObserver(fit);
+  const decide = () => {
+    const rooms = [...rail.querySelectorAll<HTMLSpanElement>(".session-page-index-session")]
+      .map(measure)
+      .filter((item): item is BadgeRowRoom => item !== null);
+    const show = rooms.length > 0 && rooms.every(item => item.room >= item.floor - 1);
+    for (const item of rooms) {
+      item.badge.hidden = !show;
+      // The floor keeps a visible badge at four characters while the title and role chip give way first. One
+      // extra pixel so the enforced minimum is visible in glyphs too: at exactly the floor width, sub-pixel
+      // rounding can ellipsize the label one character early.
+      item.badge.style.minWidth = show ? `${item.floor + 1}px` : "";
+    }
+  };
+  let pass = railBadgePasses.get(rail);
+  if (!pass) {
+    pass = { scheduled: false };
+    railBadgePasses.set(rail, pass);
+    decide();
+  }
+  const shared = pass;
+  const schedule = () => {
+    if (shared.scheduled) return;
+    shared.scheduled = true;
+    requestAnimationFrame(() => { shared.scheduled = false; decide(); });
+  };
+  const observer = new ResizeObserver(schedule);
+  const badge = row.querySelector<HTMLElement>(".repo-badge");
   for (const element of [row, ...Array.from(row.children)]) if (element !== badge) observer.observe(element);
   return () => observer.disconnect();
 }
