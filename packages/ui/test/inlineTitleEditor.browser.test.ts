@@ -99,9 +99,7 @@ test("inline title editor actions save, cancel and cancel on blur at desktop and
   t.after(() => page.close());
   const evidence = process.env.SALON_UI_EVIDENCE_DIR;
   if (evidence) mkdirSync(evidence, { recursive: true });
-  const save = async (name: string) => {
-    // Drop any focus ring so the screenshots show the resting editor.
-    await page.evaluate("document.activeElement && document.activeElement.blur()");
+  const capture = async (name: string) => {
     if (evidence) writeFileSync(join(evidence, `${name}.png`), await page.screenshot());
   };
   const waitFor = (expression: string, message: string) => page.evaluate(`(async () => {
@@ -160,7 +158,12 @@ test("inline title editor actions save, cancel and cancel on blur at desktop and
     await waitFor(`document.querySelector('.slot-title-form input')`, "The slot editor did not render");
   };
 
-  // Layout and screenshots first, from a pristine editor at every width.
+  // Layout and screenshots first. The geometry probe runs on the pristine
+  // editor; the screenshots then carry a long title in the slot editor, the
+  // state the input's padding reservation exists for. The focused input stays
+  // focused: blurring it would cancel the edit and remount a pristine editor,
+  // losing the draft the screenshot is meant to show.
+  const longTitle = "Renaming a long session title that must never run under the trailing action buttons; reserved padding keeps it readable";
   for (const theme of ["dark", "paper"]) {
     for (const viewport of viewports) {
       await openFixture(theme, viewport);
@@ -177,7 +180,11 @@ test("inline title editor actions save, cancel and cancel on blur at desktop and
                 label: button.getAttribute('aria-label'),
                 width: r.width,
                 height: r.height,
-                rightOfInput: r.x >= ir.right - 1,
+                x: r.x,
+                right: r.right,
+                insideInput: r.x >= ir.x - 1 && r.right <= ir.right + 1
+                  && r.y >= ir.y - 1 && r.bottom <= ir.bottom + 1,
+                rightGap: ir.right - r.right,
                 insideViewport: r.x >= 0 && r.right <= document.documentElement.clientWidth,
               };
             }),
@@ -191,13 +198,53 @@ test("inline title editor actions save, cancel and cancel on blur at desktop and
         for (const button of form.buttons) {
           assert.ok(button.label === "Save title" || button.label === "Cancel rename", `unexpected button label ${button.label}`);
           assert.ok(button.width >= 20 && button.height >= 20, "action buttons keep a visible icon size");
-          assert.ok(button.rightOfInput, "action buttons sit at the right end of the field");
+          assert.ok(button.insideInput, "action buttons sit inside the input's border");
           assert.ok(button.insideViewport, "action buttons stay inside the viewport");
+          if (viewport.phoneTier) {
+            assert.ok(button.width >= 34 && button.height >= 34,
+              "phone action buttons keep the current 34px touch target");
+          }
         }
+        const confirm = form.buttons.find((button: { label: string }) => button.label === "Save title");
+        const cancel = form.buttons.find((button: { label: string }) => button.label === "Cancel rename");
+        assert.ok(confirm && cancel, "each editor renders a Confirm and a Cancel button");
+        assert.ok(confirm.x < cancel.x, "Confirm sits left of Cancel");
+        assert.ok(confirm.right <= cancel.x + 1, "the two action buttons do not overlap");
+        assert.ok(cancel.rightGap >= 0 && cancel.rightGap <= 8,
+          "the action cluster hugs the input's right border");
       }
-      await save(`${viewport.name}-${theme}-${viewport.width}`);
+      // A long title must never run under the buttons: the input's reserved
+      // right padding covers the cluster (the 1px border offset included).
+      await typeDraft('.slot-title-form input', longTitle);
+      const reservation = await page.evaluate(`(() => {
+        const input = document.querySelector('.slot-title-form input');
+        const ir = input.getBoundingClientRect();
+        const leftmost = Math.min(...[...input.closest('form').querySelectorAll('button')]
+          .map(button => button.getBoundingClientRect().x));
+        return {
+          paddingRight: parseFloat(getComputedStyle(input).paddingRight),
+          clusterExtent: ir.right - leftmost,
+        };
+      })()`);
+      assert.ok(reservation.paddingRight >= reservation.clusterExtent - 1.5,
+        "the input reserves the action cluster so a long title never runs under the buttons");
+      await capture(`${viewport.name}-${theme}-${viewport.width}`);
     }
   }
+
+  // The shared themed tooltip shows on hover for each action button and hides
+  // on leave; hovering never touches the edit.
+  await openFixture("dark", viewports[0]);
+  for (const [label, text] of [["Save title", "Save title (Enter)"], ["Cancel rename", "Cancel (Esc)"]] as const) {
+    const [x, y] = await point(`button[aria-label="${label}"]`);
+    await page.hover(0, 0);
+    await page.hover(x, y);
+    await waitFor(`[...document.querySelectorAll('[role="tooltip"]')].some(tooltip => tooltip.textContent === ${JSON.stringify(text)})`,
+      `the "${text}" tooltip did not show on hover`);
+    await page.hover(0, 0);
+    await waitFor(`!document.querySelector('[role="tooltip"]')`, `the "${text}" tooltip did not hide on leave`);
+  }
+  assert.equal(await outcomeCount(), 0, "hovering the action buttons neither saves nor cancels");
 
   // Interaction probes on a fresh desktop page.
   const desktop = viewports[0];

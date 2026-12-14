@@ -302,16 +302,20 @@ test("Escape from the Cancel button cancels the edit", async () => {
   assert.deepEqual(handle.saved, []);
 });
 
-test("Editor buttons carry accessible labels, submit types, compact tokens and no native title", async () => {
+test("Editor buttons keep their accessible labels, submit types, compact tokens and gain themed tooltips", async () => {
   const handle = await mountEditor();
   const confirm = actionButton(handle, SAVE_LABEL);
   const cancel = actionButton(handle, CANCEL_LABEL);
+  assert.equal(confirm.getAttribute("aria-label"), SAVE_LABEL, "the Confirm accessible name is unchanged");
+  assert.equal(cancel.getAttribute("aria-label"), CANCEL_LABEL, "the Cancel accessible name is unchanged");
   assert.equal(confirm.getAttribute("type"), "submit", "Confirm and Enter share the submit path");
   assert.equal(cancel.getAttribute("type"), "button");
-  assert.match(confirm.className, /control-icon--compact/, "Confirm uses the tile-header compact icon geometry");
-  assert.match(cancel.className, /control-icon--compact/, "Cancel uses the tile-header compact icon geometry");
-  assert.equal(confirm.getAttribute("title"), null, "no native title until the themed tooltip lands");
-  assert.equal(cancel.getAttribute("title"), null, "no native title until the themed tooltip lands");
+  assert.match(confirm.className, /control-icon--compact/, "Confirm keeps the compact icon geometry and touch size");
+  assert.match(cancel.className, /control-icon--compact/, "Cancel keeps the compact icon geometry and touch size");
+  assert.equal(confirm.getAttribute("data-tooltip"), "Save title (Enter)", "Confirm carries the shared themed tooltip");
+  assert.equal(cancel.getAttribute("data-tooltip"), "Cancel (Esc)", "Cancel carries the shared themed tooltip");
+  assert.equal(confirm.getAttribute("title"), null, "the themed tooltip replaces a native title, never adds one");
+  assert.equal(cancel.getAttribute("title"), null, "the themed tooltip replaces a native title, never adds one");
 });
 
 test("stopClickPropagation keeps editor clicks from bubbling; unset keeps them propagating", async () => {
@@ -327,10 +331,24 @@ test("stopClickPropagation keeps editor clicks from bubbling; unset keeps them p
   assert.equal(outerPlain, 1, "without the prop, clicks keep bubbling as before");
 });
 
-test("editor action buttons reuse the tile-header surface tokens", () => {
-  const rule = styles.match(/\.title-editor-action\s*\{([^}]*)\}/s)?.[1];
-  assert.ok(rule, "styles define the editor action button class");
-  assert.match(rule!, /var\(--surface-control\)/);
-  assert.match(rule!, /var\(--border-default\)/);
-  assert.match(rule!, /var\(--fg\)/);
+test("editor action buttons read as field controls: accent Confirm, muted Cancel, no tile-header surface", () => {
+  const base = styles.match(/\.title-editor-action\s*\{([^}]*)\}/s)?.[1];
+  assert.ok(base, "styles define the editor action button class");
+  assert.doesNotMatch(base!, /var\(--surface-control\)/, "the actions drop the tile-header surface");
+  assert.doesNotMatch(base!, /var\(--border-default\)/, "the actions drop the tile-header border");
+  const confirm = styles.match(/\.title-editor-action--confirm\s*\{([^}]*)\}/s)?.[1];
+  assert.ok(confirm, "styles define the Confirm modifier");
+  assert.match(confirm!, /var\(--accent\)/, "Confirm uses the accent token");
+  assert.match(confirm!, /var\(--accent-fg\)/, "Confirm uses the accent foreground token");
+  const cancel = styles.match(/\.title-editor-action--cancel\s*\{([^}]*)\}/s)?.[1];
+  assert.ok(cancel, "styles define the Cancel modifier");
+  assert.match(cancel!, /var\(--muted\)/, "Cancel uses a muted token");
+  // The input must reserve the cluster width so a long title never runs under
+  // the buttons; the reservation covers both compact buttons, the cluster
+  // inset and gap, plus breathing room.
+  for (const input of [".slot-title-input", ".term-title-input"]) {
+    const rule = styles.match(new RegExp(`${input.replace(".", "\\.")}\\s*\\{([^}]*)\\}`, "s"))?.[1];
+    assert.ok(rule, `styles define ${input}`);
+    assert.match(rule!, /padding-right:\s*calc\(var\(--icon-compact-size\) \* 2/, `${input} reserves the action cluster`);
+  }
 });

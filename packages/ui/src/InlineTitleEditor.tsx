@@ -84,25 +84,32 @@ export function InlineTitleEditor({
         maxLength={MAX_SESSION_TITLE_LEN}
         onChange={(event) => setDraft(event.target.value)}
       />
-      <IconButton
-        preset="compact"
-        className="title-editor-action"
-        type="submit"
-        aria-label="Save title"
-        onMouseDown={preventPressFocusChange}
-      >
-        <CheckIcon />
-      </IconButton>
-      <IconButton
-        preset="compact"
-        className="title-editor-action"
-        type="button"
-        aria-label="Cancel rename"
-        onClick={onCancel}
-        onMouseDown={preventPressFocusChange}
-      >
-        <CloseIcon />
-      </IconButton>
+      {/* The actions are a trailing cluster inside the input's border (see
+          .title-editor-actions); the input class reserves the cluster width
+          with padding-right so a long title never runs under the buttons. */}
+      <span className="title-editor-actions">
+        <IconButton
+          preset="compact"
+          className="title-editor-action title-editor-action--confirm"
+          type="submit"
+          aria-label="Save title"
+          tooltip="Save title (Enter)"
+          onMouseDown={preventPressFocusChange}
+        >
+          <CheckIcon />
+        </IconButton>
+        <IconButton
+          preset="compact"
+          className="title-editor-action title-editor-action--cancel"
+          type="button"
+          aria-label="Cancel rename"
+          tooltip="Cancel (Esc)"
+          onClick={onCancel}
+          onMouseDown={preventPressFocusChange}
+        >
+          <CloseIcon />
+        </IconButton>
+      </span>
     </form>
   );
 }
