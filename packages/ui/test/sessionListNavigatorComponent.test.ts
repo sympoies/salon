@@ -179,9 +179,14 @@ test("page index chips keep role and repo in the tooltip and rail rows show them
    assert.equal(roled.getAttribute("data-tooltip"),"Coordinator task · coordinator · widget-app");
    assert.equal(roled.hasAttribute("title"),false,"the row uses the shared tooltip, not the native title");
    assert.equal(roled.closest("button")?.getAttribute("aria-description"),"Coordinator task · coordinator · widget-app, Plain task · unknown");
-   assert.equal(roled.children.length,3);
+   // #1098: the menu shows the same session badges as the rail; only the rail-only repo badge stays out.
+   assert.equal(roled.children.length,4,`${variant}: a session with a role renders activity, harness, role chip and title`);
    assert.ok(roled.children[1]?.classList.contains("agent-badge"));
-   assert.equal(roled.children[2]?.textContent,"Coordinator task");
+   assert.ok(roled.children[2]?.classList.contains("session-role-chip"),`${variant}: the fallback role chip follows the harness icon in the menu`);
+   assert.equal(roled.children[2]?.textContent,"coordinator",`${variant}: the fallback role chip names the role`);
+   assert.equal(roled.children[3]?.textContent,"Coordinator task",`${variant}: the title follows the role chip`);
+   assert.equal(plain.children.length,3,`${variant}: a role-less menu row has no empty badge slot`);
+   assert.ok(plain.children[2]?.classList.contains("session-page-index-title"),`${variant}: the role-less menu row ends with the title`);
    continue;
   }
   assert.ok(roled.children[1]?.classList.contains("agent-badge"),`${variant}: the harness icon follows activity`);
@@ -202,7 +207,8 @@ test("page index chips keep role and repo in the tooltip and rail rows show them
  }
 });
 
-test("page index rows render a registered badge in its decorative page-index form without lineage navigation",async()=>{
+// #1098: a badge supplied through the extension slot shows in the rail and the page menu rows alike.
+test("page index rail and menu rows render a registered badge in its decorative page-index form without lineage navigation",async()=>{
  const { SessionPageIndex } = await ssr.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");
  const { createUiExtensionRegistry, UiExtensionsProvider } = await ssr.loadModule<typeof import("../src/extensions.tsx")>("/src/extensions.tsx");
  const contexts:{readonly surface:string;readonly onLineage?:unknown}[]=[];
@@ -212,15 +218,21 @@ test("page index rows render a registered badge in its decorative page-index for
    ? createElement("span",{className:"fixture-role"},item.role??"")
    : createElement("button",{type:"button"},item.role??"");
  }}]}]);
- const dom=installDom(); cleanupStack.push(dom.cleanup);
  const pages=[{page:1,sessions:[badgeEntry("codex","Coordinator task",{role:"coordinator",repo:"widget-app"})]}];
- await act(async()=>{dom.root.render(createElement(UiExtensionsProvider,{registry},createElement(SessionPageIndex,{pages,currentPage:1,variant:"rail",machineColors:{},onSelect:()=>{}})));});
- const row=dom.container.querySelector<HTMLElement>(".session-page-index-session");
- assert.ok(row?.querySelector(".fixture-role"),"the registered badge renders its decorative form in the row");
- assertNoElement(row!,"button","the row button nests no interactive element");
- assert.ok(contexts.length>0,"the row asks the registered badge to render");
- assert.ok(contexts.every(context=>context.surface==="page-index"),"the badge sees the page-index surface");
- assert.ok(contexts.every(context=>context.onLineage===undefined),"the badge receives no lineage navigation");
+ for(const variant of ["rail","menu"] as const){
+  contexts.length=0;
+  const dom=installDom(); cleanupStack.push(dom.cleanup);
+  await act(async()=>{dom.root.render(createElement(UiExtensionsProvider,{registry},createElement(SessionPageIndex,{pages,currentPage:1,variant,machineColors:{},onSelect:()=>{}})));});
+  const row=dom.container.querySelector<HTMLElement>(".session-page-index-session");
+  assert.ok(row?.querySelector(".fixture-role"),`${variant}: the registered badge renders its decorative form in the row`);
+  assertNoElement(row!,"button",`${variant}: the row button nests no interactive element`);
+  assert.ok(contexts.length>0,`${variant}: the row asks the registered badge to render`);
+  assert.ok(contexts.every(context=>context.surface==="page-index"),`${variant}: the badge sees the page-index surface`);
+  assert.ok(contexts.every(context=>context.onLineage===undefined),`${variant}: the badge receives no lineage navigation`);
+  // The badge follows the harness icon; the title follows it in the menu, the rail-only repo badge in the rail.
+  assert.ok(row!.children[2]?.classList.contains("fixture-role"),`${variant}: the badge follows the harness icon`);
+  assert.ok(row!.children[3]?.classList.contains(variant==="menu"?"session-page-index-title":"repo-badge"),`${variant}: the ${variant==="menu"?"title":"repo badge"} follows the badge`);
+ }
 });
 
 test("toggling the page rail keeps the workspace and its tile mounted", async () => {

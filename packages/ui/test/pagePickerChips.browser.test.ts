@@ -74,3 +74,65 @@ test("fourteen picker pages keep one line of chips and count overflow on resize"
     assert.equal(await page.evaluate<string | null>("document.querySelector('[role=\"tooltip\"].ui-tooltip')?.textContent ?? null"), target.text, `${selector}: shared tooltip shows the same text`);
   }
 });
+
+// #1098: the menu rows carry the session badges, which makes each chip wider; the chip capacity
+// and the "+N" overflow must still keep one compact line at desktop and phone widths.
+test("picker chips keep one line and count overflow with session badges at desktop and phone widths", async t => {
+  if (!hasHeadlessChrome()) { t.skip("headless Chrome unavailable"); return; }
+  const entry = `
+    import React from "react";
+    import { createRoot } from "react-dom/client";
+    import { SessionPageIndex } from "/src/SessionPageIndex.tsx";
+    import { UiExtensionsProvider, createUiExtensionRegistry } from "/src/extensions.tsx";
+    import "/src/styles.css";
+    const registry = createUiExtensionRegistry([{ id: "fixture-ext", sessionBadges: [{ id: "role-icon", render() {
+      return React.createElement("span", { className: "fixture-role-badge", "aria-hidden": "true" }, "◆");
+    } }] }]);
+    const sessions = Array.from({length: 6}, (_, i) => ({
+      key: String(i), agent: "codex", label: "Session " + (i+1) + " with a long title", repo: "workspace",
+      session: {id: String(i), machine: "fixture", agent: "codex", role: "coordinator"}
+    }));
+    const pages = Array.from({length: 14}, (_, i) => ({page: i+1, sessions}));
+    createRoot(document.querySelector("main")).render(React.createElement(UiExtensionsProvider, { registry },
+      React.createElement(SessionPageIndex,
+        {variant: "menu", pages, currentPage: 2, machineColors: {}, onSelect() {}})));
+  `;
+  const bundle = await build({ root: new URL("..", import.meta.url).pathname, configFile: false, logLevel: "silent",
+    resolve: { conditions: ["source"] }, define: { "process.env.NODE_ENV": JSON.stringify("production") },
+    plugins: [react(), { name: "picker-badged", resolveId(id) { if (id.endsWith("picker-badged")) return "\0picker-badged"; },
+      load(id) { if (id === "\0picker-badged") return entry; } }],
+    build: { write: false, lib: { entry: "picker-badged", name: "PickerBadged", formats: ["iife"] } } });
+  const output = Array.isArray(bundle) ? bundle[0] : bundle;
+  assert.ok(output && "output" in output);
+  const code = output.output.filter(item => item.type === "chunk").map(item => item.code).join("\n");
+  const css = output.output.filter(item => item.type === "asset" && item.fileName.endsWith(".css")).map(item => String(item.source)).join("\n");
+  const page = await launchPage();
+  t.after(() => page.close());
+  const html = `<!doctype html><meta charset="utf-8"><style>${css}</style><main class="session-list-page-menu"></main><script>${code}</script>`;
+  await page.evaluate(`document.open();document.write(${JSON.stringify(html)});document.close();`);
+  for (const width of [1440, 360, 320]) {
+    await page.setViewport(width, 900, 1);
+    const m = await page.evaluate<{ cards: number; height: number; fits: boolean; visible: number; more: string; badgesShown: boolean; badgeBeforeTitle: boolean }>(`
+      new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+        const menu = document.querySelector('main'), card = menu.firstElementChild;
+        const chips = [...card.querySelectorAll('.session-page-index-session')];
+        const badgeOf = chip => chip.querySelector('.fixture-role-badge');
+        resolve({cards: menu.childElementCount, height: menu.scrollHeight, visible: chips.length,
+          fits: menu.scrollWidth <= menu.clientWidth && chips.every(chip => chip.offsetTop === chips[0].offsetTop),
+          badgesShown: chips.every(chip => { const badge = badgeOf(chip); return !!badge && badge.getBoundingClientRect().width > 0; }),
+          badgeBeforeTitle: chips.every(chip => badgeOf(chip)?.nextElementSibling?.classList.contains('session-page-index-title')),
+          more: card.querySelector('.session-page-index-more')?.textContent ?? ''});
+      })))`);
+    assert.equal(m.cards, 14);
+    assert.ok(m.fits && m.height < 14 * 90, `${width}px: one compact chip line per card with badges`);
+    assert.ok(m.badgesShown, `${width}px: every visible chip shows the session badge`);
+    assert.ok(m.badgeBeforeTitle, `${width}px: the badge sits between the harness icon and the title`);
+    if (width <= 360) {
+      assert.ok(m.visible > 0 && m.visible < 6);
+      assert.equal(m.more, `+${6 - m.visible}`);
+    } else {
+      assert.equal(m.visible, 6);
+      assert.equal(m.more, "");
+    }
+  }
+});
