@@ -36,7 +36,7 @@ test("page menu labels stay readable when the pager is at the window edge or aft
         menu.innerHTML=${JSON.stringify(menuMarkup5)};
         picker.append(menu);
         // The menu scrolls vertically; only rows inside its visible box can be hit-tested.
-        const box0=menu.getBoundingClientRect(),items=[...menu.querySelectorAll('button')].filter(item=>item.getBoundingClientRect().bottom<=box0.bottom);
+        const box0=menu.getBoundingClientRect(),items=[...menu.querySelectorAll('.session-page-index-group')].filter(item=>item.getBoundingClientRect().bottom<=box0.bottom);
         if(items.length<3)throw new Error('too few visible menu rows');
         const unreadable=items.filter(item=>{const r=item.getBoundingClientRect();
           return r.left<0||r.right>innerWidth||![0.02,0.5,0.98].every(f=>item.contains(document.elementFromPoint(r.left+r.width*f,r.top+r.height/2)));}).map(item=>item.textContent);
@@ -125,7 +125,7 @@ test("the page rail sits left of the workspace without overflowing the page", as
         const result={leftInset:Math.max(...[...document.querySelectorAll('.session-page-index-group')].flatMap(g=>[g.querySelector('.session-page-index-page'),g.querySelector('.session-activity-fixed')].map(el=>el.getBoundingClientRect().left-g.getBoundingClientRect().left))),railRight:rail.right,workspaceLeft:space.left,workspaceRight:space.right,overflow:document.documentElement.scrollWidth-innerWidth,
           railScrolls:document.querySelector('.session-page-rail').scrollHeight>document.querySelector('.session-page-rail').clientHeight,
           titlesClipped:[...document.querySelectorAll('.session-page-index-title')].filter(title=>title.scrollWidth>title.clientWidth).length,
-          currentBg:getComputedStyle(document.querySelector('.session-page-rail [aria-current="true"].is-alt')).backgroundColor,altBg:getComputedStyle([...document.querySelectorAll('.session-page-rail .is-alt:not([aria-current])')][0]).backgroundColor,
+          currentBg:getComputedStyle(document.querySelector('.session-page-rail .is-current.is-alt')).backgroundColor,altBg:getComputedStyle([...document.querySelectorAll('.session-page-rail .is-alt:not(.is-current)')][0]).backgroundColor,
           frameBottom:document.querySelector('.session-page-rail-frame').getBoundingClientRect().bottom,viewportHeight:innerHeight};
       `, "");
       assert.ok(m.leftInset <= 32, `${width}px: rail headings and activity indicators start at the group's left edge (inset ${m.leftInset}px)`);
@@ -221,7 +221,7 @@ test("page cards separate the header and rows inside one target in both the rail
       const container = variant === "rail" ? "session-page-rail" : "session-list-page-menu";
       const markup = `<div class="${container}">${await pageIndexMarkup(variant, 4)}</div>`;
       const m = await measureHeaderMarkupWhenReady<{ headerGap: number; rowGap: number; cardGap: number; headerTint: string; currentTint: string; currentShadow: string; sameGroupTint: boolean; currentColor: string; color: string }>(markup, 1280, `
-        const [card,current]=document.querySelectorAll('button.session-page-index-group');
+        const [card,current]=document.querySelectorAll('div.session-page-index-group');
         const header=card.querySelector('.session-page-index-page');
         const selected=getComputedStyle(current.querySelector(".session-page-index-page"));
         const [first,last]=card.querySelectorAll('.session-page-index-session');

@@ -3414,8 +3414,9 @@ for (const [from, target] of [[1, 3], [1, 4], [4, 1]] as const) {
     const trigger = mounted.container.querySelector<HTMLButtonElement>(".session-list-page-label");
     assert.ok(trigger);
     await act(async () => { trigger.click(); await flushPromises(); });
-    const option = [...mounted.container.querySelectorAll<HTMLButtonElement>('.session-list-page-menu [role="menuitem"]')]
-      .find(item => item.querySelector(".session-page-index-page")?.textContent === `Page ${target}`);
+    const option = [...mounted.container.querySelectorAll<HTMLElement>(".session-list-page-menu .session-page-index-group")]
+      .find(item => item.querySelector(".session-page-index-page")?.textContent === `Page ${target}`)
+      ?.querySelector<HTMLButtonElement>('[role="menuitem"]');
     assert.ok(option, "the requested page is offered");
     await act(async () => { option.click(); await flushPromises(); });
     assert.equal(pageLabel(), `${target} / 4`, "the selected page is an absolute destination");

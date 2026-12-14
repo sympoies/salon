@@ -90,3 +90,7 @@ test("desktop session header renders the refresh button before copy", () => {
     /slot-session-details"\}[\s\S]*?\{titleControlFor\(false\)\}[\s\S]*?\{refreshButton\}\s*\{copyButton\}/,
   );
 });
+
+test("the selected pane marker also acknowledges its completed turn", () => {
+  assert.match(slotSource, /<SessionActivityPopover[\s\S]*?focused=\{focused\}\s*selected=\{cmdFocusTarget\}/);
+});

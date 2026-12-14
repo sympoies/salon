@@ -28,6 +28,7 @@ import { sessionKey } from "./layout.ts";
 import { localStorageGetItem, localStorageSetItem } from "./storage.ts";
 import type { DashboardSession } from "./types.ts";
 import { useSharedClock } from "./useSharedClock.ts";
+import { useTooltip } from "./useTooltip.tsx";
 import type { ActivityDeliveryState } from "./activityStream.ts";
 import { writeTerminalClipboardText } from "./terminalClipboard.ts";
 
@@ -66,6 +67,28 @@ function readCompletionAcknowledgement(key: string): string | null {
   return loadCompletionAcknowledgements()[key] ?? null;
 }
 
+const completionAcknowledgementListeners = new Set<() => void>();
+function subscribeCompletionAcknowledgements(listener: () => void): () => void {
+  completionAcknowledgementListeners.add(listener);
+  const onStorage = (event: StorageEvent) => {
+    if (event.key !== COMPLETION_ACK_STORAGE) return;
+    completionAcknowledgementCache = null;
+    listener();
+  };
+  const target = window;
+  target.addEventListener("storage", onStorage);
+  return () => {
+    completionAcknowledgementListeners.delete(listener);
+    target.removeEventListener("storage", onStorage);
+  };
+}
+
+/** The device-local acknowledged completion of one session; every surface showing it re-renders on a write. */
+function useCompletionAcknowledgement(session: DashboardSession): string | null {
+  const key = sessionKey(session);
+  return useSyncExternalStore(subscribeCompletionAcknowledgements, () => readCompletionAcknowledgement(key), () => null);
+}
+
 function writeCompletionAcknowledgement(key: string, value: string): boolean {
   const entries = Object.entries(loadCompletionAcknowledgements())
     .filter(([entryKey]) => entryKey !== key)
@@ -74,6 +97,7 @@ function writeCompletionAcknowledgement(key: string, value: string): boolean {
   const next = Object.fromEntries(entries);
   if (!localStorageSetItem(COMPLETION_ACK_STORAGE, JSON.stringify(next))) return false;
   completionAcknowledgementCache = next;
+  for (const listener of completionAcknowledgementListeners) listener();
   return true;
 }
 
@@ -81,6 +105,8 @@ export interface SessionActivityPopoverProps {
   readonly session: DashboardSession;
   readonly machineReachable: boolean;
   readonly focused: boolean;
+  /** The selected pane in the grid: reading it acknowledges its completed turn, as focusing does. */
+  readonly selected?: boolean;
   readonly terminalStatus?: TerminalConnectionStatus;
   readonly clockActive?: boolean;
   readonly nowMs?: number;
@@ -299,15 +325,26 @@ function useActivityPill(input: SelectSessionActivityInput, surface: "card" | "p
   return { effective, statusDescription, className, contents, dismissAttention };
 }
 
-// The enclosing page button owns all interaction. Only the indicator subscribes to the shared clock.
+// The enclosing page control owns the row's interaction. Only the indicator subscribes to the shared clock.
+// A completed turn's check is its own button when `ackLabel` is given, a sibling of the page button.
 export const SessionActivityIndicator = memo(function SessionActivityIndicator({
-  session, machineReachable, activityDeliveryState, clockActive = true,
-}: Pick<SessionActivityPopoverProps, "session" | "machineReachable" | "activityDeliveryState" | "clockActive">) {
+  session, machineReachable, activityDeliveryState, clockActive = true, ackLabel,
+}: Pick<SessionActivityPopoverProps, "session" | "machineReachable" | "activityDeliveryState" | "clockActive"> & {
+  readonly ackLabel?: string;
+}) {
   const nowMs = useSharedClock(clockActive);
+  const acknowledgedCompletionKey = useCompletionAcknowledgement(session);
   const { className, statusDescription, contents } = useActivityPill({
-    session, machineReachable, activityDeliveryState, nowMs, focused: false,
-    acknowledgedCompletionKey: readCompletionAcknowledgement(sessionKey(session)),
+    session, machineReachable, activityDeliveryState, nowMs, focused: false, acknowledgedCompletionKey,
   }, "page");
+  const completionKey = completionAcknowledgementKey(session);
+  const { triggerProps, tooltip } = useTooltip("Mark as seen");
+  if (ackLabel && completionKey && className.includes("card-state-completed")) {
+    return <button type="button" {...triggerProps} className={`${className} session-activity-fixed session-activity-ack`}
+      aria-label={ackLabel} onClick={(event) => { event.stopPropagation(); writeCompletionAcknowledgement(sessionKey(session), completionKey); }}>
+      {contents}{tooltip}
+    </button>;
+  }
   return <span className={`${className} session-activity-fixed`} role="img" title={statusDescription} aria-label={statusDescription}>
     {contents}
   </span>;
@@ -317,6 +354,7 @@ export function SessionActivityPopover({
   session,
   machineReachable,
   focused,
+  selected = false,
   terminalStatus,
   clockActive = true,
   nowMs,
@@ -326,9 +364,7 @@ export function SessionActivityPopover({
 }: SessionActivityPopoverProps) {
   const acknowledgementSessionKey = sessionKey(session);
   const completionKey = completionAcknowledgementKey(session);
-  const [acknowledgedCompletionKey, setAcknowledgedCompletionKey] = useState<string | null>(
-    () => readCompletionAcknowledgement(acknowledgementSessionKey),
-  );
+  const acknowledgedCompletionKey = useCompletionAcknowledgement(session);
   const {
     open,
     pinned,
@@ -345,23 +381,8 @@ export function SessionActivityPopover({
   const sharedNowMs = useSharedClock(clockActive && nowMs === undefined);
   const effectiveNowMs = nowMs ?? sharedNowMs;
   useEffect(() => {
-    setAcknowledgedCompletionKey(readCompletionAcknowledgement(acknowledgementSessionKey));
-  }, [acknowledgementSessionKey]);
-  useEffect(() => {
-    const synchronizeAcknowledgements = (event: StorageEvent) => {
-      if (event.key !== COMPLETION_ACK_STORAGE) return;
-      completionAcknowledgementCache = null;
-      setAcknowledgedCompletionKey(readCompletionAcknowledgement(acknowledgementSessionKey));
-    };
-    window.addEventListener("storage", synchronizeAcknowledgements);
-    return () => window.removeEventListener("storage", synchronizeAcknowledgements);
-  }, [acknowledgementSessionKey]);
-  useEffect(() => {
-    if (!focused || !completionKey) return;
-    if (writeCompletionAcknowledgement(acknowledgementSessionKey, completionKey)) {
-      setAcknowledgedCompletionKey(completionKey);
-    }
-  }, [acknowledgementSessionKey, completionKey, focused]);
+    if ((focused || selected) && completionKey) writeCompletionAcknowledgement(acknowledgementSessionKey, completionKey);
+  }, [acknowledgementSessionKey, completionKey, focused, selected]);
   const { effective, statusDescription, className, contents, dismissAttention } = useActivityPill({
     session,
     machineReachable,
