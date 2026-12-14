@@ -108,7 +108,7 @@ The [source manifest](core-source-manifest.json) records baseline hashes and fin
 retained local adaptations across package metadata, owner command entrypoints, and existing
 license/comment/EOF adjustments. It records implementation input/final hashes for the image-toolbar
 files and preserves the original reviewed snapshot and completed downstream distribution-test
-transfer. The three package metadata adaptation hashes reflect the final 0.1.142 versions.
+transfer. The three package metadata adaptation hashes reflect the final 0.1.143 versions.
 The manifest also retains the upstream hashes and historical/input identities.
 
 No upstream Git history, private composition or environment files are imported.
@@ -214,7 +214,24 @@ continues to expire after ten minutes, as do windows without the opt-in.
 ## Publish and consume the public SDK
 
 Publication is reserved for the authorized publisher after designated review and merge. The
-checked-in SDK version is `0.1.142`. The publisher creates a GitHub prerelease with `latest=false`.
+checked-in SDK version is `0.1.143`. The publisher creates a GitHub prerelease with `latest=false`.
+
+### Changes in SDK 0.1.143
+
+No daemon update or database migration is required. The edge reworks cross-owner access around
+confirmed service starts; the other changes affect the workspace UI.
+
+- Cross-owner access is anchored to confirmed service starts instead of succession-sensitive
+  session selectors: owner, relay, service and target validate against admissions, the
+  session-ID selector form is removed, and existing unconfirmed roots need a new service start
+  after the coordinated edge and policy cutover (pull #884).
+- The New session Agent picker lists the configured default harness first, and Settings gains a
+  saved Default harness field (claude, agy, codex; default claude): agy is listed only on a
+  machine whose daemon reports `capabilities.agy_create`, so the listing stays dormant until a
+  daemon advertises the capability (pull #1088).
+- The page rail decides the repo badge once for all of its rows instead of per row, so
+  neighbouring rows never disagree because one title is longer, and a visible badge keeps a
+  four-character minimum before it ellipsizes (pull #1090).
 
 ### Changes in SDK 0.1.142
 
