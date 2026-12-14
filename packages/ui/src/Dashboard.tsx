@@ -617,6 +617,7 @@ export function Dashboard({
   const [reachableMachineNames, setReachableMachineNames] = useState<ReadonlySet<string>>(() => new Set(machines));
   const [historyMachineNames, setHistoryMachineNames] = useState<ReadonlySet<string>>(() => new Set());
   const [archiveMachineNames, setArchiveMachineNames] = useState<ReadonlySet<string>>(() => new Set());
+  const [agyCreateMachineNames, setAgyCreateMachineNames] = useState<ReadonlySet<string>>(() => new Set());
   const [historyStarMachineNames, setHistoryStarMachineNames] = useState<ReadonlySet<string>>(() => new Set());
   const [machineFilter, setMachineFilter] = useState<string>(ALL);
   const machineFilterRef = useRef(machineFilter);
@@ -922,6 +923,9 @@ export function Dashboard({
         .map((machine) => machine.name)));
       setArchiveMachineNames(new Set(machines
         .filter((machine) => machine.ok && machine.capabilities?.archive === true)
+        .map((machine) => machine.name)));
+      setAgyCreateMachineNames(new Set(machines
+        .filter((machine) => machine.ok && machine.capabilities?.agy_create === true)
         .map((machine) => machine.name)));
       setHistoryStarMachineNames(new Set(machines
         .filter((machine) => machine.ok && machine.capabilities?.history_star === true)
@@ -3369,6 +3373,7 @@ export function Dashboard({
           defaultMachine={defaultCreateMachine}
           machineColors={machineColors}
           agentProfilesByMachine={agentProfilesByMachine}
+          agyCreateMachines={agyCreateMachineNames}
           accountsByProvider={accountsByProvider}
           busy={creating}
           error={createError}

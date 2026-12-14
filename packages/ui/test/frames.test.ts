@@ -1,7 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import {
-  AGENT_KINDS,
   keyFrame,
   parseProviderPromptServerFrame,
   providerPromptSubscriptionFrame,
@@ -22,10 +21,6 @@ test("keyFrame encodes a single key", () => {
 test("resizeFrame floors and clamps to >=1", () => {
   assert.deepEqual(JSON.parse(resizeFrame(80.9, 24.9)), { resize: { cols: 80, rows: 24 } });
   assert.deepEqual(JSON.parse(resizeFrame(0, -5)), { resize: { cols: 1, rows: 1 } });
-});
-
-test("agent kinds match the daemon contract", () => {
-  assert.deepEqual([...AGENT_KINDS], ["codex", "claude"]);
 });
 
 test("provider prompt subscription frame is versioned and exact", () => {

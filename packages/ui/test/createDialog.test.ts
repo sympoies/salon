@@ -255,7 +255,7 @@ test("CreateDialog excludes old-daemon dsh and history-only profiles from Resume
       .find(button => button.textContent?.trim() === "Resume by ID"));
     await click(container.querySelector('button[role="combobox"][aria-label^="Agent:"]'));
     assert.deepEqual([...container.querySelectorAll('button[role="option"]')].map(option => option.textContent?.trim()),
-      ["codex", "claude", "Custom Codex"]);
+      ["claude", "codex", "Custom Codex"]);
   } finally {
     await act(async () => root.unmount());
     Object.assign(globalThis, previous);
@@ -335,6 +335,8 @@ test("CreateDialog submits the selected Codex account nickname", async () => {
     }>;
   }>("/src/CreateDialog.tsx");
   const window = new Window({ url: "http://localhost" });
+  // These cases exercise Codex behavior, so Codex is the configured default.
+  window.localStorage.setItem("ac.defaultHarness", "codex");
   const previous = {
     window: globalThis.window,
     document: globalThis.document,
@@ -411,6 +413,8 @@ test(`CreateDialog explains ${reason} and keeps default Codex creation available
     }>;
   }>("/src/CreateDialog.tsx");
   const window = new Window({ url: "http://localhost" });
+  // These cases exercise Codex behavior, so Codex is the configured default.
+  window.localStorage.setItem("ac.defaultHarness", "codex");
   const previous = {
     window: globalThis.window,
     document: globalThis.document,
@@ -486,6 +490,8 @@ test("CreateDialog marks Machine and Agent choices with their badges", async () 
     }>;
   }>("/src/CreateDialog.tsx");
   const window = new Window({ url: "http://localhost" });
+  // These cases exercise Codex behavior, so Codex is the configured default.
+  window.localStorage.setItem("ac.defaultHarness", "codex");
   const previous = {
     window: globalThis.window,
     document: globalThis.document,
@@ -587,6 +593,8 @@ async function renderClaudeCreateDialog(
     }>;
   }>("/src/CreateDialog.tsx");
   const window = new Window({ url: "http://localhost" });
+  // These cases exercise Codex behavior, so Codex is the configured default.
+  window.localStorage.setItem("ac.defaultHarness", "codex");
   const previous = {
     window: globalThis.window,
     document: globalThis.document,

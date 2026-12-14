@@ -16,7 +16,8 @@ import { Modal } from "./Modal.tsx";
 import { SelectMenu, SelectMenuGroup } from "./SelectMenu.tsx";
 import { createSessionBody, type CreateSessionMode } from "./createSessionBody.ts";
 import { useShortcutClose } from "./useShortcutClose.ts";
-import { AGENT_KINDS, type AgentKind } from "./frames.ts";
+import type { AgentKind } from "./frames.ts";
+import { createAgentKinds, useDefaultHarness } from "./defaultHarness.ts";
 import {
   isProviderResumeAgent,
   parseProviderResumeInput,
@@ -43,11 +44,15 @@ import {
   type AccountInventoriesByProvider,
 } from "./sessionAccounts.ts";
 
+const NO_MACHINES: ReadonlySet<string> = new Set();
+
 export interface CreateDialogProps {
   readonly machines: readonly string[];
   readonly defaultMachine?: string;
   readonly machineColors?: MachineColorMap;
   readonly agentProfilesByMachine?: Readonly<Record<string, readonly AgentLaunchProfileSummary[]>>;
+  /** Machines that report they can launch an Agy session. */
+  readonly agyCreateMachines?: ReadonlySet<string>;
   /** Only machines serving a provider's account switch carry its inventory. */
   readonly accountsByProvider?: AccountInventoriesByProvider;
   readonly busy: boolean;
@@ -61,6 +66,7 @@ export function CreateDialog({
   defaultMachine,
   machineColors = {},
   agentProfilesByMachine = {},
+  agyCreateMachines = NO_MACHINES,
   accountsByProvider = NO_ACCOUNT_INVENTORIES,
   busy,
   error,
@@ -70,7 +76,11 @@ export function CreateDialog({
   const initialMachine = defaultMachine && machines.includes(defaultMachine) ? defaultMachine : machines[0] ?? "";
   const [machine, setMachine] = useState(initialMachine);
   const [mode, setMode] = useState<CreateSessionMode>("new");
-  const [agentChoice, setAgentChoice] = useState<string>("codex");
+  const defaultHarness = useDefaultHarness();
+  const [agentChoice, setAgentChoice] = useState<string>(() => createAgentKinds(defaultHarness, {
+    agyCreate: agyCreateMachines.has(initialMachine),
+    resumeOnly: false,
+  })[0]!);
   const [title, setTitle] = useState("");
   const [workdirSelection, setWorkdirSelection] = useState<WorkdirSelection>({
     displayValue: "",
@@ -97,16 +107,13 @@ export function CreateDialog({
     ? availableProfiles.filter((profile) =>
       profile.provider_resume_import_supported === true && isProviderResumeAgent(profile.agent))
     : availableProfiles;
-  const selectedProfile = agentChoice.startsWith("profile:")
-    ? selectableProfiles.find((profile) => `profile:${profile.id}` === agentChoice)
-    : undefined;
-  const agent = selectedProfile?.agent
-    ?? (AGENT_KINDS.includes(agentChoice as AgentKind) ? agentChoice as AgentKind : "codex");
   // Marks mirror the ones every downstream surface uses for a running session,
   // so the dialog teaches the icon-to-agent mapping at the point of choice.
   const agentOptions = [
-    ...AGENT_KINDS
-      .map((value) => ({ value, label: value, icon: <AgentBadge agent={value} decorative /> })),
+    ...createAgentKinds(defaultHarness, {
+      agyCreate: agyCreateMachines.has(machine),
+      resumeOnly: mode === "resume",
+    }).map((value) => ({ value, label: value, icon: <AgentBadge agent={value} decorative /> })),
     ...selectableProfiles.map((profile) => ({
       value: `profile:${profile.id}`,
       // The daemon advertises a validated human label, so it keeps owning the
@@ -116,15 +123,20 @@ export function CreateDialog({
       icon: <AgentBadge agent={profile.agent} decorative />,
     })),
   ];
+  // A choice the machine or mode no longer lists falls back to the first option.
+  const choice = agentOptions.some((option) => option.value === agentChoice)
+    ? agentChoice
+    : agentOptions[0]!.value;
+  const selectedProfile = choice.startsWith("profile:")
+    ? selectableProfiles.find((profile) => `profile:${profile.id}` === choice)
+    : undefined;
+  const agent = selectedProfile?.agent ?? choice as AgentKind;
 
   useEffect(() => {
-    if (
-      agentChoice.startsWith("profile:")
-      && !selectableProfiles.some((profile) => `profile:${profile.id}` === agentChoice)
-    ) {
-      setAgentChoice("codex");
+    if (choice !== agentChoice) {
+      setAgentChoice(choice);
     }
-  }, [agentChoice, selectableProfiles]);
+  }, [agentChoice, choice]);
 
   useEffect(() => {
     if (!machine || mode !== "new") {
@@ -252,7 +264,7 @@ export function CreateDialog({
           <span className="field-label">Agent</span>
           <SelectMenu
             ariaLabel="Agent"
-            value={agentChoice}
+            value={choice}
             disabled={busy}
             options={agentOptions}
             onChange={(value) => {

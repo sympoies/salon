@@ -180,6 +180,8 @@ export interface AgentSessionCapabilities {
   readonly codex_account_switch?: boolean;
   /** The daemon binds Claude sessions to broker accounts (serve API `claude_account`). */
   readonly claude_account_switch?: boolean;
+  /** An Agy session can be launched on this machine; absent means it cannot. */
+  readonly agy_create?: boolean;
 }
 
 // Daemons that predate the Codex flag always serve the Codex switch, so only an
@@ -235,6 +237,7 @@ export function normalizeAgentSessionCapabilities(value: unknown): AgentSessionC
     ...(raw.session_account_field === true ? { session_account_field: true } : {}),
     ...(typeof raw.codex_account_switch === "boolean" ? { codex_account_switch: raw.codex_account_switch } : {}),
     ...(typeof raw.claude_account_switch === "boolean" ? { claude_account_switch: raw.claude_account_switch } : {}),
+    ...(raw.agy_create === true ? { agy_create: true } : {}),
   };
 }
 
