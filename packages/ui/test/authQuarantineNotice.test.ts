@@ -161,6 +161,63 @@ test("waiting: unpublished credentials show the last publication time instead of
   } finally { await h.close(); }
 });
 
+test("restart available: a scheduled restart that failed says so instead of promising a restart", async () => {
+  const h = await mount(() => claude({ auth_incident: { status: "auth_failed",
+    auto_settle: { attempts: [{ result: "restart_deferred" }, { result: "restart_failed" }] } } }), async () => ({ error: null }), "terminal");
+  try {
+    assert.ok(h.button(RESTART));
+    assert.match(h.notice(), /The last restart with refreshed sign-in did not reach readiness\./);
+    assert.doesNotMatch(h.notice(), /restarts with them once it is idle/);
+  } finally { await h.close(); }
+});
+
+test("a click answer from a released incident does not carry over to a new quarantine", async () => {
+  let session = claude();
+  const h = await mount(() => session, async () => ({
+    error: `newer credentials are published; the session restarts with them once it is idle with an empty composer (a turn is running)${UNCHANGED}`,
+    recheck: { state: "restart_deferred", last_published_at: "2026-01-02T03:04:05Z" },
+  }), "terminal");
+  try {
+    await act(async () => h.button()!.click());
+    assert.ok(h.button(RESTART));
+    session = claude({ auth_incident: { status: "recovered" } });
+    await h.render();
+    assert.equal(h.notice(), "");
+    session = claude();
+    await h.render();
+    assert.ok(h.button(), "a new incident starts from Re-verify");
+    assert.equal(h.button(RESTART), undefined);
+    assert.doesNotMatch(h.notice(), /Newer credentials|idle with an empty composer/);
+  } finally { await h.close(); }
+});
+
+test("waiting: a recovery stage that moved past waiting replaces a stored waiting answer", async () => {
+  let session = claude({ auth_incident: { status: "auth_failed",
+    same_account_recovery: { state: "waiting_generation", last_published_at: null } } });
+  const h = await mount(() => session, async () => ({
+    error: `the account credentials have not been republished yet${UNCHANGED}`,
+    recheck: { state: "waiting_for_credential_sync", last_published_at: "2026-01-02T03:04:05Z" },
+  }), "terminal");
+  try {
+    await act(async () => h.button()!.click());
+    assert.match(h.notice(), /Waiting for credential sync/);
+    session = claude({ auth_incident: { status: "auth_failed",
+      same_account_recovery: { state: "verifying", last_published_at: "2026-01-02T04:00:00Z" } } });
+    await h.render();
+    assert.doesNotMatch(h.notice(), /Waiting for credential sync/);
+    assert.equal(h.published(), undefined);
+  } finally { await h.close(); }
+});
+
+test("an older daemon's waiting stage without a publication time keeps the plain Re-verify", async () => {
+  const h = await mount(() => claude({ auth_incident: { status: "auth_failed",
+    same_account_recovery: { state: "waiting_generation" } } }), async () => ({ error: null }), "terminal");
+  try {
+    assert.ok(h.button());
+    assert.doesNotMatch(h.notice(), /Waiting for credential sync|No credential publication/);
+  } finally { await h.close(); }
+});
+
 for (const [name, session] of [
   ["a Codex session", makeSession({ agent: "codex", ...quarantined })],
   ["an unbound Claude session", claude({ claude_account: { ...boundClaude, state: "unbound", selected_account: undefined } as Session["claude_account"] })],
