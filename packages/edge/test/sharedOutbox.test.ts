@@ -448,6 +448,13 @@ test("a slash command the daemon cannot confirm settles as dispatched; any other
   });
 });
 
+test("a slash command whose reply was lost without a receipt stays unknown (#952)", async t => {
+  const f = await fixture(t); f.state.mode = "lost"; f.state.lookup = "missing";
+  await f.admit("intent-a", "/status"); f.advance();
+  await f.until(async () => (await f.list()).items[0]?.state === "unknown");
+  assert.equal((await f.list()).items[0]?.receipt?.outcome, "unknown");
+});
+
 test("a command_dispatched receipt completes the reply without transcript proof, retry or a second POST", async t => {
   for (const mode of ["command", "command-lost"]) await t.test(mode, async t => {
     const f = await fixture(t); f.state.mode = mode;

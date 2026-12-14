@@ -99,7 +99,9 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
     const current = row.target.incarnation === session.session_incarnation;
     const ambiguous = new Set<string>();
     const proven = current ? client.submittedProof(row, messages, ambiguous) : {};
-    return { ...row, current, ambiguous, proven, admissions: row.admissions.filter(item => !Object.hasOwn(proven, item.id) && !isSlashCommandReply(item.text)), items: client.outgoingItems(row).filter(item => item.state !== "cancelled" && item.state !== "command_dispatched"
+    const unproven = row.admissions.filter(item => !Object.hasOwn(proven, item.id));
+    // Hidden slash admissions still need the sync retry when their upload fails (#952).
+    return { ...row, current, ambiguous, proven, unsent: unproven.length > 0, admissions: unproven.filter(item => !isSlashCommandReply(item.text)), items: client.outgoingItems(row).filter(item => item.state !== "cancelled" && item.state !== "command_dispatched"
       // A slash command is not echoed: it never reaches the transcript. Only a refusal or a lost submit stays visible (#952).
       && (item.state === "refused" || item.state === "unknown" || !isSlashCommandReply(item.text))
       && (item.state === "unknown" && current || !client.isDismissed(row, item))
@@ -190,7 +192,7 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
     </div>)}
     {visibleRows.map(row => <div key={row.key}>
       {client.error(row.target) ? <div><p role="alert" className="history-outgoing-note">{client.error(row.target)}</p>
-        {row.admissions.length ? <button type="button" className="btn ghost" onClick={() => void client.sync(row.target)}>Retry now</button> : null}</div> : null}
+        {row.unsent ? <button type="button" className="btn ghost" onClick={() => void client.sync(row.target)}>Retry now</button> : null}</div> : null}
       {row.admissions.map(item => <article key={item.id} className="history-message is-user history-outgoing-reply" data-status="uploading">
         <div className="history-outgoing-body">
           <OutgoingBubble text={item.text} uploadSessionId={session.id} attachments={row.attachments?.[item.id]} />

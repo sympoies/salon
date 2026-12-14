@@ -470,11 +470,11 @@ test("failed background reads without admissions do not claim text is kept", asy
   } finally { await h.close(); }
 });
 
-test("retry reconciles a pending admission with its original intent", async () => {
+for (const text of ["pending reply", "/status"]) test(`retry reconciles a pending admission with its original intent: ${text}`, async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
     h.online(false);
-    const id = await h.client.enqueue(session, "pending reply");
+    const id = await h.client.enqueue(session, text);
     await h.showReplies(); await h.settle();
     h.online(true); h.failRead(); await act(async () => { await h.client.sync(h.target); });
     assert.match(h.container.textContent ?? "", /text is kept/);
