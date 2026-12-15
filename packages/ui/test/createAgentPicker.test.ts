@@ -93,53 +93,53 @@ const machines = { machines: ["alpha", "beta"], agyCreateMachines: new Set(["alp
 
 test("with no setting the picker lists claude, agy, codex on an agy machine and preselects claude", async () => {
   await withDialog(machines, undefined, async ({ click, agentTrigger, agentOptions, chooseMachine }) => {
-    assert.match(agentTrigger()?.getAttribute("aria-label") ?? "", /^Agent: claude/);
+    assert.match(agentTrigger()?.getAttribute("aria-label") ?? "", /^Agent: Claude/);
     await click(agentTrigger());
-    assert.deepEqual(agentOptions(), ["claude", "agy", "codex"]);
+    assert.deepEqual(agentOptions(), ["Claude", "Antigravity", "Codex"]);
     await chooseMachine("beta");
     await click(agentTrigger());
-    assert.deepEqual(agentOptions(), ["claude", "codex"], "a machine that does not report agy never lists it");
+    assert.deepEqual(agentOptions(), ["Claude", "Codex"], "a machine that does not report agy never lists it");
   });
 });
 
 test("a configured codex default is listed first and preselected", async () => {
   await withDialog(machines, "codex", async ({ click, agentTrigger, agentOptions }) => {
-    assert.match(agentTrigger()?.getAttribute("aria-label") ?? "", /^Agent: codex/);
+    assert.match(agentTrigger()?.getAttribute("aria-label") ?? "", /^Agent: Codex/);
     await click(agentTrigger());
-    assert.deepEqual(agentOptions(), ["codex", "agy", "claude"]);
+    assert.deepEqual(agentOptions(), ["Codex", "Antigravity", "Claude"]);
   });
 });
 
 test("an agy default falls back to the first option on a machine without agy", async () => {
   await withDialog({ ...machines, defaultMachine: "beta" }, "agy", async ({ click, agentTrigger, agentOptions }) => {
-    assert.match(agentTrigger()?.getAttribute("aria-label") ?? "", /^Agent: claude/);
+    assert.match(agentTrigger()?.getAttribute("aria-label") ?? "", /^Agent: Claude/);
     await click(agentTrigger());
-    assert.deepEqual(agentOptions(), ["claude", "codex"]);
+    assert.deepEqual(agentOptions(), ["Claude", "Codex"]);
   });
 });
 
 test("an agy default is applied again when the machine changes to one that reports agy", async () => {
   await withDialog({ ...machines, defaultMachine: "beta" }, "agy", async ({ agentTrigger, chooseMachine }) => {
-    assert.match(agentTrigger()?.getAttribute("aria-label") ?? "", /^Agent: claude/);
+    assert.match(agentTrigger()?.getAttribute("aria-label") ?? "", /^Agent: Claude/);
     await chooseMachine("alpha");
-    assert.match(agentTrigger()?.getAttribute("aria-label") ?? "", /^Agent: agy/);
+    assert.match(agentTrigger()?.getAttribute("aria-label") ?? "", /^Agent: Antigravity/);
     await chooseMachine("beta");
-    assert.match(agentTrigger()?.getAttribute("aria-label") ?? "", /^Agent: claude/);
+    assert.match(agentTrigger()?.getAttribute("aria-label") ?? "", /^Agent: Claude/);
   });
 });
 
 test("an explicit pick is kept across a machine change that still lists it", async () => {
   await withDialog(machines, undefined, async ({ container, click, agentTrigger, chooseMachine }) => {
     await click(agentTrigger());
-    await click([...container.querySelectorAll('button[role="option"]')].find(option => option.getAttribute("aria-label") === "codex"));
+    await click([...container.querySelectorAll('button[role="option"]')].find(option => option.getAttribute("aria-label") === "Codex"));
     await chooseMachine("beta");
-    assert.match(agentTrigger()?.getAttribute("aria-label") ?? "", /^Agent: codex/);
+    assert.match(agentTrigger()?.getAttribute("aria-label") ?? "", /^Agent: Codex/);
   });
 });
 
 test("an agy default is preselected on a machine that reports agy", async () => {
   await withDialog(machines, "agy", async ({ agentTrigger }) => {
-    assert.match(agentTrigger()?.getAttribute("aria-label") ?? "", /^Agent: agy/);
+    assert.match(agentTrigger()?.getAttribute("aria-label") ?? "", /^Agent: Antigravity/);
   });
 });
 
@@ -154,10 +154,10 @@ test("creating an agy session sends agent agy and no provider account", async ()
 test("a chosen agy falls back when the machine changes to one without it", async () => {
   await withDialog(machines, undefined, async ({ container, click, agentTrigger, chooseMachine, submitted }) => {
     await click(agentTrigger());
-    await click([...container.querySelectorAll('button[role="option"]')].find(option => option.getAttribute("aria-label") === "agy"));
-    assert.match(agentTrigger()?.getAttribute("aria-label") ?? "", /^Agent: agy/);
+    await click([...container.querySelectorAll('button[role="option"]')].find(option => option.getAttribute("aria-label") === "Antigravity"));
+    assert.match(agentTrigger()?.getAttribute("aria-label") ?? "", /^Agent: Antigravity/);
     await chooseMachine("beta");
-    assert.match(agentTrigger()?.getAttribute("aria-label") ?? "", /^Agent: claude/);
+    assert.match(agentTrigger()?.getAttribute("aria-label") ?? "", /^Agent: Claude/);
     await click([...container.querySelectorAll("button")].find(button => button.textContent?.trim() === "Create"));
     assert.deepEqual(submitted(), { machine: "beta", body: { agent: "claude" } });
   });
@@ -166,9 +166,9 @@ test("a chosen agy falls back when the machine changes to one without it", async
 test("Resume by ID does not offer agy and leaves a chosen agy for the first option", async () => {
   await withDialog(machines, "agy", async ({ container, click, agentTrigger, agentOptions }) => {
     await click([...container.querySelectorAll('button[role="radio"]')].find(button => button.textContent?.trim() === "Resume by ID"));
-    assert.match(agentTrigger()?.getAttribute("aria-label") ?? "", /^Agent: claude/);
+    assert.match(agentTrigger()?.getAttribute("aria-label") ?? "", /^Agent: Claude/);
     await click(agentTrigger());
-    assert.deepEqual(agentOptions(), ["claude", "codex"]);
+    assert.deepEqual(agentOptions(), ["Claude", "Codex"]);
   });
 });
 

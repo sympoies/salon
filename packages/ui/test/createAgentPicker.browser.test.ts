@@ -84,27 +84,27 @@ test("New session lists agy by machine and honors the default harness at phone a
     await load(width);
     await page.evaluate("localStorage.clear()");
     await load(width);
-    assert.match(await agentLabel(), /^Agent: claude/, `${width}px: claude is preselected with no setting`);
+    assert.match(await agentLabel(), /^Agent: Claude/, `${width}px: claude is preselected with no setting`);
     const initial = await openAgentOptions();
-    assert.deepEqual(initial.labels, ["claude", "agy", "codex"], `${width}px: order on an agy machine`);
+    assert.deepEqual(initial.labels, ["Claude", "Antigravity", "Codex"], `${width}px: order on an agy machine`);
     assert.equal(initial.inside, true, `${width}px: options stay inside the viewport`);
 
-    await press('button[role="option"][aria-label="agy"]');
-    assert.match(await agentLabel(), /^Agent: agy/);
+    await press('button[role="option"][aria-label="Antigravity"]');
+    assert.match(await agentLabel(), /^Agent: Antigravity/);
     await press('.modal-actions .btn:not(.ghost)');
     assert.deepEqual(await page.evaluate("window.created"), [{ machine: "alpha", body: { agent: "agy" } }],
       `${width}px: an agy session sends agent agy and no account`);
 
     await page.evaluate("window.saveDefaultHarness('codex')");
     await load(width);
-    assert.match(await agentLabel(), /^Agent: codex/, `${width}px: the saved default is preselected after a reload`);
-    assert.deepEqual((await openAgentOptions()).labels, ["codex", "agy", "claude"], `${width}px: the default is listed first`);
+    assert.match(await agentLabel(), /^Agent: Codex/, `${width}px: the saved default is preselected after a reload`);
+    assert.deepEqual((await openAgentOptions()).labels, ["Codex", "Antigravity", "Claude"], `${width}px: the default is listed first`);
     await page.pressEscape();
     await frame();
 
     await press('button[role="combobox"][aria-label^="Machine:"]');
     await pressElement(`[...document.querySelectorAll('button[role="option"]')].find(option => option.textContent.includes('beta'))`);
-    assert.deepEqual((await openAgentOptions()).labels, ["codex", "claude"], `${width}px: a machine without agy never lists it`);
+    assert.deepEqual((await openAgentOptions()).labels, ["Codex", "Claude"], `${width}px: a machine without agy never lists it`);
     const overflow = await page.evaluate<number>("document.documentElement.scrollWidth - innerWidth");
     assert.equal(overflow, 0, `${width}px: no horizontal overflow`);
   }

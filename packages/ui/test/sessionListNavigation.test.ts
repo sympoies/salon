@@ -524,7 +524,7 @@ test("retired orchestration fields cannot hide ordinary sessions or select a sta
 
 test("the session list includes the agy provider label", async () => {
   const { deriveSessionListHarnessOptions } = await import("../src/sessionListNavigation.ts");
-  assert.deepEqual(deriveSessionListHarnessOptions([{ agent: "agy" } as never]), [{ id: "agy", label: "Agy" }]);
+  assert.deepEqual(deriveSessionListHarnessOptions([{ agent: "agy" } as never]), [{ id: "agy", label: "Antigravity" }]);
 });
 
 test("page slices cut the filtered list exactly as the pager does", async () => {

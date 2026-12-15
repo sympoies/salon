@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { after, test } from "node:test";
-import type { ComponentType } from "react";
+import { createElement, Fragment, type ComponentType } from "react";
 import { createUiSsrHarness, renderComponent } from "./support/ssr.ts";
 
 // Imported rather than re-declared: a locally narrowed literal drifted from the
@@ -69,8 +69,25 @@ test("AgentBadge no longer carries a mark for the retired hermes kind", async ()
   assert.doesNotMatch(hermes, /hermes-mark/);
 });
 
-test("AgentBadge identifies agy and safely renders an unrecognized provider", async () => {
+test("AgentBadge identifies agy with its provider mark and safely renders an unrecognized provider", async () => {
   const AgentBadge = await loadAgentBadge();
-  assert.match(renderAgentBadge(AgentBadge, "agy"), /aria-label="Agy"/);
+  const agy = renderAgentBadge(AgentBadge, "agy");
+  assert.match(agy, /aria-label="Antigravity"/);
+  assert.match(agy, /class="agent-badge agy"/);
+  assert.match(agy, /class="agent-badge-icon agy-mark"/);
+  assert.doesNotMatch(agy, /agent-badge-fallback/);
   assert.match(renderAgentBadge(AgentBadge, "constructor"), /aria-label="Unknown agent"/);
+});
+
+test("two agy badges on one page do not share an SVG gradient id", async () => {
+  const AgentBadge = await loadAgentBadge();
+  // The gradient mark needs an id, scoped per instance so several badges on one
+  // page cannot collide on the same <linearGradient> id.
+  const TwoBadges: ComponentType = () => createElement(Fragment, null,
+    createElement(AgentBadge, { agent: "agy" }),
+    createElement(AgentBadge, { agent: "agy" }));
+  const html = renderComponent(TwoBadges, {});
+  const ids = [...html.matchAll(/id="(agy-mark-gradient[^"]*)"/g)].map((match) => match[1]);
+  assert.equal(ids.length, 2, "both badges render a gradient definition");
+  assert.notEqual(ids[0], ids[1], "the gradient id is scoped per badge, so two badges cannot collide");
 });

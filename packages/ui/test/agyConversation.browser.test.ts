@@ -133,7 +133,7 @@ test("agy conversation and the advertised read-only pane use the normal session 
   })()`);
   const textOf = (selector: string) => page.evaluate<string>(`document.querySelector(${JSON.stringify(selector)}).textContent`);
   await wait('document.querySelector(\'[data-history-message-id="wake-1"]\')');
-  assert.equal(await page.evaluate('!!document.querySelector(\'[role="img"][aria-label="Agy"]\')'), true);
+  assert.equal(await page.evaluate('!!document.querySelector(\'[role="img"][aria-label="Antigravity"]\')'), true);
   assert.match(await textOf('[data-history-message-id="prompt-1"]'), /Write a concise greeting/);
   assert.match(await textOf('[data-history-message-id="reply-1"]'), /Hello from the fixture/);
   assert.match(await textOf('[data-history-message-id="wake-1"]'), /Mailbox/);

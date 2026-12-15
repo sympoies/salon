@@ -106,7 +106,7 @@ and camera support belong to the consuming application.
 ## Choose the agent for a new session
 
 The New session dialog lists Claude, Codex and, on a machine that reports it can
-launch one, Agy. In Settings, **Default harness** (**claude** by default) picks the
+launch one, Antigravity. In Settings, **Default harness** (**claude** by default) picks the
 agent listed first and preselected; the others follow alphabetically. When the
 default is not available on the chosen machine, the first listed agent is
 preselected instead. The choice is saved on the current device.
