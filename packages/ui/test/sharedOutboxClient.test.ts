@@ -868,6 +868,43 @@ test("a slash command leaves no pending bubble or banner; a refusal and a plain 
   } finally { await h.close(); }
 });
 
+test("composer notice markers stay in one user bubble live and after reload", async () => {
+  const factory = new IDBFactory();
+  let h = await fixture(factory);
+  const text = "<!-- agent-notice:v1 kind=runtime.resume source=fixture -->\n\nSynthetic task\n# Resume card";
+  try {
+    await h.send(text);
+    const item = h.snapshot().items[0];
+    assert.ok(item);
+    const request = crypto.randomUUID();
+    h.server({ revision: 2, compose_holds: [], items: [{ ...item, state: "submitted", revision: 2,
+      request_id: request, receipt: { request_id: request, session_id: session.id,
+        session_incarnation: "inc-1", outcome: "submitted", code: null } }] });
+    await act(async () => h.client.sync(h.target));
+    const echo: HistoryMessage = { id: "echo", role: "user", row_class: "notice", text,
+      timestamp: new Date(item.created_at + 1).toISOString() };
+    const automatic: HistoryMessage = { ...echo, id: "automatic", role: "notice" };
+    await h.showReplies(session, [automatic]);
+    assert.match(h.container.textContent ?? "", /Sent/);
+    const messages = [automatic, echo];
+    for (const phase of ["live", "reload"]) {
+      if (phase === "reload") {
+        await h.close();
+        h = await fixture(factory, false);
+        h.online(false);
+        await h.client.ready;
+      }
+      await h.showReplies(session, messages);
+      const pending = h.container.querySelectorAll(".history-outgoing-reply").length;
+      await h.showConversation(messages);
+      assert.deepEqual({ pending, users: h.container.querySelectorAll(".is-user .history-bubble").length,
+        notices: h.container.querySelectorAll(".is-notice").length }, { pending: 0, users: 1, notices: 1 }, phase);
+      assert.ok(h.container.querySelector('[data-history-message-id="echo"].is-user'));
+      assert.ok(h.container.querySelector('[data-history-message-id="automatic"] [aria-expanded="false"]'));
+    }
+  } finally { await h.close(); }
+});
+
 test("a submitted compact command hands over once to classified history and stays settled after reload", async () => {
   const factory = new IDBFactory();
   let h = await fixture(factory, false);
