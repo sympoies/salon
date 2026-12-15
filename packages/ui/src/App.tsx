@@ -1,3 +1,4 @@
+import { ReadAloudProvider } from "./ReadAloud.tsx";
 import { ShellPage } from "./ShellPage.tsx";
 import { resolveDashboardShortcutAction } from "./dashboardShortcuts.ts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -415,6 +416,7 @@ export default function App() {
     <DashboardUsageProvider key={principal?.id ?? "anonymous"} enabled={operatorCapabilities.usage}>
     <div className={`app-shell ${dashboardActive ? "" : "has-overlay"}`}>
     <div className={`app-dashboard-layer ${dashboardActive ? "" : "is-backgrounded"}`}>
+      <ReadAloudProvider key={principal?.id ?? "anonymous"}>
       <Dashboard
         active={dashboardActive}
         machines={machines}
@@ -440,6 +442,7 @@ export default function App() {
         onSettings={() => setView({ kind: "settings" })}
         onShell={openShell}
       />
+      </ReadAloudProvider>
     </div>
     {view.kind === "shell" ? (
       <div className="app-overlay">

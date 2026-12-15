@@ -165,6 +165,25 @@ export async function getSpeechProviders(): Promise<readonly SpeechProviderSumma
       && typeof item.max_duration_seconds === "number" && typeof item.max_bytes === "number");
 }
 
+export async function synthesizeReply(provider: string, text: string, signal: AbortSignal) {
+  const response = await appFetch(`/api/speech/v1/${encodeURIComponent(provider)}/syntheses`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ text, format: "pcm_s16le", sample_rate: 8000, channels: 1 }),
+    signal,
+  });
+  if (!response.ok) {
+    const body = await response.json() as { error?: { code?: string } };
+    switch (body.error?.code) {
+      case "speech-provider-not-found":
+      case "synthesis-not-offered": return "No speech provider";
+      case "synthesis-input-too-large": return "Reply too long";
+      default: return "Read aloud failed";
+    }
+  }
+  return new DataView(await response.arrayBuffer());
+}
+
 /** The provider's engine list, or null for an older speech server without one. */
 export async function getSpeechEngines(provider: string): Promise<SpeechEngineList | null> {
   const response = await req(`/api/speech/${encodeURIComponent(provider)}/engines`);

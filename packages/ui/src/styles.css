@@ -8412,3 +8412,22 @@ button.session-activity-trigger:hover,
   overflow-wrap: anywhere;
   pointer-events: none;
 }
+
+.read-aloud {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: var(--text-xs);
+}
+
+.read-aloud button {
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  padding: 5px 9px;
+  border: 1px solid currentColor;
+  border-radius: var(--control-radius);
+  cursor: pointer;
+}
