@@ -7,6 +7,7 @@ import { ExtensionSettingsPanels } from "./extensions.tsx";
 import { MachineOrderList } from "./MachineOrderList.tsx";
 import { HostPreferencesSettings } from "./HostPreferencesSettings.tsx";
 import { SpeechEngineSettings } from "./SpeechEngineSettings.tsx";
+import { HeaderUsageSettings } from "./HeaderUsageSettings.tsx";
 import { SessionRowSettings } from "./SessionRowSettings.tsx";
 import { MailboxRowSettings } from "./MailboxRowSettings.tsx";
 import { saveShowPageRail, useShowPageRail } from "./pageRailPreference.ts";
@@ -644,6 +645,7 @@ export function Settings({
         </section>
 
         <SessionRowSettings />
+        <HeaderUsageSettings />
 
         {!openAccess ? (
           <section className="settings-section">

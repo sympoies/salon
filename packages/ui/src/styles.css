@@ -7952,6 +7952,11 @@ button.session-activity-trigger:hover,
     column-gap: 4px;
     row-gap: 4px;
   }
+  :where(:root[data-phone-header="true"]:not([data-mac-titlebar="true"])) .workspace-head:has(.session-list-navigator):not(:has(> .header-usage)) :is(.session-filter-status-row, .session-status-counts) {
+    grid-column: 2 / 4;
+    width: 100%;
+    justify-content: space-evenly;
+  }
   /* A phone with one page renders no pager, so its row would only add a row gap. */
   :where(:root[data-phone-header="true"]:not([data-mac-titlebar="true"])) .workspace-head:has(.session-list-navigator):not(:has(.session-list-pagination)) {
     grid-template-areas: "brand status usage actions" "filters filters filters filters";

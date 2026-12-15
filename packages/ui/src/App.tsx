@@ -22,6 +22,7 @@ import { hostVisibilityMigrationPending, acknowledgeHostVisibilityMigration, res
 import { loadMachineOrder, orderMachines, saveMachineOrder } from "./machineOrder.ts";
 import { loadMachineColors, resetMachineColor, saveMachineColors, setMachineColor, type MachineColorMap } from "./machineColors.ts";
 import { loadDefaultAutoResume, saveDefaultAutoResume } from "./autoResumeDefault.ts";
+import { DashboardUsageProvider } from "./HeaderUsage.tsx";
 import { ExtensionAppProviders } from "./extensions.tsx";
 import { loadAttentionAlerts, requestBrowserNotificationPermission, saveAttentionAlerts } from "./attentionAlerts.ts";
 import {
@@ -411,10 +412,10 @@ export default function App() {
   };
 
   const shell = (
+    <DashboardUsageProvider key={principal?.id ?? "anonymous"} enabled={operatorCapabilities.usage}>
     <div className={`app-shell ${dashboardActive ? "" : "has-overlay"}`}>
     <div className={`app-dashboard-layer ${dashboardActive ? "" : "is-backgrounded"}`}>
       <Dashboard
-        key={principal?.id ?? "anonymous"}
         active={dashboardActive}
         machines={machines}
         enabledMachines={enabledMachines}
@@ -510,6 +511,7 @@ export default function App() {
       </Modal>
     ) : null}
     </div>
+    </DashboardUsageProvider>
   );
 
   return <ExtensionAppProviders permissions={permissions}>{shell}</ExtensionAppProviders>;
