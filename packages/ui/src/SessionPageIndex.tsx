@@ -169,12 +169,15 @@ export function SessionPageIndex({ pages, currentPage, variant, machineColors, a
     return () => observer.disconnect();
   }, [menu, pages]);
 
+  // Each subgrid spans the same tracks, including the overflow count when needed.
+  const largest = menu ? pages.reduce((max, page) => Math.max(max, page.sessions.length), 1) : 0;
+  const columns = capacity && largest > capacity.full ? capacity.withCount + 1 : largest;
   return <>{pages.map(({ page, sessions }, index) => {
     const visible = menu && capacity && sessions.length > capacity.full ? sessions.slice(0, capacity.withCount) : sessions;
     const rows = visible.map(session => <PageIndexRow key={session.key} entry={session} elements={elements} machineColors={machineColors} activity={activity} />);
     // The page button covers the group and the rows sit above it, so a row's own acknowledge button is a sibling of the
     // page button, never inside it. A click on a row lands on the group and selects the page like a click on the button.
-    return <div key={page} className={`control-menu slot-menu-item session-page-index-group${index % 2 ? " is-alt" : ""}${page === currentPage ? " is-current" : ""}`}
+    return <div key={page} style={menu ? { gridColumn: `1 / span ${columns}` } : undefined} className={`control-menu slot-menu-item session-page-index-group${index % 2 ? " is-alt" : ""}${page === currentPage ? " is-current" : ""}`}
       onClick={() => onSelect(page)}>
       <button type="button" role={menu ? "menuitem" : undefined} className="session-page-index-hit" aria-current={page === currentPage ? "true" : undefined}
         aria-label={`Page ${page}: ${sessions.map(session => session.label).join(", ")}`} aria-description={sessions.map(chipLabel).join(", ")} />
