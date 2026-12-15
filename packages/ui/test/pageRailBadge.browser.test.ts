@@ -148,7 +148,9 @@ test("the rail badge decision is the same on every row at one rail width", { tim
       context.font = style.font;
       const label = (badge.textContent ?? "").trim();
       const chrome = ["paddingLeft", "paddingRight", "borderLeftWidth", "borderRightWidth"].reduce((sum, key) => sum + parseFloat(style[key]), 0);
-      const minimum = context.measureText(label.length > 4 ? label.slice(0, 4) + "…" : label).width + chrome;
+      // Some fonts render the full label narrower than its abbreviated form.
+      const abbreviated = label.length > 4 ? label.slice(0, 4) + "…" : label;
+      const minimum = Math.min(context.measureText(label).width, context.measureText(abbreviated).width) + chrome;
       return { shown: style.display !== "none" && badge.getBoundingClientRect().width > 0, width: badge.getBoundingClientRect().width, minimum };
     });
   })()`;
@@ -161,7 +163,7 @@ test("the rail badge decision is the same on every row at one rail width", { tim
       `rail at ${width}px: every row agrees on the badge decision (${JSON.stringify(result)})`);
     if (result.every(row => row.shown)) for (const [index, row] of result.entries())
       assert.ok(row.width >= row.minimum - 0.5,
-        `row ${index} keeps a badge at least four characters plus the ellipsis wide at ${width}px (${row.width.toFixed(1)} < ${row.minimum.toFixed(1)})`);
+        `row ${index} fits the full badge or four characters plus an ellipsis at ${width}px (${row.width.toFixed(1)} < ${row.minimum.toFixed(1)})`);
   }
 });
 
