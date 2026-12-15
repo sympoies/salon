@@ -1,4 +1,7 @@
 import { strict as assert } from "node:assert";
+import { readFileSync } from "node:fs";
+import { launchPage } from "./support/browserPage.ts";
+import { makeSession } from "./support/fixtures.ts";
 import { test } from "node:test";
 import { createElement } from "react";
 import { hasHeadlessChrome } from "./support/browserLayout.ts";
@@ -241,4 +244,55 @@ test("page cards separate the header and rows inside one target in both the rail
       assert.notEqual(m.currentColor, m.color, `${variant}: current header has an accent`);
     }
   } finally { await closeHeaderMeasurementPage(); }
+});
+
+test("page menu shares rail status colours and sizes each column across pages", async t => {
+  if (!hasHeadlessChrome()) { t.skip("headless Chrome unavailable"); return; }
+  const harness = createUiSsrHarness();
+  t.after(() => harness.close());
+  const { SessionPageIndex } = await harness.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");
+  const at = new Date(Date.now() - 125 * 60_000).toISOString();
+  const started = new Date(Date.now() - 30_000).toISOString();
+  const pages = [
+    ["Draft", "Layout", "Review"],
+    ["Prepare the monthly progress summary", "Build", "Publish"],
+    ["Notes", "Check the navigation and keyboard shortcuts"],
+  ].map((titles, index) => ({
+    page: index + 1,
+    sessions: titles.map((label, slot) => {
+      const key = `sample-${index}-${slot}`;
+      const session = makeSession({ id: key, title: label, turn_state: index === 2 ? undefined : {
+        schema_version: "agent-session.turn-state.v1", phase: slot === 1 ? "working" : "waiting",
+        phase_changed_at: slot === 1 ? started : at, revision: 1,
+        current_turn: slot === 1 ? { started_at: started } : undefined,
+        source: { kind: "provider_hook", provider: "codex", confidence: "authoritative" },
+        last_turn: slot === 0 ? { completed_at: at, outcome: index ? "failed" : "completed" } : undefined,
+      } });
+      return { key, label, session, agent: session.agent, repo: "sample" };
+    }),
+  }));
+  const render = (variant: "menu" | "rail") => renderComponent(SessionPageIndex, { pages, variant, currentPage: 2, machineColors: {}, onSelect() {} });
+  const page = await launchPage();
+  t.after(() => page.close());
+  await page.setViewport(1280, 300, 1);
+  const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
+  const html = `<!doctype html><meta charset="utf-8"><style>${css}</style>
+    <nav class="session-page-rail">${render("rail")}</nav>
+    <div class="session-list-page-menu" style="top:8px;left:240px">${render("menu")}</div>`;
+  await page.evaluate(`document.open();document.write(${JSON.stringify(html)});document.close();`);
+  const result = await page.evaluate<{ rail: string[][]; menu: string[][]; columns: number[][] }>(`(() => {
+    const statuses = root => [...document.querySelectorAll(root + ' .session-activity-fixed')].map(item =>
+      [item.className, item.textContent, getComputedStyle(item.querySelector('.card-status-icon')).color,
+        getComputedStyle(item.querySelector('.session-activity-text')).color]);
+    const columns = [...document.querySelectorAll('.session-page-index-chips')].map(strip =>
+      [...strip.querySelectorAll('.session-page-index-session')].map(chip => chip.getBoundingClientRect().left));
+    return { rail: statuses('.session-page-rail'), menu: statuses('.session-list-page-menu'), columns };
+  })()`);
+  for (const state of ["completed", "working", "waiting", "blocked", "unknown"]) {
+    assert.ok(result.rail.some(([classes]) => classes.includes("card-state-" + state)), state);
+  }
+  assert.deepEqual(result.menu, result.rail, "assertion failed: menu and rail must show the same activity colours and elapsed time");
+  assert.equal(result.columns[0].length, 3);
+  assert.deepEqual(result.columns[1], result.columns[0]);
+  assert.deepEqual(result.columns[2], result.columns[0].slice(0, 2));
 });

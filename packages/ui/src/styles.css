@@ -2830,17 +2830,19 @@ textarea {
 .session-page-index-hit:focus-visible { outline: none; }
 .session-page-index-group > :not(.session-page-index-hit) { position: relative; }
 .session-activity-ack { cursor: pointer; }
-/* The menu is as wide as its widest page group, up to the viewport cap (#1061). */
-.session-list-page-menu { width: max-content; max-width: min(62rem, calc(100vw - 17rem)); }
+/* Size each slot from the widest chip in that column across all pages. */
+.session-list-page-menu .session-page-index-group,
+.session-page-index-chips { display: grid; grid-template-columns: subgrid; column-gap: var(--space-xs); }
+.session-page-index-chips, .session-list-page-menu .session-page-index-page { grid-column: 1 / -1; }
+.session-list-page-menu { grid-auto-columns: minmax(0, max-content); column-gap: var(--space-xs); width: max-content; max-width: min(62rem, calc(100vw - 17rem)); }
 @media (max-width: 760px) {
   .session-list-page-menu { width: calc(100vw - 9rem); max-width: none; }
 }
 @media (max-width: 350px) {
   .session-list-page-menu { left: -2rem; width: calc(100vw - 7rem); max-width: none; }
 }
-.session-page-index-chips { display: flex; align-items: center; gap: var(--space-xs); padding-inline: var(--space-sm); min-width: 0; }
+.session-page-index-chips { align-items: center; padding-inline: var(--space-sm); min-width: 0; }
 .session-page-index-chips .session-page-index-session {
-  flex: 0 1 auto;
   min-width: 9.625rem;
   gap: var(--space-2xs);
   padding: 0 var(--space-2xs);
@@ -2850,7 +2852,6 @@ textarea {
 /* A thin divider tells neighbouring sessions in one page group apart (#1061). */
 .session-page-index-chips .session-page-index-session + .session-page-index-session { border-left: 1px solid var(--border-default); border-radius: 0; }
 .session-page-index-more { flex: none; font-weight: var(--weight-bold); }
-.session-list-page-menu button { border: 0; background: transparent; color: var(--fg); text-align: left; font-family: inherit; cursor: pointer; }
 .session-list-group-picker {
   position: relative;
   min-width: 0;
