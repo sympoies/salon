@@ -1,6 +1,6 @@
 {
   "name": "salon",
-  "version": "0.1.145",
+  "version": "0.1.146",
   "private": true,
   "description": "Core packages for a self-hosted coding-agent workspace.",
   "license": "MIT",
