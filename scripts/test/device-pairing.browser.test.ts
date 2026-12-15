@@ -77,6 +77,12 @@ async function click(page: Page, label: string): Promise<void> {
   const point = await page.evaluate<{ x: number; y: number }>(`(() => { const button=${target};button.scrollIntoView({block:'center'});const rect=button.getBoundingClientRect();return {x:rect.x+rect.width/2,y:rect.y+rect.height/2}; })()`);
   await page.click(point.x, point.y);
 }
+async function openDeviceSettings(page: Page): Promise<void> {
+  await click(page, "More");
+  await click(page, "Settings");
+  await click(page, "System");
+  await until(page, "document.querySelector('.device-pairing')?.offsetHeight > 0", "visible device settings");
+}
 async function capture(page: Page, name: string, selector: string): Promise<void> {
   await page.evaluate(`(() => { const element=document.querySelector(${JSON.stringify(selector)});element.scrollIntoView({block:'start'});
     const overlay=element.closest('.page-overlay');if(overlay)overlay.scrollTop=Math.max(0,overlay.scrollTop-80); })()`);
@@ -121,7 +127,7 @@ for (const native of [false, true]) for (const width of [390, 1280]) test(`${nat
     await sender.navigate(base);
     assert.equal(await sender.evaluate(`fetch('/api/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token:'main-fixture'})}).then(response=>response.status)`), 200);
     await sender.navigate(base);
-    await click(sender, "More"); await click(sender, "Settings");
+    await openDeviceSettings(sender);
     await click(sender, "Sign in another device");
     await until(sender, "document.querySelector('.pairing-code')?.textContent", "pairing code");
     const code = await sender.evaluate<string>("document.querySelector('.pairing-code').textContent");
@@ -176,7 +182,7 @@ for (const native of [false, true]) for (const width of [390, 1280]) test(`${nat
     if (!native) {
       // Reload so the Settings screenshot contains only device metadata and no pairing panel.
       await sender.navigate(base);
-      await click(sender, "More"); await click(sender, "Settings");
+      await openDeviceSettings(sender);
       await until(sender, "document.querySelector('.device-list strong')?.textContent === 'Example tablet'", "original device name");
       await capture(sender, `device-rename-list-${width}x${height}`, ".device-list");
       assert.equal(await sender.evaluate("Array.from(document.querySelectorAll('.device-list button')).some(button=>button.textContent.trim()==='Rename')"),
@@ -201,11 +207,11 @@ for (const native of [false, true]) for (const width of [390, 1280]) test(`${nat
       await click(sender, "Save name");
       await until(sender, "document.querySelector('.device-list strong')?.textContent === 'Example reading tablet'", "updated device name");
       await sender.navigate(base);
-      await click(sender, "More"); await click(sender, "Settings");
+      await openDeviceSettings(sender);
       await until(sender, "document.querySelector('.device-list strong')?.textContent === 'Example reading tablet'", "saved device name after reload");
       await capture(sender, `device-rename-saved-${width}x${height}`, ".device-list");
 
-      await click(recipient, "More"); await click(recipient, "Settings");
+      await openDeviceSettings(recipient);
       await until(recipient, "document.querySelector('.device-list strong')?.textContent === 'Example reading tablet'", "paired session sees the updated name");
       assert.equal(await recipient.evaluate("Array.from(document.querySelectorAll('.device-list button')).some(button=>button.textContent.trim()==='Rename')"),
         false, "paired session has no Rename action");
@@ -217,7 +223,7 @@ for (const native of [false, true]) for (const width of [390, 1280]) test(`${nat
     await sender.navigate(base);
     assert.equal(await sender.evaluate("fetch('/api/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token:'main-fixture'})}).then(response=>response.status)"), 200);
     await sender.navigate(base);
-    await click(sender, "More"); await click(sender, "Settings");
+    await openDeviceSettings(sender);
     await until(sender, "document.querySelector('.device-list li')", "device list after replacement login");
     await click(sender, "Renew");
     await until(sender, "document.body.textContent.includes('Device renewed for 30 days.')", "explicit renewal");
