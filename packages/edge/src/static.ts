@@ -22,9 +22,7 @@ export function contentType(name: string): string {
   return TYPES[extname(name).toLowerCase()] ?? "application/octet-stream";
 }
 
-// Resolve a request path to a file inside uiDir. Directory / unknown routes fall
-// back to index.html (SPA). Any path that would escape uiDir is contained and
-// falls back to index.html instead — never resolving outside the served root.
+// Serve files and directory indexes inside uiDir. Other routes use the SPA entry.
 export function resolveStaticFile(uiDir: string, urlPath: string): string {
   const index = join(uiDir, "index.html");
   const clean = normalize(decodeURIComponentSafe(urlPath.split("?")[0] ?? "/"));
@@ -33,8 +31,14 @@ export function resolveStaticFile(uiDir: string, urlPath: string): string {
   if (candidate !== root && !candidate.startsWith(root + "/")) {
     return index; // traversal attempt -> contained
   }
-  if (existsSync(candidate) && statSync(candidate).isFile()) {
+  if (!existsSync(candidate)) return index;
+  const stat = statSync(candidate);
+  if (stat.isFile()) {
     return candidate;
+  }
+  if (stat.isDirectory()) {
+    const entry = join(candidate, "index.html");
+    if (existsSync(entry) && statSync(entry).isFile()) return entry;
   }
   return index;
 }

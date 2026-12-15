@@ -24,6 +24,28 @@ test("resolveStaticFile serves an existing asset", () => {
   }
 });
 
+test("resolveStaticFile serves a directory index with or without a trailing slash", () => {
+  const dir = fixture();
+  try {
+    const entry = join(dir, "guide", "index.html");
+    mkdirSync(join(dir, "guide"));
+    writeFileSync(entry, "<title>Guide</title>");
+    assert.equal(resolveStaticFile(dir, "/guide"), entry);
+    assert.equal(resolveStaticFile(dir, "/guide/"), entry);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("resolveStaticFile falls back to the root index for a directory without one", () => {
+  const dir = fixture();
+  try {
+    assert.equal(resolveStaticFile(dir, "/assets"), join(dir, "index.html"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("resolveStaticFile maps / to index.html", () => {
   const dir = fixture();
   try {

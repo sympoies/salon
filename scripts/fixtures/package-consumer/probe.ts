@@ -642,6 +642,16 @@ try {
   assert.equal(page.status, 200);
   assert.match(page.headers.get("content-type") ?? "", /^text\/html\b/);
   const html = await page.text();
+  assert.match(html, /<title>Package consumer<\/title>/);
+  assert.equal(page.headers.get("cache-control"), "no-cache");
+  for (const path of ["/guide", "/guide/"]) {
+    const guide = await fetch(base + path, { redirect: "error" });
+    assert.equal(guide.status, 200);
+    assert.equal(guide.headers.get("content-type"), page.headers.get("content-type"));
+    assert.equal(guide.headers.get("cache-control"), page.headers.get("cache-control"));
+    assert.match(await guide.text(), /<title>Guide<\/title>/);
+  }
+
   const assets = [...html.matchAll(/(?:src|href)="\.\/([^"?]+\.(?:js|css|png|svg))"/g)].map(match => match[1]!);
   assert.ok(assets.some(path => path.endsWith(".js")));
   assert.ok(assets.some(path => path.endsWith(".css")));
