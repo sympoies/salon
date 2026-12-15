@@ -13,6 +13,25 @@ const KIND_FAMILY_LABELS = new Map([
   ["session", "Session"],
 ]);
 
+/**
+ * The collapsed preview is one inline line beside the label, so leading block
+ * markers carry no preview meaning: a list bullet or quote marker would indent
+ * the line like a block inside the flex row. Inline formatting may stay.
+ */
+function previewInlineText(line: string): string {
+  let rest = line.replace(/^[\t ]+/, "");
+  for (;;) {
+    const next = rest
+      .replace(/^>[\t ]?/, "")
+      .replace(/^#{1,6}[\t ]+/, "")
+      .replace(/^(?:[*+-]|\d+[.)])[\t ]+\[[ xX]\][\t ]+/, "")
+      .replace(/^(?:[*+-]|\d+[.)])[\t ]+/, "")
+      .replace(/^[\t ]+/, "");
+    if (next === rest) return rest;
+    rest = next;
+  }
+}
+
 function noticeLabel(kind: string): string {
   if (kind === "mailbox") return "Mailbox";
   const family = kind.split(".", 1)[0]!;
@@ -41,7 +60,7 @@ function NoticeContent({ notice, time, suppressImages, children, summary }: {
     <div className="session-notice-preview">
       <span className="session-notice-label">{noticeLabel(notice.kind)}</span>
       {time}
-      <div className="session-notice-first-line"><MessageMarkdown text={firstLine} suppressImages={suppressImages} /></div>
+      <div className="session-notice-first-line"><MessageMarkdown text={previewInlineText(firstLine)} suppressImages={suppressImages} /></div>
       {multiline && <button type="button" className="session-notice-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? "Show less" : "Show more"}</button>}
     </div>
     {expanded && <>
@@ -70,7 +89,7 @@ export function PlainNotice({ text, time }: { readonly text: string; readonly ti
       <div className="session-notice-preview">
         <span className="session-notice-label">System notice</span>
         {time}
-        <div className="session-notice-first-line"><MessageMarkdown text={firstLine} /></div>
+        <div className="session-notice-first-line"><MessageMarkdown text={previewInlineText(firstLine)} /></div>
         {multiline && <button type="button" className="session-notice-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? "Show less" : "Show more"}</button>}
       </div>
       {expanded && <div className="session-notice-body"><MessageMarkdown text={text} /></div>}

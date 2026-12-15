@@ -255,6 +255,36 @@ test("session notices render Markdown bodies that stay selectable and wrap at ph
         }
       }
     });
+    await t.test("a list-first-line preview starts beside the label without a list gap", async () => {
+      const notices = [{ id: "notice", role: "user", row_class: "notice",
+        text: "<!-- agent-notice:v1 kind=mailbox source=fixture id=list-1 -->\n\n- first point\n- second point" }];
+      for (const [width, touch] of [[360, true], [1440, false]] as const) {
+        await renderFixture(width, "dark", touch, notices);
+        const measured = await evaluate(`(() => {
+          const row = document.querySelector('[data-history-message-id="notice"]');
+          const first = row.querySelector('.session-notice-first-line');
+          const time = row.querySelector('time');
+          const content = first.querySelector('.message-markdown > *');
+          const range = document.createRange();
+          range.selectNodeContents(content);
+          return {
+            blocks: first.querySelectorAll('ul, ol, li, blockquote, h1, h2, h3, h4, h5, h6, input').length,
+            text: first.textContent,
+            gap: range.getBoundingClientRect().left - time.getBoundingClientRect().right,
+            height: first.getBoundingClientRect().height,
+          };
+        })()`);
+        assert.equal(measured.blocks, 0, `${width}px preview carries no list element`);
+        assert.equal(measured.text, "first point");
+        assert.ok(measured.gap <= 12, `${width}px preview starts beside the row's leading items (${measured.gap}px gap)`);
+        assert.ok(measured.height <= 24, `${width}px preview stays on one line`);
+        if (evidence) {
+          const shot = await send('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width, height: 140, scale: 1 } });
+          writeFileSync(join(evidence, `notice-first-line-${width}.png`), Buffer.from(shot.data, 'base64'));
+        }
+        await evaluate('window.fixtureRoot.unmount()');
+      }
+    });
   } finally {
     socket?.close();
     await stopBrowser(browser, temp, true);
