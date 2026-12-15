@@ -1411,6 +1411,37 @@ const shellInput = (id: string, command: string, at: number): HistoryMessage => 
 const shellOutput = (id: string, stdout: string, at: number): HistoryMessage => ({ id, role: "user", text: "",
   row_class: "shell_command", shell_command: { phase: "output", stdout, stderr: "", truncated: false }, timestamp: new Date(at).toISOString() });
 
+// Provisional #991 fixture: the daemon projects one Codex user_shell execution
+// as adjacent input and output rows, with the combined stream in stdout.
+for (const phase of ["idle", "working"] as const) {
+  test(`Codex shell reply sent while ${phase} hands over to one command block`, async () => {
+    const active = phase === "working" ? session : idleSession;
+    const h = await fixture(new IDBFactory(), true, active);
+    try {
+      await h.send("! echo hello");
+      assert.equal(h.admissions[0]?.text, "! echo hello");
+      const { id, text, created_at } = h.snapshot().items[0]!;
+      h.server({ revision: 3, compose_holds: [], items: [sharedItem(id, text, "submitted", created_at)] });
+      await act(async () => { await h.client.sync(h.target); });
+      const prior: HistoryMessage[] = phase === "working"
+        ? [{ id: "turn", role: "assistant", text: "Working", timestamp: new Date(created_at).toISOString() }] : [];
+      await h.showReplies(active, prior);
+      assert.equal(h.container.querySelectorAll('.history-outgoing-reply[data-status="submitted"]').length, 1);
+      const at = created_at + (phase === "working" ? 60_000 : 100);
+      const rows = [...prior, shellInput("input", "echo hello", at), shellOutput("output", "hello\n", at)];
+      await h.showReplies(active, rows);
+      assertNoElement(h.container, ".history-outgoing-reply", "the execution replaces the Sent echo");
+      assert.deepEqual(Object.keys(h.client.state(h.target).submittedProofs ?? {}), [id]);
+      await h.showConversation(rows);
+      const blocks = h.container.querySelectorAll('article[aria-label="Shell command"]');
+      assert.equal(blocks.length, 1);
+      assert.equal(blocks[0]!.querySelector(".shell-command-input")?.textContent, "echo hello");
+      assert.equal(blocks[0]!.querySelector(".shell-command-stdout")?.textContent, "hello\n");
+      assert.equal(h.admissions.length, 1);
+    } finally { await h.close(); }
+  });
+}
+
 test("#990 an idle shell-escape reply is delivered by its shell command row only", async () => {
   const h = await fixture(new IDBFactory(), false);
   try {

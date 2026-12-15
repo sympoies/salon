@@ -376,6 +376,11 @@ function EditableConversationComposer({ session, machineReachable, replyDrafts, 
       return false;
     }
     const prompt = plainVoiceOnlyMessage(content.trim());
+    // agy's ACP prompt sends a leading ! to the model. Only its terminal has Bash mode.
+    if (session.agent === "agy" && prompt.startsWith("!")) {
+      updateReply({ error: "Agy cannot run shell commands in this conversation. Your draft was kept." });
+      return false;
+    }
     updateReply({ sending: true, error: "" });
     try {
       if (guardedReply && incarnation) {
