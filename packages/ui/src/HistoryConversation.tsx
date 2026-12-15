@@ -1,3 +1,4 @@
+import { useSharedOutbox } from "./sharedOutboxClient.ts";
 import { useAutoHideScrollbar } from "./autoHideScrollbar.ts";
 import { useShowToolCalls } from "./toolCallPreference.ts";
 import { THINKING_COLLAPSE_THRESHOLD, useThinkingBlockMode } from "./thinkingBlockPreference.ts";
@@ -425,6 +426,9 @@ export function HistoryConversationView({
   } = conversation;
   const showToolCalls = useShowToolCalls();
   const thinkingMode = useThinkingBlockMode();
+  const outbox = useSharedOutbox();
+  const composerTurns = session && uploadSessionId && messages.some(row => row.role === "user" && row.row_class === "notice")
+    ? outbox.composerNoticeIds(session.machine, uploadSessionId, messages) : undefined;
   const toolRows = conversationToolRows(messages);
   const rows = messages.map((message, index) => ({ message, tools: showToolCalls ? toolRows[index]! : [] }))
     .filter(({ message, tools }) => !message.tool_parts?.length || tools.length || message.text || message.images?.length);
@@ -481,12 +485,13 @@ export function HistoryConversationView({
               </article>
             </Fragment>;
           }
-          const notice = message.row_class === "notice" || (!message.row_class && message.role === "notice") ? parseSessionNotice(message.text) : null;
+          const classifiedNotice = message.row_class === "notice" && !(message.role === "user" && composerTurns?.has(message.id));
+          const notice = classifiedNotice || (!message.row_class && message.role === "notice") ? parseSessionNotice(message.text) : null;
           const runtime = message.row_class === "runtime_command"
             ? { title: parseRuntimeCommand(message.text)?.title ?? "Runtime command", text: message.text }
             : !message.row_class && !notice && !message.images?.length ? parseRuntimeCommand(message.text) : null;
           const compaction = message.row_class === "compaction";
-          const plainNotice = message.row_class === "notice" && !notice;
+          const plainNotice = classifiedNotice && !notice;
           const date = messageDate(message.timestamp);
           const previous = rows[index - 1]?.message;
           const previousDate = messageDate(previous?.timestamp);

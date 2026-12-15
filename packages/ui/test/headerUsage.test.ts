@@ -21,6 +21,7 @@ import {
 } from "../src/headerUsageModel.ts";
 import type { ProviderUsage, UsageWindow } from "../src/api.ts";
 import { createUiSsrHarness, renderComponent } from "./support/ssr.ts";
+import { assertNoElement } from "./support/domAssert.ts";
 import { uiSource, uiStyles } from "./support/source.ts";
 
 function usageWindow(over: Partial<UsageWindow>): UsageWindow {
@@ -71,6 +72,48 @@ function decodeHtmlAttribute(value: string): string {
     .replaceAll("&gt;", ">")
     .replaceAll("&amp;", "&");
 }
+
+test("top bar settings persist order and visibility, including an empty strip and new harnesses", async () => {
+  const { DashboardUsageProvider, HeaderUsageReadout } = await ssr.loadModule<typeof import("../src/HeaderUsage.tsx")>("/src/HeaderUsage.tsx");
+  const { HeaderUsageSettings } = await ssr.loadModule<typeof import("../src/HeaderUsageSettings.tsx")>("/src/HeaderUsageSettings.tsx");
+  const window = new Window({ url: "https://console.example.test" });
+  const previous = { window: globalThis.window, document: globalThis.document, IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT };
+  Object.assign(globalThis, { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true });
+  const container = window.document.createElement("div");
+  const root = createRoot(container);
+  const providers = [provider({ account: "blue" }), provider({ account: "green" }), provider({ provider: "claude", label: "Claude" })];
+  const fetcher = async () => ({ providers, reachable: true });
+  const render = (key: number) => act(async () => {
+    root.render(createElement(DashboardUsageProvider, { key, fetcher, children: [
+      createElement(HeaderUsageReadout, { key: "header", providers, now: 0, onOpen() {} }),
+      createElement(HeaderUsageSettings, { key: "settings" }),
+    ] }));
+  });
+  const shown = () => [...container.querySelectorAll<HTMLElement>(".hu-provider")].map(el => el.dataset.provider);
+  const click = (selector: string) => act(async () => { container.querySelector<HTMLElement>(selector)!.click(); });
+  try {
+    await render(1);
+    assert.deepEqual(shown(), ["claude", "codex"]);
+    assert.equal(container.querySelectorAll("input:checked").length, 2);
+    await click('[aria-label="Move Codex left"]');
+    assert.deepEqual(shown(), ["codex", "claude"]);
+    await click('[data-reorder-key="claude"] input');
+    await render(2);
+    assert.deepEqual(shown(), ["codex"]);
+    await click('[data-reorder-key="codex"] input');
+    assertNoElement(container, ".header-usage");
+    providers.unshift(provider({ provider: "future" as ProviderUsage["provider"], label: "Future" }));
+    await render(3);
+    assert.deepEqual(shown(), ["future"]);
+    await click('[data-reorder-key="claude"] input');
+    await click('[data-reorder-key="codex"] input');
+    assert.deepEqual(shown(), ["codex", "claude", "future"]);
+  } finally {
+    await act(async () => root.unmount());
+    Object.assign(globalThis, previous);
+    await window.happyDOM.close();
+  }
+});
 
 test("pickHeaderUsage shows Claude and only the most-recently-updated codex account", () => {
   const claude = provider({ provider: "claude", label: "Claude", updated_at: 100 });
@@ -708,15 +751,11 @@ test("HeaderUsage shows a live reset countdown per window", () => {
 
 
 test("Dashboard mounts the header usage widget wired to anchored Usage details", () => {
-  assert.match(
-    dashboardSource,
-    /import \{ DashboardUsageProvider, HeaderUsage \} from "\.\/HeaderUsage\.tsx";/,
-  );
   assert.match(dashboardSource, /<HeaderUsage onOpen=\{onUsage\} \/>/);
   // A principal without the usage permission gets 403 from /api/usage, so the
   // shared poll is gated on the same capability that mounts the widget.
   assert.match(
-    dashboardSource,
+    uiSource("App.tsx"),
     /<DashboardUsageProvider[^>]*?\s+enabled=\{operatorCapabilities\.usage\}/,
   );
   assert.match(componentSource, /export function DashboardUsageProvider/);

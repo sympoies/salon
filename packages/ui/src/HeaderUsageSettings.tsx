@@ -1,0 +1,42 @@
+import { useContext } from "react";
+import { isUsageProvider } from "@agent-console/shared/api";
+import { agentProviderLabel } from "./AgentBadge.tsx";
+import { useDashboardUsage } from "./HeaderUsage.tsx";
+import { headerUsageOrder } from "./headerUsageModel.ts";
+import { HeaderUsagePreferenceContext } from "./headerUsagePreference.ts";
+import { ReorderList } from "./ReorderList.tsx";
+
+const label = (id: string) => isUsageProvider(id) ? agentProviderLabel(id) : id;
+
+export function HeaderUsageSettings() {
+  const { providers } = useDashboardUsage();
+  const { preference, save } = useContext(HeaderUsagePreferenceContext);
+  const order = headerUsageOrder(providers, preference.order);
+  if (!order.length) return null;
+  const { hidden } = preference;
+  return (
+    <section className="settings-section">
+      <h2 className="settings-section-title">Top bar usage</h2>
+      <p className="settings-hint">
+        Drag or use the arrows to reorder harnesses on this device. Uncheck all to hide the strip.
+      </p>
+      <div className="session-row-settings">
+        <ReorderList
+          horizontal
+          items={order}
+          itemKey={id => id}
+          itemName={label}
+          renderLabel={id => (
+            <label>
+              <input type="checkbox" className="control-checkbox" checked={!hidden.includes(id)}
+                onChange={event => save({ order, hidden: event.currentTarget.checked
+                  ? hidden.filter(item => item !== id) : [...hidden, id] })} />
+              {label(id)}
+            </label>
+          )}
+          onReorder={items => save({ order: items, hidden })}
+        />
+      </div>
+    </section>
+  );
+}

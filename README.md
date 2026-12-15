@@ -119,6 +119,13 @@ change the order. The title always stays visible at the end. Only the rail
 shows the repo badge, and only when it fits. Salon saves these choices on
 the current device.
 
+## Customize top bar usage
+
+In **Settings → Top bar usage**, drag the handles or use the arrow buttons
+to put the harnesses you want to see first. Uncheck a harness to hide it.
+Uncheck all of them to remove the strip. New harnesses appear at the end.
+These settings apply on this device and leave the Usage page unchanged.
+
 ## Read session previews and restore drafts
 
 The UI core's session overview cards show the latest user or agent message when available.

@@ -1,4 +1,5 @@
 import { USAGE_PROVIDERS, type AccountProvider, type UsageProvider } from "@agent-console/shared/api";
+import type { HeaderUsagePreference } from "./headerUsagePreference.ts";
 import type { ProviderUsage, ProviderUsageReason, UsageWindow } from "./api.ts";
 import { formatResetCountdown, relativeEpochSeconds } from "./format.ts";
 
@@ -133,17 +134,25 @@ export function headerProviderEntry(
 ): ProviderUsage | null {
   const entries = providers.filter((entry) => entry.provider === provider);
   return (defaultKey ? entries.find((entry) => entry.switch_key === defaultKey) : undefined)
-    ?? HEADER_FALLBACK[provider](entries, defaultKey);
+    ?? (Object.hasOwn(HEADER_FALLBACK, provider)
+      ? HEADER_FALLBACK[provider](entries, defaultKey)
+      : entries[0] ?? null);
 }
 
-// Which providers the compact header widget shows: each provider's default
-// account (Claude, Codex, then agy), or its fallback; absent providers are
-// simply omitted.
+// Keep the original order for unsaved harnesses, then append unfamiliar IDs.
+export function headerUsageOrder(providers: readonly ProviderUsage[], saved: readonly string[]) {
+  const present = new Set(providers.map(entry => entry.provider));
+  const order = new Set<string>([...saved, ...[...USAGE_PROVIDERS].reverse(), ...present]);
+  return [...order].filter((id): id is UsageProvider => present.has(id as UsageProvider));
+}
+
 export function pickHeaderUsage(
   providers: readonly ProviderUsage[],
   defaults: Partial<Readonly<Record<UsageProvider, string | null>>> = {},
+  preference: HeaderUsagePreference = { order: [], hidden: [] },
 ): ProviderUsage[] {
-  return [...USAGE_PROVIDERS].reverse().flatMap((provider) => {
+  return headerUsageOrder(providers, preference.order).flatMap((provider) => {
+    if (preference.hidden.includes(provider)) return [];
     const entry = headerProviderEntry(providers, provider, defaults[provider] ?? null);
     return entry ? [entry] : [];
   });

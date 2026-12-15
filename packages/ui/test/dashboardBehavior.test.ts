@@ -533,8 +533,9 @@ test("mounted Dashboard measures header compaction as usage arrives and expands 
   const ssr = createUiSsrHarness([dashboardApiMockPlugin(), terminalPaneMockPlugin()]);
   cleanupStack.push(ssr.close);
   const { Dashboard } = await ssr.loadModule<typeof import("../src/Dashboard.tsx")>("/src/Dashboard.tsx");
+  const { DashboardUsageProvider } = await ssr.loadModule<typeof import("../src/HeaderUsage.tsx")>("/src/HeaderUsage.tsx");
   await act(async () => {
-    mounted.root.render(createElement(Dashboard, {
+    const dashboard = createElement(Dashboard, {
       active: true,
       machines: ["summit"],
       enabledMachines: ["summit"],
@@ -543,7 +544,8 @@ test("mounted Dashboard measures header compaction as usage arrives and expands 
       onDebug() {},
       onUsage() {},
       onSettings() {},
-    }));
+    });
+    mounted.root.render(createElement(DashboardUsageProvider, { children: dashboard }));
     await flushPromises();
   });
   await waitForCondition(() => usageRequested, "the initial usage request");

@@ -237,7 +237,7 @@ export class SharedOutboxClient {
    * submitted reply claims its turn first, so a genuine refusal of the same text
    * sent twice keeps its Retry. Without an authoritative association, a refused
    * or uncertain row also needs a turn within REPLY_PROOF_WINDOW_MS of its first attempt.
-   * Classified commands only take over echoes with a submitted receipt.
+   * Classified commands and notice envelopes only take over echoes with a submitted receipt.
    */
   submittedProof(row: SharedClientTarget, messages: readonly HistoryMessage[], ambiguous?: Set<string>): Readonly<Record<string, string>> {
     const settled = row.submittedProofs ?? {};
@@ -300,6 +300,15 @@ export class SharedOutboxClient {
       proofBefore: item.state === "submitted" ? undefined : item.created_at + REPLY_PROOF_WINDOW_MS })), unbound,
       [...Object.values(settled), ...matches.values()])) matches.set(id, proof);
     return matches.size ? { ...settled, ...Object.fromEntries(matches) } : settled;
+  }
+  /** Use the same live and persisted matches as the outgoing bubbles. */
+  composerNoticeIds(machine: string, id: string, messages: readonly HistoryMessage[]): Set<string> {
+    const session = this.currentSessions?.find(candidate => candidate.machine === machine && candidate.id === id);
+    if (!session?.session_incarnation) return new Set();
+    const row = this.state(sharedOutboxTarget(session));
+    const proof = this.submittedProof(row, messages);
+    return new Set(this.outgoingItems(row).flatMap(item =>
+      item.state === "submitted" && proof[item.id] ? [proof[item.id]!] : []));
   }
   async confirmSubmitted(target: SharedOutboxTarget, messages: readonly HistoryMessage[]): Promise<void> {
     const row = this.state(target), proof = this.submittedProof(row, messages);

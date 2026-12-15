@@ -1,3 +1,4 @@
+import { parseSessionNotice } from "@agent-console/shared";
 import { normalizePromptReceipt, type PromptReceipt } from "@agent-console/shared/prompt-receipt";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { lookupSessionPromptReceipt } from "./api.ts";
@@ -102,8 +103,8 @@ const MAILBOX_NUDGE = /^Mailbox: (?:\S+|[1-9]\d* unread); agent-session message 
  * turn can prove several replies; a turn with any other text proves none, so a
  * short reply is never proven by an unrelated message that starts with it. A
  * bare turn id in `proven` (as stored by 0.3.50) spends the whole turn (#969,
- * #973). Classified commands only hand over exact echoes already acknowledged
- * by their send receipt, spending that entire command row once.
+ * #973). Commands and notice envelopes only hand over exact echoes already acknowledged
+ * by their send receipt, spending that entire row once.
  */
 export function transcriptProof(items: readonly QueuedReply[], messages: readonly HistoryMessage[],
   proven: readonly string[] = []): Map<string, string> {
@@ -118,12 +119,13 @@ export function transcriptProof(items: readonly QueuedReply[], messages: readonl
   for (const message of messages) {
     const at = Date.parse(message.timestamp ?? "");
     const parts = spent.get(message.id) ?? [];
-    // A command row only takes over an echo already acknowledged by its send
-    // receipt. Display classification never proves an uncertain delivery.
-    if (message.row_class === "runtime_command" && message.role === "user" && Number.isFinite(at) && parts.length === 0) {
-      const command = pending.find(item => item.state === "delivered" && !matched.has(item.id)
+    // The runtime can classify a user envelope by its header. Only an exact
+    // acknowledged send can claim it. Native notices have their own role.
+    if (message.role === "user" && Number.isFinite(at) && parts.length === 0 &&
+      (message.row_class === "runtime_command" || (message.row_class === "notice" && parseSessionNotice(message.text)))) {
+      const echo = pending.find(item => item.state === "delivered" && !matched.has(item.id)
         && attemptTime(item) > 0 && attemptTime(item) <= at && item.text === message.text);
-      if (command) matched.set(command.id, message.id);
+      if (echo) matched.set(echo.id, message.id);
       continue;
     }
     // Only the shell input row proves a "! cmd" reply within the usual timing bounds.
