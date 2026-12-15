@@ -64,7 +64,10 @@ export function usageAccountAlias(provider: Pick<ProviderUsage, "account" | "swi
 
 // The header names an account by its alias. A per-host Claude entry without a
 // profile is named by the first of its hosts in roster order (the edge host,
-// then managed spokes).
+// then managed spokes). An entry that names no account (no alias, host or
+// account label) falls back to the canonical display name, so the visible name
+// matches the accessible name (providerDisplayName) instead of echoing whatever
+// label the reader happened to report.
 export function headerUsageName(
   provider: Pick<ProviderUsage, "provider" | "account" | "label" | "hosts" | "switch_key">,
 ): string {
@@ -74,7 +77,7 @@ export function headerUsageName(
   if (provider.provider === "claude" && provider.hosts && provider.hosts.length > 0) {
     return provider.hosts[0] as string;
   }
-  return provider.account ?? provider.label;
+  return provider.account ?? providerDisplayName(provider);
 }
 
 export interface UsageCardSelection {
