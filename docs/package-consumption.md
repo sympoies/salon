@@ -108,7 +108,7 @@ The [source manifest](core-source-manifest.json) records baseline hashes and fin
 retained local adaptations across package metadata, owner command entrypoints, and existing
 license/comment/EOF adjustments. It records implementation input/final hashes for the image-toolbar
 files and preserves the original reviewed snapshot and completed downstream distribution-test
-transfer. The three package metadata adaptation hashes reflect the final 0.1.145 versions.
+transfer. The three package metadata adaptation hashes reflect the final 0.1.146 versions.
 The manifest also retains the upstream hashes and historical/input identities.
 
 No upstream Git history, private composition or environment files are imported.
@@ -214,7 +214,38 @@ continues to expire after ten minutes, as do windows without the opt-in.
 ## Publish and consume the public SDK
 
 Publication is reserved for the authorized publisher after designated review and merge. The
-checked-in SDK version is `0.1.145`. The publisher creates a GitHub prerelease with `latest=false`.
+checked-in SDK version is `0.1.146`. The publisher creates a GitHub prerelease with `latest=false`.
+
+### Changes in SDK 0.1.146
+
+- The collapsed session notice preview renders the body's first line as plain inline text.
+  Leading list, blockquote, heading and task markers no longer shift the preview right or wrap
+  it at half width. Inline formatting still renders and the expanded body keeps the full
+  Markdown (pull #1118).
+- A submitted composer message that history labels as a notice stays in a single user bubble.
+  It no longer appears as both a notice and a separate Sent bubble, and the duplicate no longer
+  returns after a reload (pull #1127).
+- Settings → Session rows shows a live example strip under each label, rendered with the same
+  status, agent, role, repository and title components as the page rail. Unchecked cards dim and
+  leave their preview space blank; the title stays fixed last (pull #1128).
+- The page menu sizes each session slot across all pages, so later slots no longer move between
+  pages. A completed session shows the same acknowledgement check and elapsed colour in the menu
+  and the rail (pull #1131).
+- Settings → Top bar usage lets readers choose which harnesses appear and which get space first
+  on a narrow screen. Clearing every checkbox removes the strip; the Usage page keeps its full
+  list and unfamiliar harnesses are appended as checked (pull #1130).
+- Assistant replies in live and saved conversations offer a Read aloud action with Stop. It stays
+  hidden when no speech service advertises synthesis. Read-aloud needs a speech service
+  configured on the edge host that offers synthesis; its URL and access token live in the edge
+  speech-provider configuration (`AGENT_CONSOLE_SPEECH_PROVIDERS`), not in the browser. Only the
+  answer text is sent, and replies over the advertised limit are refused before sending
+  (pull #1134).
+- The agy usage provider shows the Antigravity arch mark and the display name “Antigravity” in
+  the Usage card, header, agent picker and Settings. Provider ids stay `agy` in option values,
+  API and CLI (pull #1133).
+- Settings opens on Display with Session rows first. Three sticky category buttons keep all
+  destinations visible at phone and desktop widths; the last category is saved on this device
+  and switching categories keeps unfinished edits in place (pull #1139).
 
 ### Changes in SDK 0.1.145
 
