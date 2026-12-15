@@ -93,7 +93,7 @@ import { AsyncButton } from "./AsyncButton.tsx";
 import { BrandMark, BrandTitle } from "./BrandTitle.tsx";
 import { CreateDialog } from "./CreateDialog.tsx";
 import { Modal } from "./Modal.tsx";
-import { DashboardUsageProvider, HeaderUsage } from "./HeaderUsage.tsx";
+import { HeaderUsage } from "./HeaderUsage.tsx";
 import { mergeRefreshedSession } from "./sessionRefresh.ts";
 import { SessionRefreshContext, type SessionRefreshControl } from "./useSessionRefresh.ts";
 import { reverifyTarget, type ReverifyOutcome } from "./authQuarantine.ts";
@@ -2915,7 +2915,6 @@ export function Dashboard({
     <SenderTitleContext.Provider value={createSenderLabelResolver(sessions, roleOf)}>
     <TransientNoticeContext.Provider value={transientNoticeControl}>
     <SessionRefreshContext.Provider value={sessionRefreshControl}>
-    <DashboardUsageProvider enabled={operatorCapabilities.usage}>
       <div
         className={`dash workspace-shell ${active ? "" : "is-backgrounded"}`}
         aria-hidden={!active ? "true" : undefined}
@@ -3441,7 +3440,6 @@ export function Dashboard({
         />
       ) : null}
       </div>
-    </DashboardUsageProvider>
     </SessionRefreshContext.Provider>
     </TransientNoticeContext.Provider>
     </SenderTitleContext.Provider>

@@ -20,6 +20,7 @@ import {
 } from "./headerUsageModel.ts";
 import { CalendarIcon, ClockIcon } from "./icons.tsx";
 import { useSharedClock } from "./useSharedClock.ts";
+import { HeaderUsagePreferenceContext, useHeaderUsagePreference } from "./headerUsagePreference.ts";
 import { useAccountDefaults } from "./accountDefaults.tsx";
 
 // Usage changes slowly (codex updates per turn, claude only after a run), so poll
@@ -76,7 +77,12 @@ export function DashboardUsageProvider({
     error: usageState.error,
   }), [usageState.data, usageState.error, usageState.loaded, usageState.reachable]);
 
-  return <DashboardUsageContext.Provider value={value}>{children}</DashboardUsageContext.Provider>;
+  const preference = useHeaderUsagePreference();
+  return (
+    <DashboardUsageContext.Provider value={value}>
+      <HeaderUsagePreferenceContext.Provider value={preference}>{children}</HeaderUsagePreferenceContext.Provider>
+    </DashboardUsageContext.Provider>
+  );
 }
 
 export function useDashboardUsage(): DashboardUsageSnapshot {
@@ -175,7 +181,8 @@ export function HeaderUsageReadout({
   defaults = {},
   onOpen,
 }: HeaderUsageReadoutProps) {
-  const shown = pickHeaderUsage(providers, defaults)
+  const { preference } = useContext(HeaderUsagePreferenceContext);
+  const shown = pickHeaderUsage(providers, defaults, preference)
     .map((provider) => projectProviderUsageForDisplay(provider, now));
   if (shown.length === 0) {
     return null;
