@@ -1,9 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from "react";
 import { useAutoHideScrollbar } from "./autoHideScrollbar.ts";
 import { SessionActivityIndicator } from "./SessionActivityPopover.tsx";
 import type { ActivityDeliveryState } from "./activityStream.ts";
 import { AgentBadge } from "./AgentBadge.tsx";
 import { SessionBadges } from "./extensions.tsx";
+import { useSessionRow, type RowElement } from "./sessionRowPreference.ts";
 import { RepoBadge } from "./RepoBadge.tsx";
 import type { MachineColorMap } from "./machineColors.ts";
 import { useTooltip } from "./useTooltip.tsx";
@@ -114,21 +115,27 @@ function pageChipCapacity(strip: HTMLElement) {
 /** One session row. The hover text is the shared tooltip; the row's button already carries the full text as its description.
  * Both variants show the session badges on the shared "page-index" surface (#1098); the repo badge stays
  * rail-only so the picker menu keeps its compact chips. */
-function PageIndexRow({ entry, menu, machineColors, activity }: {
+function PageIndexRow({ entry, elements, machineColors, activity }: {
   readonly entry: SessionPageEntry;
-  readonly menu: boolean;
+  readonly elements: readonly RowElement[];
   readonly machineColors: MachineColorMap;
   readonly activity: SessionPageIndexProps["activity"];
 }) {
   const { triggerProps, tooltip } = useTooltip(chipLabel(entry));
-  return <span ref={menu ? undefined : observeRepoBadge} className="session-page-index-session" {...triggerProps}>
-    <SessionActivityIndicator session={entry.session} clockActive={activity?.clockActive} ackLabel={`Mark ${entry.label} as seen`}
-      machineReachable={activity?.reachableMachineNames.has(entry.session.machine) ?? true}
-      activityDeliveryState={activity?.activityDeliveryByMachine.get(entry.session.machine) ?? "polling"} />
-    <AgentBadge agent={entry.agent} decorative />
-    <SessionBadges item={entry.session} surface="page-index" />
-    {!menu && <RepoBadge label={entry.repo} machine={entry.session.machine} machineColors={machineColors} singleLine />}
-    <span className="session-page-index-title">{entry.label}</span>
+  // Reattach when the set of fixed items changes so newly shown items are measured too.
+  const observe = useCallback((row: HTMLSpanElement | null) => observeRepoBadge(row), [elements]);
+  return <span ref={elements.includes("repo") ? observe : undefined} className="session-page-index-session" {...triggerProps}>
+    {elements.map(id => {
+      switch (id) {
+        case "status": return <SessionActivityIndicator key={id} session={entry.session} clockActive={activity?.clockActive} ackLabel={`Mark ${entry.label} as seen`}
+          machineReachable={activity?.reachableMachineNames.has(entry.session.machine) ?? true}
+          activityDeliveryState={activity?.activityDeliveryByMachine.get(entry.session.machine) ?? "polling"} />;
+        case "agent": return <AgentBadge key={id} agent={entry.agent} decorative />;
+        case "role": return <SessionBadges key={id} item={entry.session} surface="page-index" />;
+        case "repo": return <RepoBadge key={id} label={entry.repo} machine={entry.session.machine} machineColors={machineColors} singleLine />;
+        case "title": return <span key={id} className="session-page-index-title">{entry.label}</span>;
+      }
+    })}
     {tooltip}
   </span>;
 }
@@ -141,6 +148,12 @@ function PageIndexMore({ entries }: { readonly entries: readonly SessionPageEntr
 /** Pages with the sessions on each, shared by the page picker menu and the left page rail. */
 export function SessionPageIndex({ pages, currentPage, variant, machineColors, activity, onSelect }: SessionPageIndexProps) {
   const menu = variant === "menu";
+  const row = useSessionRow();
+  const elements = useMemo(() => row.order.filter(id => {
+    if (id === "title") return true;
+    if (menu && id === "repo") return false;
+    return !row.hidden.includes(id);
+  }), [menu, row]);
   const strip = useRef<HTMLSpanElement>(null);
   const [capacity, setCapacity] = useState<ReturnType<typeof pageChipCapacity> | null>(null);
   useIsomorphicLayoutEffect(() => {
@@ -158,7 +171,7 @@ export function SessionPageIndex({ pages, currentPage, variant, machineColors, a
 
   return <>{pages.map(({ page, sessions }, index) => {
     const visible = menu && capacity && sessions.length > capacity.full ? sessions.slice(0, capacity.withCount) : sessions;
-    const rows = visible.map(session => <PageIndexRow key={session.key} entry={session} menu={menu} machineColors={machineColors} activity={activity} />);
+    const rows = visible.map(session => <PageIndexRow key={session.key} entry={session} elements={elements} machineColors={machineColors} activity={activity} />);
     // The page button covers the group and the rows sit above it, so a row's own acknowledge button is a sibling of the
     // page button, never inside it. A click on a row lands on the group and selects the page like a click on the button.
     return <div key={page} className={`control-menu slot-menu-item session-page-index-group${index % 2 ? " is-alt" : ""}${page === currentPage ? " is-current" : ""}`}

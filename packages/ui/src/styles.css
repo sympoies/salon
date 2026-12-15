@@ -2301,6 +2301,26 @@ textarea {
   font-size: var(--text-md);
   line-height: 1.4;
 }
+.session-row-settings {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  font-size: var(--text-sm);
+  overflow-x: auto;
+}
+.session-row-settings .reorder-list { flex: 1; }
+.session-row-settings label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2xs);
+  cursor: pointer;
+}
+.session-row-settings input { margin: 0; }
+.session-row-settings > label { color: var(--fg-2); cursor: default; }
+@media (max-width: 440px) {
+  .session-row-settings label { flex-direction: column; }
+  .session-row-settings .reorder-row { min-width: 3rem; }
+}
 .settings-field {
   display: flex;
   flex-direction: column;

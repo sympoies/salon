@@ -207,6 +207,27 @@ test("page index chips keep role and repo in the tooltip and rail rows show them
  }
 });
 
+test("the rail and menu follow the saved session row order and omit unchecked elements", async () => {
+  const { SessionPageIndex } = await ssr.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");
+  const pages = [{ page: 1, sessions: [badgeEntry("codex", "Review", { role: "editor", repo: "widget" })] }];
+  const dom = installDom();
+  cleanupStack.push(dom.cleanup);
+  dom.window.localStorage.setItem("ac.sessionRow", JSON.stringify({
+    order: ["role", "repo", "status", "agent"], hidden: ["agent"],
+  }));
+  for (const variant of ["rail", "menu"] as const) {
+    await act(async () => {
+      dom.root.render(createElement(SessionPageIndex, { pages, currentPage: 1, variant, machineColors: {}, onSelect() {} }));
+    });
+    const row = dom.container.querySelector(".session-page-index-session")!;
+    const expected = variant === "rail" ? [".session-role-chip", ".repo-badge"] : [".session-role-chip"];
+    expected.push(".session-activity-fixed", ".session-page-index-title");
+    assert.equal(row.children.length, expected.length, variant);
+    expected.forEach((selector, index) => assert.ok(row.children[index]?.matches(selector), variant + " " + selector));
+    assertNoElement(row, ".agent-badge", variant + " omits the unchecked agent");
+  }
+});
+
 // #1098: a badge supplied through the extension slot shows in the rail and the page menu rows alike.
 test("page index rail and menu rows render a registered badge in its decorative page-index form without lineage navigation",async()=>{
  const { SessionPageIndex } = await ssr.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");

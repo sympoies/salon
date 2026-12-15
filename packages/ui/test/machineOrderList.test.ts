@@ -6,7 +6,7 @@ import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { ComponentType, ReactNode } from "react";
 import { assertNoElement } from "./support/domAssert.ts";
-import { createUiSsrHarness } from "./support/ssr.ts";
+import { createUiSsrHarness, renderComponent } from "./support/ssr.ts";
 
 const ssr = createUiSsrHarness();
 after(async () => ssr.close());
@@ -297,12 +297,16 @@ test("the rendered list supplies the selectors styled by ReorderList.css", async
   const grip = handle(m, "cedar");
   await pointer(m, "pointerdown", grip, centre(0), "mouse");
   await pointer(m, "pointermove", grip, centre(1), "mouse");
+  const { SessionRowSettings } = await ssr.loadModule<typeof import("../src/SessionRowSettings.tsx")>("/src/SessionRowSettings.tsx");
+  const horizontal = m.window.document.createElement("div");
+  horizontal.innerHTML = renderComponent(SessionRowSettings, {});
   const css = readFileSync(new URL("../src/ReorderList.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
   const rules = [...css.matchAll(/([^{}]+)\{[^}]*\}/g)];
   assert.ok(rules.length > 0, "the stylesheet has rules");
   for (const rule of rules) {
     for (const selector of rule[1]!.split(",")) {
-      assert.ok(m.container.querySelectorAll(selector.trim()).length > 0, `${selector.trim()} styles rendered controls`);
+      const container = selector.includes("[data-horizontal]") ? horizontal : m.container;
+      assert.ok(container.querySelectorAll(selector.trim()).length > 0, `${selector.trim()} styles rendered controls`);
     }
   }
 });
