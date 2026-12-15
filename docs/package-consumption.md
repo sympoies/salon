@@ -108,7 +108,7 @@ The [source manifest](core-source-manifest.json) records baseline hashes and fin
 retained local adaptations across package metadata, owner command entrypoints, and existing
 license/comment/EOF adjustments. It records implementation input/final hashes for the image-toolbar
 files and preserves the original reviewed snapshot and completed downstream distribution-test
-transfer. The three package metadata adaptation hashes reflect the final 0.1.144 versions.
+transfer. The three package metadata adaptation hashes reflect the final 0.1.145 versions.
 The manifest also retains the upstream hashes and historical/input identities.
 
 No upstream Git history, private composition or environment files are imported.
@@ -214,7 +214,21 @@ continues to expire after ten minutes, as do windows without the opt-in.
 ## Publish and consume the public SDK
 
 Publication is reserved for the authorized publisher after designated review and merge. The
-checked-in SDK version is `0.1.144`. The publisher creates a GitHub prerelease with `latest=false`.
+checked-in SDK version is `0.1.145`. The publisher creates a GitHub prerelease with `latest=false`.
+
+### Changes in SDK 0.1.145
+
+- In agy conversations, a reply starting with `!` stays in the draft. The composer explains
+  why it cannot run the command. In Codex conversations, Salon shows the command and its output
+  when the daemon identifies a user shell execution (pull #1115).
+- The header and Usage page show usage for the active agy login. If agy is unavailable,
+  signed out or unreadable, both show “Unknown” without a percentage. The Usage page explains
+  why. This provider requires agent-session 1.47.4 or later on the edge host (pull #1101).
+- The edge serves a directory's own `index.html` with or without a trailing slash. For example,
+  both `/guide` and `/guide/` serve `guide/index.html` when it exists (pull #1116).
+- In Settings, readers can hide or reorder status, agent, role and repository details on each
+  device. The page rail and menu share the order. Only the rail shows the repository badge.
+  The title always stays visible and last (pull #1117).
 
 ### Changes in SDK 0.1.144
 
