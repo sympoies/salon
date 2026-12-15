@@ -1,3 +1,4 @@
+import { ReadAloud, useSynthesisProviders } from "./ReadAloud.tsx";
 import { useSharedOutbox } from "./sharedOutboxClient.ts";
 import { useAutoHideScrollbar } from "./autoHideScrollbar.ts";
 import { useShowToolCalls } from "./toolCallPreference.ts";
@@ -411,6 +412,7 @@ export function HistoryConversationView({
   /** The live session whose own quoted upload paths show as chips in user messages (#222). */
   readonly uploadSessionId?: string;
 }) {
+  const providers = useSynthesisProviders();
   const contextResolver = useContext(SenderTitleContext);
   useAutoHideScrollbar(conversation.viewportRef);
   const {
@@ -564,6 +566,9 @@ export function HistoryConversationView({
                     filenameLabels={user ? (imageOnly ? "image-only" : "descriptors") : undefined}
                     sentReply={user && uploadSessionId ? {sessionId: uploadSessionId, turnId: message.id} : undefined}
                     attachmentPaths={user && uploadSessionId ? uploadedFilePaths(stripPasteWrappers(originalCaption), uploadSessionId) : undefined} /> : null}
+                  {message.role === "assistant" && caption.trim() && providers.length > 0
+                    ? <ReadAloud key={`${session?.machine}/${session?.id}`} providers={providers} text={caption} />
+                    : null}
                   {imageOnly && !user ? time : null}
                 </div>}
                 {!user && !imageOnly ? time : null}

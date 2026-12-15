@@ -131,6 +131,17 @@ time. Open its conversation to read saved drafts and restore one to the reply
 composer. Replacing existing text requires confirmation. Restoring does not
 send the draft.
 
+## Listen to a reply
+
+Select **Read aloud** on an assistant reply to send its text to a speech
+service. Select **Stop** to cancel loading or playback. Starting another reply
+stops the first. Salon refuses replies over the service's text limit before
+sending them.
+
+The action appears only when a service offers speech synthesis. Salon uses
+the first such service with a speech engine selected on this device, or the
+first available synthesis service otherwise. It uses the service's default voice.
+
 ## Inspect agent tools
 
 Live and saved conversations show compact tool rows when the runtime supplies typed
