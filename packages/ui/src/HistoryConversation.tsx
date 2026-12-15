@@ -1,4 +1,4 @@
-import { ReadAloud, useSynthesisProviders } from "./ReadAloud.tsx";
+import { ReadAloud, SynthesisProviders } from "./ReadAloud.tsx";
 import { useSharedOutbox } from "./sharedOutboxClient.ts";
 import { useAutoHideScrollbar } from "./autoHideScrollbar.ts";
 import { useShowToolCalls } from "./toolCallPreference.ts";
@@ -412,7 +412,7 @@ export function HistoryConversationView({
   /** The live session whose own quoted upload paths show as chips in user messages (#222). */
   readonly uploadSessionId?: string;
 }) {
-  const providers = useSynthesisProviders();
+  const providers = useContext(SynthesisProviders);
   const contextResolver = useContext(SenderTitleContext);
   useAutoHideScrollbar(conversation.viewportRef);
   const {

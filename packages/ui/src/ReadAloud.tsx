@@ -1,24 +1,28 @@
-import { useEffect, useRef, useState } from "react";
+import { createContext, type ReactNode, useEffect, useRef, useState } from "react";
 import type { SpeechProviderSummary, SpeechSynthesisCapabilities } from "@agent-console/shared/speech";
 import { getSpeechProviders, synthesizeReply } from "./api.ts";
 import { loadSpeechEngine } from "./speechEngine.ts";
 
 type Provider = SpeechProviderSummary & { synthesis: SpeechSynthesisCapabilities };
 
-export function useSynthesisProviders() {
+export const SynthesisProviders = createContext<readonly Provider[]>([]);
+
+export function ReadAloudProvider({ children }: { children: ReactNode }) {
   const [providers, setProviders] = useState<Provider[]>([]);
   useEffect(() => {
-    void getSpeechProviders().then(items => {
+    async function discover() {
+      const items = await getSpeechProviders();
       setProviders(items.filter((item): item is Provider => Boolean(item.synthesis)));
-    }).catch(() => { /* Discovery unavailable. Keep the action hidden. */ });
+    }
+    void discover().catch(() => { /* Keep the action hidden when discovery fails. */ });
   }, []);
-  return providers;
+  return <SynthesisProviders.Provider value={providers}>{children}</SynthesisProviders.Provider>;
 }
 
 // Multiple conversation panes can be visible in the same window.
 let stopActive: (() => void) | undefined;
 
-export function ReadAloud({ providers, text }: { providers: Provider[]; text: string }) {
+export function ReadAloud({ providers, text }: { providers: readonly Provider[]; text: string }) {
   const [status, setStatus] = useState("");
   const stop = useRef<(() => void) | undefined>(undefined);
   useEffect(() => () => stop.current?.(), []);

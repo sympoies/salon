@@ -8423,6 +8423,6 @@ button.session-activity-trigger:hover,
   font: inherit;
   padding: 5px 9px;
   border: 1px solid currentColor;
-  border-radius: 8px;
+  border-radius: var(--control-radius);
   cursor: pointer;
 }

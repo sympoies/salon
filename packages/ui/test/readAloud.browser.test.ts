@@ -11,6 +11,7 @@ import { launchPage } from "./support/browserPage.ts";
 const fixture = `
   import React from "react";
   import { createRoot } from "react-dom/client";
+  import { ReadAloudProvider } from "/src/ReadAloud.tsx";
   import { HistoryConversationView } from "/src/HistoryConversation.tsx";
   import { saveSpeechEngine } from "/src/speechEngine.ts";
   import { syncPhoneTier } from "/src/phoneTier.ts";
@@ -49,9 +50,9 @@ const fixture = `
     {id:"soil",role:"assistant",text:"Keep the soil damp, but avoid puddles."},
     {id:"long",role:"assistant",text:"Check the soil each day and adjust for the weather."},
   ];
-  createRoot(document.querySelector("#root")).render(<HistoryConversationView conversation={{
+  createRoot(document.querySelector("#root")).render(<ReadAloudProvider><HistoryConversationView conversation={{
     session:{machine:"fixture",id:"sample",provider:"codex"},messages,latestMessagePaging:true,
-    loading:false,viewportRef:{current:null}}} onJumpToLatest={()=>{}} />);
+    loading:false,viewportRef:{current:null}}} onJumpToLatest={()=>{}} /></ReadAloudProvider>);
 `;
 
 test("assistant replies use the selected synthesis service and share one playback", async t => {
