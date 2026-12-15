@@ -112,6 +112,23 @@ function pageChipCapacity(strip: HTMLElement) {
   };
 }
 
+export function PageIndexElement({ id, entry, machineColors, activity }: {
+  readonly id: RowElement;
+  readonly entry: SessionPageEntry;
+  readonly machineColors: MachineColorMap;
+  readonly activity?: SessionPageIndexProps["activity"];
+}) {
+  switch (id) {
+    case "status": return <SessionActivityIndicator session={entry.session} clockActive={activity?.clockActive} ackLabel={`Mark ${entry.label} as seen`}
+      machineReachable={activity?.reachableMachineNames.has(entry.session.machine) ?? true}
+      activityDeliveryState={activity?.activityDeliveryByMachine.get(entry.session.machine) ?? "polling"} />;
+    case "agent": return <AgentBadge agent={entry.agent} decorative />;
+    case "role": return <SessionBadges item={entry.session} surface="page-index" />;
+    case "repo": return <RepoBadge label={entry.repo} machine={entry.session.machine} machineColors={machineColors} singleLine />;
+    case "title": return <span className="session-page-index-title">{entry.label}</span>;
+  }
+}
+
 /** One session row. The hover text is the shared tooltip; the row's button already carries the full text as its description.
  * Both variants show the session badges on the shared "page-index" surface (#1098); the repo badge stays
  * rail-only so the picker menu keeps its compact chips. */
@@ -125,17 +142,7 @@ function PageIndexRow({ entry, elements, machineColors, activity }: {
   // Reattach when the set of fixed items changes so newly shown items are measured too.
   const observe = useCallback((row: HTMLSpanElement | null) => observeRepoBadge(row), [elements]);
   return <span ref={elements.includes("repo") ? observe : undefined} className="session-page-index-session" {...triggerProps}>
-    {elements.map(id => {
-      switch (id) {
-        case "status": return <SessionActivityIndicator key={id} session={entry.session} clockActive={activity?.clockActive} ackLabel={`Mark ${entry.label} as seen`}
-          machineReachable={activity?.reachableMachineNames.has(entry.session.machine) ?? true}
-          activityDeliveryState={activity?.activityDeliveryByMachine.get(entry.session.machine) ?? "polling"} />;
-        case "agent": return <AgentBadge key={id} agent={entry.agent} decorative />;
-        case "role": return <SessionBadges key={id} item={entry.session} surface="page-index" />;
-        case "repo": return <RepoBadge key={id} label={entry.repo} machine={entry.session.machine} machineColors={machineColors} singleLine />;
-        case "title": return <span key={id} className="session-page-index-title">{entry.label}</span>;
-      }
-    })}
+    {elements.map(id => <PageIndexElement key={id} id={id} entry={entry} machineColors={machineColors} activity={activity} />)}
     {tooltip}
   </span>;
 }
