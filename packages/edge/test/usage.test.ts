@@ -390,6 +390,29 @@ test("normalizeProviders keeps one window per model when scoped windows carry no
 });
 
 test("usage excludes unsupported providers", () => {
-  const providers = normalizeProviders({ providers: [{ provider: "agy" }, { provider: "codex" }] });
+  const providers = normalizeProviders({ providers: [{ provider: "gemini" }, { provider: "codex" }] });
   assert.deepEqual(providers.map(provider => provider.provider), ["codex"]);
+});
+
+// nils-cli v1.47.4 edge-usage-agy fixtures, with a fixed success timestamp.
+test("normalizeProviders preserves the active Agy windows and unknown states", () => {
+  const active = {
+    provider: "agy", account: "active", label: "Agy", ok: true, stale: false, plan: null,
+    windows: [
+      { key: "5h", label: "5h", used_percent: 25, window_minutes: 300, resets_at: 4102462800 },
+      { key: "weekly", label: "Weekly", used_percent: 40, window_minutes: 10080, resets_at: 4102963200 },
+    ],
+    updated_at: 1790000000, note: null, error: null, reason_code: null, reset_credits: null,
+  };
+  assert.deepEqual(normalizeProviders({ providers: [active] }), [active]);
+  for (const [account, reason_code, error] of [
+    ["active", "auth_required", "Sign in to Agy to view usage."],
+    ["active", "service_unavailable", "Agy is not installed."],
+    [null, "service_unavailable", "Agy usage is unavailable right now."],
+  ]) {
+    const unknown = {
+      ...active, account, ok: false, stale: true, windows: [], updated_at: null, note: error, error, reason_code,
+    };
+    assert.deepEqual(normalizeProviders({ providers: [unknown] }), [unknown]);
+  }
 });

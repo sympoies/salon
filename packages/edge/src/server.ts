@@ -2285,8 +2285,9 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             const requested = extension.usageProviders?.(ctx, forceUsageRefresh);
             if (requested) selected = selected.filter(provider => requested.includes(provider));
           }
-          const subset = selected.length === 1 ? selected : undefined;
-          let pending = fetchUsage(reader, forceUsageRefresh, subset);
+          // nils-cli v1.47.4 omits Agy from an unfiltered /usage/v1 read.
+          const filter = reader.path === "/usage/v1" || selected.length < USAGE_PROVIDERS.length;
+          let pending = fetchUsage(reader, forceUsageRefresh, filter ? selected : undefined);
           for (const extension of extensions.extensions) {
             if (extension.decorateUsage) pending = extension.decorateUsage(ctx, pending, forceUsageRefresh);
           }

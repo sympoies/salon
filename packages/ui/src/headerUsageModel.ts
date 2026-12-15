@@ -22,7 +22,7 @@ export function windowTitle(window: UsageWindow): string {
 }
 
 const COMPACT_USAGE_WINDOW_LIMIT = 2;
-const COMPACT_USAGE_PROVIDER_LIMIT = 2;
+const COMPACT_USAGE_PROVIDER_LIMIT = USAGE_PROVIDERS.length;
 const COMPACT_ACCOUNT_LIMIT = 48;
 const COMPACT_PROVIDER_LIMIT = 32;
 const COMPACT_WINDOW_LABEL_LIMIT = 24;
@@ -122,6 +122,8 @@ const HEADER_FALLBACK: Readonly<Record<UsageProvider, HeaderFallback>> = {
       null,
     ),
   claude: (entries) => entries.find((entry) => entry.account !== null) ?? entries[0] ?? null,
+  // Agy reports only the active login or its unknown state.
+  agy: (entries) => entries[0] ?? null,
 };
 
 export function headerProviderEntry(
@@ -135,7 +137,7 @@ export function headerProviderEntry(
 }
 
 // Which providers the compact header widget shows: each provider's default
-// account (Claude first, then Codex), or its fallback; absent providers are
+// account (Claude, Codex, then agy), or its fallback; absent providers are
 // simply omitted.
 export function pickHeaderUsage(
   providers: readonly ProviderUsage[],
@@ -153,7 +155,7 @@ export function pickHeaderUsage(
 export function providerReasonMessage(
   provider: Pick<ProviderUsage, "label" | "provider" | "reason_code">,
 ): string | null {
-  const label = provider.label || (provider.provider === "claude" ? "Claude" : "Codex");
+  const label = provider.label || (provider.provider === "claude" ? "Claude" : provider.provider === "agy" ? "Agy" : "Codex");
   const messages: Record<ProviderUsageReason, string> = {
     auth_required: `Sign in to ${label} to view usage.`,
     auth_expired: `Your ${label} sign-in has expired. Sign in again.`,
@@ -183,6 +185,9 @@ export function isFreshRateLimitedUsage(provider: ProviderUsage, now: number): b
 
 export function providerUsageStatus(provider: ProviderUsage, now: number): string | null {
   if (isFreshRateLimitedUsage(provider, now)) return null;
+  // Both a missing installation and a failed read use service_unavailable.
+  if (provider.provider === "agy" && provider.reason_code === "service_unavailable"
+    && provider.error === "Agy is not installed.") return provider.error;
   const reasonMessage = providerReasonMessage(provider);
   if (!provider.ok) {
     return reasonMessage ?? provider.error ?? "Unknown error. Usage unavailable for this provider";
@@ -284,7 +289,10 @@ export function providerUsagePresentation(provider: ProviderUsage, now: number):
   const retained = kind === "windows" && provider.retained === true && provider.updated_at !== null;
   let compactStatus: string | null = null;
   if (kind !== "windows") {
-    compactStatus = provider.reason_code
+    // Agy quota that cannot be read is unknown, never a number.
+    compactStatus = provider.provider === "agy"
+      ? "Unknown"
+      : provider.reason_code
       ? COMPACT_REASON_STATUS[provider.reason_code]
       : kind === "expired"
         ? "Expired"
@@ -333,6 +341,9 @@ function compactProviderName(provider: Pick<ProviderUsage, "label" | "provider">
   }
   if (provider.provider === "codex") {
     return "Codex";
+  }
+  if (provider.provider === "agy") {
+    return "Agy";
   }
   return compactAccessibleFragment(provider.label || provider.provider || "Provider", COMPACT_PROVIDER_LIMIT);
 }
@@ -406,7 +417,7 @@ export function headerUsageAccessibleLabel(providers: readonly ProviderUsage[], 
 }
 
 // Presentation order for the full Usage page: Claude first, then Codex, then
-// any other provider — matching the header widget's Claude-first order (see
+// agy, then any other provider — matching the header widget's Claude-first order (see
 // pickHeaderUsage). The reader payload's order is not guaranteed, so the page
 // imposes its own. Inside a provider, accounts come by the weekly window's
 // reset timestamp, soonest first, so the account whose quota frees up next
@@ -418,6 +429,7 @@ export function headerUsageAccessibleLabel(providers: readonly ProviderUsage[], 
 const PROVIDER_ORDER = new Map<string, number>([
   ["claude", 0],
   ["codex", 1],
+  ["agy", 2],
 ]);
 
 // The weekly window's reset timestamp in epoch seconds — the same value the
@@ -430,7 +442,7 @@ function weeklyResetAt(provider: ProviderUsage): number | null {
 }
 
 export function orderUsageProviders(providers: readonly ProviderUsage[]): ProviderUsage[] {
-  const rank = (p: ProviderUsage): number => PROVIDER_ORDER.get(p.provider) ?? 2;
+  const rank = (p: ProviderUsage): number => PROVIDER_ORDER.get(p.provider) ?? 3;
   return [...providers].sort((a, b) => {
     const byRank = rank(a) - rank(b);
     if (byRank !== 0) {

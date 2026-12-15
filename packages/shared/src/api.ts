@@ -143,7 +143,7 @@ export function isGuardedReplyProvider(value: unknown): value is GuardedReplyPro
   return (GUARDED_REPLY_PROVIDERS as readonly unknown[]).includes(value);
 }
 
-export const USAGE_PROVIDERS = ["codex", "claude"] as const satisfies readonly AgentProvider[];
+export const USAGE_PROVIDERS = ["agy", "codex", "claude"] as const satisfies readonly AgentProvider[];
 export type UsageProvider = (typeof USAGE_PROVIDERS)[number];
 export function isUsageProvider(value: unknown): value is UsageProvider {
   return (USAGE_PROVIDERS as readonly unknown[]).includes(value);

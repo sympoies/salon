@@ -367,7 +367,10 @@ test("usage: an agent-session serve reader is read at its configured path and it
       data: { reachable: boolean; providers: Array<{ provider: string; account: string | null }> };
     };
     await fetch(`${base}/api/usage?refresh=1`);
-    assert.deepEqual(paths, ["/usage/v1", "/usage/v1?refresh=1"]);
+    assert.deepEqual(paths, [
+      "/usage/v1?providers=agy%2Ccodex%2Cclaude",
+      "/usage/v1?refresh=1&providers=agy%2Ccodex%2Cclaude",
+    ]);
     assert.equal(plain.data.reachable, true);
     assert.deepEqual(plain.data.providers.map((p) => `${p.provider}:${p.account}`), ["codex:sym", "claude:null"]);
   } finally {
@@ -383,14 +386,14 @@ test("usage: extension selects primary providers before the read", async () => {
     res.end('{"providers":[{"provider":"codex"}]}');
   });
   const { base: readerBase } = await listenOnLoopback(reader);
-  const extension = { id: "selection", usageProviders: () => ["codex"] as const,
+  const extension = { id: "selection", usageProviders: () => ["codex", "agy"] as const,
     decorateUsage: async (_ctx: unknown, providers: Promise<unknown[]>) => providers };
   const edge = createEdgeServer({ ...makeEdgeConfig(), usage: { url: readerBase, token: null, path: "/usage/v1" } }, { extensions: [extension] });
   const { base } = await listenOnLoopback(edge);
   try {
     const response = await fetch(`${base}/api/usage?refresh=1`);
     assert.equal(response.status, 200);
-    assert.deepEqual(paths, ["/usage/v1?refresh=1&providers=codex"]);
+    assert.deepEqual(paths, ["/usage/v1?refresh=1&providers=agy%2Ccodex"]);
   } finally { closeServers(edge, reader); }
 });
 

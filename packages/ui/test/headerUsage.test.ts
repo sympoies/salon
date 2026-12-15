@@ -993,3 +993,84 @@ test("the Usage page and header read every provider default from the shared prov
   assert.match(uiSource("App.tsx"), /<ExtensionAppProviders permissions=\{permissions\}>\{shell\}<\/ExtensionAppProviders>/);
   assert.doesNotMatch(uiSource("App.tsx"), /ClaudeDisplayAccount/);
 });
+
+// nils-cli v1.47.4 reports only the active Agy login.
+const agyKnown = (): ProviderUsage => provider({
+  provider: "agy",
+  label: "Agy",
+  account: "active",
+  reset_credits: null,
+  updated_at: 1_784_000_000,
+  windows: [
+    usageWindow({ key: "5h", label: "5h", used_percent: 25, window_minutes: 300, resets_at: 4102462800 }),
+    usageWindow({ key: "weekly", label: "Weekly", used_percent: 40, window_minutes: 10080, resets_at: 4102963200 }),
+  ],
+});
+
+test("pickHeaderUsage lists agy after Claude and Codex, and orderUsageProviders keeps agy before unlisted providers", () => {
+  const claude = provider({ provider: "claude", label: "Claude" });
+  const codex = provider({ account: "acct-a" });
+  assert.deepEqual(
+    pickHeaderUsage([agyKnown(), codex, claude]).map((p) => p.provider),
+    ["claude", "codex", "agy"],
+  );
+  const other = provider({ provider: "gemini", label: "Gemini" });
+  assert.deepEqual(
+    orderUsageProviders([other, agyKnown(), codex, claude]).map((p) => p.provider),
+    ["claude", "codex", "agy", "gemini"],
+  );
+});
+
+test("an agy entry without readable usage is Unknown, never a percentage", async () => {
+  const module = await ssr.loadModule<{
+    HeaderUsageReadout: ComponentType<{
+      readonly providers: readonly ProviderUsage[];
+      readonly now: number;
+      readonly onOpen: () => void;
+    }>;
+  }>("/src/HeaderUsage.tsx");
+  const usage = await ssr.loadModule<{
+    ProviderCard: ComponentType<{ readonly provider: ProviderUsage; readonly now: number }>;
+  }>("/src/UsagePanel.tsx");
+  const now = 1_784_000_100_000;
+  for (const [account, reason_code, error] of [
+    ["active", "auth_required", "Sign in to Agy to view usage."],
+    ["active", "service_unavailable", "Agy is not installed."],
+    [null, "service_unavailable", "Agy usage is unavailable right now."],
+  ] as const) {
+    const entry = provider({
+      provider: "agy", label: "Agy", account, ok: false, stale: true, reset_credits: null,
+      note: error, error, reason_code,
+    });
+    const html = renderComponent(module.HeaderUsageReadout, { providers: [entry], now, onOpen: () => {} });
+    assert.match(html, /class="hu-state warn">Unknown/);
+    assert.match(html, /aria-label="[^"]*Agy[^"]*Unknown/);
+    const card = renderComponent(usage.ProviderCard, { provider: entry, now });
+    assert.match(card, /class="usage-current-state-label">Unknown/);
+    assert.ok(card.includes(error));
+    assert.doesNotMatch(html + card, /\d+%/);
+  }
+});
+
+test("a known agy account renders its window beside Claude and Codex", async () => {
+  const module = await ssr.loadModule<{
+    HeaderUsageReadout: ComponentType<{
+      readonly providers: readonly ProviderUsage[];
+      readonly now: number;
+      readonly onOpen: () => void;
+    }>;
+  }>("/src/HeaderUsage.tsx");
+  const html = renderComponent(module.HeaderUsageReadout, {
+    providers: [
+      provider({ provider: "claude", label: "Claude", updated_at: 1_784_000_000, windows: [usageWindow({ used_percent: 10 })] }),
+      provider({ account: "acct-a", updated_at: 1_784_000_000 }),
+      agyKnown(),
+    ],
+    now: 1_784_000_100_000,
+    onOpen: () => {},
+  });
+  assert.match(html, /data-provider="agy"/);
+  assert.match(html, /75%/);
+  assert.match(html, /60%/);
+  assert.match(html, /aria-label="[^"]*Agy account active/);
+});

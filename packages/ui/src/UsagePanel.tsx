@@ -604,7 +604,9 @@ export function ProviderCard({
 
       {presentation.kind !== "windows" ? (
         <div className="usage-current-state">
-          <span className="usage-current-state-label">{!p.ok ? "Unavailable" : "Current check"}</span>
+          <span className="usage-current-state-label">
+            {p.provider === "agy" ? presentation.compactStatus : !p.ok ? "Unavailable" : "Current check"}
+          </span>
           <p className={`usage-note ${presentation.warn ? "warn" : ""}`}>
             {presentation.status ?? "No current usage data."}
           </p>
