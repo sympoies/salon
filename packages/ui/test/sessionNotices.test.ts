@@ -155,6 +155,8 @@ const previewCases = [
   ["# Title", "Title"],
   ["- [ ] task", "task"],
   ["> - [x] done", "done"],
+  ["# >90% complete", ">90% complete"],
+  ["# - draft item", "- draft item"],
 ] as const;
 
 test("the collapsed preview renders a marked first line as plain inline text", async () => {
@@ -171,13 +173,28 @@ test("the collapsed preview renders a marked first line as plain inline text", a
 });
 
 test("the classified plain notice preview strips the same leading block markers", async () => {
-  for (const [line, expected] of [previewCases[0]!, previewCases[4]!, previewCases[5]!]) {
+  for (const [line, expected] of [previewCases[0]!, previewCases[4]!, previewCases[5]!, previewCases[8]!, previewCases[9]!]) {
     const { container } = await mount(`${line}\nsecond line`, true, "notice", "notice");
     const preview = container.querySelector(".session-notice-first-line");
     const blockTags = ["ul", "ol", "li", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "input"];
     const found = blockTags.filter(tag => preview?.querySelector(tag));
     assert.deepEqual(found, [], `plain preview of ${line} carries no block element`);
     assert.equal(preview?.textContent?.trim(), expected, `plain preview of ${line}`);
+  }
+});
+
+test("a single-line notice with heading content renders literal text and no toggle", async () => {
+  const cases: Array<[string, string]> = [
+    [`<!-- agent-notice:v1 kind=mailbox source=fixture -->\n\n# >90% complete`, "user"],
+    [`# >90% complete`, "notice"],
+  ];
+  for (const [text, role] of cases) {
+    const { container } = await mount(text, true, role, "notice");
+    const preview = container.querySelector(".session-notice-first-line");
+    const blockTags = ["ul", "ol", "li", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "input"];
+    assert.deepEqual(blockTags.filter(tag => preview?.querySelector(tag)), [], `${text} preview has no block element`);
+    assert.equal(preview?.textContent?.trim(), ">90% complete");
+    assert.equal(container.querySelector("button[aria-expanded]"), null, `${text} single-line notice has no toggle`);
   }
 });
 

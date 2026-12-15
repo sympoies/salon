@@ -17,13 +17,22 @@ const KIND_FAMILY_LABELS = new Map([
  * The collapsed preview is one inline line beside the label, so leading block
  * markers carry no preview meaning: a list bullet or quote marker would indent
  * the line like a block inside the flex row. Inline formatting may stay.
+ * Heading content is inline text: once the heading marker is consumed, no
+ * further markers are stripped and leading block-significant characters are
+ * escaped, so content such as "# >90% complete" keeps its comparison sign.
  */
 function previewInlineText(line: string): string {
   let rest = line.replace(/^[\t ]+/, "");
   for (;;) {
+    if (/^#{1,6}[\t ]+/.test(rest)) {
+      const content = rest.replace(/^#{1,6}[\t ]+/, "").replace(/^[\t ]+/, "");
+      return content
+        .replace(/^>/, "\\>")
+        .replace(/^([-*+])(?=[\t ])/, "\\$1")
+        .replace(/^(\d+)([.)])/, "$1\\$2");
+    }
     const next = rest
       .replace(/^>[\t ]?/, "")
-      .replace(/^#{1,6}[\t ]+/, "")
       .replace(/^(?:[*+-]|\d+[.)])[\t ]+\[[ xX]\][\t ]+/, "")
       .replace(/^(?:[*+-]|\d+[.)])[\t ]+/, "")
       .replace(/^[\t ]+/, "");
