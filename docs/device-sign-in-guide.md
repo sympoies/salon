@@ -6,7 +6,7 @@ sign-in that you can revoke without changing the main token.
 
 ## Pair the new device
 
-1. On the signed-in device, open **More → Settings → Devices**, then choose
+1. On the signed-in device, open **More → Settings → System → Devices**, then choose
    **Sign in another device**. Keep this device open.
 2. On the new device, scan the displayed QR with its camera app or open the copied
    sign-in link. You can also choose **Use a pairing code** on the sign-in page and
@@ -30,7 +30,7 @@ Native link and camera integration depend on the consuming app and its operating
 
 ## Rename, renew or revoke a device
 
-**Settings → Devices** shows your account's device names, creation and last-use
+**Settings → System → Devices** shows your account's device names, creation and last-use
 times, expiry and the current device marker. A device sign-in expires after
 30 days; using the application does not extend that deadline.
 

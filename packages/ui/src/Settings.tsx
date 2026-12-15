@@ -1,7 +1,7 @@
 import { DeviceSettings } from "./DeviceSettings.tsx";
 import { PairingRecipient } from "./PairingRecipient.tsx";
 import { ScanPairingLinkButton } from "./PairingLinkActions.tsx";
-import { getPrincipalStorageNamespace } from "./storage.ts";
+import { getPrincipalStorageNamespace, localStorageGetItem, localStorageSetItem } from "./storage.ts";
 import { usePhoneLayout } from "./usePhoneLayout.ts";
 import { ExtensionSettingsPanels } from "./extensions.tsx";
 import { MachineOrderList } from "./MachineOrderList.tsx";
@@ -45,6 +45,9 @@ import { clientVersionInfo, versionCopyText } from "./clientVersion.ts";
 import { writeTerminalClipboardText } from "./terminalClipboard.ts";
 import { THEME_MODES, useTheme, type ThemeMode } from "./theme.ts";
 import { AppSelect } from "./AppSelect.tsx";
+
+const categories = ["Display", "Sessions", "System"] as const;
+const categoryKey = "ac.settingsCategory";
 
 export interface SettingsProps {
   // The connect variant waits for the returned connection check and shows its outcome.
@@ -135,6 +138,10 @@ export function Settings({
   onHostPreferenceMigrationDone,
 }: SettingsProps) {
   const { machineColorDefaults } = useUiExtensions();
+  const [category, setCategory] = useState(() => {
+    const saved = localStorageGetItem(categoryKey);
+    return categories.find(name => name === saved) ?? categories[0];
+  });
   const phone = usePhoneLayout();
   const showPageRail = useShowPageRail();
   const defaultHarness = useDefaultHarness();
@@ -396,127 +403,29 @@ export function Settings({
           ‹ Back
         </button>
         <h1 className="settings-title">Settings</h1>
+        <nav className="settings-categories" aria-label="Settings categories">
+          {categories.map(name => (
+            <button
+              key={name}
+              type="button"
+              className={category === name ? "btn primary" : "btn ghost"}
+              aria-pressed={category === name}
+              onClick={event => {
+                setCategory(name);
+                localStorageSetItem(categoryKey, name);
+                event.currentTarget.closest(".page-overlay")?.scrollTo(0, 0);
+              }}
+            >
+              {name}
+            </button>
+          ))}
+        </nav>
       </header>
 
-      <div className="settings-body">
-        <section className="settings-section" aria-label="Version information">
-          <h2 className="settings-section-title">Version</h2>
-          <p>Client version: {clientVersion.version ?? "Unavailable"}</p>
-          <p>Client build: {clientVersion.build ?? "Unavailable"}</p>
-          <p>Surface: {clientVersion.surface}</p>
-          <p>Server version: {serverVersion.version ?? "Unavailable"}</p>
-          {serverVersion.build ? <p>Server build: {serverVersion.build}</p> : null}
-          {!serverVersion.version && !serverVersion.build ? <p className="settings-hint">The server does not provide Console version metadata.</p> : null}
-          <div className="settings-actions">
-            <AsyncButton className="btn ghost" onClick={async () => {
-              try {
-                await writeTerminalClipboardText(versionCopyText(clientVersion, serverVersion));
-                setVersionCopyStatus("Copied version information.");
-              } catch {
-                setVersionCopyStatus("Could not copy version information. Try again.");
-              }
-            }}>Copy version information</AsyncButton>
-          </div>
-          {versionCopyStatus ? <p className="settings-hint" role="status">{versionCopyStatus}</p> : null}
-          <ExtensionSettingsPanels location="version" />
-        </section>
-        {!openAccess ? <DeviceSettings key={getPrincipalStorageNamespace() ?? "anonymous"} onSignedOut={() => {
-          if (native) void rejectNativeAuthentication(); else onSignedOut();
-        }} /> : null}
-        {native ? (
-          <section className="settings-section">
-            <h2 className="settings-section-title">Connection</h2>
-            <p className="settings-hint">The server URL and access token for this device.</p>
-            <label className="settings-field">
-              Server URL
-              <input
-                type="url"
-                inputMode="url"
-                ref={serverInput}
-                defaultValue={loadServerUrl()}
-                placeholder="https://console.example.net:8791"
-              />
-            </label>
-            <label className="settings-field">
-              Access token
-              <input
-                data-testid="console-access-token"
-                aria-label="Console access token"
-                type="password"
-                autoComplete="current-password"
-                ref={tokenInput}
-                placeholder={tokenSaved ? "replace access token" : "access token"}
-              />
-            </label>
-            {savedTokenStatus}
-            {error ? <p className="err" role="alert">{error}</p> : null}
-            <div className="settings-actions">
-              <button
-                data-testid="console-sign-in"
-                className="btn primary"
-                onClick={() => {
-                  void (async () => { if (await saveConnection()) await onSaved(); })();
-                }}
-              >
-                Save connection
-              </button>
-            </div>
-          </section>
-        ) : null}
-
-        {machines.length > 0 ? (
-          <section className="settings-section">
-            <h2 className="settings-section-title">Machines</h2>
-            <p className="settings-hint">Choose visible hosts in Session filters. Machine colors and order stay on this device.</p>
-            <MachineOrderList machines={machines} onReorder={onMachineOrderChange} renderActions={machineColorControl} />
-            <div className="settings-actions">
-              <button type="button" className="btn ghost" disabled={!machineOrderSaved} onClick={onMachineOrderRestore}>Restore defaults</button>
-            </div>
-          </section>
-        ) : null}
-
-        <HostPreferencesSettings machines={machines} onMigrationDone={onHostPreferenceMigrationDone} />
-
-        <section className="settings-section">
-          <h2 className="settings-section-title">Terminal</h2>
-          <label className="settings-field">
-            Output rendering
-            <AppSelect
-              aria-label="Output rendering"
-              value={terminalRenderMode}
-              onChange={(event) => onTerminalRenderModeChange(event.currentTarget.value as TerminalRenderMode)}
-            >
-              <option value="realtime">Realtime</option>
-              <option value="focus-aware-smooth">Focus-aware · Smooth (100 ms)</option>
-              <option value="focus-aware-balanced">Focus-aware · Balanced (250 ms)</option>
-              <option value="focus-aware-efficient">Focus-aware · Efficient (500 ms)</option>
-            </AppSelect>
-          </label>
-          <p className="settings-hint">
-            Focused sessions always stay realtime. Other panes render at the selected interval.
-          </p>
-          <div className="settings-preference-row">
-            <div className="settings-preference-copy">
-              <span className="settings-preference-label">Selected pane stays realtime</span>
-              <p className="settings-hint">
-                Keep the outlined pane in the session list smooth while batching the rest.
-              </p>
-            </div>
-            <button
-              type="button"
-              className={`settings-switch${terminalSelectedPaneRealtime ? " is-on" : " is-off"}`}
-              role="switch"
-              aria-checked={terminalSelectedPaneRealtime}
-              disabled={terminalRenderMode === "realtime"}
-              onClick={() => onTerminalSelectedPaneRealtimeChange(!terminalSelectedPaneRealtime)}
-            >
-              {terminalSelectedPaneRealtime ? "on" : "off"}
-            </button>
-          </div>
-        </section>
-
-        <MailboxRowSettings />
-
+      {/* Keep drafts and in-progress actions intact when switching categories. */}
+      <div className="settings-body" hidden={category !== "Display"}>
+        <SessionRowSettings />
+        <HeaderUsageSettings />
         <section className="settings-section">
           <h2 className="settings-section-title">Appearance</h2>
           <label className="settings-field">
@@ -529,7 +438,9 @@ export function Settings({
             System follows the device appearance. Paper is the light theme. The choice stays on this device.
           </p>
         </section>
+      </div>
 
+      <div className="settings-body" hidden={category !== "Sessions"}>
         <section className="settings-section">
           <h2 className="settings-section-title">Sessions</h2>
           <label className="settings-field">
@@ -645,9 +556,126 @@ export function Settings({
           <ExtensionSettingsPanels />
         </section>
 
-        <SessionRowSettings />
-        <HeaderUsageSettings />
+        <MailboxRowSettings />
 
+        <section className="settings-section">
+          <h2 className="settings-section-title">Terminal</h2>
+          <label className="settings-field">
+            Output rendering
+            <AppSelect
+              aria-label="Output rendering"
+              value={terminalRenderMode}
+              onChange={(event) => onTerminalRenderModeChange(event.currentTarget.value as TerminalRenderMode)}
+            >
+              <option value="realtime">Realtime</option>
+              <option value="focus-aware-smooth">Focus-aware · Smooth (100 ms)</option>
+              <option value="focus-aware-balanced">Focus-aware · Balanced (250 ms)</option>
+              <option value="focus-aware-efficient">Focus-aware · Efficient (500 ms)</option>
+            </AppSelect>
+          </label>
+          <p className="settings-hint">
+            Focused sessions always stay realtime. Other panes render at the selected interval.
+          </p>
+          <div className="settings-preference-row">
+            <div className="settings-preference-copy">
+              <span className="settings-preference-label">Selected pane stays realtime</span>
+              <p className="settings-hint">
+                Keep the outlined pane in the session list smooth while batching the rest.
+              </p>
+            </div>
+            <button
+              type="button"
+              className={`settings-switch${terminalSelectedPaneRealtime ? " is-on" : " is-off"}`}
+              role="switch"
+              aria-checked={terminalSelectedPaneRealtime}
+              disabled={terminalRenderMode === "realtime"}
+              onClick={() => onTerminalSelectedPaneRealtimeChange(!terminalSelectedPaneRealtime)}
+            >
+              {terminalSelectedPaneRealtime ? "on" : "off"}
+            </button>
+          </div>
+        </section>
+      </div>
+
+      <div className="settings-body" hidden={category !== "System"}>
+        {machines.length > 0 ? (
+          <section className="settings-section">
+            <h2 className="settings-section-title">Machines</h2>
+            <p className="settings-hint">Choose visible hosts in Session filters. Machine colors and order stay on this device.</p>
+            <MachineOrderList machines={machines} onReorder={onMachineOrderChange} renderActions={machineColorControl} />
+            <div className="settings-actions">
+              <button type="button" className="btn ghost" disabled={!machineOrderSaved} onClick={onMachineOrderRestore}>Restore defaults</button>
+            </div>
+          </section>
+        ) : null}
+
+        <HostPreferencesSettings machines={machines} onMigrationDone={onHostPreferenceMigrationDone} />
+
+        <section className="settings-section" aria-label="Version information">
+          <h2 className="settings-section-title">Version</h2>
+          <p>Client version: {clientVersion.version ?? "Unavailable"}</p>
+          <p>Client build: {clientVersion.build ?? "Unavailable"}</p>
+          <p>Surface: {clientVersion.surface}</p>
+          <p>Server version: {serverVersion.version ?? "Unavailable"}</p>
+          {serverVersion.build ? <p>Server build: {serverVersion.build}</p> : null}
+          {!serverVersion.version && !serverVersion.build ? <p className="settings-hint">The server does not provide Console version metadata.</p> : null}
+          <div className="settings-actions">
+            <AsyncButton className="btn ghost" onClick={async () => {
+              try {
+                await writeTerminalClipboardText(versionCopyText(clientVersion, serverVersion));
+                setVersionCopyStatus("Copied version information.");
+              } catch {
+                setVersionCopyStatus("Could not copy version information. Try again.");
+              }
+            }}>Copy version information</AsyncButton>
+          </div>
+          {versionCopyStatus ? <p className="settings-hint" role="status">{versionCopyStatus}</p> : null}
+          <ExtensionSettingsPanels location="version" />
+        </section>
+        {native ? (
+          <section className="settings-section">
+            <h2 className="settings-section-title">Connection</h2>
+            <p className="settings-hint">The server URL and access token for this device.</p>
+            <label className="settings-field">
+              Server URL
+              <input
+                type="url"
+                inputMode="url"
+                ref={serverInput}
+                defaultValue={loadServerUrl()}
+                placeholder="https://console.example.net:8791"
+              />
+            </label>
+            <label className="settings-field">
+              Access token
+              <input
+                data-testid="console-access-token"
+                aria-label="Console access token"
+                type="password"
+                autoComplete="current-password"
+                ref={tokenInput}
+                placeholder={tokenSaved ? "replace access token" : "access token"}
+              />
+            </label>
+            {savedTokenStatus}
+            {error ? <p className="err" role="alert">{error}</p> : null}
+            <div className="settings-actions">
+              <button
+                data-testid="console-sign-in"
+                className="btn primary"
+                onClick={() => {
+                  void (async () => { if (await saveConnection()) await onSaved(); })();
+                }}
+              >
+                Save connection
+              </button>
+            </div>
+          </section>
+        ) : null}
+
+        {!openAccess ? <DeviceSettings key={getPrincipalStorageNamespace() ?? "anonymous"} onSignedOut={() => {
+          if (native) void rejectNativeAuthentication(); else onSignedOut();
+        }} /> : null}
         {!openAccess ? (
           <section className="settings-section">
             <h2 className="settings-section-title">Account</h2>

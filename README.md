@@ -94,7 +94,7 @@ To build from source instead, use `docker compose up --build`.
 
 ## Sign in another device
 
-In **More → Settings → Devices**, a main-token sign-in can create a one-time QR,
+In **More → Settings → System → Devices**, a main-token sign-in can create a one-time QR,
 link or manual code for another browser or native app. Compare both screens and confirm the
 account before completing sign-in. Each device has a separate 30-day credential;
 the device list offers explicit renewal and revocation. See the
@@ -106,14 +106,16 @@ and camera support belong to the consuming application.
 ## Choose the agent for a new session
 
 The New session dialog lists Claude, Codex and, on a machine that reports it can
-launch one, Antigravity. In Settings, **Default harness** (**claude** by default) picks the
+launch one, Antigravity. In Settings → Sessions, **Default harness** (**claude** by default) picks the
 agent listed first and preselected; the others follow alphabetically. When the
 default is not available on the chosen machine, the first listed agent is
 preselected instead. The choice is saved on the current device.
 
 ## Customize session rows
 
-In **Settings → Session rows**, uncheck an item to hide it from the page rail
+Settings opens on Display the first time and remembers the last category you used on this device.
+
+In **Settings → Display → Session rows**, uncheck an item to hide it from the page rail
 and page menu. Drag the handles left or right or use the arrow buttons to
 change the order. The title always stays visible at the end. Only the rail
 shows the repo badge, and only when it fits. Salon saves these choices on
@@ -121,7 +123,7 @@ the current device.
 
 ## Customize top bar usage
 
-In **Settings → Top bar usage**, drag the handles or use the arrow buttons
+In **Settings → Display → Top bar usage**, drag the handles or use the arrow buttons
 to put the harnesses you want to see first. Uncheck a harness to hide it.
 Uncheck all of them to remove the strip. New harnesses appear at the end.
 These settings apply on this device and leave the Usage page unchanged.
@@ -129,7 +131,7 @@ These settings apply on this device and leave the Usage page unchanged.
 ## Read session previews and restore drafts
 
 The UI core's session overview cards show the latest user or agent message when available.
-For older servers, they fall back to the last user prompt. In Settings,
+For older servers, they fall back to the last user prompt. In Settings → Sessions,
 **Card preview** offers **Latest message** (default) and **My last prompt**.
 The choice is saved on the current device, including on the mobile layout.
 
@@ -158,12 +160,12 @@ by the runtime; truncated results are marked. Session owners and root see owner
 display text when the runtime supplies it, with credentials still masked. Shared
 viewers see the masked summaries.
 
-In Settings → Conversation, **Show tool calls** is on by default. Turn it off
+In Settings → Sessions → Conversation, **Show tool calls** is on by default. Turn it off
 to hide tool calls and results in live and saved conversations immediately.
 The choice is saved on this device; text and attachments remain visible.
 
 Reasoning appears as **Thinking** rows with their character count. In Settings
-→ Conversation, **Thinking blocks** decides how a row starts: **Expanded**
+→ Sessions → Conversation, **Thinking blocks** decides how a row starts: **Expanded**
 opens every block, **Collapse long** (the default) folds a block when it is
 longer than 300 characters, and **Collapsed** folds every block. A folded row
 shows a one-line preview of the reasoning start, truncated to the available
