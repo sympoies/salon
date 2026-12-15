@@ -248,7 +248,9 @@ test("full details are readable on a touch-width viewport", async t => {
       assert.equal(await readable(".file-card-name", filename), true, "sent file card shows the full filename");
     });
     await run("settings", async () => {
-      await wait(".settings-color-input");
+      await wait(".settings-categories button");
+      await page.evaluate(`[...document.querySelectorAll(".settings-categories button")].find(button => button.textContent === "System").click()`);
+      await wait(".settings-body:not([hidden]) .settings-color-input");
       await page.evaluate("document.querySelector('.settings-color-input').scrollIntoView({block:'center'})");
       await save(theme, "settings");
       assert.equal(await page.evaluate("document.documentElement.dataset.theme"), theme);

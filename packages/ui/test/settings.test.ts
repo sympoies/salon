@@ -545,7 +545,7 @@ test("Settings renders terminal profiles and wires selected-pane priority behavi
   };
 
   await render(baseProps);
-  const select = mounted.container.querySelector("select");
+  const select = mounted.container.querySelector<HTMLSelectElement>('select[aria-label="Output rendering"]');
   assert.ok(select);
   assert.deepEqual(
     Array.from(select.options).map((option) => [option.value, option.textContent]),
@@ -562,7 +562,7 @@ test("Settings renders terminal profiles and wires selected-pane priority behavi
   assert.equal(priority.disabled, true);
 
   await render({ ...baseProps, terminalRenderMode: "focus-aware-balanced" });
-  const activeSelect = mounted.container.querySelector("select");
+  const activeSelect = mounted.container.querySelector<HTMLSelectElement>('select[aria-label="Output rendering"]');
   assert.ok(activeSelect);
   activeSelect.value = "focus-aware-efficient";
   await act(async () => activeSelect.dispatchEvent(new mounted.window.Event("change", { bubbles: true })));
