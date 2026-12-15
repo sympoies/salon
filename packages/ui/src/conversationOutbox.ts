@@ -64,7 +64,7 @@ export const TRANSCRIPT_CLOCK_SKEW_MS = 10_000;
 /** How many proving transcript turns a queue remembers (#969). */
 const PROVEN_TURNS_KEPT = 200;
 const transcriptText = (text: string) => text.replace(/\s+/g, " ").trim();
-/** The command a "! cmd" reply asks Claude Code to run, or undefined for any other reply. */
+/** The command a "! cmd" reply asks Codex or Claude Code to run. */
 const shellEscapeCommand = (text: string) => text.startsWith("!") ? transcriptText(text.slice(1)) || undefined : undefined;
 
 /** When a reply was attempted. Rows stored before #971 fall back to their queue time (#973). */
@@ -126,8 +126,7 @@ export function transcriptProof(items: readonly QueuedReply[], messages: readonl
       if (command) matched.set(command.id, message.id);
       continue;
     }
-    // Claude Code runs a "! cmd" reply as a shell escape: only its command row,
-    // within the usual timing bounds, proves it. The output row proves nothing.
+    // Only the shell input row proves a "! cmd" reply within the usual timing bounds.
     if (message.row_class === "shell_command") {
       const command = message.shell_command?.phase === "input" ? transcriptText(message.shell_command.command) : undefined;
       const reply = command && Number.isFinite(at) && parts.length === 0 ? pending.find(item => !matched.has(item.id)

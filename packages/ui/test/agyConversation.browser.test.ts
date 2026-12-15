@@ -150,6 +150,13 @@ test("agy conversation and the advertised read-only pane use the normal session 
     })()`);
     await wait('document.querySelector(\'[aria-label="Send reply"]\')');
   };
+  await writeReply("! echo hello");
+  await page.pressEnter();
+  await wait('document.querySelector(".conversation-composer [role=alert]")');
+  assert.match(await textOf(".conversation-composer [role=alert]"), /cannot run shell commands/i);
+  assert.equal(await page.evaluate('document.querySelector(\'[aria-label="Reply to session"]\').value'), "! echo hello");
+  assert.deepEqual(await page.evaluate("window.fixtureRequests"), [], "a shell reply must not start an ACP turn");
+
   await page.evaluate("window.refuseReply = true");
   await writeReply("A follow-up");
   await page.pressEnter();
