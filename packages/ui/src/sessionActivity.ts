@@ -314,7 +314,7 @@ function safeSessionStatus(status: unknown): "running" | "stopped" | "unknown" {
 function providerDisplayLabel(provider: unknown): string | undefined {
   if (provider === "codex") return "Codex";
   if (provider === "claude") return "Claude";
-  if (provider === "agy") return "Agy";
+  if (provider === "agy") return "Antigravity";
   return undefined;
 }
 

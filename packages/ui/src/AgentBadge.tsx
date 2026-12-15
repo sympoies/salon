@@ -1,3 +1,5 @@
+import { useId } from "react";
+
 interface AgentBadgeProps {
   readonly agent: string;
   readonly decorative?: boolean;
@@ -6,7 +8,7 @@ interface AgentBadgeProps {
 const AGENT_LABELS: Record<string, string> = {
   codex: "Codex",
   claude: "Claude",
-  agy: "Agy",
+  agy: "Antigravity",
 };
 
 export function agentProviderLabel(agent: string): string {
@@ -18,6 +20,10 @@ function fallbackInitial(agent: string): string {
 }
 
 function AgentIcon({ agent }: AgentBadgeProps) {
+  // The Antigravity mark is a gradient, so its <linearGradient> needs an id.
+  // Scope it per instance (useId) so several badges on one page cannot collide.
+  const gradientId = `agy-mark-gradient${useId().replace(/[^A-Za-z0-9_-]/g, "")}`;
+
   if (agent === "codex") {
     return (
       <svg className="agent-badge-icon openai-mark" viewBox="0 0 41 41" aria-hidden="true">
@@ -40,12 +46,35 @@ function AgentIcon({ agent }: AgentBadgeProps) {
     );
   }
 
+  if (agent === "agy") {
+    // Official Google Antigravity mark: the arch silhouette from the provider's
+    // own vector, filled with its brand gradient (blue feet -> green -> yellow
+    // -> red crown). Theme-safe in light and dark; sourced from
+    // https://antigravity.google/favicon.svg.
+    return (
+      <svg className="agent-badge-icon agy-mark" viewBox="8 10 96 96" aria-hidden="true">
+        <defs>
+          <linearGradient id={gradientId} x1="0.5" y1="1" x2="0.5" y2="0">
+            <stop offset="0" stopColor="#3186FF" />
+            <stop offset="0.38" stopColor="#00B95C" />
+            <stop offset="0.66" stopColor="#FBBC04" />
+            <stop offset="1" stopColor="#FC413D" />
+          </linearGradient>
+        </defs>
+        <path
+          d="M89.6992 93.695C94.3659 97.195 101.366 94.8617 94.9492 88.445C75.6992 69.7783 79.7825 18.445 55.8659 18.445C31.9492 18.445 36.0325 69.7783 16.7825 88.445C9.78251 95.445 17.3658 97.195 22.0325 93.695C40.1159 81.445 38.9492 59.8617 55.8659 59.8617C72.7825 59.8617 71.6159 81.445 89.6992 93.695Z"
+          fill={`url(#${gradientId})`}
+        />
+      </svg>
+    );
+  }
+
   return <span className="agent-badge-fallback" aria-hidden="true">{fallbackInitial(agent)}</span>;
 }
 
 export function AgentBadge({ agent, decorative = false }: AgentBadgeProps) {
   const label = agentProviderLabel(agent);
-  const badgeClass = agent === "codex" || agent === "claude" ? agent : "unknown";
+  const badgeClass = agent === "codex" || agent === "claude" || agent === "agy" ? agent : "unknown";
 
   if (decorative) {
     return (

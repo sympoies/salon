@@ -14,6 +14,7 @@ import { MachineBadge } from "./MachineBadge.tsx";
 import type { MachineColorMap } from "./machineColors.ts";
 import { Modal } from "./Modal.tsx";
 import { SelectMenu, SelectMenuGroup } from "./SelectMenu.tsx";
+import { providerDisplayName } from "./headerUsageModel.ts";
 import { createSessionBody, type CreateSessionMode } from "./createSessionBody.ts";
 import { useShortcutClose } from "./useShortcutClose.ts";
 import type { AgentKind } from "./frames.ts";
@@ -106,12 +107,18 @@ export function CreateDialog({
       profile.provider_resume_import_supported === true && isProviderResumeAgent(profile.agent))
     : availableProfiles;
   // Marks mirror the ones every downstream surface uses for a running session,
-  // so the dialog teaches the icon-to-agent mapping at the point of choice.
+  // so the dialog teaches the icon-to-agent mapping at the point of choice. The
+  // option keeps its provider id as the value but shows the canonical display
+  // name (agy -> Antigravity), so a person reads the same name everywhere.
   const agentOptions = [
     ...createAgentKinds(defaultHarness, {
       agyCreate: agyCreateMachines.has(machine),
       resumeOnly: mode === "resume",
-    }).map((value) => ({ value, label: value, icon: <AgentBadge agent={value} decorative /> })),
+    }).map((value) => ({
+      value,
+      label: providerDisplayName({ label: value, provider: value }),
+      icon: <AgentBadge agent={value} decorative />,
+    })),
     ...selectableProfiles.map((profile) => ({
       value: `profile:${profile.id}`,
       // The daemon advertises a validated human label, so it keeps owning the

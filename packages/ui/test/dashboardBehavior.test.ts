@@ -1934,11 +1934,11 @@ test("Dashboard lists agy in New session only for a machine that reports agy_cre
     .map((option) => option.getAttribute("aria-label") ?? "");
   await click(findTextButton(mounted.container, "New"));
   await click(trigger("Agent"));
-  assert.deepEqual(optionLabels(), ["claude", "agy", "codex"]);
+  assert.deepEqual(optionLabels(), ["Claude", "Antigravity", "Codex"]);
   await click(trigger("Machine"));
   await click([...mounted.container.querySelectorAll('button[role="option"]')].find((option) => option.textContent?.trim() === "mesa"));
   await click(trigger("Agent"));
-  assert.deepEqual(optionLabels(), ["claude", "codex"]);
+  assert.deepEqual(optionLabels(), ["Claude", "Codex"]);
 });
 
 test("Dashboard Copy feeds Resume by ID with the selected managed profile", async () => {

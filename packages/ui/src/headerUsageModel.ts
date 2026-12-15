@@ -155,7 +155,7 @@ export function pickHeaderUsage(
 export function providerReasonMessage(
   provider: Pick<ProviderUsage, "label" | "provider" | "reason_code">,
 ): string | null {
-  const label = provider.label || (provider.provider === "claude" ? "Claude" : provider.provider === "agy" ? "Agy" : "Codex");
+  const label = providerDisplayName(provider);
   const messages: Record<ProviderUsageReason, string> = {
     auth_required: `Sign in to ${label} to view usage.`,
     auth_expired: `Your ${label} sign-in has expired. Sign in again.`,
@@ -335,7 +335,11 @@ function sentence(text: string): string {
   return /[.!?]$/.test(text) ? text : `${text}.`;
 }
 
-function compactProviderName(provider: Pick<ProviderUsage, "label" | "provider">): string {
+// Canonical user-visible name for the three known providers; unknown providers
+// fall back to their reported label. Single source so the badge, Usage card,
+// header and picker all agree on the display name regardless of the label a
+// reader or machine happens to report.
+export function providerDisplayName(provider: Pick<ProviderUsage, "label" | "provider">): string {
   if (provider.provider === "claude") {
     return "Claude";
   }
@@ -343,7 +347,18 @@ function compactProviderName(provider: Pick<ProviderUsage, "label" | "provider">
     return "Codex";
   }
   if (provider.provider === "agy") {
-    return "Agy";
+    return "Antigravity";
+  }
+  return provider.label || provider.provider || "Provider";
+}
+
+function compactProviderName(provider: Pick<ProviderUsage, "label" | "provider">): string {
+  if (
+    provider.provider === "claude"
+    || provider.provider === "codex"
+    || provider.provider === "agy"
+  ) {
+    return providerDisplayName(provider);
   }
   return compactAccessibleFragment(provider.label || provider.provider || "Provider", COMPACT_PROVIDER_LIMIT);
 }

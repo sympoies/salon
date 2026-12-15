@@ -11,6 +11,7 @@ import { SessionRowSettings } from "./SessionRowSettings.tsx";
 import { MailboxRowSettings } from "./MailboxRowSettings.tsx";
 import { saveShowPageRail, useShowPageRail } from "./pageRailPreference.ts";
 import { DEFAULT_HARNESSES, saveDefaultHarness, useDefaultHarness, type DefaultHarness } from "./defaultHarness.ts";
+import { providerDisplayName } from "./headerUsageModel.ts";
 import { useEffect, useRef, useState } from "react";
 import { AsyncButton } from "./AsyncButton.tsx";
 import { BrandTitle } from "./BrandTitle.tsx";
@@ -534,11 +535,11 @@ export function Settings({
             Default harness
             <AppSelect aria-label="Default harness" value={defaultHarness}
               onChange={event => saveDefaultHarness(event.currentTarget.value as DefaultHarness)}>
-              {DEFAULT_HARNESSES.map(harness => <option key={harness} value={harness}>{harness}</option>)}
+              {DEFAULT_HARNESSES.map(harness => <option key={harness} value={harness}>{providerDisplayName({ label: harness, provider: harness })}</option>)}
             </AppSelect>
           </label>
           <p className="settings-hint">
-            Choose the agent New session lists first and preselects. Agy appears only on machines that can launch it. The choice stays on this device.
+            Choose the agent New session lists first and preselects. Antigravity appears only on machines that can launch it. The choice stays on this device.
           </p>
           <label className="settings-field">
             Card preview

@@ -12,6 +12,7 @@ import {
   headerUsageName,
   usageAccountAlias,
   pickHeaderUsage,
+  providerDisplayName,
   providerUsageStatus,
   remainingUsagePercent,
   usageMeterLevel,
@@ -1021,6 +1022,18 @@ test("pickHeaderUsage lists agy after Claude and Codex, and orderUsageProviders 
   );
 });
 
+test("providerDisplayName maps the known providers and falls back to the reported label", () => {
+  assert.equal(providerDisplayName({ provider: "claude", label: "Claude" }), "Claude");
+  assert.equal(providerDisplayName({ provider: "codex", label: "Codex" }), "Codex");
+  // The agy display name never depends on the label a reader happens to report.
+  assert.equal(providerDisplayName({ provider: "agy", label: "Agy" }), "Antigravity");
+  assert.equal(providerDisplayName({ provider: "agy", label: "" }), "Antigravity");
+  // Unknown providers keep the label they report, then fall back to the id.
+  assert.equal(providerDisplayName({ provider: "gemini", label: "Gemini" }), "Gemini");
+  assert.equal(providerDisplayName({ provider: "gemini", label: "" }), "gemini");
+  assert.equal(providerDisplayName({ provider: "", label: "" }), "Provider");
+});
+
 test("an agy entry without readable usage is Unknown, never a percentage", async () => {
   const module = await ssr.loadModule<{
     HeaderUsageReadout: ComponentType<{
@@ -1034,9 +1047,9 @@ test("an agy entry without readable usage is Unknown, never a percentage", async
   }>("/src/UsagePanel.tsx");
   const now = 1_784_000_100_000;
   for (const [account, reason_code, error] of [
-    ["active", "auth_required", "Sign in to Agy to view usage."],
+    ["active", "auth_required", "Sign in to Antigravity to view usage."],
     ["active", "service_unavailable", "Agy is not installed."],
-    [null, "service_unavailable", "Agy usage is unavailable right now."],
+    [null, "service_unavailable", "Antigravity usage is unavailable right now."],
   ] as const) {
     const entry = provider({
       provider: "agy", label: "Agy", account, ok: false, stale: true, reset_credits: null,
@@ -1044,7 +1057,7 @@ test("an agy entry without readable usage is Unknown, never a percentage", async
     });
     const html = renderComponent(module.HeaderUsageReadout, { providers: [entry], now, onOpen: () => {} });
     assert.match(html, /class="hu-state warn">Unknown/);
-    assert.match(html, /aria-label="[^"]*Agy[^"]*Unknown/);
+    assert.match(html, /aria-label="[^"]*Antigravity[^"]*Unknown/);
     const card = renderComponent(usage.ProviderCard, { provider: entry, now });
     assert.match(card, /class="usage-current-state-label">Unknown/);
     assert.ok(card.includes(error));
@@ -1072,5 +1085,36 @@ test("a known agy account renders its window beside Claude and Codex", async () 
   assert.match(html, /data-provider="agy"/);
   assert.match(html, /75%/);
   assert.match(html, /60%/);
-  assert.match(html, /aria-label="[^"]*Agy account active/);
+  assert.match(html, /aria-label="[^"]*Antigravity account active/);
+});
+
+// The agy card and header button carry the same inline provider mark Claude and
+// Codex do, never the letter placeholder the badge falls back to.
+test("the agy usage card and header button render the provider mark, not a letter placeholder", async () => {
+  const headerModule = await ssr.loadModule<{
+    HeaderUsageReadout: ComponentType<{
+      readonly providers: readonly ProviderUsage[];
+      readonly now: number;
+      readonly onOpen: () => void;
+    }>;
+  }>("/src/HeaderUsage.tsx");
+  const cardModule = await ssr.loadModule<{
+    ProviderCard: ComponentType<{ readonly provider: ProviderUsage; readonly now: number }>;
+  }>("/src/UsagePanel.tsx");
+  const now = 1_784_000_100_000;
+  const entry = agyKnown();
+
+  const header = renderComponent(headerModule.HeaderUsageReadout, { providers: [entry], now, onOpen: () => {} });
+  assert.match(header, /class="agent-badge agy"/);
+  assert.match(header, /class="agent-badge-icon agy-mark"/);
+  assert.match(header, /role="img"/);
+  assert.match(header, /aria-label="Antigravity"/);
+  assert.doesNotMatch(header, /agent-badge-fallback/);
+
+  const card = renderComponent(cardModule.ProviderCard, { provider: entry, now });
+  assert.match(card, /class="agent-badge agy"/);
+  assert.match(card, /class="agent-badge-icon agy-mark"/);
+  assert.match(card, /role="img"/);
+  assert.match(card, /aria-label="Antigravity"/);
+  assert.doesNotMatch(card, /agent-badge-fallback/);
 });

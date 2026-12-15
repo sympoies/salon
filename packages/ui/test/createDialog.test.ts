@@ -255,7 +255,7 @@ test("CreateDialog excludes old-daemon dsh and history-only profiles from Resume
       .find(button => button.textContent?.trim() === "Resume by ID"));
     await click(container.querySelector('button[role="combobox"][aria-label^="Agent:"]'));
     assert.deepEqual([...container.querySelectorAll('button[role="option"]')].map(option => option.textContent?.trim()),
-      ["claude", "codex", "Custom Codex"]);
+      ["Claude", "Codex", "Custom Codex"]);
   } finally {
     await act(async () => root.unmount());
     Object.assign(globalThis, previous);
@@ -563,10 +563,11 @@ test("CreateDialog marks Machine and Agent choices with their badges", async () 
       "agent-badge codex",
       "agent-badge claude",
     ]);
-    // Marks stay decorative: the option name is still the plain label.
+    // Marks stay decorative: the option's accessible name still comes from its
+    // label (the display name), not from the mark.
     assert.equal(
       container.querySelector('[role="option"]')?.getAttribute("aria-label") ?? null,
-      "codex",
+      "Codex",
     );
   } finally {
     await act(async () => root.unmount());
@@ -657,7 +658,7 @@ test("CreateDialog offers a Claude account picker with the default preselected",
     { maple: { accounts: [{ account: "alpha", label: "Alpha" }, { account: "beta" }] } },
     async ({ container, click, chooseAgent, submitted }) => {
       assertNoElement(container, 'button[role="combobox"][aria-label^="Claude account:"]');
-      await chooseAgent("claude");
+      await chooseAgent("Claude");
       const trigger = container.querySelector('button[role="combobox"][aria-label^="Claude account:"]');
       assert.ok(trigger);
       assert.match(trigger.getAttribute("aria-label") ?? "", /Default account/);
@@ -680,7 +681,7 @@ test("CreateDialog offers a Claude account picker with the default preselected",
 test("CreateDialog hides the Claude account picker when the machine reports no accounts", async () => {
   for (const inventory of [undefined, { maple: { accounts: [] } }]) {
     await renderClaudeCreateDialog(inventory, async ({ container, chooseAgent }) => {
-      await chooseAgent("claude");
+      await chooseAgent("Claude");
       assertNoElement(container, 'button[role="combobox"][aria-label^="Claude account:"]');
     });
   }

@@ -23,6 +23,7 @@ import {
   isFreshRateLimitedUsage,
   orderUsageProviders,
   projectProviderUsageForDisplay,
+  providerDisplayName,
   providerUsagePresentation,
   remainingUsagePercent,
   usageAccountAlias,
@@ -570,7 +571,7 @@ export function ProviderCard({
       <div className="usage-provider-head">
         <div className="usage-provider-id">
           <AgentBadge agent={p.provider} />
-          <h2 className="usage-provider-title">{p.label}</h2>
+          <h2 className="usage-provider-title">{providerDisplayName(p)}</h2>
           {alias && account && alias !== account ? (
             <span className="usage-provider-account-disclosure" ref={rootRef}>
               <button type="button" className="usage-provider-account usage-provider-account-trigger"
