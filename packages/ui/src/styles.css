@@ -2303,23 +2303,41 @@ textarea {
 }
 .session-row-settings {
   display: flex;
-  align-items: center;
-  gap: var(--space-xs);
   font-size: var(--text-sm);
   overflow-x: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-md);
+  background: var(--surface-toolbar);
 }
-.session-row-settings .reorder-list { flex: 1; }
+.session-row-settings .reorder-list { flex: 4 0 17rem; }
+.session-row-settings .reorder-row + .reorder-row,
+.session-row-title { box-shadow: inset 1px 0 var(--border-subtle); }
+.session-row-title {
+  flex: 1 0 3rem;
+  display: grid;
+  grid-template-rows: 3.5rem auto;
+  color: var(--fg-2);
+}
 .session-row-settings label {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: var(--space-2xs);
   cursor: pointer;
 }
 .session-row-settings input { margin: 0; }
-.session-row-settings > label { color: var(--fg-2); cursor: default; }
-@media (max-width: 440px) {
-  .session-row-settings label { flex-direction: column; }
-  .session-row-settings .reorder-row { min-width: 3rem; }
+.session-row-title label { cursor: default; }
+.session-row-settings .reorder-row:has(input:not(:checked)) { color: var(--fg-2); }
+.session-row-settings .reorder-row:has(input:not(:checked)) > :is(button, .reorder-row-label, .reorder-moves) { opacity: .55; }
+.session-row-settings .session-row-preview {
+  grid-column: 1 / -1;
+  height: 2.25rem;
+  padding-inline: 0;
+  justify-content: center;
+  background: var(--surface-card);
+  border-top: 1px solid var(--border-subtle);
+  color: var(--fg);
+  font-size: var(--text-xs);
 }
 .settings-field {
   display: flex;
@@ -4121,6 +4139,7 @@ textarea {
 /* The page-index row keeps the title in priority at narrow widths: the role chip and repo badge truncate first. */
 .session-page-index-session .session-role-chip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-page-index-session .repo-badge { flex: 0 1 auto; min-width: 0; }
+.session-row-preview .repo-badge { max-width: 100%; }
 .slot-title-dropdown {
   /* Anchored to .slot-head (not the offset title trigger) and pinned to both
      head insets so the menu can never exceed the header width, and thus never

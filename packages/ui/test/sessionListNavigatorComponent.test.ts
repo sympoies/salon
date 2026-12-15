@@ -229,7 +229,7 @@ test("the rail and menu follow the saved session row order and omit unchecked el
 });
 
 // #1098: a badge supplied through the extension slot shows in the rail and the page menu rows alike.
-test("page index rail and menu rows render a registered badge in its decorative page-index form without lineage navigation",async()=>{
+test("session row settings, rail and menu rows render a registered badge in its decorative page-index form without lineage navigation",async()=>{
  const { SessionPageIndex } = await ssr.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");
  const { createUiExtensionRegistry, UiExtensionsProvider } = await ssr.loadModule<typeof import("../src/extensions.tsx")>("/src/extensions.tsx");
  const contexts:{readonly surface:string;readonly onLineage?:unknown}[]=[];
@@ -239,6 +239,10 @@ test("page index rail and menu rows render a registered badge in its decorative 
    ? createElement("span",{className:"fixture-role"},item.role??"")
    : createElement("button",{type:"button"},item.role??"");
  }}]}]);
+ const { SessionRowSettings } = await ssr.loadModule<typeof import("../src/SessionRowSettings.tsx")>("/src/SessionRowSettings.tsx");
+ const settings=installDom(); cleanupStack.push(settings.cleanup);
+ await act(async()=>{settings.root.render(createElement(UiExtensionsProvider,{registry},createElement(SessionRowSettings)));});
+ assert.ok(settings.container.querySelector('[data-reorder-key="role"] .session-row-preview .fixture-role'));
  const pages=[{page:1,sessions:[badgeEntry("codex","Coordinator task",{role:"coordinator",repo:"widget-app"})]}];
  for(const variant of ["rail","menu"] as const){
   contexts.length=0;
