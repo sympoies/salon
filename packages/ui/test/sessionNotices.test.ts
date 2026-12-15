@@ -194,7 +194,7 @@ test("a single-line notice with heading content renders literal text and no togg
     const blockTags = ["ul", "ol", "li", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "input"];
     assert.deepEqual(blockTags.filter(tag => preview?.querySelector(tag)), [], `${text} preview has no block element`);
     assert.equal(preview?.textContent?.trim(), ">90% complete");
-    assert.equal(container.querySelector("button[aria-expanded]"), null, `${text} single-line notice has no toggle`);
+    assert.equal(Boolean(container.querySelector("button[aria-expanded]")), false, `${text} single-line notice has no toggle`);
   }
 });
 
