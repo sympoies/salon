@@ -146,6 +146,67 @@ test("leading blank lines do not leave empty blocks before the body", async () =
   assert.equal(container.querySelector(".session-notice-first-line")?.textContent, "First readable line");
 });
 
+const previewCases = [
+  ["- first point", "first point"],
+  ["* star", "star"],
+  ["+ plus", "plus"],
+  ["1. ordered", "ordered"],
+  ["> quoted", "quoted"],
+  ["# Title", "Title"],
+  ["- [ ] task", "task"],
+  ["> - [x] done", "done"],
+  ["# >90% complete", ">90% complete"],
+  ["# - draft item", "- draft item"],
+] as const;
+
+test("the collapsed preview renders a marked first line as plain inline text", async () => {
+  for (const [line, expected] of previewCases) {
+    const { container } = await mount(`<!-- agent-notice:v1 kind=mailbox source=fixture -->\n\n${line}\nsecond line`, true, "user", "notice");
+    const preview = container.querySelector(".session-notice-first-line");
+    // Compare tag names, not elements: formatting a happy-dom element in a failed
+    // assertion message never returns.
+    const blockTags = ["ul", "ol", "li", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "input"];
+    const found = blockTags.filter(tag => preview?.querySelector(tag));
+    assert.deepEqual(found, [], `enveloped preview of ${line} carries no block element`);
+    assert.equal(preview?.textContent?.trim(), expected, `enveloped preview of ${line}`);
+  }
+});
+
+test("the classified plain notice preview strips the same leading block markers", async () => {
+  for (const [line, expected] of [previewCases[0]!, previewCases[4]!, previewCases[5]!, previewCases[8]!, previewCases[9]!]) {
+    const { container } = await mount(`${line}\nsecond line`, true, "notice", "notice");
+    const preview = container.querySelector(".session-notice-first-line");
+    const blockTags = ["ul", "ol", "li", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "input"];
+    const found = blockTags.filter(tag => preview?.querySelector(tag));
+    assert.deepEqual(found, [], `plain preview of ${line} carries no block element`);
+    assert.equal(preview?.textContent?.trim(), expected, `plain preview of ${line}`);
+  }
+});
+
+test("a single-line notice with heading content renders literal text and no toggle", async () => {
+  const cases: Array<[string, string]> = [
+    [`<!-- agent-notice:v1 kind=mailbox source=fixture -->\n\n# >90% complete`, "user"],
+    [`# >90% complete`, "notice"],
+  ];
+  for (const [text, role] of cases) {
+    const { container } = await mount(text, true, role, "notice");
+    const preview = container.querySelector(".session-notice-first-line");
+    const blockTags = ["ul", "ol", "li", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "input"];
+    assert.deepEqual(blockTags.filter(tag => preview?.querySelector(tag)), [], `${text} preview has no block element`);
+    assert.equal(preview?.textContent?.trim(), ">90% complete");
+    assert.equal(Boolean(container.querySelector("button[aria-expanded]")), false, `${text} single-line notice has no toggle`);
+  }
+});
+
+test("an expanded list-first-line notice body still renders the list", async () => {
+  const { container, window } = await mount("<!-- agent-notice:v1 kind=mailbox source=fixture -->\n\n- first point\n- second point", true, "user", "notice");
+  const button = container.querySelector<HTMLButtonElement>("button[aria-expanded]");
+  assert.ok(button);
+  await act(async () => button.dispatchEvent(new window.MouseEvent("click", { bubbles: true })));
+  const items = [...(container.querySelectorAll(".session-notice-body ul li"))].map(item => item.textContent);
+  assert.deepEqual(items, ["first point", "second point"]);
+});
+
 test("voice messages stay ordinary human messages, plain or quoted (#243)", async () => {
   for (const text of ["🎙️ one\ntwo", "🎙️ (Fast) one", "> 🎙️ (Fast) one\n> two", "typed\n\n> 🎙️ one\n> two"]) {
     assert.equal(parseSessionNotice(text), null, text);
