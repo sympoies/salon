@@ -1,10 +1,30 @@
+import { PageIndexElement } from "./SessionPageIndex.tsx";
+import type { SessionPageEntry } from "./sessionListNavigation.ts";
 import { ReorderList } from "./ReorderList.tsx";
-import { saveSessionRow, useSessionRow } from "./sessionRowPreference.ts";
+import { saveSessionRow, useSessionRow, type RowElement } from "./sessionRowPreference.ts";
 
 const labels = { status: "Status", agent: "Agent", role: "Role", repo: "Repo" };
 
 export function SessionRowSettings() {
   const row = useSessionRow();
+  const now = Date.now();
+  const started = new Date(now - 14 * 60_000).toISOString();
+  const sample: SessionPageEntry = {
+    key: "sample", label: "Review", repo: "widget", agent: "codex",
+    session: {
+      id: "sample", machine: "sample", agent: "codex", role: "reviewer", status: "running",
+      turn_state: {
+        schema_version: "agent-session.turn-state.v1", revision: 1, phase: "working", phase_changed_at: started,
+        semantic_event: { kind: "progress", observed_at: new Date(now).toISOString() },
+        current_turn: { started_at: started }, source: { kind: "provider_hook", provider: "codex", confidence: "observed" },
+      },
+    },
+  };
+  const preview = (id: RowElement) => (
+    <span className="session-page-index-session session-row-preview" inert>
+      {(id === "title" || !row.hidden.includes(id)) && <PageIndexElement id={id} entry={sample} machineColors={{}} />}
+    </span>
+  );
   return (
     <section className="settings-section">
       <h2 className="settings-section-title">Session rows</h2>
@@ -26,9 +46,13 @@ export function SessionRowSettings() {
               {labels[id]}
             </label>
           )}
+          renderActions={preview}
           onReorder={items => saveSessionRow({ ...row, order: [...items, "title"] })}
         />
-        <label><input type="checkbox" className="control-checkbox" checked disabled />Title</label>
+        <div className="session-row-title">
+          <label><input type="checkbox" className="control-checkbox" checked disabled />Title</label>
+          {preview("title")}
+        </div>
       </div>
     </section>
   );

@@ -183,17 +183,50 @@ test("a hidden repo badge returns when the rail widens and titles no longer chan
   assert.equal(await shown(), true, "still shown after the title shortens");
 });
 
+test("settings show the rail components and keep hidden cards blank when the order changes", async t => {
+  const render = await open(t, true);
+  const page = await render("rail", 360, [{ title: "Review", repo: "widget", role: "reviewer" }]);
+  const order = () => page.evaluate(`(() => {
+    const selectors = ['.session-activity-fixed', '.agent-badge', '.session-role-chip', '.repo-badge', '.session-page-index-title'];
+    const identify = el => el ? selectors.find(selector => el.matches(selector)) : null;
+    return {
+      cards: [...document.querySelectorAll('.session-row-preview')].map(cell => identify(cell.firstElementChild)),
+      rail: [...document.querySelector('nav .session-page-index-session').children].map(identify),
+    };
+  })()`);
+  const full = [".session-activity-fixed", ".agent-badge", ".session-role-chip", ".repo-badge", ".session-page-index-title"];
+  assert.deepEqual(await order(), { cards: full, rail: full });
+  assert.equal(await page.evaluate(`document.querySelector('.session-row-preview .card-state-working .session-activity-text').textContent`), "14m");
+  assert.equal(await page.evaluate(`!!document.querySelector('.session-row-preview .agent-badge svg')`), true);
+  await page.evaluate(`document.querySelector('[data-reorder-key="agent"] input').click()`);
+  assert.equal(await page.evaluate(`document.querySelector('[data-reorder-key="agent"] .session-row-preview').childNodes.length`), 0);
+  for (let step = 0; step < 3; step++) {
+    await page.evaluate(`document.querySelector('[aria-label="Move Repo left"]').click()`);
+  }
+  assert.deepEqual(await order(), {
+    cards: [".repo-badge", ".session-activity-fixed", null, ".session-role-chip", ".session-page-index-title"],
+    rail: [".repo-badge", ".session-activity-fixed", ".session-role-chip", ".session-page-index-title"],
+  });
+});
+
 test("session row settings fit, reorder horizontally and persist across reloads", { timeout: 30_000 }, async t => {
   const render = await open(t, true);
   const rows = [{ title: "Review", repo: "widget", role: "editor" }];
   const page = await render("rail", 360, rows);
   for (const width of [1280, 441, 440, 390, 320]) {
     await page.setViewport(width, 800, 1);
-    const overflow = await page.evaluate<number>(`(() => {
+    const layout = await page.evaluate(`(() => {
       const controls = document.querySelector('.session-row-settings');
-      return controls.scrollWidth - controls.clientWidth;
+      const cells = [...controls.querySelectorAll('.session-row-preview')].map(el => el.getBoundingClientRect());
+      const repo = controls.querySelector('.repo-badge-line');
+      return {
+        fits: controls.scrollWidth === controls.clientWidth || (window.innerWidth < 390 && getComputedStyle(controls).overflowX === 'auto'),
+        continuous: cells.length === 5 && cells.every((box, i) => box.top === cells[0].top && (!i || box.left === cells[i-1].right)),
+        above: [...controls.querySelectorAll('button, label')].every(el => el.getBoundingClientRect().bottom <= cells[0].top),
+        readable: repo.clientWidth >= repo.scrollWidth,
+      };
     })()`);
-    assert.equal(overflow, 0, `${width}px: all controls fit`);
+    assert.deepEqual(layout, { fits: true, continuous: true, above: true, readable: true }, `${width}px`);
   }
   const grip = (id: string) => page.evaluate<{ x: number; y: number }>(`(() => {
     const box = document.querySelector('[data-reorder-key="${id}"] .reorder-handle').getBoundingClientRect();
@@ -205,13 +238,13 @@ test("session row settings fit, reorder horizontally and persist across reloads"
   await page.evaluate(`document.querySelector('[data-reorder-key="role"] input').click()`);
   const check = async () => {
     const result = await page.evaluate(`(() => {
-      const row = document.querySelector('.session-page-index-session');
+      const row = document.querySelector('nav .session-page-index-session');
       const left = selector => row.querySelector(selector).getBoundingClientRect().left;
       return {
         ordered: left('.agent-badge') < left('.session-activity-fixed') && left('.session-activity-fixed') < left('.session-page-index-title'),
         role: !!row.querySelector('.session-role-chip'),
         title: row.lastElementChild.textContent,
-        fixed: !!document.querySelector('.session-row-settings > label input:checked:disabled'),
+        fixed: !!document.querySelector('.session-row-title label input:checked:disabled'),
       };
     })()`);
     assert.deepEqual(result, { ordered: true, role: false, title: "Review", fixed: true });
@@ -221,5 +254,5 @@ test("session row settings fit, reorder horizontally and persist across reloads"
   await check();
   await page.evaluate(`document.querySelector('[aria-label="Move Agent right"]').focus()`);
   await page.pressEnter();
-  assert.equal(await page.evaluate(`document.querySelector('.session-page-index-session').firstElementChild.matches('.session-activity-fixed')`), true);
+  assert.equal(await page.evaluate(`document.querySelector('nav .session-page-index-session').firstElementChild.matches('.session-activity-fixed')`), true);
 });
