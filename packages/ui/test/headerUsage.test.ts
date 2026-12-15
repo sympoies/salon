@@ -994,23 +994,17 @@ test("the Usage page and header read every provider default from the shared prov
   assert.doesNotMatch(uiSource("App.tsx"), /ClaudeDisplayAccount/);
 });
 
-// PROVISIONAL agy shape: mirrors the codex/claude entry (one entry per profile) plus an explicit
-// unknown entry. Align to the published reader fixture once it exists.
+// nils-cli v1.47.4 reports only the active Agy login.
 const agyKnown = (): ProviderUsage => provider({
   provider: "agy",
   label: "Agy",
-  account: "work",
+  account: "active",
+  reset_credits: null,
   updated_at: 1_784_000_000,
-  windows: [usageWindow({ key: "weekly", label: "Weekly", used_percent: 40, window_minutes: 10080, resets_at: 1_784_100_000 })],
-});
-const agyUnknown = (): ProviderUsage => provider({
-  provider: "agy",
-  label: "Agy",
-  account: null,
-  ok: false,
-  stale: true,
-  updated_at: 1_784_000_000,
-  error: "Agy usage is unavailable.",
+  windows: [
+    usageWindow({ key: "5h", label: "5h", used_percent: 25, window_minutes: 300, resets_at: 4102462800 }),
+    usageWindow({ key: "weekly", label: "Weekly", used_percent: 40, window_minutes: 10080, resets_at: 4102963200 }),
+  ],
 });
 
 test("pickHeaderUsage lists agy after Claude and Codex, and orderUsageProviders keeps agy before unlisted providers", () => {
@@ -1028,9 +1022,6 @@ test("pickHeaderUsage lists agy after Claude and Codex, and orderUsageProviders 
 });
 
 test("an agy entry without readable usage is Unknown, never a percentage", async () => {
-  const presentation = providerUsagePresentation(agyUnknown(), 1_784_000_100_000);
-  assert.equal(presentation.compactStatus, "Unknown");
-  assert.equal(presentation.status, "Agy usage is unavailable.");
   const module = await ssr.loadModule<{
     HeaderUsageReadout: ComponentType<{
       readonly providers: readonly ProviderUsage[];
@@ -1038,12 +1029,27 @@ test("an agy entry without readable usage is Unknown, never a percentage", async
       readonly onOpen: () => void;
     }>;
   }>("/src/HeaderUsage.tsx");
-  const html = renderComponent(module.HeaderUsageReadout, {
-    providers: [agyUnknown()], now: 1_784_000_100_000, onOpen: () => {},
-  });
-  assert.match(html, /class="hu-state warn">Unknown/);
-  assert.match(html, /aria-label="[^"]*Agy[^"]*Unknown/);
-  assert.doesNotMatch(html, /\d+%/);
+  const usage = await ssr.loadModule<{
+    ProviderCard: ComponentType<{ readonly provider: ProviderUsage; readonly now: number }>;
+  }>("/src/UsagePanel.tsx");
+  const now = 1_784_000_100_000;
+  for (const [account, reason_code, error] of [
+    ["active", "auth_required", "Sign in to Agy to view usage."],
+    ["active", "service_unavailable", "Agy is not installed."],
+    [null, "service_unavailable", "Agy usage is unavailable right now."],
+  ] as const) {
+    const entry = provider({
+      provider: "agy", label: "Agy", account, ok: false, stale: true, reset_credits: null,
+      note: error, error, reason_code,
+    });
+    const html = renderComponent(module.HeaderUsageReadout, { providers: [entry], now, onOpen: () => {} });
+    assert.match(html, /class="hu-state warn">Unknown/);
+    assert.match(html, /aria-label="[^"]*Agy[^"]*Unknown/);
+    const card = renderComponent(usage.ProviderCard, { provider: entry, now });
+    assert.match(card, /class="usage-current-state-label">Unknown/);
+    assert.ok(card.includes(error));
+    assert.doesNotMatch(html + card, /\d+%/);
+  }
 });
 
 test("a known agy account renders its window beside Claude and Codex", async () => {
@@ -1057,12 +1063,14 @@ test("a known agy account renders its window beside Claude and Codex", async () 
   const html = renderComponent(module.HeaderUsageReadout, {
     providers: [
       provider({ provider: "claude", label: "Claude", updated_at: 1_784_000_000, windows: [usageWindow({ used_percent: 10 })] }),
+      provider({ account: "acct-a", updated_at: 1_784_000_000 }),
       agyKnown(),
     ],
     now: 1_784_000_100_000,
     onOpen: () => {},
   });
   assert.match(html, /data-provider="agy"/);
+  assert.match(html, /75%/);
   assert.match(html, /60%/);
-  assert.match(html, /aria-label="[^"]*Agy account work/);
+  assert.match(html, /aria-label="[^"]*Agy account active/);
 });

@@ -122,8 +122,8 @@ const HEADER_FALLBACK: Readonly<Record<UsageProvider, HeaderFallback>> = {
       null,
     ),
   claude: (entries) => entries.find((entry) => entry.account !== null) ?? entries[0] ?? null,
-  // One entry per agy profile; an unknown account-less entry stands in only when no profile is listed.
-  agy: (entries) => entries.find((entry) => entry.account !== null) ?? entries[0] ?? null,
+  // Agy reports only the active login or its unknown state.
+  agy: (entries) => entries[0] ?? null,
 };
 
 export function headerProviderEntry(
@@ -185,6 +185,9 @@ export function isFreshRateLimitedUsage(provider: ProviderUsage, now: number): b
 
 export function providerUsageStatus(provider: ProviderUsage, now: number): string | null {
   if (isFreshRateLimitedUsage(provider, now)) return null;
+  // Both a missing installation and a failed read use service_unavailable.
+  if (provider.provider === "agy" && provider.reason_code === "service_unavailable"
+    && provider.error === "Agy is not installed.") return provider.error;
   const reasonMessage = providerReasonMessage(provider);
   if (!provider.ok) {
     return reasonMessage ?? provider.error ?? "Unknown error. Usage unavailable for this provider";
