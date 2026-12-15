@@ -7,6 +7,7 @@ import { ExtensionSettingsPanels } from "./extensions.tsx";
 import { MachineOrderList } from "./MachineOrderList.tsx";
 import { HostPreferencesSettings } from "./HostPreferencesSettings.tsx";
 import { SpeechEngineSettings } from "./SpeechEngineSettings.tsx";
+import { SessionRowSettings } from "./SessionRowSettings.tsx";
 import { MailboxRowSettings } from "./MailboxRowSettings.tsx";
 import { saveShowPageRail, useShowPageRail } from "./pageRailPreference.ts";
 import { DEFAULT_HARNESSES, saveDefaultHarness, useDefaultHarness, type DefaultHarness } from "./defaultHarness.ts";
@@ -641,6 +642,8 @@ export function Settings({
           <SpeechEngineSettings />
           <ExtensionSettingsPanels />
         </section>
+
+        <SessionRowSettings />
 
         {!openAccess ? (
           <section className="settings-section">

@@ -8,6 +8,7 @@ import { hasBrowserExited, stopBrowser } from "./browserProfile.ts";
 export interface Page {
   /** Dispatch a real primary-button press and release through DevTools. */
   click(x: number, y: number): Promise<void>;
+  drag(fromX: number, toX: number, y: number): Promise<void>;
   /** Move the real mouse pointer to a point without pressing. */
   hover(x: number, y: number): Promise<void>;
   tap(x: number, y: number): Promise<void>;
@@ -130,6 +131,11 @@ export async function launchPage(options: LaunchOptions = {}): Promise<Page> {
       async tap(x, y) {
         await send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
         await send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      },
+      async drag(fromX, toX, y) {
+        await send("Input.dispatchMouseEvent", { type: "mousePressed", x: fromX, y, button: "left", clickCount: 1 });
+        await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: toX, y, button: "left", buttons: 1 });
+        await send("Input.dispatchMouseEvent", { type: "mouseReleased", x: toX, y, button: "left", clickCount: 1 });
       },
       async hover(x, y) {
         await send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });

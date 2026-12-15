@@ -60,3 +60,29 @@
 .reorder-row-actions {
   display: contents;
 }
+
+.reorder-list[data-horizontal] {
+  display: flex;
+  gap: var(--space-2xs);
+}
+.reorder-list[data-horizontal] .reorder-row {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2xs);
+  padding: var(--space-2xs);
+}
+.reorder-list[data-horizontal] .reorder-handle {
+  width: 100%;
+}
+.reorder-list[data-horizontal] .reorder-row-label {
+  font: inherit;
+}
+.reorder-list[data-horizontal] .reorder-moves {
+  width: 100%;
+  gap: 0;
+}
+.reorder-list[data-horizontal] .reorder-move {
+  flex: 1;
+  min-width: 0;
+}

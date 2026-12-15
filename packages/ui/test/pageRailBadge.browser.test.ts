@@ -27,6 +27,7 @@ async function bundleFixture(): Promise<string> {
         return `import React from 'react';
           import { createRoot } from 'react-dom/client';
           import { SessionPageIndex } from '/src/SessionPageIndex.tsx';
+          import { SessionRowSettings } from '/src/SessionRowSettings.tsx';
           const params = new URLSearchParams(location.search);
           const variant = params.get('variant');
           const rows = JSON.parse(params.get('rows'));
@@ -34,7 +35,9 @@ async function bundleFixture(): Promise<string> {
             session: { id: 'fixture:' + i, machine: 'fixture-host', agent: i % 2 ? 'claude' : 'codex', title: row.title, role: row.role } }));
           const index = React.createElement(SessionPageIndex, { pages: [{ page: 1, sessions }], currentPage: 1, variant, machineColors: {}, onSelect() {} });
           const container = variant === 'rail' ? 'session-page-rail' : 'session-list-page-menu';
-          createRoot(document.querySelector('#root')).render(React.createElement('nav', { className: container, style: Number(params.get('width')) ? { width: params.get('width') + 'px' } : undefined }, index));`;
+          const settings = params.has('settings') && React.createElement('div', { className: 'settings-page' }, React.createElement(SessionRowSettings));
+          const nav = React.createElement('nav', { className: container, style: Number(params.get('width')) ? { width: params.get('width') + 'px' } : undefined }, index);
+          createRoot(document.querySelector('#root')).render(React.createElement(React.Fragment, null, settings, nav));`;
       },
     }],
     build: { write: false, minify: false, target: "esnext", lib: { entry: "page-rail-fixture.tsx", name: "Fixture", formats: ["iife"] } },
@@ -43,12 +46,13 @@ async function bundleFixture(): Promise<string> {
   assert.ok(output && "output" in output);
   const code = output.output.find(item => item.type === "chunk")?.code;
   assert.ok(code);
-  const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
+  const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8")
+    + output.output.filter(item => item.type === "asset" && item.fileName.endsWith(".css")).map(item => item.source).join("");
   return `<!doctype html><html data-theme="dark"><meta charset="utf-8"><style>${css}</style>
     <div id="root"></div><script>${code.replaceAll("</script", "<\\/script")}</script>`;
 }
 
-async function open(t: { after(fn: () => void | Promise<void>): void }): Promise<(variant: "rail" | "menu", width: number, rows: readonly Row[]) => Promise<Page>> {
+async function open(t: { after(fn: () => void | Promise<void>): void }, settings = false): Promise<(variant: "rail" | "menu", width: number, rows: readonly Row[]) => Promise<Page>> {
   const page = await launchPage();
   t.after(() => page.close());
   const temp = mkdtempSync(join(tmpdir(), "salon-page-rail-"));
@@ -57,7 +61,7 @@ async function open(t: { after(fn: () => void | Promise<void>): void }): Promise
   writeFileSync(file, await bundleFixture());
   return async (variant, width, rows) => {
     await page.setViewport(1280, 900, 1);
-    await page.navigate(`${pathToFileURL(file).href}?variant=${variant}&width=${width}&rows=${encodeURIComponent(JSON.stringify(rows))}`);
+    await page.navigate(`${pathToFileURL(file).href}?${settings ? "settings&" : ""}variant=${variant}&width=${width}&rows=${encodeURIComponent(JSON.stringify(rows))}`);
     await page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
     return page;
   };
@@ -177,4 +181,45 @@ test("a hidden repo badge returns when the rail widens and titles no longer chan
   assert.equal(await shown(), true, "a long title no longer hides the badge (#1085)");
   await titleTo("Short");
   assert.equal(await shown(), true, "still shown after the title shortens");
+});
+
+test("session row settings fit, reorder horizontally and persist across reloads", { timeout: 30_000 }, async t => {
+  const render = await open(t, true);
+  const rows = [{ title: "Review", repo: "widget", role: "editor" }];
+  const page = await render("rail", 360, rows);
+  for (const width of [1280, 441, 440, 390, 320]) {
+    await page.setViewport(width, 800, 1);
+    const overflow = await page.evaluate<number>(`(() => {
+      const controls = document.querySelector('.session-row-settings');
+      return controls.scrollWidth - controls.clientWidth;
+    })()`);
+    assert.equal(overflow, 0, `${width}px: all controls fit`);
+  }
+  const grip = (id: string) => page.evaluate<{ x: number; y: number }>(`(() => {
+    const box = document.querySelector('[data-reorder-key="${id}"] .reorder-handle').getBoundingClientRect();
+    return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+  })()`);
+  const agent = await grip("agent"), status = await grip("status");
+  assert.ok(agent.x > status.x && agent.y === status.y, "the controls form one horizontal row");
+  await page.drag(agent.x, status.x, agent.y);
+  await page.evaluate(`document.querySelector('[data-reorder-key="role"] input').click()`);
+  const check = async () => {
+    const result = await page.evaluate(`(() => {
+      const row = document.querySelector('.session-page-index-session');
+      const left = selector => row.querySelector(selector).getBoundingClientRect().left;
+      return {
+        ordered: left('.agent-badge') < left('.session-activity-fixed') && left('.session-activity-fixed') < left('.session-page-index-title'),
+        role: !!row.querySelector('.session-role-chip'),
+        title: row.lastElementChild.textContent,
+        fixed: !!document.querySelector('.session-row-settings > label input:checked:disabled'),
+      };
+    })()`);
+    assert.deepEqual(result, { ordered: true, role: false, title: "Review", fixed: true });
+  };
+  await check();
+  await render("rail", 360, rows);
+  await check();
+  await page.evaluate(`document.querySelector('[aria-label="Move Agent right"]').focus()`);
+  await page.pressEnter();
+  assert.equal(await page.evaluate(`document.querySelector('.session-page-index-session').firstElementChild.matches('.session-activity-fixed')`), true);
 });

@@ -111,6 +111,14 @@ agent listed first and preselected; the others follow alphabetically. When the
 default is not available on the chosen machine, the first listed agent is
 preselected instead. The choice is saved on the current device.
 
+## Customize session rows
+
+In **Settings → Session rows**, uncheck an item to hide it from the page rail
+and page menu. Drag the handles left or right or use the arrow buttons to
+change the order. The title always stays visible at the end. Only the rail
+shows the repo badge, and only when it fits. Salon saves these choices on
+the current device.
+
 ## Read session previews and restore drafts
 
 The UI core's session overview cards show the latest user or agent message when available.
