@@ -2329,7 +2329,6 @@ textarea {
 .session-row-title label { cursor: default; }
 .session-row-settings .reorder-row:has(input:not(:checked)) { color: var(--fg-2); }
 .session-row-settings .reorder-row:has(input:not(:checked)) > :is(button, .reorder-row-label, .reorder-moves) { opacity: .55; }
-.session-row-preview .repo-badge { max-width: 100%; }
 .session-row-settings .session-row-preview {
   grid-column: 1 / -1;
   height: 2.25rem;
@@ -4140,6 +4139,7 @@ textarea {
 /* The page-index row keeps the title in priority at narrow widths: the role chip and repo badge truncate first. */
 .session-page-index-session .session-role-chip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-page-index-session .repo-badge { flex: 0 1 auto; min-width: 0; }
+.session-row-preview .repo-badge { max-width: 100%; }
 .slot-title-dropdown {
   /* Anchored to .slot-head (not the offset title trigger) and pinned to both
      head insets so the menu can never exceed the header width, and thus never
