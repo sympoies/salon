@@ -79,7 +79,7 @@ test("installed compiled core starts an authenticated edge and composes a generi
     run("pnpm", ["install", "--ignore-scripts", "--config.node-linker=hoisted"]);
     expectHarmlessOwnerCommandProbe(
       "agent-console-test-credential",
-      /test-credential: operation failed; check action, tester principal, database and private output path/,
+      /test-credential: operation failed; check action, managed principal, database, grant target and private output path/,
     );
     expectHarmlessOwnerCommandProbe(
       "agent-console-machine-preferences",
