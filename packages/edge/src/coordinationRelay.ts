@@ -1053,7 +1053,9 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
         messagingMachines: new Set((config.coordinationRelays ?? []).map(entry => entry.machine)), nowMs: board.now(),
       }, query);
       const visibleRef = (ref: BoardSessionRef | null): BoardSessionRef | null => ref && permitted(ref) ? ref : null;
-      const excludedOwnerCount = config.principals.filter(principal => principal.id !== "root" && !grant.owners.includes(principal.id)).length;
+      // A managed credential is read-only and owns no sessions, so it is never an excluded owner.
+      const excludedOwnerCount = config.principals.filter(principal => principal.id !== "root" && !principal.managedCredential
+        && !grant.owners.includes(principal.id)).length;
       const grantComplete = excludedOwnerCount === 0 && config.machines.every(machine =>
         machine.active === false || grant.machines.includes(machine.name));
       sendJson(res, 200, { ...view, grant_complete: grantComplete, excluded_owner_count: excludedOwnerCount, records: view.records.map(record => ({ ...record,
