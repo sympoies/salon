@@ -337,3 +337,45 @@ as an authorization input and still refuses the writes. Root is never marked.
 The intended deployment is a revocable observer, such as a managed tester principal
 with `globalRead: true`. The root principal cannot configure the flag because it
 already has the global view, and a non-boolean value fails startup.
+
+### Send-only principals
+
+A send-only principal lets a client without a browser, such as a device bridge, send
+input into a few approved live sessions. Declare it in `AGENT_CONSOLE_PRINCIPALS` with
+an ID that starts with `sender-`, `managedCredential: true`, `sendOnly: true`, at least
+one entry in `machines` and empty `permissions`. It has no configured token and cannot
+set `globalRead`, `dispatchMachines` or `boardServiceGrants`. A cross-owner session rule
+cannot name it as viewer or owner.
+
+The principal uses only a bearer token. It may call four core routes:
+
+- `POST /api/sessions/:machine/:id/attachments`
+- `PUT /api/sessions/:machine/:id/outbox/:intent`
+- `GET /api/sessions/:machine/:id/outbox/:intent` for its own item status
+- `POST /api/speech/:provider/transcriptions`
+
+Every other route returns 403, including speech synthesis, the speech provider list,
+session lists, history, glance, buffer, terminal, session creation and lifecycle
+controls. Sign-in with the token returns 401, so it never receives a cookie.
+
+The session routes also need a send grant for that machine and session. The owner
+tool records the session's current owner with the grant. The grant does not change
+ownership. A request is refused with 403 when the grant is missing, the session now
+has another owner, or that owner is root, a managed principal or no longer configured.
+Queued input is checked against the same grant again before delivery, so removing a
+grant stops input that is still waiting.
+
+Run the owner tool on the edge host against the edge state database:
+
+```bash
+agent-console-test-credential create --db /path/to/state.sqlite --principal sender-bridge --out-file /path/to/private-token
+agent-console-test-credential grant --db /path/to/state.sqlite --principal sender-bridge --machine host --session SESSION_ID
+agent-console-test-credential grants --db /path/to/state.sqlite --principal sender-bridge
+agent-console-test-credential ungrant --db /path/to/state.sqlite --principal sender-bridge --machine host --session SESSION_ID
+agent-console-test-credential revoke --db /path/to/state.sqlite --principal sender-bridge
+```
+
+`grant` refuses a session without an owner or one owned by root. `revoke` also removes
+the principal's grants, so a credential issued again starts with none. The audit log
+records each create, grant, ungrant and revoke. Changes take effect on the next request
+without an edge restart.
