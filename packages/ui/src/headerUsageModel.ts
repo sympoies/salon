@@ -67,11 +67,19 @@ export function compactUsageWindows(provider: Pick<ProviderUsage, "windows">): r
   return orderedUsageWindows(provider.windows).slice(0, COMPACT_USAGE_WINDOW_LIMIT);
 }
 
+// The account name an entry reports, or null when it names none. The reader
+// labels the one Antigravity login it can read "active"; that placeholder (or
+// an empty label) is not an account name and is never shown as one.
+export function usageAccountName(provider: Pick<ProviderUsage, "provider" | "account">): string | null {
+  if (!provider.account) return null;
+  return provider.provider === "agy" && provider.account === "active" ? null : provider.account;
+}
+
 // The account label the Usage cards and the header share: the name the account
 // is switched by (a Codex nickname, or the token-authority profile a Claude
 // account is saved under), else the entry's own account label (a Claude email).
-export function usageAccountAlias(provider: Pick<ProviderUsage, "account" | "switch_key">): string | null {
-  return provider.switch_key ?? provider.account;
+export function usageAccountAlias(provider: Pick<ProviderUsage, "provider" | "account" | "switch_key">): string | null {
+  return provider.switch_key ?? usageAccountName(provider);
 }
 
 // The header names an account by its alias. A per-host Claude entry without a
@@ -89,7 +97,7 @@ export function headerUsageName(
   if (provider.provider === "claude" && provider.hosts && provider.hosts.length > 0) {
     return provider.hosts[0] as string;
   }
-  return provider.account ?? providerDisplayName(provider);
+  return usageAccountName(provider) ?? providerDisplayName(provider);
 }
 
 export interface UsageCardSelection {
@@ -398,7 +406,7 @@ export function providerUsageAccessibleSummary(provider: ProviderUsage, now: num
   const providerName = compactProviderName(provider);
   const alias = provider.switch_key ?? null;
   const host = provider.provider === "claude" && !alias ? provider.hosts?.[0] : undefined;
-  const account = alias ?? provider.account;
+  const account = alias ?? usageAccountName(provider);
   const identity = host
     ? `${providerName} on ${compactAccessibleFragment(host, COMPACT_ACCOUNT_LIMIT) || "host"}`
     : account
