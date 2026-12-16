@@ -99,7 +99,7 @@ async function buildClient(out: string) {
               return {
                 loaded: conversation.messagesLoaded,
                 ids: conversation.messages.map(row => row.id),
-                items: items.map(item => item?.getClientRects().length ? item.getAttribute('aria-label') ?? item.textContent : null),
+                items: items.map(item => { if (!item?.getClientRects().length) return null; const copy = item.cloneNode(true); copy.querySelectorAll('.message-actions').forEach(row => row.remove()); return item.getAttribute('aria-label') ?? copy.textContent; }),
                 statuses: [...document.querySelectorAll('.conversation-tool-toggle')].map(button => button.querySelector('.conversation-tool-status')?.textContent ?? null),
                 working: !!document.querySelector('.history-working'),
                 width: innerWidth,

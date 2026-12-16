@@ -14,6 +14,7 @@ const fixture = `
   import { createRoot } from "react-dom/client";
   import { ReadAloudProvider } from "/src/ReadAloud.tsx";
   import { HistoryConversationView } from "/src/HistoryConversation.tsx";
+  import { MessageButtonsSettings } from "/src/MessageButtonsSettings.tsx";
   import { saveMessageButtons } from "/src/messageButtonsPreference.ts";
   import "/src/styles.css";
   window.saveMessageButtons = saveMessageButtons;
@@ -27,10 +28,11 @@ const fixture = `
   const messages = [
     {id:"question",role:"user",text:"Plan?"},
     {id:"plan",role:"assistant",text:${JSON.stringify(source)}},
+    {id:"next",role:"assistant",text:"Next reply."},
   ];
-  createRoot(document.querySelector("#root")).render(<ReadAloudProvider><HistoryConversationView conversation={{
+  createRoot(document.querySelector("#root")).render(<><div className="modal"><section className="settings-section"><MessageButtonsSettings /></section></div><ReadAloudProvider><HistoryConversationView conversation={{
     session:{machine:"fixture",id:"sample",provider:"codex"},messages,latestMessagePaging:true,
-    loading:false,viewportRef:{current:null}}} onJumpToLatest={()=>{}} /></ReadAloudProvider>);
+    loading:false,viewportRef:{current:null}}} onJumpToLatest={()=>{}} /></ReadAloudProvider></>);
 `;
 
 test("message buttons default to Copy actions at the bottom right and follow the Settings choices", async t => {
@@ -87,12 +89,27 @@ test("message buttons default to Copy actions at the bottom right and follow the
   await wait("document.querySelector('[data-history-message-id=plan]')");
   assert.deepEqual(await labels(), ["Copy", "Copy as plain text"]);
   assert.equal(await page.evaluate("document.querySelectorAll('[data-history-message-id=question] .message-actions').length"), 0);
+  // The row ends the bubble at its right edge, in normal flow.
   assert.equal(await page.evaluate(`(() => {
-    const message = document.querySelector('[data-history-message-id=plan]').getBoundingClientRect();
     const bubble = document.querySelector('[data-history-message-id=plan] .history-bubble').getBoundingClientRect();
     const last = [...document.querySelectorAll('[data-history-message-id=plan] .message-actions > *')].at(-1).getBoundingClientRect();
-    return Math.abs(message.right - last.right) <= 2 && last.top >= bubble.bottom - 1;
+    return bubble.right - last.right <= 16 && bubble.bottom - last.bottom <= 16;
   })()`), true);
+  // Inside a modal the editor's checkboxes sit beside their labels.
+  assert.deepEqual(await page.evaluate(`[".settings-editor-master", ".session-row-settings label"].map(
+    selector => getComputedStyle(document.querySelector(".modal " + selector)).flexDirection)`), ["row", "row"]);
+  // Three buttons on a phone width wrap without overlapping the next message.
+  await page.evaluate(`saveMessageButtons({enabled:true, order:["copy","copy-plain","read-aloud"], hidden:[]})`);
+  await page.setViewport(360, 700, 1, true);
+  await wait("innerWidth === 360 && document.querySelector('[data-history-message-id=plan] .read-aloud')");
+  assert.equal(await page.evaluate(`(() => {
+    const row = document.querySelector('[data-history-message-id=plan] .message-actions').getBoundingClientRect();
+    const next = document.querySelector('[data-history-message-id=next]').getBoundingClientRect();
+    return row.bottom <= next.top && document.documentElement.scrollWidth <= innerWidth;
+  })()`), true);
+  await page.setViewport(1280, 800, 1);
+  await wait("innerWidth === 1280");
+  await page.evaluate(`saveMessageButtons({enabled:true, order:["copy","copy-plain","read-aloud"], hidden:["read-aloud"]})`);
 
   await click("[data-message-action=copy]");
   await click("[data-message-action=copy-plain]");
@@ -109,5 +126,5 @@ test("message buttons default to Copy actions at the bottom right and follow the
   await wait("!document.querySelector('[data-history-message-id=plan] .read-aloud')");
   assert.deepEqual(await labels(), ["Copy as plain text"]);
   await page.evaluate(`saveMessageButtons({enabled:false, order:["copy","copy-plain","read-aloud"], hidden:[]})`);
-  await wait("!document.querySelector('.message-actions')");
+  await wait("!document.querySelector('[data-history-message-id] .message-actions')");
 });

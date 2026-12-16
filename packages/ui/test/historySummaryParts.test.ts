@@ -3,6 +3,7 @@ import { afterEach, test } from "node:test";
 import { Window } from "happy-dom";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
+import { bubbleText } from "./support/bubbleText.ts";
 import { createUiSsrHarness } from "./support/ssr.ts";
 import { normalizeHistoryTextParts } from "@agent-console/shared";
 
@@ -56,7 +57,7 @@ test("summary text parts render as reasoning rows; the default opens short reaso
   assert.equal(previews[0]?.textContent, "**Reasoning** step", "the preview carries the reasoning start");
   assert.equal(previews[1]?.textContent, "Second thought");
   const bubble = container.querySelector(".history-bubble");
-  assert.equal(bubble?.textContent, "Answer", "reasoning stays out of the answer bubble");
+  assert.equal(bubbleText(bubble), "Answer", "reasoning stays out of the answer bubble");
   assert.equal(folds[0]?.querySelector(".conversation-tool-body strong")?.textContent, "Reasoning", "the body renders the reasoning as Markdown");
 });
 
@@ -99,7 +100,7 @@ test("plain text parts render exactly as a history without them", async () => {
   const withoutParts = await mount([{ id: "a1", role: "assistant", text: "Hello" }]);
   assert.equal(withParts.querySelectorAll("details").length, 0, "no disclosure without reasoning parts");
   assert.equal(withParts.querySelector("article")?.outerHTML, withoutParts.querySelector("article")?.outerHTML);
-  assert.equal(withParts.querySelector(".history-bubble")?.textContent, "Hello");
+  assert.equal(bubbleText(withParts.querySelector(".history-bubble")), "Hello");
 });
 
 test("a history without presentation is unchanged", async () => {
@@ -142,5 +143,5 @@ test("over-budget answer part falls back to the text the budget dropped", async 
   const container = await mount([{ id: "a1", role: "assistant", text: summary + "\n" + answer, text_parts: normalized }]);
   assert.equal(container.querySelectorAll("details.history-summary").length, 1, "the surviving reasoning part still renders");
   const bubble = container.querySelector(".history-bubble");
-  assert.equal(bubble?.textContent, answer, "the dropped answer is recovered without repeating the reasoning");
+  assert.equal(bubbleText(bubble), answer, "the dropped answer is recovered without repeating the reasoning");
 });

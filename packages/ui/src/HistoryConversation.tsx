@@ -565,12 +565,12 @@ export function HistoryConversationView({
                     filenameLabels={user ? (imageOnly ? "image-only" : "descriptors") : undefined}
                     sentReply={user && uploadSessionId ? {sessionId: uploadSessionId, turnId: message.id} : undefined}
                     attachmentPaths={user && uploadSessionId ? uploadedFilePaths(stripPasteWrappers(originalCaption), uploadSessionId) : undefined} /> : null}
+                  {message.role === "assistant" && caption.trim()
+                    ? <MessageActions key={`actions/${session?.machine}/${session?.id}`} text={caption} />
+                    : null}
                   {imageOnly && !user ? time : null}
                 </div>}
                 {!user && !imageOnly ? time : null}
-                {message.role === "assistant" && caption.trim() && !hideBubble
-                  ? <MessageActions key={`${session?.machine}/${session?.id}`} text={caption} />
-                  : null}
                 {tools.length ? <ConversationTools rows={tools} /> : null}
                 {session && (reread || toolImages.length) ? <div className="history-tool-output">
                   {reread ? <p className="history-tool-reread">Read attachment</p> : null}

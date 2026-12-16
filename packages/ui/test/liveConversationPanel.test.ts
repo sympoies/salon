@@ -14,6 +14,7 @@ import type {
 } from "../src/types.ts";
 import { assertActiveElement, assertNoElement } from "./support/domAssert.ts";
 import { makeSession } from "./support/fixtures.ts";
+import { bubbleText } from "./support/bubbleText.ts";
 import { uiSource, uiStyles } from "./support/source.ts";
 import { createUiSsrHarness } from "./support/ssr.ts";
 
@@ -1664,7 +1665,7 @@ test('shared conversation rows expose every speaker to assistive technology with
     })));
     const rows = [...mounted.container.querySelectorAll('article.history-message')];
     assert.deepEqual(rows.map(row => row.getAttribute('aria-label')), [provider ?? 'Agent',provider ?? 'Agent','You','You','Goal','Goal']);
-    assert.deepEqual(rows.map(row => row.querySelector('.history-bubble')?.textContent), ['First reply','Continued reply','First question','Continued question','GoalFirst objective','GoalContinued objective']);
+    assert.deepEqual(rows.map(row => bubbleText(row.querySelector('.history-bubble'))), ['First reply','Continued reply','First question','Continued question','GoalFirst objective','GoalContinued objective']);
     for (const row of rows) assertNoElement(row, 'header');
     for (const avatar of mounted.container.querySelectorAll('.agent-badge')) {
       assert.equal(avatar.getAttribute('aria-hidden'), 'true');
@@ -1690,7 +1691,7 @@ test('user turns hide well-formed paste markers and preserve malformed markers',
     conversation: {session:historyEntry(),messages,latestMessagePaging:true,loading:false,viewportRef:{current:null}} as unknown as import('../src/HistoryConversation.tsx').HistoryConversation,
     onJumpToLatest() {},
   })));
-  const bubbles = [...mounted.container.querySelectorAll('.history-bubble')].map(node => node.textContent ?? '');
+  const bubbles = [...mounted.container.querySelectorAll('.history-bubble')].map(node => bubbleText(node) ?? '');
   assert.equal(bubbles[0], 'Run the build', 'the outer wrapper is removed');
   assert.equal(bubbles[2], 'See this paste');
   for (const index of [1, 3, 4]) assert.match(bubbles[index] ?? '', /pasted_content/, `message ${index} is shown unchanged`);

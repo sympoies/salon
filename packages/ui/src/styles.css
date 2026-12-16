@@ -2350,8 +2350,9 @@ textarea {
   grid-template-rows: 1.75rem auto auto;
   color: var(--fg-2);
 }
-.session-row-settings label {
+.settings-section .session-row-settings label {
   display: flex;
+  flex-direction: row;
   align-items: center;
   justify-content: center;
   gap: var(--space-2xs);
@@ -8468,18 +8469,19 @@ button.session-activity-trigger:hover,
   align-items: center;
   flex-wrap: wrap;
   justify-content: flex-end;
+  align-self: flex-end;
   gap: 8px;
+  margin-top: 6px;
   font-size: var(--text-xs);
 }
 
-/* The row sits under the bubble and timestamp, at the right edge of the message. */
-.history-message:has(> .message-actions) { position: relative; margin-bottom: 34px; }
-.history-message > .message-actions { position: absolute; right: 0; bottom: -30px; }
 
-.message-actions-preview { justify-content: flex-start; }
 
-.settings-editor-master {
+.message-actions-preview { justify-content: flex-start; align-self: flex-start; }
+
+.settings-section .settings-editor-master {
   display: flex;
+  flex-direction: row;
   align-items: center;
   gap: 8px;
   margin-bottom: 8px;
