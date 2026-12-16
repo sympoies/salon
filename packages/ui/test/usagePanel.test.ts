@@ -180,10 +180,9 @@ test("UsagePanel shows skeleton placeholders on first paint, not the empty banne
 // grep tests — so a silent revert to rendering usageState.data directly fails.
 test("UsagePanel presents providers through the Claude-first ordering helper", () => {
   const source = uiSource("UsagePanel.tsx");
-  assert.match(source, /orderUsageProviders,/);
   assert.match(source, /projectProviderUsageForDisplay,/);
   assert.match(source, /providerUsagePresentation,/);
-  assert.match(source, /orderUsageProviders\(usageState\.data\)/);
+  assert.match(source, /usageHarnessCards\(knownProviders, preference, harnessFilter\)/);
   assert.match(source, /const p = projectProviderUsageForDisplay\(provider, now\)/);
   assert.match(source, /const now = useSharedClock\(true\)/);
   assert.doesNotMatch(source, /setInterval/);
