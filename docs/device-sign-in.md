@@ -1,8 +1,12 @@
 # Device sign-in protocol
 
-The edge exchanges an explicitly approved one-time pairing code for an independently revocable device
-credential. This note defines the client protocol and security boundaries for
-[#504](https://github.com/sympoies/salon/issues/504). Native camera integration and account recovery are out of scope.
+Reference for the edge's device pairing protocol.
+
+- The edge exchanges an explicitly approved one-time pairing code for an independently revocable device credential.
+- This page covers the client protocol and its security boundaries.
+- Native camera integration and account recovery are out of scope.
+- The owner requirements are recorded in [#504](https://github.com/sympoies/salon/issues/504).
+- For a user walkthrough, see the [device sign-in guide](device-sign-in-guide.md).
 
 ## Preserve principal grants and distinguish credential authority
 
@@ -252,32 +256,4 @@ copied links or browser/OS records created before application execution; short T
 Compromised clients, same-origin scripts and compromised TLS termination are outside the protocol's protection.
 No constant-time network response guarantee is claimed.
 
-## Acceptance coverage
-
-The HTTP acceptance suite covers: code expiry, approval, wrong principal/verifier,
-immutable claim, cancellation, concurrent single use, source/main-generation changes, rates and failure-oracle
-behavior. Test both recipient confirmations, unsolicited remotely approved links, cancel/reset and no pre-consent
-cookie/native installation. Device bearer/cookie/login and device-bearer-plus-main-cookie must fail enrollment,
-pairing cancellation and Renew; main authentication must succeed under the existing origin gate.
-
-Test exact 30-day authorization expiry with a retained browser cookie, unchanged expiry under reads/cookie
-refresh/activity, explicit main-authorized Renew to now + 30 days and selected-browser authentication beyond
-its original authorization deadline. Refuse wrong-principal/revoked/expired renewal. Exercise transactional
-renew/audit and revoke ordering; metadata/audit must omit secrets/hashes. Test bearer/cookie/ticket/stream
-revocation, original token behavior and unchanged no-auth/tester restrictions.
-
-Check synthetic secret sentinels against SQLite rows, logs/debug events, malformed-body errors, listing,
-unrelated responses and retained URLs, allowing only intended delivery surfaces. Client acceptance also covers
-synthetic sender, recipient and device-list UI at widths 390 and 1280.
-The project gate checks the edge contract; real native transport acceptance remains a separate check.
-
-## Evidence
-
-Source inspected at `1934334e0aa1a5a8aaf5aa0a679bd26fd1029b59`: edge auth/server/config/csrf/accessStore,
-testCredentials/http, UI runtime/api/Login/Settings/debugLog and existing authentication tests.
-The owner requirements are recorded in [#504](https://github.com/sympoies/salon/issues/504).
-The design follows the device-confirmation/phishing considerations in
-[RFC 8628](https://www.rfc-editor.org/rfc/rfc8628.html#section-5) and secret exclusion in
-[OWASP logging guidance](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html#data-to-exclude).
-It is a Salon pairing protocol, not an OAuth interoperability implementation.
-The implementation and its validation results are recorded with the corresponding change.
+Acceptance coverage and design evidence are in [Device sign-in testing](testing/device-sign-in.md).

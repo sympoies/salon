@@ -1,0 +1,165 @@
+# Reply delivery
+
+This page describes how Salon delivers a reply typed into a session today.
+The unshipped steering proposal lives in [Reply steering](design/reply-steering.md).
+
+## Guarantee
+
+- Salon dispatches each attempt at most once, including across edge and daemon restarts.
+- It does not guarantee delivery, model consumption or exactly-once execution.
+- A definite refusal before delivery permits a new attempt.
+- An unconfirmed attempt is never sent again automatically.
+- This follows the [prompt contract][prompt].
+
+## Admission
+
+- The [composer](../packages/ui/src/ConversationComposer.tsx) sends supported-provider replies
+  through `SharedOutboxClient.enqueue`.
+- Voice submissions use the same path.
+- Desktop Enter submits.
+- Shift+Enter inserts a newline.
+- On a phone, Enter inserts a newline.
+- A busy session still admits a reply.
+- The [client](../packages/ui/src/sharedOutboxClient.ts) journals each admission in IndexedDB
+  before network I/O.
+- It reuses the immutable admission ID and refreshes server revisions.
+- The client never dispatches input itself.
+
+## Queue ownership
+
+- The configured edge state database owns the waiting queue, in [OutboxStore](../packages/edge/src/outboxStore.ts).
+- Keep that database on a persistent volume.
+- It uses durable SQLite transactions, item revisions, attempt records and cancellation tombstones.
+- A browser cache is only a journal of unacknowledged admissions and display metadata.
+- It is never the authoritative queue.
+- Edge downtime delays delivery while the runtime may keep working.
+- Losing the database is outside restart durability.
+- In that case, stop dispatch and recover the database.
+- Do not rebuild sends from browser echoes.
+
+Scope and authority:
+
+- Each item is scoped to principal, machine, session, exact incarnation and credential generation.
+- Every mutation is authorized.
+- The dispatcher checks access again before dispatch and after each asynchronous step.
+- A changed credential generation or lost access refuses the item with `outbox-authorization-changed`.
+- Queue order and the dispatch fence use machine, session and incarnation identity.
+- Separate clients or principal views therefore cannot drain one queue concurrently.
+- Access to a snapshot alone never grants edit or send authority.
+
+## Queue actions on the server
+
+The edge accepts these `PATCH /api/sessions/:machine/:id/outbox/:intent` operations,
+defined in [the shared types](../packages/shared/src/sharedOutbox.ts):
+
+| Operation | Effect |
+| --- | --- |
+| `hold` | Puts an edit hold on an unclaimed item. A held head pauses later items. |
+| `release_hold` | Releases the hold without changing text. |
+| `edit` | Replaces the text under the caller's hold and releases it. |
+| `cancel` | Marks an unclaimed item `cancelled`. |
+| `move_before` | Reorders an unclaimed item. It also checks the queue revision. |
+
+- Each operation checks the item revision.
+- A stale client gets a conflict and must refresh.
+- A claimed item can no longer be edited, cancelled or moved.
+- Cancel keeps a tombstone, so a delayed admission retry cannot recreate the item.
+- Capacity limits apply, such as `SHARED_OUTBOX_MAX_ITEMS` and `SHARED_OUTBOX_MAX_TEXT_BYTES`.
+- The current composer does not show Edit, Cancel or Move controls for queued items.
+
+## Dispatch
+
+The [dispatcher](../packages/edge/src/sharedOutbox.ts) runs on the edge.
+
+- It takes the head eligible item in queue order.
+- It skips cancelled and terminal items.
+- A held head item pauses the items behind it.
+- It records the exact payload and a fresh request ID durably before provider I/O.
+- Edit or cancel and the claim compete in one transaction; the winner decides.
+- A claimed row is never posted again, even if the process dies before the POST.
+- It sends the head reply at once, whether or not a turn is running (#906).
+- It submits through `prompt/v2` with `require_idle: false`.
+- There is no idle boundary.
+- The daemon owns input admission and real-composer protection.
+- The provider queues or takes typed input itself.
+- One claim is in flight per target.
+- A claim needs a `running` session with the exact incarnation.
+- Uncertain claims are recovered through receipt GETs, never by sending again.
+
+## What holds a reply back
+
+Permission prompt:
+
+- A session at a permission prompt (`turn_state.phase` is `needs_input`) takes no input.
+- Nothing is sent while the prompt lasts.
+- The edge lists sessions again after each send, so it sees a prompt that opened meanwhile.
+- For Claude, the daemon enforces the prompt wait.
+- For native Codex, the wait is best effort from the edge's latest listing.
+- A Codex reply that lands while an approval is open arrives as input.
+- It does not answer the approval.
+
+Busy terminal draft or blocked agent:
+
+- A `composer-not-empty` or `agent-blocked` refusal delivered nothing.
+- The edge tries again after a delay.
+- The delay doubles from 2 seconds up to 60 seconds.
+- Other definite refusals expose Retry and Discard.
+
+## Stale limits
+
+- An unclaimed reply is sent only within 5 minutes of admission or of the last explicit Retry.
+- A reply that met a permission prompt within those 5 minutes may wait up to 15 minutes.
+- The 15-minute allowance lives only in the edge process memory.
+- An edge restart forgets it.
+- An older reply is refused as `outbox-reply-stale`.
+- This also applies while the session cannot be listed or claimed.
+- A backlog from an outage or upgrade is therefore not delivered on its own.
+- A reply held for editing does not expire while held.
+
+## Unconfirmed delivery
+
+- An unconfirmed attempt first pauses later items in the queue.
+- After 2 minutes, a dispatch check releases that pause.
+- The release does not retry or resolve the original attempt.
+- A sender can release the pause sooner with **Continue queue**.
+- **Mark as sent** retires the earlier attempt and removes its saved text.
+- Mark as sent never resends.
+- When the transcript shows the reply arrived, the client confirms delivery automatically.
+- See the [SDK changelog](sdk-changelog.md) for release history.
+
+## Restart behavior
+
+| Durable state at restart | Recovery |
+| --- | --- |
+| Waiting, unclaimed | Reload in queue order, revalidate ownership and incarnation, then send within the age limit. |
+| Claimed or sending, with or without a known POST | Mark uncertain and GET the original receipt. Never dispatch that claim again. |
+| Submitted or command-dispatched | Keep terminal evidence. Never resend. |
+| Definite refusal | Keep the refusal. Only the automatic draft and compaction retries, or an explicit Retry, make a new attempt. |
+| Cancelled or pruned terminal row | A retained tombstone or attempt record answers late admissions without recreating input. |
+
+- Attempt identities and cancellation fences outlive visible-row pruning.
+- They do not expire while their admission IDs can be replayed.
+- When the session incarnation is replaced, waiting items are retired.
+- Their attempts stay as history and are never retargeted.
+- The [archive and delete lifecycle fences][lifecycle] block new admissions and claims.
+
+## Labels in the conversation
+
+Shown by [SharedOutgoingReplies](../packages/ui/src/SharedOutgoingReplies.tsx):
+
+| Label or action | Meaning |
+| --- | --- |
+| Uploading | The local admission has not reached the server yet. |
+| Queued | The server accepted the reply and it waits to be sent. |
+| Sending | The edge claimed the reply for dispatch. |
+| Sent | The daemon confirmed submission. |
+| Refused | A definite refusal. A reason and Retry or Discard follow. |
+| Delivery unconfirmed | The attempt outcome is unknown. |
+| Waiting for Claude to finish compacting | The edge retries while Claude compacts. |
+| Not delivered | Compaction retries ran out. **Resend** makes a new attempt. |
+| Release hold | Releases an edit hold that pauses the queue. |
+| Continue queue | Releases the pause behind an unconfirmed attempt. |
+| Mark as sent | Retires an unconfirmed attempt. Nothing is resent. |
+
+[prompt]: https://github.com/sympoies/nils-cli/blob/8783300d30d4d339495a675ad9f1b03a29da1065/crates/agent-session/docs/specs/serve-prompt-v1.md
+[lifecycle]: outbox-lifecycle-recovery.md

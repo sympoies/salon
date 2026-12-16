@@ -82,7 +82,7 @@ recipient confirmation, cookie behavior, metadata call, audit and threat model.
 
 ## Companion inbox
 
-The [companion inbox v1 protocol](../../docs/companion-inbox.md) defines paired-device
+The [companion inbox v1 protocol](../../docs/companion-api.md#inbox) defines paired-device
 polling and acknowledgement, and owner-scoped producer ingress from a session relay.
 
 ## Speech synthesis v1

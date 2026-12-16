@@ -1364,7 +1364,7 @@ touch-primary viewports (#465, #459). CI guards image-digest reruns and validate
 Assistant tool calls, bounded results and unified diffs appear in live and saved conversations.
 Collapsed tool controls expose the details, and separate results join their calls by identity (#461).
 
-The [reply queue design](reply-queue-design.md) proposes an edge-owned editable queue and steering;
+The [reply queue design](design/reply-steering.md) proposes an edge-owned editable queue and steering;
 it changes no runtime or product behavior (#462).
 
 Every assistant tool row, including the first, aligns with the turn's content column in live and
