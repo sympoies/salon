@@ -36,6 +36,7 @@ import {
   providerUsagePresentation,
   remainingUsagePercent,
   usageAccountAlias,
+  usageAccountName,
   usageCardSelection,
   usageMeterLevel,
 } from "./headerUsageModel.ts";
@@ -559,14 +560,14 @@ export function ProviderCard({
 }: ProviderCardProps) {
   const p = projectProviderUsageForDisplay(provider, now);
   const presentation = providerUsagePresentation(p, now);
-  const account = p.account;
+  const account = usageAccountName(p);
   const alias = usageAccountAlias(p);
   const { open, popoverId, rootRef, triggerRef, popoverRef, onClick } = usePreviewPinnedPopover();
   // Hosts are shown only as a fault: a per-host read with no account could not
   // name its login. Which hosts run a named account is not shown on the card;
   // the entry still carries them.
   const hosts = p.hosts ?? [];
-  const hostAlert = hosts.length > 0 && account === null ? "Login unreadable on" : null;
+  const hostAlert = hosts.length > 0 && p.account === null ? "Login unreadable on" : null;
   // Account controllers use the entry's token-free switch key.
   const switchKey = p.switch_key ?? null;
   const activate = () => {

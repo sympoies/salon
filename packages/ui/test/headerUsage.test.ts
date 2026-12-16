@@ -1133,7 +1133,7 @@ test("an agy entry without readable usage is Unknown, never a percentage", async
     const html = renderComponent(module.HeaderUsageReadout, { providers: [entry], now, onOpen: () => {} });
     assert.match(html, /class="hu-state warn">Unknown/);
     assert.match(html, /aria-label="[^"]*Antigravity[^"]*Unknown/);
-    if (account === null) {
+    if (account === null || account === "active") {
       // The visible header name must agree with the accessible name: an
       // account-less agy entry reads "Antigravity" in .hu-name, never the raw
       // reported "Agy". An entry that names an account keeps that account name.
@@ -1169,7 +1169,38 @@ test("a known agy account renders its window beside Claude and Codex", async () 
   assert.match(html, /data-provider="agy"/);
   assert.match(html, /75%/);
   assert.match(html, /60%/);
-  assert.match(html, /aria-label="[^"]*Antigravity account active/);
+  assert.match(html, /aria-label="[^"]*Antigravity:/);
+  assert.doesNotMatch(html, /active/);
+});
+
+test("the reader's internal active placeholder is never shown as an Antigravity account name", async () => {
+  const header = await ssr.loadModule<{
+    HeaderUsageReadout: ComponentType<{ readonly providers: readonly ProviderUsage[]; readonly now: number; readonly onOpen: () => void }>;
+  }>("/src/HeaderUsage.tsx");
+  const usage = await ssr.loadModule<{
+    ProviderCard: ComponentType<{ readonly provider: ProviderUsage; readonly now: number }>;
+  }>("/src/UsagePanel.tsx");
+  const now = 1_784_000_100_000;
+  for (const account of ["active", ""]) {
+    const entry = { ...agyKnown(), account };
+    assert.equal(usageAccountAlias(entry), null);
+    assert.equal(headerUsageName(entry), "Antigravity");
+    assert.doesNotMatch(providerUsageAccessibleSummary(entry, now), /active|account/i);
+    const html = renderComponent(header.HeaderUsageReadout, { providers: [entry], now, onOpen: () => {} })
+      + renderComponent(usage.ProviderCard, { provider: entry, now });
+    assert.doesNotMatch(html, /active/);
+    assert.match(html, />Antigravity</);
+  }
+  // A reported name is shown, in the header, the card and the accessible name.
+  const named = { ...agyKnown(), account: "team-a" };
+  assert.equal(usageAccountAlias(named), "team-a");
+  assert.equal(headerUsageName(named), "team-a");
+  assert.match(providerUsageAccessibleSummary(named, now), /Antigravity account team-a/);
+  const html = renderComponent(header.HeaderUsageReadout, { providers: [named], now, onOpen: () => {} })
+    + renderComponent(usage.ProviderCard, { provider: named, now });
+  assert.match(html, />team-a</);
+  // Another provider's account named "active" is a real name.
+  assert.equal(usageAccountAlias(provider({ provider: "codex", account: "active" })), "active");
 });
 
 // The agy card and header button carry the same inline provider mark Claude and
