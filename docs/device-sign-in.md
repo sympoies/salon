@@ -1,72 +1,145 @@
 # Device sign-in protocol
 
-The edge exchanges an explicitly approved one-time pairing code for an independently revocable device
-credential. This note defines the client protocol and security boundaries for
-[#504](https://github.com/sympoies/salon/issues/504). Native camera integration and account recovery are out of scope.
+Reference for the edge's device pairing protocol.
+
+- The edge exchanges an explicitly approved one-time pairing code for an independently revocable device credential.
+- This page covers the client protocol and its security boundaries.
+- Native camera integration and account recovery are out of scope.
+- The owner requirements are recorded in [#504](https://github.com/sympoies/salon/issues/504).
+- For a user walkthrough, see the [device sign-in guide](device-sign-in-guide.md).
 
 ## Preserve principal grants and distinguish credential authority
 
-Pairing issues a credential for an existing principal; it never creates ownership, machine or daemon grants.
-Application access continues through that principal's current permissions, machine access and session grants.
-Explicit bearer credentials remain authoritative over ambient cookies.
+### Grants
 
-Only the configured main credential, or a live browser session authenticated directly with it, may create,
-approve or revoke pairings and rename or renew devices. Paired-device bearers, device cookies and
-device-derived login sessions cannot perform those actions. A device bearer plus an ambient main cookie
-cannot gain main authority.
-Preserve credential kind and device identity through token login; do not mint a principal-only session from a
-device credential. No configurable enrollment permission or descendant credential graph is added.
+- Pairing issues a credential for an existing principal.
+- It never creates ownership, machine or daemon grants.
+- Application access continues through that principal's current permissions, machine access and session grants.
+- Explicit bearer credentials remain authoritative over ambient cookies.
 
-Authenticated devices may read their own principal's device metadata and use principal-scoped device
-revocation. Revoking a device does not rotate the main token or revoke other devices. The UI explains that
-pairing, renaming and renewal require a main credential login. Pairing is unavailable in no-auth mode and
-for managed tester principals. The configured single-token principal may pair through its main token.
+### Main credential authority
+
+- Only these may create, approve or revoke pairings, and rename or renew devices:
+  - the configured main credential;
+  - a live browser session authenticated directly with it.
+- These cannot perform those actions:
+  - paired-device bearers;
+  - device cookies;
+  - device-derived login sessions.
+- A device bearer plus an ambient main cookie cannot gain main authority.
+- Token login preserves credential kind and device identity.
+- A device credential never mints a principal-only session.
+- No configurable enrollment permission or descendant credential graph is added.
+
+### What devices can do
+
+- Authenticated devices may read their own principal's device metadata.
+- They may use principal-scoped device revocation.
+- Revoking a device does not rotate the main token or revoke other devices.
+- The UI explains that pairing, renaming and renewal require a main credential login.
+
+### Availability
+
+- Pairing is unavailable in no-auth mode.
+- Pairing is unavailable for managed tester principals.
+- The configured single-token principal may pair through its main token.
 
 ## Create, claim and confirm on both devices
 
-1. Authenticated `POST /api/auth/pairings` creates a pending request bound to the main-authenticated principal
-   and source session/credential. Return a public identifier, expiry and pairing code once. Creation is not approval.
-2. The sender displays a locally generated QR, manual code and link to the current origin at `/#pair=<code>`.
-   The recipient reads the fragment into memory and replaces the history entry with `/` before application
-   requests/debug capture. Never store the code or use an external QR service.
-3. The recipient generates a private 256-bit verifier in memory and posts its SHA-256 challenge, code, bounded
-   display name and browser/native delivery kind to `POST /api/auth/pairings/claim`. The first valid claim binds
-   atomically and cannot be replaced. An identical retry is safe; losing recipient memory requires a new request.
-4. Claim success returns the canonical target principal and immutable claim metadata. The recipient displays
-   that principal and the exact server origin contacted, then requires explicit **Sign in as …** consent before
-   exchange polling or credential installation. Bind consent to pairing identifier, principal, full challenge,
-   origin and delivery kind. Reset it on changes and discard stale connection results. Cancel leaves existing
-   cookies/native storage unchanged. Apply this to browser links, browser code entry and native code entry.
-5. Both devices display an 8-character base32 comparison string derived from the full challenge. Owner-only
-   `GET /api/auth/pairings/:id` shows the claim. Main-authenticated `POST .../:id/approve` carries the code and
-   expected full challenge. Require the same principal, current source/generation and exact immutable claim.
-   The sender explicitly confirms the device in hand; its user-supplied name is only display text.
-6. After recipient consent, poll `POST /api/auth/pairings/exchange` no faster than every five seconds, carrying
-   code, private verifier and the confirmed claim tuple. Validate consent fields, challenge, approval, source,
-   principal generation, expiry and revocation. Consume the request and insert one credential in one SQLite
-   transaction. Concurrent exchanges yield one success. Lost delivery requires a new pairing; no secret recovery.
-7. Browser exchange delivers its device secret only in an HttpOnly, SameSite=Strict, Secure cookie using the
-   existing session cookie name, with metadata-only JSON. Native exchange returns the credential once over HTTPS
-   and saves it through the existing token storage path. Refuse silent replacement of a different-principal
-   browser session. Native code entry uses the configured server. A shell can import the link through the public
-   API below; without shell integration, an OS-camera link signs in its target browser.
+1. **Create.** Authenticated `POST /api/auth/pairings` creates a pending request.
+   - The request is bound to the main-authenticated principal and the source session/credential.
+   - It returns a public identifier, expiry and pairing code once.
+   - Creation is not approval.
+2. **Display.** The sender displays a locally generated QR, a manual code and a link.
+   - The link points to the current origin at `/#pair=<code>`.
+   - The recipient reads the fragment into memory.
+   - It replaces the history entry with `/` before application requests/debug capture.
+   - Never store the code or use an external QR service.
+3. **Claim.** The recipient generates a private 256-bit verifier in memory.
+   - It posts to `POST /api/auth/pairings/claim`:
+     - the verifier's SHA-256 challenge;
+     - the code;
+     - a bounded display name;
+     - the browser/native delivery kind.
+   - The first valid claim binds atomically and cannot be replaced.
+   - An identical retry is safe.
+   - Losing recipient memory requires a new request.
+4. **Recipient consent.** Claim success returns the canonical target principal and immutable claim metadata.
+   - The recipient displays that principal and the exact server origin contacted.
+   - It requires explicit **Sign in as …** consent before exchange polling or credential installation.
+   - Consent is bound to pairing identifier, principal, full challenge, origin and delivery kind.
+   - Consent resets on changes, and stale connection results are discarded.
+   - Cancel leaves existing cookies/native storage unchanged.
+   - This applies to browser links, browser code entry and native code entry.
+5. **Owner approval.** Both devices display an 8-character base32 comparison string.
+   - The string is derived from the full challenge.
+   - Owner-only `GET /api/auth/pairings/:id` shows the claim.
+   - Main-authenticated `POST .../:id/approve` carries the code and expected full challenge.
+   - Approval requires the same principal, current source/generation and exact immutable claim.
+   - The sender explicitly confirms the device in hand.
+   - The claimant's user-supplied name is only display text.
+6. **Exchange.** After recipient consent, poll `POST /api/auth/pairings/exchange` no faster than every five seconds.
+   - Each poll carries the code, private verifier and confirmed claim tuple.
+   - The edge validates consent fields, challenge, approval, source, principal generation, expiry and revocation.
+   - It consumes the request and inserts one credential in one SQLite transaction.
+   - Concurrent exchanges yield one success.
+   - Lost delivery requires a new pairing; there is no secret recovery.
+7. **Delivery.**
+   - Browser exchange delivers its device secret only in a cookie:
+     - HttpOnly, SameSite=Strict and Secure;
+     - using the existing session cookie name;
+     - with metadata-only JSON in the body.
+   - Native exchange returns the credential once over HTTPS.
+   - Native clients save it through the existing token storage path.
+   - Silent replacement of a different-principal browser session is refused.
+   - Native code entry uses the configured server.
+   - A shell can import the link through the public API below.
+   - Without shell integration, an OS-camera link signs in its target browser.
 
 ## Import a pairing link from a native shell
 
-Consumers call `importPairingLink(url)` from `@agent-console/ui/pairing` for OS link delivery or a QR scan.
-Call it after the native runtime is available, before or after `mountApp`. It accepts only
-`https://<host>[:port]/#pair=<code>`, at most 2048 characters, with the current 20-character uppercase
-pairing alphabet. The path must be `/`; whitespace, backslashes, user information, queries, additional
-fragment fields and encoded or grouped codes are refused. A custom-scheme envelope belongs to the shell;
-extract its HTTPS payload before calling the API. Never log or persist the envelope or payload.
+### Call the import API
 
-The import throws `Invalid pairing link.` for malformed input, or
-`Pairing link import requires a native shell.` outside a native runtime. It returns no credential.
-The UI claims the link using native delivery and displays the server, account and comparison string.
-The recipient must choose **Sign in as …**, and the owner must approve the matching claim.
-Only then can the credential replace the saved connection. Cancel, a replacement import or a connection
-generation change discards the pending import and prevents stale credential installation.
-An invalid replacement also discards the previous import.
+- Consumers call `importPairingLink(url)` from `@agent-console/ui/pairing`.
+- Use it for OS link delivery or a QR scan.
+- Call it after the native runtime is available, before or after `mountApp`.
+- A custom-scheme envelope belongs to the shell.
+  Extract its HTTPS payload before calling the API.
+- Never log or persist the envelope or payload.
+
+### Accepted link format
+
+- Only `https://<host>[:port]/#pair=<code>` is accepted.
+- At most 2048 characters.
+- The code uses the current 20-character uppercase pairing alphabet.
+- The path must be `/`.
+- These are refused:
+  - whitespace and backslashes;
+  - user information;
+  - queries;
+  - additional fragment fields;
+  - encoded or grouped codes.
+
+### Results and errors
+
+- Malformed input throws `Invalid pairing link.`
+- Outside a native runtime it throws `Pairing link import requires a native shell.`
+- It returns no credential.
+
+### What happens after import
+
+- The UI claims the link using native delivery.
+- It displays the server, account and comparison string.
+- The recipient must choose **Sign in as …**.
+- The owner must approve the matching claim.
+- Only then can the credential replace the saved connection.
+- These discard the pending import and prevent stale credential installation:
+  - Cancel;
+  - a replacement import;
+  - a connection generation change.
+- An invalid replacement also discards the previous import.
+
+### Optional consumer adapters
 
 `mountApp` accepts two optional consumer adapters:
 
@@ -77,15 +150,26 @@ mountApp(root, {
 });
 ```
 
-`scanPairingLink` returns a link or `null` for cancellation. When supplied in a native shell,
-**Scan QR** appears on the connection card. The scanner adapter owns camera permission and scanner cancellation;
-results from an unmounted card or changed connection are discarded. Scanner errors produce fixed UI text.
+`scanPairingLink`:
 
-`openPairingLinkInApp` supplies **Open in app** on an HTTPS browser pairing landing before a browser claim.
-It runs only after a user action and receives the HTTPS fragment link from memory. It must use a registered
-OS handoff without server redirects or logging. The browser keeps its **Continue** path available.
-These actions are absent when their adapters are not supplied.
-Salon does not register schemes or bundle a camera plugin.
+- Returns a link, or `null` for cancellation.
+- When supplied in a native shell, **Scan QR** appears on the connection card.
+- The scanner adapter owns camera permission and scanner cancellation.
+- Results from an unmounted card or changed connection are discarded.
+- Scanner errors produce fixed UI text.
+
+`openPairingLinkInApp`:
+
+- Supplies **Open in app** on an HTTPS browser pairing landing, before a browser claim.
+- Runs only after a user action.
+- Receives the HTTPS fragment link from memory.
+- Must use a registered OS handoff without server redirects or logging.
+- The browser keeps its **Continue** path available.
+
+Both adapters:
+
+- These actions are absent when their adapters are not supplied.
+- Salon does not register schemes or bundle a camera plugin.
 
 ## Configure Android app association
 
@@ -101,145 +185,306 @@ createEdgeServer({
 });
 ```
 
-Package names and colon-separated SHA-256 signing fingerprints are validated at server creation.
-`GET` and `HEAD /.well-known/assetlinks.json` return the configured Android Digital Asset Links document
-as anonymous JSON without authentication, cookies or redirects. An absent or empty configuration returns 404.
-Other methods return 405. There are no default identities or signing fingerprints.
-Longer or suffixed association paths return 404 instead of the SPA document.
+Validation:
 
-Expose the document directly over HTTPS and configure the matching host in the consumer's Android manifest.
-[Android App Links documentation][android-app-links] describes OS verification requirements;
-serving this document alone does not prove that an installed app receives a link.
+- Package names are validated at server creation.
+- Colon-separated SHA-256 signing fingerprints are validated at server creation.
+- There are no default identities or signing fingerprints.
+
+Serving behavior:
+
+- `GET` and `HEAD /.well-known/assetlinks.json` return the configured Android Digital Asset Links document.
+- The document is anonymous JSON, served without authentication, cookies or redirects.
+- An absent or empty configuration returns 404.
+- Other methods return 405.
+- Longer or suffixed association paths return 404 instead of the SPA document.
+
+Deployment:
+
+- Expose the document directly over HTTPS.
+- Configure the matching host in the consumer's Android manifest.
+- [Android App Links documentation][android-app-links] describes OS verification requirements.
+- Serving this document alone does not prove that an installed app receives a link.
 
 [android-app-links]: https://developer.android.com/training/app-links/add-applinks
 
 ## Entropy, storage, expiry and throttling
 
-Codes contain 20 independently random base32 characters: 100 bits. Group them for manual entry and normalize
-only case/separators. Verifiers and device secrets contain 32 random bytes; public pairing/device identifiers
-are independently random and convey no authority. Comparison strings are visual checks; authorization uses
-the full challenge. Default pairing TTL is five minutes from creation, configurable to 60–600 seconds through
-`AGENT_CONSOLE_PAIRING_TTL_SECONDS`. Claim/approval/polling never extend it. Owner cancellation through
-`DELETE /api/auth/pairings/:id`, expiry or source invalidation blocks approval/exchange.
+### Entropy
 
-New tables use the existing state database and its in-memory behavior without a persistent path. Retain only
-SHA-256 code/device-secret hashes, challenge, principal/source references, timestamps and state. Bind current
-main-credential generation using an HMAC keyed by the presented pairing code or device secret; neither the
-key nor an offline verifier for the main token is stored. Recompute at approval/exchange/authentication.
-Conditional transactions enforce single use; retained state survives edge replacement.
+- Codes contain 20 independently random base32 characters: 100 bits.
+- Codes are grouped for manual entry.
+- Normalization covers only case/separators.
+- Verifiers and device secrets contain 32 random bytes.
+- Public pairing/device identifiers are independently random and convey no authority.
+- Comparison strings are visual checks.
+- Authorization uses the full challenge.
 
-Limit pairing operations to 60/minute per socket address and 120/minute per known owner, creation to 5/10 minutes
-per owner, and active requests to 3 per owner. Device-authenticated metadata operations use a separate
-120/minute budget per device; anonymous known-code attempts use a separate 120/minute owner budget.
-Neither can consume the main credential's management budget or prevent selective revocation. Count failures
-and polling.
+### Pairing expiry
 
-Bound bodies to 2 KiB, prune counters and expire requests. Cap address buckets at 10,000 without
-using that capacity for authenticated owner, device or creation counters. Upgrading the counter schema resets
-only transient rate counters; pairing requests and credentials are preserved.
+- Default pairing TTL is five minutes from creation.
+- It is configurable to 60–600 seconds through `AGENT_CONSOLE_PAIRING_TTL_SECONDS`.
+- Claim/approval/polling never extend it.
+- These block approval/exchange:
+  - owner cancellation through `DELETE /api/auth/pairings/:id`;
+  - expiry;
+  - source invalidation.
 
-Do not trust forwarded client addresses;
-reverse-proxy clients share that proxy's address budget. Address throttling returns a uniform 429 independent
-of code existence. Owner-budget refusal on anonymous routes uses the generic invalid-pairing response.
-Unknown, pending, expired, revoked, consumed and wrong-verifier exchanges share one failure status/body;
-owner operations use the same not-found response for missing and other-principal identifiers.
+### Storage
+
+- New tables use the existing state database.
+- Without a persistent path, they use its in-memory behavior.
+- Only these are retained:
+  - SHA-256 code/device-secret hashes;
+  - the challenge;
+  - principal/source references;
+  - timestamps and state.
+- Current main-credential generation is bound using an HMAC.
+  - The HMAC is keyed by the presented pairing code or device secret.
+  - Neither the key nor an offline verifier for the main token is stored.
+  - It is recomputed at approval/exchange/authentication.
+- Conditional transactions enforce single use.
+- Retained state survives edge replacement.
+
+### Rate limits
+
+| Scope | Limit |
+| --- | --- |
+| Pairing operations per socket address | 60/minute |
+| Pairing operations per known owner | 120/minute |
+| Creation per owner | 5/10 minutes |
+| Active requests per owner | 3 |
+| Device-authenticated metadata operations per device (separate budget) | 120/minute |
+| Anonymous known-code attempts per owner (separate budget) | 120/minute |
+
+- Neither separate budget can consume the main credential's management budget.
+- Neither can prevent selective revocation.
+- Failures and polling count.
+
+### Bounds and counters
+
+- Bodies are bounded to 2 KiB.
+- Counters are pruned and requests expire.
+- Address buckets are capped at 10,000.
+- That capacity is not used for authenticated owner, device or creation counters.
+- Upgrading the counter schema resets only transient rate counters.
+- Pairing requests and credentials are preserved.
+
+### Uniform failures
+
+- Forwarded client addresses are not trusted.
+- Reverse-proxy clients share that proxy's address budget.
+- Address throttling returns a uniform 429, independent of code existence.
+- Owner-budget refusal on anonymous routes uses the generic invalid-pairing response.
+- These exchanges share one failure status/body: unknown, pending, expired, revoked, consumed and wrong-verifier.
+- Owner operations use the same not-found response for missing and other-principal identifiers.
 
 ## Fixed device expiry and browser transport
 
-Device authorization expires 30 days after issue. Reads, activity, last-used updates and cookie refresh never
-change `expires_at`. Main-token browser sessions retain their existing fixed 12-hour lifetime. Browser device
-cookies authenticate directly against their own credential record, preserving its identity, generation,
-revocation and server-authoritative expiry; they are not translated into ordinary 12-hour main sessions.
+### Authorization expiry
 
-To allow a main session to Renew a different browser device, decouple transport-cookie retention from device
-authorization expiry. Set the device cookie's storage Max-Age to 90 days and refresh that storage retention on
-successful device HTTP authentication. This only retains the presented secret; it never renews its database
-authorization. The server still refuses an unrenewed credential at exactly its 30-day expiry, even with a retained
-cookie. Logout revokes the current browser device credential and clears its cookie.
+- Device authorization expires 30 days after issue.
+- Reads, activity, last-used updates and cookie refresh never change `expires_at`.
+- Main-token browser sessions keep their existing fixed 12-hour lifetime.
+- Browser device cookies authenticate directly against their own credential record.
+  - This preserves its identity, generation, revocation and server-authoritative expiry.
+  - They are not translated into ordinary 12-hour main sessions.
 
-Renewing a selected browser device updates its credential record, so its existing retained cookie immediately
-uses the new server expiry without needing a response on that other browser. Every authenticated use checks
-the record. No automatic Renew occurs. A browser that has cleared/expired its transport cookie must pair again;
-Renew cannot restore a missing client secret. Native local storage has the same missing-secret limitation.
-Acceptance distinguishes retained-cookie authentication from the server's fixed authorization deadline.
+### Cookie retention
+
+Transport-cookie retention is decoupled from device authorization expiry.
+This lets a main session Renew a different browser device.
+
+- The device cookie's storage Max-Age is 90 days.
+- Successful device HTTP authentication refreshes that storage retention.
+- This only retains the presented secret.
+- It never renews its database authorization.
+- The server still refuses an unrenewed credential at exactly its 30-day expiry, even with a retained cookie.
+- Logout revokes the current browser device credential and clears its cookie.
+
+### Renewing another browser
+
+- Renewing a selected browser device updates its credential record.
+- Its existing retained cookie immediately uses the new server expiry.
+- That other browser does not need to receive a response.
+- Every authenticated use checks the record.
+- No automatic Renew occurs.
+
+### Missing secrets
+
+- A browser that has cleared/expired its transport cookie must pair again.
+- Renew cannot restore a missing client secret.
+- Native local storage has the same missing-secret limitation.
+- Acceptance distinguishes retained-cookie authentication from the server's fixed authorization deadline.
 
 ## Explicit Renew, audit and metadata
 
-`POST /api/auth/devices/:id/renew` requires main authentication and the existing write/origin gate. In one
-transaction, conditionally update only an unrevoked device belonging to that principal with `expires_at > now`,
-setting expiry to the transaction's `now + 30 days`, and append its audit. Another principal, a missing/revoked
-target or an expired target is refused. A prior revoke/expiry cannot be resurrected; a later revoke remains final.
+### Renew
 
-Audit records contain acting principal, credential kind, target identifier, time and previous/new expiry;
-never bearer/cookie values or hashes. Return metadata only. Device credentials cannot call Renew, including
-through derived cookies/login or with an ambient main cookie.
+- `POST /api/auth/devices/:id/renew` requires main authentication and the existing write/origin gate.
+- In one transaction it:
+  - conditionally updates only an unrevoked device belonging to that principal with `expires_at > now`;
+  - sets expiry to the transaction's `now + 30 days`;
+  - appends its audit.
+- Refused targets: another principal's, missing/revoked, or expired.
+- A prior revoke/expiry cannot be resurrected.
+- A later revoke remains final.
+- Device credentials cannot call Renew.
+  This includes derived cookies/login and an ambient main cookie.
 
-`POST /api/auth/devices/:id/rename` uses the same main authentication and write/origin gate as Renew.
-Send a JSON object with a string `name`. The edge trims surrounding whitespace and accepts 1–64 Unicode
-code points. Control characters anywhere in the submitted name are invalid. The write updates only the
-selected row's name within the current principal and returns the stored name.
+### Audit
 
-Authenticated `GET /api/auth/devices` lists only that principal's device identifiers, display names, principal,
-created, last-used and `expires_at` timestamps, revocation state and current-device marker. Device credentials
-may read it. Successful authentication updates last-used without renewing expiry. No secrets/hashes appear.
-Document the metadata call for expiry reminders using a private curl authentication configuration:
+- Audit records contain:
+  - acting principal;
+  - credential kind;
+  - target identifier;
+  - time;
+  - previous/new expiry.
+- They never contain bearer/cookie values or hashes.
+- Responses return metadata only.
+
+### Rename
+
+- `POST /api/auth/devices/:id/rename` uses the same main authentication and write/origin gate as Renew.
+- Send a JSON object with a string `name`.
+- The edge trims surrounding whitespace.
+- It accepts 1–64 Unicode code points.
+- Control characters anywhere in the submitted name are invalid.
+- The write updates only the selected row's name within the current principal.
+- It returns the stored name.
+
+### List devices
+
+Authenticated `GET /api/auth/devices` lists only that principal's devices.
+For each device it returns:
+
+- device identifier and display name;
+- principal;
+- created, last-used and `expires_at` timestamps;
+- revocation state;
+- current-device marker.
+
+Behavior:
+
+- Device credentials may read it.
+- Successful authentication updates last-used without renewing expiry.
+- No secrets/hashes appear.
+
+Use this metadata call for expiry reminders, with a private curl authentication configuration:
 
 ```sh
 curl --config "$SALON_AUTH_CONFIG" "$SALON_ORIGIN/api/auth/devices"
 ```
 
-`DELETE /api/auth/devices/:id` keeps principal-scoped selective revocation. Main-token removal/rotation also
-invalidates device credentials and pending pairings. Carry device identity through cookies, attach tickets,
-downloads, SSE and WebSockets; reject stale tickets/writes and stop streamed output after revocation, closing
-idle streams within the existing 250 ms interval. Existing tester-only guards must be extended for devices.
+### Revocation
 
-Durable outbox intentions retain their issuing public device identifier alongside the existing main/machine
-generation binding, never the device secret. Refuse pending device work immediately on revocation and recheck
-device activity before dispatch, including after daemon observations and edge replacement. Expiry and
-revocation cannot transfer queued work to the main credential; other active devices and main intentions
-continue normally. Already dispatched or uncertain provider actions cannot be retracted.
+- `DELETE /api/auth/devices/:id` keeps principal-scoped selective revocation.
+- Main-token removal/rotation also invalidates device credentials and pending pairings.
+- Device identity is carried through cookies, attach tickets, downloads, SSE and WebSockets.
+- After revocation:
+  - stale tickets/writes are rejected;
+  - streamed output stops;
+  - idle streams close within the existing 250 ms interval.
+- The revocable-credential guards that cover managed tester credentials also cover device credentials.
 
-Recheck the captured credential immediately before protected writes after asynchronous work, including local
-settings, controller calls and ownership updates. Rejecting a response after a write cannot undo that write.
-Extension `readJsonBody` rechecks authorization before returning the body. Extension handlers that await other
-work must call `ctx.assertAuthorized()` immediately before a side effect; the check retains the exact credential.
+### Queued work
+
+- Durable outbox intentions retain their issuing public device identifier.
+  - This sits alongside the existing main/machine generation binding.
+  - The device secret is never retained.
+- Pending device work is refused immediately on revocation.
+- Device activity is rechecked before dispatch.
+  This includes after daemon observations and edge replacement.
+- Expiry and revocation cannot transfer queued work to the main credential.
+- Other active devices and main intentions continue normally.
+- Already dispatched or uncertain provider actions cannot be retracted.
+
+### Rechecks before writes
+
+- The captured credential is rechecked immediately before protected writes after asynchronous work.
+  This includes local settings, controller calls and ownership updates.
+- Rejecting a response after a write cannot undo that write.
+- Extension `readJsonBody` rechecks authorization before returning the body.
+- Extension handlers that await other work must call `ctx.assertAuthorized()` immediately before a side effect.
+- The check retains the exact credential.
 
 ## Origin checks, secrecy and threats
 
-Authenticated writes retain the existing CSRF checks. Browser claim/exchange use JSON POST and strict
-same-origin checks. Only anonymous POST claim/exchange also accept the existing native app-shell Origin
-class: a `tauri:` scheme or HTTP(S) `tauri.localhost`. This branch requires `delivery: "native"` and refuses
-any Cookie or Authorization header, including an empty one. Foreign web origins remain refused. Native
-exchange returns the credential in JSON and never sets a cookie; enrollment, approval, login, logout and
-Renew keep their existing boundaries.
+### Origin checks
 
-A browser page cannot choose an app-shell Origin. Non-browser clients already can omit Origin, so accepting
-this class grants them no new authority. The one-time code, verifier, immutable claim and both confirmations
-remain required; an app-shell Origin never proves a principal. Native pairing uses a separate HTTPS transport
-without the saved bearer, with redirects disabled and fixed errors.
+- Authenticated writes keep the existing CSRF checks.
+- Browser claim/exchange use JSON POST and strict same-origin checks.
+- Only anonymous POST claim/exchange also accept the existing native app-shell Origin class:
+  - a `tauri:` scheme;
+  - HTTP(S) `tauri.localhost`.
+- This branch requires `delivery: "native"`.
+- It refuses any Cookie or Authorization header, including an empty one.
+- Foreign web origins remain refused.
+- Native exchange returns the credential in JSON and never sets a cookie.
+- Enrollment, approval, login, logout and Renew keep their existing boundaries.
 
-Native pairing saves the returned device credential
-through the existing native token store only after local account consent and a matching connection generation.
-Changing connection settings or cancelling prevents a stale response from installing credentials. Codes and
-verifiers remain in memory. Clients reject insecure destinations and redirect-based downgrade; actual packaged
-transport acceptance is separate from browser and mocked native transport tests.
+### Why the app-shell Origin grants no authority
 
-The edge independently requires secure transport on all pairing routes. A TLS socket qualifies directly.
-For TLS termination, configure `AGENT_CONSOLE_PAIRING_TRUSTED_PROXY_PEERS` with comma-separated exact IP
-literals for the immediate proxies. Only a matching socket peer with exactly `X-Forwarded-Proto: https`
-qualifies. The default list is empty; names, ranges and empty entries are rejected. The trusted proxy must
-overwrite that header from its actual TLS connection and prevent clients from bypassing TLS termination.
+- A browser page cannot choose an app-shell Origin.
+- Non-browser clients already can omit Origin, so accepting this class grants them no new authority.
+- These remain required: the one-time code, verifier, immutable claim and both confirmations.
+- An app-shell Origin never proves a principal.
+- Native pairing uses a separate HTTPS transport:
+  - without the saved bearer;
+  - with redirects disabled;
+  - with fixed errors.
 
-Other forwarding headers, body fields and Origin never prove secure transport. Refuse plaintext before
-creating a code, binding a claim or delivering a credential; refusal does not consume an approved request.
-For local HTTP development, the existing `AGENT_CONSOLE_INSECURE_COOKIE=1` opt-in requires loopback socket
-endpoints and a loopback request host. It does not authorize plaintext production pairing.
+### Native credential installation
 
-Keep codes/verifiers/credentials out of paths, queries, redirects, errors, analytics and persistent debug state.
-Use no-store responses and no-referrer on the landing document. Only intended QR/link display, one-time code
-creation, native exchange and cookie delivery expose their required secrets. Status/list/errors never do.
-Sanitize pairing parse/database errors before the general exception logger. Fragment cleanup cannot erase
-copied links or browser/OS records created before application execution; short TTL and both confirmations matter.
+- Native pairing saves the returned device credential through the existing native token store.
+- It does so only after local account consent and a matching connection generation.
+- Changing connection settings or cancelling prevents a stale response from installing credentials.
+- Codes and verifiers remain in memory.
+- Clients reject insecure destinations and redirect-based downgrade.
+- Actual packaged transport acceptance is separate from browser and mocked native transport tests.
+
+### Secure transport
+
+- The edge independently requires secure transport on all pairing routes.
+- A TLS socket qualifies directly.
+- For TLS termination, configure `AGENT_CONSOLE_PAIRING_TRUSTED_PROXY_PEERS`.
+  - Values are comma-separated exact IP literals for the immediate proxies.
+  - Only a matching socket peer with exactly `X-Forwarded-Proto: https` qualifies.
+  - The default list is empty.
+  - Names, ranges and empty entries are rejected.
+- The trusted proxy must overwrite that header from its actual TLS connection.
+- It must prevent clients from bypassing TLS termination.
+- Other forwarding headers, body fields and Origin never prove secure transport.
+- Plaintext is refused before creating a code, binding a claim or delivering a credential.
+- Refusal does not consume an approved request.
+
+Local HTTP development:
+
+- The existing `AGENT_CONSOLE_INSECURE_COOKIE=1` opt-in requires loopback socket endpoints.
+- It also requires a loopback request host.
+- It does not authorize plaintext production pairing.
+
+### Secrecy
+
+- Keep codes/verifiers/credentials out of:
+  - paths and queries;
+  - redirects;
+  - errors;
+  - analytics;
+  - persistent debug state.
+- Use no-store responses.
+- Use no-referrer on the landing document.
+- Only these expose their required secrets:
+  - intended QR/link display;
+  - one-time code creation;
+  - native exchange;
+  - cookie delivery.
+- Status/list/errors never do.
+- Pairing parse/database errors are sanitized before the general exception logger.
+- Fragment cleanup cannot erase copied links or browser/OS records created before application execution.
+  Short TTL and both confirmations matter for that reason.
+
+### Threats
 
 | Threat | Mitigation and limit |
 | --- | --- |
@@ -249,35 +494,12 @@ copied links or browser/OS records created before application execution; short T
 | Brute force | 100-bit code, bounded TTL, address/owner limits and uniform failures. |
 | Stolen device | Independent revocation, 30-day server expiry and stream/ticket invalidation. Devices cannot enroll or Renew; prior actions/copied data cannot be undone. |
 
-Compromised clients, same-origin scripts and compromised TLS termination are outside the protocol's protection.
+Outside the protocol's protection:
+
+- compromised clients;
+- same-origin scripts;
+- compromised TLS termination.
+
 No constant-time network response guarantee is claimed.
 
-## Acceptance coverage
-
-The HTTP acceptance suite covers: code expiry, approval, wrong principal/verifier,
-immutable claim, cancellation, concurrent single use, source/main-generation changes, rates and failure-oracle
-behavior. Test both recipient confirmations, unsolicited remotely approved links, cancel/reset and no pre-consent
-cookie/native installation. Device bearer/cookie/login and device-bearer-plus-main-cookie must fail enrollment,
-pairing cancellation and Renew; main authentication must succeed under the existing origin gate.
-
-Test exact 30-day authorization expiry with a retained browser cookie, unchanged expiry under reads/cookie
-refresh/activity, explicit main-authorized Renew to now + 30 days and selected-browser authentication beyond
-its original authorization deadline. Refuse wrong-principal/revoked/expired renewal. Exercise transactional
-renew/audit and revoke ordering; metadata/audit must omit secrets/hashes. Test bearer/cookie/ticket/stream
-revocation, original token behavior and unchanged no-auth/tester restrictions.
-
-Check synthetic secret sentinels against SQLite rows, logs/debug events, malformed-body errors, listing,
-unrelated responses and retained URLs, allowing only intended delivery surfaces. Client acceptance also covers
-synthetic sender, recipient and device-list UI at widths 390 and 1280.
-The project gate checks the edge contract; real native transport acceptance remains a separate check.
-
-## Evidence
-
-Source inspected at `1934334e0aa1a5a8aaf5aa0a679bd26fd1029b59`: edge auth/server/config/csrf/accessStore,
-testCredentials/http, UI runtime/api/Login/Settings/debugLog and existing authentication tests.
-The owner requirements are recorded in [#504](https://github.com/sympoies/salon/issues/504).
-The design follows the device-confirmation/phishing considerations in
-[RFC 8628](https://www.rfc-editor.org/rfc/rfc8628.html#section-5) and secret exclusion in
-[OWASP logging guidance](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html#data-to-exclude).
-It is a Salon pairing protocol, not an OAuth interoperability implementation.
-The implementation and its validation results are recorded with the corresponding change.
+Acceptance coverage and design evidence are in [Device sign-in testing](testing/device-sign-in.md).
