@@ -45,3 +45,10 @@ test("a button is available only when its check passes", () => {
   assert.equal(messageButtonDef("read-aloud").available({ speechAvailable: true }), true);
   assert.equal(messageButtonDef("copy").available({ speechAvailable: false }), true);
 });
+
+test("plain text keeps the text of inline code and links with parentheses", () => {
+  assert.equal(markdownToPlainText("Use `__init__` and `src/**/*.ts` with **care**."), "Use __init__ and src/**/*.ts with care.");
+  assert.equal(markdownToPlainText("See [the page](https://example.com/a_(b)) now."), "See the page now.");
+  assert.equal(markdownToPlainText("Say `[a](b)` and `x`"), "Say [a](b) and x");
+  assert.equal(markdownToPlainText("Run `__init__`.", "speech"), "Run __init__.");
+});
