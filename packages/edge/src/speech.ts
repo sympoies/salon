@@ -204,6 +204,32 @@ const SYNTHESIS_ERRORS = {
   "speech-provider-unavailable": [503, "speech service unavailable"],
 } as const;
 
+export interface SpeechSynthesisLogEntry {
+  readonly provider: string;
+  readonly status: number;
+  readonly code: string | null;
+  readonly textLength: number | null;
+  readonly audioSeconds: number | null;
+  readonly latencyMs: number;
+}
+
+/** One line per synthesis request. It carries sizes and timings only, never the text or the audio. */
+export function logSpeechSynthesis(entry: SpeechSynthesisLogEntry): void {
+  console.info(JSON.stringify({
+    event: "speech-synthesis",
+    provider: entry.provider,
+    status: entry.status,
+    code: entry.code,
+    text_length: entry.textLength,
+    audio_seconds: entry.audioSeconds,
+    latency_ms: Math.round(entry.latencyMs),
+  }));
+}
+
+/** Seconds of 8 kHz mono PCM in a synthesis response. */
+export const synthesisAudioSeconds = (audio: Buffer) =>
+  audio.length / (SYNTHESIS_SAMPLE_RATE * SYNTHESIS_CHANNELS * SYNTHESIS_BYTES_PER_SAMPLE);
+
 export class SpeechSynthesisError extends SpeechRequestError {
   readonly code: keyof typeof SYNTHESIS_ERRORS;
   constructor(code: keyof typeof SYNTHESIS_ERRORS) {

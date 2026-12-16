@@ -73,10 +73,16 @@ Session cards show a preview line:
 
 ## Listen to a reply
 
-- Select **Read aloud** on an assistant reply to send its text to a speech service.
-- Select **Stop** to cancel loading or playback.
+- Turn on the **Read aloud** button in Settings, then select it on an assistant reply.
+  Salon speaks the reply as plain text: Markdown marks are removed and a code block is
+  replaced by a short spoken note.
+- Salon sends the reply in sentence-sized pieces. It plays the first piece as soon as it is
+  ready and fetches the next one while it plays.
+- Select **Stop** to cancel loading or playback. Pieces that were not played are not requested.
 - Starting another reply stops the first.
-- Salon refuses replies over the service's text limit before sending them.
+- Audio is kept on this device for 24 hours, so playing a reply again does not call the speech
+  service. The Salon edge does not store audio.
+- A failure shows its reason, for example that the speech service is unavailable.
 
 ### Which service is used
 
