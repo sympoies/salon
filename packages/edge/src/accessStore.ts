@@ -339,6 +339,16 @@ export class AccessStore {
         move_id TEXT NOT NULL REFERENCES resume_move_receipt(move_id),
         PRIMARY KEY (origin_machine, caller_id, caller_incarnation, operation_id)
       ) STRICT;
+      -- A send-only principal's access to one session, bound to the owner at grant time.
+      -- It never transfers or shares ownership; the edge rechecks the owner on every use.
+      CREATE TABLE IF NOT EXISTS send_grant (
+        principal_id TEXT NOT NULL,
+        machine TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        owner_principal_id TEXT NOT NULL,
+        granted_at TEXT NOT NULL,
+        PRIMARY KEY (principal_id, machine, session_id)
+      ) STRICT;
       -- Retired per-principal header account choice.
       DROP TABLE IF EXISTS principal_claude_display;
     `);
@@ -432,6 +442,49 @@ export class AccessStore {
         this.#db.exec("RELEASE ownership_revoke_check");
       }
     }
+  }
+
+  /** Grants a sender one session and returns the current owner the grant is bound to. */
+  addSendGrant(principalId: string, machine: string, sessionId: string): string {
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      const owner = this.sessionGrant(machine, sessionId)?.principalId;
+      if (owner === undefined || owner === "root") throw new Error("session has no eligible owner");
+      this.#db.prepare(`
+        INSERT INTO send_grant (principal_id, machine, session_id, owner_principal_id, granted_at) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT (principal_id, machine, session_id) DO UPDATE SET
+          owner_principal_id = excluded.owner_principal_id, granted_at = excluded.granted_at
+      `).run(principalId, machine, sessionId, owner, new Date().toISOString());
+      this.#db.exec("COMMIT");
+      return owner;
+    } catch (error) {
+      this.#db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  removeSendGrant(principalId: string, machine: string, sessionId: string): boolean {
+    return this.#db.prepare("DELETE FROM send_grant WHERE principal_id = ? AND machine = ? AND session_id = ?")
+      .run(principalId, machine, sessionId).changes === 1;
+  }
+
+  removeSendGrants(principalId: string): number {
+    return Number(this.#db.prepare("DELETE FROM send_grant WHERE principal_id = ?").run(principalId).changes);
+  }
+
+  /** The owner a send grant is bound to, or undefined when the session is not granted. */
+  sendGrantOwner(principalId: string, machine: string, sessionId: string): string | undefined {
+    const row = this.#db.prepare(`
+      SELECT owner_principal_id FROM send_grant WHERE principal_id = ? AND machine = ? AND session_id = ?
+    `).get(principalId, machine, sessionId) as { owner_principal_id: string } | undefined;
+    return row?.owner_principal_id;
+  }
+
+  sendGrants(principalId?: string): Array<{ principal_id: string; machine: string; session_id: string; owner_principal_id: string; granted_at: string }> {
+    return this.#db.prepare(`
+      SELECT principal_id, machine, session_id, owner_principal_id, granted_at FROM send_grant
+      WHERE (? IS NULL OR principal_id = ?) ORDER BY principal_id, machine, session_id
+    `).all(principalId ?? null, principalId ?? null) as ReturnType<AccessStore["sendGrants"]>;
   }
 
   sessionGrantsForPrincipal(principalId: string, machine: string): Array<{ sessionId: string; incarnation: string }> {

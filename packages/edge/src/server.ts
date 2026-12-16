@@ -27,7 +27,7 @@ import { randomUUID } from "node:crypto";
 import type { Duplex } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import type { EdgeConfig, MachineConfig, PrincipalConfig, PrincipalPermission, SpeechProviderConfig } from "./config.ts";
-import { PRINCIPAL_PERMISSIONS, isRootPrincipal, principalCanAccessMachine, principalCanReadMachine, principalCanUseTerminal, principalHasGlobalRead, selectMachines } from "./config.ts";
+import { PRINCIPAL_PERMISSIONS, isRootPrincipal, isSendOnlyPrincipal, principalCanAccessMachine, principalCanReadMachine, principalCanUseTerminal, principalHasGlobalRead, selectMachines } from "./config.ts";
 import {
   SESSION_COOKIE,
   SessionStore,
@@ -176,6 +176,9 @@ function maintenanceRequestUnderV1(
 }
 
 const ORDINARY_REQUEST_TIMEOUT_MS = 5 * 60 * 1000;
+// The whole core API of a send-only principal: send into a granted session, read the status of
+// its own queued item for acknowledgement and retry, and transcribe push-to-talk audio.
+const SEND_ONLY_ROUTES = new Set(["POST attachments", "PUT outbox-item", "GET outbox-item", "POST speech-transcription"]);
 // The lookup after a thrown create fits inside the callers' margins past the
 // create budget: the browser's 10 s and the agent-session CLI's 120 s total.
 const FAILED_CREATE_LOOKUP_MS = 5_000;
@@ -488,18 +491,31 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
   };
   const actsForAnotherOwner = (principal: PrincipalConfig, machine: string, sessionId: string) =>
     isRootPrincipal(principal) || actingOwnerOf(principal, machine, sessionId) !== principal.id;
+  // A send-only principal reaches a session only through its owner-local send grant. The grant
+  // names the owner recorded when it was given; that owner must still own the session (and the
+  // incarnation, when given) and be a configured ordinary principal on an active machine. It
+  // never goes through actingOwnerOf, so no read, listing or ownership check widens.
+  const sendGrantOwner = (principal: PrincipalConfig, machine: string, sessionId: string, incarnation?: string) => {
+    const ownerId = accessStore?.sendGrantOwner(principal.id, machine, sessionId);
+    const owner = ownerId === undefined ? undefined : principalById(ownerId);
+    return owner && !isRootPrincipal(owner) && !owner.managedCredential && byName.get(machine)?.active !== false
+      && principalCanAccessMachine(principal, machine) && principalCanAccessMachine(owner, machine)
+      && accessStore?.ownsSession(owner.id, machine, sessionId, incarnation) ? owner : undefined;
+  };
   const principalMayUseSession = (principal: PrincipalConfig, machine: string, sessionId: string, incarnation?: string) => {
+    if (isSendOnlyPrincipal(principal)) return sendGrantOwner(principal, machine, sessionId, incarnation) !== undefined;
     const owner = actingOwnerOf(principal, machine, sessionId);
     return owner !== undefined && Boolean(accessStore?.ownsSession(owner, machine, sessionId, incarnation));
   };
   // Machine access permits a read-only observation after an ownership change.
-  // Dispatch and admission still require ownership of the exact incarnation.
+  // Dispatch and admission still require ownership of the exact incarnation, or for a
+  // send-only principal a current send grant on it. Managed testers never send.
   const outboxAccess = (target: OutboxTarget, purpose: "observe" | "dispatch") => {
     const principal = config.openAccess ? (target.principalId === openPrincipal.id ? openPrincipal : undefined)
       : config.multiUser ? principalById(target.principalId)
       : target.principalId === legacyPrincipal.id ? legacyPrincipal : undefined;
     const machine = byName.get(target.machine);
-    if (!principal || principal.managedCredential || !machine || machine.active === false
+    if (!principal || (principal.managedCredential && !isSendOnlyPrincipal(principal)) || !machine || machine.active === false
       || !principalCanAccessMachine(principal, target.machine)
       || machinePreferences?.disabled(principal.id).has(target.machine)
       || (purpose === "dispatch" && config.multiUser && !isRootPrincipal(principal)
@@ -1010,7 +1026,8 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       const body = (await readJsonBody(req).catch(() => undefined)) as { token?: unknown } | undefined;
       const token = typeof body?.token === "string" ? body.token : "";
       const principal = principalForToken(token);
-      if (!principal) {
+      // A send-only credential is bearer-only and never receives a cookie.
+      if (!principal || isSendOnlyPrincipal(principal)) {
         sendJson(res, 401, { ok: false, error: { message: "invalid token" } });
         return;
       }
@@ -1286,9 +1303,9 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       return;
     }
 
-    // Managed testers have no ordinary-principal base powers. This allowlist
-    // fails closed for new routes, including GET endpoints for shells/settings.
-    if (_principal.managedCredential && (method !== "GET" || ![
+    // Managed testers and senders have no ordinary-principal base powers. These
+    // allowlists fail closed for new routes, including GET endpoints for shells/settings.
+    if (isSendOnlyPrincipal(_principal) ? !SEND_ONLY_ROUTES.has(`${method} ${route.id}`) : _principal.managedCredential && (method !== "GET" || ![
       "machines", "sessions", "board", "history-sessions", "history-messages", "history-image", "remote-image",
       "resource-events", "activity-events", "glance", "buffer", "saved-drafts", "saved-draft",
     ].includes(route.id))) {
@@ -1313,13 +1330,23 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     if (config.multiUser && route.params.machine && route.params.id && !isHistoryItem) {
       const machine = routeParam(route, "machine");
       const sessionId = routeParam(route, "id");
-      if (isRootPrincipal(_principal)) {
-        rootSessionIncarnation = await currentSessionIncarnation(_principal, machine, sessionId, requestId);
-      }
-      if (isRootPrincipal(_principal) ? !rootSessionIncarnation
-        : !await ownsCurrentSession(_principal, machine, sessionId, requestId)) {
-        sendJson(res, 404, { ok: false, error: { message: "session not found" } });
-        return;
+      if (isSendOnlyPrincipal(_principal)) {
+        // An ungranted session answers 403: the grant, not the session's existence, is missing.
+        // The live check runs as the grant's owner, so the sender gains no listing of its own.
+        const owner = sendGrantOwner(_principal, machine, sessionId);
+        if (!owner || !await ownsCurrentSession(owner, machine, sessionId, requestId)) {
+          sendJson(res, 403, { ok: false, error: { message: "forbidden" } });
+          return;
+        }
+      } else {
+        if (isRootPrincipal(_principal)) {
+          rootSessionIncarnation = await currentSessionIncarnation(_principal, machine, sessionId, requestId);
+        }
+        if (isRootPrincipal(_principal) ? !rootSessionIncarnation
+          : !await ownsCurrentSession(_principal, machine, sessionId, requestId)) {
+          sendJson(res, 404, { ok: false, error: { message: "session not found" } });
+          return;
+        }
       }
     }
     if (config.multiUser && isHistoryItem) {

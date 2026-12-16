@@ -100,8 +100,13 @@ export interface PrincipalConfig {
   readonly boardServiceGrants?: readonly BoardServiceGrant[];
   readonly id: string;
   readonly token: string;
-  /** A read-only tester credential issued/revoked through the owner-local SQLite tool. */
+  /** A credential issued/revoked through the owner-local SQLite tool: a read-only tester, or a sender. */
   readonly managedCredential?: boolean;
+  /**
+   * A managed sender: it may only upload attachments, queue messages and read their status on
+   * sessions the owner tool granted, and transcribe speech. Every other route is refused.
+   */
+  readonly sendOnly?: true;
   /**
    * Read-only global view: lists sessions and reads history and the board on
    * every machine, like root. Grants no write, control or terminal power.
@@ -116,6 +121,10 @@ export interface PrincipalConfig {
   readonly defaultVisibleMachines?: readonly string[];
   /** Machine preselected by New session; must also be visible by default or primary. */
   readonly defaultCreateMachine?: string;
+}
+
+export function isSendOnlyPrincipal(principal: PrincipalConfig): boolean {
+  return principal.sendOnly === true;
 }
 
 // Root is a distinct credential identity, never an elevation of an ordinary
@@ -292,12 +301,14 @@ export function parseCrossOwnerSessionAccess(
   try { entries = JSON.parse(raw); } catch { return invalid(); }
   if (!Array.isArray(entries)) return invalid();
   const owners = new Set(principals.map(p => p.id));
+  // A send grant is the only session access a sender has; no rule can widen it or act for it.
+  const senders = new Set(principals.filter(isSendOnlyPrincipal).map(p => p.id));
   const pairs = new Set<string>();
   return entries.map(entry => {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) return invalid();
     const v = entry as Record<string, unknown>;
     if (Object.keys(v).some(key => !["owner", "viewer", "services"].includes(key)) || typeof v.owner !== "string" || typeof v.viewer !== "string"
-      || !owners.has(v.owner) || !owners.has(v.viewer) || v.owner === v.viewer || !Array.isArray(v.services) || !v.services.length) return invalid();
+      || !owners.has(v.owner) || !owners.has(v.viewer) || v.owner === v.viewer || senders.has(v.owner) || senders.has(v.viewer) || !Array.isArray(v.services) || !v.services.length) return invalid();
     const pair = JSON.stringify([v.owner, v.viewer]);
     if (pairs.has(pair)) return invalid();
     pairs.add(pair);
@@ -510,6 +521,8 @@ export function parseSpeechProviders(raw: string | undefined, machines: readonly
 }
 
 const SAFE_PRINCIPAL_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const TESTER_ID = /^tester-[a-z0-9][a-z0-9._-]{0,56}$/;
+const SENDER_ID = /^sender-[a-z0-9][a-z0-9._-]{0,56}$/;
 const PRINCIPAL_PERMISSION_SET = new Set<string>(PRINCIPAL_PERMISSIONS);
 
 export function parsePrincipals(
@@ -536,7 +549,7 @@ export function parsePrincipals(
       throw new Error(`AGENT_CONSOLE_PRINCIPALS[${index}] must be an object`);
     }
     const value = entry as Record<string, unknown>;
-    const allowedKeys = ["id", "token", "managedCredential", "machines", "dispatchMachines", "permissions", "defaultVisibleMachines", "defaultCreateMachine", "boardServiceGrants", "globalRead"];
+    const allowedKeys = ["id", "token", "managedCredential", "sendOnly", "machines", "dispatchMachines", "permissions", "defaultVisibleMachines", "defaultCreateMachine", "boardServiceGrants", "globalRead"];
     if (Object.keys(value).some(key => !allowedKeys.includes(key))) {
       throw new Error(`AGENT_CONSOLE_PRINCIPALS[${index}] contains unknown fields`);
     }
@@ -547,6 +560,12 @@ export function parsePrincipals(
       throw new Error("managedCredential must be boolean");
     }
     const managed = value.managedCredential === true;
+    if (value.sendOnly !== undefined && value.sendOnly !== true) throw new Error("sendOnly must be true when present");
+    const sendOnly = value.sendOnly === true;
+    if (sendOnly && (!managed || value.globalRead !== undefined
+      || !Array.isArray(value.machines) || value.machines.length === 0)) {
+      throw new Error("send-only principals must be managed credentials with machines and no globalRead");
+    }
     if (value.globalRead !== undefined && typeof value.globalRead !== "boolean") {
       throw new Error(`AGENT_CONSOLE_PRINCIPALS[${index}].globalRead must be boolean`);
     }
@@ -566,9 +585,10 @@ export function parsePrincipals(
           || !(grant.machines as string[]).every(name => configuredMachines.has(name))) throw new Error("invalid boardServiceGrants");
       }
     }
-    if (managed && (!/^tester-[a-z0-9][a-z0-9._-]{0,56}$/.test(value.id) || value.token !== undefined)) {
-      throw new Error("managed credentials require a tester- principal and no configured token");
+    if (managed && (!(sendOnly ? SENDER_ID : TESTER_ID).test(value.id) || value.token !== undefined)) {
+      throw new Error("managed credentials require a tester- or, when send-only, a sender- principal and no configured token");
     }
+    if (!sendOnly && value.id.startsWith("sender-")) throw new Error("sender- principals must be send-only");
     if (!managed && !isNonEmptyString(value.token)) {
       throw new Error(`AGENT_CONSOLE_PRINCIPALS[${index}].token must be non-empty`);
     }
@@ -595,7 +615,7 @@ export function parsePrincipals(
     const allowedMachines = [...new Set(value.machines)];
     const permissions = [...new Set(value.permissions)];
     if (managed && permissions.length !== 0) {
-      throw new Error("managed tester principals are read-only and require empty permissions");
+      throw new Error("managed tester and sender principals are read-only and require empty permissions");
     }
     if (allowedMachines.length !== value.machines.length) {
       throw new Error(`AGENT_CONSOLE_PRINCIPALS[${index}].machines contains duplicates`);
@@ -644,6 +664,7 @@ export function parsePrincipals(
       token,
       ...(value.boardServiceGrants === undefined ? {} : { boardServiceGrants: value.boardServiceGrants as BoardServiceGrant[] }),
       ...(managed ? { managedCredential: true } : {}),
+      ...(sendOnly ? { sendOnly: true as const } : {}),
       ...(value.globalRead === true ? { globalRead: true as const } : {}),
       machines: allowedMachines,
       ...(dispatchMachines === undefined ? {} : { dispatchMachines }),

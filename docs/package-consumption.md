@@ -60,7 +60,8 @@ Keep it out of URLs, logs, diagnostics and error messages.
 
 The installed edge package exposes three owner-local commands:
 
-- `agent-console-test-credential` creates, revokes and audits test credentials.
+- `agent-console-test-credential` creates, revokes and audits tester and sender credentials,
+  and grants or removes a sender's session access.
 - `agent-console-machine-preferences` enables or disables a machine preference.
 - `agent-console-outbox-lifecycle` performs the guarded one-row repair of a legacy
   outbox lifecycle fence. See [Outbox lifecycle recovery](outbox-lifecycle-recovery.md).

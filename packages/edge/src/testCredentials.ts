@@ -3,8 +3,9 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-const TESTER_ID = /^tester-[a-z0-9][a-z0-9._-]{0,56}$/;
-export function validTesterId(id: string): boolean { return TESTER_ID.test(id); }
+// Read-only testers and send-only senders share the owner-local credential lifecycle.
+const MANAGED_ID = /^(tester|sender)-[a-z0-9][a-z0-9._-]{0,56}$/;
+export function validManagedId(id: string): boolean { return MANAGED_ID.test(id); }
 export function testCredentialHash(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
@@ -36,10 +37,10 @@ export class TestCredentialStore {
   close(): void { this.#db.close(); }
 
   issue(id: string, deliver: (token: string) => void): void {
-    if (!validTesterId(id)) throw new Error("invalid tester principal");
+    if (!validManagedId(id)) throw new Error("invalid managed principal");
     this.#db.exec("BEGIN IMMEDIATE");
     try {
-      if (this.fingerprint(id)) throw new Error("tester credential already active");
+      if (this.fingerprint(id)) throw new Error("managed credential already active");
       const token = `ac_test_${randomBytes(32).toString("base64url")}`;
       this.#db.prepare(`INSERT INTO test_credentials VALUES (?, ?, ?, NULL)
         ON CONFLICT(principal_id) DO UPDATE SET token_hash=excluded.token_hash,
@@ -70,8 +71,14 @@ export class TestCredentialStore {
 
   signIn(id: string): void { this.#audit(id, "sign-in"); }
 
+  /** Records an owner-local send grant change; the grant itself lives in the access store. */
+  recordGrantChange(id: string, action: "grant" | "ungrant"): void {
+    if (!validManagedId(id)) throw new Error("invalid managed principal");
+    this.#audit(id, action);
+  }
+
   revoke(id: string): boolean {
-    if (!validTesterId(id)) throw new Error("invalid tester principal");
+    if (!validManagedId(id)) throw new Error("invalid managed principal");
     this.#db.exec("BEGIN IMMEDIATE");
     try {
       const result = this.#db.prepare("UPDATE test_credentials SET revoked_at=? WHERE principal_id=? AND revoked_at IS NULL")
@@ -92,12 +99,12 @@ export class TestCredentialStore {
   }
 
   audit(id?: string): Array<{ id: number; principal_id: string; action: string; occurred_at: string; actor: string }> {
-    if (id !== undefined && !validTesterId(id)) throw new Error("invalid tester principal");
+    if (id !== undefined && !validManagedId(id)) throw new Error("invalid managed principal");
     return this.#db.prepare(`SELECT id, principal_id, action, occurred_at, actor FROM test_credential_audit
       WHERE (? IS NULL OR principal_id=?) ORDER BY id`).all(id ?? null, id ?? null) as ReturnType<TestCredentialStore["audit"]>;
   }
 
-  #audit(id: string, action: "create" | "revoke" | "sign-in"): void {
+  #audit(id: string, action: "create" | "revoke" | "sign-in" | "grant" | "ungrant"): void {
     this.#db.prepare("INSERT INTO test_credential_audit(principal_id, action, occurred_at, actor) VALUES (?, ?, ?, ?)")
       .run(id, action, new Date().toISOString(), action === "sign-in" ? `principal:${id}` : `owner-local:${process.getuid?.() ?? "unknown"}`);
   }
