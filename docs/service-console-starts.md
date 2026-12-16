@@ -167,7 +167,8 @@ view. Inactive machines are excluded.
 `truncated` reports whether the record limit was reached. Separately,
 `grant_complete` is true only when the grant covers all
 configured non-root owners and active machines, independent of query filters and
-availability. `excluded_owner_count` counts omitted owners without naming them;
+availability. Managed read-only credentials own no sessions and are not owners.
+`excluded_owner_count` counts omitted owners without naming them;
 it can be zero when only a machine is omitted. A complete grant does not mean
 that the response is untruncated or every machine is available.
 

@@ -103,6 +103,7 @@ async function fixture(options: {
   serviceOwners?: string[];
   serviceMachines?: string[];
   rootPrincipal?: boolean;
+  managedPrincipal?: boolean;
   inactiveMachine?: string;
   secondRelay?: boolean;
   consoleAdmission?: boolean;
@@ -158,6 +159,7 @@ async function fixture(options: {
       { id: "tess", token: "browser-tess", machines: ["host-a", "host-b"], permissions: ["debug"], ...(options.serviceGrant ? { boardServiceGrants: [{ service_id: "reader", service_generation: "1", source_machines: ["host-a"], owners: options.serviceOwners ?? ["tess", "dana"], machines: options.serviceMachines ?? ["host-a", "host-b"] }] } : {}) },
       { id: "dana", token: "browser-dana", machines: ["host-b"], permissions: [] },
       ...(options.rootPrincipal ? [{ id: "root", token: "root-token", machines: [], permissions: [] }] : []),
+      ...(options.managedPrincipal ? [{ id: "tester-reader", token: "", managedCredential: true, machines: ["host-a"], permissions: [] }] : []),
     ],
     machines: [
       { name: "host-b", url: "http://127.0.0.1:9", token: "b-operator", ...(options.inactiveMachine === "host-b" ? { active: false } : {}) },
@@ -667,6 +669,24 @@ test("service board completeness does not count the root principal as an exclude
   }
 });
 
+
+test("service board completeness does not count a managed read-only principal as an excluded owner", async () => {
+  // A managed credential has no token and no permissions, so it owns nothing;
+  // an omitted ordinary owner still makes the grant incomplete beside it.
+  for (const [owners, complete, excluded] of [
+    [["tess", "dana"], true, 0],
+    [["tess"], false, 1],
+  ] as const) {
+    const f = await fixture({ serviceGrant: true, serviceOwners: [...owners], managedPrincipal: true });
+    try {
+      const response = await fetch(`${f.base}/api/coordination/board/service/v1?source_service_id=reader&source_service_generation=1`, { headers: { authorization: "Bearer host-a-relay-token" } });
+      const body = await response.json() as View;
+      assert.equal(response.status, 200);
+      assert.equal(body.grant_complete, complete, `owners=${owners.join(",")}`);
+      assert.equal(body.excluded_owner_count, excluded, `owners=${owners.join(",")}`);
+    } finally { await f.cleanup(); }
+  }
+});
 
 test("service board refuses out-of-scope selectors and filters records by owner", async () => {
   const f = await fixture({ serviceGrant: true, serviceOwners: ["dana"], secondRelay: true });
