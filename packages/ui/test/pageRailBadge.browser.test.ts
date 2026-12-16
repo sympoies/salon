@@ -28,6 +28,8 @@ async function bundleFixture(): Promise<string> {
           import { createRoot } from 'react-dom/client';
           import { SessionPageIndex } from '/src/SessionPageIndex.tsx';
           import { SessionRowSettings } from '/src/SessionRowSettings.tsx';
+          import { HeaderUsageSettings } from '/src/HeaderUsageSettings.tsx';
+          import { DashboardUsageProvider } from '/src/HeaderUsage.tsx';
           const params = new URLSearchParams(location.search);
           const variant = params.get('variant');
           const rows = JSON.parse(params.get('rows'));
@@ -35,7 +37,9 @@ async function bundleFixture(): Promise<string> {
             session: { id: 'fixture:' + i, machine: 'fixture-host', agent: i % 2 ? 'claude' : 'codex', title: row.title, role: row.role } }));
           const index = React.createElement(SessionPageIndex, { pages: [{ page: 1, sessions }], currentPage: 1, variant, machineColors: {}, onSelect() {} });
           const container = variant === 'rail' ? 'session-page-rail' : 'session-list-page-menu';
-          const settings = params.has('settings') && React.createElement('div', { className: 'settings-page' }, React.createElement(SessionRowSettings));
+          const settings = params.has('settings') && React.createElement('div', { className: 'settings-page' }, React.createElement(DashboardUsageProvider, { fetcher: async () => ({ reachable: true, providers: ['agy', 'codex', 'claude'].map(provider => ({
+            provider, account: null, label: provider, ok: true, stale: false, plan: null, windows: [], updated_at: null, note: null, error: null, reason_code: null })) }) },
+            React.createElement(SessionRowSettings), React.createElement(HeaderUsageSettings)));
           const nav = React.createElement('nav', { className: container, style: Number(params.get('width')) ? { width: params.get('width') + 'px' } : undefined }, index);
           createRoot(document.querySelector('#root')).render(React.createElement(React.Fragment, null, settings, nav));`;
       },
@@ -257,4 +261,37 @@ test("session row settings fit, reorder horizontally and persist across reloads"
   await page.evaluate(`document.querySelector('[aria-label="Move Agent right"]').focus()`);
   await page.pressEnter();
   assert.equal(await page.evaluate(`document.querySelector('nav .session-page-index-session').firstElementChild.matches('.session-activity-fixed')`), true);
+});
+
+// #1157: a column's checkbox and label share one line, the label clears the divider and the
+// harness mark sits between the checkbox and the name.
+test("settings editors keep checkbox, mark and label on one line clear of the divider", { timeout: 30_000 }, async t => {
+  const render = await open(t, true);
+  const page = await render("rail", 360, [{ title: "Review", repo: "widget" }]);
+  for (const width of [1280, 360]) {
+    await page.setViewport(width, 800, 1);
+    await page.evaluate("new Promise(resolve => setTimeout(resolve, 100))");
+    const layout = await page.evaluate(`(() => [...document.querySelectorAll('.session-row-settings')].map(editor => {
+      return [...editor.querySelectorAll('.reorder-row label')].map(label => {
+        const box = label.getBoundingClientRect(), input = label.querySelector('input').getBoundingClientRect();
+        const mark = label.querySelector('.agent-badge')?.getBoundingClientRect();
+        const text = document.createRange(); text.selectNodeContents([...label.childNodes].filter(n => n.nodeType === 3 || n.matches?.('.settings-editor-name')).at(-1));
+        const name = text.getBoundingClientRect();
+        const row = label.closest('.reorder-row'), divider = row.querySelector('.session-row-preview')?.getBoundingClientRect().top ?? row.getBoundingClientRect().bottom;
+        return {
+          text: label.textContent,
+          oneLine: Math.abs((input.top + input.height / 2) - (name.top + name.height / 2)) < 2 && input.right <= name.left
+            && (!mark || (input.right <= mark.left && mark.right <= name.left)),
+          clear: name.bottom <= divider - 8 && name.bottom <= box.bottom && name.top >= box.top,
+          unclipped: label.scrollHeight <= label.clientHeight && label.scrollWidth <= label.clientWidth + 1,
+          mark: !!mark,
+        };
+      });
+    }))()`);
+    const [rows, usage] = layout as { text: string; oneLine: boolean; clear: boolean; unclipped: boolean; mark: boolean }[][];
+    assert.equal(rows.length, 4, `${width}px session rows`);
+    assert.equal(usage.length, 3, `${width}px usage columns`);
+    for (const cell of [...rows, ...usage]) assert.deepEqual({ oneLine: cell.oneLine, clear: cell.clear, unclipped: cell.unclipped }, { oneLine: true, clear: true, unclipped: true }, `${width}px ${cell.text}`);
+    assert.deepEqual(usage.map(cell => cell.mark), [true, true, true]);
+  }
 });
