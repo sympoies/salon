@@ -103,13 +103,19 @@ export function ReadAloud({ providers, text }: { providers: readonly Provider[];
         request.signal.addEventListener("abort", () => resolve(), { once: true });
         source.start();
       });
-      let next = loadChunk(provider, chunks[0]!, request.signal);
+      // A chunk that is fetched ahead and then cancelled by Stop rejects with nobody waiting for it.
+      const fetchChunk = (text: string) => {
+        const pending = loadChunk(provider, text, request.signal);
+        pending.catch(() => {});
+        return pending;
+      };
+      let next = fetchChunk(chunks[0]!);
       for (let index = 0; index < chunks.length; index++) {
         const pcm = await next;
         if (request.signal.aborted) return;
         if (typeof pcm === "string") return finish(pcm);
         // The next chunk is fetched while this one plays.
-        if (index + 1 < chunks.length) next = loadChunk(provider, chunks[index + 1]!, request.signal);
+        if (index + 1 < chunks.length) next = fetchChunk(chunks[index + 1]!);
         setStatus("Playing");
         await playChunk(pcm);
         if (request.signal.aborted) return;
