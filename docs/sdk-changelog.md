@@ -6,6 +6,19 @@ Changes in each Salon core SDK release, newest first.
 - To build or consume the packages, see [package consumption](package-consumption.md).
 - Entries are historical records. They describe each release as shipped.
 
+## SDK 0.1.151
+
+No daemon update or database migration is required. This release carries three UI changes
+since v0.1.150.
+
+- Assistant messages have a button row at the bottom right of the bubble with Copy (Markdown
+  source) and Copy as plain text; Read aloud moves into the row and is hidden by default. A
+  Settings "Message buttons" editor controls which buttons show and their order (pull #1172).
+- Settings session-row editor checkboxes keep the checkbox and label inline inside the
+  modal (pull #1174).
+- The Usage card, header item and header accessible name no longer show the internal `active`
+  placeholder as an Antigravity account name (pull #1171).
+
 ## SDK 0.1.150
 
 No daemon update or database migration is required. This release carries one UI change
