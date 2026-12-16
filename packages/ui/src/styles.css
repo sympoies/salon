@@ -2350,9 +2350,8 @@ textarea {
   grid-template-rows: 1.75rem auto auto;
   color: var(--fg-2);
 }
-.settings-section .session-row-settings label {
+.session-row-settings label {
   display: flex;
-  flex-direction: row;
   align-items: center;
   justify-content: center;
   gap: var(--space-2xs);
