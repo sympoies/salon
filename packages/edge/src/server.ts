@@ -78,7 +78,7 @@ import {
 } from "@agent-console/shared/api";
 import { normalizeSessionTitleState } from "@agent-console/shared/title";
 import { projectPublicAgentSession, type SessionDispatchedBy } from "@agent-console/shared/api";
-import { SESSION_LINEAGE_SCHEMA } from "@agent-console/shared/lineage";
+import { SESSION_LINEAGE_SCHEMA, normalizeSessionLineageAdoption, normalizeSessionLineageRef } from "@agent-console/shared/lineage";
 import {
   MAINTENANCE_SCHEMA_VERSION,
   MAINTENANCE_SCHEMA_VERSION_V2,
@@ -3831,9 +3831,25 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
 }
 
 
+/**
+ * Each listed session's effective parent (`lineage_adoption.adopted_by`, else
+ * `lineage.parent`), for the display-only coordinator tree depth.
+ */
+function effectiveParentLookup(sessions: ReadonlyArray<Record<string, unknown>>): (machine: string, sessionId: string) => { machine: string; session_id: string } | undefined {
+  const parents = new Map<string, { machine: string; session_id: string }>();
+  for (const session of sessions) {
+    if (typeof session.machine !== "string" || typeof session.id !== "string") continue;
+    const adoption = normalizeSessionLineageAdoption(session.lineage_adoption);
+    const parent = adoption?.adopted_by ?? normalizeSessionLineageRef(objectProp(session.lineage)?.parent);
+    if (parent) parents.set(JSON.stringify([session.machine, session.id]), parent);
+  }
+  return (machine, sessionId) => parents.get(JSON.stringify([machine, sessionId]));
+}
+
 // Observation must not run ownership inheritance, repair, or provider claims
 // on behalf of a global reader. The durable owner remains the original one.
 function observedSessions(sessions: Array<Record<string, unknown>>, store: AccessStore): Array<Record<string, unknown>> {
+  const effectiveParentOf = effectiveParentLookup(sessions);
   return sessions.map((session) => {
     const machine = typeof session.machine === "string" ? session.machine : "";
     const id = typeof session.id === "string" ? session.id : "";
@@ -3848,7 +3864,7 @@ function observedSessions(sessions: Array<Record<string, unknown>>, store: Acces
       // console can point at the repairable gap instead of hiding it.
       ...(grant ? {} : { unowned: true }),
       ...publicCoordinatorTree(store.coordinatorTreeDepth(machine, id,
-        typeof session.repo_name === "string" ? session.repo_name : null)),
+        typeof session.repo_name === "string" ? session.repo_name : null, 0, undefined, effectiveParentOf)),
     };
   });
 }
@@ -3876,6 +3892,7 @@ function visibleSessions(
   const dispatchers = new Map<number, SessionDispatchedBy>();
   const launchers = new Map<number, SessionDispatchedBy>();
   const treeDepths = new Map<number, number>();
+  const effectiveParentOf = effectiveParentLookup(sessions);
   // The principal each visible session is claimed for: the caller, or the rule
   // owner for a selected session, so ownership stays with the owner.
   const claimants = new Map<number, string>();
@@ -3925,7 +3942,8 @@ function visibleSessions(
     if (dispatchedBy) dispatchers.set(index, dispatchedBy);
     const launchedBy = publicDispatchedBy(grant.launcher);
     if (launchedBy) launchers.set(index, launchedBy);
-    const treeDepth = store.coordinatorTreeDepth(machine, id, typeof session.repo_name === "string" ? session.repo_name : null);
+    const treeDepth = store.coordinatorTreeDepth(machine, id, typeof session.repo_name === "string" ? session.repo_name : null,
+      0, undefined, effectiveParentOf);
     if (treeDepth !== null) treeDepths.set(index, treeDepth);
     const startedAt = typeof session.runtime_started_at === "string"
       ? Date.parse(session.runtime_started_at) : NaN;

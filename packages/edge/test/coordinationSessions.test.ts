@@ -1145,6 +1145,45 @@ test("a coordinator's tree depth is recorded at start and survives intermediate 
   } finally { await f.cleanup(); }
 });
 
+// Adoption (`lineage_adoption.adopted_by`) moves a root under a coordinator
+// for display: the root and its workers join the tree. The recorded start
+// depth is untouched, and a root nobody adopted stays outside.
+test("a non-coordinator root adopted under a coordinator and its workers join the coordinator tree", async () => {
+  const f = await fixture();
+  try {
+    const start = async (from: string, session: Record<string, unknown> = {}) => {
+      const incarnation = from === "dispatcher" ? "disp-inc" : `inc-${from}`;
+      const parent = { machine: "summit", session_id: from, session_created_at: "2026-10-02T10:00:00Z", session_incarnation: incarnation };
+      const result = await create(f.base, {
+        source_session_id: from, source_incarnation: incarnation,
+        session: { agent: "claude", lineage: { ...childLineage, parent }, ...session },
+      });
+      assert.equal(result.status, 201, JSON.stringify(result.body));
+      return result.body.data.session.id as string;
+    };
+    const boss = await start("dispatcher", { lineage: rootLineage, role: "coordinator" });
+    const opsRoot = await start("dispatcher", { lineage: rootLineage, role: "ops" });
+    const worker = await start(opsRoot);
+    const freeRoot = await start("dispatcher", { lineage: rootLineage, role: "ops" });
+    const freeWorker = await start(freeRoot);
+    const adopt = (root: string) => {
+      f.source.sessions.find((s) => s.id === root)!.lineage_adoption = {
+        adopted_by: { machine: "summit", session_id: boss, session_created_at: "2026-10-02T10:00:00Z" },
+        revision: 1, updated_at: "2026-10-02T11:00:00Z",
+      };
+    };
+    const tree = async () => new Map((await listSessions(f.base, "browser-tess", "summit")).map((s: any) => [s.id, s.coordinator_tree]));
+    const before = await tree();
+    for (const id of [opsRoot, worker, freeRoot, freeWorker]) assert.equal(before.get(id), undefined, "not adopted: outside every tree");
+    adopt(opsRoot);
+    const after = await tree();
+    assert.deepEqual(after.get(opsRoot), { depth: 1 });
+    assert.deepEqual(after.get(worker), { depth: 2 });
+    assert.equal(after.get(freeRoot), undefined, "a root nobody adopted stays outside");
+    assert.equal(after.get(freeWorker), undefined);
+  } finally { await f.cleanup(); }
+});
+
 test("the owner's history marks the entry of a child the dispatcher started", async () => {
   const f = await fixture();
   try {

@@ -58,6 +58,13 @@ export function boardViewForRequest(
   const ownerOf = accessStore
     ? (machine: string, sessionId: string) => grantOf(machine, sessionId)?.principalId ?? null
     : undefined;
+  // The board's recorded effective parents, read once and only for the display-only tree depth.
+  let parents: Map<string, { machine: string; session_id: string }> | undefined;
+  const effectiveParentOf = () => {
+    parents ??= new Map(board.store.rows().flatMap(record => record.lineage?.effective_parent
+      ? [[JSON.stringify([record.machine, record.session_id]), record.lineage.effective_parent] as const] : []));
+    return (machine: string, sessionId: string) => parents!.get(JSON.stringify([machine, sessionId]));
+  };
   const machines = config.machines.filter(machine => machine.active !== false && !disabledMachines.has(machine.name)).map((machine) => machine.name);
   // The guard above makes reader and ownerOf present in multi-user mode; the
   // extra checks only narrow their types. Root and globalRead principals are the global readers.
@@ -92,7 +99,7 @@ export function boardViewForRequest(
         launcherOf: (machine: string, sessionId: string) => publicDispatchedBy(grantOf(machine, sessionId)?.launcher),
         dispatcherOf: (machine: string, sessionId: string) => publicDispatchedBy(grantOf(machine, sessionId)?.dispatcher),
         coordinatorTreeOf: (machine: string, sessionId: string, repoName: string | null) =>
-          publicCoordinatorTree(accessStore.coordinatorTreeDepth(machine, sessionId, repoName, 0, grantOf)),
+          publicCoordinatorTree(accessStore.coordinatorTreeDepth(machine, sessionId, repoName, 0, grantOf, effectiveParentOf())),
       }
       : {}),
     nowMs: board.now(),

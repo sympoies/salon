@@ -780,10 +780,26 @@ export class AccessStore {
    * was started before depths were recorded: one that nobody dispatched in
    * a configured legacy coordinator repository (`repoName`) is a coordinator, and any
    * other takes its dispatcher's depth plus one. Null outside any tree.
+   * A session that would be outside takes its adopter's (or parent's) depth
+   * plus one when `effectiveParentOf` names one, so an adopted root and its
+   * workers join the tree; the relay and authorization callers pass none.
    * Display-only; never an authorization input.
    */
   coordinatorTreeDepth(machine: string, sessionId: string, repoName?: string | null, hops = 0,
     grantOf: (machine: string, sessionId: string) => SessionGrant | undefined = (machine, sessionId) => this.sessionGrant(machine, sessionId),
+    effectiveParentOf?: (machine: string, sessionId: string) => { machine: string; session_id: string } | undefined,
+  ): number | null {
+    const recorded = this.#recordedTreeDepth(machine, sessionId, repoName, hops, grantOf, effectiveParentOf);
+    if (recorded !== null || !effectiveParentOf || hops >= MAX_TREE_DEPTH) return recorded;
+    const parent = effectiveParentOf(machine, sessionId);
+    if (!parent) return null;
+    const above = this.coordinatorTreeDepth(parent.machine, parent.session_id, null, hops + 1, grantOf, effectiveParentOf);
+    return above === null ? null : above + 1;
+  }
+
+  #recordedTreeDepth(machine: string, sessionId: string, repoName: string | null | undefined, hops: number,
+    grantOf: (machine: string, sessionId: string) => SessionGrant | undefined,
+    effectiveParentOf: ((machine: string, sessionId: string) => { machine: string; session_id: string } | undefined) | undefined,
   ): number | null {
     const grant = grantOf(machine, sessionId);
     // A dispatcher the console never owned is judged by its repository alone.
@@ -793,7 +809,7 @@ export class AccessStore {
     const dispatcher = grant.dispatcher;
     if (!dispatcher) return typeof repoName === "string" && this.#legacyCoordinatorRepositories.has(repoName) ? 0 : null;
     if (hops >= MAX_TREE_DEPTH) return null;
-    const above = this.coordinatorTreeDepth(dispatcher.machine, dispatcher.sessionId, dispatcher.repoName, hops + 1, grantOf);
+    const above = this.coordinatorTreeDepth(dispatcher.machine, dispatcher.sessionId, dispatcher.repoName, hops + 1, grantOf, effectiveParentOf);
     return above === null ? null : above + 1;
   }
 
