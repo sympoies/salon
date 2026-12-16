@@ -1,0 +1,194 @@
+# Salon user guide
+
+This guide covers day-to-day use of the Salon web UI.
+The [README](../README.md#use-salon) has a short summary of each feature.
+
+## Sign in another device
+
+- Open **More → Settings → System → Devices**.
+- A main-token sign-in can create a one-time QR, link or manual code.
+- Compare both screens and confirm the account before you finish.
+- Each device gets its own 30-day credential.
+- The device list offers **Renew** and **Revoke**.
+- Native apps can add **Scan QR** and **Open in app**.
+  OS link registration and camera support belong to the app.
+
+See the [device sign-in guide](device-sign-in-guide.md) for the full flow.
+
+## Choose the agent for a new session
+
+- The **New** session dialog lists Claude and Codex.
+- It also lists Antigravity on a machine that reports it can launch it.
+- **Settings → Sessions → Default harness** picks the agent listed first and preselected.
+  The default is **Claude**.
+- The other agents follow in alphabetical order.
+- If the default is not available on the chosen machine, the first listed agent is preselected.
+- The choice is saved on this device.
+
+## Customize the Settings display
+
+Settings opens on **Display** the first time.
+After that, it opens on the last category you used on this device.
+
+### Session rows
+
+Open **Settings → Display → Session rows**.
+
+- Uncheck an item to hide it from the page rail and page menu.
+- Drag the handles or use the arrow buttons to change the order.
+- The title always stays visible, at the end.
+- Only the rail shows the repo badge, and only when it fits.
+
+### Top bar usage
+
+Open **Settings → Display → Top bar usage**.
+
+- Drag the handles or use the arrow buttons to put harnesses in order.
+- Uncheck a harness to hide it. Uncheck all of them to remove the strip.
+- New harnesses appear at the end.
+- The Usage page uses the same order for its harness filter and cards.
+  Unchecked harnesses still appear there, after the checked ones.
+
+Salon saves both choices on this device.
+
+## Read session previews and restore drafts
+
+### Card preview
+
+Session cards show a preview line:
+
+- **Latest message** (default): the latest user or agent message.
+  Older servers fall back to the last user prompt.
+- **My last prompt**: your last prompt.
+- Choose it in **Settings → Sessions → Card preview**.
+- The choice is saved on this device, including the mobile layout.
+
+### Saved drafts
+
+- When the session runtime saves a draft, the session shows the save time.
+- Open the conversation to read saved drafts.
+- Restore one to the reply composer.
+- Replacing existing text asks for confirmation.
+- Restoring does not send the draft.
+
+## Listen to a reply
+
+- Select **Read aloud** on an assistant reply to send its text to a speech service.
+- Select **Stop** to cancel loading or playback.
+- Starting another reply stops the first.
+- Salon refuses replies over the service's text limit before sending them.
+
+### Which service is used
+
+- The action appears only when a service offers speech synthesis.
+- Salon uses the first service with a speech engine selected on this device.
+- Otherwise it uses the first available synthesis service.
+- It uses the service's default voice.
+
+## Inspect agent tools
+
+### Tool rows
+
+- Live and saved conversations show compact tool rows
+  when the runtime supplies typed history parts.
+- Select a tool name to expand its input summary and result.
+- File-edit results with unified diffs highlight added and removed lines.
+- The runtime bounds summaries. Truncated results are marked.
+- Session owners and root see owner display text when the runtime supplies it.
+  Credentials stay masked.
+- Shared viewers see the masked summaries.
+- **Settings → Sessions → Conversation → Show tool calls** is on by default.
+  Turn it off to hide tool calls and results right away.
+  Text and attachments stay visible.
+
+### Thinking rows
+
+- Reasoning appears as **Thinking** rows with a character count.
+- **Settings → Sessions → Conversation → Thinking blocks** sets how a row starts.
+  See the table below.
+- A folded row shows a one-line preview of the start of the reasoning.
+  The label and count stay visible.
+- Each row still toggles on its own.
+
+| Thinking blocks | How a row starts |
+| --- | --- |
+| **Expanded** | Every block is open. |
+| **Collapse long** (default) | Blocks longer than 300 characters are folded. |
+| **Collapsed** | Every block is folded. |
+
+The **Show tool calls** and **Thinking blocks** choices are both saved on this device.
+
+## Track outgoing replies and attachments
+
+### Reply status
+
+| Reply status | Meaning |
+| --- | --- |
+| **Uploading** | Saved on this device. |
+| **Queued** | Accepted by the server. |
+| **Sending** | An attempt is in progress. |
+| **Sent** | Delivery is confirmed. |
+
+A refused reply stays visible with its available recovery actions.
+
+### How the queue sends
+
+- The server sends queued replies in order while the session is running, even mid-turn.
+- It holds them while the session waits at a permission prompt.
+- A reply that waits more than 5 minutes is refused and waits for your **Retry**.
+  A reply held at a permission prompt gets 15 minutes.
+
+### Delivery unconfirmed
+
+**Delivery unconfirmed** means a reply may already have arrived:
+
+- Salon does not send that attempt again.
+- Later replies wait up to 2 minutes. Then the server continues the queue
+  without resending the attempt.
+- When the transcript shows the reply, Salon marks it delivered and the notice disappears.
+- The sender or session owner can press **Mark as sent** once after checking the session.
+  This continues the queue and removes the attempt's saved text and pending share.
+  Nothing is resent.
+- Only the sender or the session owner can mark an attempt.
+- A pending receipt must be at least 30 seconds old before the queue can continue.
+- Salon keeps the request identity for receipt lookup.
+- Delivered replies lose their saved text when they leave the bounded queue history.
+
+### Other actions
+
+- **Refresh conversation** reloads this session's history on this device.
+  It clears local echoes the server or transcript confirmed.
+- Right-click, long-press or use the keyboard menu key on an outgoing reply to copy its text.
+
+### Transfer from an older browser queue
+
+- Up to 2,500 pending or undecided replies and 2 MiB, per principal and session.
+- Sent and discarded history does not count toward this share.
+- The first transfer can exceed the normal 256-reply queue limit.
+  Later transfers must fit that limit.
+- A transfer request can hold about 8 MiB.
+- If a transfer exceeds a limit, its replies stay on that device.
+  Copy any text you need and dismiss replies to shrink the batch.
+- A reply that was attempted before may already have arrived.
+
+### Server storage limits
+
+- Up to 10,000 active replies, visible history and retired attempts in total.
+- Up to 2,500 retired attempts per sender, and 5,000 across the server.
+- If a retirement limit is reached, the attempt keeps using the pending share.
+
+### Attachments
+
+- The outbox shows sanitized upload names.
+- New raster images show a local preview while the reply is pending or refused.
+- History shows the original name when the runtime supplies it.
+  Otherwise it shows a neutral image or file-kind label.
+- Other files appear as cards with the name or kind, the size when known, and a copy icon.
+- Long file names wrap, so the extension stays visible.
+- Select a file card to copy its file path.
+
+### External images
+
+- Salon does not load external images.
+- A refused one shows "External image, not loaded" and its source origin when known.
+- **Open in browser** appears when the full link is in the message text.

@@ -12,6 +12,7 @@ docs/service-console-starts.md
 packages/edge/README.md
 packages/ui/README.md
 docs/reply-delivery.md
+docs/user-guide.md
 docs/design/reply-steering.md
 docs/device-sign-in.md
 docs/device-sign-in-guide.md

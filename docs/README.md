@@ -4,6 +4,7 @@ Index of the documentation under `docs/`, grouped by audience.
 
 ## Users
 
+- [User guide](user-guide.md): day-to-day use of the Salon web UI.
 - [Sign in another device](device-sign-in-guide.md): pair a new browser or app with a one-time code.
 - [Reply delivery](reply-delivery.md): how a reply is queued, sent and shown in a conversation.
 
