@@ -274,3 +274,30 @@ test("synthesis maps provider errors without leaking credentials or media into e
     providerStatus = 200;
   }
 });
+
+test("each synthesis request logs its status, error code, text length, audio duration and latency", async (t) => {
+  const info = t.mock.method(console, "info", () => {});
+  const entries = () => info.mock.calls.map((call) => JSON.parse(String(call.arguments[0])) as Record<string, unknown>)
+    .filter((entry) => entry.event === "speech-synthesis");
+  try {
+    const pcm = Buffer.alloc(16_000 * 2);
+    providerAudio = pcm;
+    assert.equal((await synthesize(selectedInput)).status, 200);
+    providerAudio = audio;
+    providerStatus = 503;
+    assert.equal((await synthesize(selectedInput)).status, 503);
+    providerStatus = 200;
+    assert.equal((await synthesize({ text: "", format: "pcm_s16le", sample_rate: 8000, channels: 1 })).status, 400);
+    const [played, unavailable, invalid] = entries();
+    assert.deepEqual({ ...played, latency_ms: typeof played?.latency_ms },
+      { event: "speech-synthesis", provider: "primary", status: 200, code: null, text_length: selectedInput.text.length, audio_seconds: 2, latency_ms: "number" });
+    assert.deepEqual({ ...unavailable, latency_ms: typeof unavailable?.latency_ms },
+      { event: "speech-synthesis", provider: "primary", status: 503, code: "speech-provider-unavailable", text_length: selectedInput.text.length, audio_seconds: null, latency_ms: "number" });
+    assert.equal(invalid?.code, "invalid-synthesis-request");
+    assert.equal(invalid?.text_length, null);
+    assert.ok(!JSON.stringify(entries()).includes(selectedInput.text), "the text never reaches the log");
+  } finally {
+    providerAudio = audio;
+    providerStatus = 200;
+  }
+});

@@ -1,6 +1,10 @@
 import { createContext, type ReactNode, useEffect, useRef, useState } from "react";
 import type { SpeechProviderSummary, SpeechSynthesisCapabilities } from "@agent-console/shared/speech";
-import { getSpeechProviders, synthesizeReply } from "./api.ts";
+import { getSpeechProviders, synthesizeChunk } from "./api.ts";
+import { markdownToPlainText } from "./markdownPlainText.ts";
+import { readAloudFailureReason } from "./readAloudFailure.ts";
+import { chunkCacheKey, createChunkCache, indexedDbChunkStore, type ChunkCache } from "./speechCache.ts";
+import { CHUNK_CHARS, FIRST_CHUNK_CHARS, splitSpeechText } from "./speechChunks.ts";
 import { loadSpeechEngine } from "./speechEngine.ts";
 
 type Provider = SpeechProviderSummary & { synthesis: SpeechSynthesisCapabilities };
@@ -22,6 +26,43 @@ export function ReadAloudProvider({ children }: { children: ReactNode }) {
 // Multiple conversation panes can be visible in the same window.
 let stopActive: (() => void) | undefined;
 
+const BUSY_RETRIES = 5;
+const BUSY_BACKOFF_MS = 400;
+
+function pause(ms: number, signal: AbortSignal) {
+  return new Promise<void>(resolve => {
+    const timer = setTimeout(resolve, ms);
+    signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+  });
+}
+
+let sharedCache: ChunkCache | undefined | null = null;
+function chunkCache() {
+  if (sharedCache === null) {
+    const store = indexedDbChunkStore();
+    sharedCache = store && createChunkCache(store);
+  }
+  return sharedCache;
+}
+
+/** One chunk's audio: from this device when cached, else from the edge (a busy answer is retried, not failed). */
+async function loadChunk(provider: Provider, text: string, signal: AbortSignal): Promise<DataView | string> {
+  const key = chunkCacheKey(provider.id, provider.synthesis.default_voice, text);
+  const cache = chunkCache();
+  const cached = await cache?.get(key).catch(() => undefined);
+  if (cached) return new DataView(cached);
+  for (let attempt = 0; ; attempt++) {
+    const result = await synthesizeChunk(provider.id, text, signal);
+    if (signal.aborted) return "";
+    if ("pcm" in result) {
+      void cache?.put(key, result.pcm.buffer as ArrayBuffer).catch(() => {});
+      return result.pcm;
+    }
+    if (result.code !== "speech-provider-busy" || attempt >= BUSY_RETRIES) return readAloudFailureReason(result.code, result.status);
+    await pause(BUSY_BACKOFF_MS * (attempt + 1), signal);
+  }
+}
+
 export function ReadAloud({ providers, text }: { providers: readonly Provider[]; text: string }) {
   const [status, setStatus] = useState("");
   const stop = useRef<(() => void) | undefined>(undefined);
@@ -31,7 +72,9 @@ export function ReadAloud({ providers, text }: { providers: readonly Provider[];
     stopActive?.();
     const provider = providers.find(item => loadSpeechEngine(item.id)) ?? providers[0];
     if (!provider) return setStatus("No speech provider");
-    if (text.length > provider.synthesis.max_text_length) return setStatus("Reply too long");
+    const limit = provider.synthesis.max_text_length;
+    const chunks = splitSpeechText(markdownToPlainText(text, "speech"), Math.min(FIRST_CHUNK_CHARS, limit), Math.min(CHUNK_CHARS, limit));
+    if (!chunks.length) return setStatus("Nothing to read");
 
     const request = new AbortController();
     let context: AudioContext | undefined;
@@ -47,18 +90,32 @@ export function ReadAloud({ providers, text }: { providers: readonly Provider[];
     try {
       // Resume within the click gesture, before waiting for the edge.
       context = new AudioContext();
-      const [pcm] = await Promise.all([synthesizeReply(provider.id, text, request.signal), context.resume()]);
-      if (request.signal.aborted) return;
-      if (typeof pcm === "string") return finish(pcm);
-      const buffer = context.createBuffer(1, pcm.byteLength / 2, 8000);
-      const samples = buffer.getChannelData(0);
-      for (let i = 0; i < samples.length; i++) samples[i] = pcm.getInt16(i * 2, true) / 32768;
-      const source = context.createBufferSource();
-      source.buffer = buffer;
-      source.connect(context.destination);
-      source.onended = () => finish();
-      source.start();
-      setStatus("Playing");
+      void context.resume();
+      const audio = context;
+      const playChunk = (pcm: DataView) => new Promise<void>(resolve => {
+        const buffer = audio.createBuffer(1, pcm.byteLength / 2, 8000);
+        const samples = buffer.getChannelData(0);
+        for (let i = 0; i < samples.length; i++) samples[i] = pcm.getInt16(i * 2, true) / 32768;
+        const source = audio.createBufferSource();
+        source.buffer = buffer;
+        source.connect(audio.destination);
+        source.onended = () => resolve();
+        request.signal.addEventListener("abort", () => resolve(), { once: true });
+        source.start();
+      });
+      let next = loadChunk(provider, chunks[0]!, request.signal);
+      for (let index = 0; index < chunks.length; index++) {
+        const pcm = await next;
+        if (request.signal.aborted) return;
+        if (typeof pcm === "string") return finish(pcm);
+        // The next chunk is fetched while this one plays.
+        if (index + 1 < chunks.length) next = loadChunk(provider, chunks[index + 1]!, request.signal);
+        setStatus("Playing");
+        await playChunk(pcm);
+        if (request.signal.aborted) return;
+        if (index + 1 < chunks.length) setStatus("Loading…");
+      }
+      finish();
     } catch {
       finish("Read aloud failed");
     }

@@ -163,7 +163,7 @@ The [user guide](docs/user-guide.md) has the full reference for each feature.
 
 ### Listen to a reply
 
-- **Read aloud** sends an assistant reply to a speech service, and **Stop** cancels it.
+- **Read aloud** speaks an assistant reply from a speech service in short pieces, and **Stop** cancels it.
 - The action appears only when a service offers speech synthesis.
 - Details: [user guide](docs/user-guide.md#listen-to-a-reply).
 

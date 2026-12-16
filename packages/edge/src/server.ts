@@ -147,8 +147,8 @@ import { openBoardService, type BoardServiceOptions } from "./board/service.ts";
 import { normalizeActivityTurnState } from "@agent-console/shared/activity";
 import {
   listSpeechEngines, MAX_SPEECH_BYTES, MAX_SPEECH_DURATION_SECONDS, readSpeechAudio, readSpeechEngine,
-  readSpeechSynthesis, SPEECH_SYNTHESIS_CAPABILITIES, SPEECH_SYNTHESIS_CONTENT_TYPE, SpeechRequestError,
-  SpeechSynthesisError, synthesizeSpeech, transcribeSpeech,
+  logSpeechSynthesis, readSpeechSynthesis, SPEECH_SYNTHESIS_CAPABILITIES, SPEECH_SYNTHESIS_CONTENT_TYPE, SpeechRequestError,
+  SpeechSynthesisError, synthesisAudioSeconds, synthesizeSpeech, transcribeSpeech,
 } from "./speech.ts";
 
 /**
@@ -1746,6 +1746,8 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         }
         if (!csrfExempt(req)) return forbidCrossOrigin(res);
         const provider = config.speechProviders.find((candidate) => candidate.id === routeParam(route, "provider"));
+        const startedAt = performance.now();
+        let textLength: number | null = null;
         try {
           if (!provider || !canAccessSpeechProvider(provider, _principal)) {
             throw new SpeechSynthesisError("speech-provider-not-found");
@@ -1753,6 +1755,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           if (!provider.synthesis) throw new SpeechSynthesisError("synthesis-not-offered");
           armRequestDeadline(req, res, 15_000);
           const input = await readSpeechSynthesis(req, provider.synthesis);
+          textLength = input.text.length;
           assertRequestAuthorized();
           armRequestDeadline(req, res, 35_000);
           const disconnect = new AbortController();
@@ -1760,6 +1763,10 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             if (!res.writableEnded) disconnect.abort();
           });
           const audio = await synthesizeSpeech(provider, input, disconnect.signal);
+          logSpeechSynthesis({
+            provider: provider.id, status: 200, code: null, textLength,
+            audioSeconds: synthesisAudioSeconds(audio), latencyMs: performance.now() - startedAt,
+          });
           if (res.destroyed) return;
           res.writeHead(200, {
             "content-type": SPEECH_SYNTHESIS_CONTENT_TYPE,
@@ -1769,6 +1776,10 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           res.end(audio);
         } catch (error) {
           if (!(error instanceof SpeechSynthesisError)) throw error;
+          logSpeechSynthesis({
+            provider: provider?.id ?? "unknown", status: error.status, code: error.code, textLength,
+            audioSeconds: null, latencyMs: performance.now() - startedAt,
+          });
           if (!res.destroyed && !res.writableEnded) {
             if (error.status === 413 && !req.complete) res.setHeader("connection", "close");
             sendJson(res, error.status, { ok: false, error: { code: error.code, message: error.message } });
