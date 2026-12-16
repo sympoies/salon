@@ -1,6 +1,6 @@
 import { useContext } from "react";
 import { isUsageProvider } from "@agent-console/shared/api";
-import { agentProviderLabel } from "./AgentBadge.tsx";
+import { AgentBadge, agentProviderLabel } from "./AgentBadge.tsx";
 import { useDashboardUsage } from "./HeaderUsage.tsx";
 import { headerUsageOrder } from "./headerUsageModel.ts";
 import { HeaderUsagePreferenceContext } from "./headerUsagePreference.ts";
@@ -31,7 +31,8 @@ export function HeaderUsageSettings() {
               <input type="checkbox" className="control-checkbox" checked={!hidden.includes(id)}
                 onChange={event => save({ order, hidden: event.currentTarget.checked
                   ? hidden.filter(item => item !== id) : [...hidden, id] })} />
-              {label(id)}
+              <AgentBadge agent={id} decorative />
+              <span className="settings-editor-name">{label(id)}</span>
             </label>
           )}
           onReorder={items => save({ order: items, hidden })}

@@ -67,9 +67,9 @@
 }
 .reorder-list[data-horizontal] .reorder-row {
   flex: 1;
-  grid-template-columns: 1fr 2fr;
-  grid-template-rows: 1.75rem 1.75rem auto;
-  min-width: 0;
+  grid-template-columns: minmax(min-content, 1fr) minmax(min-content, 2fr);
+  grid-template-rows: 1.75rem auto auto;
+  min-width: min-content;
   gap: 0;
   padding: 0;
   border: 0;

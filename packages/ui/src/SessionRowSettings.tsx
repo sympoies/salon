@@ -43,14 +43,14 @@ export function SessionRowSettings() {
               <input type="checkbox" className="control-checkbox" checked={!row.hidden.includes(id)}
                 onChange={event => saveSessionRow({ ...row, hidden: event.currentTarget.checked
                   ? row.hidden.filter(item => item !== id) : [...row.hidden, id] })} />
-              {labels[id]}
+              <span className="settings-editor-name">{labels[id]}</span>
             </label>
           )}
           renderActions={preview}
           onReorder={items => saveSessionRow({ ...row, order: [...items, "title"] })}
         />
         <div className="session-row-title">
-          <label><input type="checkbox" className="control-checkbox" checked disabled />Title</label>
+          <label><input type="checkbox" className="control-checkbox" checked disabled /><span className="settings-editor-name">Title</span></label>
           {preview("title")}
         </div>
       </div>

@@ -115,6 +115,29 @@ test("top bar settings persist order and visibility, including an empty strip an
   }
 });
 
+test("top bar settings show each harness mark between its checkbox and name", async () => {
+  const { DashboardUsageProvider } = await ssr.loadModule<typeof import("../src/HeaderUsage.tsx")>("/src/HeaderUsage.tsx");
+  const { HeaderUsageSettings } = await ssr.loadModule<typeof import("../src/HeaderUsageSettings.tsx")>("/src/HeaderUsageSettings.tsx");
+  const window = new Window({ url: "https://console.example.test" });
+  const previous = { window: globalThis.window, document: globalThis.document, IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT };
+  Object.assign(globalThis, { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true });
+  const container = window.document.createElement("div");
+  const root = createRoot(container);
+  const providers = [provider({ provider: "agy", label: "Antigravity" }), provider({}), provider({ provider: "claude", label: "Claude" })];
+  try {
+    await act(async () => root.render(createElement(DashboardUsageProvider, { fetcher: async () => ({ providers, reachable: true }), children: createElement(HeaderUsageSettings) })));
+    const rows = [...container.querySelectorAll<HTMLElement>("[data-reorder-key] label")];
+    assert.deepEqual(rows.map(row => [...row.children].map(child => child.tagName === "INPUT" ? "checkbox" : child.className.split(" ").slice(0, 2).join(" "))),
+      ["claude", "codex", "agy"].map(agent => ["checkbox", `agent-badge ${agent}`, "settings-editor-name"]));
+    assert.deepEqual(rows.map(row => row.querySelector(".settings-editor-name")?.textContent), ["Claude", "Codex", "Antigravity"]);
+    assert.ok(rows.every(row => row.querySelector(".agent-badge svg")));
+  } finally {
+    await act(async () => root.unmount());
+    Object.assign(globalThis, previous);
+    await window.happyDOM.close();
+  }
+});
+
 test("pickHeaderUsage shows Claude and only the most-recently-updated codex account", () => {
   const claude = provider({ provider: "claude", label: "Claude", updated_at: 100 });
   const a1 = provider({ account: "acct-a", updated_at: 100 });
