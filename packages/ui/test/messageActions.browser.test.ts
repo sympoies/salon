@@ -1,0 +1,113 @@
+import { strict as assert } from "node:assert";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { test } from "node:test";
+import react from "@vitejs/plugin-react";
+import { build } from "vite";
+import { launchPage } from "./support/browserPage.ts";
+
+const source = "# Plan\n\nWater **early** in the morning, see [the guide](https://example.com/guide).\n\n```\nwater --now\n```";
+const fixture = `
+  import React from "react";
+  import { createRoot } from "react-dom/client";
+  import { ReadAloudProvider } from "/src/ReadAloud.tsx";
+  import { HistoryConversationView } from "/src/HistoryConversation.tsx";
+  import { saveMessageButtons } from "/src/messageButtonsPreference.ts";
+  import "/src/styles.css";
+  window.saveMessageButtons = saveMessageButtons;
+  window.copied = [];
+  Object.defineProperty(navigator, "clipboard", { value: { writeText: async text => { copied.push(text); } } });
+  const synthesis = { formats: ["pcm_s16le"], sample_rates: [8000], channels: 1,
+    max_text_length: 1000, max_bytes: 480000, max_duration_seconds: 30,
+    voices: [{id:"bright"}], default_voice: "bright" };
+  window.fetch = async () => Response.json({ok:true,data:{providers:[
+    {id:"first", label:"Speech", max_duration_seconds:30, max_bytes:480000, synthesis}]}});
+  const messages = [
+    {id:"question",role:"user",text:"Plan?"},
+    {id:"plan",role:"assistant",text:${JSON.stringify(source)}},
+  ];
+  createRoot(document.querySelector("#root")).render(<ReadAloudProvider><HistoryConversationView conversation={{
+    session:{machine:"fixture",id:"sample",provider:"codex"},messages,latestMessagePaging:true,
+    loading:false,viewportRef:{current:null}}} onJumpToLatest={()=>{}} /></ReadAloudProvider>);
+`;
+
+test("message buttons default to Copy actions at the bottom right and follow the Settings choices", async t => {
+  const directory = mkdtempSync(join(tmpdir(), "salon-message-actions-fixture-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const bundle = await build({
+    root: new URL("..", import.meta.url).pathname,
+    configFile: false,
+    logLevel: "silent",
+    resolve: { conditions: ["source"] },
+    define: { "process.env.NODE_ENV": JSON.stringify("production") },
+    plugins: [react(), {
+      name: "message-actions-fixture",
+      resolveId(id) { if (id === "message-actions-fixture" || id.endsWith("/message-actions-fixture")) return "\0message-actions-fixture.jsx"; },
+      load(id) { if (id === "\0message-actions-fixture.jsx") return fixture; },
+    }],
+    build: { write: false, lib: { entry: "message-actions-fixture", formats: ["iife"], name: "MessageActionsFixture" } },
+  });
+  const output = Array.isArray(bundle) ? bundle[0] : bundle;
+  assert.ok(output && "output" in output);
+  const code = output.output.filter(item => item.type === "chunk").map(item => item.code).join("\n");
+  const css = output.output.filter(item => item.type === "asset").map(item => String(item.source)).join("\n");
+  const file = join(directory, "fixture.html");
+  writeFileSync(file, `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+    <style>${css} #root { padding: 16px; height: 100vh }</style>
+    <div id="root"></div><script type="module">${code.replaceAll("</script", "<\\/script")}</script>`);
+
+  const page = await launchPage();
+  t.after(() => page.close());
+  await page.addInitScript("window.addEventListener('error', event => { window.fixtureError = event.message; });");
+  await page.setViewport(1280, 800, 1);
+  const wait = (expression: string) => page.evaluate(`(async () => {
+    const deadline = performance.now() + 5000;
+    while (!(${expression})) {
+      if (window.fixtureError) throw Error(window.fixtureError);
+      if (performance.now() >= deadline) throw Error(${JSON.stringify(expression)});
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  })()`);
+  const labels = () => page.evaluate<string[]>(
+    "[...document.querySelectorAll('[data-history-message-id=plan] .message-actions > *')].map(item => item.innerText)");
+  const click = async (selector: string) => {
+    const { x, y } = await page.evaluate<{x:number;y:number}>(`(() => {
+      const box = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+      return {x:box.left+box.width/2,y:box.top+box.height/2};
+    })()`);
+    await page.click(x, y);
+  };
+  await page.navigate(pathToFileURL(file).href);
+  await page.evaluate("localStorage.clear()");
+  await page.navigate(pathToFileURL(file).href);
+  await wait("document.querySelector('[data-history-message-id=plan] .message-actions')");
+  // A fresh profile: Copy and Copy as plain text, no Read aloud, even with a speech provider.
+  await wait("document.querySelector('[data-history-message-id=plan]')");
+  assert.deepEqual(await labels(), ["Copy", "Copy as plain text"]);
+  assert.equal(await page.evaluate("document.querySelectorAll('[data-history-message-id=question] .message-actions').length"), 0);
+  assert.equal(await page.evaluate(`(() => {
+    const message = document.querySelector('[data-history-message-id=plan]').getBoundingClientRect();
+    const bubble = document.querySelector('[data-history-message-id=plan] .history-bubble').getBoundingClientRect();
+    const last = [...document.querySelectorAll('[data-history-message-id=plan] .message-actions > *')].at(-1).getBoundingClientRect();
+    return Math.abs(message.right - last.right) <= 2 && last.top >= bubble.bottom - 1;
+  })()`), true);
+
+  await click("[data-message-action=copy]");
+  await click("[data-message-action=copy-plain]");
+  await wait("copied.length === 2");
+  assert.equal(await page.evaluate("copied[0]"), source);
+  assert.equal(await page.evaluate("copied[1]"), "Plan\n\nWater early in the morning, see the guide.\n\nwater --now");
+
+  // Settings changes apply without a reload.
+  await page.evaluate(`saveMessageButtons({enabled:true, order:["read-aloud","copy","copy-plain"], hidden:[]})`);
+  await wait("document.querySelector('[data-history-message-id=plan] .read-aloud')");
+  await wait("!document.body.innerText.includes('Copied')");
+  assert.deepEqual(await labels(), ["Read aloud", "Copy", "Copy as plain text"]);
+  await page.evaluate(`saveMessageButtons({enabled:true, order:["copy-plain","copy","read-aloud"], hidden:["copy","read-aloud"]})`);
+  await wait("!document.querySelector('[data-history-message-id=plan] .read-aloud')");
+  assert.deepEqual(await labels(), ["Copy as plain text"]);
+  await page.evaluate(`saveMessageButtons({enabled:false, order:["copy","copy-plain","read-aloud"], hidden:[]})`);
+  await wait("!document.querySelector('.message-actions')");
+});

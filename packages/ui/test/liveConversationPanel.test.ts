@@ -1346,6 +1346,8 @@ test('a narrow conversation keeps its reply editor collapsed behind a header tog
     'the header close button is the only way back to the terminal',
   );
 
+  // Message buttons are real focus stops after the header; this case is about the collapsed reply controls.
+  panel.container.querySelectorAll('.message-actions').forEach((row) => row.remove());
   const close = panel.container.querySelector<HTMLButtonElement>('[aria-label="Close conversation"]');
   assert.ok(close);
   close.focus();

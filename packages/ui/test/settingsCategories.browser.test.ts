@@ -57,7 +57,7 @@ async function settingsFixture() {
 // Headings from the single-page Settings fixture, including native-only Connection.
 const originalSections = [
   "Version", "Devices", "Connection", "Machines", "Account hosts", "Terminal",
-  "Conversation", "Appearance", "Sessions", "Speech engine", "Session rows", "Top bar usage", "Account",
+  "Conversation", "Appearance", "Sessions", "Speech engine", "Session rows", "Top bar usage", "Message buttons", "Account",
 ];
 
 test("Settings keeps every section reachable and remembers the category on desktop and phone", async t => {
@@ -89,7 +89,7 @@ test("Settings keeps every section reachable and remembers the category on deskt
       await page.navigate(url);
       await settle();
       const display = await visible();
-      assert.deepEqual(display, ["Session rows", "Top bar usage", "Appearance"]);
+      assert.deepEqual(display, ["Session rows", "Top bar usage", "Message buttons", "Appearance"]);
       assert.equal(await page.evaluate("document.querySelector('nav').scrollWidth <= document.querySelector('nav').clientWidth"), true);
       await select("Sessions");
       const sessions = await visible();

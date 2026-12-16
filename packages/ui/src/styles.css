@@ -8463,15 +8463,36 @@ button.session-activity-trigger:hover,
   pointer-events: none;
 }
 
+.message-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  font-size: var(--text-xs);
+}
+
+/* The row sits under the bubble and timestamp, at the right edge of the message. */
+.history-message:has(> .message-actions) { position: relative; margin-bottom: 34px; }
+.history-message > .message-actions { position: absolute; right: 0; bottom: -30px; }
+
+.message-actions-preview { justify-content: flex-start; }
+
+.settings-editor-master {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
 .read-aloud {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  margin-top: 6px;
-  font-size: var(--text-xs);
 }
 
+.message-action,
 .read-aloud button {
   color: inherit;
   background: transparent;
