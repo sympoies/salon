@@ -22,6 +22,7 @@ import { RetainedUsageStatus } from "./HeaderUsage.tsx";
 import {
   isFreshRateLimitedUsage,
   orderUsageProviders,
+  orderedUsageWindows,
   projectProviderUsageForDisplay,
   providerDisplayName,
   providerUsagePresentation,
@@ -614,7 +615,7 @@ export function ProviderCard({
         </div>
       ) : (
         <div className="usage-windows">
-          {p.windows.map((w) => (
+          {orderedUsageWindows(p.windows).map((w) => (
             <WindowRow key={w.key} window={w} now={now} />
           ))}
         </div>

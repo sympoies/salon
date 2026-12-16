@@ -48,11 +48,23 @@ function compactAccessibleFragment(value: string, limit: number): string {
   return `${prefix}…`;
 }
 
-// Header visuals and accessibility text must share this bounded selector. The
-// reader can add future windows, but the one-second header render stays concise
-// and cannot serialize more state than the user sees.
+// One fixed order for the usage windows every surface lists: the short window
+// (5h) first, then weekly, then any other window. Readers do not agree on the
+// array order (the agy reader reports weekly first), so the presentation order
+// comes from this shared rule, not from the payload. Array#sort is stable, so
+// windows that are neither 5h nor weekly keep their reported relative order.
+export function orderedUsageWindows(windows: readonly UsageWindow[]): readonly UsageWindow[] {
+  const rank = (window: UsageWindow): number =>
+    window.key === "5h" ? 0 : window.key === "weekly" ? 1 : 2;
+  return [...windows].sort((a, b) => rank(a) - rank(b));
+}
+
+// Header visuals and accessibility text must share this bounded selector: the
+// fixed window order first, then the bounded subset. The reader can add future
+// windows, but the one-second header render stays concise and cannot serialize
+// more state than the user sees.
 export function compactUsageWindows(provider: Pick<ProviderUsage, "windows">): readonly UsageWindow[] {
-  return provider.windows.slice(0, COMPACT_USAGE_WINDOW_LIMIT);
+  return orderedUsageWindows(provider.windows).slice(0, COMPACT_USAGE_WINDOW_LIMIT);
 }
 
 // The account label the Usage cards and the header share: the name the account
