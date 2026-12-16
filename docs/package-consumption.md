@@ -109,7 +109,7 @@ The [source manifest](core-source-manifest.json) records baseline hashes and fin
 retained local adaptations across package metadata, owner command entrypoints, and existing
 license/comment/EOF adjustments. It records implementation input/final hashes for the image-toolbar
 files and preserves the original reviewed snapshot and completed downstream distribution-test
-transfer. The three package metadata adaptation hashes reflect the final 0.1.147 versions.
+transfer. The three package metadata adaptation hashes reflect the final 0.1.148 versions.
 The manifest also retains the upstream hashes and historical/input identities.
 
 No upstream Git history, private composition or environment files are imported.
@@ -215,7 +215,20 @@ continues to expire after ten minutes, as do windows without the opt-in.
 ## Publish and consume the public SDK
 
 Publication is reserved for the authorized publisher after designated review and merge. The
-checked-in SDK version is `0.1.147`. The publisher creates a GitHub prerelease with `latest=false`.
+checked-in SDK version is `0.1.148`. The publisher creates a GitHub prerelease with `latest=false`.
+
+### Changes in SDK 0.1.148
+
+No daemon update or database migration is required. This release carries two changes
+since v0.1.147.
+
+- The full Usage card and the compact header item render the 5h window before weekly for every
+  provider, then any other window in the reported order (pull #1152).
+- The edge accepts a revocable send-only managed principal (a `sender-` ID with `sendOnly: true`).
+  It can upload attachments, queue messages, read their status and transcribe speech only on
+  sessions the owner explicitly granted; every other route returns 403. The owner credential tool
+  gains `grant`, `ungrant` and `grants` actions, and grants live in the access database without
+  moving session ownership (pull #1148).
 
 ### Changes in SDK 0.1.147
 
