@@ -29,6 +29,8 @@ const fixture = `
     tool("tool-a", "a"), tool("tool-b", "b"), tool("tool-c", "c"),
     {id:"mailbox", role:"notice", timestamp:at, mailbox,
       text:"<!-- agent-notice:v1 kind=mailbox.read source=agent-session id=m1 -->\\n\\nBody of the report"},
+    {id:"inline", role:"notice", timestamp:at,
+      text:"<!-- agent-notice:v1 kind=mailbox source=agent-session -->\\n\\nMailbox: 1 report; read it with the mailbox command\\nSecond line"},
     {id:"compaction", role:"notice", timestamp:at, text:"Context compacted"},
   ];
   createRoot(document.querySelector("#root")).render(<HistoryConversationView conversation={{
@@ -76,7 +78,7 @@ test("every conversation row shows its time at the bubble time size, collapsed a
       await settle();
       const found = await sizes();
       const owners = new Set(found.map(item => item.owner));
-      for (const id of ["user", "assistant", "tool-a", "mailbox", "compaction"]) assert.ok(owners.has(id), `${id} shows a time at ${width}px`);
+      for (const id of ["user", "assistant", "tool-a", "mailbox", "inline", "compaction"]) assert.ok(owners.has(id), `${id} shows a time at ${width}px`);
       const reference = found.find(item => item.owner === "assistant")!;
       for (const item of found) {
         assert.deepEqual({ size: item.size, weight: item.weight }, { size: reference.size, weight: reference.weight }, `${item.owner} time at ${width}px, expanded ${expanded}`);
