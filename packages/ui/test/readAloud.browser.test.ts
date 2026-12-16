@@ -14,6 +14,7 @@ const fixture = `
   import { ReadAloudProvider } from "/src/ReadAloud.tsx";
   import { HistoryConversationView } from "/src/HistoryConversation.tsx";
   import { saveSpeechEngine } from "/src/speechEngine.ts";
+  import { saveMessageButtons } from "/src/messageButtonsPreference.ts";
   import { syncPhoneTier } from "/src/phoneTier.ts";
   import "/src/styles.css";
   syncPhoneTier();
@@ -23,6 +24,7 @@ const fixture = `
     voices: [{id:"bright"}], default_voice: "bright" };
   const service = { id:"input", label:"Speech", max_duration_seconds:30, max_bytes:480000 };
   saveSpeechEngine("chosen", "sample");
+  saveMessageButtons({ enabled: true, order: ["copy", "copy-plain", "read-aloud"], hidden: [] });
   window.requests = [];
   window.contexts = [];
   window.AudioContext = class extends AudioContext {
@@ -140,7 +142,7 @@ test("assistant replies use the selected synthesis service and share one playbac
     await page.evaluate(`respond('${code}')`);
     await wait(`document.querySelector('[data-history-message-id=morning]').innerText.includes('${message}')`);
   }
-  await page.evaluate("localStorage.clear()");
+  await page.evaluate("localStorage.removeItem('ac.speechEngine.chosen')");
   await click("soil");
   await wait("requests.length === 6");
   assert.equal(await page.evaluate("requests.at(-1).path"), "/api/speech/v1/first/syntheses");

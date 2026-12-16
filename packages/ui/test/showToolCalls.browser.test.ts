@@ -49,7 +49,7 @@ test("Show tool calls defaults on, toggles both conversation views immediately a
             views:[...document.querySelectorAll('[data-view]')].map(view=>({
               tools:view.querySelectorAll('.conversation-tool-toggle').length,
               rows:[...view.querySelectorAll('article')].map(node=>node.dataset.historyMessageId).join(','),
-              text:[...view.querySelectorAll('article:not([data-history-message-id="attachment"]) .history-bubble')].map(node=>node.textContent).join('|'),
+              text:[...view.querySelectorAll('article:not([data-history-message-id="attachment"]) .history-bubble')].map(node=>{const copy=node.cloneNode(true);copy.querySelectorAll('.message-actions').forEach(row=>row.remove());return copy.textContent;}).join('|'),
               times:[...view.querySelectorAll('article:not([data-history-message-id="call"]):not([data-history-message-id="orphan"]) time')].map(node=>node.dateTime).join(','),
               days:view.querySelectorAll('.history-day-separator').length,
               attachment:view.querySelector('.file-card-name')?.textContent,

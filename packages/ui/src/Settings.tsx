@@ -9,6 +9,7 @@ import { HostPreferencesSettings } from "./HostPreferencesSettings.tsx";
 import { SpeechEngineSettings } from "./SpeechEngineSettings.tsx";
 import { HeaderUsageSettings } from "./HeaderUsageSettings.tsx";
 import { SessionRowSettings } from "./SessionRowSettings.tsx";
+import { MessageButtonsSettings } from "./MessageButtonsSettings.tsx";
 import { MailboxRowSettings } from "./MailboxRowSettings.tsx";
 import { saveShowPageRail, useShowPageRail } from "./pageRailPreference.ts";
 import { DEFAULT_HARNESSES, saveDefaultHarness, useDefaultHarness, type DefaultHarness } from "./defaultHarness.ts";
@@ -426,6 +427,7 @@ export function Settings({
       <div className="settings-body" hidden={category !== "Display"}>
         <SessionRowSettings />
         <HeaderUsageSettings />
+        <MessageButtonsSettings />
         <section className="settings-section">
           <h2 className="settings-section-title">Appearance</h2>
           <label className="settings-field">

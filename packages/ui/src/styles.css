@@ -8463,15 +8463,37 @@ button.session-activity-trigger:hover,
   pointer-events: none;
 }
 
-.read-aloud {
+.message-actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
+  justify-content: flex-end;
+  align-self: flex-end;
   gap: 8px;
   margin-top: 6px;
   font-size: var(--text-xs);
 }
 
+
+
+.message-actions-preview { justify-content: flex-start; align-self: flex-start; }
+
+.settings-section .settings-editor-master {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.read-aloud {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.message-action,
 .read-aloud button {
   color: inherit;
   background: transparent;

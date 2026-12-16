@@ -1,0 +1,41 @@
+import { type MessageButton, messageButtonDef, saveMessageButtons, useMessageButtons, visibleMessageButtons } from "./messageButtonsPreference.ts";
+import { ReorderList } from "./ReorderList.tsx";
+
+export function MessageButtonsSettings() {
+  const preference = useMessageButtons();
+  const { hidden } = preference;
+  const shown = visibleMessageButtons(preference);
+  return (
+    <section className="settings-section">
+      <h2 className="settings-section-title">Message buttons</h2>
+      <p className="settings-hint">
+        Choose the buttons under each assistant message on this device. Drag or use the arrows to reorder.
+      </p>
+      <label className="settings-editor-master">
+        <input type="checkbox" className="control-checkbox" checked={preference.enabled}
+          onChange={event => saveMessageButtons({ ...preference, enabled: event.currentTarget.checked })} />
+        <span className="settings-editor-name">Show message buttons</span>
+      </label>
+      <div className="session-row-settings">
+        <ReorderList
+          horizontal
+          items={preference.order}
+          itemKey={id => id}
+          itemName={id => messageButtonDef(id).label}
+          renderLabel={id => (
+            <label>
+              <input type="checkbox" className="control-checkbox" checked={!hidden.includes(id)} disabled={!preference.enabled}
+                onChange={event => saveMessageButtons({ ...preference, hidden: event.currentTarget.checked
+                  ? hidden.filter(item => item !== id) : [...hidden, id] })} />
+              <span className="settings-editor-name">{messageButtonDef(id).label}</span>
+            </label>
+          )}
+          onReorder={items => saveMessageButtons({ ...preference, order: items as MessageButton[] })}
+        />
+      </div>
+      <div className="message-actions message-actions-preview" aria-label="Message buttons preview" inert>
+        {shown.map(id => <span key={id} className="message-action">{messageButtonDef(id).label}</span>)}
+      </div>
+    </section>
+  );
+}
