@@ -319,7 +319,9 @@ External images:
 - [DEVELOPMENT.md](DEVELOPMENT.md): prerequisites, validation and delivery.
 - [AGENTS.md](AGENTS.md): contributor instructions.
 - [Development log](docs/devlog/README.md): durable implementation context.
-- [Package consumption](docs/package-consumption.md): SDK changes and the public release entrypoint.
+- [Package consumption](docs/package-consumption.md): build and use the core packages.
+- [SDK changelog](docs/sdk-changelog.md): changes in each SDK release.
+- [SDK release](docs/sdk-release.md): release prep and the public release entrypoint.
 
 ## License
 
