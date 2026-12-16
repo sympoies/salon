@@ -1,6 +1,6 @@
 import type { ConversationFile } from "@agent-console/shared/conversation-images";
 import { AttachmentFileCard } from "./AttachmentFileCard.tsx";
-import { Component, createElement, Fragment, memo, useEffect, useMemo, useState, type ElementType, type MouseEvent, type ReactNode } from "react";
+import { Children, Component, createElement, Fragment, isValidElement, memo, useEffect, useMemo, useState, type ElementType, type MouseEvent, type ReactNode } from "react";
 import Markdown, { type MarkdownToJSX } from "markdown-to-jsx/react";
 import { historyFilePaths, linkUploadedFiles, separateFileUploads, type UploadedFile } from "./attachmentPaths.ts";
 import { writeTerminalClipboardText } from "./terminalClipboard.ts";
@@ -23,6 +23,30 @@ function MessageLink({ href, title, children }: {
     void openExternalTerminalUrl(safeUrl);
   };
   return <a href={safeUrl} title={title} target="_blank" rel="noopener noreferrer" onClick={open}>{children}</a>;
+}
+
+/** The text a fenced block holds, exactly as written (no line is added or trimmed). */
+function codeBlockText(node: ReactNode): string {
+  if (typeof node === "string") return node;
+  if (Array.isArray(node)) return node.map(codeBlockText).join("");
+  return isValidElement<{ children?: ReactNode }>(node) ? codeBlockText(node.props.children) : "";
+}
+
+/** A fenced code block with a control that copies its text verbatim. */
+function CodeBlock({ children }: { readonly children?: ReactNode }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return undefined;
+    const timer = setTimeout(() => setCopied(false), 1500);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  const copy = () => {
+    void writeTerminalClipboardText(codeBlockText(Children.toArray(children))).then(() => setCopied(true), () => {});
+  };
+  return <div className="code-block">
+    <button type="button" className="code-copy" aria-label="Copy code" onClick={copy}>{copied ? "Copied" : "Copy"}</button>
+    <pre>{children}</pre>
+  </div>;
 }
 
 /** A session upload shown by its short label; selecting it copies the full path. */
@@ -93,6 +117,7 @@ const MESSAGE_MARKDOWN_OPTIONS: MarkdownToJSX.Options = {
   overrides: {
     a: MessageLink,
     img: MessageImage,
+    pre: CodeBlock,
   },
 };
 
@@ -127,13 +152,13 @@ export const MessageMarkdown = memo(function MessageMarkdown({ text, suppressIma
     && sourceFiles.every((path, index) => path === cards.files[index]?.path);
   const options = useMemo<MarkdownToJSX.Options>(() => {
     const image = suppressImages ? HiddenMessageImage : MessageImage;
-    if (linked.files.length === 0) return suppressImages ? { ...MESSAGE_MARKDOWN_OPTIONS, overrides: { a: MessageLink, img: image } } : MESSAGE_MARKDOWN_OPTIONS;
+    if (linked.files.length === 0) return suppressImages ? { ...MESSAGE_MARKDOWN_OPTIONS, overrides: { a: MessageLink, img: image, pre: CodeBlock } } : MESSAGE_MARKDOWN_OPTIONS;
     const link = (props: { readonly href?: string; readonly title?: string; readonly children?: ReactNode }) => {
       const file = /^#salon-attachment-(\d+)$/.exec(props.href ?? "")?.[1];
       const chip = file === undefined ? undefined : linked.files[Number(file)];
       return chip ? <AttachmentChip file={neutralUploads ? { ...chip, label: "[Image]" } : chip} /> : <MessageLink {...props} />;
     };
-    return { ...MESSAGE_MARKDOWN_OPTIONS, overrides: { a: link, img: image } };
+    return { ...MESSAGE_MARKDOWN_OPTIONS, overrides: { a: link, img: image, pre: CodeBlock } };
   }, [linked.files, suppressImages, neutralUploads]);
   // File parts have no path reference. Require the complete source sequence to
   // match visible cards, including references the renderer may leave literal.
