@@ -1,5 +1,5 @@
 import { useUiExtensions } from "./extensions.tsx";
-import { Fragment, useCallback, useRef, useState } from "react";
+import { Fragment, useCallback, useContext, useRef, useState } from "react";
 import {
   resetClaudeLimit,
   resetCodexRateLimit,
@@ -16,12 +16,20 @@ import {
   type UsageWindow,
 } from "./api.ts";
 import { formatResetCountdown, relativeEpochSeconds } from "./format.ts";
-import { AgentBadge } from "./AgentBadge.tsx";
+import { AgentBadge, agentProviderLabel } from "./AgentBadge.tsx";
+import { HeaderUsagePreferenceContext } from "./headerUsagePreference.ts";
+import {
+  loadUsageHarnessFilter,
+  saveUsageHarnessFilter,
+  usageHarnessCards,
+  usageHarnessOptions,
+  type UsageHarnessFilter,
+} from "./usageHarnessFilter.ts";
+import { IconButton } from "./IconButton.tsx";
 import { AsyncButton } from "./AsyncButton.tsx";
 import { RetainedUsageStatus } from "./HeaderUsage.tsx";
 import {
   isFreshRateLimitedUsage,
-  orderUsageProviders,
   orderedUsageWindows,
   projectProviderUsageForDisplay,
   providerDisplayName,
@@ -40,6 +48,7 @@ import {
   ACCOUNT_PROVIDERS,
   isAccountProvider,
   isUsageProvider,
+  type UsageProvider,
 } from "@agent-console/shared/api";
 import { Modal } from "./Modal.tsx";
 import { SelectChevronIcon } from "./icons.tsx";
@@ -95,6 +104,33 @@ function WindowRow({ window: w, now }: { readonly window: UsageWindow; readonly 
         {share !== null ? <span className="usage-window-share">{share}% of weekly allowance</span> : null}
         <span>resets in {formatResetCountdown(w.resets_at, now)}</span>
       </div>
+    </div>
+  );
+}
+
+export function UsageHarnessFilterRow({ options, active, onChoose }: {
+  readonly options: readonly UsageProvider[];
+  readonly active: UsageHarnessFilter;
+  readonly onChoose: (option: UsageHarnessFilter) => void;
+}) {
+  return (
+    <div className="usage-harness-filter" role="group" aria-label="Filter by harness">
+      {(["all", ...options] as const).map(option => {
+        const label = option === "all" ? "All" : agentProviderLabel(option);
+        return (
+          <IconButton
+            key={option}
+            preset="standard"
+            className={`btn usage-harness-filter-btn${active === option ? " is-active" : ""}`}
+            aria-pressed={active === option}
+            aria-label={label}
+            tooltip={label}
+            onClick={() => onChoose(option)}
+          >
+            {option === "all" ? "All" : <AgentBadge agent={option} decorative />}
+          </IconButton>
+        );
+      })}
     </div>
   );
 }
@@ -710,9 +746,19 @@ export function UsagePanel({ onExit, canResetRateLimits = false }: UsagePanelPro
     retainDataWhenUnreachable: true,
     onSuccess: rememberUsageSnapshot,
   });
-  // Present Claude before Codex (see orderUsageProviders); the reader payload's
-  // order isn't guaranteed, so the page imposes its own.
-  const providers = orderUsageProviders(usageState.data).filter(entry => isUsageProvider(entry.provider));
+  // Harnesses follow the Header usage order and each keeps its account order;
+  // the reader payload's order isn't guaranteed, so the page imposes its own.
+  const { preference } = useContext(HeaderUsagePreferenceContext);
+  const [harnessFilter, setHarnessFilter] = useState<UsageHarnessFilter>(loadUsageHarnessFilter);
+  const knownProviders = usageState.data.filter(entry => isUsageProvider(entry.provider));
+  const harnessOptions = usageHarnessOptions(knownProviders, preference);
+  const providers = usageHarnessCards(knownProviders, preference, harnessFilter);
+  const activeFilter: UsageHarnessFilter = harnessFilter !== "all" && harnessOptions.includes(harnessFilter)
+    ? harnessFilter : "all";
+  const chooseFilter = (next: UsageHarnessFilter) => {
+    saveUsageHarnessFilter(next);
+    setHarnessFilter(next);
+  };
   const selections = {
     codex: usageCardSelection("codex", defaults.codex),
     claude: usageCardSelection("claude", defaults.claude),
@@ -781,6 +827,10 @@ export function UsagePanel({ onExit, canResetRateLimits = false }: UsagePanelPro
           <p className="banner warn" key={provider}>{control.error}</p>
         ) : null;
       })}
+
+      {usageState.loaded && harnessOptions.length > 0 ? (
+        <UsageHarnessFilterRow options={harnessOptions} active={activeFilter} onChoose={chooseFilter} />
+      ) : null}
 
       {usageState.loaded && !usageState.reachable ? (
         <HostReaderUnavailable label="Usage" error={usageState.error} />
