@@ -108,7 +108,7 @@ The [source manifest](core-source-manifest.json) records baseline hashes and fin
 retained local adaptations across package metadata, owner command entrypoints, and existing
 license/comment/EOF adjustments. It records implementation input/final hashes for the image-toolbar
 files and preserves the original reviewed snapshot and completed downstream distribution-test
-transfer. The three package metadata adaptation hashes reflect the final 0.1.146 versions.
+transfer. The three package metadata adaptation hashes reflect the final 0.1.147 versions.
 The manifest also retains the upstream hashes and historical/input identities.
 
 No upstream Git history, private composition or environment files are imported.
@@ -214,7 +214,17 @@ continues to expire after ten minutes, as do windows without the opt-in.
 ## Publish and consume the public SDK
 
 Publication is reserved for the authorized publisher after designated review and merge. The
-checked-in SDK version is `0.1.146`. The publisher creates a GitHub prerelease with `latest=false`.
+checked-in SDK version is `0.1.147`. The publisher creates a GitHub prerelease with `latest=false`.
+
+### Changes in SDK 0.1.147
+
+No daemon update or database migration is required. This release carries the single change
+since v0.1.146.
+
+- The service board no longer counts managed principals as excluded board owners. A managed
+  credential principal has no configured token and owns no sessions, so adding one to an
+  otherwise complete grant configuration no longer makes the completeness report fail; an
+  ordinary principal missing from the grant still counts (pull #1145).
 
 ### Changes in SDK 0.1.146
 
