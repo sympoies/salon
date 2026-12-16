@@ -1179,3 +1179,78 @@ test("the agy usage card and header button render the provider mark, not a lette
   assert.match(card, /aria-label="Antigravity"/);
   assert.doesNotMatch(card, /agent-badge-fallback/);
 });
+
+// The agy reader reports the weekly window before the 5h window, so keeping the
+// reader's array order showed weekly first on the agy card and compact header
+// while Claude and Codex showed 5h first. One shared UI-model rule fixes the
+// order on every surface (#1149).
+test("usage windows render 5h before weekly for every provider, whatever order the reader reports", async () => {
+  const headerModule = await ssr.loadModule<{
+    HeaderUsageReadout: ComponentType<{
+      readonly providers: readonly ProviderUsage[];
+      readonly now: number;
+      readonly onOpen: () => void;
+    }>;
+  }>("/src/HeaderUsage.tsx");
+  const cardModule = await ssr.loadModule<{
+    ProviderCard: ComponentType<{ readonly provider: ProviderUsage; readonly now: number }>;
+  }>("/src/UsagePanel.tsx");
+  const now = 1_784_000_100_000;
+  const weekly = usageWindow({ key: "weekly", label: "Weekly", used_percent: 40, window_minutes: 10080, resets_at: now / 1000 + 86_400 });
+  const fiveHour = usageWindow({ key: "5h", label: "5h", used_percent: 25, window_minutes: 300, resets_at: now / 1000 + 3_600 });
+  const cardRowOrder = (html: string) => ["5h", "Weekly"].map((label) => html.indexOf(`usage-window-label">${label}<`));
+  const chipOrder = (html: string) => ["5h", "weekly"].map((key) => html.indexOf(`data-window-key="${key}"`));
+
+  // Antigravity reports weekly first; both surfaces must still render 5h first.
+  const agy = provider({ provider: "agy", label: "Agy", account: "active", updated_at: now / 1000 - 120, windows: [weekly, fiveHour] });
+  const agyCard = renderComponent(cardModule.ProviderCard, { provider: agy, now });
+  const [agyCard5h, agyCardWeekly] = cardRowOrder(agyCard);
+  assert.ok(agyCard5h !== -1 && agyCardWeekly !== -1, "the card renders both windows");
+  assert.ok(agyCard5h < agyCardWeekly, "the card renders the 5h window before Weekly");
+  const agyHeader = renderComponent(headerModule.HeaderUsageReadout, { providers: [agy], now, onOpen: () => {} });
+  const [agyChip5h, agyChipWeekly] = chipOrder(agyHeader);
+  assert.ok(agyChip5h !== -1 && agyChipWeekly !== -1, "the compact header renders both chips");
+  assert.ok(agyChip5h < agyChipWeekly, "the compact header renders the 5h chip before the weekly chip");
+  // The accessible name follows the same order as the visible chips.
+  assert.match(agyHeader, /aria-label="[^"]*5h 75% left[^"]*Weekly 60% left/);
+
+  // Claude and Codex report 5h first and keep that order on both surfaces.
+  for (const entry of [
+    provider({ provider: "claude", label: "Claude", updated_at: now / 1000 - 120, windows: [fiveHour, weekly] }),
+    provider({ account: "acct-a", updated_at: now / 1000 - 120, windows: [fiveHour, weekly] }),
+  ]) {
+    const card = renderComponent(cardModule.ProviderCard, { provider: entry, now });
+    const [card5h, cardWeekly] = cardRowOrder(card);
+    assert.ok(card5h !== -1 && cardWeekly !== -1, "the card renders both windows");
+    assert.ok(card5h < cardWeekly, "the reported 5h-first order is unchanged");
+    const header = renderComponent(headerModule.HeaderUsageReadout, { providers: [entry], now, onOpen: () => {} });
+    const [chip5h, chipWeekly] = chipOrder(header);
+    assert.ok(chip5h !== -1 && chipWeekly !== -1, "the compact header renders both chips");
+    assert.ok(chip5h < chipWeekly, "the reported 5h-first order is unchanged");
+  }
+});
+
+// The shared rule lifts the 5h and weekly windows ahead of any other window
+// without reordering the others among themselves (#1149).
+test("windows that are neither 5h nor weekly keep their reader order after the two", async () => {
+  const cardModule = await ssr.loadModule<{
+    ProviderCard: ComponentType<{ readonly provider: ProviderUsage; readonly now: number }>;
+  }>("/src/UsagePanel.tsx");
+  const now = 1_784_000_100_000;
+  const entry = provider({
+    provider: "agy", label: "Agy", account: "active", updated_at: now / 1000 - 120,
+    windows: [
+      usageWindow({ key: "weekly", label: "Weekly", used_percent: 40 }),
+      usageWindow({ key: "daily", label: "Daily", used_percent: 55 }),
+      usageWindow({ key: "5h", label: "5h", used_percent: 25 }),
+      usageWindow({ key: "monthly", label: "Monthly", used_percent: 70 }),
+    ],
+  });
+  const html = renderComponent(cardModule.ProviderCard, { provider: entry, now });
+  const labels = ["5h", "Weekly", "Daily", "Monthly"];
+  const order = labels.map((label) => html.indexOf(`usage-window-label">${label}<`));
+  assert.ok(
+    order.every((index, i) => index !== -1 && (i === 0 || order[i - 1] < index)),
+    `the card renders 5h, then Weekly, then the other windows in reader order; got ${JSON.stringify(order)}`,
+  );
+});
