@@ -155,6 +155,21 @@ test("selecting an image chip or file card copies the exact path and shows feedb
   assert.equal(card.querySelector(".file-card-details")?.textContent, "Copied");
 });
 
+test("a fenced code block copies its exact text and shows feedback", async () => {
+  const copied: string[] = [];
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { clipboard: { writeText: async (value: string) => { copied.push(value); } } } });
+  cleanups.push(() => { if (previous) Object.defineProperty(globalThis, "navigator", previous); else Reflect.deleteProperty(globalThis, "navigator"); });
+  const command = `! cmd --flag '["a","b"]'`;
+  const { window, container } = await renderMarkdown(`Run:\n\n\`\`\`sh\n${command}\n  second line\n\`\`\`\n\nInline \`code\` stays plain.`);
+  const buttons = [...container.querySelectorAll<HTMLButtonElement>("button.code-copy")];
+  assert.equal(buttons.length, 1);
+  assert.equal(buttons[0]?.textContent, "Copy");
+  await act(async () => { buttons[0]?.dispatchEvent(new window.MouseEvent("click", { bubbles: true })); });
+  assert.deepEqual(copied, [`${command}\n  second line`]);
+  assert.equal(container.querySelector("button.code-copy")?.textContent, "Copied");
+});
+
 test("paths outside the session upload directory, code and unowned messages stay plain text", async () => {
   const other = "'/state/sessions/s-2/attachments/a.png'";
   const elsewhere = "'/data/file.txt'";

@@ -750,7 +750,7 @@
   margin-bottom: 0;
 }
 
-.message-markdown :is(p, ul, ol, pre, blockquote, table, hr, h1, h2, h3, h4, h5, h6) {
+.message-markdown :is(p, ul, ol, .code-block, blockquote, table, hr, h1, h2, h3, h4, h5, h6) {
   margin: 0 0 0.6em;
 }
 
@@ -782,7 +782,27 @@
   font-family: "BlexMono Nerd Font Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
+.message-markdown .code-block {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+
+.message-markdown .code-copy {
+  align-self: flex-end;
+  padding: 1px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
 .message-markdown pre {
+  margin: 0;
   overflow-x: auto;
   padding: 8px 10px;
   border: 1px solid var(--border-default);
@@ -810,6 +830,12 @@
 .message-markdown pre code {
   padding: 0;
   background: none;
+}
+
+/* Phone widths wrap long lines in place of scrolling; copied text keeps its line breaks. */
+:where(:root[data-phone-tier="true"]) .message-markdown pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .message-markdown blockquote {
