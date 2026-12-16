@@ -37,7 +37,7 @@ async function bundleFixture(): Promise<string> {
             session: { id: 'fixture:' + i, machine: 'fixture-host', agent: i % 2 ? 'claude' : 'codex', title: row.title, role: row.role } }));
           const index = React.createElement(SessionPageIndex, { pages: [{ page: 1, sessions }], currentPage: 1, variant, machineColors: {}, onSelect() {} });
           const container = variant === 'rail' ? 'session-page-rail' : 'session-list-page-menu';
-          const settings = params.has('settings') && React.createElement('div', { className: 'settings-page' }, React.createElement(DashboardUsageProvider, { fetcher: async () => ({ reachable: true, providers: ['agy', 'codex', 'claude'].map(provider => ({
+          const settings = params.has('settings') && React.createElement('div', { className: params.has('modal') ? 'modal' : 'settings-page' }, React.createElement(DashboardUsageProvider, { fetcher: async () => ({ reachable: true, providers: ['agy', 'codex', 'claude'].map(provider => ({
             provider, account: null, label: provider, ok: true, stale: false, plan: null, windows: [], updated_at: null, note: null, error: null, reason_code: null })) }) },
             React.createElement(SessionRowSettings), React.createElement(HeaderUsageSettings)));
           const nav = React.createElement('nav', { className: container, style: Number(params.get('width')) ? { width: params.get('width') + 'px' } : undefined }, index);
@@ -56,7 +56,7 @@ async function bundleFixture(): Promise<string> {
     <div id="root"></div><script>${code.replaceAll("</script", "<\\/script")}</script>`;
 }
 
-async function open(t: { after(fn: () => void | Promise<void>): void }, settings = false): Promise<(variant: "rail" | "menu", width: number, rows: readonly Row[]) => Promise<Page>> {
+async function open(t: { after(fn: () => void | Promise<void>): void }, settings: boolean | "modal" = false): Promise<(variant: "rail" | "menu", width: number, rows: readonly Row[]) => Promise<Page>> {
   const page = await launchPage();
   t.after(() => page.close());
   const temp = mkdtempSync(join(tmpdir(), "salon-page-rail-"));
@@ -65,7 +65,7 @@ async function open(t: { after(fn: () => void | Promise<void>): void }, settings
   writeFileSync(file, await bundleFixture());
   return async (variant, width, rows) => {
     await page.setViewport(1280, 900, 1);
-    await page.navigate(`${pathToFileURL(file).href}?${settings ? "settings&" : ""}variant=${variant}&width=${width}&rows=${encodeURIComponent(JSON.stringify(rows))}`);
+    await page.navigate(`${pathToFileURL(file).href}?${settings ? "settings&" : ""}${settings === "modal" ? "modal&" : ""}variant=${variant}&width=${width}&rows=${encodeURIComponent(JSON.stringify(rows))}`);
     await page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
     return page;
   };
@@ -293,5 +293,20 @@ test("settings editors keep checkbox, mark and label on one line clear of the di
     assert.equal(usage.length, 3, `${width}px usage columns`);
     for (const cell of [...rows, ...usage]) assert.deepEqual({ oneLine: cell.oneLine, clear: cell.clear, unclipped: cell.unclipped }, { oneLine: true, clear: true, unclipped: true }, `${width}px ${cell.text}`);
     assert.deepEqual(usage.map(cell => cell.mark), [true, true, true]);
+  }
+});
+
+// #1168: the `.modal label` column rule must not stack the session-row checkboxes above their labels.
+test("session row and top bar usage checkboxes stay beside their labels inside the modal", { timeout: 30_000 }, async t => {
+  const render = await open(t, "modal");
+  const page = await render("rail", 360, [{ title: "Review", repo: "widget" }]);
+  for (const width of [1280, 360]) {
+    await page.setViewport(width, 800, 1);
+    const cells = await page.evaluate<{ direction: string; beside: boolean }[]>(`[...document.querySelectorAll('.modal .session-row-settings')].flatMap(editor => [...editor.querySelectorAll('.reorder-row label')].map(label => {
+      const input = label.querySelector('input').getBoundingClientRect(), name = label.getBoundingClientRect();
+      return { direction: getComputedStyle(label).flexDirection, beside: input.right <= name.right && Math.abs((input.top + input.height / 2) - (name.top + name.height / 2)) < name.height / 2 };
+    }))`);
+    assert.ok(cells.length > 4, `${width}px has labels`);
+    for (const cell of cells) assert.deepEqual(cell, { direction: "row", beside: true }, `${width}px`);
   }
 });
