@@ -466,7 +466,11 @@
   text-align: center;
 }
 
-.session-notice-title > time {
+/* One time style for every row type: bubbles, tools, notices and mailbox rows. */
+.history-message time,
+.session-notice time,
+.mailbox-event time {
+  color: var(--conversation-meta);
   font-size: var(--text-2xs);
   font-weight: var(--weight-normal);
   font-variant-numeric: tabular-nums;
@@ -714,9 +718,6 @@
 .history-message > time {
   flex: none;
   padding-bottom: 2px;
-  color: var(--conversation-meta);
-  font-size: var(--text-2xs);
-  font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
