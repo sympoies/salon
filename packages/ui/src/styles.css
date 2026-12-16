@@ -2377,6 +2377,34 @@ textarea {
   color: var(--fg);
   font-size: var(--text-xs);
 }
+/* Too narrow for the columns: stack the items top to bottom instead of scrolling sideways. */
+.session-row-settings[data-stacked] { flex-direction: column; overflow-x: visible; }
+.session-row-settings[data-stacked] .reorder-list { flex: none; column-gap: var(--space-xs); }
+.session-row-settings[data-stacked] .reorder-row {
+  padding: var(--space-xs);
+  box-shadow: none;
+}
+.session-row-settings[data-stacked] :is(.reorder-handle, .reorder-move) { min-width: 1.5rem; }
+.session-row-settings[data-stacked] .reorder-row + .reorder-row,
+.session-row-settings[data-stacked] .session-row-title { box-shadow: inset 0 1px var(--border-subtle); }
+.session-row-settings[data-stacked] .reorder-row-label { font: inherit; }
+.session-row-settings[data-stacked] label { padding-block: 0; justify-content: flex-start; white-space: normal; }
+.session-row-settings[data-stacked] .session-row-preview {
+  grid-row: 2;
+  grid-column: 2 / -1;
+  height: auto;
+  min-height: 1.5rem;
+  border-top: 0;
+  background: none;
+  justify-content: flex-start;
+}
+.session-row-settings[data-stacked] .session-row-title {
+  grid-template-rows: auto auto;
+  grid-template-columns: 1fr;
+  padding: var(--space-xs);
+}
+.session-row-settings[data-stacked] .session-row-title label { grid-row: 1; }
+.session-row-settings[data-stacked] .session-row-title .session-row-preview { grid-row: 2; grid-column: 1; }
 .settings-field {
   display: flex;
   flex-direction: column;

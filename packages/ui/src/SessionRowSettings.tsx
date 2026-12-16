@@ -1,5 +1,6 @@
 import { PageIndexElement } from "./SessionPageIndex.tsx";
 import type { SessionPageEntry } from "./sessionListNavigation.ts";
+import { FittingEditor } from "./FittingEditor.tsx";
 import { ReorderList } from "./ReorderList.tsx";
 import { saveSessionRow, useSessionRow, type RowElement } from "./sessionRowPreference.ts";
 
@@ -32,9 +33,9 @@ export function SessionRowSettings() {
         Choose what to show in the page rail and menu on this device. Drag or use the arrows to reorder.
         Only the rail shows the repo badge. The title stays last.
       </p>
-      <div className="session-row-settings">
+      <FittingEditor>{horizontal => <>
         <ReorderList
-          horizontal
+          horizontal={horizontal}
           items={row.order.filter(id => id !== "title")}
           itemKey={id => id}
           itemName={id => labels[id]}
@@ -53,7 +54,7 @@ export function SessionRowSettings() {
           <label><input type="checkbox" className="control-checkbox" checked disabled /><span className="settings-editor-name">Title</span></label>
           {preview("title")}
         </div>
-      </div>
+      </>}</FittingEditor>
     </section>
   );
 }
