@@ -9,9 +9,14 @@ docs/design/icon.md
 docs/outbox-lifecycle-recovery.md
 docs/package-boundary.md
 docs/service-console-starts.md
-docs/status-notice-testing.md
 packages/edge/README.md
 packages/ui/README.md
 docs/reply-queue-design.md
 docs/device-sign-in.md
 docs/device-sign-in-guide.md
+AGENTS.md
+docs/testing/README.md
+docs/testing/container-acceptance.md
+docs/testing/conversation-latency.md
+docs/testing/status-notices.md
+docs/testing/outbox-refusal-reconciliation.md

@@ -861,7 +861,7 @@ the container (#653, #656).
 
 SDK consumers can keep their existing configuration. For standalone container
 launches, mount `/run/salon` owned by UID 1000 with mode `0700`, as shown in
-the [container test procedure](container-development.md#check-codex-api-key-prompt-delivery-offline).
+the [container test procedure](testing/container-acceptance.md#check-codex-api-key-prompt-delivery-offline).
 A wholly unreachable provider endpoint can still prevent thread attachment.
 [nils-cli #3995][codex-unreachable] records that case.
 

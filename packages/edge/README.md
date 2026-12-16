@@ -183,5 +183,5 @@ The edge does not log synthesis text or audio.
 - It lets a tester make one send to one disposable session end as refused after the
   provider delivered it.
 - The purpose is to check outbox reconciliation on a real deployment.
-- See [the acceptance recipe](../../docs/outbox-refusal-reconciliation-testing.md).
+- See [the acceptance recipe](../../docs/testing/outbox-refusal-reconciliation.md).
 - Never leave it set on a shared deployment.

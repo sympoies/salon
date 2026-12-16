@@ -1,8 +1,9 @@
 # Salon icon
 
-The Salon mark uses the maintainer-selected Continuous jade direction. A single
-uninterrupted ribbon forms the S silhouette; a teal-to-mint gradient flows through the
-center without separate stacked faces or overlap seams.
+- The Salon mark uses the maintainer-selected Continuous jade direction.
+- A single uninterrupted ribbon forms the S silhouette.
+- A teal-to-mint gradient flows through the center.
+- There are no separate stacked faces or overlap seams.
 
 ## Assets
 
@@ -14,20 +15,49 @@ center without separate stacked faces or overlap seams.
 - [Before and after](../../assets/brand/previews/salon-mark-before-after.png): both themes at
   256px, with native-size and 4× small-size checks.
 
-The two SVGs are the editable masters. Both use the same single path and round returns;
-their title and gradient IDs are unique across themes. There is no embedded raster art or
-provider logo.
+The two SVGs are the editable masters:
 
-The workspace already serves these files as theme-specific SVG favicons. This repository
-has no Salon native-platform icon generator or additional Salon platform icon outputs.
+- Both use the same single path and round returns.
+- Their title and gradient IDs are unique across themes.
+- There is no embedded raster art or provider logo.
 
-## Rendering
+## Where the assets are used
 
-Recorded tools: `image-processing 1.36.34`, Python 3.12, Pillow 10.2.0 and DejaVu Sans
-2.37.
+- The workspace serves `assets/brand/` as its Vite `publicDir` (`apps/workspace/vite.config.ts`).
+- [The workspace entry](../../apps/workspace/index.html) uses both SVGs as theme-specific
+  favicons.
+- It also serves `previews/salon-mark-dark-256.png` as the `apple-touch-icon`.
+- Byte-identical copies of both SVGs live in `packages/ui/src/assets/`.
+- [`appIcon.test.ts`](../../packages/ui/test/appIcon.test.ts) fails if a copy differs from its
+  master. Update both together.
+- This repository has no Salon native-platform icon generator or additional Salon platform icon
+  outputs.
 
-Run from the repository root. Validate before rendering; all generated preview PNGs retain
-transparent backgrounds.
+## Inspection and validation
+
+- Both SVGs passed `image-processing svg-validate`.
+- The six previews were checked for exact dimensions and transparent corners.
+- They were inspected on dark and light surfaces at native size and 4× enlargement.
+- The S silhouette and its two open returns remain legible at 16px and 32px.
+- The new dark preview matches the selected candidate's pixels when composited on the selection
+  background.
+
+Test-first waiver:
+
+- Static vector artwork has no executable product behavior.
+- No behavioral tests were added for the artwork.
+- Substitute checks cover SVG validation, actual rendered dimensions, transparency, visual
+  inspection and deterministic regeneration, together with the repository pre-PR gate.
+
+## Rendering record
+
+Recorded tools: `image-processing 1.36.34`, Python 3.12, Pillow 10.2.0 and DejaVu Sans 2.37.
+
+Regenerate the previews:
+
+- Run from the repository root.
+- Validate before rendering.
+- All generated preview PNGs retain transparent backgrounds.
 
 ```bash
 brand_scratch="$(mktemp -d)"
@@ -43,9 +73,12 @@ for theme in dark light; do
 done
 ```
 
-The comparison composites the original previews from the recorded base commit and the
-newly rendered previews. Small-size enlargement uses nearest-neighbor sampling; the
-native-size images are pasted without resizing.
+The one-off before/after comparison:
+
+- It composites the original previews from the recorded base commit
+  (`dd6b775fa7d72cb45e7bb14a3cd47a4213a92e44`) and the newly rendered previews.
+- Small-size enlargement uses nearest-neighbor sampling.
+- The native-size images are pasted without resizing.
 
 ```bash
 python3 - <<'PY'
@@ -89,16 +122,3 @@ sheet.save(previews / "salon-mark-before-after.png")
 print("Compared both themes at 256px, with native and 4x small-size checks.")
 PY
 ```
-
-## Inspection and validation
-
-Both SVGs passed `image-processing svg-validate`. The six previews were checked for exact
-dimensions and transparent corners, and inspected on dark and light surfaces at native
-size and 4× enlargement. The S silhouette and its two open returns remain legible at 16px
-and 32px. The new dark preview matches the selected candidate's pixels when composited on
-the selection background.
-
-Test-first waiver: static vector artwork has no executable product behavior. No behavioral
-tests were added. Substitute checks cover SVG validation, actual rendered dimensions,
-transparency, visual inspection and deterministic regeneration, together with the
-repository pre-PR gate.
