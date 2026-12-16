@@ -2362,6 +2362,8 @@ textarea {
 .session-row-settings input { margin: 0; flex: none; }
 .session-row-title label { grid-row: 2; cursor: default; }
 .session-row-title .session-row-preview { grid-row: 3; }
+/* Outranks `.modal label:where(:not(.settings-field))`, which stacks labels in a column. */
+.modal .session-row-settings label { flex-direction: row; }
 .session-row-settings label .agent-badge { flex: none; width: 1.25rem; height: 1.25rem; }
 .session-row-settings .reorder-row:has(input:not(:checked)) { color: var(--fg-2); }
 .session-row-settings .reorder-row:has(input:not(:checked)) > :is(button, .reorder-row-label, .reorder-moves) { opacity: .55; }
