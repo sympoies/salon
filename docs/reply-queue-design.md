@@ -145,7 +145,7 @@ not expire while held.
 An unconfirmed Queue attempt initially pauses later automatic Queue items.
 The current edge releases that blocker on a dispatch check after two minutes,
 without retrying or resolving the original attempt. A sender may also release it
-sooner; see [package consumption](package-consumption.md) for the current behavior.
+sooner; see the [SDK changelog](sdk-changelog.md) for the current behavior.
 A separate, deliberate Steer can overtake waiting items when its runtime fences
 permit; it never retries or resolves that unknown. Explain this ordering choice
 in the action menu.

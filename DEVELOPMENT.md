@@ -21,8 +21,8 @@ Install with `pnpm install --frozen-lockfile`.
 
 `pnpm build:packages` compiles the three libraries; `pnpm pack:core` creates local
 tarballs with provenance and digests. [Package consumption](docs/package-consumption.md)
-describes the outside-workspace consumer and the separately authorized public SDK release
-entrypoint.
+describes the outside-workspace consumer. [SDK release](docs/sdk-release.md) covers release
+prep and the separately authorized public release entrypoint.
 
 Application/container acceptance remains a separate milestone.
 [Coordination resume](docs/coordination-resume.md) defines the authenticated
@@ -85,7 +85,7 @@ bash scripts/install-docs-lint.sh
 bash scripts/docs-lint.sh
 ```
 
-`scripts/validation/docs-lint-files.txt` lists the twelve maintained docs cleaned for this rollout.
+`scripts/validation/docs-lint-files.txt` lists every maintained doc the check covers.
 To expand coverage, clean a maintained document, add its repository-relative file path on a new line,
 and run the scoped check. Keep development logs, PR assets, licenses and generated files out of the list.
 Do not add whole directories: historical and generated content must remain excluded.
