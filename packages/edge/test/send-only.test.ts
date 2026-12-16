@@ -28,6 +28,8 @@ async function fixture(t: TestContext) {
   const credentials = new TestCredentialStore(path);
   let token = "";
   credentials.issue(SENDER, value => { token = value; });
+  // An active tester credential, so a tester-owned session is refused for being managed, not unknown.
+  credentials.issue("tester-fixture", () => {});
   const phases = new Map<string, string>();
   const calls: string[] = [];
   const prompts: Array<{ sessionId: string; text: string }> = [];
@@ -219,6 +221,19 @@ test("a send grant never reaches a session whose owner changed or is not an elig
   }
   assert.deepEqual(f.calls, []);
   assert.equal(f.access.ownsSession("other-owner", "fixture", "moved", "moved-inc"), true);
+});
+
+test("an owner change after admission stops delivery of a queued reply", async t => {
+  const f = await fixture(t);
+  f.phases.set("granted", "needs_input");
+  assert.equal((await f.queue("granted", intent(6), "held reply")).status, 201);
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.deepEqual(f.prompts, [], "a pending prompt holds the reply");
+  f.access.revokeSession("owner", "fixture", "granted", "granted-inc");
+  f.access.claimSession({ principalId: "other-owner", machine: "fixture", sessionId: "granted", incarnation: "granted-inc" });
+  f.phases.set("granted", "waiting");
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.deepEqual(f.prompts, [], "the grant no longer reaches the session once its owner changed");
 });
 
 test("an ungrant after admission stops delivery and a revoke refuses the next request", async t => {
