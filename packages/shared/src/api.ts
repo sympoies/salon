@@ -892,8 +892,10 @@ export interface ProviderUsage {
   // machines; absent for entries that are not per host.
   readonly hosts?: readonly string[];
   readonly ext?: Readonly<Record<string, unknown>>;
+  // The saved Antigravity profile matching the live login.
+  readonly current?: true;
   // The name that makes this entry's account the provider default, set by the
-  // edge for every provider: the Codex nickname or the Claude profile. Absent
+  // edge for every provider: the Codex or Antigravity nickname or the Claude profile. Absent
   // when the entry names no switchable account.
   readonly switch_key?: string;
 }
@@ -1137,13 +1139,16 @@ export function normalizeAccountNickname(value: unknown): string | null {
   return typeof value === "string" && ACCOUNT_NICKNAME.test(value) ? value : null;
 }
 
-// The name that makes a usage entry's account its provider's default: a Codex
-// entry is keyed by its nickname; other supported providers use the explicit
-// token-free switch key supplied by the distribution. Other providers have
-// no switchable default.
+// The reader assigns these labels to an unmatched live Antigravity login.
+export function agyUsageNickname(account: string | null): string | null {
+  return account && !/^active(?:-login(?:-\d+)?)?$/.test(account) ? normalizeAccountNickname(account) : null;
+}
+
+// Claude uses the distribution's token-free key. Codex and Antigravity use nicknames.
 export function usageSwitchKey(
   entry: { readonly provider: string; readonly account: string | null; readonly switch_key?: string },
 ): string | undefined {
+  if (entry.provider === "agy") return agyUsageNickname(entry.account) ?? undefined;
   if (entry.provider === "codex") return normalizeAccountNickname(entry.account) ?? undefined;
   if (entry.provider === "claude") return normalizeAccountNickname(entry.switch_key) ?? undefined;
   return undefined;

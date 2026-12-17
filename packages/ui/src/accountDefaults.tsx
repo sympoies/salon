@@ -1,5 +1,5 @@
 import { createContext, useContext, type ReactNode } from "react";
-import type { AccountProvider } from "@agent-console/shared/api";
+import type { UsageProvider } from "@agent-console/shared/api";
 
 export interface DefaultAccountState {
   readonly label?: string;
@@ -29,8 +29,8 @@ export const EMPTY_ACCOUNT_DEFAULT: DefaultAccountState = {
 };
 
 
-export type AccountDefaults = Readonly<Record<AccountProvider, DefaultAccountState>>;
-const Context = createContext<AccountDefaults>({ codex: EMPTY_ACCOUNT_DEFAULT, claude: EMPTY_ACCOUNT_DEFAULT });
+export type AccountDefaults = Readonly<Record<UsageProvider, DefaultAccountState>>;
+const Context = createContext<AccountDefaults>({ agy: EMPTY_ACCOUNT_DEFAULT, codex: EMPTY_ACCOUNT_DEFAULT, claude: EMPTY_ACCOUNT_DEFAULT });
 export function AccountDefaultsProvider({ value, children }: { readonly value: AccountDefaults; readonly children?: ReactNode }) {
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }

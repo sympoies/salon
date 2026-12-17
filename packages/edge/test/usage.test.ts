@@ -416,3 +416,14 @@ test("normalizeProviders preserves the active Agy windows and unknown states", (
     assert.deepEqual(normalizeProviders({ providers: [unknown] }), [unknown]);
   }
 });
+
+test("Antigravity usage keys saved profiles by nickname and keeps only a valid current marker", () => {
+  const entries = normalizeProviders({ providers: [
+    { provider: "agy", account: "fern", current: "true" },
+    { provider: "agy", account: "pine", current: true },
+    ...["active", "active-login", "active-login-2", "invalid name"].map(account =>
+      ({ provider: "agy", account, current: true, switch_key: "ignored" })),
+  ] });
+  assert.deepEqual(entries.map(entry => entry.switch_key), ["fern", "pine", undefined, undefined, undefined, undefined]);
+  assert.deepEqual(entries.filter(entry => entry.current).map(entry => entry.account), ["pine"]);
+});

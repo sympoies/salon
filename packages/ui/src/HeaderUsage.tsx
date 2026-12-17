@@ -1,6 +1,6 @@
 import { useUiExtensions } from "./extensions.tsx";
 import { createContext, useCallback, useContext, useMemo, type CSSProperties, type ReactNode } from "react";
-import type { AccountProvider } from "@agent-console/shared/api";
+import type { UsageProvider } from "@agent-console/shared/api";
 import { usage, type ProviderUsage, type UsageResult, type UsageWindow } from "./api.ts";
 import { AgentBadge } from "./AgentBadge.tsx";
 import { formatResetCountdown } from "./format.ts";
@@ -98,11 +98,10 @@ export interface HeaderUsageReadoutProps extends HeaderUsageProps {
   readonly providers: readonly ProviderUsage[];
   readonly now: number;
   /** Each provider's default account supplied by the installed distribution. */
-  readonly defaults?: Partial<Readonly<Record<AccountProvider, string | null>>>;
+  readonly defaults?: Partial<Readonly<Record<UsageProvider, string | null>>>;
 }
 
-// Compact usage readout for the dashboard header: Claude + the active Codex
-// account, each with a couple of mini meters. Clicking opens the full Usage page.
+// The dashboard shows one account per provider. Clicking opens the full Usage page.
 // Renders nothing until there is data, so the header stays clean when usage is
 // unavailable.
 export function HeaderUsage({ onOpen }: HeaderUsageProps) {
@@ -114,7 +113,7 @@ export function HeaderUsage({ onOpen }: HeaderUsageProps) {
     <HeaderUsageReadout
       providers={usageState.providers}
       now={now}
-      defaults={{ codex: defaults.codex.activeAccount, claude: defaults.claude.activeAccount }}
+      defaults={{ agy: defaults.agy.activeAccount, codex: defaults.codex.activeAccount, claude: defaults.claude.activeAccount }}
       onOpen={onOpen}
     />
   );

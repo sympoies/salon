@@ -276,6 +276,7 @@ export function normalizeProviders(body: unknown): ProviderUsage[] {
         : {}),
       ...(hosts ? { hosts } : {}),
       ...(key ? { switch_key: key } : {}),
+      ...(provider === "agy" && key && p.current === true ? { current: true as const } : {}),
     });
   }
   return out;
