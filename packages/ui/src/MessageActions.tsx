@@ -32,7 +32,8 @@ export function MessageActions({ text, messageKey }: { readonly text: string; re
   const shown = preference.mode === "always" || open;
   const row = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!open && !keep) return undefined;
+    // Dismiss actions exist only in Show on demand; Always show keeps a row, and its error, until the next Read aloud.
+    if (preference.mode !== "on-demand" || (!open && !keep)) return undefined;
     // Escape, or a press outside this message, hides the row and clears a shown error.
     const dismiss = () => { setOpenMessage(null); setDismissals(count => count + 1); };
     const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") dismiss(); };
@@ -45,7 +46,7 @@ export function MessageActions({ text, messageKey }: { readonly text: string; re
       document.removeEventListener("keydown", onKey);
       document.removeEventListener("pointerdown", onPress);
     };
-  }, [open, keep]);
+  }, [open, keep, preference.mode]);
   const ids = availableMessageButtons(preference, providers.length > 0);
   const visible = shown ? ids : keep ? ids.filter(id => id === "read-aloud") : [];
   if (!visible.length) return null;

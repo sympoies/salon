@@ -247,3 +247,19 @@ test("only assistant bubbles that can show a button are focusable in Show on dem
   assert.equal(await focusable("second"), false);
   assert.equal(await rightClick("first"), false, "the right-click keeps the native menu");
 });
+
+test("in Always show a Read aloud error is not cleared by Escape or a press outside", async t => {
+  const { page, wait, settle } = await open(t);
+  await page.evaluate(`saveMessageButtons({enabled:true, mode:"always", order:["copy","copy-plain","read-aloud"], hidden:[]})`);
+  await wait("document.querySelector('[data-history-message-id=first] .read-aloud button')");
+  await page.evaluate("document.querySelector('[data-history-message-id=first] .read-aloud button').click()");
+  await wait("requests.length === 1");
+  await page.evaluate("requests[0]('speech-provider-unavailable')");
+  const status = "document.querySelector('[data-history-message-id=first] .read-aloud [role=status]')?.innerText";
+  await wait(`${status} === "The speech service is unavailable"`);
+  await page.pressEscape();
+  await page.evaluate(`document.body.dispatchEvent(new PointerEvent("pointerdown", {pointerType: "mouse", bubbles: true}))`);
+  await settle();
+  assert.equal(await page.evaluate(status), "The speech service is unavailable", "Always show keeps the error until the next Read aloud");
+  assert.equal(await page.evaluate("document.querySelectorAll('.message-actions').length"), 2, "both rows stay");
+});
