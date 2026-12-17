@@ -1,4 +1,6 @@
 import { MessageActions } from "./MessageActions.tsx";
+import { onDemandBubbleProps } from "./messageActionsOpen.ts";
+import { useMessageButtons } from "./messageButtonsPreference.ts";
 import { useSharedOutbox } from "./sharedOutboxClient.ts";
 import { useAutoHideScrollbar } from "./autoHideScrollbar.ts";
 import { useShowToolCalls } from "./toolCallPreference.ts";
@@ -413,6 +415,8 @@ export function HistoryConversationView({
   readonly uploadSessionId?: string;
 }) {
   const contextResolver = useContext(SenderTitleContext);
+  const messageButtons = useMessageButtons();
+  const onDemandButtons = messageButtons.enabled && messageButtons.mode === "on-demand";
   useAutoHideScrollbar(conversation.viewportRef);
   const {
     session,
@@ -556,6 +560,7 @@ export function HistoryConversationView({
                   </details>;
                 })}
                 {hideBubble ? null : <div className={`history-bubble${imageOnly ? " is-image-only" : ""}`}
+                  {...(message.role === "assistant" && onDemandButtons ? onDemandBubbleProps(`${session?.machine}/${session?.id}/${message.id}`) : {})}
                   onCopy={userPresentation ? event => { event.clipboardData.setData("text/plain", message.text); event.preventDefault(); } : undefined}>
                   {message.role === "goal" ? <span className="history-goal-label">Goal</span> : null}
                   <MessageMarkdown text={user ? stripPasteWrappers(caption) : caption} suppressImages={Boolean(message.images?.length)}
@@ -566,7 +571,7 @@ export function HistoryConversationView({
                     sentReply={user && uploadSessionId ? {sessionId: uploadSessionId, turnId: message.id} : undefined}
                     attachmentPaths={user && uploadSessionId ? uploadedFilePaths(stripPasteWrappers(originalCaption), uploadSessionId) : undefined} /> : null}
                   {message.role === "assistant" && caption.trim()
-                    ? <MessageActions key={`actions/${session?.machine}/${session?.id}`} text={caption} />
+                    ? <MessageActions key={`actions/${session?.machine}/${session?.id}`} text={caption} messageKey={`${session?.machine}/${session?.id}/${message.id}`} />
                     : null}
                   {imageOnly && !user ? time : null}
                 </div>}

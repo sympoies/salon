@@ -24,8 +24,13 @@ export type MessageButton = typeof MESSAGE_BUTTON_DEFS[number]["id"];
 export const MESSAGE_BUTTONS: readonly MessageButton[] = MESSAGE_BUTTON_DEFS.map(def => def.id);
 export const messageButtonDef = (id: MessageButton) => MESSAGE_BUTTON_DEFS.find(def => def.id === id)!;
 
+/** "always" shows the row under every assistant message; "on-demand" shows it for one message when asked. */
+export const MESSAGE_BUTTON_MODES = ["always", "on-demand"] as const;
+export type MessageButtonMode = typeof MESSAGE_BUTTON_MODES[number];
+
 export interface MessageButtonsPreference {
   readonly enabled: boolean;
+  readonly mode: MessageButtonMode;
   readonly order: readonly MessageButton[];
   readonly hidden: readonly MessageButton[];
 }
@@ -36,6 +41,7 @@ export function normalizeMessageButtons(value: unknown): MessageButtonsPreferenc
     ? ids.filter((id): id is MessageButton => MESSAGE_BUTTONS.includes(id)) : [];
   return {
     enabled: saved.enabled !== false,
+    mode: saved.mode === "on-demand" ? "on-demand" : "always",
     order: [...new Set([...buttons(saved.order), ...MESSAGE_BUTTONS])],
     hidden: Array.isArray(saved.hidden) ? [...new Set(buttons(saved.hidden))] : MESSAGE_BUTTON_DEFS.filter(def => !def.defaultOn).map(def => def.id),
   };
