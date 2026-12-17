@@ -6,6 +6,27 @@ Changes in each Salon core SDK release, newest first.
 - To build or consume the packages, see [package consumption](package-consumption.md).
 - Entries are historical records. They describe each release as shipped.
 
+## SDK 0.1.152
+
+No daemon update or database migration is required. The edge package changes how it logs speech
+synthesis; the other changes affect the workspace UI and docs. This release carries these changes
+since v0.1.151.
+
+- Read aloud speaks a reply as plain text in sentence-sized chunks. The first chunk is short so
+  audio starts early, the next chunk is fetched while one plays, and a busy answer is retried
+  with a short backoff. Synthesized audio is cached on the device for 24 hours, so a fully played
+  reply replays with no request. The edge logs one line per synthesis request without the text or
+  audio (pull #1186).
+- Settings → Message buttons has a Display setting, Always show (default) or Show on demand.
+  On demand reveals the button row for one assistant message at a time by right-click, tap or
+  Enter on the bubble. Stopping Read aloud no longer leaves an unhandled prefetch error
+  (pull #1193).
+- Settings editors for Session rows, Top bar usage and Message buttons stack their items on
+  narrow screens, so nothing is clipped or scrolls sideways (pull #1191).
+- Every conversation row time, including the mailbox row, uses one font size (pull #1189).
+- The vite dev dependency moves to 8.1.7 (pull #1185).
+- The protocol documents are split, with a docs index and a user guide (pull #1180).
+
 ## SDK 0.1.151
 
 No daemon update or database migration is required. This release carries three UI changes
