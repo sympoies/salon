@@ -32,6 +32,7 @@ const fixture = `
   window.requests = [];
   window.contexts = [];
   window.discoveryAttempts = 0;
+  window.pendingDiscovery = null;
   window.discoveryEvents = () => debugEvents().filter(event => event.route === "/read-aloud/discovery");
   window.AudioContext = class extends AudioContext {
     constructor() { super(); contexts.push(this); }
@@ -41,9 +42,25 @@ const fixture = `
     if (path === "/api/speech/providers") {
       // A transport-level rejection is what a cold native shell hit during startup looks like.
       window.discoveryAttempts += 1;
-      if ((location.hash === "#discovery-fails-once" && window.discoveryAttempts === 1)
-        || location.hash === "#discovery-fails-always") throw new TypeError("Failed to fetch");
-      const providers = location.hash === "#input" ? [service] : [service,
+      if (location.hash === "#discovery-pending") {
+        // The request stays in flight until the test resolves it, so unmount can cancel it.
+        return new Promise((resolve, reject) => {
+          const entry = { aborted: false };
+          window.pendingDiscovery = entry;
+          init.signal?.addEventListener("abort", () => {
+            entry.aborted = true;
+            reject(new DOMException("The operation was aborted.", "AbortError"));
+          });
+          entry.respond = () => resolve(Response.json({ok:true,data:{providers:[service]}}));
+        });
+      }
+      if (location.hash === "#discovery-fails-always") {
+        // The rejection text carries a synthetic endpoint: only a safe classification may reach the ring.
+        throw new TypeError("Failed to fetch https://internal-edge.example.invalid/api/speech/providers");
+      }
+      if ((location.hash === "#discovery-fails-once" || location.hash === "#discovery-fails-once-input")
+        && window.discoveryAttempts === 1) throw new TypeError("Failed to fetch");
+      const providers = location.hash === "#input" || location.hash === "#discovery-fails-once-input" ? [service] : [service,
         {...service, id:"first", synthesis}, {...service, id:"chosen", synthesis}];
       window.discovered = true;
       return Response.json({ok:true,data:{providers}});
@@ -75,7 +92,9 @@ const fixture = `
     {id:"stop",role:"assistant",text:${JSON.stringify(chinese.replaceAll("天气", "心情"))}},
     {id:"busy",role:"assistant",text:"Check the soil each day."},
   ];
-  createRoot(document.querySelector("#root")).render(<ReadAloudProvider><HistoryConversationView conversation={{
+  const root = createRoot(document.querySelector("#root"));
+  window.unmount = () => root.unmount();
+  root.render(<ReadAloudProvider><HistoryConversationView conversation={{
     session:{machine:"fixture",id:"sample",provider:"codex"},messages,latestMessagePaging:true,
     loading:false,viewportRef:{current:null}}} onJumpToLatest={()=>{}} /></ReadAloudProvider>);
 `;
@@ -225,9 +244,39 @@ test("discovery that keeps failing leaves an observable record instead of hiding
   assert.equal(events[0].ok, false);
   assert.equal(events[0].outcome, "exhausted");
   assert.equal(events[0].attempt, 4);
-  assert.match(events[0].error ?? "", /Failed to fetch/);
+  // The rejection carries a synthetic endpoint; only the safe classification is recorded.
+  assert.equal(events[0].error, "transport_error");
+  assert.doesNotMatch(events[0].error ?? "", /internal-edge\.example\.invalid/);
   assert.equal(await page.evaluate("document.querySelectorAll('.read-aloud button').length"), 0,
     "the action stays hidden while discovery keeps failing");
+});
+
+test("unmounting during a pending discovery cancels the request and a late response leaves no record", async t => {
+  const { page } = await openPage(t, "#discovery-pending", "window.pendingDiscovery !== null");
+  await page.evaluate("unmount()");
+  assert.equal(await page.evaluate("pendingDiscovery.aborted"), true,
+    "unmount cancels the in-flight discovery request");
+  await page.evaluate("pendingDiscovery.respond()");
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.deepEqual(await page.evaluate("discoveryEvents()"), [],
+    "a response that lands after unmount records no discovery event");
+});
+
+test("a failed attempt followed by a response without synthesis providers is not reported as recovered", async t => {
+  const { page } = await openPage(t, "#discovery-fails-once-input",
+    "document.querySelector('[data-history-message-id=busy]')");
+  // The retry waits one second before the second attempt; poll from Node.
+  const deadline = Date.now() + 8000;
+  let recorded = false;
+  while (Date.now() < deadline && !recorded) {
+    recorded = await page.evaluate("discoveryEvents().length > 0");
+    if (!recorded) await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.ok(recorded, "the terminal outcome is recorded after the retry");
+  assert.deepEqual(await page.evaluate("discoveryEvents().map(event => ({outcome: event.outcome, attempt: event.attempt}))"),
+    [{outcome: "no_synthesis_providers", attempt: 2}]);
+  assert.equal(await page.evaluate("document.querySelectorAll('.read-aloud button').length"), 0,
+    "the action stays hidden without a synthesis provider");
 });
 
 test("a long Chinese reply plays chunk by chunk, replays from the device cache and refetches after 24 hours", async t => {

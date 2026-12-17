@@ -18,6 +18,17 @@ export const SynthesisProviders = createContext<readonly Provider[]>([]);
 const DISCOVERY_RETRIES = 3;
 const DISCOVERY_BACKOFF_MS = 1000;
 
+// The API layer's own discovery failures are fixed, safe messages; a transport
+// rejection's text can carry the request endpoint, so anything else is logged
+// as one fixed classification.
+const DISCOVERY_API_FAILURES = new Set([
+  "Speech providers are unavailable",
+  "Speech providers returned an invalid response",
+]);
+function discoveryErrorText(err: unknown): string {
+  return err instanceof Error && DISCOVERY_API_FAILURES.has(err.message) ? err.message : "transport_error";
+}
+
 export function ReadAloudProvider({ children }: { children: ReactNode }) {
   const [providers, setProviders] = useState<Provider[]>([]);
   useEffect(() => {
@@ -27,16 +38,18 @@ export function ReadAloudProvider({ children }: { children: ReactNode }) {
       for (let attempt = 0; ; attempt++) {
         if (signal.aborted) return;
         try {
-          const items = await getSpeechProviders();
+          const items = await getSpeechProviders(signal);
+          // The response can settle just as the provider unmounts; a late result must not resurrect state.
+          if (signal.aborted) return;
           const synthesis = items.filter((item): item is Provider => Boolean(item.synthesis));
           setProviders(synthesis);
-          if (attempt > 0) {
-            recordDebugEvent({ source: "client", method: "GET", route: "/read-aloud/discovery",
-              operation: "read_aloud_discovery", ok: true, attempt: attempt + 1, outcome: "recovered" });
-          } else if (synthesis.length === 0) {
+          if (synthesis.length === 0) {
             // Name the reason the action is hidden: no synthesis service, not a discovery failure.
             recordDebugEvent({ source: "client", method: "GET", route: "/read-aloud/discovery",
-              operation: "read_aloud_discovery", ok: true, attempt: 1, outcome: "no_synthesis_providers" });
+              operation: "read_aloud_discovery", ok: true, attempt: attempt + 1, outcome: "no_synthesis_providers" });
+          } else if (attempt > 0) {
+            recordDebugEvent({ source: "client", method: "GET", route: "/read-aloud/discovery",
+              operation: "read_aloud_discovery", ok: true, attempt: attempt + 1, outcome: "recovered" });
           }
           return;
         } catch (err) {
@@ -44,7 +57,7 @@ export function ReadAloudProvider({ children }: { children: ReactNode }) {
           if (attempt >= DISCOVERY_RETRIES) {
             recordDebugEvent({ source: "client", method: "GET", route: "/read-aloud/discovery",
               operation: "read_aloud_discovery", ok: false, attempt: attempt + 1, outcome: "exhausted",
-              error: err instanceof Error ? err.message : String(err) });
+              error: discoveryErrorText(err) });
             return;
           }
           await pause(DISCOVERY_BACKOFF_MS * (attempt + 1), signal);

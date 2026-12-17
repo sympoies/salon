@@ -154,8 +154,8 @@ export type {
   UsageWindow,
 } from "@agent-console/shared/api";
 
-export async function getSpeechProviders(): Promise<readonly SpeechProviderSummary[]> {
-  const response = await req("/api/speech/providers");
+export async function getSpeechProviders(signal?: AbortSignal): Promise<readonly SpeechProviderSummary[]> {
+  const response = await req("/api/speech/providers", { signal });
   if (!resultOf(response).ok) throw new Error("Speech providers are unavailable");
   const data = (response.body as { data?: { providers?: unknown } } | undefined)?.data?.providers;
   if (!Array.isArray(data)) throw new Error("Speech providers returned an invalid response");
