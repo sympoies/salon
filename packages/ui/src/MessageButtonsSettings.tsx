@@ -1,4 +1,5 @@
-import { type MessageButton, messageButtonDef, saveMessageButtons, useMessageButtons, visibleMessageButtons } from "./messageButtonsPreference.ts";
+import { AppSelect } from "./AppSelect.tsx";
+import { type MessageButton, type MessageButtonMode, messageButtonDef, saveMessageButtons, useMessageButtons, visibleMessageButtons } from "./messageButtonsPreference.ts";
 import { FittingEditor } from "./FittingEditor.tsx";
 import { ReorderList } from "./ReorderList.tsx";
 
@@ -17,6 +18,18 @@ export function MessageButtonsSettings() {
           onChange={event => saveMessageButtons({ ...preference, enabled: event.currentTarget.checked })} />
         <span className="settings-editor-name">Show message buttons</span>
       </label>
+      <label className="settings-field">
+        Display
+        <AppSelect aria-label="Message button display" value={preference.mode} disabled={!preference.enabled}
+          onChange={event => saveMessageButtons({ ...preference, mode: event.currentTarget.value as MessageButtonMode })}>
+          <option value="always">Always show</option>
+          <option value="on-demand">Show on demand</option>
+        </AppSelect>
+      </label>
+      <p className="settings-hint">
+        On demand shows the buttons for one message when you right-click it (mouse), tap it (touch)
+        or press Enter on it. Press Escape or click elsewhere to hide them.
+      </p>
       <FittingEditor>{horizontal => (
         <ReorderList
           horizontal={horizontal}

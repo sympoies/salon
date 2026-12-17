@@ -20,6 +20,8 @@ const fixture = `
   import "/src/styles.css";
   syncPhoneTier();
   window.addEventListener("resize", syncPhoneTier);
+  window.unhandled = [];
+  window.addEventListener("unhandledrejection", event => { unhandled.push(String(event.reason?.name ?? event.reason)); });
   const synthesis = { formats: ["pcm_s16le"], sample_rates: [8000], channels: 1,
     max_text_length: 1000, max_bytes: 480000, max_duration_seconds: 30,
     voices: [{id:"bright"}], default_voice: "bright" };
@@ -229,4 +231,5 @@ test("Stop after the first chunk cancels the prefetch and requests nothing more"
   await wait(`${button("stop")}.innerText === "Read aloud" && requests[1].aborted`);
   await new Promise(resolve => setTimeout(resolve, 400));
   assert.equal(await page.evaluate("requests.length"), 2);
+  assert.deepEqual(await page.evaluate("unhandled"), [], "the cancelled prefetch does not leave an unhandled rejection");
 });

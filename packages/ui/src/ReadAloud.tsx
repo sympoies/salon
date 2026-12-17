@@ -63,7 +63,7 @@ async function loadChunk(provider: Provider, text: string, signal: AbortSignal):
   }
 }
 
-export function ReadAloud({ providers, text }: { providers: readonly Provider[]; text: string }) {
+export function ReadAloud({ providers, text, onActive }: { providers: readonly Provider[]; text: string; onActive?: (active: boolean) => void }) {
   const [status, setStatus] = useState("");
   const stop = useRef<(() => void) | undefined>(undefined);
   useEffect(() => () => stop.current?.(), []);
@@ -103,13 +103,19 @@ export function ReadAloud({ providers, text }: { providers: readonly Provider[];
         request.signal.addEventListener("abort", () => resolve(), { once: true });
         source.start();
       });
-      let next = loadChunk(provider, chunks[0]!, request.signal);
+      // A chunk that is fetched ahead and then cancelled by Stop rejects with nobody waiting for it.
+      const fetchChunk = (text: string) => {
+        const pending = loadChunk(provider, text, request.signal);
+        pending.catch(() => {});
+        return pending;
+      };
+      let next = fetchChunk(chunks[0]!);
       for (let index = 0; index < chunks.length; index++) {
         const pcm = await next;
         if (request.signal.aborted) return;
         if (typeof pcm === "string") return finish(pcm);
         // The next chunk is fetched while this one plays.
-        if (index + 1 < chunks.length) next = loadChunk(provider, chunks[index + 1]!, request.signal);
+        if (index + 1 < chunks.length) next = fetchChunk(chunks[index + 1]!);
         setStatus("Playing");
         await playChunk(pcm);
         if (request.signal.aborted) return;
@@ -122,6 +128,8 @@ export function ReadAloud({ providers, text }: { providers: readonly Provider[];
   }
 
   const active = status === "Playing" || status === "Loading…";
+  // The message's button row stays reachable (with Stop) while this is loading or playing.
+  useEffect(() => { onActive?.(active); }, [active, onActive]);
   return <div className="read-aloud">
     <button type="button" onClick={active ? () => stop.current?.() : play}>{active ? "Stop" : "Read aloud"}</button>
     <span role="status">{status}</span>

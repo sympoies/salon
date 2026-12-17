@@ -1,0 +1,212 @@
+import { strict as assert } from "node:assert";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { test } from "node:test";
+import react from "@vitejs/plugin-react";
+import { build } from "vite";
+import { launchPage } from "./support/browserPage.ts";
+
+const fixture = `
+  import React from "react";
+  import { createRoot } from "react-dom/client";
+  import { HistoryConversationView } from "/src/HistoryConversation.tsx";
+  import { ReadAloudProvider } from "/src/ReadAloud.tsx";
+  import { saveMessageButtons } from "/src/messageButtonsPreference.ts";
+  import "/src/styles.css";
+  window.saveMessageButtons = saveMessageButtons;
+  Object.defineProperty(navigator, "clipboard", { value: { writeText: async () => {} } });
+  const synthesis = { formats: ["pcm_s16le"], sample_rates: [8000], channels: 1, max_text_length: 1000,
+    max_bytes: 480000, max_duration_seconds: 30, voices: [{id:"bright"}], default_voice: "bright" };
+  window.requests = [];
+  window.fetch = async (path, init) => {
+    if (path === "/api/speech/providers") {
+      return Response.json({ok:true, data:{providers:[{id:"first", label:"Speech", max_duration_seconds:30, max_bytes:480000, synthesis}]}});
+    }
+    return new Promise(resolve => { requests.push(() => resolve(new Response(new Int16Array(160000), {headers:{"content-type":"audio/pcm; rate=8000; channels=1"}}))); });
+  };
+  const messages = [
+    {id:"first", role:"assistant", text:"Water early, see [the guide](https://example.com/guide).\\n\\n\`\`\`\\nwater --now\\n\`\`\`"},
+    {id:"second", role:"assistant", text:"Keep the soil damp."},
+  ];
+  createRoot(document.querySelector("#root")).render(<ReadAloudProvider><HistoryConversationView conversation={{
+    session:{machine:"fixture", id:"sample", provider:"codex"}, messages, latestMessagePaging:true,
+    loading:false, viewportRef:{current:null}}} onJumpToLatest={()=>{}} /></ReadAloudProvider>);
+`;
+
+async function open(t: { after(fn: () => unknown): void }) {
+  const directory = mkdtempSync(join(tmpdir(), "salon-on-demand-fixture-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const bundle = await build({
+    root: new URL("..", import.meta.url).pathname,
+    configFile: false,
+    logLevel: "silent",
+    resolve: { conditions: ["source"] },
+    define: { "process.env.NODE_ENV": JSON.stringify("production") },
+    plugins: [react(), {
+      name: "on-demand-fixture",
+      resolveId(id) { if (id.endsWith("on-demand-fixture")) return "\0on-demand-fixture.jsx"; },
+      load(id) { if (id === "\0on-demand-fixture.jsx") return fixture; },
+    }],
+    build: { write: false, lib: { entry: "on-demand-fixture", formats: ["iife"], name: "OnDemandFixture" } },
+  });
+  const output = Array.isArray(bundle) ? bundle[0] : bundle;
+  assert.ok(output && "output" in output);
+  const code = output.output.filter(item => item.type === "chunk").map(item => item.code).join("\n");
+  const css = output.output.filter(item => item.type === "asset").map(item => String(item.source)).join("\n");
+  const file = join(directory, "fixture.html");
+  writeFileSync(file, `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+    <style>${css} #root { padding: 16px; height: 100vh }</style>
+    <div id="root"></div><script type="module">${code.replaceAll("</script", "<\\/script")}</script>`);
+
+  const page = await launchPage();
+  t.after(() => page.close());
+  await page.addInitScript("window.addEventListener('error', event => { window.fixtureError = event.message; });");
+  await page.setViewport(1280, 800, 1);
+  await page.navigate(pathToFileURL(file).href);
+  await page.evaluate("localStorage.clear()");
+  await page.navigate(pathToFileURL(file).href);
+  const wait = (expression: string) => page.evaluate(`(async () => {
+    const deadline = performance.now() + 5000;
+    while (!(${expression})) {
+      if (window.fixtureError) throw Error(window.fixtureError);
+      if (performance.now() >= deadline) throw Error(${JSON.stringify(expression)});
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  })()`);
+  const bubble = (id: string) => `document.querySelector('[data-history-message-id=${id}] .history-bubble')`;
+  const rows = () => page.evaluate<string[]>("[...document.querySelectorAll('[data-history-message-id] .message-actions')].map(row => row.closest('[data-history-message-id]').dataset.historyMessageId)");
+  const settle = () => new Promise(resolve => setTimeout(resolve, 60));
+  const pointerdown = (id: string, type: string, target = bubble(id)) =>
+    page.evaluate(`${target}.dispatchEvent(new PointerEvent("pointerdown", {pointerType: ${JSON.stringify(type)}, bubbles: true}))`);
+  const rightClick = async (id: string) => {
+    await pointerdown(id, "mouse");
+    return page.evaluate<boolean>(`${bubble(id)}.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true}))`).then(notPrevented => !notPrevented);
+  };
+  const tap = async (id: string, target = bubble(id)) => {
+    await pointerdown(id, "touch", target);
+    await page.evaluate(`${target}.click()`);
+    await settle();
+  };
+  const select = (id: string, selector = "p") => page.evaluate(`getSelection().selectAllChildren(${bubble(id)}.querySelector(${JSON.stringify(selector)}))`);
+  const clearSelection = () => page.evaluate("getSelection().removeAllRanges()");
+  return { page, wait, bubble, rows, settle, pointerdown, rightClick, tap, select, clearSelection };
+}
+
+test("Show on demand toggles one message's buttons with right-click, tap or Enter and never fights text selection", async t => {
+  const { page, wait, bubble, rows, settle, pointerdown, rightClick, tap, select, clearSelection } = await open(t);
+  await wait(`${bubble("second")}`);
+  // Always show: unchanged, and a right-click keeps the native menu.
+  assert.deepEqual(await rows(), ["first", "second"]);
+  assert.equal(await rightClick("first"), false);
+
+  // The mode changes without a reload.
+  await page.evaluate(`saveMessageButtons({enabled:true, mode:"on-demand", order:["copy","copy-plain","read-aloud"], hidden:["read-aloud"]})`);
+  await wait("document.querySelectorAll('.message-actions').length === 0");
+
+  // Mouse: right-click shows the row, right-click again hides it, one message at a time.
+  assert.equal(await rightClick("first"), true);
+  await settle();
+  assert.deepEqual(await rows(), ["first"]);
+  assert.equal(await rightClick("first"), true);
+  await settle();
+  assert.deepEqual(await rows(), []);
+  await rightClick("first");
+  await settle();
+  await rightClick("second");
+  await settle();
+  assert.deepEqual(await rows(), ["second"], "opening another message closes the first");
+  await page.pressEscape();
+  await settle();
+  assert.deepEqual(await rows(), [], "Escape hides the row");
+  await rightClick("first");
+  await settle();
+  await page.evaluate(`document.body.dispatchEvent(new PointerEvent("pointerdown", {pointerType: "mouse", bubbles: true}))`);
+  await settle();
+  assert.deepEqual(await rows(), [], "a press outside hides the row");
+
+  // With text selected the native menu appears and the row does not toggle.
+  await select("first");
+  assert.equal(await rightClick("first"), false);
+  await settle();
+  assert.deepEqual(await rows(), []);
+  await clearSelection();
+  // A selection that appears between the press and the context menu (WebKit selects the word under the
+  // pointer on a right-click) does not keep the native menu: the row toggles.
+  await pointerdown("first", "mouse");
+  await select("first");
+  assert.equal(await page.evaluate<boolean>(`!${bubble("first")}.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true}))`), true);
+  await settle();
+  assert.deepEqual(await rows(), ["first"]);
+  await clearSelection();
+  await rightClick("first");
+  await settle();
+  assert.deepEqual(await rows(), []);
+
+  // Touch: a tap toggles; a long press (contextmenu after a touch press) is left to native selection.
+  await tap("first");
+  assert.deepEqual(await rows(), ["first"]);
+  await tap("first");
+  assert.deepEqual(await rows(), []);
+  await pointerdown("first", "touch");
+  assert.equal(await page.evaluate<boolean>(`${bubble("first")}.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true}))`), true, "the long press keeps its native behavior");
+  await settle();
+  assert.deepEqual(await rows(), []);
+  // A tap on a link or a code block Copy button keeps its own action: check after each, so two toggles cannot cancel out.
+  await tap("first", `${bubble("first")}.querySelector("a")`);
+  assert.deepEqual(await rows(), [], "a tap on a link does not toggle the row");
+  await tap("first", `${bubble("first")}.querySelector(".code-copy")`);
+  assert.deepEqual(await rows(), [], "a tap on the code Copy button does not toggle the row");
+  // A tap that clears a selection does not toggle: a real tap drops the selection between press and click.
+  await select("first");
+  await pointerdown("first", "touch");
+  await clearSelection();
+  await page.evaluate(`${bubble("first")}.click()`);
+  await settle();
+  assert.deepEqual(await rows(), [], "a tap that clears a selection does not toggle the row");
+  // A tap that leaves a selection in place does not toggle either.
+  await select("first");
+  await tap("first");
+  assert.deepEqual(await rows(), []);
+  await clearSelection();
+
+  // Keyboard: Enter on the focused bubble.
+  await page.evaluate(`${bubble("second")}.focus()`);
+  await page.pressEnter();
+  await settle();
+  assert.deepEqual(await rows(), ["second"]);
+  await page.pressEnter();
+  await settle();
+  assert.deepEqual(await rows(), []);
+
+  // Back to always show.
+  await page.evaluate(`saveMessageButtons({enabled:true, mode:"always", order:["copy","copy-plain","read-aloud"], hidden:["read-aloud"]})`);
+  await wait("document.querySelectorAll('.message-actions').length === 2");
+});
+
+test("Read aloud keeps playing, with Stop reachable, when its row is dismissed in Show on demand", async t => {
+  const { page, wait, bubble, rows, settle, rightClick } = await open(t);
+  await page.evaluate(`saveMessageButtons({enabled:true, mode:"on-demand", order:["copy","copy-plain","read-aloud"], hidden:[]})`);
+  await wait("document.querySelectorAll('.message-actions').length === 0");
+  await rightClick("first");
+  await wait("document.querySelector('[data-history-message-id=first] .read-aloud button')");
+  const readAloud = "document.querySelector('[data-history-message-id=first] .read-aloud button')";
+  await page.evaluate(`${readAloud}.click()`);
+  await wait("requests.length === 1");
+  await page.evaluate("requests[0]()");
+  await wait(`${readAloud}.innerText === "Stop"`);
+  // Escape and a press outside close the row but not the playback.
+  await page.pressEscape();
+  await page.evaluate(`document.body.dispatchEvent(new PointerEvent("pointerdown", {pointerType: "touch", bubbles: true}))`);
+  await rightClick("second");
+  await settle();
+  assert.deepEqual(await rows(), ["first", "second"], "the first row stays only for its Read aloud, the second is open");
+  assert.equal(await page.evaluate(`${readAloud}.innerText`), "Stop");
+  assert.equal(await page.evaluate(`document.querySelectorAll('[data-history-message-id=first] .message-actions button').length`), 1, "only Read aloud remains in the dismissed row");
+  assert.equal(await page.evaluate("document.body.innerText.includes('Playing')"), true);
+  // Stop ends it and the dismissed row goes away.
+  await page.evaluate(`${readAloud}.click()`);
+  await wait("!document.querySelector('[data-history-message-id=first] .message-actions')");
+  assert.deepEqual(await rows(), ["second"]);
+});
