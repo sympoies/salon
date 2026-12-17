@@ -1,6 +1,7 @@
 import { MessageActions } from "./MessageActions.tsx";
 import { onDemandBubbleProps } from "./messageActionsOpen.ts";
-import { useMessageButtons } from "./messageButtonsPreference.ts";
+import { availableMessageButtons, useMessageButtons } from "./messageButtonsPreference.ts";
+import { SynthesisProviders } from "./ReadAloud.tsx";
 import { useSharedOutbox } from "./sharedOutboxClient.ts";
 import { useAutoHideScrollbar } from "./autoHideScrollbar.ts";
 import { useShowToolCalls } from "./toolCallPreference.ts";
@@ -416,7 +417,10 @@ export function HistoryConversationView({
 }) {
   const contextResolver = useContext(SenderTitleContext);
   const messageButtons = useMessageButtons();
-  const onDemandButtons = messageButtons.enabled && messageButtons.mode === "on-demand";
+  const speechAvailable = useContext(SynthesisProviders).length > 0;
+  // Only a bubble that can show at least one button takes part in Show on demand (focus, right-click, tap).
+  const onDemandButtons = messageButtons.enabled && messageButtons.mode === "on-demand"
+    && availableMessageButtons(messageButtons, speechAvailable).length > 0;
   useAutoHideScrollbar(conversation.viewportRef);
   const {
     session,
@@ -560,7 +564,7 @@ export function HistoryConversationView({
                   </details>;
                 })}
                 {hideBubble ? null : <div className={`history-bubble${imageOnly ? " is-image-only" : ""}`}
-                  {...(message.role === "assistant" && onDemandButtons ? onDemandBubbleProps(`${session?.machine}/${session?.id}/${message.id}`) : {})}
+                  {...(message.role === "assistant" && onDemandButtons && caption.trim() ? onDemandBubbleProps(`${session?.machine}/${session?.id}/${message.id}`) : {})}
                   onCopy={userPresentation ? event => { event.clipboardData.setData("text/plain", message.text); event.preventDefault(); } : undefined}>
                   {message.role === "goal" ? <span className="history-goal-label">Goal</span> : null}
                   <MessageMarkdown text={user ? stripPasteWrappers(caption) : caption} suppressImages={Boolean(message.images?.length)}

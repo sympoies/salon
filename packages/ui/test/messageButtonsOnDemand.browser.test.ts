@@ -24,7 +24,9 @@ const fixture = `
     if (path === "/api/speech/providers") {
       return Response.json({ok:true, data:{providers:[{id:"first", label:"Speech", max_duration_seconds:30, max_bytes:480000, synthesis}]}});
     }
-    return new Promise(resolve => { requests.push(() => resolve(new Response(new Int16Array(160000), {headers:{"content-type":"audio/pcm; rate=8000; channels=1"}}))); });
+    return new Promise(resolve => { requests.push(code => resolve(code
+      ? Response.json({error:{code}}, {status: 503})
+      : new Response(new Int16Array(160000), {headers:{"content-type":"audio/pcm; rate=8000; channels=1"}}))); });
   };
   const messages = [
     {id:"first", role:"assistant", text:"Water early, see [the guide](https://example.com/guide).\\n\\n\`\`\`\\nwater --now\\n\`\`\`"},
@@ -209,4 +211,39 @@ test("Read aloud keeps playing, with Stop reachable, when its row is dismissed i
   await page.evaluate(`${readAloud}.click()`);
   await wait("!document.querySelector('[data-history-message-id=first] .message-actions')");
   assert.deepEqual(await rows(), ["second"]);
+});
+
+test("a Read aloud error that arrives after the row was dismissed stays visible until the next dismiss", async t => {
+  const { page, wait, rows, settle, rightClick } = await open(t);
+  await page.evaluate(`saveMessageButtons({enabled:true, mode:"on-demand", order:["copy","copy-plain","read-aloud"], hidden:[]})`);
+  await wait("document.querySelectorAll('.message-actions').length === 0");
+  await rightClick("first");
+  await wait("document.querySelector('[data-history-message-id=first] .read-aloud button')");
+  await page.evaluate("document.querySelector('[data-history-message-id=first] .read-aloud button').click()");
+  await wait("requests.length === 1");
+  await page.pressEscape();
+  await settle();
+  assert.deepEqual(await rows(), ["first"], "the row stays for the loading Read aloud");
+  await page.evaluate("requests[0]('speech-provider-unavailable')");
+  const status = "document.querySelector('[data-history-message-id=first] .read-aloud [role=status]')?.innerText";
+  await wait(`${status} === "The speech service is unavailable"`);
+  await settle();
+  assert.deepEqual(await rows(), ["first"], "the error stays visible after the row was dismissed");
+  assert.equal(await page.evaluate("document.querySelectorAll('[data-history-message-id=first] .message-actions button').length"), 1, "only the Read aloud control remains");
+  await page.pressEscape();
+  await wait("!document.querySelector('[data-history-message-id=first] .message-actions')");
+  assert.deepEqual(await rows(), [], "the next dismiss clears the error and hides the row");
+});
+
+test("only assistant bubbles that can show a button are focusable in Show on demand", async t => {
+  const { page, wait, bubble, rightClick } = await open(t);
+  const focusable = (id: string) => page.evaluate<boolean>(`${bubble(id)}.tabIndex === 0`);
+  await page.evaluate(`saveMessageButtons({enabled:true, mode:"on-demand", order:["copy","copy-plain","read-aloud"], hidden:[]})`);
+  await wait("document.querySelectorAll('.message-actions').length === 0");
+  assert.equal(await focusable("first"), true, "a bubble with a button to show is focusable");
+  // With every button hidden there is nothing to show: the bubble is not a focus stop and keeps its native menu.
+  await page.evaluate(`saveMessageButtons({enabled:true, mode:"on-demand", order:["copy","copy-plain","read-aloud"], hidden:["copy","copy-plain","read-aloud"]})`);
+  await wait(`${bubble("first")}.tabIndex !== 0`);
+  assert.equal(await focusable("second"), false);
+  assert.equal(await rightClick("first"), false, "the right-click keeps the native menu");
 });

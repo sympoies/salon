@@ -63,7 +63,14 @@ async function loadChunk(provider: Provider, text: string, signal: AbortSignal):
   }
 }
 
-export function ReadAloud({ providers, text, onActive }: { providers: readonly Provider[]; text: string; onActive?: (active: boolean) => void }) {
+export function ReadAloud({ providers, text, onKeep, clearSignal }: {
+  providers: readonly Provider[];
+  text: string;
+  /** Reports whether the message's row must stay visible: while loading or playing, and while an error shows. */
+  onKeep?: (keep: boolean) => void;
+  /** Changing this clears a shown error (a dismiss action elsewhere); loading or playing is not affected. */
+  clearSignal?: number;
+}) {
   const [status, setStatus] = useState("");
   const stop = useRef<(() => void) | undefined>(undefined);
   useEffect(() => () => stop.current?.(), []);
@@ -128,8 +135,10 @@ export function ReadAloud({ providers, text, onActive }: { providers: readonly P
   }
 
   const active = status === "Playing" || status === "Loading…";
-  // The message's button row stays reachable (with Stop) while this is loading or playing.
-  useEffect(() => { onActive?.(active); }, [active, onActive]);
+  // The message's button row stays reachable (with Stop, or the error) while this is loading, playing or failed.
+  const keep = active || status !== "";
+  useEffect(() => { onKeep?.(keep); }, [keep, onKeep]);
+  useEffect(() => { if (clearSignal !== undefined && !stop.current) setStatus(""); }, [clearSignal]);
   return <div className="read-aloud">
     <button type="button" onClick={active ? () => stop.current?.() : play}>{active ? "Stop" : "Read aloud"}</button>
     <span role="status">{status}</span>
