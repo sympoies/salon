@@ -2247,7 +2247,7 @@ test("Claude account popover shows usage for its account and the account default
       root.render(createElement(
         AccountDefaultsProvider,
         {
-          value: { agy: EMPTY_ACCOUNT_DEFAULT, codex: EMPTY_ACCOUNT_DEFAULT, claude: { ...EMPTY_ACCOUNT_DEFAULT, activeAccount: "beta", accounts: ["alpha","beta"], reachable: true, loaded: true } },
+          value: { codex: EMPTY_ACCOUNT_DEFAULT, claude: { ...EMPTY_ACCOUNT_DEFAULT, activeAccount: "beta", accounts: ["alpha","beta"], reachable: true, loaded: true } },
         },
         createElement(
           DashboardUsageContext.Provider,
