@@ -43,14 +43,13 @@ const fixture = `
       // A transport-level rejection is what a cold native shell hit during startup looks like.
       window.discoveryAttempts += 1;
       if (location.hash === "#discovery-pending") {
-        // The request stays in flight until the test resolves it, so unmount can cancel it.
-        return new Promise((resolve, reject) => {
+        // The request stays in flight until the test resolves it. Aborting records the
+        // cancellation without settling: a response already on the wire can still land
+        // after the cancel, and the component must ignore that late success.
+        return new Promise(resolve => {
           const entry = { aborted: false };
           window.pendingDiscovery = entry;
-          init.signal?.addEventListener("abort", () => {
-            entry.aborted = true;
-            reject(new DOMException("The operation was aborted.", "AbortError"));
-          });
+          init.signal?.addEventListener("abort", () => { entry.aborted = true; });
           entry.respond = () => resolve(Response.json({ok:true,data:{providers:[service]}}));
         });
       }
