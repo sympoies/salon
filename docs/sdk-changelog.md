@@ -6,6 +6,18 @@ Changes in each Salon core SDK release, newest first.
 - To build or consume the packages, see [package consumption](package-consumption.md).
 - Entries are historical records. They describe each release as shipped.
 
+## SDK 0.1.154
+
+Changes in SDK 0.1.154 affect Antigravity usage accounts in the workspace UI.
+
+- The Usage cards and the header show saved Antigravity profile names. The current profile
+  keeps a Default badge until the distribution supplies a selected default. Unmatched logins
+  keep their usage data without a name, badge or switch control (pull #1207).
+- Switching the Antigravity account needs a reachable defaults controller that lists the
+  profile nickname and performs the switch. The controller is optional: a distribution that
+  supplies only Codex and Claude defaults keeps working, and the header and cards show the
+  current profile with no switch controls (pull #1207).
+
 ## SDK 0.1.153
 
 Changes in SDK 0.1.153 affect Read aloud in the workspace UI.
