@@ -142,11 +142,19 @@ test("Show on demand toggles one message's buttons with right-click, tap or Ente
   assert.equal(await page.evaluate<boolean>(`${bubble("first")}.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true}))`), true, "the long press keeps its native behavior");
   await settle();
   assert.deepEqual(await rows(), []);
-  // A tap on a link or a code block Copy button keeps its own action.
+  // A tap on a link or a code block Copy button keeps its own action: check after each, so two toggles cannot cancel out.
   await tap("first", `${bubble("first")}.querySelector("a")`);
+  assert.deepEqual(await rows(), [], "a tap on a link does not toggle the row");
   await tap("first", `${bubble("first")}.querySelector(".code-copy")`);
-  assert.deepEqual(await rows(), []);
-  // A tap that clears or changes a selection does not toggle.
+  assert.deepEqual(await rows(), [], "a tap on the code Copy button does not toggle the row");
+  // A tap that clears a selection does not toggle: a real tap drops the selection between press and click.
+  await select("first");
+  await pointerdown("first", "touch");
+  await clearSelection();
+  await page.evaluate(`${bubble("first")}.click()`);
+  await settle();
+  assert.deepEqual(await rows(), [], "a tap that clears a selection does not toggle the row");
+  // A tap that leaves a selection in place does not toggle either.
   await select("first");
   await tap("first");
   assert.deepEqual(await rows(), []);
