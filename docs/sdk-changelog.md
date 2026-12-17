@@ -6,6 +6,17 @@ Changes in each Salon core SDK release, newest first.
 - To build or consume the packages, see [package consumption](package-consumption.md).
 - Entries are historical records. They describe each release as shipped.
 
+## SDK 0.1.153
+
+Changes in SDK 0.1.153 affect Read aloud in the workspace UI.
+
+- In Show on demand mode, a Read aloud error that arrives after you hide the message buttons
+  stays visible until you dismiss it. Keyboard focus stops only on assistant bubbles that can
+  show a button (pull #1196).
+- If speech provider discovery fails temporarily, the UI retries with increasing delays.
+  The client debug log records whether discovery recovered, ran out of retries or found no
+  provider that supports speech synthesis (pull #1200).
+
 ## SDK 0.1.152
 
 No daemon update or database migration is required. The edge package changes how it logs speech
