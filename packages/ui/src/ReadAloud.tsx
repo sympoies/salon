@@ -63,7 +63,7 @@ async function loadChunk(provider: Provider, text: string, signal: AbortSignal):
   }
 }
 
-export function ReadAloud({ providers, text }: { providers: readonly Provider[]; text: string }) {
+export function ReadAloud({ providers, text, onActive }: { providers: readonly Provider[]; text: string; onActive?: (active: boolean) => void }) {
   const [status, setStatus] = useState("");
   const stop = useRef<(() => void) | undefined>(undefined);
   useEffect(() => () => stop.current?.(), []);
@@ -128,6 +128,8 @@ export function ReadAloud({ providers, text }: { providers: readonly Provider[];
   }
 
   const active = status === "Playing" || status === "Loading…";
+  // The message's button row stays reachable (with Stop) while this is loading or playing.
+  useEffect(() => { onActive?.(active); }, [active, onActive]);
   return <div className="read-aloud">
     <button type="button" onClick={active ? () => stop.current?.() : play}>{active ? "Stop" : "Read aloud"}</button>
     <span role="status">{status}</span>

@@ -26,6 +26,8 @@ export function MessageActions({ text, messageKey }: { readonly text: string; re
   const providers = useContext(SynthesisProviders);
   const preference = useMessageButtons();
   const open = useOpenMessage() === messageKey;
+  // Read aloud keeps playing, with its Stop control, even after the row is dismissed.
+  const [reading, setReading] = useState(false);
   const shown = preference.mode === "always" || open;
   const row = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -44,10 +46,11 @@ export function MessageActions({ text, messageKey }: { readonly text: string; re
   }, [open]);
   const ids = visibleMessageButtons(preference)
     .filter(id => messageButtonDef(id).available({ speechAvailable: providers.length > 0 }));
-  if (!shown || !ids.length) return null;
+  const visible = shown ? ids : reading ? ids.filter(id => id === "read-aloud") : [];
+  if (!visible.length) return null;
   return <div className="message-actions" ref={row}>
-    {ids.map(id => id === "read-aloud"
-      ? <ReadAloud key={id} providers={providers} text={text} />
+    {visible.map(id => id === "read-aloud"
+      ? <ReadAloud key={id} providers={providers} text={text} onActive={setReading} />
       : <CopyButton key={id} id={id} text={text} />)}
   </div>;
 }

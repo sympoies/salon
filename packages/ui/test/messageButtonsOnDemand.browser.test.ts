@@ -12,20 +12,30 @@ const fixture = `
   import React from "react";
   import { createRoot } from "react-dom/client";
   import { HistoryConversationView } from "/src/HistoryConversation.tsx";
+  import { ReadAloudProvider } from "/src/ReadAloud.tsx";
   import { saveMessageButtons } from "/src/messageButtonsPreference.ts";
   import "/src/styles.css";
   window.saveMessageButtons = saveMessageButtons;
   Object.defineProperty(navigator, "clipboard", { value: { writeText: async () => {} } });
+  const synthesis = { formats: ["pcm_s16le"], sample_rates: [8000], channels: 1, max_text_length: 1000,
+    max_bytes: 480000, max_duration_seconds: 30, voices: [{id:"bright"}], default_voice: "bright" };
+  window.requests = [];
+  window.fetch = async (path, init) => {
+    if (path === "/api/speech/providers") {
+      return Response.json({ok:true, data:{providers:[{id:"first", label:"Speech", max_duration_seconds:30, max_bytes:480000, synthesis}]}});
+    }
+    return new Promise(resolve => { requests.push(() => resolve(new Response(new Int16Array(160000), {headers:{"content-type":"audio/pcm; rate=8000; channels=1"}}))); });
+  };
   const messages = [
     {id:"first", role:"assistant", text:"Water early, see [the guide](https://example.com/guide).\\n\\n\`\`\`\\nwater --now\\n\`\`\`"},
     {id:"second", role:"assistant", text:"Keep the soil damp."},
   ];
-  createRoot(document.querySelector("#root")).render(<HistoryConversationView conversation={{
+  createRoot(document.querySelector("#root")).render(<ReadAloudProvider><HistoryConversationView conversation={{
     session:{machine:"fixture", id:"sample", provider:"codex"}, messages, latestMessagePaging:true,
-    loading:false, viewportRef:{current:null}}} onJumpToLatest={()=>{}} />);
+    loading:false, viewportRef:{current:null}}} onJumpToLatest={()=>{}} /></ReadAloudProvider>);
 `;
 
-test("Show on demand toggles one message's buttons with right-click, tap or Enter and never fights text selection", async t => {
+async function open(t: { after(fn: () => unknown): void }) {
   const directory = mkdtempSync(join(tmpdir(), "salon-on-demand-fixture-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const bundle = await build({
@@ -81,7 +91,11 @@ test("Show on demand toggles one message's buttons with right-click, tap or Ente
   };
   const select = (id: string, selector = "p") => page.evaluate(`getSelection().selectAllChildren(${bubble(id)}.querySelector(${JSON.stringify(selector)}))`);
   const clearSelection = () => page.evaluate("getSelection().removeAllRanges()");
+  return { page, wait, bubble, rows, settle, pointerdown, rightClick, tap, select, clearSelection };
+}
 
+test("Show on demand toggles one message's buttons with right-click, tap or Enter and never fights text selection", async t => {
+  const { page, wait, bubble, rows, settle, pointerdown, rightClick, tap, select, clearSelection } = await open(t);
   await wait(`${bubble("second")}`);
   // Always show: unchanged, and a right-click keeps the native menu.
   assert.deepEqual(await rows(), ["first", "second"]);
@@ -150,4 +164,30 @@ test("Show on demand toggles one message's buttons with right-click, tap or Ente
   // Back to always show.
   await page.evaluate(`saveMessageButtons({enabled:true, mode:"always", order:["copy","copy-plain","read-aloud"], hidden:["read-aloud"]})`);
   await wait("document.querySelectorAll('.message-actions').length === 2");
+});
+
+test("Read aloud keeps playing, with Stop reachable, when its row is dismissed in Show on demand", async t => {
+  const { page, wait, bubble, rows, settle, rightClick } = await open(t);
+  await page.evaluate(`saveMessageButtons({enabled:true, mode:"on-demand", order:["copy","copy-plain","read-aloud"], hidden:[]})`);
+  await wait("document.querySelectorAll('.message-actions').length === 0");
+  await rightClick("first");
+  await wait("document.querySelector('[data-history-message-id=first] .read-aloud button')");
+  const readAloud = "document.querySelector('[data-history-message-id=first] .read-aloud button')";
+  await page.evaluate(`${readAloud}.click()`);
+  await wait("requests.length === 1");
+  await page.evaluate("requests[0]()");
+  await wait(`${readAloud}.innerText === "Stop"`);
+  // Escape and a press outside close the row but not the playback.
+  await page.pressEscape();
+  await page.evaluate(`document.body.dispatchEvent(new PointerEvent("pointerdown", {pointerType: "touch", bubbles: true}))`);
+  await rightClick("second");
+  await settle();
+  assert.deepEqual(await rows(), ["first", "second"], "the first row stays only for its Read aloud, the second is open");
+  assert.equal(await page.evaluate(`${readAloud}.innerText`), "Stop");
+  assert.equal(await page.evaluate(`document.querySelectorAll('[data-history-message-id=first] .message-actions button').length`), 1, "only Read aloud remains in the dismissed row");
+  assert.equal(await page.evaluate("document.body.innerText.includes('Playing')"), true);
+  // Stop ends it and the dismissed row goes away.
+  await page.evaluate(`${readAloud}.click()`);
+  await wait("!document.querySelector('[data-history-message-id=first] .message-actions')");
+  assert.deepEqual(await rows(), ["second"]);
 });
