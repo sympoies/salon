@@ -1,4 +1,4 @@
-import { createContext, useContext, type ReactNode } from "react";
+import { createContext, useContext, useMemo, type ReactNode } from "react";
 import type { AccountProvider } from "@agent-console/shared/api";
 
 export interface DefaultAccountState {
@@ -28,10 +28,17 @@ export const EMPTY_ACCOUNT_DEFAULT: DefaultAccountState = {
   refresh: async () => {},
 };
 
+export type AccountDefaults = Readonly<Record<AccountProvider, DefaultAccountState>> & {
+  readonly agy?: DefaultAccountState;
+};
 
-export type AccountDefaults = Readonly<Record<AccountProvider, DefaultAccountState>>;
-const Context = createContext<AccountDefaults>({ codex: EMPTY_ACCOUNT_DEFAULT, claude: EMPTY_ACCOUNT_DEFAULT });
+const Context = createContext<Required<AccountDefaults>>({
+  agy: EMPTY_ACCOUNT_DEFAULT, codex: EMPTY_ACCOUNT_DEFAULT, claude: EMPTY_ACCOUNT_DEFAULT,
+});
+
 export function AccountDefaultsProvider({ value, children }: { readonly value: AccountDefaults; readonly children?: ReactNode }) {
-  return <Context.Provider value={value}>{children}</Context.Provider>;
+  const defaults = useMemo(() => ({ ...value, agy: value.agy ?? EMPTY_ACCOUNT_DEFAULT }), [value]);
+  return <Context.Provider value={defaults}>{children}</Context.Provider>;
 }
-export function useAccountDefaults(): AccountDefaults { return useContext(Context); }
+
+export function useAccountDefaults(): Required<AccountDefaults> { return useContext(Context); }

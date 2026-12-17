@@ -148,7 +148,7 @@ test("UsagePanel manual refresh requests a completed fresh snapshot", () => {
   const source = uiSource("UsagePanel.tsx");
   assert.match(
     source,
-    /usageState\.refresh\(undefined, true\),\s*\.\.\.ACCOUNT_PROVIDERS\.map\(\(provider\) => defaults\[provider\]\.refresh\(\)\)/,
+    /usageState\.refresh\(undefined, true\),\s*\.\.\.USAGE_PROVIDERS\.map\(\(provider\) => defaults\[provider\]\.refresh\(\)\)/,
   );
 });
 
@@ -706,9 +706,9 @@ test("Usage card badges stay on one line and the account chip truncates before t
   assert.match(css, /\.usage-provider-title \{[^}]*flex-shrink: 0;/);
 });
 
-test("UsagePanel tells users a default reaches only newly started sessions, for either provider", () => {
+test("UsagePanel tells users a default reaches only newly started sessions, for each provider", () => {
   const source = uiSource("UsagePanel.tsx");
-  assert.match(source, /Select a Claude or Codex card to make it that provider's default account for newly started sessions\. Running sessions are unchanged\./);
+  assert.match(source, /Select an account card to make it that provider's default for newly started sessions\. Running sessions are unchanged\./);
   assert.doesNotMatch(source, /next sign-in pull/);
 });
 

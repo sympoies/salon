@@ -1064,8 +1064,8 @@ test("rendered header shows the provider default Claude account by alias", async
 test("the Usage page and header read every provider default from the shared providers", () => {
   const panel = uiSource("UsagePanel.tsx");
   assert.match(panel, /const defaults = useAccountDefaults\(\);/);
-  assert.match(panel, /onSwitch=\{isAccountProvider\(p\.provider\) \? defaults\[p\.provider\]\.switchAccount : undefined\}/);
-  assert.match(componentSource, /defaults=\{\{ codex: defaults\.codex\.activeAccount, claude: defaults\.claude\.activeAccount \}\}/);
+  assert.match(panel, /onSwitch=\{isUsageProvider\(p\.provider\) \? defaults\[p\.provider\]\.switchAccount : undefined\}/);
+  assert.match(componentSource, /defaults=\{\{ agy: defaults\.agy\.activeAccount, codex: defaults\.codex\.activeAccount, claude: defaults\.claude\.activeAccount \}\}/);
   assert.match(uiSource("App.tsx"), /<ExtensionAppProviders permissions=\{permissions\}>\{shell\}<\/ExtensionAppProviders>/);
   assert.doesNotMatch(uiSource("App.tsx"), /ClaudeDisplayAccount/);
 });
@@ -1173,6 +1173,21 @@ test("a known agy account renders its window beside Claude and Codex", async () 
   assert.doesNotMatch(html, /active/);
 });
 
+test("Antigravity uses the current profile until the controller selects another default", () => {
+  const fern = { ...agyKnown(), account: "fern", switch_key: "fern" };
+  const pine = { ...agyKnown(), account: "pine", switch_key: "pine", current: true as const };
+  const profiles = [fern, pine];
+  const defaults = { activeAccount: null, accounts: ["fern", "pine"], reachable: true, pendingAccount: null };
+  const select = usageCardSelection("agy", defaults);
+  assert.deepEqual(profiles.map(select), [
+    { switchable: true, isDefault: false, pending: false },
+    { switchable: true, isDefault: true, pending: false },
+  ]);
+  assert.deepEqual(pickHeaderUsage(profiles), [pine]);
+  assert.deepEqual(pickHeaderUsage(profiles, { agy: "fern" }), [fern]);
+  assert.equal(usageCardSelection("agy", { ...defaults, reachable: false })(pine).switchable, false);
+});
+
 test("the reader's internal active placeholder is never shown as an Antigravity account name", async () => {
   const header = await ssr.loadModule<{
     HeaderUsageReadout: ComponentType<{ readonly providers: readonly ProviderUsage[]; readonly now: number; readonly onOpen: () => void }>;
@@ -1181,7 +1196,7 @@ test("the reader's internal active placeholder is never shown as an Antigravity 
     ProviderCard: ComponentType<{ readonly provider: ProviderUsage; readonly now: number }>;
   }>("/src/UsagePanel.tsx");
   const now = 1_784_000_100_000;
-  for (const account of ["active", ""]) {
+  for (const account of ["active", "active-login", "active-login-2", ""]) {
     const entry = { ...agyKnown(), account };
     assert.equal(usageAccountAlias(entry), null);
     assert.equal(headerUsageName(entry), "Antigravity");

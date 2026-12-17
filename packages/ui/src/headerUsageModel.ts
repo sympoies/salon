@@ -1,4 +1,4 @@
-import { USAGE_PROVIDERS, type AccountProvider, type UsageProvider } from "@agent-console/shared/api";
+import { USAGE_PROVIDERS, agyUsageNickname, type UsageProvider } from "@agent-console/shared/api";
 import type { HeaderUsagePreference } from "./headerUsagePreference.ts";
 import type { ProviderUsage, ProviderUsageReason, UsageWindow } from "./api.ts";
 import { formatResetCountdown, relativeEpochSeconds } from "./format.ts";
@@ -67,12 +67,10 @@ export function compactUsageWindows(provider: Pick<ProviderUsage, "windows">): r
   return orderedUsageWindows(provider.windows).slice(0, COMPACT_USAGE_WINDOW_LIMIT);
 }
 
-// The account name an entry reports, or null when it names none. The reader
-// labels the one Antigravity login it can read "active"; that placeholder (or
-// an empty label) is not an account name and is never shown as one.
+// Keep unmatched login labels out of the card and header.
 export function usageAccountName(provider: Pick<ProviderUsage, "provider" | "account">): string | null {
   if (!provider.account) return null;
-  return provider.provider === "agy" && provider.account === "active" ? null : provider.account;
+  return provider.provider === "agy" ? agyUsageNickname(provider.account) : provider.account;
 }
 
 // The account label the Usage cards and the header share: the name the account
@@ -111,7 +109,7 @@ export interface UsageCardSelection {
 // default while its controller is reachable. Entries without a switch key never
 // switch.
 export function usageCardSelection(
-  provider: AccountProvider,
+  provider: UsageProvider,
   defaults: {
     readonly activeAccount: string | null;
     readonly accounts: readonly string[];
@@ -123,7 +121,8 @@ export function usageCardSelection(
     const key = entry.provider === provider ? entry.switch_key ?? null : null;
     return {
       switchable: defaults.reachable && key !== null && defaults.accounts.includes(key),
-      isDefault: key !== null && key === defaults.activeAccount,
+      isDefault: key !== null && (defaults.activeAccount === null && provider === "agy"
+        ? entry.current === true : key === defaults.activeAccount),
       pending: key !== null && key === defaults.pendingAccount,
     };
   };
@@ -146,8 +145,7 @@ const HEADER_FALLBACK: Readonly<Record<UsageProvider, HeaderFallback>> = {
       null,
     ),
   claude: (entries) => entries.find((entry) => entry.account !== null) ?? entries[0] ?? null,
-  // Agy reports only the active login or its unknown state.
-  agy: (entries) => entries[0] ?? null,
+  agy: (entries) => entries.find(entry => entry.current) ?? entries[0] ?? null,
 };
 
 export function headerProviderEntry(

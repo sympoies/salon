@@ -45,9 +45,7 @@ import { HostReaderUnavailable, useReachablePoll } from "./reachable.ts";
 import { useSharedClock } from "./useSharedClock.ts";
 import { useAccountDefaults } from "./accountDefaults.tsx";
 import {
-  ACCOUNT_PROVIDER_LABELS,
-  ACCOUNT_PROVIDERS,
-  isAccountProvider,
+  USAGE_PROVIDERS,
   isUsageProvider,
   type UsageProvider,
 } from "@agent-console/shared/api";
@@ -575,7 +573,7 @@ export function ProviderCard({
     void onSwitch(switchKey);
   };
   const defaults = useAccountDefaults();
-  const switchCopy = isAccountProvider(p.provider) ? defaults[p.provider].switchLabels ?? {
+  const switchCopy = isUsageProvider(p.provider) ? defaults[p.provider].switchLabels ?? {
     current: (name: string) => `Current default ${p.provider} account ${name}`,
     switching: (name: string) => `Switching default ${p.provider} account to ${name}`,
     set: (name: string) => `Set ${name} as the default ${p.provider} account`,
@@ -761,14 +759,15 @@ export function UsagePanel({ onExit, canResetRateLimits = false }: UsagePanelPro
     setHarnessFilter(next);
   };
   const selections = {
+    agy: usageCardSelection("agy", defaults.agy),
     codex: usageCardSelection("codex", defaults.codex),
     claude: usageCardSelection("claude", defaults.claude),
   };
   const cardSelection = (p: ProviderUsage) =>
-    isAccountProvider(p.provider) ? selections[p.provider](p) : { isDefault: false, switchable: false, pending: false };
-  const claudeSelectable = providers.some((p) => p.provider === "claude" && cardSelection(p).switchable);
+    isUsageProvider(p.provider) ? selections[p.provider](p) : { isDefault: false, switchable: false, pending: false };
+  const selectable = providers.some((p) => cardSelection(p).switchable);
   // A default controller problem is reported for each provider the page shows.
-  const shownAccountProviders = ACCOUNT_PROVIDERS.filter((provider) =>
+  const shownAccountProviders = USAGE_PROVIDERS.filter((provider) =>
     providers.some((p) => p.provider === provider));
   const redeemReset = useCallback(async (account: string, idempotencyKey: string) => {
     const result = await resetCodexRateLimit(account, idempotencyKey);
@@ -803,7 +802,7 @@ export function UsagePanel({ onExit, canResetRateLimits = false }: UsagePanelPro
           onClick={async () => {
             await Promise.all([
               usageState.refresh(undefined, true),
-              ...ACCOUNT_PROVIDERS.map((provider) => defaults[provider].refresh()),
+              ...USAGE_PROVIDERS.map((provider) => defaults[provider].refresh()),
             ]);
           }}
         >
@@ -811,17 +810,17 @@ export function UsagePanel({ onExit, canResetRateLimits = false }: UsagePanelPro
         </AsyncButton>
       </header>
 
-      <p className="usage-default-help">
-        {claudeSelectable
-          ? "Select a Claude or Codex card to make it that provider's default account for newly started sessions. Running sessions are unchanged."
-          : "Select a Codex card to make it the default Codex account for newly started sessions. Running sessions are unchanged."}
-      </p>
+      {selectable ? (
+        <p className="usage-default-help">
+          Select an account card to make it that provider's default for newly started sessions. Running sessions are unchanged.
+        </p>
+      ) : null}
       {shownAccountProviders.map((provider) => {
         const control = defaults[provider];
         return control.loaded && !control.reachable ? (
           <HostReaderUnavailable
             key={provider}
-            label={`${ACCOUNT_PROVIDER_LABELS[provider]} default account control`}
+            label={`${agentProviderLabel(provider)} default account control`}
             error={control.error}
           />
         ) : control.error ? (
@@ -855,7 +854,7 @@ export function UsagePanel({ onExit, canResetRateLimits = false }: UsagePanelPro
                 provider={p}
                 now={now}
                 {...cardSelection(p)}
-                onSwitch={isAccountProvider(p.provider) ? defaults[p.provider].switchAccount : undefined}
+                onSwitch={isUsageProvider(p.provider) ? defaults[p.provider].switchAccount : undefined}
                 onReset={canResetRateLimits ? redeemReset : undefined}
                 onClaudeReset={canResetRateLimits ? redeemClaudeReset : undefined}
               />
