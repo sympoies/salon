@@ -4,6 +4,7 @@ import { AgentBadge, agentProviderLabel } from "./AgentBadge.tsx";
 import { useDashboardUsage } from "./HeaderUsage.tsx";
 import { headerUsageOrder } from "./headerUsageModel.ts";
 import { HeaderUsagePreferenceContext } from "./headerUsagePreference.ts";
+import { FittingEditor } from "./FittingEditor.tsx";
 import { ReorderList } from "./ReorderList.tsx";
 
 const label = (id: string) => isUsageProvider(id) ? agentProviderLabel(id) : id;
@@ -20,9 +21,9 @@ export function HeaderUsageSettings() {
       <p className="settings-hint">
         Drag or use the arrows to reorder harnesses on this device. Uncheck all to hide the strip.
       </p>
-      <div className="session-row-settings">
+      <FittingEditor>{horizontal => (
         <ReorderList
-          horizontal
+          horizontal={horizontal}
           items={order}
           itemKey={id => id}
           itemName={label}
@@ -37,7 +38,7 @@ export function HeaderUsageSettings() {
           )}
           onReorder={items => save({ order: items, hidden })}
         />
-      </div>
+      )}</FittingEditor>
     </section>
   );
 }

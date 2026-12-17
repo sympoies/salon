@@ -221,19 +221,24 @@ test("session row settings fit, reorder horizontally and persist across reloads"
   const page = await render("rail", 360, rows);
   for (const width of [1280, 441, 440, 390, 320]) {
     await page.setViewport(width, 800, 1);
+    await page.evaluate("new Promise(resolve => setTimeout(resolve, 150))");
     const layout = await page.evaluate(`(() => {
       const controls = document.querySelector('.session-row-settings');
       const cells = [...controls.querySelectorAll('.session-row-preview')].map(el => el.getBoundingClientRect());
       const repo = controls.querySelector('.repo-badge-line');
+      const stacked = controls.hasAttribute('data-stacked');
       return {
-        fits: controls.scrollWidth === controls.clientWidth || (window.innerWidth < 390 && getComputedStyle(controls).overflowX === 'auto'),
-        continuous: cells.length === 5 && cells.every((box, i) => box.top === cells[0].top && (!i || box.left === cells[i-1].right)),
-        above: [...controls.querySelectorAll('button, label')].every(el => el.getBoundingClientRect().bottom <= cells[0].top),
+        fits: controls.scrollWidth === controls.clientWidth,
+        // Side by side while the columns fit; stacked top to bottom (one item per line) when they do not.
+        continuous: stacked || (cells.length === 5 && cells.every((box, i) => box.top === cells[0].top && (!i || box.left === cells[i-1].right))),
+        above: stacked || [...controls.querySelectorAll('button, label')].every(el => el.getBoundingClientRect().bottom <= cells[0].top),
         readable: repo.clientWidth >= repo.scrollWidth,
       };
     })()`);
     assert.deepEqual(layout, { fits: true, continuous: true, above: true, readable: true }, `${width}px`);
   }
+  await page.setViewport(1280, 800, 1);
+  await page.evaluate("new Promise(resolve => setTimeout(resolve, 150))");
   const grip = (id: string) => page.evaluate<{ x: number; y: number }>(`(() => {
     const box = document.querySelector('[data-reorder-key="${id}"] .reorder-handle').getBoundingClientRect();
     return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
@@ -277,7 +282,8 @@ test("settings editors keep checkbox, mark and label on one line clear of the di
         const mark = label.querySelector('.agent-badge')?.getBoundingClientRect();
         const text = document.createRange(); text.selectNodeContents([...label.childNodes].filter(n => n.nodeType === 3 || n.matches?.('.settings-editor-name')).at(-1));
         const name = text.getBoundingClientRect();
-        const row = label.closest('.reorder-row'), divider = row.querySelector('.session-row-preview')?.getBoundingClientRect().top ?? row.getBoundingClientRect().bottom;
+        const row = label.closest('.reorder-row'), divider = editor.hasAttribute('data-stacked') ? row.getBoundingClientRect().bottom + 8
+          : row.querySelector('.session-row-preview')?.getBoundingClientRect().top ?? row.getBoundingClientRect().bottom;
         return {
           text: label.textContent,
           oneLine: Math.abs((input.top + input.height / 2) - (name.top + name.height / 2)) < 2 && input.right <= name.left
@@ -308,5 +314,31 @@ test("session row and top bar usage checkboxes stay beside their labels inside t
     }))`);
     assert.ok(cells.length > 4, `${width}px has labels`);
     for (const cell of cells) assert.deepEqual(cell, { direction: "row", beside: true }, `${width}px`);
+  }
+});
+
+// #1168: at phone widths the editors stack their items instead of clipping or scrolling sideways.
+test("session row, top bar usage and message button editors show everything at phone widths inside the modal", { timeout: 30_000 }, async t => {
+  const render = await open(t, "modal");
+  const page = await render("rail", 360, [{ title: "Review", repo: "widget" }]);
+  // The modal's editor box is about 280 px wide at a 390 px phone and 250 px at 360 px.
+  for (const [width, box] of [[1280, null], [390, 280], [360, 250]] as const) {
+    await page.setViewport(width, 800, 1);
+    await page.evaluate(`document.querySelector('.modal').style.cssText = ${JSON.stringify(box ? `width:${box + 70}px;box-sizing:border-box` : "")}`);
+    await page.evaluate("new Promise(resolve => setTimeout(resolve, 150))");
+    const editors = await page.evaluate<{ stacked: boolean; overflow: boolean; clipped: string[]; labels: number }[]>(`[...document.querySelectorAll('.modal .session-row-settings')].map(editor => {
+      const box = editor.getBoundingClientRect();
+      const labels = [...editor.querySelectorAll('label')];
+      return {
+        stacked: editor.hasAttribute('data-stacked'),
+        overflow: editor.scrollWidth > editor.clientWidth,
+        clipped: labels.filter(label => { const at = label.getBoundingClientRect(); return at.left < box.left - 1 || at.right > box.right + 1 || label.scrollWidth > label.clientWidth + 1; }).map(label => label.textContent),
+        labels: labels.length,
+      };
+    })`);
+    assert.ok(editors.length >= 2, `${width}px renders the session row and top bar usage editors`);
+    assert.equal(editors[0]!.stacked, box !== null, `${width}px the session rows stack only when the five columns do not fit`);
+    for (const editor of editors) assert.deepEqual({ overflow: editor.overflow, clipped: editor.clipped }, { overflow: false, clipped: [] }, `${width}px`);
+    assert.equal(await page.evaluate("document.documentElement.scrollWidth <= innerWidth"), true, `${width}px page`);
   }
 });

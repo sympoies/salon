@@ -1,4 +1,5 @@
 import { type MessageButton, messageButtonDef, saveMessageButtons, useMessageButtons, visibleMessageButtons } from "./messageButtonsPreference.ts";
+import { FittingEditor } from "./FittingEditor.tsx";
 import { ReorderList } from "./ReorderList.tsx";
 
 export function MessageButtonsSettings() {
@@ -16,9 +17,9 @@ export function MessageButtonsSettings() {
           onChange={event => saveMessageButtons({ ...preference, enabled: event.currentTarget.checked })} />
         <span className="settings-editor-name">Show message buttons</span>
       </label>
-      <div className="session-row-settings">
+      <FittingEditor>{horizontal => (
         <ReorderList
-          horizontal
+          horizontal={horizontal}
           items={preference.order}
           itemKey={id => id}
           itemName={id => messageButtonDef(id).label}
@@ -32,7 +33,7 @@ export function MessageButtonsSettings() {
           )}
           onReorder={items => saveMessageButtons({ ...preference, order: items as MessageButton[] })}
         />
-      </div>
+      )}</FittingEditor>
       <div className="message-actions message-actions-preview" aria-label="Message buttons preview" inert>
         {shown.map(id => <span key={id} className="message-action">{messageButtonDef(id).label}</span>)}
       </div>
