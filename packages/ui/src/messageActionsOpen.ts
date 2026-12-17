@@ -33,7 +33,7 @@ let pointer: { readonly type: string; readonly selected: boolean } = { type: "mo
 
 /**
  * Event props that show or hide one assistant message's button row.
- * Mouse: right-click with no text selected in the bubble (a selection keeps the native menu).
+ * Mouse: right-click with no text selected in the bubble before the press (a selection keeps the native menu).
  * Touch: a single tap; a long press is left to the platform's text selection, and a tap that scrolls,
  * lands on a control, or changes or clears a selection does not toggle.
  * Keyboard: Enter on the focused bubble.
@@ -45,7 +45,9 @@ export function onDemandBubbleProps(key: string) {
       pointer = { type: event.pointerType, selected: selectionIn(event.currentTarget) };
     },
     onContextMenu: (event: MouseEvent<HTMLElement>) => {
-      if (pointer.type !== "mouse" || selectionIn(event.currentTarget)) return;
+      // WebKit selects the word under the pointer on a right-click before this event, so only a selection
+      // that existed before the press keeps the native menu.
+      if (pointer.type !== "mouse" || pointer.selected) return;
       event.preventDefault();
       toggleOpenMessage(key);
     },

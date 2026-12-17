@@ -132,6 +132,17 @@ test("Show on demand toggles one message's buttons with right-click, tap or Ente
   await settle();
   assert.deepEqual(await rows(), []);
   await clearSelection();
+  // A selection that appears between the press and the context menu (WebKit selects the word under the
+  // pointer on a right-click) does not keep the native menu: the row toggles.
+  await pointerdown("first", "mouse");
+  await select("first");
+  assert.equal(await page.evaluate<boolean>(`!${bubble("first")}.dispatchEvent(new MouseEvent("contextmenu", {bubbles: true, cancelable: true}))`), true);
+  await settle();
+  assert.deepEqual(await rows(), ["first"]);
+  await clearSelection();
+  await rightClick("first");
+  await settle();
+  assert.deepEqual(await rows(), []);
 
   // Touch: a tap toggles; a long press (contextmenu after a touch press) is left to native selection.
   await tap("first");
