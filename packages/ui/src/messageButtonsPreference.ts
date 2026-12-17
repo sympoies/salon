@@ -52,6 +52,11 @@ export function visibleMessageButtons(preference: MessageButtonsPreference): Mes
   return preference.enabled ? preference.order.filter(id => !preference.hidden.includes(id)) : [];
 }
 
+/** The buttons a message can actually show: visible in Settings and available for this message and view. */
+export function availableMessageButtons(preference: MessageButtonsPreference, speechAvailable: boolean): MessageButton[] {
+  return visibleMessageButtons(preference).filter(id => messageButtonDef(id).available({ speechAvailable }));
+}
+
 function snapshot() {
   return unsavedValues.get(getPrincipalStorageNamespace()) ?? localStorageGetItem(KEY);
 }
