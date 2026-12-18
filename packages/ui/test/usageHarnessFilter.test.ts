@@ -5,6 +5,7 @@ import {
   loadUsageHarnessFilter,
   saveUsageHarnessFilter,
   usageHarnessCards,
+  usageHarnessCounts,
   usageHarnessOptions,
 } from "../src/usageHarnessFilter.ts";
 
@@ -65,4 +66,12 @@ test("the selected filter is remembered on the device and restored", () => {
   saveUsageHarnessFilter("codex", storage);
   assert.equal(loadUsageHarnessFilter(storage), "codex");
   assert.equal(loadUsageHarnessFilter(memoryStorage({ "ac.usageHarnessFilter": "other" })), "all");
+});
+
+test("counts match the cards shown for All and each provider", () => {
+  assert.deepEqual(usageHarnessCounts(cards, defaults), { all: 5, claude: 2, codex: 2, agy: 1 });
+  const withoutAgy = cards.filter(entry => entry.provider !== "agy");
+  assert.deepEqual(usageHarnessCounts(withoutAgy, defaults), { all: 4, claude: 2, codex: 2 });
+  assert.equal(usageHarnessCounts(withoutAgy, defaults).all, usageHarnessCards(withoutAgy, defaults, "all").length);
+  assert.deepEqual(usageHarnessCounts([], defaults), { all: 0 });
 });

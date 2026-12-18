@@ -110,6 +110,18 @@ export function MoreIcon() {
   );
 }
 
+// 2x2 grid — represents all providers in the Usage harness filter tabs.
+export function AllProvidersIcon({ className = "agent-badge-icon all-providers-icon" }: { readonly className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} fill="currentColor" aria-hidden="true">
+      <rect x="3" y="3" width="8" height="8" rx="1.8" />
+      <rect x="13" y="3" width="8" height="8" rx="1.8" />
+      <rect x="3" y="13" width="8" height="8" rx="1.8" />
+      <rect x="13" y="13" width="8" height="8" rx="1.8" />
+    </svg>
+  );
+}
+
 // Server stack — identifies the dashboard's machine-scoped session filter.
 export function MachineIcon() {
   return (
