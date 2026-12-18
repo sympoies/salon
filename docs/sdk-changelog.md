@@ -6,6 +6,17 @@ Changes in each Salon core SDK release, newest first.
 - To build or consume the packages, see [package consumption](package-consumption.md).
 - Entries are historical records. They describe each release as shipped.
 
+## SDK 0.1.157
+
+Changes in SDK 0.1.157 adjust the message-button default and add reusable UI
+helpers.
+
+- Message buttons now default to on-demand. A saved `ac.messageButtons` value
+  with no `mode` field, from SDK 0.1.151 and earlier, now reads as on-demand
+  (pull #1223).
+- The UI package exports the `MoreIcon` and `MessageButtonsSettings` helpers
+  for consumers that build their own message-button UI (pull #1223).
+
 ## SDK 0.1.156
 
 Changes in SDK 0.1.156 make it easier to filter the Usage panel by harness.
