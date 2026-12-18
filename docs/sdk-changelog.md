@@ -6,11 +6,21 @@ Changes in each Salon core SDK release, newest first.
 - To build or consume the packages, see [package consumption](package-consumption.md).
 - Entries are historical records. They describe each release as shipped.
 
-## Unreleased
+## SDK 0.1.155
+
+Changes in SDK 0.1.155 affect managed tester access and the edge request-body limit.
 
 - Edge owners can grant a managed tester read access to one session. The reader can
   list its live incarnation and use session GET routes while the same owner holds it.
-  See [per-session read grants](package-boundary.md#per-session-read-grants).
+  The grant adds no history, write, control or terminal access (pull #1214). See
+  [per-session read grants](package-boundary.md#per-session-read-grants).
+- The session create routes, including the attested-create read path and service
+  create, and the resume check refuse an oversize create body with HTTP 413, code
+  `request-too-large`, and a message naming the 65536-byte limit. A malformed body
+  still returns `invalid-request` (pull #1212).
+- Test-only change: the auto-layout overview test waits on rendered page state
+  instead of a fixed microtask flush, so it no longer fails intermittently under
+  load (pull #1211).
 
 ## SDK 0.1.154
 
