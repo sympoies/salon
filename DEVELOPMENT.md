@@ -18,7 +18,9 @@
 The UI regression suite uses isolated headless Chrome fixtures:
 
 - Install `google-chrome` or set the existing `CHROME_BIN` override.
-- Browser fixture temporary files use `/tmp`.
+- Every UI test run contains browser temp files in one per-run root under
+  `TMPDIR` (default `/tmp`) and removes it when the run ends; a run killed
+  before cleanup leaves its root behind, and the next run reaps it.
 - The notice layout fixtures pin Liberation Sans and wait for it to load before measuring.
 - Install `fonts-liberation` on Linux, or Liberation Sans on other platforms.
 - A missing font fails with an installation message.

@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { build } from "vite";
@@ -60,11 +61,11 @@ test("composer attachments preserve the delivered text and restore as chips", as
   assert.ok(output && "output" in output);
   const code = output.output.filter(item => item.type === "chunk").map(item => item.code).join("\n");
   const css = ["styles.css", "sessionCardRows.css"].map(name => readFileSync(join(process.cwd(), "src", name), "utf8")).join("\n");
-  const dir = mkdtempSync("/tmp/sd-");
+  const dir = mkdtempSync(join(tmpdir(), "sd-"));
   const browser = spawn(process.env.CHROME_BIN ?? "google-chrome", [
     "--headless", "--disable-gpu", "--no-sandbox", "--remote-debugging-port=0",
     `--user-data-dir=${dir}/profile`, "about:blank",
-  ], { stdio: ["ignore", "ignore", "pipe"], detached: process.platform !== "win32", env: { ...process.env, TMPDIR: "/tmp" } });
+  ], { stdio: ["ignore", "ignore", "pipe"], detached: process.platform !== "win32" });
   let socket: WebSocket | undefined;
   try {
     const endpoint = await new Promise<string>((resolve, reject) => {

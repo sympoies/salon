@@ -197,11 +197,42 @@ jobs:
             fc-match --format='%{family}\n' "$family"
           done
 
+      - name: Count browser temp entries before the suite
+        if: matrix.suite == 'ui-browser'
+        id: browser-tmp-before
+        run: |
+          set -euo pipefail
+          count=$(find "${TMPDIR:-/tmp}" -maxdepth 1 \( -name 'salon-ui-tests-*' -o -name 'salon-preview-*' \
+            -o -name '.org.chromium*' -o -name '.com.google*' -o -name '*chrome*' -o -name '*chromium*' \) | wc -l)
+          printf 'count=%s\n' "$count" >> "$GITHUB_OUTPUT"
+          printf 'Browser temp entries before the suite: %s\n' "$count"
+
       - name: Run validation suite
         env:
           VALIDATION_SUITE: ${{ matrix.suite }}
           UI_TEST_SHARD: ${{ matrix.shard }}
         run: bash .agents/scripts/pre-pr.sh --suite "$VALIDATION_SUITE"
+
+      - name: Assert the suite left no new browser temp entries
+        if: always() && matrix.suite == 'ui-browser'
+        env:
+          BEFORE: ${{ steps.browser-tmp-before.outputs.count }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$BEFORE" =~ ^[0-9]+$ ]]; then
+            printf 'The pre-suite browser temp count is missing.\n' >&2
+            exit 1
+          fi
+          base="${TMPDIR:-/tmp}"
+          after=$(find "$base" -maxdepth 1 \( -name 'salon-ui-tests-*' -o -name 'salon-preview-*' \
+            -o -name '.org.chromium*' -o -name '.com.google*' -o -name '*chrome*' -o -name '*chromium*' \) | wc -l)
+          if [[ "$after" -gt "$BEFORE" ]]; then
+            find "$base" -maxdepth 1 \( -name 'salon-ui-tests-*' -o -name 'salon-preview-*' \
+              -o -name '.org.chromium*' -o -name '.com.google*' -o -name '*chrome*' -o -name '*chromium*' \)
+            printf 'Browser temp entries grew from %s to %s during the suite.\n' "$BEFORE" "$after" >&2
+            exit 1
+          fi
+          printf 'Browser temp entries stayed at %s after the suite.\n' "$after"
 
   validate:
     name: Core package validation

@@ -1,6 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { hasBrowserExited, stopBrowser } from "./browserProfile.ts";
 
@@ -42,12 +44,14 @@ export function chromeBinary(): string {
 
 export async function launchPage(options: LaunchOptions = {}): Promise<Page> {
   // Chrome's profile directory must have a short path: it holds a unix socket.
-  const profile = mkdtempSync("/tmp/salon-preview-");
+  // The child inherits TMPDIR, so the profile and the browser's own temp files
+  // stay under the test run's temp root when the runner provides one.
+  const profile = mkdtempSync(join(tmpdir(), "salon-preview-"));
   const child: ChildProcess = spawn(chromeBinary(), [
     "--headless", "--password-store=basic", "--disable-gpu", "--no-sandbox", "--hide-scrollbars", "--mute-audio",
     "--remote-debugging-port=0", `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check",
     "--force-color-profile=srgb", "--lang=en-US", "about:blank",
-  ], { stdio: "ignore", detached: process.platform !== "win32", env: { ...process.env, TMPDIR: "/tmp" } });
+  ], { stdio: "ignore", detached: process.platform !== "win32" });
   let spawnError: Error | undefined;
   child.once("error", error => { spawnError = error; });
   let socket: WebSocket | undefined;
