@@ -19,7 +19,6 @@ export function runTestCredential(args: string[]): void {
     || !values.db || !isAbsolute(values.db)
     || (values.principal !== undefined && !validManagedId(values.principal))
     || (!["audit", "grants"].includes(action!) && !values.principal)
-    || ((grantAction || action === "grants") && values.principal?.startsWith("sender-") === false)
     || (grantAction !== Boolean(values.machine && values.session))
     || (!grantAction && (values.machine !== undefined || values.session !== undefined))
     || (action === "create" && (!values["out-file"] || !isAbsolute(values["out-file"])))
@@ -43,15 +42,15 @@ export function runTestCredential(args: string[]): void {
     } else if (action === "revoke") {
       // Revoke first: a revoked credential makes any grant left by a failed cleanup unusable.
       const revoked = store.revoke(values.principal!);
-      if (values.principal!.startsWith("sender-")) withAccess(values.db, access => access.removeSendGrants(values.principal!));
+      withAccess(values.db, access => access.removeManagedGrants(values.principal!));
       console.log(JSON.stringify({ ok: true, action, principal: values.principal, revoked }));
     } else if (action === "grants") {
-      console.log(JSON.stringify({ ok: true, grants: withAccess(values.db, access => access.sendGrants(values.principal)) }));
+      console.log(JSON.stringify({ ok: true, grants: withAccess(values.db, access => access.managedGrants(values.principal)) }));
     } else if (grantAction) {
       const target = { principal: values.principal!, machine: values.machine!, session: values.session! };
       const result = action === "grant"
-        ? { owner: withAccess(values.db, access => access.addSendGrant(target.principal, target.machine, target.session)) }
-        : { removed: withAccess(values.db, access => access.removeSendGrant(target.principal, target.machine, target.session)) };
+        ? { owner: withAccess(values.db, access => access.addManagedGrant(target.principal, target.machine, target.session)) }
+        : { removed: withAccess(values.db, access => access.removeManagedGrant(target.principal, target.machine, target.session)) };
       if (action === "grant" || result.removed) store.recordGrantChange(target.principal, action as "grant" | "ungrant");
       console.log(JSON.stringify({ ok: true, action, ...target, ...result }));
     } else {

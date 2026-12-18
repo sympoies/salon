@@ -551,6 +551,28 @@ Deployment:
 - The root principal cannot configure the flag because it already has the global view.
 - A non-boolean value fails startup.
 
+### Per-session read grants
+
+Use a managed `tester-` principal with `managedCredential: true`, empty `permissions`
+and no `sendOnly`. Include the target machine in its `machines` list. Leave
+`globalRead` unset to keep the session list scoped.
+
+Run the owner tool against the edge state database.
+
+```bash
+agent-console-test-credential grant --db /path/to/state.sqlite --principal tester-reader --machine host --session SESSION_ID
+agent-console-test-credential grants --db /path/to/state.sqlite --principal tester-reader
+agent-console-test-credential ungrant --db /path/to/state.sqlite --principal tester-reader --machine host --session SESSION_ID
+```
+
+- `GET /api/sessions` adds only the granted machine and session, with its live incarnation.
+- The reader can use existing tester GET routes for that session, including glance and buffer.
+- The grant adds no history, write, control or terminal access.
+- Ownership, send grants and service board completeness stay unchanged.
+- The tool refuses unowned and root-owned sessions. A change of owner invalidates access.
+- `ungrant` removes one grant. `revoke` removes all grants for that principal.
+- The tool audits changes. They take effect on the next request without a restart.
+
 ### Send-only principals
 
 A send-only principal lets a client without a browser, such as a device bridge, send

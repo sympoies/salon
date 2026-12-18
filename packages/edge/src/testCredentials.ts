@@ -71,7 +71,7 @@ export class TestCredentialStore {
 
   signIn(id: string): void { this.#audit(id, "sign-in"); }
 
-  /** Records an owner-local send grant change; the grant itself lives in the access store. */
+  /** Records an owner-local session grant change; the grant itself lives in the access store. */
   recordGrantChange(id: string, action: "grant" | "ungrant"): void {
     if (!validManagedId(id)) throw new Error("invalid managed principal");
     this.#audit(id, action);

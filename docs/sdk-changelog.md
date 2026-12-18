@@ -6,6 +6,12 @@ Changes in each Salon core SDK release, newest first.
 - To build or consume the packages, see [package consumption](package-consumption.md).
 - Entries are historical records. They describe each release as shipped.
 
+## Unreleased
+
+- Edge owners can grant a managed tester read access to one session. The reader can
+  list its live incarnation and use session GET routes while the same owner holds it.
+  See [per-session read grants](package-boundary.md#per-session-read-grants).
+
 ## SDK 0.1.154
 
 Changes in SDK 0.1.154 affect Antigravity usage accounts in the workspace UI.

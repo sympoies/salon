@@ -228,52 +228,54 @@ test("a cross-owner rule cannot name a send-only principal as viewer or owner", 
   assert.throws(() => parseCrossOwnerSessionAccess(rule("sender-bridge", "viewer"), senderMachines, principals, [service(["sender-bridge"])]));
 });
 
-test("owner CLI issues sender credentials and manages per-session send grants without changing ownership", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "console-sender-cli-"));
-  const path = join(dir, "access.sqlite");
-  const file = join(dir, "credential");
-  const access = new AccessStore(path);
-  access.claimSession({ principalId: "owner", machine: "fixture", sessionId: "owned", incarnation: "owned-inc" });
-  access.claimSession({ principalId: "root", machine: "fixture", sessionId: "root-owned", incarnation: "root-inc" });
-  const grant = (action: string, session: string, principal = "sender-bridge") =>
-    cli([action, "--db", path, "--principal", principal, "--machine", "fixture", "--session", session]);
-  try {
-    const created = await cli(["create", "--db", path, "--principal", "sender-bridge", "--out-file", file]);
-    assert.equal(created.code, 0);
-    const token = readFileSync(file, "utf8").trim();
-    assert.equal(statSync(file).mode & 0o777, 0o600);
-    assert.equal(created.output.includes(token), false);
+for (const principal of ["sender-bridge", "tester-bridge"]) {
+  test(`owner CLI manages per-session grants for ${principal} without changing ownership`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), "console-sender-cli-"));
+    const path = join(dir, "access.sqlite");
+    const file = join(dir, "credential");
+    const access = new AccessStore(path);
+    access.claimSession({ principalId: "owner", machine: "fixture", sessionId: "owned", incarnation: "owned-inc" });
+    access.claimSession({ principalId: "root", machine: "fixture", sessionId: "root-owned", incarnation: "root-inc" });
+    const grant = (action: string, session: string, target = principal) =>
+      cli([action, "--db", path, "--principal", target, "--machine", "fixture", "--session", session]);
+    try {
+      const created = await cli(["create", "--db", path, "--principal", principal, "--out-file", file]);
+      assert.equal(created.code, 0);
+      const token = readFileSync(file, "utf8").trim();
+      assert.equal(statSync(file).mode & 0o777, 0o600);
+      assert.equal(created.output.includes(token), false);
 
-    const granted = await grant("grant", "owned");
-    assert.equal(granted.code, 0, granted.output);
-    assert.deepEqual(JSON.parse(granted.output), { ok: true, action: "grant", principal: "sender-bridge", machine: "fixture", session: "owned", owner: "owner" });
-    assert.equal(access.ownsSession("owner", "fixture", "owned", "owned-inc"), true, "a grant never transfers ownership");
-    for (const refused of [grant("grant", "unowned"), grant("grant", "root-owned"), grant("grant", "owned", "tester-bridge")]) {
-      const result = await refused;
-      assert.equal(result.code, 1);
-      assert.match(result.output, /operation failed/);
-    }
-    const listed = await cli(["grants", "--db", path]);
-    assert.equal(listed.code, 0);
-    const rows = JSON.parse(listed.output).grants as Array<Record<string, unknown>>;
-    assert.deepEqual(rows.map(row => [row.principal_id, row.machine, row.session_id, row.owner_principal_id]),
-      [["sender-bridge", "fixture", "owned", "owner"]]);
-    assert.equal(listed.output.includes(token), false);
-    assert.equal(listed.output.includes("token_hash"), false);
+      const granted = await grant("grant", "owned");
+      assert.equal(granted.code, 0, granted.output);
+      assert.deepEqual(JSON.parse(granted.output), { ok: true, action: "grant", principal, machine: "fixture", session: "owned", owner: "owner" });
+      assert.equal(access.ownsSession("owner", "fixture", "owned", "owned-inc"), true, "a grant never transfers ownership");
+      for (const refused of [grant("grant", "unowned"), grant("grant", "root-owned"), grant("grant", "owned", "ordinary")]) {
+        const result = await refused;
+        assert.equal(result.code, 1);
+        assert.match(result.output, /operation failed/);
+      }
+      const listed = await cli(["grants", "--db", path]);
+      assert.equal(listed.code, 0);
+      const rows = JSON.parse(listed.output).grants as Array<Record<string, unknown>>;
+      assert.deepEqual(rows.map(row => [row.principal_id, row.machine, row.session_id, row.owner_principal_id]),
+        [[principal, "fixture", "owned", "owner"]]);
+      assert.equal(listed.output.includes(token), false);
+      assert.equal(listed.output.includes("token_hash"), false);
 
-    assert.deepEqual(JSON.parse((await grant("ungrant", "owned")).output), { ok: true, action: "ungrant", principal: "sender-bridge", machine: "fixture", session: "owned", removed: true });
-    assert.equal(JSON.parse((await grant("ungrant", "owned")).output).removed, false);
-    assert.equal((await grant("grant", "owned")).code, 0);
-    const revoked = await cli(["revoke", "--db", path, "--principal", "sender-bridge"]);
-    assert.equal(revoked.code, 0);
-    assert.equal(JSON.parse(revoked.output).revoked, true);
-    assert.deepEqual(JSON.parse((await cli(["grants", "--db", path, "--principal", "sender-bridge"])).output).grants, [],
-      "revoke removes the principal's send grants so a reissue starts with none");
-    assert.equal(access.ownsSession("owner", "fixture", "owned", "owned-inc"), true);
+      assert.deepEqual(JSON.parse((await grant("ungrant", "owned")).output), { ok: true, action: "ungrant", principal, machine: "fixture", session: "owned", removed: true });
+      assert.equal(JSON.parse((await grant("ungrant", "owned")).output).removed, false);
+      assert.equal((await grant("grant", "owned")).code, 0);
+      const revoked = await cli(["revoke", "--db", path, "--principal", principal]);
+      assert.equal(revoked.code, 0);
+      assert.equal(JSON.parse(revoked.output).revoked, true);
+      assert.deepEqual(JSON.parse((await cli(["grants", "--db", path, "--principal", principal])).output).grants, [],
+        "revoke removes the principal's grants so a reissue starts with none");
+      assert.equal(access.ownsSession("owner", "fixture", "owned", "owned-inc"), true);
 
-    const audit = await cli(["audit", "--db", path, "--principal", "sender-bridge"]);
-    assert.deepEqual(JSON.parse(audit.output).audit.map((row: { action: string }) => row.action),
-      ["create", "grant", "ungrant", "grant", "revoke"]);
-    assert.equal(audit.output.includes(token), false);
-  } finally { access.close(); rmSync(dir, { recursive: true, force: true }); }
-});
+      const audit = await cli(["audit", "--db", path, "--principal", principal]);
+      assert.deepEqual(JSON.parse(audit.output).audit.map((row: { action: string }) => row.action),
+        ["create", "grant", "ungrant", "grant", "revoke"]);
+      assert.equal(audit.output.includes(token), false);
+    } finally { access.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+}

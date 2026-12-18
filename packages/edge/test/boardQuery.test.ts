@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
+import { runTestCredential } from "../scripts/test-credential.ts";
 import { AccessStore } from "../src/accessStore.ts";
 import { sessionViewerAccess } from "../src/crossOwnerSessionAccess.ts";
 import { buildBoardView, parseBoardQuery } from "../src/board/query.ts";
@@ -123,6 +124,9 @@ async function fixture(options: {
   for (const [machine, sessionId] of [...OWNER_SESSIONS, ...(options.ownerSessions ?? [])]) insert.run(machine, sessionId, `${sessionId}-inc`);
   db.exec("COMMIT");
   db.close();
+  if (options.managedPrincipal) {
+    runTestCredential(["grant", "--db", accessDb, "--principal", "tester-reader", "--machine", "host-a", "--session", "a-live"]);
+  }
   if (options.startMarks) {
     const marked = new AccessStore(accessDb);
     for (const { sessionId, ...mark } of options.startMarks) {
@@ -670,8 +674,8 @@ test("service board completeness does not count the root principal as an exclude
 });
 
 
-test("service board completeness does not count a managed read-only principal as an excluded owner", async () => {
-  // A managed credential has no token and no permissions, so it owns nothing;
+test("service board completeness does not count a managed reader with a session grant as an excluded owner", async () => {
+  // Reading a session does not make the reader an owner;
   // an omitted ordinary owner still makes the grant incomplete beside it.
   for (const [owners, complete, excluded] of [
     [["tess", "dana"], true, 0],
