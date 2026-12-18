@@ -6,6 +6,13 @@ Changes in each Salon core SDK release, newest first.
 - To build or consume the packages, see [package consumption](package-consumption.md).
 - Entries are historical records. They describe each release as shipped.
 
+## SDK 0.1.156
+
+Changes in SDK 0.1.156 make it easier to filter the Usage panel by harness.
+
+- Each harness now has a tab with its count. The All tab has its own icon and
+  shows the combined count (pull #1218, issue #1217).
+
 ## SDK 0.1.155
 
 Changes in SDK 0.1.155 affect managed tester access and the edge request-body limit.
