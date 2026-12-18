@@ -3470,6 +3470,10 @@ test("Command-B hides and shows the page rail without touching Settings, and the
   await press();
   await act(async () => { mounted.root.unmount(); await flushPromises(); });
   const remounted = createRoot(mounted.container);
+  // The remounted Dashboard keeps its session poll and activity stream on real
+  // timers; unmount it with the other fixtures or those loops keep firing into
+  // later tests.
+  cleanupStack.push(async () => { await act(async () => { remounted.unmount(); }); });
   await act(async () => {
     remounted.render(createElement(Dashboard, {
       active: true, machines: ["fixture"], enabledMachines: ["fixture"], machineColors: {},
@@ -3605,11 +3609,24 @@ test("Auto layout shortcuts step from the mode displayed on the current overview
     }));
     await flushPromises();
   });
+  // Wait for the loaded first page: the seven fixture sessions fill page 1 with
+  // six panes in automatic layout. Waiting on rendered state, rather than a
+  // fixed number of microtask flushes, keeps the click below from racing the
+  // load.
+  await waitForCondition(
+    () => mounted.container.querySelector(".session-workspace.mode-6") !== null,
+    "the first overview page in the automatic six-pane mode",
+  );
   await act(async () => {
     findAriaButton(mounted.container, "Next page")
       .dispatchEvent(new mounted.window.MouseEvent("click", { bubbles: true, cancelable: true }));
     await flushPromises();
   });
+  // Page 2 holds the seventh session, which automatic layout shows as one pane.
+  await waitForCondition(
+    () => mounted.container.querySelector(".session-workspace.mode-1") !== null,
+    "the second overview page in the one-pane mode",
+  );
   assert.ok(mounted.container.querySelector(".session-workspace.mode-1"));
 
   await act(async () => {
@@ -6968,19 +6985,25 @@ async function mountTileDisplayDashboard(options: {
   const { Dashboard } = await ssr.loadModule<typeof import("../src/Dashboard.tsx")>("/src/Dashboard.tsx");
   let tiles = options.stored ?? new Map<string, "terminal" | "conversation">();
   let defaultDisplay = options.defaultDisplay ?? "terminal";
-  const render = () => act(async () => {
-    mounted.root.render(createElement(Dashboard, {
-      active: true, machines: ["summit"], enabledMachines: ["summit"], machineColors: {}, defaultAutoResume: false,
-      sessionListDisplay: defaultDisplay, sessionTileDisplays: tiles,
-      onSessionTileDisplayChange: (key: string, display: "terminal" | "conversation") => {
-        tiles = new Map(tiles).set(key, display);
-        void render();
-      },
-      terminalRenderMode: "realtime" as const, terminalSelectedPaneRealtime: true,
-      onDebug: () => {}, onUsage: () => {}, onSettings: () => {},
-    }));
-    await flushPromises();
+  const dashboardElement = () => createElement(Dashboard, {
+    active: true, machines: ["summit"], enabledMachines: ["summit"], machineColors: {}, defaultAutoResume: false,
+    sessionListDisplay: defaultDisplay, sessionTileDisplays: tiles,
+    onSessionTileDisplayChange: (key: string, display: "terminal" | "conversation") => {
+      tiles = new Map(tiles).set(key, display);
+      // The change arrives from a click inside the test's act scope: re-render
+      // synchronously so the update joins that scope instead of starting a
+      // second, un-awaited act.
+      mounted.root.render(dashboardElement());
+    },
+    terminalRenderMode: "realtime" as const, terminalSelectedPaneRealtime: true,
+    onDebug: () => {}, onUsage: () => {}, onSettings: () => {},
   });
+  const render = async () => {
+    await act(async () => {
+      mounted.root.render(dashboardElement());
+      await flushPromises();
+    });
+  };
   await render();
   const slot = (id: string) => `.terminal-slot[data-slot-key="summit/${id}"]`;
   const isConversation = (id: string) => mounted.container.querySelector(`${slot(id)} .slot-conversation-pane`) !== null;
