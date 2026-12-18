@@ -84,9 +84,12 @@ test("message buttons default to Copy actions at the bottom right and follow the
   await page.navigate(pathToFileURL(file).href);
   await page.evaluate("localStorage.clear()");
   await page.navigate(pathToFileURL(file).href);
-  await wait("document.querySelector('[data-history-message-id=plan] .message-actions')");
-  // A fresh profile: Copy and Copy as plain text, no Read aloud, even with a speech provider.
   await wait("document.querySelector('[data-history-message-id=plan]')");
+  // A fresh profile defaults to Show on demand: rows stay hidden until asked or switched to Always show.
+  assert.equal(await page.evaluate("document.querySelectorAll('[data-history-message-id] .message-actions').length"), 0);
+  await page.evaluate(`saveMessageButtons({enabled:true, mode:"always", order:["copy","copy-plain","read-aloud"], hidden:["read-aloud"]})`);
+  await wait("document.querySelector('[data-history-message-id=plan] .message-actions')");
+  // Default button selection: Copy and Copy as plain text, no Read aloud, even with a speech provider.
   assert.deepEqual(await labels(), ["Copy", "Copy as plain text"]);
   assert.equal(await page.evaluate("document.querySelectorAll('[data-history-message-id=question] .message-actions').length"), 0);
   // The row ends the bubble at its right edge, in normal flow.
@@ -99,7 +102,7 @@ test("message buttons default to Copy actions at the bottom right and follow the
   assert.deepEqual(await page.evaluate(`[".settings-editor-master", ".session-row-settings label"].map(
     selector => getComputedStyle(document.querySelector(".modal " + selector)).flexDirection)`), ["row", "row"]);
   // Three buttons on a phone width wrap without overlapping the next message.
-  await page.evaluate(`saveMessageButtons({enabled:true, order:["copy","copy-plain","read-aloud"], hidden:[]})`);
+  await page.evaluate(`saveMessageButtons({enabled:true, mode:"always", order:["copy","copy-plain","read-aloud"], hidden:[]})`);
   await page.setViewport(360, 700, 1, true);
   await wait("innerWidth === 360 && document.querySelector('[data-history-message-id=plan] .read-aloud')");
   assert.equal(await page.evaluate(`(() => {
@@ -109,7 +112,7 @@ test("message buttons default to Copy actions at the bottom right and follow the
   })()`), true);
   await page.setViewport(1280, 800, 1);
   await wait("innerWidth === 1280");
-  await page.evaluate(`saveMessageButtons({enabled:true, order:["copy","copy-plain","read-aloud"], hidden:["read-aloud"]})`);
+  await page.evaluate(`saveMessageButtons({enabled:true, mode:"always", order:["copy","copy-plain","read-aloud"], hidden:["read-aloud"]})`);
 
   await click("[data-message-action=copy]");
   await click("[data-message-action=copy-plain]");
@@ -118,13 +121,13 @@ test("message buttons default to Copy actions at the bottom right and follow the
   assert.equal(await page.evaluate("copied[1]"), "Plan\n\nWater early in the morning, see the guide.\n\nwater --now");
 
   // Settings changes apply without a reload.
-  await page.evaluate(`saveMessageButtons({enabled:true, order:["read-aloud","copy","copy-plain"], hidden:[]})`);
+  await page.evaluate(`saveMessageButtons({enabled:true, mode:"always", order:["read-aloud","copy","copy-plain"], hidden:[]})`);
   await wait("document.querySelector('[data-history-message-id=plan] .read-aloud')");
   await wait("!document.body.innerText.includes('Copied')");
   assert.deepEqual(await labels(), ["Read aloud", "Copy", "Copy as plain text"]);
-  await page.evaluate(`saveMessageButtons({enabled:true, order:["copy-plain","copy","read-aloud"], hidden:["copy","read-aloud"]})`);
+  await page.evaluate(`saveMessageButtons({enabled:true, mode:"always", order:["copy-plain","copy","read-aloud"], hidden:["copy","read-aloud"]})`);
   await wait("!document.querySelector('[data-history-message-id=plan] .read-aloud')");
   assert.deepEqual(await labels(), ["Copy as plain text"]);
-  await page.evaluate(`saveMessageButtons({enabled:false, order:["copy","copy-plain","read-aloud"], hidden:[]})`);
+  await page.evaluate(`saveMessageButtons({enabled:false, mode:"always", order:["copy","copy-plain","read-aloud"], hidden:[]})`);
   await wait("!document.querySelector('[data-history-message-id] .message-actions')");
 });

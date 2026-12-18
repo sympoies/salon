@@ -104,6 +104,16 @@
       "source": "./src/SessionConversationPane.tsx",
       "types": "./dist-package/src/SessionConversationPane.d.ts",
       "default": "./dist-package/src/SessionConversationPane.js"
+    },
+    "./message-buttons-settings": {
+      "source": "./src/MessageButtonsSettings.tsx",
+      "types": "./dist-package/src/MessageButtonsSettings.d.ts",
+      "default": "./dist-package/src/MessageButtonsSettings.js"
+    },
+    "./more-icon": {
+      "source": "./src/MoreIcon.tsx",
+      "types": "./dist-package/src/MoreIcon.d.ts",
+      "default": "./dist-package/src/MoreIcon.js"
     }
   },
   "scripts": {

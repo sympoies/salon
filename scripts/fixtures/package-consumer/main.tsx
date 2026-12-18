@@ -6,6 +6,8 @@ import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ReorderList } from "@agent-console/ui/reorder-list";
 import { LiveConversationPanel } from "@agent-console/ui/live-conversation-panel";
+import { MessageButtonsSettings } from "@agent-console/ui/message-buttons-settings";
+import { MoreIcon } from "@agent-console/ui/more-icon";
 import { setPrincipalStorageNamespace } from "@agent-console/ui/storage";
 import { useTheme } from "@agent-console/ui/theme";
 import type { HistoryMessage, Session } from "@agent-console/ui/types";
@@ -18,7 +20,7 @@ function ThemeProbe() {
 
 const extension: UiExtension = {
   id: "fixture",
-  settingsPanels: [{ id: "details", render: () => <p>Installed package consumer</p> }],
+  settingsPanels: [{ id: "details", render: () => <><p>Installed package consumer <MoreIcon /></p><MessageButtonsSettings /></> }],
 };
 if (new URLSearchParams(location.search).has("reorder-fixture")) {
   // The installed list reorders arbitrary items and carries its own styles.
