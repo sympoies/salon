@@ -810,6 +810,28 @@ test("a browser credential cannot start a child session through the relay", asyn
   } finally { await f.cleanup(); }
 });
 
+test("an oversize create body is refused as request-too-large, not invalid-request", async () => {
+  const f = await fixture();
+  try {
+    // A valid caller and session padded past the 64 KiB body read limit: the
+    // refusal must name the limit instead of collapsing into invalid-request.
+    const result = await create(f.base, { ...caller, session: { agent: "claude", prompt: "x".repeat(70_000) } });
+    assert.equal(result.status, 413);
+    assert.equal(result.body.error.code, "request-too-large");
+    assert.match(result.body.error.message, /65536/);
+    assert.equal(f.source.creates.length, 0);
+    // A small malformed body still returns the generic invalid-request.
+    const malformed = await fetch(`${f.base}/api/coordination/sessions/v1`, {
+      method: "POST",
+      headers: { authorization: "Bearer source-relay", "content-type": "application/json" },
+      body: "{not json",
+    });
+    assert.equal(malformed.status, 400);
+    assert.equal(((await malformed.json()) as { error?: { code?: string } }).error?.code, "invalid-request");
+    assert.equal(f.source.creates.length, 0);
+  } finally { await f.cleanup(); }
+});
+
 test("the owner's list names the dispatching session of a child it started", async () => {
   const f = await fixture();
   try {

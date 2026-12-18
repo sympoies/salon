@@ -112,6 +112,17 @@ export function sentErrorEnvelope(res: ServerResponse): unknown {
   return sentErrorEnvelopes.get(res);
 }
 
+// A body reader hit its byte limit. Routes map this typed refusal so an
+// oversize body stays distinguishable from a malformed request.
+export class RequestBodyTooLargeError extends Error {
+  readonly limitBytes: number;
+  constructor(limitBytes: number) {
+    super("request body too large");
+    this.name = "RequestBodyTooLargeError";
+    this.limitBytes = limitBytes;
+  }
+}
+
 export async function readJsonBody(req: IncomingMessage, limitBytes = 64 * 1024): Promise<unknown> {
   const chunks: Buffer[] = [];
   let total = 0;
@@ -119,7 +130,7 @@ export async function readJsonBody(req: IncomingMessage, limitBytes = 64 * 1024)
     const buf = chunk as Buffer;
     total += buf.length;
     if (total > limitBytes) {
-      throw new Error("request body too large");
+      throw new RequestBodyTooLargeError(limitBytes);
     }
     chunks.push(buf);
   }
@@ -136,7 +147,7 @@ export async function readRawBody(req: IncomingMessage, limitBytes: number): Pro
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as ArrayBuffer);
     total += buf.length;
     if (total > limitBytes) {
-      throw new Error("request body too large");
+      throw new RequestBodyTooLargeError(limitBytes);
     }
     chunks.push(buf);
   }

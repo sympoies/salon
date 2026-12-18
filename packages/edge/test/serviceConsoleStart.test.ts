@@ -397,6 +397,17 @@ test("a malformed service create is refused and never reaches a session-scoped p
   } finally { await f.cleanup(); }
 });
 
+test("an oversize service create body is refused as request-too-large", async () => {
+  const f = await fixture();
+  try {
+    const result = await create(f.base, { ...SERVICE, session: { ...SESSION, prompt: "x".repeat(70_000) } });
+    assert.equal(result.status, 413);
+    assert.equal(result.body.error.code, "request-too-large");
+    assert.match(result.body.error.message, /65536/);
+    assert.equal(f.summit.creates.length + f.cedar.creates.length, 0);
+  } finally { await f.cleanup(); }
+});
+
 test("an identical retry replays the session and never creates a second one", async () => {
   const f = await fixture();
   try {
