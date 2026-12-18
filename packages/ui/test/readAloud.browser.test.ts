@@ -28,7 +28,7 @@ const fixture = `
     voices: [{id:"bright"}], default_voice: "bright" };
   const service = { id:"input", label:"Speech", max_duration_seconds:30, max_bytes:480000 };
   saveSpeechEngine("chosen", "sample");
-  saveMessageButtons({ enabled: true, order: ["copy", "copy-plain", "read-aloud"], hidden: [] });
+  saveMessageButtons({ enabled: true, mode: "always", order: ["copy", "copy-plain", "read-aloud"], hidden: [] });
   window.requests = [];
   window.contexts = [];
   window.discoveryAttempts = 0;

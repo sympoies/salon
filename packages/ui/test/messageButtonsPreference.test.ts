@@ -7,7 +7,7 @@ test("the default shows Copy and Copy as plain text in order and hides Read alou
   const preference = normalizeMessageButtons(null);
   assert.deepEqual(preference, {
     enabled: true,
-    mode: "always",
+    mode: "on-demand",
     order: ["copy", "copy-plain", "read-aloud"],
     hidden: ["read-aloud"],
   });
@@ -16,7 +16,7 @@ test("the default shows Copy and Copy as plain text in order and hides Read alou
 
 test("a saved choice keeps its order, drops unknown buttons and honors the master toggle", () => {
   const saved = normalizeMessageButtons({ enabled: true, order: ["read-aloud", "gone", "copy"], hidden: ["copy-plain", "gone"] });
-  assert.deepEqual(saved, { enabled: true, mode: "always", order: ["read-aloud", "copy", "copy-plain"], hidden: ["copy-plain"] });
+  assert.deepEqual(saved, { enabled: true, mode: "on-demand", order: ["read-aloud", "copy", "copy-plain"], hidden: ["copy-plain"] });
   assert.deepEqual(visibleMessageButtons(saved), ["read-aloud", "copy"]);
   assert.deepEqual(visibleMessageButtons({ ...saved, enabled: false }), []);
   assert.deepEqual(normalizeMessageButtons({ hidden: [] }).hidden, []);
@@ -54,8 +54,9 @@ test("plain text keeps the text of inline code and links with parentheses", () =
   assert.equal(markdownToPlainText("Run `__init__`.", "speech"), "Run __init__.");
 });
 
-test("the display mode is Always show unless the saved value is exactly on demand", () => {
+test("the display mode is Show on demand unless the saved value is explicitly always", () => {
+  assert.equal(normalizeMessageButtons({ mode: "always" }).mode, "always");
   assert.equal(normalizeMessageButtons({ mode: "on-demand" }).mode, "on-demand");
-  assert.equal(normalizeMessageButtons({ mode: "sometimes" }).mode, "always");
-  assert.equal(normalizeMessageButtons({}).mode, "always");
+  assert.equal(normalizeMessageButtons({ mode: "sometimes" }).mode, "on-demand");
+  assert.equal(normalizeMessageButtons({}).mode, "on-demand");
 });

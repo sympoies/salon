@@ -99,13 +99,8 @@ async function open(t: { after(fn: () => unknown): void }) {
 test("Show on demand toggles one message's buttons with right-click, tap or Enter and never fights text selection", async t => {
   const { page, wait, bubble, rows, settle, pointerdown, rightClick, tap, select, clearSelection } = await open(t);
   await wait(`${bubble("second")}`);
-  // Always show: unchanged, and a right-click keeps the native menu.
-  assert.deepEqual(await rows(), ["first", "second"]);
-  assert.equal(await rightClick("first"), false);
-
-  // The mode changes without a reload.
-  await page.evaluate(`saveMessageButtons({enabled:true, mode:"on-demand", order:["copy","copy-plain","read-aloud"], hidden:["read-aloud"]})`);
-  await wait("document.querySelectorAll('.message-actions').length === 0");
+  // Fresh profile defaults to Show on demand: no rows shown initially.
+  assert.deepEqual(await rows(), []);
 
   // Mouse: right-click shows the row, right-click again hides it, one message at a time.
   assert.equal(await rightClick("first"), true);
@@ -182,9 +177,11 @@ test("Show on demand toggles one message's buttons with right-click, tap or Ente
   await settle();
   assert.deepEqual(await rows(), []);
 
-  // Back to always show.
+  // Switching to Always show applies without a reload and keeps the native right-click menu.
   await page.evaluate(`saveMessageButtons({enabled:true, mode:"always", order:["copy","copy-plain","read-aloud"], hidden:["read-aloud"]})`);
   await wait("document.querySelectorAll('.message-actions').length === 2");
+  assert.deepEqual(await rows(), ["first", "second"]);
+  assert.equal(await rightClick("first"), false);
 });
 
 test("Read aloud keeps playing, with Stop reachable, when its row is dismissed in Show on demand", async t => {

@@ -41,7 +41,7 @@ export function normalizeMessageButtons(value: unknown): MessageButtonsPreferenc
     ? ids.filter((id): id is MessageButton => MESSAGE_BUTTONS.includes(id)) : [];
   return {
     enabled: saved.enabled !== false,
-    mode: saved.mode === "on-demand" ? "on-demand" : "always",
+    mode: saved.mode === "always" ? "always" : "on-demand",
     order: [...new Set([...buttons(saved.order), ...MESSAGE_BUTTONS])],
     hidden: Array.isArray(saved.hidden) ? [...new Set(buttons(saved.hidden))] : MESSAGE_BUTTON_DEFS.filter(def => !def.defaultOn).map(def => def.id),
   };
