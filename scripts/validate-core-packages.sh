@@ -52,6 +52,6 @@ pnpm run typecheck
 pnpm run typecheck:scripts
 pnpm --filter @agent-console/shared run test
 if [[ "$scope" != ui ]]; then pnpm --filter @agent-console/edge run test; fi
-if [[ "$scope" != edge ]]; then pnpm --filter @agent-console/ui run test; fi
+if [[ "$scope" != edge ]]; then bash scripts/test-ui.sh all; fi
 pnpm run check:core
 node --test scripts/package-consumption.test.ts
