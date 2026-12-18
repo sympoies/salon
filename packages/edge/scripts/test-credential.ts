@@ -40,9 +40,7 @@ export function runTestCredential(args: string[]): void {
       });
       console.log(JSON.stringify({ ok: true, action, principal: values.principal }));
     } else if (action === "revoke") {
-      // Revoke first: a revoked credential makes any grant left by a failed cleanup unusable.
       const revoked = store.revoke(values.principal!);
-      withAccess(values.db, access => access.removeManagedGrants(values.principal!));
       console.log(JSON.stringify({ ok: true, action, principal: values.principal, revoked }));
     } else if (action === "grants") {
       console.log(JSON.stringify({ ok: true, grants: withAccess(values.db, access => access.managedGrants(values.principal)) }));

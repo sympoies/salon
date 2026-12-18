@@ -475,10 +475,6 @@ export class AccessStore {
       .run(principalId, machine, sessionId).changes === 1;
   }
 
-  removeManagedGrants(principalId: string): number {
-    return Number(this.#db.prepare(`DELETE FROM ${managedGrantTable(principalId)} WHERE principal_id = ?`).run(principalId).changes);
-  }
-
   /** The owner a managed grant is bound to, or undefined when the session is not granted. */
   managedGrantOwner(principalId: string, machine: string, sessionId: string): string | undefined {
     const row = this.#db.prepare(`
@@ -1284,4 +1280,11 @@ export class AccessStore {
 // Managed IDs have disjoint prefixes enforced by configuration and the owner CLI.
 function managedGrantTable(principalId: string): string {
   return principalId.startsWith("sender-") ? "send_grant" : "read_grant";
+}
+
+/** Use the credential store's transaction so reissue cannot race grant cleanup. */
+export function removeManagedGrants(db: DatabaseSync, principalId: string): number {
+  const table = managedGrantTable(principalId);
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)) return 0;
+  return Number(db.prepare(`DELETE FROM ${table} WHERE principal_id = ?`).run(principalId).changes);
 }

@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { removeManagedGrants } from "./accessStore.ts";
 
 // Read-only testers and send-only senders share the owner-local credential lifecycle.
 const MANAGED_ID = /^(tester|sender)-[a-z0-9][a-z0-9._-]{0,56}$/;
@@ -88,8 +89,9 @@ export class TestCredentialStore {
         // current fingerprint on every request, including native bearer auth.
         const sessions = this.#db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='auth_sessions'").get();
         if (sessions) this.#db.prepare("DELETE FROM auth_sessions WHERE principal_id=?").run(id);
-        this.#audit(id, "revoke");
       }
+      const removed = removeManagedGrants(this.#db, id);
+      if (result.changes || removed) this.#audit(id, "revoke");
       this.#db.exec("COMMIT");
       return result.changes === 1;
     } catch (error) {

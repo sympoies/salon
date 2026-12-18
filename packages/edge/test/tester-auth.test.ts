@@ -279,3 +279,44 @@ for (const principal of ["sender-bridge", "tester-bridge"]) {
     } finally { access.close(); rmSync(dir, { recursive: true, force: true }); }
   });
 }
+
+test("failed grant cleanup rolls back credential revocation and audit together", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "console-grant-rollback-"));
+  const path = join(dir, "access.sqlite");
+  const access = new AccessStore(path);
+  const store = new TestCredentialStore(path);
+  const db = new DatabaseSync(path);
+  const id = "tester-reader";
+  const args = ["--db", path, "--principal", id];
+  try {
+    store.issue(id, () => {});
+    access.claimSession({ principalId: "owner", machine: "fixture", sessionId: "owned", incarnation: "owned-inc" });
+    assert.equal((await cli(["grant", ...args, "--machine", "fixture", "--session", "owned"])).code, 0);
+    db.exec("CREATE TRIGGER interrupt_cleanup BEFORE DELETE ON read_grant BEGIN SELECT RAISE(ABORT, 'interrupted'); END");
+    assert.equal((await cli(["revoke", ...args])).code, 1);
+    assert.equal(Boolean(store.fingerprint(id)), true, "a failed revoke must not allow reissue with stale grants");
+    assert.equal(access.managedGrants(id).length, 1);
+    assert.deepEqual(store.audit(id).map(row => row.action), ["create", "grant"]);
+    db.exec("DROP TRIGGER interrupt_cleanup");
+    assert.equal((await cli(["revoke", ...args])).code, 0);
+    store.issue(id, () => {});
+    assert.deepEqual(access.managedGrants(id), []);
+  } finally { db.close(); store.close(); access.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("revoke before issuance audits grant removal exactly once", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "console-grant-audit-"));
+  const path = join(dir, "access.sqlite");
+  const access = new AccessStore(path);
+  const store = new TestCredentialStore(path);
+  const id = "tester-reader";
+  const args = ["--db", path, "--principal", id];
+  try {
+    access.claimSession({ principalId: "owner", machine: "fixture", sessionId: "owned", incarnation: "owned-inc" });
+    assert.equal((await cli(["grant", ...args, "--machine", "fixture", "--session", "owned"])).code, 0);
+    assert.equal((await cli(["revoke", ...args])).code, 0);
+    assert.deepEqual(access.managedGrants(id), []);
+    assert.equal((await cli(["revoke", ...args])).code, 0);
+    assert.deepEqual(store.audit(id).map(row => row.action), ["grant", "revoke"]);
+  } finally { store.close(); access.close(); rmSync(dir, { recursive: true, force: true }); }
+});
