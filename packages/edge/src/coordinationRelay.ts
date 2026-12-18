@@ -6,7 +6,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { OUTSIDE_COORDINATOR_TREE, publicDispatchedBy, type AccessStore, type SessionDispatcher, type SessionStartMark, type ResumeMoveReceiptKey } from "./accessStore.ts";
 import { singleBearerToken, timingSafeEqualStr } from "./auth.ts";
 import type { ConsoleStartServiceConfig, CoordinationRelayConfig, CrossOwnerMessagingRule, EdgeConfig, MachineConfig, MessagingSelector, PrincipalConfig, ServiceCapability } from "./config.ts";
-import { readJsonBody, readRawBody, sendJson } from "./http.ts";
+import { readJsonBody, readRawBody, RequestBodyTooLargeError, sendJson } from "./http.ts";
 import { handleInboxRequest, readInboxJson } from "./companionInbox.ts";
 import { InboxError, type CompanionInboxStore } from "./companionInboxStore.ts";
 import { BoardQueryError, buildBoardView, parseBoardQuery, type BoardView } from "./board/query.ts";
@@ -196,6 +196,14 @@ class RelayError extends Error {
 }
 function fail(status: number, code: string, message: string, details?: Record<string, string | number>): never {
   throw new RelayError(status, code, message, details);
+}
+
+// The coordination create request bodies are read with this limit. An oversize
+// body is a distinct typed refusal naming the limit, never the generic
+// invalid-request, so a caller can tell it apart from a malformed request.
+const CREATE_BODY_LIMIT_BYTES = 64 * 1024;
+function createBodyTooLarge(limitBytes: number): never {
+  return fail(413, "request-too-large", `request body exceeds the ${limitBytes}-byte limit`);
 }
 
 // Dedicated bounded transport: neither request/response content nor raw upstream
@@ -1099,7 +1107,9 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
       return;
     }
     if (req.method === "POST" && url.pathname === "/api/coordination/resume-preflight/v1") {
-      const request = object(await readJsonBody(req).catch(() => null));
+      let request: Record<string, unknown> | null = null;
+      try { request = object(await readJsonBody(req, CREATE_BODY_LIMIT_BYTES)); }
+      catch (error) { if (error instanceof RequestBodyTooLargeError) return createBodyTooLarge(error.limitBytes); }
       if (!request || Object.keys(request).some(key => !CREATE_REQUEST_KEYS.includes(key))) return fail(400, "invalid-request", "invalid resume check request");
       const caller = identity({ machine: relay.machine, session_id: request.source_session_id, session_incarnation: request.source_incarnation });
       if (!caller) return fail(400, "invalid-request", "source identity required");
@@ -1135,9 +1145,13 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
       if (config.attestedCreateEnabled && ATTESTED_HEADERS.some(name => req.headers[name] !== undefined)) return fail(400, "identity_session_binding_untrusted", "caller attestation is untrusted");
       let request: Record<string, unknown> | null = null; let text = ""; let raw: Buffer = Buffer.alloc(0);
       if (config.attestedCreateEnabled) {
-        raw = await readRawBody(req, 64 * 1024).catch(() => Buffer.alloc(0));
+        try { raw = await readRawBody(req, CREATE_BODY_LIMIT_BYTES); }
+        catch (error) { if (error instanceof RequestBodyTooLargeError) return createBodyTooLarge(error.limitBytes); raw = Buffer.alloc(0); }
         try { text = raw.toString("utf8"); request = object(JSON.parse(text)); } catch { /* invalid JSON */ }
-      } else request = object(await readJsonBody(req).catch(() => null));
+      } else {
+        try { request = object(await readJsonBody(req, CREATE_BODY_LIMIT_BYTES)); }
+        catch (error) { if (error instanceof RequestBodyTooLargeError) return createBodyTooLarge(error.limitBytes); request = null; }
+      }
       if (config.attestedCreateEnabled && request) {
         const suspicious = containsIntent(request);
         if (suspicious || (Object.hasOwn(request, "attest_role") && (typeof request.attest_role !== "boolean" || !uniqueKeys(text)))) return attestedInvalid();

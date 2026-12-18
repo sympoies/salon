@@ -297,6 +297,15 @@ test("oversized responses and redirects cannot confirm a create", async t => {
   }
 });
 
+test("an oversize attested create body is refused as request-too-large", async t => {
+  const f = await fixture(t);
+  const result = await f.post({ ...input, session: { ...input.session, cwd: `/workspace/${"x".repeat(70_000)}` } });
+  assert.equal(result.status, 413);
+  assert.equal(result.body.error.code, "request-too-large");
+  assert.match(result.body.error.message, /65536/);
+  assert.equal(f.target.seen.length, 0);
+});
+
 
 test("an incarnation changed during account discovery cannot dispatch", async t => {
   const f = await fixture(t);

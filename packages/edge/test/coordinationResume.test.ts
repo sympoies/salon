@@ -65,7 +65,7 @@ async function fixture(providerOwner: string | null = "owner", permissions: stri
     const result = await fetch(`${base}/api/sessions/target`, { method: "POST", headers: { authorization: "Bearer browser-owner", "content-type": "application/json" }, body: JSON.stringify(body) });
     return { status: result.status, body: await result.json() as any };
   };
-  return { calls, state, db, post, ownerPost, cleanup: async () => {
+  return { calls, state, db, base, post, ownerPost, cleanup: async () => {
     await Promise.all([edge, ...daemons.map(d => d.server)].map(server => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); })));
     rmSync(dir, { recursive: true, force: true });
   } };
@@ -137,6 +137,28 @@ test("resume preflight refuses unauthenticated, unowned, stale, forbidden and cr
       assert.equal(result.body.schema_version, schema);
       assert.deepEqual(result.body.error.details, terminal);
     }
+    assert.deepEqual(f.calls, []);
+  } finally { await f.cleanup(); }
+});
+
+test("resume preflight refuses an oversize body as request-too-large and malformed JSON as invalid-request", async () => {
+  const f = await fixture();
+  try {
+    const oversize = await f.post("resume-preflight/v1", { ...caller, machine: "target", session: { ...session, cwd: `/work/${"x".repeat(70_000)}` } });
+    assert.equal(oversize.status, 413);
+    assert.equal(oversize.body.schema_version, schema);
+    assert.equal(oversize.body.error.code, "request-too-large");
+    assert.match(oversize.body.error.message, /65536/);
+    assert.deepEqual(oversize.body.error.details, terminal);
+    const malformed = await fetch(`${f.base}/api/coordination/resume-preflight/v1`, {
+      method: "POST",
+      headers: { authorization: "Bearer source-relay", "content-type": "application/json" },
+      body: "{not json",
+    });
+    const body = await malformed.json() as { schema_version?: string; error?: { code?: string } };
+    assert.equal(malformed.status, 400);
+    assert.equal(body.schema_version, schema);
+    assert.equal(body.error?.code, "invalid-request");
     assert.deepEqual(f.calls, []);
   } finally { await f.cleanup(); }
 });
