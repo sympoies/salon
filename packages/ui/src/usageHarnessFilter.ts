@@ -32,6 +32,20 @@ export function usageHarnessCards(
   return shown.flatMap(id => orderUsageProviders(providers.filter(entry => entry.provider === id)));
 }
 
+// Card counts per filter option; "all" matches the total returned by usageHarnessCards(..., "all").
+export function usageHarnessCounts(
+  providers: readonly ProviderUsage[],
+  preference: HeaderUsagePreference,
+): Readonly<Partial<Record<UsageHarnessFilter, number>>> {
+  const counts: Partial<Record<UsageHarnessFilter, number>> = { all: 0 };
+  for (const id of usageHarnessOptions(providers, preference)) {
+    const count = providers.filter(entry => entry.provider === id).length;
+    counts[id] = count;
+    counts.all = (counts.all ?? 0) + count;
+  }
+  return counts;
+}
+
 export function loadUsageHarnessFilter(storage: StorageLike | null = resolveLocalStorage()): UsageHarnessFilter {
   const saved = safeGetItem(storage, KEY);
   return saved !== null && isUsageProvider(saved) ? saved : "all";

@@ -1,5 +1,5 @@
 import { useUiExtensions } from "./extensions.tsx";
-import { Fragment, useCallback, useContext, useRef, useState } from "react";
+import { Fragment, useCallback, useContext, useId, useRef, useState, type KeyboardEvent } from "react";
 import {
   resetClaudeLimit,
   resetCodexRateLimit,
@@ -22,10 +22,11 @@ import {
   loadUsageHarnessFilter,
   saveUsageHarnessFilter,
   usageHarnessCards,
+  usageHarnessCounts,
   usageHarnessOptions,
   type UsageHarnessFilter,
 } from "./usageHarnessFilter.ts";
-import { IconButton } from "./IconButton.tsx";
+import { useTooltip } from "./useTooltip.tsx";
 import { AsyncButton } from "./AsyncButton.tsx";
 import { RetainedUsageStatus } from "./HeaderUsage.tsx";
 import {
@@ -50,7 +51,7 @@ import {
   type UsageProvider,
 } from "@agent-console/shared/api";
 import { Modal } from "./Modal.tsx";
-import { SelectChevronIcon } from "./icons.tsx";
+import { AllProvidersIcon, SelectChevronIcon } from "./icons.tsx";
 import { usePreviewPinnedPopover } from "./SessionActivityPopover.tsx";
 
 // Usage data changes slowly (codex updates its rollout every turn; claude only
@@ -107,29 +108,98 @@ function WindowRow({ window: w, now }: { readonly window: UsageWindow; readonly 
   );
 }
 
-export function UsageHarnessFilterRow({ options, active, onChoose }: {
+function UsageHarnessTab({
+  id,
+  option,
+  label,
+  count,
+  active,
+  panelId,
+  buttonRef,
+  onSelect,
+  onKeyDown,
+}: {
+  readonly id: string;
+  readonly option: UsageHarnessFilter;
+  readonly label: string;
+  readonly count: number;
+  readonly active: boolean;
+  readonly panelId?: string;
+  readonly buttonRef: (node: HTMLButtonElement | null) => void;
+  readonly onSelect: () => void;
+  readonly onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => void;
+}) {
+  const { triggerProps, tooltip } = useTooltip(label, { describe: false });
+  return (
+    <>
+      <button
+        ref={buttonRef}
+        id={id}
+        type="button"
+        role="tab"
+        aria-selected={active}
+        aria-controls={panelId}
+        aria-label={label}
+        tabIndex={active ? 0 : -1}
+        className={`usage-harness-filter-tab${active ? " is-active" : ""}`}
+        onClick={onSelect}
+        onKeyDown={onKeyDown}
+        {...triggerProps}
+      >
+        {option === "all" ? (
+          <span className="agent-badge all" aria-hidden="true">
+            <AllProvidersIcon />
+          </span>
+        ) : (
+          <AgentBadge agent={option} decorative />
+        )}
+        <span className="usage-harness-filter-count">{count}</span>
+      </button>
+      {tooltip}
+    </>
+  );
+}
+
+export function UsageHarnessFilterRow({ options, active, counts, onChoose, idPrefix, panelId }: {
   readonly options: readonly UsageProvider[];
   readonly active: UsageHarnessFilter;
+  readonly counts: Readonly<Partial<Record<UsageHarnessFilter, number>>>;
   readonly onChoose: (option: UsageHarnessFilter) => void;
+  readonly idPrefix?: string;
+  readonly panelId?: string;
 }) {
+  const fallbackId = useId();
+  const prefix = idPrefix ?? fallbackId;
+  const items: readonly UsageHarnessFilter[] = ["all", ...options];
+  const refs = useRef<Array<HTMLButtonElement | null>>([]);
+  const moveTo = (index: number) => {
+    const nextIndex = (index + items.length) % items.length;
+    const next = items[nextIndex]!;
+    refs.current[nextIndex]?.focus();
+    onChoose(next);
+  };
+  const handleKeyDown = (index: number) => (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (event.key === "ArrowRight") { event.preventDefault(); moveTo(index + 1); }
+    else if (event.key === "ArrowLeft") { event.preventDefault(); moveTo(index - 1); }
+    else if (event.key === "Home") { event.preventDefault(); moveTo(0); }
+    else if (event.key === "End") { event.preventDefault(); moveTo(items.length - 1); }
+  };
   return (
-    <div className="usage-harness-filter" role="group" aria-label="Filter by harness">
-      {(["all", ...options] as const).map(option => {
-        const label = option === "all" ? "All" : agentProviderLabel(option);
-        return (
-          <IconButton
-            key={option}
-            preset="standard"
-            className={`btn usage-harness-filter-btn${active === option ? " is-active" : ""}`}
-            aria-pressed={active === option}
-            aria-label={label}
-            tooltip={label}
-            onClick={() => onChoose(option)}
-          >
-            {option === "all" ? "All" : <AgentBadge agent={option} decorative />}
-          </IconButton>
-        );
-      })}
+    <div className="usage-harness-filter" role="tablist" aria-label="Filter by harness">
+      {items.map((option, index) => (
+        <UsageHarnessTab
+          key={option}
+          id={`${prefix}-tab-${option}`}
+          option={option}
+          label={option === "all" ? "All providers" : agentProviderLabel(option)}
+          count={counts[option] ?? 0}
+          active={active === option}
+          panelId={panelId}
+          buttonRef={(node) => { refs.current[index] = node; }}
+          onSelect={() => onChoose(option)}
+          onKeyDown={handleKeyDown(index)}
+        />
+      ))}
     </div>
   );
 }
@@ -751,9 +821,13 @@ export function UsagePanel({ onExit, canResetRateLimits = false }: UsagePanelPro
   const [harnessFilter, setHarnessFilter] = useState<UsageHarnessFilter>(loadUsageHarnessFilter);
   const knownProviders = usageState.data.filter(entry => isUsageProvider(entry.provider));
   const harnessOptions = usageHarnessOptions(knownProviders, preference);
+  const harnessCounts = usageHarnessCounts(knownProviders, preference);
   const providers = usageHarnessCards(knownProviders, preference, harnessFilter);
   const activeFilter: UsageHarnessFilter = harnessFilter !== "all" && harnessOptions.includes(harnessFilter)
     ? harnessFilter : "all";
+  const harnessTabId = useId();
+  const harnessPanelId = `${harnessTabId}-panel`;
+  const showHarnessFilter = usageState.loaded && harnessOptions.length > 0;
   const chooseFilter = (next: UsageHarnessFilter) => {
     saveUsageHarnessFilter(next);
     setHarnessFilter(next);
@@ -828,8 +902,15 @@ export function UsagePanel({ onExit, canResetRateLimits = false }: UsagePanelPro
         ) : null;
       })}
 
-      {usageState.loaded && harnessOptions.length > 0 ? (
-        <UsageHarnessFilterRow options={harnessOptions} active={activeFilter} onChoose={chooseFilter} />
+      {showHarnessFilter ? (
+        <UsageHarnessFilterRow
+          options={harnessOptions}
+          active={activeFilter}
+          counts={harnessCounts}
+          onChoose={chooseFilter}
+          idPrefix={harnessTabId}
+          panelId={harnessPanelId}
+        />
       ) : null}
 
       {usageState.loaded && !usageState.reachable ? (
@@ -845,7 +926,13 @@ export function UsagePanel({ onExit, canResetRateLimits = false }: UsagePanelPro
         </span>
       ) : null}
 
-      <ul className="usage-providers" aria-busy={!usageState.loaded}>
+      <ul
+        id={showHarnessFilter ? harnessPanelId : undefined}
+        className="usage-providers"
+        role={showHarnessFilter ? "tabpanel" : undefined}
+        aria-labelledby={showHarnessFilter ? `${harnessTabId}-tab-${activeFilter}` : undefined}
+        aria-busy={!usageState.loaded}
+      >
         {!usageState.loaded
           ? Array.from({ length: SKELETON_COUNT }, (_, i) => <SkeletonCard key={`sk-${i}`} />)
           : providers.map((p) => (
