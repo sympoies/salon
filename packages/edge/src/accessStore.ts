@@ -339,9 +339,16 @@ export class AccessStore {
         move_id TEXT NOT NULL REFERENCES resume_move_receipt(move_id),
         PRIMARY KEY (origin_machine, caller_id, caller_incarnation, operation_id)
       ) STRICT;
-      -- A send-only principal's access to one session, bound to the owner at grant time.
-      -- It never transfers or shares ownership; the edge rechecks the owner on every use.
+      -- Managed grants bind to the owner at grant time without sharing ownership.
       CREATE TABLE IF NOT EXISTS send_grant (
+        principal_id TEXT NOT NULL,
+        machine TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        owner_principal_id TEXT NOT NULL,
+        granted_at TEXT NOT NULL,
+        PRIMARY KEY (principal_id, machine, session_id)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS read_grant (
         principal_id TEXT NOT NULL,
         machine TEXT NOT NULL,
         session_id TEXT NOT NULL,
@@ -444,14 +451,14 @@ export class AccessStore {
     }
   }
 
-  /** Grants a sender one session and returns the current owner the grant is bound to. */
-  addSendGrant(principalId: string, machine: string, sessionId: string): string {
+  /** Grants a managed principal one session and returns the current owner the grant is bound to. */
+  addManagedGrant(principalId: string, machine: string, sessionId: string): string {
     this.#db.exec("BEGIN IMMEDIATE");
     try {
       const owner = this.sessionGrant(machine, sessionId)?.principalId;
       if (owner === undefined || owner === "root") throw new Error("session has no eligible owner");
       this.#db.prepare(`
-        INSERT INTO send_grant (principal_id, machine, session_id, owner_principal_id, granted_at) VALUES (?, ?, ?, ?, ?)
+        INSERT INTO ${managedGrantTable(principalId)} (principal_id, machine, session_id, owner_principal_id, granted_at) VALUES (?, ?, ?, ?, ?)
         ON CONFLICT (principal_id, machine, session_id) DO UPDATE SET
           owner_principal_id = excluded.owner_principal_id, granted_at = excluded.granted_at
       `).run(principalId, machine, sessionId, owner, new Date().toISOString());
@@ -463,28 +470,26 @@ export class AccessStore {
     }
   }
 
-  removeSendGrant(principalId: string, machine: string, sessionId: string): boolean {
-    return this.#db.prepare("DELETE FROM send_grant WHERE principal_id = ? AND machine = ? AND session_id = ?")
+  removeManagedGrant(principalId: string, machine: string, sessionId: string): boolean {
+    return this.#db.prepare(`DELETE FROM ${managedGrantTable(principalId)} WHERE principal_id = ? AND machine = ? AND session_id = ?`)
       .run(principalId, machine, sessionId).changes === 1;
   }
 
-  removeSendGrants(principalId: string): number {
-    return Number(this.#db.prepare("DELETE FROM send_grant WHERE principal_id = ?").run(principalId).changes);
-  }
-
-  /** The owner a send grant is bound to, or undefined when the session is not granted. */
-  sendGrantOwner(principalId: string, machine: string, sessionId: string): string | undefined {
+  /** The owner a managed grant is bound to, or undefined when the session is not granted. */
+  managedGrantOwner(principalId: string, machine: string, sessionId: string): string | undefined {
     const row = this.#db.prepare(`
-      SELECT owner_principal_id FROM send_grant WHERE principal_id = ? AND machine = ? AND session_id = ?
+      SELECT owner_principal_id FROM ${managedGrantTable(principalId)} WHERE principal_id = ? AND machine = ? AND session_id = ?
     `).get(principalId, machine, sessionId) as { owner_principal_id: string } | undefined;
     return row?.owner_principal_id;
   }
 
-  sendGrants(principalId?: string): Array<{ principal_id: string; machine: string; session_id: string; owner_principal_id: string; granted_at: string }> {
+  managedGrants(principalId?: string): Array<{ principal_id: string; machine: string; session_id: string; owner_principal_id: string; granted_at: string }> {
     return this.#db.prepare(`
-      SELECT principal_id, machine, session_id, owner_principal_id, granted_at FROM send_grant
+      SELECT principal_id, machine, session_id, owner_principal_id, granted_at FROM (
+        SELECT * FROM send_grant UNION ALL SELECT * FROM read_grant
+      )
       WHERE (? IS NULL OR principal_id = ?) ORDER BY principal_id, machine, session_id
-    `).all(principalId ?? null, principalId ?? null) as ReturnType<AccessStore["sendGrants"]>;
+    `).all(principalId ?? null, principalId ?? null) as ReturnType<AccessStore["managedGrants"]>;
   }
 
   sessionGrantsForPrincipal(principalId: string, machine: string): Array<{ sessionId: string; incarnation: string }> {
@@ -1270,4 +1275,16 @@ export class AccessStore {
     `).run(principalId, JSON.stringify(next.order), next.revision, baseRevision);
     return { ok: true, ...next };
   }
+}
+
+// Managed IDs have disjoint prefixes enforced by configuration and the owner CLI.
+function managedGrantTable(principalId: string): string {
+  return principalId.startsWith("sender-") ? "send_grant" : "read_grant";
+}
+
+/** Use the credential store's transaction so reissue cannot race grant cleanup. */
+export function removeManagedGrants(db: DatabaseSync, principalId: string): number {
+  const table = managedGrantTable(principalId);
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)) return 0;
+  return Number(db.prepare(`DELETE FROM ${table} WHERE principal_id = ?`).run(principalId).changes);
 }

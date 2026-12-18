@@ -496,7 +496,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
   // incarnation, when given) and be a configured ordinary principal on an active machine. It
   // never goes through actingOwnerOf, so no read, listing or ownership check widens.
   const sendGrantOwner = (principal: PrincipalConfig, machine: string, sessionId: string, incarnation?: string) => {
-    const ownerId = accessStore?.sendGrantOwner(principal.id, machine, sessionId);
+    const ownerId = accessStore?.managedGrantOwner(principal.id, machine, sessionId);
     const owner = ownerId === undefined ? undefined : principalById(ownerId);
     return owner && !isRootPrincipal(owner) && !owner.managedCredential && byName.get(machine)?.active !== false
       && principalCanAccessMachine(principal, machine) && principalCanAccessMachine(owner, machine)
@@ -675,9 +675,21 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     return { ...metadata, ...view };
   };
 
-  const decoratedSessionsForReader = (principal: PrincipalConfig, sessions: Array<Record<string, unknown>>) => {
+  // Only the session list and allowlisted session GETs use read grants.
+  // Keep actingOwnerOf, history, events and dispatch independent of them.
+  const readAccessFor = (principal: PrincipalConfig) => {
+    const viewer = viewerAccessFor(principal);
+    if (!principal.managedCredential || isSendOnlyPrincipal(principal) || principal.permissions.length) return viewer;
+    return (machine: string, sessionId: string) => {
+      if (viewer?.(machine, sessionId)) return true;
+      const owner = accessStore?.managedGrantOwner(principal.id, machine, sessionId);
+      return owner !== undefined && principalCanAccessMachine(principal, machine)
+        && byName.get(machine)?.active !== false && accessStore?.ownsSession(owner, machine, sessionId) === true;
+    };
+  };
+  const decoratedSessionsForReader = (principal: PrincipalConfig, sessions: Array<Record<string, unknown>>, access = viewerAccessFor(principal)) => {
     assertRequestAuthorized();
-    const scoped = config.multiUser ? visibleSessions(principal, sessions, accessStore, viewerAccessFor(principal), principalHasGlobalRead(principal)) : sessions;
+    const scoped = config.multiUser ? visibleSessions(principal, sessions, accessStore, access, principalHasGlobalRead(principal)) : sessions;
     const metadata = Object.assign({}, ...extensions.extensions.map(extension => extension.decorateSessions?.(decorationContext(principal), scoped)));
     return { sessions: scoped, metadata };
   };
@@ -1343,7 +1355,8 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           rootSessionIncarnation = await currentSessionIncarnation(_principal, machine, sessionId, requestId);
         }
         if (isRootPrincipal(_principal) ? !rootSessionIncarnation
-          : !await ownsCurrentSession(_principal, machine, sessionId, requestId)) {
+          : !await ownsCurrentSession(_principal, machine, sessionId, requestId,
+            method === "GET" ? readAccessFor : viewerAccessFor)) {
           sendJson(res, 404, { ok: false, error: { message: "session not found" } });
           return;
         }
@@ -1854,7 +1867,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           aggregate.machines.some(status => status.name === machine.name && status.ok)
           && aggregate.sessions.some(session => session.machine === machine.name && typeof session.created_at === "string"))
           .map(machine => [machine.name, refreshSavedDraftBoard(machine)]));
-        const decorated = decoratedSessionsForReader(_principal, aggregate.sessions);
+        const decorated = decoratedSessionsForReader(_principal, aggregate.sessions, readAccessFor(_principal));
         const { metadata } = decorated;
         const sessions = decorated.sessions.map(session => {
           if (typeof session.machine !== "string" || typeof session.id !== "string" || typeof session.created_at !== "string") return session;
@@ -3412,6 +3425,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     machineName: string,
     requestId?: string,
     globalRead = isRootPrincipal(principal),
+    accessFor = viewerAccessFor,
   ): Promise<Array<Record<string, unknown>>> {
     const machine = byName.get(machineName);
     if (!machine || !(globalRead ? principalCanReadMachine : principalCanAccessMachine)(principal, machineName) || !accessStore) return [];
@@ -3421,7 +3435,8 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       requestId ? daemonDebug(requestId) : undefined,
     );
     assertRequestAuthorized();
-    return visibleSessions(principal, aggregate.sessions, accessStore, viewerAccessFor(principal), globalRead);
+    // Rebuild the viewer lookup after daemon I/O so cached ownership cannot outlive a transfer.
+    return visibleSessions(principal, aggregate.sessions, accessStore, accessFor(principal), globalRead);
   }
 
   async function confirmedResumedSession(
@@ -3478,9 +3493,12 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     machineName: string,
     sessionId: string,
     requestId?: string,
+    accessFor = viewerAccessFor,
   ): Promise<boolean> {
-    if (!isRootPrincipal(principal) && actingOwnerOf(principal, machineName, sessionId) === undefined) return false;
-    return (await currentOwnedSessionIds(principal, machineName, requestId)).has(sessionId);
+    if (!isRootPrincipal(principal) && !accessStore?.ownsSession(principal.id, machineName, sessionId)
+      && !accessFor(principal)?.(machineName, sessionId)) return false;
+    const sessions = await currentOwnedSessions(principal, machineName, requestId, isRootPrincipal(principal), accessFor);
+    return sessions.some(session => session.id === sessionId);
   }
 
   // Creates a session on a machine the principal may use and, in multi-user

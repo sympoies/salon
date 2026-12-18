@@ -30,6 +30,8 @@ async function fixture(t: TestContext) {
   credentials.issue(SENDER, value => { token = value; });
   // An active tester credential, so a tester-owned session is refused for being managed, not unknown.
   credentials.issue("tester-fixture", () => {});
+  let reader = "";
+  credentials.issue("tester-reader", value => { reader = value; });
   const phases = new Map<string, string>();
   const calls: string[] = [];
   const prompts: Array<{ sessionId: string; text: string }> = [];
@@ -77,11 +79,15 @@ async function fixture(t: TestContext) {
   const speechBase = (await listenOnLoopback(speech)).base;
   const config = loadConfig({
     AGENT_CONSOLE_STATE_DB: path, AGENT_CONSOLE_INSECURE_COOKIE: "1",
-    AGENT_CONSOLE_MACHINES: JSON.stringify([{ name: "fixture", url: daemonBase, token: "daemon-fixture" }]),
+    AGENT_CONSOLE_MACHINES: JSON.stringify([
+      { name: "fixture", url: daemonBase, token: "daemon-fixture" },
+      { name: "second", url: daemonBase, token: "second-fixture" },
+    ]),
     AGENT_CONSOLE_PRINCIPALS: JSON.stringify([
-      { id: "owner", token: "owner-fixture", machines: ["fixture"], permissions: [] },
+      { id: "owner", token: "owner-fixture", machines: ["fixture", "second"], permissions: [] },
       { id: "other-owner", token: "other-owner-fixture", machines: ["fixture"], permissions: [] },
       { id: "tester-fixture", managedCredential: true, machines: ["fixture"], permissions: [] },
+      { id: "tester-reader", managedCredential: true, machines: ["fixture", "second"], permissions: [] },
       { id: SENDER, managedCredential: true, sendOnly: true, machines: ["fixture"], permissions: [] },
     ]),
     AGENT_CONSOLE_SPEECH_PROVIDERS: JSON.stringify([{ id: "fixture", label: "Fixture", url: speechBase, token: "speech-fixture",
@@ -120,7 +126,7 @@ async function fixture(t: TestContext) {
     req.once("error", reject);
     req.end();
   });
-  return { base, path, token, access, calls, prompts, phases, speechCalls, call, upload, queue, upgrade, owner };
+  return { base, path, token, reader, access, calls, prompts, phases, speechCalls, call, upload, queue, upgrade, owner };
 }
 
 test("a send-only credential uploads and queues into a granted session while the owner keeps it", async t => {
@@ -257,4 +263,42 @@ test("an ungrant after admission stops delivery and a revoke refuses the next re
   await revoked.arrayBuffer();
   assert.equal(revoked.status, 401);
   assert.deepEqual(f.prompts, []);
+});
+
+test("a managed reader sees only its live grant alongside an independent sender", async t => {
+  const f = await fixture(t);
+  const args = ["--db", f.path, "--principal", "tester-reader"];
+  const change = (action: string) => runTestCredential([action, ...args, "--machine", "fixture", "--session", "granted"]);
+  const read = (path: string, method = "GET") =>
+    f.call(path, { method, headers: { "x-console-expected-principal": "tester-reader" } }, f.reader);
+  const list = async () => {
+    const response = await read("/api/sessions?machines=fixture,second");
+    assert.equal(response.status, 200);
+    return (await response.json()).data.sessions.map((s: { id: string; session_incarnation: string }) => [s.id, s.session_incarnation]);
+  };
+  const session = "/api/sessions/fixture/granted";
+  f.access.claimSession({ principalId: "owner", machine: "second", sessionId: "granted", incarnation: "granted-inc" });
+  assert.deepEqual(await list(), []);
+  change("grant");
+  assert.deepEqual(await list(), [["granted", "granted-inc"]]);
+  assert.equal((await read(session + "/buffer")).status, 200);
+  assert.equal((await read(session + "/glance")).status, 200);
+  assert.equal((await read("/api/sessions/fixture/other/buffer")).status, 404);
+  assert.equal((await read("/api/sessions/second/granted/buffer")).status, 404);
+  for (const route of ["send", "archive", "attach-ticket"]) {
+    assert.equal((await read(session + "/" + route, "POST")).status, 403);
+  }
+  assert.equal((await f.upload("granted")).status, 200);
+  change("ungrant");
+  assert.deepEqual(await list(), []);
+  assert.equal((await read(session + "/buffer")).status, 404);
+  change("grant");
+  f.access.revokeSession("owner", "fixture", "granted", "granted-inc");
+  f.access.claimSession({ principalId: "other-owner", machine: "fixture", sessionId: "granted", incarnation: "granted-inc" });
+  assert.deepEqual(await list(), []);
+  assert.equal((await read(session + "/buffer")).status, 404);
+  change("grant");
+  assert.equal((await read(session + "/buffer")).status, 200);
+  runTestCredential(["revoke", ...args]);
+  assert.equal((await read(session + "/buffer")).status, 401);
 });
