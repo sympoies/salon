@@ -984,6 +984,7 @@ const SAFE_DAEMON_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "cwd-not-directory": "working directory is not a directory",
   "invalid-session-id": "session id is invalid",
   "session-exists": "session already exists",
+  "session-capacity-exceeded": "Host session limit reached.",
   "invalid-provider-resume-id": "provider resume id is invalid",
   "provider-resume-not-found": "provider resume session was not found",
   "provider-resume-ambiguous": "provider resume session is ambiguous",

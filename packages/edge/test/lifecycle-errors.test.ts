@@ -162,7 +162,7 @@ test("create forwards only the validated capacity-refusal proof", () => {
         ok: false,
         error: {
           code: "session-capacity-exceeded",
-          message: "session creation failed",
+          message: "Host session limit reached.",
           details: {
             max_active_sessions: 2,
             active_sessions,
@@ -190,7 +190,7 @@ test("create drops malformed capacity-refusal proofs", () => {
   ]) {
     assert.deepEqual(forwardCreateError("session-capacity-exceeded", details), {
       status: 409,
-      body: { ok: false, error: { code: "session-capacity-exceeded", message: "session creation failed" } },
+      body: { ok: false, error: { code: "session-capacity-exceeded", message: "Host session limit reached." } },
     });
   }
 });

@@ -3643,6 +3643,45 @@ test("createSession exposes a typed startup refusal as a definite failure", asyn
   assert.equal(result.runtimeRefusal, result.error);
 });
 
+test("createSession explains a host session limit as a definite, retryable refusal", async () => {
+  const proof = { max_active_sessions: 2, active_sessions: 2, retryable: true, recovery: { safe_to_retry: true } };
+  setFetchMock(async () => jsonResponse({ ok: false, error: {
+    code: "session-capacity-exceeded", message: "Host session limit reached.", details: proof,
+  } }, { status: 409 }));
+  const withProof = await createSession("fixture", { agent: "codex" });
+  assert.equal(withProof.ok, false);
+  assert.equal(withProof.errorCode, "session-capacity-exceeded");
+  assert.equal(withProof.error, "Host session limit reached. 2 of 2 sessions running. Nothing was created. Close a session and try again.");
+  assert.equal(withProof.outcomeUnknown, undefined);
+
+  setFetchMock(async () => jsonResponse({ ok: false, error: {
+    code: "session-capacity-exceeded", message: "Host session limit reached.",
+  } }, { status: 409 }));
+  const withoutProof = await createSession("fixture", { agent: "codex" });
+  assert.equal(withoutProof.error, "Host session limit reached. Nothing was created. Close a session and try again.");
+  assert.equal(withoutProof.outcomeUnknown, undefined);
+
+  for (const [max, active] of [[-1, -5], [1.5, 0.2], [1e21, 1e21], [0, 0], [2, 1], ["2", "2"]]) {
+    setFetchMock(async () => jsonResponse({ ok: false, error: {
+      code: "session-capacity-exceeded", message: "Host session limit reached.",
+      details: { max_active_sessions: max, active_sessions: active },
+    } }, { status: 409 }));
+    const invalid = await createSession("fixture", { agent: "codex" });
+    assert.equal(invalid.error, "Host session limit reached. Nothing was created. Close a session and try again.");
+  }
+});
+
+test("createSession keeps other create error messages unchanged", async () => {
+  setFetchMock(async () => jsonResponse({ ok: false, error: { code: "invalid-agent", message: "agent is invalid" } }, { status: 400 }));
+  const invalid = await createSession("fixture", { agent: "codex" });
+  assert.equal(invalid.errorCode, "invalid-agent");
+  assert.equal(invalid.error, "agent is invalid");
+  setFetchMock(async () => jsonResponse({ ok: false, error: { code: "start-failed", message: "session creation failed" } }, { status: 500 }));
+  const failed = await createSession("fixture", { agent: "codex" });
+  assert.equal(failed.error, "session creation failed");
+  assert.equal(failed.outcomeUnknown, true);
+});
+
 test("createSession keeps startup refusal details alongside an unknown retained-session outcome", async () => {
   setFetchMock(async () => jsonResponse({ ok: false, error: {
     code: "create-outcome-unknown", session_id: "retained-example", message: "Check the retained session.",
