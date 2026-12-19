@@ -20,8 +20,7 @@ export interface LineageRecord {
   readonly machine: string;
   readonly session_id: string;
   readonly created_at: string;
-  readonly lineage?: { readonly parent: import("@agent-console/shared/lineage").SessionLineageRef | null; readonly effective_parent?: import("@agent-console/shared/lineage").SessionLineageRef | null };
-  readonly lineage_adoption?: import("@agent-console/shared/lineage").SessionLineageAdoption;
+  readonly lineage?: { readonly parent: import("@agent-console/shared/lineage").SessionLineageRef | null };
   readonly dispatched_by?: SessionDispatchedBy;
 }
 export const lineageRecordKey = (row: LineageRecord) => boardRefKey({ machine: row.machine, session_id: row.session_id, session_created_at: row.created_at });
@@ -33,8 +32,7 @@ export function lineageParents(records: readonly LineageRecord[]): Map<string, s
   }
   return new Map(records.map(row => {
     if (row.lineage) {
-      const parent = Object.hasOwn(row.lineage, "effective_parent") ? row.lineage.effective_parent : row.lineage_adoption?.adopted_by ?? row.lineage.parent;
-      return [lineageRecordKey(row), parent ? boardRefKey(parent) : null];
+      return [lineageRecordKey(row), row.lineage.parent ? boardRefKey(row.lineage.parent) : null];
     }
     const candidates = row.dispatched_by ? ids.get(JSON.stringify([row.dispatched_by.machine, row.dispatched_by.session_id])) : undefined;
     return [lineageRecordKey(row), candidates?.length === 1 ? lineageRecordKey(candidates[0]!) : null];

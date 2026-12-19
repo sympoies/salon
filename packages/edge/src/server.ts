@@ -3381,7 +3381,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             return;
           }
           // A browser create is a console root: the browser cannot name a
-          // parent or a role (session-lineage-work-v1).
+          // parent or a role (session-lineage-work-v2).
           projectedBody.lineage = CONSOLE_ROOT_LINEAGE;
           const providerResumeId = typeof projectedBody.provider_resume_id === "string"
             ? projectedBody.provider_resume_id
@@ -4103,13 +4103,11 @@ function daemonSucceeded(result: DaemonResult): boolean {
     && (result.body as { ok?: unknown } | undefined)?.ok !== false;
 }
 
-// The create-request form of a root: the target daemon names the session
-// itself as `root`, so a recorded lineage always has one.
+// The create-request form of a console root: no opener and no parent.
 const CONSOLE_ROOT_LINEAGE = {
   schema_version: SESSION_LINEAGE_SCHEMA,
+  opener: null,
   parent: null,
-  root: null,
-  depth: 0,
   starter: { kind: "console", via: "console" },
 };
 

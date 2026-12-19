@@ -2,6 +2,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { boardTimestampMs, withBoardExtensionDefaults, type BoardRecord } from "./record.ts";
+import { BoardTree, type BoardTreeNode } from "./tree.ts";
 
 // board.sqlite: rebuildable observation data for the session board, kept apart
 // from access.sqlite (authority). Deleting the file is a safe reset: the next
@@ -31,12 +32,32 @@ const MIGRATIONS: readonly string[] = [
   ) STRICT;
   CREATE INDEX board_record_closed ON board_record (state, closed_ms);
   `,
-  // lineage.v1: each record's tree root, for the root filter and the subtree
+  // lineage.v2: each record's tree root, for the root filter and the subtree
   // annotation. Rows from before stay NULL until their next ingestion.
   `
   ALTER TABLE board_record ADD COLUMN root_machine TEXT;
   ALTER TABLE board_record ADD COLUMN root_session_id TEXT;
   CREATE INDEX board_record_root ON board_record (root_session_id);
+  `,
+  // lineage.v2: the tree is derived from each record's parent, so the stored
+  // root goes and the parent reference is kept for the walk. A stored lineage
+  // without an opener or a parent_revision predates v2: it is unknown, and its
+  // old parent is not read.
+  `
+  UPDATE board_record SET record_json = json_set(record_json, '$.lineage', json('null'))
+    WHERE json_type(record_json, '$.lineage') = 'object'
+      AND json_type(record_json, '$.lineage.opener') IS NULL
+      AND json_type(record_json, '$.lineage.parent_revision') IS NULL;
+  DROP INDEX board_record_root;
+  ALTER TABLE board_record DROP COLUMN root_machine;
+  ALTER TABLE board_record DROP COLUMN root_session_id;
+  ALTER TABLE board_record ADD COLUMN parent_machine TEXT;
+  ALTER TABLE board_record ADD COLUMN parent_session_id TEXT;
+  ALTER TABLE board_record ADD COLUMN parent_created_at TEXT;
+  UPDATE board_record SET
+    parent_machine = json_extract(record_json, '$.lineage.parent.machine'),
+    parent_session_id = json_extract(record_json, '$.lineage.parent.session_id'),
+    parent_created_at = json_extract(record_json, '$.lineage.parent.session_created_at');
   `,
 ];
 export const BOARD_STORE_VERSION = MIGRATIONS.length;
@@ -62,15 +83,29 @@ interface MachineRow {
   readonly last_attempt_ok: number;
 }
 
-/** One stored row's tree position, for the lineage.v1 annotations. */
-export interface BoardTreeRow {
+/** One stored row's tree position, for the lineage.v2 annotations. */
+export interface BoardTreeRow extends BoardTreeNode {
+  readonly state: "live" | "stopped" | "closed";
+  readonly updated_ms: number;
+}
+
+interface TreeRowSql {
   readonly machine: string;
   readonly session_id: string;
   readonly created_at: string;
   readonly state: "live" | "stopped" | "closed";
   readonly updated_ms: number;
-  readonly root_machine: string | null;
-  readonly root_session_id: string | null;
+  readonly parent_machine: string | null;
+  readonly parent_session_id: string | null;
+  readonly parent_created_at: string | null;
+}
+
+function treeRow(row: TreeRowSql): BoardTreeRow {
+  return {
+    machine: row.machine, session_id: row.session_id, created_at: row.created_at, state: row.state, updated_ms: row.updated_ms,
+    parent: row.parent_machine !== null && row.parent_session_id !== null && row.parent_created_at !== null
+      ? { machine: row.parent_machine, session_id: row.parent_session_id, session_created_at: row.parent_created_at } : null,
+  };
 }
 
 interface OpenRow {
@@ -140,8 +175,8 @@ export class BoardStore {
     this.#db.prepare(`
       INSERT INTO board_record
         (machine, session_id, created_at, state, repo_name, updated_ms, closed_ms, missing_since_ms, record_json,
-         root_machine, root_session_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
+         parent_machine, parent_session_id, parent_created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)
       ON CONFLICT (machine, session_id, created_at) DO UPDATE SET
         state = excluded.state,
         repo_name = excluded.repo_name,
@@ -149,12 +184,14 @@ export class BoardStore {
         closed_ms = excluded.closed_ms,
         missing_since_ms = NULL,
         record_json = excluded.record_json,
-        root_machine = excluded.root_machine,
-        root_session_id = excluded.root_session_id
+        parent_machine = excluded.parent_machine,
+        parent_session_id = excluded.parent_session_id,
+        parent_created_at = excluded.parent_created_at
     `).run(
       record.machine, record.session_id, record.created_at, record.state, record.repo_name,
       boardTimestampMs(record.updated_at) ?? 0, closedMs, JSON.stringify(record),
-      record.lineage?.root.machine ?? null, record.lineage?.root.session_id ?? null,
+      record.lineage?.parent?.machine ?? null, record.lineage?.parent?.session_id ?? null,
+      record.lineage?.parent?.session_created_at ?? null,
     );
   }
 
@@ -301,9 +338,9 @@ export class BoardStore {
     readonly sinceMs: number;
     readonly repo: string | null;
     readonly machine: string | null;
-    // lineage.v1: the root itself and every record whose lineage names it.
+    // lineage.v2: the session with this id and every record whose parent chain reaches it.
     readonly root?: string | null;
-    // When scoped, each matching root reference must be on a granted machine.
+    // When scoped, the root must be on a granted machine.
     readonly rootMachines?: readonly string[];
     readonly visibleSessions?: readonly (readonly [string, string])[];
     readonly availableMachines: readonly string[];
@@ -314,17 +351,14 @@ export class BoardStore {
     readonly include?: (record: BoardRecord) => boolean;
   }): BoardRecord[] {
     const root = query.root ?? null;
-    const rootMachines = query.rootMachines === undefined ? null : JSON.stringify(query.rootMachines);
-    const rootFilter = rootMachines === null
-      ? "(? IS NULL OR session_id = ? OR root_session_id = ?)"
-      : `((session_id = ? AND machine IN (SELECT value FROM json_each(?)))
-          OR (root_session_id = ? AND root_machine IN (SELECT value FROM json_each(?))))`;
+    const inTree = root === null ? null : this.#treeMembership(root, query.rootMachines);
+    const include = inTree === null ? query.include : (record: BoardRecord) =>
+      inTree.has(JSON.stringify([record.machine, record.session_id, record.created_at])) && (query.include?.(record) ?? true);
     const statement = this.#db.prepare(`
       SELECT record_json FROM board_record
       WHERE state IN (SELECT value FROM json_each(?))
         AND (? IS NULL OR repo_name = ?)
         AND (? IS NULL OR machine = ?)
-        AND ${rootFilter}
         ${query.visibleSessions === undefined ? "" : `AND rowid IN (
           SELECT scoped.rowid FROM json_each(?) AS visible
           CROSS JOIN board_record AS scoped
@@ -346,13 +380,12 @@ export class BoardStore {
       JSON.stringify(query.states),
       query.repo, query.repo,
       query.machine, query.machine,
-      ...(rootMachines === null ? [root, root, root] : [root, rootMachines, root, rootMachines]),
       ...(query.visibleSessions === undefined ? [] : [JSON.stringify(query.visibleSessions)]),
       JSON.stringify(query.availableMachines),
       query.sinceMs, JSON.stringify(query.availableMachines),
       query.sinceMs, JSON.stringify(query.configuredMachines),
     ];
-    if (!query.include) {
+    if (!include) {
       const rows = statement.all(...params, query.limit) as Array<{ record_json: string }>;
       return rows.map((row) => withBoardExtensionDefaults(JSON.parse(row.record_json) as BoardRecord));
     }
@@ -360,11 +393,21 @@ export class BoardStore {
     // LIMIT -1 is unbounded in SQLite; iteration stops at the limit instead.
     for (const row of statement.iterate(...params, -1) as Iterable<{ record_json: string }>) {
       const record = withBoardExtensionDefaults(JSON.parse(row.record_json) as BoardRecord);
-      if (!query.include(record)) continue;
+      if (!include(record)) continue;
       records.push(record);
       if (records.length >= query.limit) break;
     }
     return records;
+  }
+
+  /** The identities (machine, id, creation) of every stored row whose parent chain reaches `root`. */
+  #treeMembership(root: string, rootMachines: readonly string[] | undefined): Set<string> {
+    const rows = (this.#db.prepare(`
+      SELECT machine, session_id, created_at, state, updated_ms, parent_machine, parent_session_id, parent_created_at FROM board_record
+    `).all() as unknown as TreeRowSql[]).map(treeRow);
+    const tree = new BoardTree(rows);
+    return new Set(rows.filter((row) => tree.reaches(row, root, rootMachines))
+      .map((row) => JSON.stringify([row.machine, row.session_id, row.created_at])));
   }
 
   /** Exact identity lookup; the caller must check scope and retention first. */
@@ -385,7 +428,7 @@ export class BoardStore {
   }
 
   /**
-   * Tree positions for the lineage.v1 annotations, without the query's
+   * Tree positions for the lineage.v2 annotations, without the query's
    * filters: every live and stopped row of an available machine, and closed
    * rows within `closedSinceMs` (the retention window, so a parent's close is
    * judged the same whatever `since` a request asks for). The caller narrows
@@ -396,12 +439,12 @@ export class BoardStore {
     readonly availableMachines: readonly string[];
     readonly configuredMachines: readonly string[];
   }): BoardTreeRow[] {
-    return this.#db.prepare(`
-      SELECT machine, session_id, created_at, state, updated_ms, root_machine, root_session_id FROM board_record
+    return (this.#db.prepare(`
+      SELECT machine, session_id, created_at, state, updated_ms, parent_machine, parent_session_id, parent_created_at FROM board_record
       WHERE (state IN ('live', 'stopped') AND machine IN (SELECT value FROM json_each(?)))
         OR (state = 'closed' AND closed_ms >= ? AND machine IN (SELECT value FROM json_each(?)))
     `).all(
       JSON.stringify(query.availableMachines), query.closedSinceMs, JSON.stringify(query.configuredMachines),
-    ) as unknown as BoardTreeRow[];
+    ) as unknown as TreeRowSql[]).map(treeRow);
   }
 }

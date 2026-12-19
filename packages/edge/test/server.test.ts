@@ -14,12 +14,11 @@ import { join } from "node:path";
 import { createEdgeServer } from "../src/server.ts";
 import { cookieFrom, listenOnLoopback, loginCookie, makeEdgeConfig } from "./support.ts";
 
-// Every browser create is a console root (session-lineage-work-v1).
+// Every browser create is a console root (session-lineage-work-v2).
 const CONSOLE_ROOT_LINEAGE = {
-  schema_version: "agent-session.session-lineage.v1",
+  schema_version: "agent-session.session-lineage.v2",
   parent: null,
-  root: null,
-  depth: 0,
+  opener: null,
   starter: { kind: "console", via: "console" },
 };
 

@@ -405,11 +405,11 @@ function quotaDetails(value: unknown): Record<string, string | number> | undefin
 // `reserve`, called once the body is valid, supplies the session id, or answers
 // the request itself and returns null when no create may follow.
 export type OwnedSessionCreator = (principal: PrincipalConfig, machine: MachineConfig, session: Record<string, unknown>, startMark: () => Promise<SessionStartMark>, lineage: Record<string, unknown>, reserve?: () => string | null, recovery?: Identity & { operationId: string }, onClaimed?: (sessionId: string, incarnation: string) => void) => Promise<boolean>;
-// Starter kinds whose lineage names a parent (session-lineage-work-v1).
+// Starter kinds whose lineage names a parent (session-lineage-work-v2).
 // Legacy starter values still require exact-parent authentication.
 const PARENTED_STARTERS = new Set(["session", "main-agent"]);
 
-// The session-lineage-work-v1 members of a relayed start. The caller's daemon
+// The session-lineage-work-v2 members of a relayed start. The caller's daemon
 // builds `lineage` and `work` from the caller's record; `role` is what the
 // caller asked for, and only a root start (a lineage with no parent, from
 // `--no-parent`) may declare a coordinator, so a session cannot make one inside
@@ -417,8 +417,7 @@ const PARENTED_STARTERS = new Set(["session", "main-agent"]);
 // main-agent lineage, must name the exact calling session (relay machine,
 // session id, and incarnation), which the relay bearer and the caller's grant
 // have already authenticated, so a caller cannot attribute a session to
-// another parent. `root` and `depth` are taken from the caller's daemon. The
-// target daemon validates the rest of each member. Absent members (an older
+// another parent. The target daemon validates the rest of each member. Absent members (an older
 // daemon) are not forwarded.
 function relayedLineage(session: Record<string, unknown>, caller: Identity): Record<string, unknown> {
   const forwarded: Record<string, unknown> = {};
@@ -1076,7 +1075,7 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
         machine.active === false || grant.machines.includes(machine.name));
       sendJson(res, 200, { ...view, grant_complete: grantComplete, excluded_owner_count: excludedOwnerCount, records: view.records.map(record => ({ ...record,
         lineage: record.lineage && { ...record.lineage, parent: visibleRef(record.lineage.parent),
-          effective_parent: visibleRef(record.lineage.effective_parent), root: visibleRef(record.lineage.root) },
+          opener: visibleRef(record.lineage.opener) },
       })) });
       return;
     }

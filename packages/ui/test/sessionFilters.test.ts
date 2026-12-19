@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { CLEAR_SESSION_FILTERS, filterRecords, hasActiveSessionFilters, sessionRoleOptions } from "../src/sessionFilters.ts";
+import { CLEAR_SESSION_FILTERS, filterRecords, hasActiveSessionFilters, lineageParents, lineageRecordKey, sessionRoleOptions } from "../src/sessionFilters.ts";
 
 
 
@@ -139,4 +139,20 @@ test("the scope-named lineage aliases are gone and the lineage names remain", ()
   assert.equal("scopeParents" in sessionFilters, false);
   assert.equal(typeof sessionFilters.lineageRecordKey, "function");
   assert.equal(typeof sessionFilters.lineageParents, "function");
+});
+
+test("lineage parents follow `parent` by identity and ignore every older field", () => {
+  const at = "2030-01-01T00:00:00Z";
+  const ref = (id: string, created = at) => ({ machine: "host-a", session_id: id, session_created_at: created });
+  const v2 = (parent: ReturnType<typeof ref> | null) => ({ parent, opener: parent, parent_revision: 0 });
+  const boss = { machine: "host-a", session_id: "boss", created_at: at, lineage: v2(null) };
+  const kid = { machine: "host-a", session_id: "kid", created_at: at, lineage: v2(ref("boss")) };
+  const resumed = { machine: "host-a", session_id: "resumed", created_at: at, lineage: v2(ref("boss", "2031-01-01T00:00:00Z")) };
+  // Fields a v1 record carried: they are not the parent any more.
+  const stale = { machine: "host-a", session_id: "stale", created_at: at, lineage: { ...v2(ref("boss")), effective_parent: ref("kid") }, lineage_adoption: { adopted_by: ref("kid") } };
+  const parents = lineageParents([boss, kid, resumed, stale] as never);
+  assert.equal(parents.get(lineageRecordKey(boss)), null);
+  assert.equal(parents.get(lineageRecordKey(kid)), lineageRecordKey(boss));
+  assert.notEqual(parents.get(lineageRecordKey(resumed)), lineageRecordKey(boss), "same id, other creation: not the parent");
+  assert.equal(parents.get(lineageRecordKey(stale)), lineageRecordKey(boss));
 });

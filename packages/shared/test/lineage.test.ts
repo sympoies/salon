@@ -2,22 +2,22 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { projectPublicAgentSession } from "../src/api.ts";
 
-// What an agent-session 1.31.9+ daemon reports for a session a coordinator
-// started through Agent Console (nils-cli session-lineage-work-v1).
+// What an agent-session 1.47.11+ daemon reports for a session a coordinator
+// started through Agent Console (nils-cli session-lineage-work-v2).
 const parent = {
   machine: "moss", session_id: "boss-1", session_created_at: "2026-10-02T09:00:00Z", session_incarnation: "boss-inc",
 };
-const root = { machine: "moss", session_id: "boss-1", session_created_at: "2026-10-02T09:00:00Z" };
+const opener = { machine: "moss", session_id: "boss-0", session_created_at: "2026-10-01T09:00:00Z" };
 const daemonSession = {
   id: "child-1",
   agent: "claude",
   status: "running",
   lineage: {
-    schema_version: "agent-session.session-lineage.v1",
+    schema_version: "agent-session.session-lineage.v2",
     machine: "cedar",
+    opener,
     parent,
-    root,
-    depth: 1,
+    parent_revision: 2,
     starter: { kind: "session", via: "console" },
     budget: null,
     host_only: "dropped",
@@ -28,7 +28,7 @@ const daemonSession = {
     inherited: true,
     revision: 3,
   },
-  lineage_adoption: { adopted_by: { ...root, session_id: "boss-2" }, revision: 1, updated_at: "2026-10-02T12:00:00Z" },
+  lineage_adoption: { adopted_by: { ...opener, session_id: "boss-2" }, revision: 1, updated_at: "2026-10-02T12:00:00Z" },
   role: "coordinator",
 };
 
@@ -38,42 +38,42 @@ for (const role of ["coordinator", "domain-coordinator", "custom.worker", "a".re
   });
 }
 
-test("the public session keeps lineage, work, adoption, and role in their documented shape", () => {
+test("the public session keeps lineage, work, and role in their documented shape", () => {
   const session = projectPublicAgentSession(daemonSession);
   assert.deepEqual(session.lineage, {
-    schema_version: "agent-session.session-lineage.v1",
+    schema_version: "agent-session.session-lineage.v2",
+    opener,
     parent,
-    root,
-    depth: 1,
+    parent_revision: 2,
     starter: { kind: "session", via: "console" },
   });
   assert.deepEqual(session.work, daemonSession.work);
-  assert.deepEqual(session.lineage_adoption, daemonSession.lineage_adoption);
+  assert.equal(Object.hasOwn(session, "lineage_adoption"), false, "adoption no longer exists");
   assert.equal(session.role, "coordinator");
   const rootSession = projectPublicAgentSession({
     ...daemonSession,
-    lineage: { ...daemonSession.lineage, parent: null, depth: 0, starter: { kind: "operator", via: "http" } },
+    lineage: { ...daemonSession.lineage, parent: null, opener: null, starter: { kind: "operator", via: "http" } },
     work: null,
-    lineage_adoption: { adopted_by: null, revision: 2, updated_at: "2026-10-02T12:30:00Z" },
     role: null,
   });
   assert.equal((rootSession.lineage as { parent: unknown }).parent, null);
   assert.equal(rootSession.work, null);
-  assert.equal((rootSession.lineage_adoption as { adopted_by: unknown }).adopted_by, null);
+  assert.equal((rootSession.lineage as { opener: unknown }).opener, null);
   assert.equal(Object.hasOwn(rootSession, "role"), false, "no role is no field");
 });
 
-test("malformed lineage, work, adoption, or role is dropped, not half-projected", () => {
+test("malformed lineage, work, or role is dropped, not half-projected", () => {
+  const v1 = { schema_version: "agent-session.session-lineage.v1", parent, root: parent, depth: 1, starter: { kind: "session", via: "console" } };
   for (const lineage of [
     "root",
-    { ...daemonSession.lineage, depth: -1 },
-    { ...daemonSession.lineage, depth: 1.5 },
-    { ...daemonSession.lineage, root: null },
+    v1,
+    { ...daemonSession.lineage, parent_revision: -1 },
+    { ...daemonSession.lineage, parent_revision: 1.5 },
+    { ...daemonSession.lineage, opener: undefined },
     { ...daemonSession.lineage, parent: { machine: "moss" } },
+    { ...daemonSession.lineage, opener: { machine: "moss" } },
     { ...daemonSession.lineage, starter: { kind: "session" } },
     { ...daemonSession.lineage, schema_version: 7 },
-    { ...daemonSession.lineage, parent: null },
-    { ...daemonSession.lineage, depth: 0 },
   ]) {
     assert.equal(Object.hasOwn(projectPublicAgentSession({ ...daemonSession, lineage }), "lineage"), false, JSON.stringify(lineage));
   }
@@ -84,15 +84,11 @@ test("malformed lineage, work, adoption, or role is dropped, not half-projected"
   ]) {
     assert.equal(Object.hasOwn(projectPublicAgentSession({ ...daemonSession, work }), "work"), false, JSON.stringify(work));
   }
-  assert.equal(
-    Object.hasOwn(projectPublicAgentSession({ ...daemonSession, lineage_adoption: { adopted_by: "boss-2" } }), "lineage_adoption"),
-    false,
-  );
   for (const role of ["", "a".repeat(129), "bad role", "../escape", "a\nb", 7, {}, "worker/role"]) {
     assert.equal(Object.hasOwn(projectPublicAgentSession({ ...daemonSession, role }), "role"), false);
   }
   const legacy = projectPublicAgentSession({ id: "old", agent: "codex", status: "running" });
-  for (const key of ["lineage", "work", "lineage_adoption", "role"]) {
+  for (const key of ["lineage", "work", "role"]) {
     assert.equal(Object.hasOwn(legacy, key), false, `a pre-lineage daemon reports no ${key}`);
   }
 });

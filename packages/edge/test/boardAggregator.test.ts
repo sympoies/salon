@@ -199,7 +199,7 @@ test("ingests every configured machine with its operator bearer and projects the
       "title", "title_state", "turn_state", "updated_at", "work",
     ]);
     assert.equal(s1.summary, null);
-    assert.deepEqual([s1.role, s1.lineage, s1.work], [null, null, null], "a daemon before lineage.v1 gives null members");
+    assert.deepEqual([s1.role, s1.lineage, s1.work], [null, null, null], "a daemon before lineage.v2 gives null members");
     assert.equal(JSON.stringify(rows).includes("private-prompt-sentinel"), false);
     const gone = rows.find((row) => row.session_id === "gone")!;
     assert.equal(gone.close_reason, "deleted");
@@ -236,9 +236,14 @@ for (const kind of ["snapshot", "closed"] as const) {
   });
 }
 
-// session-board-v1 lineage.v1 and work.v1 (nils-cli#2071).
+// session-board-v1 lineage.v2 and work.v1.
 const ref = (id: string, machine = "host-a") => ({ machine, session_id: id, session_created_at: "2030-01-01T00:00:00Z" });
 const childLineage = {
+  parent: ref("boss"), opener: ref("boss"), parent_revision: 1,
+  starter: { kind: "session", via: "console" }, budget: null,
+};
+// What a daemon before lineage v2 reports: no opener, no parent_revision.
+const v1Lineage = {
   parent: ref("boss"), effective_parent: ref("boss"), root: ref("boss"), depth: 1,
   starter: { kind: "session", via: "console" }, budget: null,
 };
@@ -253,7 +258,7 @@ test("role, lineage, and work are projected strictly onto stored records", async
   a.records = [
     record("host-a", "boss", {
       role: "coordinator",
-      lineage: { ...childLineage, parent: null, effective_parent: null, root: ref("boss"), depth: 0, starter: { kind: "operator", via: "console" } },
+      lineage: { ...childLineage, parent: null, opener: null, parent_revision: 0, starter: { kind: "operator", via: "console" } },
       work: null,
     }),
     record("host-a", "child", {
@@ -262,7 +267,8 @@ test("role, lineage, and work are projected strictly onto stored records", async
       work: { ...childWork, revision: 3 },
     }),
     record("host-a", "bad-role", { role: "invalid role" }),
-    record("host-a", "bad-lineage", { lineage: { ...childLineage, depth: "1" } }),
+    record("host-a", "bad-lineage", { lineage: { ...childLineage, parent_revision: "1" } }),
+    record("host-a", "v1-child", { lineage: v1Lineage }),
     record("host-a", "bad-work", { work: { ...childWork, issues: "owner/repo#1" } }),
   ];
   a.ledger = [{ seq: 1, record: closedRecord("host-a", "closed-child", "deleted", "2030-01-09T12:00:00Z") }];
@@ -272,9 +278,11 @@ test("role, lineage, and work are projected strictly onto stored records", async
     await aggregator(store, [a], clock).ingestAll();
     const byId = new Map(store.rows().map((row) => [row.session_id, row]));
     assert.equal(byId.get("boss")?.role, "coordinator");
-    assert.equal(byId.get("boss")?.lineage?.depth, 0);
+    assert.equal(byId.get("boss")?.lineage?.parent, null);
+    assert.equal(byId.get("boss")?.lineage?.opener, null);
     assert.deepEqual(byId.get("child")?.lineage, childLineage, "refs carry no incarnation and unknown members are dropped");
     assert.deepEqual(byId.get("child")?.work, childWork, "the work revision is not exposed");
+    assert.equal(byId.get("v1-child")?.lineage, null, "a v1-shaped lineage is unknown: kept, and never parented from its old fields");
     assert.equal(byId.get("bad-role")?.role, null, "malformed display role preserves the session without guessing");
     for (const id of ["bad-lineage", "bad-work"]) {
       assert.equal(byId.has(id), false, `${id} is outside the contract and skipped`);
@@ -306,15 +314,41 @@ test("a board store from before lineage migrates and serves its rows with null m
     const [row] = store.rows();
     assert.deepEqual([row?.role, row?.lineage, row?.work, row?.last_terminal_activity_at], [null, null, null, null]);
     const query = { states: ["live"], sinceMs: 0, repo: null, machine: null, availableMachines: ["host-a"], configuredMachines: ["host-a"], limit: 10 };
-    assert.deepEqual(store.queryRows({ ...query, root: "boss" }), [], "a migrated row has no root until it is ingested again");
-    store.applySnapshot("host-a", [{ ...row!, lineage: childLineage }], true, T0);
-    assert.deepEqual(store.queryRows({ ...query, root: "boss" }).map((record) => record.session_id), ["old"]);
+    assert.deepEqual(store.queryRows({ ...query, root: "old" }).map((record) => record.session_id), ["old"], "a root filter names the session itself");
   } finally {
     store.close();
   }
   const check = new DatabaseSync(path);
   assert.equal((check.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, BOARD_STORE_VERSION);
   check.close();
+});
+
+test("a stored row from before lineage v2 migrates to lineage unknown and follows parents only", () => {
+  const path = freshDb();
+  const raw = new DatabaseSync(path);
+  raw.exec(`
+    CREATE TABLE board_machine (machine TEXT PRIMARY KEY, closed_cursor TEXT, last_seen_ms INTEGER, last_attempt_ok INTEGER NOT NULL DEFAULT 0) STRICT;
+    CREATE TABLE board_record (machine TEXT NOT NULL, session_id TEXT NOT NULL, created_at TEXT NOT NULL,
+      state TEXT NOT NULL CHECK (state IN ('live', 'stopped', 'closed')), repo_name TEXT, updated_ms INTEGER NOT NULL,
+      closed_ms INTEGER, missing_since_ms INTEGER, record_json TEXT NOT NULL, root_machine TEXT, root_session_id TEXT,
+      PRIMARY KEY (machine, session_id, created_at)) STRICT;
+    CREATE INDEX board_record_closed ON board_record (state, closed_ms);
+    CREATE INDEX board_record_root ON board_record (root_session_id);
+  `);
+  // A row stored by the previous release: v1 lineage with root, depth and effective_parent.
+  const old = record("host-a", "old", { lineage: v1Lineage });
+  raw.prepare("INSERT INTO board_record (machine, session_id, created_at, state, repo_name, updated_ms, record_json, root_machine, root_session_id) VALUES (?, ?, ?, 'live', ?, ?, ?, 'host-a', 'boss')")
+    .run("host-a", "old", "2030-01-01T00:00:00Z", "nils-cli", T0, JSON.stringify(old));
+  raw.exec("PRAGMA user_version = " + (BOARD_STORE_VERSION - 1));
+  raw.close();
+  const store = new BoardStore(path);
+  try {
+    const query = { states: ["live"], sinceMs: 0, repo: null, machine: null, availableMachines: ["host-a"], configuredMachines: ["host-a"], limit: 10 };
+    assert.equal(store.rows().find((row) => row.session_id === "old")?.lineage, null);
+    assert.deepEqual(store.queryRows({ ...query, root: "boss" }), [], "the old root is not read");
+  } finally {
+    store.close();
+  }
 });
 
 test("rejects a response whose machine differs from the configured name", async () => {

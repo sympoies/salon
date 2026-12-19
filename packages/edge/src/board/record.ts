@@ -54,8 +54,8 @@ export interface BoardTurnState {
   readonly diagnostic?: { readonly reason: string; readonly quiet_since?: string };
 }
 
-// lineage.v1 and work.v1 record members (session-board-v1 "Extensions").
-export const BOARD_EXTENSIONS = ["lineage.v1", "work.v1"] as const;
+// lineage.v2 and work.v1 record members (session-board-v1 "Extensions").
+export const BOARD_EXTENSIONS = ["lineage.v2", "work.v1"] as const;
 
 /** A session identity; board references never carry an incarnation. */
 export interface BoardSessionRef {
@@ -65,10 +65,11 @@ export interface BoardSessionRef {
 }
 
 export interface BoardLineage {
+  /** The session responsible for this one now; null for a root. */
   readonly parent: BoardSessionRef | null;
-  readonly effective_parent: BoardSessionRef | null;
-  readonly root: BoardSessionRef;
-  readonly depth: number;
+  /** The session that started this one; null for a console, operator or HTTP start. */
+  readonly opener: BoardSessionRef | null;
+  readonly parent_revision: number;
   readonly starter: { readonly kind: string; readonly via: string };
   readonly budget: Readonly<Record<string, number | null>> | null;
 }
@@ -113,7 +114,7 @@ export interface BoardRecord {
   readonly work: BoardWork | null;
 }
 
-/** A stored record from before lineage.v1 is served with null members. */
+/** A stored record from before lineage.v2 is served with null members. */
 export function withBoardExtensionDefaults(record: BoardRecord): BoardRecord {
   return { ...record, ...normalizeSessionModelSettings(record), last_terminal_activity_at: record.last_terminal_activity_at ?? null, role: record.role ?? null, lineage: record.lineage ?? null, work: record.work ?? null };
 }
@@ -198,7 +199,6 @@ function turnState(value: unknown): Checked<BoardTurnState | null> {
   };
 }
 
-const MAX_DEPTH = 64;
 const MAX_ISSUES = 16;
 const MAX_BUDGET_KEYS = 16;
 
@@ -230,23 +230,28 @@ function budget(value: unknown): Checked<BoardLineage["budget"]> {
   return out;
 }
 
+/**
+ * A lineage from a daemon before lineage.v2 has neither `opener` nor
+ * `parent_revision`. It is "lineage unknown" (null), never an invalid record,
+ * and its old `parent`, `effective_parent` or `root` are not read.
+ */
 function lineage(value: unknown): Checked<BoardLineage | null> {
   if (value === null || value === undefined) return null;
   const raw = object(value);
   if (!raw) return INVALID;
+  if (!("opener" in raw) && !("parent_revision" in raw)) return null;
   const parent = nullableSessionRef(raw.parent);
-  const effectiveParent = nullableSessionRef(raw.effective_parent);
-  const root = sessionRef(raw.root);
+  const opener = nullableSessionRef(raw.opener);
   const starter = object(raw.starter);
   const kind = str(starter?.kind, MAX_CODE);
   const via = str(starter?.via, MAX_CODE);
   const reserved = budget(raw.budget);
-  const depth = raw.depth;
+  const revision = raw.parent_revision;
   if (
-    parent === INVALID || effectiveParent === INVALID || root === INVALID || kind === INVALID || via === INVALID
-    || reserved === INVALID || !Number.isSafeInteger(depth) || (depth as number) < 0 || (depth as number) > MAX_DEPTH
+    parent === INVALID || opener === INVALID || kind === INVALID || via === INVALID
+    || reserved === INVALID || !Number.isSafeInteger(revision) || (revision as number) < 0
   ) return INVALID;
-  return { parent, effective_parent: effectiveParent, root, depth: depth as number, starter: { kind, via }, budget: reserved };
+  return { parent, opener, parent_revision: revision as number, starter: { kind, via }, budget: reserved };
 }
 
 function workRef(value: unknown): Checked<BoardWorkRef> {
@@ -296,7 +301,7 @@ export function projectBoardRecord(
   const updatedAt = time(raw.updated_at);
   const lastTerminalActivityAt = nullableTime(raw.last_terminal_activity_at ?? null);
   const turn = turnState(raw.turn_state);
-  // lineage.v1 / work.v1: absent from a daemon that predates them, so null.
+  // lineage.v2 / work.v1: absent from a daemon that predates them, so null.
   const role = normalizeSessionRole(raw.role) ?? null;
   const recordLineage = lineage(raw.lineage);
   const recordWork = work(raw.work);

@@ -294,15 +294,15 @@ test("state, since, repo, and machine filter the view and since is clamped to re
   }
 });
 
-// lineage.v1 (nils-cli#2071): a coordinator tree on available host-a.
+// lineage.v2: a coordinator tree on available host-a; the tree follows `parent` only.
 const CREATED = "2030-01-01T00:00:00Z";
 const ref = (id: string, machine = "host-a") => ({ machine, session_id: id, session_created_at: CREATED });
-function treeLineage(id: string, parent: string | null, root: string, depth: number, parentMachine = "host-a") {
+function treeLineage(_id: string, parent: string | null, parentMachine = "host-a", parentCreatedAt = CREATED) {
+  const parentRef = parent === null ? null : { ...ref(parent, parentMachine), session_created_at: parentCreatedAt };
   return {
-    parent: parent === null ? null : ref(parent, parentMachine),
-    effective_parent: parent === null ? null : ref(parent, parentMachine),
-    root: ref(root),
-    depth,
+    parent: parentRef,
+    opener: parentRef,
+    parent_revision: 0,
     starter: parent === null ? { kind: "operator", via: "console" } : { kind: "session", via: "console" },
     budget: null,
   };
@@ -319,35 +319,35 @@ const TREE_SESSIONS: ReadonlyArray<[string, string]> = [
 function seedTree(store: BoardStore): void {
   store.applySnapshot("host-a", [
     row("host-a", "a-live"),
-    row("host-a", "boss", { role: "coordinator", lineage: treeLineage("boss", null, "boss", 0) }),
-    row("host-a", "boss2", { role: "coordinator", lineage: treeLineage("boss2", null, "boss2", 0) }),
-    row("host-a", "grand", { lineage: treeLineage("grand", "kid", "boss", 2) }),
-    row("host-a", "grand2", { state: "stopped", runtime_status: "stopped", lineage: treeLineage("grand2", "kid", "boss", 2) }),
-    row("host-a", "solo", { lineage: treeLineage("solo", null, "solo", 0) }),
-    row("host-a", "solo-kid", { lineage: treeLineage("solo-kid", "solo", "solo", 1) }),
-    row("host-a", "remote-kid", { lineage: treeLineage("remote-kid", "b-x", "boss", 2, "host-b") }),
-    row("host-a", "gone-kid", { lineage: treeLineage("gone-kid", "ghost", "boss", 2) }),
+    row("host-a", "boss", { role: "coordinator", lineage: treeLineage("boss", null) }),
+    row("host-a", "boss2", { role: "coordinator", lineage: treeLineage("boss2", null) }),
+    row("host-a", "grand", { lineage: treeLineage("grand", "kid") }),
+    row("host-a", "grand2", { state: "stopped", runtime_status: "stopped", lineage: treeLineage("grand2", "kid") }),
+    row("host-a", "solo", { lineage: treeLineage("solo", null) }),
+    row("host-a", "solo-kid", { lineage: treeLineage("solo-kid", "solo") }),
+    row("host-a", "remote-kid", { lineage: treeLineage("remote-kid", "b-x", "host-b") }),
+    row("host-a", "gone-kid", { lineage: treeLineage("gone-kid", "ghost") }),
     row("host-a", "legacy"),
     row("host-a", "old-grand", {
-      state: "stopped", runtime_status: "stopped", updated_at: iso(NOW - 2 * DAY), lineage: treeLineage("old-grand", "kid", "boss", 2),
+      state: "stopped", runtime_status: "stopped", updated_at: iso(NOW - 2 * DAY), lineage: treeLineage("old-grand", "kid"),
     }),
-    row("host-a", "dana-kid", { lineage: treeLineage("dana-kid", "boss", "boss", 1) }),
+    row("host-a", "dana-kid", { lineage: treeLineage("dana-kid", "boss") }),
     row("host-a", "dana-steward"),
-    row("host-a", "adopted-kid", { lineage: { ...treeLineage("adopted-kid", "boss", "boss", 1), effective_parent: ref("dana-steward") } }),
-    row("host-a", "b-orphan", { lineage: treeLineage("b-orphan", "b-parent", "boss", 2, "host-b") }),
+    row("host-a", "adopted-kid", { lineage: { ...treeLineage("adopted-kid", "dana-steward"), opener: ref("boss"), parent_revision: 1 } }),
+    row("host-a", "b-orphan", { lineage: treeLineage("b-orphan", "b-parent", "host-b") }),
   ], true, NOW - 5_000);
   store.applyClosed("host-a", [
-    { ...closed("host-a", "kid", NOW - HOUR), lineage: treeLineage("kid", "boss", "boss", 1) },
+    { ...closed("host-a", "kid", NOW - HOUR), lineage: treeLineage("kid", "boss") },
   ], "L1:3");
   // host-b is unavailable; its closed row is still known within retention.
   store.applyClosed("host-b", [closed("host-b", "b-parent", NOW - 2 * HOUR)], "L1:4");
 }
 
-test("lineage.v1: the view carries role, lineage, and work, the root filter, and tree annotations", async () => {
+test("lineage.v2: the view carries role, lineage, and work, the root filter, and tree annotations", async () => {
   const f = await fixture({ seed: seedTree, ownerSessions: TREE_SESSIONS });
   try {
     const view = (await uiBoard(f.base)).body.data.board as View & { extensions: string[] };
-    assert.deepEqual(view.extensions, ["lineage.v1", "work.v1"]);
+    assert.deepEqual(view.extensions, ["lineage.v2", "work.v1"]);
     const byId = new Map(view.records.map((record) => [record.session_id, record as any]));
     for (const record of view.records) {
       for (const key of ["role", "lineage", "work"]) assert.ok(key in record, `${record.session_id} has ${key}`);
@@ -356,7 +356,7 @@ test("lineage.v1: the view carries role, lineage, and work, the root filter, and
     assert.equal(byId.get("boss").role, "coordinator");
     assert.equal(byId.get("boss2").role, "coordinator", "two coordinators at once");
     assert.equal(byId.get("solo").role, null);
-    assert.equal(byId.get("solo").lineage.depth, 0);
+    assert.equal(byId.get("solo").lineage.parent, null);
     // orphaned: a closed or missing effective parent on an available machine.
     assert.equal(byId.get("grand").orphaned, true, "its parent kid is closed");
     assert.equal(byId.get("grand2").orphaned, true);
@@ -366,25 +366,25 @@ test("lineage.v1: the view carries role, lineage, and work, the root filter, and
     assert.equal(byId.has("dana-kid"), false);
     assert.equal(byId.get("solo-kid").orphaned, false);
     assert.equal(byId.get("remote-kid").orphaned, false, "a parent on an unavailable machine is not judged missing");
-    assert.equal(byId.get("boss").orphaned, false, "a root has no effective parent");
+    assert.equal(byId.get("boss").orphaned, false, "a root has no parent");
     assert.equal("orphaned" in byId.get("legacy"), false, "a record without lineage is not annotated");
     assert.equal("orphaned" in byId.get("kid"), false, "a closed record is not annotated");
-    // subtree: other non-closed records of each root's tree.
-    // grand, remote-kid, gone-kid, adopted-kid, b-orphan; grand2, old-grand.
-    // dana's child in the same tree is not counted for tess.
-    assert.deepEqual(byId.get("boss").subtree, { live: 5, stopped: 2 });
+    // subtree: other non-closed records whose parent chain reaches each root.
+    // grand (live); grand2, old-grand (stopped). The chains of remote-kid,
+    // gone-kid, adopted-kid and b-orphan end at a parent outside the view or
+    // at another session, and dana's child is not counted for tess.
+    assert.deepEqual(byId.get("boss").subtree, { live: 1, stopped: 2 });
     assert.deepEqual(byId.get("boss2").subtree, { live: 0, stopped: 0 });
     assert.deepEqual(byId.get("solo").subtree, { live: 1, stopped: 0 });
     for (const id of ["grand", "solo-kid", "legacy", "kid"]) assert.equal("subtree" in byId.get(id), false, id);
 
     const tree = (await uiBoard(f.base, "?root=boss")).body.data.board as View;
     assert.deepEqual(keys(tree).sort(), [
-      "host-a/adopted-kid", "host-a/b-orphan", "host-a/boss", "host-a/gone-kid", "host-a/grand", "host-a/grand2",
-      "host-a/kid", "host-a/old-grand", "host-a/remote-kid",
-    ], "the root filter keeps the root and every record naming it, closed ones too");
+      "host-a/boss", "host-a/grand", "host-a/grand2", "host-a/kid", "host-a/old-grand",
+    ], "the root filter keeps the root and every record whose parent chain reaches it, closed ones too");
     // A shorter window narrows the stopped subtree count but not the orphan judgement.
     const recent = new Map(((await uiBoard(f.base, "?since=1d")).body.data.board as View).records.map((record) => [record.session_id, record as any]));
-    assert.deepEqual(recent.get("boss").subtree, { live: 5, stopped: 1 });
+    assert.deepEqual(recent.get("boss").subtree, { live: 1, stopped: 1 });
     const narrow = new Map(((await uiBoard(f.base, "?since=1h")).body.data.board as View).records.map((record) => [record.session_id, record as any]));
     assert.equal(narrow.get("b-orphan").orphaned, true, "a parent closed before the window is still judged within retention");
     const relay = await relayBoard(f.base, "root=solo");
@@ -392,6 +392,54 @@ test("lineage.v1: the view carries role, lineage, and work, the root filter, and
     assert.deepEqual(keys(relay.body).sort(), ["host-a/solo", "host-a/solo-kid"]);
     const invalid = await uiBoard(f.base, "?root=");
     assert.equal(invalid.status, 400);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("lineage.v2: a parent with the same id and another created_at is not the parent", async () => {
+  const f = await fixture({
+    seed: (store) => store.applySnapshot("host-a", [
+      row("host-a", "boss", { lineage: treeLineage("boss", null) }),
+      row("host-a", "kid", { lineage: treeLineage("kid", "boss") }),
+      row("host-a", "resumed-kid", { lineage: treeLineage("resumed-kid", "boss", "host-a", "2031-06-01T00:00:00Z") }),
+    ], true, NOW - 5_000),
+    ownerSessions: [["host-a", "boss"], ["host-a", "kid"], ["host-a", "resumed-kid"]],
+  });
+  try {
+    const view = (await uiBoard(f.base)).body.data.board as View;
+    const byId = new Map(view.records.map((record) => [record.session_id, record as any]));
+    assert.deepEqual(keys((await uiBoard(f.base, "?root=boss")).body.data.board as View).sort(), ["host-a/boss", "host-a/kid"]);
+    assert.deepEqual(byId.get("boss").subtree, { live: 1, stopped: 0 });
+    assert.equal(byId.get("kid").orphaned, false);
+    assert.equal(byId.get("resumed-kid").orphaned, true, "the id is present, but not as that creation: the parent is missing");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("lineage.v2: re-parenting moves the subtree and the root filter follows the parent", async () => {
+  const f = await fixture({
+    seed: (store) => {
+      store.applySnapshot("host-a", [
+        row("host-a", "boss", { lineage: treeLineage("boss", null) }),
+        row("host-a", "boss2", { lineage: treeLineage("boss2", null) }),
+        row("host-a", "kid", { lineage: treeLineage("kid", "boss") }),
+        row("host-a", "grand", { lineage: treeLineage("grand", "kid") }),
+      ], true, NOW - 5_000);
+      // Only the re-parented session is reported again; its child is not ingested again.
+      store.applySnapshot("host-a", [
+        row("host-a", "kid", { lineage: { ...treeLineage("kid", "boss2"), opener: ref("boss"), parent_revision: 1 } }),
+      ], false, NOW - 4_000);
+    },
+    ownerSessions: [["host-a", "boss"], ["host-a", "boss2"], ["host-a", "kid"], ["host-a", "grand"]],
+  });
+  try {
+    assert.deepEqual(keys((await uiBoard(f.base, "?root=boss")).body.data.board as View).sort(), ["host-a/boss"]);
+    assert.deepEqual(keys((await uiBoard(f.base, "?root=boss2")).body.data.board as View).sort(), ["host-a/boss2", "host-a/grand", "host-a/kid"]);
+    const byId = new Map(((await uiBoard(f.base)).body.data.board as View).records.map((record) => [record.session_id, record as any]));
+    assert.deepEqual(byId.get("boss2").subtree, { live: 2, stopped: 0 });
+    assert.deepEqual(byId.get("boss").subtree, { live: 0, stopped: 0 });
   } finally {
     await f.cleanup();
   }
@@ -790,7 +838,7 @@ test("console and relay board root filtering do equal scope work for hidden and 
         try {
           const machine = "host-a";
           const descendants = Array.from({ length: size }, (_, i) => row(machine, `child-${i}`, {
-            lineage: treeLineage(`child-${i}`, "hidden-root", "hidden-root", 1),
+            lineage: treeLineage(`child-${i}`, "hidden-root"),
           }));
           store.applySnapshot(machine, [row(machine, "hidden-root"), ...descendants], true, NOW);
           const config = makeEdgeConfig({ multiUser: true, machines: [{ name: machine, url: "http://127.0.0.1:9", token: "machine-token" }],
@@ -847,7 +895,7 @@ test("root candidate scope preserves owner, cross-owner viewer, and restricted r
   try {
     const machine = "host-a";
     const ids = ["own", "selected", "unselected"];
-    store.applySnapshot(machine, ids.map(id => row(machine, id, { lineage: treeLineage(id, "root", "root", 1) })), true, NOW);
+    store.applySnapshot(machine, ids.map(id => row(machine, id, { lineage: treeLineage(id, "root") })), true, NOW);
     for (const id of ids) access.claimSession({ principalId: id === "own" ? "reader" : "owner", machine, sessionId: id, incarnation: `${id}-inc` });
     access.beginServiceStart({ relayMachine: machine, serviceId: "fixture-service", operationId: "op-selected", sessionId: "selected", machine, agent: "codex", fingerprint: "fixture" });
     assert.equal(access.confirmServiceStart(machine, "fixture-service", "op-selected", machine, "selected", "owner", "selected-inc"), true);
@@ -881,7 +929,7 @@ test("service board root filtering does equal grant work for inaccessible and un
         const machine = "host-a";
         const descendants = Array.from({ length: size }, (_, index) => {
           const id = `child-${index}`;
-          return row(machine, id, { lineage: treeLineage(id, "hidden-root", "hidden-root", 1) });
+          return row(machine, id, { lineage: treeLineage(id, "hidden-root") });
         });
         store.applySnapshot(machine, [row(machine, "hidden-root"), ...descendants], true, NOW);
         const grantedIds = new Set(descendants.map(record => record.session_id));
@@ -910,8 +958,8 @@ test("service board root filtering does equal grant work for inaccessible and un
 
 test("service board redacts lineage references outside the grant", async () => {
   const seed = (store: BoardStore) => store.applySnapshot("host-a", [
-    row("host-a", "a-live", { lineage: { ...treeLineage("a-live", "a-newer", "a-newer", 1), effective_parent: ref("b-live", "host-b") } }),
-    row("host-a", "a-newer", { lineage: { ...treeLineage("a-newer", "unowned", "unowned", 1), effective_parent: ref("unowned") } }),
+    row("host-a", "a-live", { lineage: treeLineage("a-live", "a-newer") }),
+    row("host-a", "a-newer", { lineage: { ...treeLineage("a-newer", "unowned"), opener: ref("b-live", "host-b") } }),
     row("host-a", "unowned"),
   ], true, NOW - 1000);
   for (const scope of [{ serviceMachines: ["host-a"] }, { serviceOwners: ["tess"] }]) {
@@ -922,12 +970,10 @@ test("service board redacts lineage references outside the grant", async () => {
     const records = new Map(body.records.map(record => [record.session_id, record]));
     const allowed = records.get("a-live")!.lineage!;
     assert.deepEqual(allowed.parent, ref("a-newer"));
-    assert.deepEqual(allowed.root, ref("a-newer"));
-    assert.equal(allowed.effective_parent, null);
+    assert.equal(allowed.opener?.session_id, "a-newer");
     const hidden = records.get("a-newer")!.lineage!;
     assert.equal(hidden.parent, null);
-    assert.equal(hidden.effective_parent, null);
-    assert.equal(hidden.root, null);
+    assert.equal(hidden.opener, null, "an opener outside the grant is redacted");
     assert.equal(records.has("unowned"), false);
     const filtered = async (root: string) => {
       const result = await fetch(`${f.base}/api/coordination/board/service/v1?source_service_id=reader&source_service_generation=1&root=${root}`, { headers: { authorization: "Bearer host-a-relay-token" } });
@@ -952,9 +998,9 @@ test("service board root filtering distinguishes identical session IDs by machin
     store.applySnapshot("host-a", [row("host-a", "b-live")], true, NOW);
     store.applySnapshot("host-b", [
       row("host-b", "b-live"),
-      row("host-b", "visible-child", { lineage: treeLineage("visible-child", "b-live", "b-live", 1) }),
+      row("host-b", "visible-child", { lineage: treeLineage("visible-child", "b-live") }),
       row("host-b", "hidden-root-child", {
-        lineage: { ...treeLineage("hidden-root-child", "b-live", "b-live", 1, "host-b"), root: ref("b-live", "host-b") },
+        lineage: treeLineage("hidden-root-child", "b-live", "host-b"),
       }),
     ], true, NOW);
   };
