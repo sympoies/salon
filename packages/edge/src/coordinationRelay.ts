@@ -1,4 +1,4 @@
-import { accountConflict, projectAccount, translateAccount } from "./createAccount.ts";
+import { accountConflict, projectAccount, refusedAccount, translateAccount, type SessionAccountCheck } from "./createAccount.ts";
 import { normalizeAccountNickname } from "@agent-console/shared/api";
 import {normalizeSessionRole} from "@agent-console/shared/lineage";
 import { createHash, randomUUID } from "node:crypto";
@@ -828,7 +828,7 @@ function confirmedAttested(value: unknown, id: string): Record<string, unknown> 
 }
 async function attestedCreate(config: EdgeConfig, store: AccessStore, source: MachineConfig, relay: CoordinationRelayConfig,
   request: Record<string, unknown>, req: IncomingMessage, res: ServerResponse, disabledMachines: (principal: PrincipalConfig) => ReadonlySet<string>,
-  project: ((body: unknown) => Record<string, unknown> | null) | undefined): Promise<void> {
+  project: ((body: unknown) => Record<string, unknown> | null) | undefined, checkSessionAccount?: SessionAccountCheck): Promise<void> {
   if (!config.attestedCreateEnabled) return attestedUnavailable();
   if (ATTESTED_HEADERS.some(name => req.headers[name] !== undefined)) return fail(400, "identity_session_binding_untrusted", "caller attestation is untrusted");
   const session = object(request.session);
@@ -861,6 +861,8 @@ async function attestedCreate(config: EdgeConfig, store: AccessStore, source: Ma
   if (typeof op !== "string" || !UUID_V7.test(op) || req.rawHeaders.filter((_, index) => index % 2 === 0 && req.rawHeaders[index]!.toLowerCase() === "x-agent-session-operation-id").length !== 1) return attestedInvalid();
   const timestamp = parseInt(op.replaceAll("-", "").slice(0, 12), 16);
   const fresh = timestamp <= Date.now() + 60_000 && timestamp >= Date.now() - 7 * 86400_000;
+  const refusal = await refusedAccount(checkSessionAccount, machine, body);
+  if (refusal !== undefined) return fail(409, "account-refused", refusal);
   await translateAccount(machine, body);
   body.id = session.id;
   const wire = JSON.stringify(body);
@@ -941,7 +943,7 @@ async function attestedCreate(config: EdgeConfig, store: AccessStore, source: Ma
 }
 
 export function isCoordinationRoute(path: string): boolean { return path.startsWith("/api/coordination/"); }
-export async function handleCoordinationRelay(config: EdgeConfig, store: AccessStore | null, req: IncomingMessage, res: ServerResponse, url: URL, board: BoardService | null = null, createSession: OwnedSessionCreator | null = null, disabledMachines: (principal: PrincipalConfig) => ReadonlySet<string> = () => new Set(), decorateBoard: (principal: PrincipalConfig, view: import("./board/query.ts").BoardView) => import("./board/query.ts").BoardView = (_principal, view) => view, projectCreate?: (body: unknown) => Record<string, unknown> | null, outbox: OutboxStore | null = null, sweepHolds?: (machine: string, sessionId: string) => void): Promise<void> {
+export async function handleCoordinationRelay(config: EdgeConfig, store: AccessStore | null, req: IncomingMessage, res: ServerResponse, url: URL, board: BoardService | null = null, createSession: OwnedSessionCreator | null = null, disabledMachines: (principal: PrincipalConfig) => ReadonlySet<string> = () => new Set(), decorateBoard: (principal: PrincipalConfig, view: import("./board/query.ts").BoardView) => import("./board/query.ts").BoardView = (_principal, view) => view, projectCreate?: (body: unknown) => Record<string, unknown> | null, outbox: OutboxStore | null = null, sweepHolds?: (machine: string, sessionId: string) => void, checkSessionAccount?: SessionAccountCheck): Promise<void> {
   try {
     const successionStop = { config, store, outbox, disabledMachines, sweepHolds };
     // The grant routes authenticate their own service credential, never a relay or machine one.
@@ -1157,7 +1159,7 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
         if (suspicious || (Object.hasOwn(request, "attest_role") && (typeof request.attest_role !== "boolean" || !uniqueKeys(text)))) return attestedInvalid();
         if (request.attest_role === true) {
           try { new TextDecoder("utf-8", { fatal: true }).decode(raw); } catch { return attestedInvalid(); }
-          return await attestedCreate(config, store, source, relay, request, req, res, disabledMachines, projectCreate);
+          return await attestedCreate(config, store, source, relay, request, req, res, disabledMachines, projectCreate, checkSessionAccount);
         }
         if (request.attest_role === false) delete request.attest_role;
       }

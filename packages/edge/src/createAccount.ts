@@ -1,5 +1,6 @@
 import { ACCOUNT_PROVIDERS, isAccountProvider, normalizeAccountNickname } from "@agent-console/shared/api";
 import type { MachineConfig } from "./config.ts";
+import type { SessionAccountRequest } from "./extensions.ts";
 import { aggregateSessions } from "./upstream.ts";
 
 export function accountConflict(body: Record<string, unknown>): boolean {
@@ -27,4 +28,18 @@ export async function translateAccount(machine: MachineConfig, body: Record<stri
     body.account = body[key];
     delete body[key];
   }
+}
+
+export type SessionAccountCheck = (request: SessionAccountRequest) => Promise<string | undefined>;
+
+/** The extension refusal for the account a projected create body selects; `undefined` when none is selected or allowed. */
+export async function refusedAccount(check: SessionAccountCheck | undefined, machine: MachineConfig, body: Record<string, unknown>): Promise<string | undefined> {
+  const provider = body.agent;
+  if (!check || !isAccountProvider(provider)) return undefined;
+  const account = body[`${provider}_account`];
+  return typeof account === "string" ? check({ machine: machine.name, provider, account }) : undefined;
+}
+
+export function accountRefusal(reason: string) {
+  return { ok: false, error: { code: "account-refused", message: reason } };
 }

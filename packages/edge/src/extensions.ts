@@ -7,7 +7,7 @@
 import type { BoardView } from "./board/query.ts";
 import type { PromptReceipt } from "@agent-console/shared/prompt-receipt";
 import type { SharedOutboxState } from "@agent-console/shared/shared-outbox";
-import type { UsageProvider, ProviderUsage } from "@agent-console/shared/api";
+import type { AccountProvider, UsageProvider, ProviderUsage } from "@agent-console/shared/api";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { AGENT_CONSOLE_PERMISSIONS } from "@agent-console/shared/api";
 import { matchApiRoute } from "./apiRoutes.ts";
@@ -191,6 +191,12 @@ export interface EdgeDecorationContext {
   ownerOf(machine: string, sessionId: string): string | undefined;
 }
 
+export interface SessionAccountRequest {
+  readonly machine: string;
+  readonly provider: AccountProvider;
+  readonly account: string;
+}
+
 export interface EdgeExtension {
   readonly id: string;
   /** Repository roots from before explicit coordinator roles; display migration only. */
@@ -206,6 +212,13 @@ export interface EdgeExtension {
   readonly permissions?: readonly string[];
   /** Declared permissions the distribution exposes in authenticated client identity. */
   readonly clientPermissions?: readonly string[];
+  /**
+   * Refuse the provider account a session create selected. Core calls it after the
+   * request is projected and before any daemon call; a returned string refuses the
+   * create with that reason (a bounded message the extension owns), `undefined`
+   * allows it. A throw or rejection refuses without exposing its text.
+   */
+  checkSessionAccount?(request: SessionAccountRequest): string | undefined | Promise<string | undefined>;
   readonly routes?: readonly EdgeRoute[];
   /** Flags the session list's `capabilities` gains for this principal; a core flag of the same name wins. */
   sessionCapabilities?(ctx: EdgeCapabilityContext): Readonly<Record<string, unknown>> | undefined;
@@ -241,6 +254,8 @@ export interface EdgeExtensionRegistry {
   match(path: string, method: string): EdgeRouteMatch | null;
   /** The extensions' session list capabilities, in registration order; an earlier one keeps its key. */
   sessionCapabilities(ctx: EdgeCapabilityContext): Readonly<Record<string, unknown>>;
+  /** The first extension refusal for a create's selected account, or `undefined` when none refuses. */
+  checkSessionAccount(request: SessionAccountRequest): Promise<string | undefined>;
 }
 
 const EXTENSION_ID = /^[a-z][a-z0-9-]*$/;
@@ -317,6 +332,16 @@ export function createEdgeExtensionRegistry(extensions: readonly EdgeExtension[]
         pathMatch ??= params;
       }
       return pathMatch ? { methodAllowed: false, params: pathMatch } : null;
+    },
+    async checkSessionAccount(request: SessionAccountRequest): Promise<string | undefined> {
+      for (const extension of extensions) {
+        if (!extension.checkSessionAccount) continue;
+        try {
+          const refusal = await extension.checkSessionAccount(request);
+          if (refusal !== undefined) return refusal.slice(0, 200);
+        } catch { return "account check unavailable"; }
+      }
+      return undefined;
     },
     sessionCapabilities(ctx: EdgeCapabilityContext): Readonly<Record<string, unknown>> {
       const capabilities: Record<string, unknown> = {};

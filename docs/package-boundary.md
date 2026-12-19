@@ -106,6 +106,19 @@ usage reader's providers before the read starts.
 - Readers that reject the provider filter with `invalid-query` are retried without it.
 - Subsequent reads use the unfiltered request for that reader.
 
+### Session account check
+
+An edge extension may implement `checkSessionAccount({ machine, provider, account })`.
+Core calls it when a session create (browser, coordination relay or attested create)
+selects a provider account, after the request is projected and before any daemon call.
+
+- Return `undefined` to allow the account.
+- Return a short reason to refuse it. The edge answers `409` with error code
+  `account-refused` and that reason, and the daemon is not called.
+- A throw or rejection refuses with a generic reason and does not expose its text.
+- The first refusal across extensions wins.
+- A create that selects no account, or an edge without the hook, is unchanged.
+
 ### Extension outbox
 
 An authenticated edge route can enqueue input in Salon's durable outbox through
