@@ -6,6 +6,18 @@ Changes in each Salon core SDK release, newest first.
 - To build or consume the packages, see [package consumption](package-consumption.md).
 - Entries are historical records. They describe each release as shipped.
 
+## SDK 0.1.159
+
+Changes in SDK 0.1.159 let an edge distribution refuse a session account at
+create and let a host reveal an account identity on Usage cards.
+
+- An edge extension may implement `checkSessionAccount`. A create that selects
+  a provider account is refused with `409 account-refused` and the extension's
+  reason before any daemon call, and a throwing check refuses without exposing
+  its text (pull #1231).
+- The new `@agent-console/ui/account-identities` export lets a host supply the
+  identity a Usage card reveals when the account name is opened (pull #1233).
+
 ## SDK 0.1.158
 
 Changes in SDK 0.1.158 explain a host session limit when a new session is refused.
