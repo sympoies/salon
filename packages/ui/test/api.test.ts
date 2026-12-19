@@ -3660,6 +3660,15 @@ test("createSession explains a host session limit as a definite, retryable refus
   const withoutProof = await createSession("fixture", { agent: "codex" });
   assert.equal(withoutProof.error, "Host session limit reached. Nothing was created. Close a session and try again.");
   assert.equal(withoutProof.outcomeUnknown, undefined);
+
+  for (const [max, active] of [[-1, -5], [1.5, 0.2], [1e21, 1e21], [0, 0], [2, 1], ["2", "2"]]) {
+    setFetchMock(async () => jsonResponse({ ok: false, error: {
+      code: "session-capacity-exceeded", message: "Host session limit reached.",
+      details: { max_active_sessions: max, active_sessions: active },
+    } }, { status: 409 }));
+    const invalid = await createSession("fixture", { agent: "codex" });
+    assert.equal(invalid.error, "Host session limit reached. Nothing was created. Close a session and try again.");
+  }
 });
 
 test("createSession keeps other create error messages unchanged", async () => {

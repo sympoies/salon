@@ -1123,8 +1123,11 @@ const DETERMINATE_CREATE_FAILURE_CODES = new Set([
 // daemon refuses before it creates anything, so the refusal is always definite.
 function sessionLimitMessage(details: unknown): string {
   const proof = details as { max_active_sessions?: unknown; active_sessions?: unknown } | null | undefined;
-  const counts = typeof proof?.max_active_sessions === "number" && typeof proof.active_sessions === "number"
-    ? ` ${proof.active_sessions} of ${proof.max_active_sessions} sessions running.`
+  const max = proof?.max_active_sessions;
+  const active = proof?.active_sessions;
+  const counts = Number.isSafeInteger(max) && Number.isSafeInteger(active)
+    && (max as number) >= 1 && (active as number) >= (max as number)
+    ? ` ${active} of ${max} sessions running.`
     : "";
   return `Host session limit reached.${counts} Nothing was created. Close a session and try again.`;
 }
