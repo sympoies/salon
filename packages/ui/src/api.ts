@@ -1119,6 +1119,16 @@ const DETERMINATE_CREATE_FAILURE_CODES = new Set([
   "agent-profile-context-mismatch",
 ]);
 
+// The edge forwards the counts only with a complete safe-to-retry proof, and the
+// daemon refuses before it creates anything, so the refusal is always definite.
+function sessionLimitMessage(details: unknown): string {
+  const proof = details as { max_active_sessions?: unknown; active_sessions?: unknown } | null | undefined;
+  const counts = typeof proof?.max_active_sessions === "number" && typeof proof.active_sessions === "number"
+    ? ` ${proof.active_sessions} of ${proof.max_active_sessions} sessions running.`
+    : "";
+  return `Host session limit reached.${counts} Nothing was created. Close a session and try again.`;
+}
+
 export async function createSession(
   machine: string,
   body: CreateBody,
@@ -1145,11 +1155,15 @@ export async function createSession(
     const refusalMessage = definiteRefusal && details?.reason === "startup-prompt-required"
       ? `${refusal} Complete the provider's sign-in or first-run setup on the selected machine, then try again.`
       : refusal;
+    const capacityMessage = errorCode === "session-capacity-exceeded"
+      ? sessionLimitMessage((r.body as { error?: { details?: unknown } } | undefined)?.error?.details)
+      : undefined;
     const failure = {
       ...result,
       ...(errorCode ? { errorCode } : {}),
       ...identity,
       ...(refusalMessage ? { error: refusalMessage, runtimeRefusal: refusalMessage } : {}),
+      ...(capacityMessage ? { error: capacityMessage } : {}),
     };
     return r.status >= 500 && !definiteRefusal && !DETERMINATE_CREATE_FAILURE_CODES.has(errorCode ?? "")
       ? { ...failure, outcomeUnknown: true }
