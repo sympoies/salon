@@ -120,7 +120,8 @@ account switch of a running session, and a cross-machine resume move.
 - The first refusal across extensions wins.
 - An account switch takes the provider from the existing session. When an extension
   implements the hook and the session cannot be read, the switch is refused.
-- A resume move refuses with `409 resume-account-mismatch` and creates nothing.
+- A resume move refuses with `409 resume-account-mismatch` and creates nothing. The check runs
+  before the first start only, so an exact retry still returns its stored outcome.
 - A create that selects no account, or an edge without the hook, is unchanged.
 
 ### Extension outbox

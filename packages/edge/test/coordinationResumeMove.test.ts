@@ -515,15 +515,23 @@ test("resume-move rejects an agy provider", async () => {
   assert.equal(parseResumeMoveRequest(bytes), null);
 });
 
-test("a move whose account the check refuses is refused before the destination is contacted", async t => {
+test("a move whose account the check refuses never starts, and an exact retry still returns the stored outcome", async t => {
   const seen: unknown[] = [];
-  const f = await fixture(t, true, [{ id: "account-policy", checkSessionAccount: input => { seen.push(input); return "account is not registered"; } }]);
+  let refuse = true;
+  const f = await fixture(t, true, [{ id: "account-policy", checkSessionAccount: input => { seen.push(input); return refuse ? "account is not registered" : undefined; } }]);
   const refused = await f.post(request, "fixture-relay", {}, true);
   assert.equal(refused.status, 409);
   assert.equal(refused.body.error.code, "resume-account-mismatch");
   assert.equal(refused.body.error.details.session_created, false);
-  assert.deepEqual(f.target.seen, [], "no discovery, read or start reached the destination");
+  assert.equal(posts(f.target), 0, "no start reached the destination");
   assert.deepEqual(seen, [{ machine: "target", provider: "codex", account: "example" }]);
+  // A later allowed start creates, and the lost-reply retry replays the stored outcome even when the policy now refuses.
+  refuse = false;
+  assert.deepEqual(await f.post(request, "fixture-relay", {}, true), created);
+  assert.equal(posts(f.target), 1);
+  refuse = true;
+  assert.deepEqual(await f.post(request, "fixture-relay", {}, true), created);
+  assert.equal(posts(f.target), 1, "the retry did not start again");
   const plain = await fixture(t);
   assert.deepEqual(await plain.post(request, "fixture-relay", {}, true), created);
 });

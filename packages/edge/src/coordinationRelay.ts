@@ -747,11 +747,6 @@ async function handleResumeMoveStart(config: EdgeConfig, store: AccessStore | nu
   if (!principal) return send(moveRefusal(403, "resume-move-unavailable"));
   const machine = config.machines.find(machine => machine.name === request.machine && principal.machines.includes(machine.name));
   if (!machine) return send(moveRefusal(403, "resume-move-unavailable", move_id));
-  // The destination starts a session with this account, so an extension may refuse it first (account policy).
-  if (checkSessionAccount && isAccountProvider(request.session.agent)
-    && await checkSessionAccount({ machine: machine.name, provider: request.session.agent, account: request.session.account }) !== undefined) {
-    return send(moveRefusal(409, "resume-account-mismatch", move_id));
-  }
 
   // Without an intact receipt and destination evidence, unavailability
   // cannot establish that an earlier submission did not create a session.
@@ -786,6 +781,12 @@ async function handleResumeMoveStart(config: EdgeConfig, store: AccessStore | nu
     if ("refusal" in read) return send(read.refusal);
     const decision = startDecision(read.status, move_id);
     if ("refuse" in decision) return send(decision.refuse);
+    // The first start only: a retry reads its stored outcome above, which a later policy change must not overwrite.
+    // The destination starts a session with this account, so an extension may refuse it before the start is claimed.
+    if (checkSessionAccount && isAccountProvider(request.session.agent)
+      && await checkSessionAccount({ machine: machine.name, provider: request.session.agent, account: request.session.account }) !== undefined) {
+      return send(moveRefusal(409, "resume-account-mismatch", move_id));
+    }
     const admission = store.claimResumeMove(key, decision.forward);
     if (admission.kind === "repeat") {
       possibleDispatch = true;
