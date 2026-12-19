@@ -6,6 +6,17 @@ Changes in each Salon core SDK release, newest first.
 - To build or consume the packages, see [package consumption](package-consumption.md).
 - Entries are historical records. They describe each release as shipped.
 
+## SDK 0.1.158
+
+Changes in SDK 0.1.158 explain a host session limit when a new session is refused.
+
+- The edge returns a specific "Host session limit reached." message for a
+  `session-capacity-exceeded` create refusal instead of the generic failure
+  text (pull #1228).
+- The New session dialog says the host is at its session limit, shows
+  "N of M sessions running" when the capacity proof is valid, says nothing was
+  created, and tells the user to close a session and try again (pull #1228).
+
 ## SDK 0.1.157
 
 Changes in SDK 0.1.157 adjust the message-button default and add reusable UI
