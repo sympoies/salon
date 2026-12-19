@@ -6,6 +6,19 @@ Changes in each Salon core SDK release, newest first.
 - To build or consume the packages, see [package consumption](package-consumption.md).
 - Entries are historical records. They describe each release as shipped.
 
+## SDK 0.1.160
+
+Changes in SDK 0.1.160 run the session account check on an account switch and
+on a cross-machine resume move, as it already runs on create.
+
+- A switch of a running session asks `checkSessionAccount` with the session's
+  own provider and refuses before the daemon is called. When an extension
+  implements the hook and the session cannot be read, the switch is refused
+  (pull #1237).
+- A cross-machine resume move asks the hook after the stored-receipt lookup and
+  before the first start, so an exact retry still returns its stored outcome. A
+  refusal answers `409 resume-account-mismatch` and creates nothing (pull #1237).
+
 ## SDK 0.1.159
 
 Changes in SDK 0.1.159 let an edge distribution refuse a session account at
