@@ -1,5 +1,5 @@
 import { accountConflict, projectAccount, refusedAccount, translateAccount, type SessionAccountCheck } from "./createAccount.ts";
-import { normalizeAccountNickname } from "@agent-console/shared/api";
+import { isAccountProvider, normalizeAccountNickname } from "@agent-console/shared/api";
 import {normalizeSessionRole} from "@agent-console/shared/lineage";
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -728,7 +728,7 @@ async function handleResumeMoveCapability(config: EdgeConfig, store: AccessStore
     data: { machine: admitted.relay.machine, capability: "resume-move-start/v1" } });
 }
 
-async function handleResumeMoveStart(config: EdgeConfig, store: AccessStore | null, req: IncomingMessage, res: ServerResponse): Promise<void> {
+async function handleResumeMoveStart(config: EdgeConfig, store: AccessStore | null, req: IncomingMessage, res: ServerResponse, checkSessionAccount?: SessionAccountCheck): Promise<void> {
   const send = ({ status, body }: ResumeMoveReply) => sendJson(res, status, body);
   const admitted = resumeMoveRelay(config, store, req);
   if ("refusal" in admitted) return send(admitted.refusal);
@@ -781,6 +781,12 @@ async function handleResumeMoveStart(config: EdgeConfig, store: AccessStore | nu
     if ("refusal" in read) return send(read.refusal);
     const decision = startDecision(read.status, move_id);
     if ("refuse" in decision) return send(decision.refuse);
+    // The first start only: a retry reads its stored outcome above, which a later policy change must not overwrite.
+    // The destination starts a session with this account, so an extension may refuse it before the start is claimed.
+    if (checkSessionAccount && isAccountProvider(request.session.agent)
+      && await checkSessionAccount({ machine: machine.name, provider: request.session.agent, account: request.session.account }) !== undefined) {
+      return send(moveRefusal(409, "resume-account-mismatch", move_id));
+    }
     const admission = store.claimResumeMove(key, decision.forward);
     if (admission.kind === "repeat") {
       possibleDispatch = true;
@@ -949,7 +955,7 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
     // The grant routes authenticate their own service credential, never a relay or machine one.
     if (config.successionStopEnabled && isSuccessionStopGrantPath(url.pathname)) return await handleSuccessionStopGrant(successionStop, req, res, url);
     if (config.resumeMove && url.pathname === RESUME_MOVE_ROUTE) {
-      if (req.method === "POST") return await handleResumeMoveStart(config, store, req, res);
+      if (req.method === "POST") return await handleResumeMoveStart(config, store, req, res, checkSessionAccount);
       if (req.method === "GET") return await handleResumeMoveCapability(config, store, req, res, url);
     }
     const relay = relayForRequest(config, req);

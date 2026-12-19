@@ -29,7 +29,7 @@ const input = { source_session_id: "caller", source_incarnation: incarnation, ma
 const context = { initiator: "console-relay", role: "steward", attested_role: "steward" };
 
 type Mode = "normal" | "drop" | "wrong-id" | "wrong-role" | "wrong-context" | "strip-binding" | "rewrite-type" | "strip-all" | "unsupported" | "oversized" | "transient-after-create" | "transient-before-create" | "context-role" | "context-attested" | "redirect" | "capacity" | "internal-after-create" | "unavailable-after-create" | "existing-conflict" | "existing-drop";
-async function fixture(t: TestContext, enabled = true) {
+async function fixture(t: TestContext, enabled = true, extensions: readonly import("../src/extensions.ts").EdgeExtension[] = []) {
   const dir = mkdtempSync(join(tmpdir(), "attested-relay-"));
   const servers: Server[] = [];
   const sockets = new Set<Socket>();
@@ -191,9 +191,9 @@ async function fixture(t: TestContext, enabled = true) {
     machines: [{ name: "source", url: sourceUrl, token: "source-machine" }, { name: "target", url: targetUrl, token: "target-machine" }, { name: "alternative", url: alternativeUrl, token: "target-machine" }, { name: "forbidden", url: targetUrl, token: "target-machine" }, { name: "plain", url: plainUrl, token: "plain-machine" }],
     coordinationRelays: [{ machine: "source", token: "relay-token", ingress_token: "ingress-token" }],
   });
-  let edge = track(createEdgeServer(config));
+  let edge = track(createEdgeServer(config, { extensions }));
   let base = await listen(edge);
-  async function restart() { edge.closeAllConnections(); await within(new Promise<void>(resolve => edge.close(() => resolve())), "edge restart"); edge = track(createEdgeServer(config)); base = await listen(edge); }
+  async function restart() { edge.closeAllConnections(); await within(new Promise<void>(resolve => edge.close(() => resolve())), "edge restart"); edge = track(createEdgeServer(config, { extensions })); base = await listen(edge); }
   async function post(value: unknown = input, op = operation(), headers: Record<string, string> = {}) {
     const response = await fetch(`${base}/api/coordination/sessions/v1`, { method: "POST", signal: AbortSignal.timeout(10_000), headers: { authorization: "Bearer relay-token", "content-type": "application/json", "x-agent-session-operation-id": op, ...headers }, body: typeof value === "string" ? value : JSON.stringify(value) });
     return { status: response.status, body: await response.json() as any };
@@ -563,4 +563,14 @@ test("transient 4xx before creation retain the fence and retry only reads", asyn
     assert.equal(f.target.seen.length, 1, String(status));
     const store = new AccessStore(f.db); assert.equal(store.sessionGrant("target", sessionId), undefined, String(status)); store.close();
   }
+});
+
+test("an attested create the account check refuses never reaches the destination", async t => {
+  const seen: unknown[] = [];
+  const f = await fixture(t, true, [{ id: "account-policy", checkSessionAccount: request => { seen.push(request); return "account is not registered"; } }]);
+  const refused = await f.post({ ...input, session: { ...input.session, account: "example" } });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.error.code, "account-refused");
+  assert.equal(f.target.seen.length, 0);
+  assert.deepEqual(seen, [{ machine: "target", provider: "codex", account: "example" }]);
 });

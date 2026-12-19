@@ -109,14 +109,19 @@ usage reader's providers before the read starts.
 ### Session account check
 
 An edge extension may implement `checkSessionAccount({ machine, provider, account })`.
-Core calls it when a session create (browser, coordination relay or attested create)
-selects a provider account, after the request is projected and before any daemon call.
+Core calls it wherever a request binds a provider account to a session, before any
+daemon call: a session create (browser, coordination relay or attested create), an
+account switch of a running session, and a cross-machine resume move.
 
 - Return `undefined` to allow the account.
 - Return a short reason to refuse it. The edge answers `409` with error code
   `account-refused` and that reason, and the daemon is not called.
 - A throw or rejection refuses with a generic reason and does not expose its text.
 - The first refusal across extensions wins.
+- An account switch takes the provider from the existing session. When an extension
+  implements the hook and the session cannot be read, the switch is refused.
+- A resume move refuses with `409 resume-account-mismatch` and creates nothing. The check runs
+  before the first start only, so an exact retry still returns its stored outcome.
 - A create that selects no account, or an edge without the hook, is unchanged.
 
 ### Extension outbox

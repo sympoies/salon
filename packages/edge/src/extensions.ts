@@ -256,6 +256,8 @@ export interface EdgeExtensionRegistry {
   sessionCapabilities(ctx: EdgeCapabilityContext): Readonly<Record<string, unknown>>;
   /** The first extension refusal for a create's selected account, or `undefined` when none refuses. */
   checkSessionAccount(request: SessionAccountRequest): Promise<string | undefined>;
+  /** Whether any extension implements `checkSessionAccount`. */
+  readonly checksSessionAccount: boolean;
 }
 
 const EXTENSION_ID = /^[a-z][a-z0-9-]*$/;
@@ -333,6 +335,7 @@ export function createEdgeExtensionRegistry(extensions: readonly EdgeExtension[]
       }
       return pathMatch ? { methodAllowed: false, params: pathMatch } : null;
     },
+    checksSessionAccount: extensions.some(extension => extension.checkSessionAccount !== undefined),
     async checkSessionAccount(request: SessionAccountRequest): Promise<string | undefined> {
       for (const extension of extensions) {
         if (!extension.checkSessionAccount) continue;
