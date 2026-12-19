@@ -45,6 +45,7 @@ import { useShortcutClose } from "./useShortcutClose.ts";
 import { HostReaderUnavailable, useReachablePoll } from "./reachable.ts";
 import { useSharedClock } from "./useSharedClock.ts";
 import { useAccountDefaults } from "./accountDefaults.tsx";
+import { useAccountIdentity } from "./accountIdentities.tsx";
 import {
   USAGE_PROVIDERS,
   isUsageProvider,
@@ -630,6 +631,9 @@ export function ProviderCard({
   const presentation = providerUsagePresentation(p, now);
   const account = usageAccountName(p);
   const alias = usageAccountAlias(p);
+  // A host-revealed identity wins; otherwise the entry's own distinct account label is the identity.
+  const identity = useAccountIdentity(p.provider, alias)
+    ?? (alias && account && alias !== account ? account : null);
   const { open, popoverId, rootRef, triggerRef, popoverRef, onClick } = usePreviewPinnedPopover();
   // Hosts are shown only as a fault: a per-host read with no account could not
   // name its login. Which hosts run a named account is not shown on the card;
@@ -678,7 +682,7 @@ export function ProviderCard({
         <div className="usage-provider-id">
           <AgentBadge agent={p.provider} />
           <h2 className="usage-provider-title">{providerDisplayName(p)}</h2>
-          {alias && account && alias !== account ? (
+          {alias && identity ? (
             <span className="usage-provider-account-disclosure" ref={rootRef}>
               <button type="button" className="usage-provider-account usage-provider-account-trigger"
                 ref={triggerRef} aria-label={`${alias} account details`} aria-haspopup="dialog"
@@ -688,7 +692,7 @@ export function ProviderCard({
               {open ? (
                 <span className="account-usage-popover usage-provider-account-detail"
                   ref={popoverRef} id={popoverId} role="dialog" aria-label={`${alias} account identity`} tabIndex={-1}>
-                  {account}
+                  {identity}
                 </span>
               ) : null}
             </span>

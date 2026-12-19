@@ -85,6 +85,11 @@
       "types": "./dist-package/src/coordinatorTree.d.ts",
       "default": "./dist-package/src/coordinatorTree.js"
     },
+    "./account-identities": {
+      "source": "./src/accountIdentities.tsx",
+      "types": "./dist-package/src/accountIdentities.d.ts",
+      "default": "./dist-package/src/accountIdentities.js"
+    },
     "./account-defaults": {
       "source": "./src/accountDefaults.tsx",
       "types": "./dist-package/src/accountDefaults.d.ts",

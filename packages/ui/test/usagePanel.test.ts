@@ -561,6 +561,24 @@ test("ProviderCard discloses the identity only after opening the account alias",
   assert.doesNotMatch(noProfile, /account details/);
 });
 
+test("ProviderCard reveals a host-supplied identity by provider and name, and only for that account", async () => {
+  const ProviderCard = await loadProviderCard();
+  const { AccountIdentitiesProvider } = await ssr.loadModule<{ AccountIdentitiesProvider: ComponentType<{ lookup: (provider: string, account: string) => string | null; children?: unknown }> }>("/src/accountIdentities.tsx");
+  const mounted = installDom();
+  cleanupStack.push(mounted.cleanup);
+  const lookup = (provider: string, account: string) => provider === "codex" && account === "sym" ? "sym-owner@example.com" : null;
+  const card = (account: string) => createElement(AccountIdentitiesProvider, { lookup },
+    createElement(ProviderCard, { provider: provider({ account, switch_key: account, windows: [win()] }), now: NOW }));
+  await act(async () => mounted.root.render(card("sym")));
+  assert.ok(!mounted.container.innerHTML.includes("sym-owner@example.com"), "the closed card omits the identity");
+  const trigger = mounted.container.querySelector<HTMLButtonElement>('button[aria-label="sym account details"]');
+  assert.ok(trigger);
+  await act(() => trigger.click());
+  assert.equal(mounted.container.querySelector('.usage-provider-account-detail[role="dialog"]')?.textContent, "sym-owner@example.com");
+  await act(async () => mounted.root.render(card("other")));
+  assert.doesNotMatch(mounted.container.innerHTML, /account details/);
+});
+
 test("ProviderCard surfaces updated_at freshness when present, omits it when null", async () => {
   const shown = await cardHtml({ updated_at: NOW / 1000 - 120, windows: [win()] });
   assert.match(shown, /class="usage-provider-updated">updated 2m ago/);
