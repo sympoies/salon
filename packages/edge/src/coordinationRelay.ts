@@ -1,5 +1,5 @@
 import { accountConflict, projectAccount, refusedAccount, translateAccount, type SessionAccountCheck } from "./createAccount.ts";
-import { normalizeAccountNickname } from "@agent-console/shared/api";
+import { isAccountProvider, normalizeAccountNickname } from "@agent-console/shared/api";
 import {normalizeSessionRole} from "@agent-console/shared/lineage";
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -728,7 +728,7 @@ async function handleResumeMoveCapability(config: EdgeConfig, store: AccessStore
     data: { machine: admitted.relay.machine, capability: "resume-move-start/v1" } });
 }
 
-async function handleResumeMoveStart(config: EdgeConfig, store: AccessStore | null, req: IncomingMessage, res: ServerResponse): Promise<void> {
+async function handleResumeMoveStart(config: EdgeConfig, store: AccessStore | null, req: IncomingMessage, res: ServerResponse, checkSessionAccount?: SessionAccountCheck): Promise<void> {
   const send = ({ status, body }: ResumeMoveReply) => sendJson(res, status, body);
   const admitted = resumeMoveRelay(config, store, req);
   if ("refusal" in admitted) return send(admitted.refusal);
@@ -747,6 +747,11 @@ async function handleResumeMoveStart(config: EdgeConfig, store: AccessStore | nu
   if (!principal) return send(moveRefusal(403, "resume-move-unavailable"));
   const machine = config.machines.find(machine => machine.name === request.machine && principal.machines.includes(machine.name));
   if (!machine) return send(moveRefusal(403, "resume-move-unavailable", move_id));
+  // The destination starts a session with this account, so an extension may refuse it first (account policy).
+  if (checkSessionAccount && isAccountProvider(request.session.agent)
+    && await checkSessionAccount({ machine: machine.name, provider: request.session.agent, account: request.session.account }) !== undefined) {
+    return send(moveRefusal(409, "resume-account-mismatch", move_id));
+  }
 
   // Without an intact receipt and destination evidence, unavailability
   // cannot establish that an earlier submission did not create a session.
@@ -949,7 +954,7 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
     // The grant routes authenticate their own service credential, never a relay or machine one.
     if (config.successionStopEnabled && isSuccessionStopGrantPath(url.pathname)) return await handleSuccessionStopGrant(successionStop, req, res, url);
     if (config.resumeMove && url.pathname === RESUME_MOVE_ROUTE) {
-      if (req.method === "POST") return await handleResumeMoveStart(config, store, req, res);
+      if (req.method === "POST") return await handleResumeMoveStart(config, store, req, res, checkSessionAccount);
       if (req.method === "GET") return await handleResumeMoveCapability(config, store, req, res, url);
     }
     const relay = relayForRequest(config, req);

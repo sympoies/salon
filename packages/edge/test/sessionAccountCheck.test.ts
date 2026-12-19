@@ -7,6 +7,7 @@ import { closeServers, listenOnLoopback, loginCookie, makeEdgeConfig } from "./s
 
 async function fixture(checks: Array<EdgeExtension["checkSessionAccount"]>) {
   const creates: Array<Record<string, unknown>> = [];
+  const switches: Array<Record<string, unknown>> = [];
   const daemon: Server = createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", chunk => chunks.push(chunk as Buffer));
@@ -20,6 +21,17 @@ async function fixture(checks: Array<EdgeExtension["checkSessionAccount"]>) {
           ...(typeof request.codex_account === "string" ? { codex_account: {
             schema_version: "agent-session.codex-account.v1", supported: true, state: "bound",
             selected_account: request.codex_account, revision: 1, applied_runtime_id: "launch-s1" } } : {}) } } }));
+        return;
+      }
+      if (req.method === "GET" && req.url === "/sessions") {
+        res.writeHead(200);
+        res.end(JSON.stringify({ ok: true, data: { sessions: [{ id: "s1", agent: "codex", session_incarnation: "launch-s1" }] } }));
+        return;
+      }
+      if (req.method === "PUT" && req.url === "/sessions/s1/account") {
+        switches.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+        res.writeHead(200);
+        res.end(JSON.stringify({ ok: true, data: { session: { id: "s1", agent: "codex", session_incarnation: "launch-s1" } } }));
         return;
       }
       res.writeHead(404);
@@ -37,7 +49,10 @@ async function fixture(checks: Array<EdgeExtension["checkSessionAccount"]>) {
   const create = (body: Record<string, unknown>) => fetch(`${base}/api/sessions/maple`, {
     method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify(body),
   });
-  return { create, creates, close: () => closeServers(edge, daemon) };
+  const switchAccount = (id: string, account: string) => fetch(`${base}/api/sessions/maple/${id}/account`, {
+    method: "PUT", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ account, expected_session_incarnation: "launch-s1" }),
+  });
+  return { create, creates, switches, switchAccount, close: () => closeServers(edge, daemon) };
 }
 
 test("a refused account never reaches the daemon and answers 409 with the reason", async () => {
@@ -73,4 +88,32 @@ test("an allowed account, no account, or no hook creates as before", async () =>
     assert.equal(calls.length, 1);
     assert.equal(f.creates.length, 2);
   } finally { f.close(); }
+});
+
+test("an account switch asks the check with the session's own provider and a refusal never reaches the daemon", async () => {
+  const seen: unknown[] = [];
+  const f = await fixture([async request => { seen.push(request); return request.account === "gone" ? "account is not registered" : undefined; }]);
+  try {
+    const refused = await f.switchAccount("s1", "gone");
+    assert.equal(refused.status, 409);
+    assert.equal((await refused.json() as { error: { code: string } }).error.code, "account-refused");
+    assert.equal(f.switches.length, 0);
+    await f.switchAccount("s1", "ok");
+    assert.equal(f.switches.length, 1);
+    assert.deepEqual(seen, [{ machine: "maple", provider: "codex", account: "gone" }, { machine: "maple", provider: "codex", account: "ok" }]);
+  } finally { f.close(); }
+});
+
+test("a switch of a session whose provider cannot be read is refused when a check exists, and unchecked without one", async () => {
+  const checked = await fixture([async () => undefined]);
+  try {
+    const refused = await checked.switchAccount("missing", "ok");
+    assert.equal(refused.status, 409);
+    assert.equal(checked.switches.length, 0);
+  } finally { checked.close(); }
+  const plain = await fixture([]);
+  try {
+    await plain.switchAccount("s1", "ok");
+    assert.equal(plain.switches.length, 1);
+  } finally { plain.close(); }
 });

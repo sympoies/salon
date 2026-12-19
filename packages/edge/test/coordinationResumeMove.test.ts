@@ -101,7 +101,7 @@ async function destination(machine: string, t: import("node:test").TestContext) 
   return { seen, state, origin, paths: () => seen.map(entry => `${entry.method} ${entry.path}`), reset: () => { seen.length = 0; } };
 }
 
-async function fixture(t: import("node:test").TestContext, resumeMove = true) {
+async function fixture(t: import("node:test").TestContext, resumeMove = true, extensions: readonly import("../src/extensions.ts").EdgeExtension[] = []) {
   const dir = mkdtempSync(join(tmpdir(), "resume-move-relay-"));
   const db = join(dir, "access.sqlite");
   let store = new AccessStore(db);
@@ -128,7 +128,7 @@ async function fixture(t: import("node:test").TestContext, resumeMove = true) {
       res.writeHead(500).end(JSON.stringify({ fixture_error: String(error) }));
     });
   });
-  const edge = createEdgeServer(config);
+  const edge = createEdgeServer(config, { extensions });
   t.after(async () => {
     await Promise.all([handler, edge].map(server => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); })));
     store.close();
@@ -513,4 +513,17 @@ test("resume-move rejects an agy provider", async () => {
   const { parseResumeMoveRequest } = await import("../src/resumeMove.ts");
   const bytes = new TextEncoder().encode(JSON.stringify({ ...request, session: { ...request.session, agent: "agy" } }));
   assert.equal(parseResumeMoveRequest(bytes), null);
+});
+
+test("a move whose account the check refuses is refused before the destination is contacted", async t => {
+  const seen: unknown[] = [];
+  const f = await fixture(t, true, [{ id: "account-policy", checkSessionAccount: input => { seen.push(input); return "account is not registered"; } }]);
+  const refused = await f.post(request, "fixture-relay", {}, true);
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.error.code, "resume-account-mismatch");
+  assert.equal(refused.body.error.details.session_created, false);
+  assert.deepEqual(f.target.seen, [], "no discovery, read or start reached the destination");
+  assert.deepEqual(seen, [{ machine: "target", provider: "codex", account: "example" }]);
+  const plain = await fixture(t);
+  assert.deepEqual(await plain.post(request, "fixture-relay", {}, true), created);
 });

@@ -3128,6 +3128,15 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           return;
         }
         await withMachine(res, routeParam(route, "machine"), async (machine) => {
+          if (extensions.checksSessionAccount) {
+            // The provider comes from the existing session. An unreadable session cannot be checked, so it refuses.
+            const snapshot = await aggregateSessions([machine]).catch(() => undefined);
+            const provider = snapshot?.sessions.find((session) => session.id === sessionId)?.agent;
+            const refusal = isAccountProvider(provider)
+              ? await extensions.checkSessionAccount({ machine: machine.name, provider, account })
+              : "account check unavailable";
+            if (refusal !== undefined) { sendJson(res, 409, accountRefusal(refusal)); return; }
+          }
           const mutationKey = `${machine.name}\u0000${sessionId}`;
           if (accountSwitches.has(mutationKey)) {
             sendJson(res, 409, { ok: false, error: { message: "an account switch is already in progress" } });
