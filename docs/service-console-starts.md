@@ -216,7 +216,7 @@ A root filter matches a granted session by machine and session ID:
 
 Record contents:
 
-- Lineage parent and opener references outside the grant are null.
+- Lineage parent and opener references outside the grant are null. A null `parent` therefore does not by itself mean a root; a root also carries the `subtree` annotation.
 - Records include fields such as title, summary and working directory.
 - The endpoint exposes no message bodies or write operations.
 - The existing console-start reconciliation route retains its separate, single-machine scope.

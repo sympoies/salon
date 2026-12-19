@@ -862,10 +862,11 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             continue;
           }
           const lineage = objectProp(session?.lineage);
-          const parent = objectProp(lineage?.parent);
+          // The opener is the creator and never changes; `parent` moves on a later parent change.
+          const opener = objectProp(lineage?.opener);
           const starter = objectProp(lineage?.starter);
-          if (!session || session.status !== "running" || parent?.machine !== pending.parentMachine
-            || parent.session_id !== pending.parentId || parent.session_incarnation !== pending.parentIncarnation
+          if (!session || session.status !== "running" || opener?.machine !== pending.parentMachine
+            || opener.session_id !== pending.parentId || opener.session_incarnation !== pending.parentIncarnation
             || starter?.via !== "console") continue;
           claimCreatedDaemonSession(accessStore, pending.principalId, pending.machine,
             { status: 200, body: { ok: true, data: { session } } }, pending.sessionId, undefined, pending.startMark, pending);

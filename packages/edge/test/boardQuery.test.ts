@@ -297,7 +297,7 @@ test("state, since, repo, and machine filter the view and since is clamped to re
 // lineage.v2: a coordinator tree on available host-a; the tree follows `parent` only.
 const CREATED = "2030-01-01T00:00:00Z";
 const ref = (id: string, machine = "host-a") => ({ machine, session_id: id, session_created_at: CREATED });
-function treeLineage(_id: string, parent: string | null, parentMachine = "host-a", parentCreatedAt = CREATED) {
+function treeLineage(parent: string | null, parentMachine = "host-a", parentCreatedAt = CREATED) {
   const parentRef = parent === null ? null : { ...ref(parent, parentMachine), session_created_at: parentCreatedAt };
   return {
     parent: parentRef,
@@ -319,25 +319,25 @@ const TREE_SESSIONS: ReadonlyArray<[string, string]> = [
 function seedTree(store: BoardStore): void {
   store.applySnapshot("host-a", [
     row("host-a", "a-live"),
-    row("host-a", "boss", { role: "coordinator", lineage: treeLineage("boss", null) }),
-    row("host-a", "boss2", { role: "coordinator", lineage: treeLineage("boss2", null) }),
-    row("host-a", "grand", { lineage: treeLineage("grand", "kid") }),
-    row("host-a", "grand2", { state: "stopped", runtime_status: "stopped", lineage: treeLineage("grand2", "kid") }),
-    row("host-a", "solo", { lineage: treeLineage("solo", null) }),
-    row("host-a", "solo-kid", { lineage: treeLineage("solo-kid", "solo") }),
-    row("host-a", "remote-kid", { lineage: treeLineage("remote-kid", "b-x", "host-b") }),
-    row("host-a", "gone-kid", { lineage: treeLineage("gone-kid", "ghost") }),
+    row("host-a", "boss", { role: "coordinator", lineage: treeLineage(null) }),
+    row("host-a", "boss2", { role: "coordinator", lineage: treeLineage(null) }),
+    row("host-a", "grand", { lineage: treeLineage("kid") }),
+    row("host-a", "grand2", { state: "stopped", runtime_status: "stopped", lineage: treeLineage("kid") }),
+    row("host-a", "solo", { lineage: treeLineage(null) }),
+    row("host-a", "solo-kid", { lineage: treeLineage("solo") }),
+    row("host-a", "remote-kid", { lineage: treeLineage("b-x", "host-b") }),
+    row("host-a", "gone-kid", { lineage: treeLineage("ghost") }),
     row("host-a", "legacy"),
     row("host-a", "old-grand", {
-      state: "stopped", runtime_status: "stopped", updated_at: iso(NOW - 2 * DAY), lineage: treeLineage("old-grand", "kid"),
+      state: "stopped", runtime_status: "stopped", updated_at: iso(NOW - 2 * DAY), lineage: treeLineage("kid"),
     }),
-    row("host-a", "dana-kid", { lineage: treeLineage("dana-kid", "boss") }),
+    row("host-a", "dana-kid", { lineage: treeLineage("boss") }),
     row("host-a", "dana-steward"),
-    row("host-a", "adopted-kid", { lineage: { ...treeLineage("adopted-kid", "dana-steward"), opener: ref("boss"), parent_revision: 1 } }),
-    row("host-a", "b-orphan", { lineage: treeLineage("b-orphan", "b-parent", "host-b") }),
+    row("host-a", "adopted-kid", { lineage: { ...treeLineage("dana-steward"), opener: ref("boss"), parent_revision: 1 } }),
+    row("host-a", "b-orphan", { lineage: treeLineage("b-parent", "host-b") }),
   ], true, NOW - 5_000);
   store.applyClosed("host-a", [
-    { ...closed("host-a", "kid", NOW - HOUR), lineage: treeLineage("kid", "boss") },
+    { ...closed("host-a", "kid", NOW - HOUR), lineage: treeLineage("boss") },
   ], "L1:3");
   // host-b is unavailable; its closed row is still known within retention.
   store.applyClosed("host-b", [closed("host-b", "b-parent", NOW - 2 * HOUR)], "L1:4");
@@ -400,9 +400,9 @@ test("lineage.v2: the view carries role, lineage, and work, the root filter, and
 test("lineage.v2: a parent with the same id and another created_at is not the parent", async () => {
   const f = await fixture({
     seed: (store) => store.applySnapshot("host-a", [
-      row("host-a", "boss", { lineage: treeLineage("boss", null) }),
-      row("host-a", "kid", { lineage: treeLineage("kid", "boss") }),
-      row("host-a", "resumed-kid", { lineage: treeLineage("resumed-kid", "boss", "host-a", "2031-06-01T00:00:00Z") }),
+      row("host-a", "boss", { lineage: treeLineage(null) }),
+      row("host-a", "kid", { lineage: treeLineage("boss") }),
+      row("host-a", "resumed-kid", { lineage: treeLineage("boss", "host-a", "2031-06-01T00:00:00Z") }),
     ], true, NOW - 5_000),
     ownerSessions: [["host-a", "boss"], ["host-a", "kid"], ["host-a", "resumed-kid"]],
   });
@@ -422,14 +422,14 @@ test("lineage.v2: re-parenting moves the subtree and the root filter follows the
   const f = await fixture({
     seed: (store) => {
       store.applySnapshot("host-a", [
-        row("host-a", "boss", { lineage: treeLineage("boss", null) }),
-        row("host-a", "boss2", { lineage: treeLineage("boss2", null) }),
-        row("host-a", "kid", { lineage: treeLineage("kid", "boss") }),
-        row("host-a", "grand", { lineage: treeLineage("grand", "kid") }),
+        row("host-a", "boss", { lineage: treeLineage(null) }),
+        row("host-a", "boss2", { lineage: treeLineage(null) }),
+        row("host-a", "kid", { lineage: treeLineage("boss") }),
+        row("host-a", "grand", { lineage: treeLineage("kid") }),
       ], true, NOW - 5_000);
       // Only the re-parented session is reported again; its child is not ingested again.
       store.applySnapshot("host-a", [
-        row("host-a", "kid", { lineage: { ...treeLineage("kid", "boss2"), opener: ref("boss"), parent_revision: 1 } }),
+        row("host-a", "kid", { lineage: { ...treeLineage("boss2"), opener: ref("boss"), parent_revision: 1 } }),
       ], false, NOW - 4_000);
     },
     ownerSessions: [["host-a", "boss"], ["host-a", "boss2"], ["host-a", "kid"], ["host-a", "grand"]],
@@ -440,6 +440,25 @@ test("lineage.v2: re-parenting moves the subtree and the root filter follows the
     const byId = new Map(((await uiBoard(f.base)).body.data.board as View).records.map((record) => [record.session_id, record as any]));
     assert.deepEqual(byId.get("boss2").subtree, { live: 2, stopped: 0 });
     assert.deepEqual(byId.get("boss").subtree, { live: 0, stopped: 0 });
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("lineage.v2: ancestor context follows the current parent, not the opener", async () => {
+  const f = await fixture({
+    seed: (store) => store.applySnapshot("host-a", [
+      row("host-a", "boss", { lineage: treeLineage(null) }),
+      row("host-a", "boss2", { lineage: treeLineage(null) }),
+      row("host-a", "kid", { lineage: { ...treeLineage("boss2"), opener: ref("boss"), parent_revision: 1 } }),
+      row("host-a", "grand", { repo_name: "other-repo", lineage: treeLineage("kid") }),
+    ], true, NOW - 5_000),
+    ownerSessions: [["host-a", "boss"], ["host-a", "boss2"], ["host-a", "kid"], ["host-a", "grand"]],
+  });
+  try {
+    const view = (await uiBoard(f.base, "?repo=other-repo")).body.data.board as View & { context_records?: Array<{ session_id: string }> };
+    assert.deepEqual(view.records.map((record) => record.session_id), ["grand"]);
+    assert.deepEqual(view.context_records?.map((record) => record.session_id), ["kid", "boss2"]);
   } finally {
     await f.cleanup();
   }
@@ -838,7 +857,7 @@ test("console and relay board root filtering do equal scope work for hidden and 
         try {
           const machine = "host-a";
           const descendants = Array.from({ length: size }, (_, i) => row(machine, `child-${i}`, {
-            lineage: treeLineage(`child-${i}`, "hidden-root"),
+            lineage: treeLineage("hidden-root"),
           }));
           store.applySnapshot(machine, [row(machine, "hidden-root"), ...descendants], true, NOW);
           const config = makeEdgeConfig({ multiUser: true, machines: [{ name: machine, url: "http://127.0.0.1:9", token: "machine-token" }],
@@ -895,7 +914,7 @@ test("root candidate scope preserves owner, cross-owner viewer, and restricted r
   try {
     const machine = "host-a";
     const ids = ["own", "selected", "unselected"];
-    store.applySnapshot(machine, ids.map(id => row(machine, id, { lineage: treeLineage(id, "root") })), true, NOW);
+    store.applySnapshot(machine, ids.map(id => row(machine, id, { lineage: treeLineage("root") })), true, NOW);
     for (const id of ids) access.claimSession({ principalId: id === "own" ? "reader" : "owner", machine, sessionId: id, incarnation: `${id}-inc` });
     access.beginServiceStart({ relayMachine: machine, serviceId: "fixture-service", operationId: "op-selected", sessionId: "selected", machine, agent: "codex", fingerprint: "fixture" });
     assert.equal(access.confirmServiceStart(machine, "fixture-service", "op-selected", machine, "selected", "owner", "selected-inc"), true);
@@ -929,7 +948,7 @@ test("service board root filtering does equal grant work for inaccessible and un
         const machine = "host-a";
         const descendants = Array.from({ length: size }, (_, index) => {
           const id = `child-${index}`;
-          return row(machine, id, { lineage: treeLineage(id, "hidden-root") });
+          return row(machine, id, { lineage: treeLineage("hidden-root") });
         });
         store.applySnapshot(machine, [row(machine, "hidden-root"), ...descendants], true, NOW);
         const grantedIds = new Set(descendants.map(record => record.session_id));
@@ -958,8 +977,8 @@ test("service board root filtering does equal grant work for inaccessible and un
 
 test("service board redacts lineage references outside the grant", async () => {
   const seed = (store: BoardStore) => store.applySnapshot("host-a", [
-    row("host-a", "a-live", { lineage: treeLineage("a-live", "a-newer") }),
-    row("host-a", "a-newer", { lineage: { ...treeLineage("a-newer", "unowned"), opener: ref("b-live", "host-b") } }),
+    row("host-a", "a-live", { lineage: treeLineage("a-newer") }),
+    row("host-a", "a-newer", { lineage: { ...treeLineage("unowned"), opener: ref("b-live", "host-b") } }),
     row("host-a", "unowned"),
   ], true, NOW - 1000);
   for (const scope of [{ serviceMachines: ["host-a"] }, { serviceOwners: ["tess"] }]) {
@@ -998,9 +1017,9 @@ test("service board root filtering distinguishes identical session IDs by machin
     store.applySnapshot("host-a", [row("host-a", "b-live")], true, NOW);
     store.applySnapshot("host-b", [
       row("host-b", "b-live"),
-      row("host-b", "visible-child", { lineage: treeLineage("visible-child", "b-live") }),
+      row("host-b", "visible-child", { lineage: treeLineage("b-live") }),
       row("host-b", "hidden-root-child", {
-        lineage: treeLineage("hidden-root-child", "b-live", "host-b"),
+        lineage: treeLineage("b-live", "host-b"),
       }),
     ], true, NOW);
   };

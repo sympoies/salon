@@ -351,6 +351,30 @@ test("a stored row from before lineage v2 migrates to lineage unknown and follow
   }
 });
 
+test("a root filter skips rows outside the tree before parsing their JSON", () => {
+  const store = new BoardStore(freshDb());
+  try {
+    const rows = [
+      record("host-a", "boss", { lineage: { ...childLineage, parent: null, opener: null, parent_revision: 0 } }),
+      record("host-a", "kid", { lineage: childLineage }),
+      ...Array.from({ length: 40 }, (_, i) => record("host-a", `other-${i}`)),
+    ];
+    store.applySnapshot("host-a", rows, true, T0);
+    const query = { states: ["live"], sinceMs: 0, repo: null, machine: null, availableMachines: ["host-a"], configuredMachines: ["host-a"], limit: 100 };
+    const parse = JSON.parse;
+    let parsed = 0;
+    JSON.parse = ((text: string, reviver?: Parameters<typeof JSON.parse>[1]) => { parsed++; return parse(text, reviver); }) as typeof JSON.parse;
+    try {
+      assert.deepEqual(store.queryRows({ ...query, root: "boss" }).map((row) => row.session_id).sort(), ["boss", "kid"]);
+    } finally {
+      JSON.parse = parse;
+    }
+    assert.ok(parsed < 10, `parsed ${parsed} JSON values for a two-row tree among 42 rows`);
+  } finally {
+    store.close();
+  }
+});
+
 test("rejects a response whose machine differs from the configured name", async () => {
   const a = await fakeDaemon("host-a");
   a.records = [record("host-a", "s1")];

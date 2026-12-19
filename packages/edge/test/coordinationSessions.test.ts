@@ -380,11 +380,11 @@ test("recovery refuses invalid pending claims and never rebinds an owner", async
     { id: "missing-parent", parentId: "absent" },
     { id: "stale-parent", parentIncarnation: "old-inc" },
     { id: "foreign-parent", parentId: "other-parent" },
-    { id: "wrong-parent-machine", lineage: { ...childLineage, parent: { ...callerRef, machine: "elsewhere" } } },
-    { id: "wrong-parent-id", lineage: { ...childLineage, parent: { ...callerRef, session_id: "another" } } },
+    { id: "wrong-parent-machine", lineage: { ...childLineage, opener: { ...callerRef, machine: "elsewhere" } } },
+    { id: "wrong-parent-id", lineage: { ...childLineage, opener: { ...callerRef, session_id: "another" } } },
     { id: "wrong-id", actualId: "different-id" },
     { id: "missing-lineage", lineage: {} },
-    { id: "wrong-lineage", lineage: { ...childLineage, parent: { ...callerRef, session_incarnation: "old-inc" } } },
+    { id: "wrong-lineage", lineage: { ...childLineage, opener: { ...callerRef, session_incarnation: "old-inc" } } },
     { id: "wrong-via", lineage: { ...childLineage, starter: { kind: "session", via: "terminal" } } },
     { id: "missing-incarnation", incarnation: "" },
     { id: "stopped", status: "stopped" },
@@ -392,6 +392,8 @@ test("recovery refuses invalid pending claims and never rebinds an owner", async
     { id: "already-owned", owned: true },
     { id: "owned-same", ownedSelf: true },
     { id: "valid" },
+    // The opener names the creator for good; the parent has since moved.
+    { id: "reparented", lineage: { ...childLineage, parent: { ...callerRef, session_id: "new-parent" }, parent_revision: 1 } },
   ];
   const store = new AccessStore(f.db);
   try {
@@ -419,7 +421,8 @@ test("recovery refuses invalid pending claims and never rebinds an owner", async
     assert.equal(valid?.principalId, "tess");
     const check = new AccessStore(f.db);
     try {
-      for (const item of variants.filter(item => item.id !== "valid" && !item.owned && !item.ownedSelf)) assert.equal(check.sessionGrant("cedar", item.id), undefined, item.id);
+      assert.equal(check.sessionGrant("cedar", "reparented")?.principalId, "tess", "a re-parented child is still claimed by its opener's owner");
+      for (const item of variants.filter(item => item.id !== "valid" && item.id !== "reparented" && !item.owned && !item.ownedSelf)) assert.equal(check.sessionGrant("cedar", item.id), undefined, item.id);
       assert.equal(check.sessionGrant("cedar", "already-owned")?.principalId, "dana");
       assert.equal(check.sessionGrant("cedar", "already-owned")?.incarnation, "existing");
       assert.equal(check.pendingSessionClaims().some(item => item.sessionId === "valid" || item.sessionId === "expired" || item.sessionId === "owned-same"), false);

@@ -32,7 +32,7 @@ const MIGRATIONS: readonly string[] = [
   ) STRICT;
   CREATE INDEX board_record_closed ON board_record (state, closed_ms);
   `,
-  // lineage.v2: each record's tree root, for the root filter and the subtree
+  // lineage.v1: each record's tree root, for the root filter and the subtree
   // annotation. Rows from before stay NULL until their next ingestion.
   `
   ALTER TABLE board_record ADD COLUMN root_machine TEXT;
@@ -42,7 +42,8 @@ const MIGRATIONS: readonly string[] = [
   // lineage.v2: the tree is derived from each record's parent, so the stored
   // root goes and the parent reference is kept for the walk. A stored lineage
   // without an opener or a parent_revision predates v2: it is unknown, and its
-  // old parent is not read.
+  // old parent is not read. Rows stay without a parent reference until their
+  // next ingestion.
   `
   UPDATE board_record SET record_json = json_set(record_json, '$.lineage', json('null'))
     WHERE json_type(record_json, '$.lineage') = 'object'
@@ -54,10 +55,6 @@ const MIGRATIONS: readonly string[] = [
   ALTER TABLE board_record ADD COLUMN parent_machine TEXT;
   ALTER TABLE board_record ADD COLUMN parent_session_id TEXT;
   ALTER TABLE board_record ADD COLUMN parent_created_at TEXT;
-  UPDATE board_record SET
-    parent_machine = json_extract(record_json, '$.lineage.parent.machine'),
-    parent_session_id = json_extract(record_json, '$.lineage.parent.session_id'),
-    parent_created_at = json_extract(record_json, '$.lineage.parent.session_created_at');
   `,
 ];
 export const BOARD_STORE_VERSION = MIGRATIONS.length;
@@ -352,10 +349,9 @@ export class BoardStore {
   }): BoardRecord[] {
     const root = query.root ?? null;
     const inTree = root === null ? null : this.#treeMembership(root, query.rootMachines);
-    const include = inTree === null ? query.include : (record: BoardRecord) =>
-      inTree.has(JSON.stringify([record.machine, record.session_id, record.created_at])) && (query.include?.(record) ?? true);
+    const include = query.include;
     const statement = this.#db.prepare(`
-      SELECT record_json FROM board_record
+      SELECT machine, session_id, created_at, record_json FROM board_record
       WHERE state IN (SELECT value FROM json_each(?))
         AND (? IS NULL OR repo_name = ?)
         AND (? IS NULL OR machine = ?)
@@ -385,15 +381,17 @@ export class BoardStore {
       query.sinceMs, JSON.stringify(query.availableMachines),
       query.sinceMs, JSON.stringify(query.configuredMachines),
     ];
-    if (!include) {
+    if (!include && inTree === null) {
       const rows = statement.all(...params, query.limit) as Array<{ record_json: string }>;
       return rows.map((row) => withBoardExtensionDefaults(JSON.parse(row.record_json) as BoardRecord));
     }
     const records: BoardRecord[] = [];
     // LIMIT -1 is unbounded in SQLite; iteration stops at the limit instead.
-    for (const row of statement.iterate(...params, -1) as Iterable<{ record_json: string }>) {
+    for (const row of statement.iterate(...params, -1) as Iterable<{ machine: string; session_id: string; created_at: string; record_json: string }>) {
+      // A row outside the root's tree is skipped before its JSON is parsed.
+      if (inTree && !inTree.has(JSON.stringify([row.machine, row.session_id, row.created_at]))) continue;
       const record = withBoardExtensionDefaults(JSON.parse(row.record_json) as BoardRecord);
-      if (!include(record)) continue;
+      if (include && !include(record)) continue;
       records.push(record);
       if (records.length >= query.limit) break;
     }

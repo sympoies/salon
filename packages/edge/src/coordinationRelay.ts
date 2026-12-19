@@ -1086,8 +1086,8 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
       // whole board.
       if (!board) return fail(404, "board-disabled", "the session board is not enabled");
       if (url.searchParams.has("source_service_id")) {
-        // A service sees only the root sessions it started for this owner on
-        // this machine; the daemon's reconcile needs nothing else.
+        // A service sees only the root sessions it started (no opener, even if
+        // re-parented since) for this owner on this machine; the daemon's reconcile needs nothing else.
         const selectors = serviceSelectors(url.searchParams.get("source_service_id"), url.searchParams.get("source_service_generation"), url.searchParams.get("owner"), url.searchParams.get("machine"));
         if (!selectors) return fail(400, "board-query-invalid", "service selectors required");
         const { principal } = serviceAdmission(config, relay.machine, selectors);
@@ -1096,7 +1096,7 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
         try { view = boardViewForRequest(board, config, store, principal, url.searchParams, SERVICE_BOARD_KEYS, false, disabledMachines(principal), null, sessionId => started.has(sessionId)); }
         catch (error) { if (error instanceof BoardQueryError) return fail(error.status, error.code, error.message); throw error; }
         sendJson(res, 200, { ...view, machines: view.machines.filter(entry => entry.machine === selectors.machine),
-          records: view.records.filter(record => record.lineage !== null && record.lineage.parent === null) });
+          records: view.records.filter(record => record.lineage !== null && record.lineage.opener === null) });
         return;
       }
       const caller = identity({ machine: relay.machine, session_id: url.searchParams.get("source_session_id"), session_incarnation: url.searchParams.get("source_incarnation") });

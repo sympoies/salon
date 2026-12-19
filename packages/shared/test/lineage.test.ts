@@ -74,6 +74,7 @@ test("malformed lineage, work, or role is dropped, not half-projected", () => {
     { ...daemonSession.lineage, opener: { machine: "moss" } },
     { ...daemonSession.lineage, starter: { kind: "session" } },
     { ...daemonSession.lineage, schema_version: 7 },
+    { ...daemonSession.lineage, schema_version: "agent-session.session-lineage.v1" },
   ]) {
     assert.equal(Object.hasOwn(projectPublicAgentSession({ ...daemonSession, lineage }), "lineage"), false, JSON.stringify(lineage));
   }
