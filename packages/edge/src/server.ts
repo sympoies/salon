@@ -6,7 +6,7 @@ import { daemonFetch as unguardedDaemonFetch } from "./upstream.ts";
 import { DeviceCredentialStore, credentialHash, type DeviceIdentity } from "./deviceCredentials.ts";
 import { handleDeviceAuth, deviceCookie } from "./deviceAuthRoutes.ts";
 import { join } from "node:path";
-import { accountConflict, projectAccount, translateAccount } from "./createAccount.ts";
+import { accountConflict, accountRefusal, projectAccount, refusedAccount, translateAccount } from "./createAccount.ts";
 import { sanitizeAttachmentName } from "@agent-console/shared/conversation-images";
 import { normalizeSavedDraft } from "@agent-console/shared";
 import { forwardHistoryImage } from "./historyImages.ts";
@@ -1017,7 +1017,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         for (const target of outboxStore?.targets() ?? []) {
           if (target.machine === machine && target.sessionId === sessionId) outboxDispatcher?.sweepHolds(target);
         }
-      });
+      }, extensions.checkSessionAccount);
       return;
     }
 
@@ -3518,6 +3518,12 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
   ): Promise<void> {
     const debug = requestId ? daemonDebug(requestId) : undefined;
     const requestBody = projectedBody;
+    const accountRefused = await refusedAccount(extensions.checkSessionAccount, machine, requestBody);
+    if (accountRefused !== undefined) {
+      await startMark;
+      sendJson(res, 409, accountRefusal(accountRefused));
+      return;
+    }
     await translateAccount(machine, requestBody);
     if (config.multiUser) requestBody.id = sessionId;
     const requestedAgentProfile = requestBody.agent_profile;
