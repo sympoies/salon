@@ -62,7 +62,7 @@ remove the old one.
 Use `GET /api/sessions/:machine/:id/info` with a console session that can read the target.
 The response includes the session identity and these fields under `data`.
 
-- `parent` is a session reference with an `href`, or null when the parent is unknown or outside the reader’s board scope.
+- `parent` is a session reference with an `href`, or null for an unknown or hidden parent.
   The link checks `created_at` so a reused ID cannot open a different session.
 - `opener` appears only for a visible opening session with a different identity from the parent.
 - `badge_source` gives the native role first (`kind: "role"` and `role`).
