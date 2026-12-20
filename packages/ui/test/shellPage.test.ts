@@ -84,3 +84,38 @@ test("Shell page reads on entry, opens once, serializes reconnect and ends only 
     Reflect.deleteProperty(globalThis,"__shellPageRead"); Reflect.deleteProperty(globalThis,"__shellPageStatus"); await window.happyDOM.close();
   }
 });
+
+test("Shell page shows the target session before input and omits it when stopped", async () => {
+  let current: unknown = running;
+  Object.assign(globalThis, { __shellPageRead: async () => current });
+  const plugin: Plugin = { name:"shell-target-mock", enforce:"pre", resolveId(source, importer) {
+    if (!importer?.endsWith("/ShellPage.tsx")) return null;
+    return source === "./api.ts" ? "\0shell-api" : source === "./TerminalPane.tsx" ? "\0shell-terminal" : null;
+  }, load(id) {
+    if (id === "\0shell-api") return "export const readEmergencyShell = (...args) => globalThis.__shellPageRead(...args);";
+    if (id === "\0shell-terminal") return 'import {createElement} from "react"; export const TerminalPane = () => createElement("div", {"data-shell-terminal": "1"});';
+    return null;
+  } };
+  const harness = createUiSsrHarness([plugin]);
+  const { ShellPage } = await harness.loadModule<{ ShellPage: ComponentType<{ machines: string[]; onExit():void }> }>("/src/ShellPage.tsx");
+  const window = new Window({url:"http://localhost"});
+  const keys = ["window","document","HTMLElement","Element","IS_REACT_ACT_ENVIRONMENT"];
+  const previous = keys.map(key => Object.getOwnPropertyDescriptor(globalThis,key));
+  Object.assign(globalThis, {window, document:window.document, HTMLElement:window.HTMLElement, Element:window.Element, IS_REACT_ACT_ENVIRONMENT:true});
+  const container = window.document.createElement("div"); window.document.body.append(container); const root = createRoot(container);
+  const chip = () => container.querySelector(".shell-page-chip")?.textContent ?? "";
+  try {
+    await act(async () => root.render(createElement(ShellPage,{machines:["a"],onExit() {}})));
+    assert.ok(container.querySelector("[data-shell-terminal]"), "terminal is attached");
+    assert.match(chip(), /alice/); assert.match(chip(), /\ba\b/);
+    assert.ok(chip().includes("ac-shell-alice"), `target session name is shown, got: ${chip()}`);
+    current = stopped;
+    await act(async () => root.render(createElement(ShellPage,{machines:["b"],onExit() {}})));
+    assertNoElement(container,"[data-shell-terminal]");
+    assert.ok(!chip().includes("ac-shell-alice"), "no session name while stopped");
+  } finally {
+    await harness.close();
+    keys.forEach((key,index) => previous[index] ? Object.defineProperty(globalThis,key,previous[index]!) : Reflect.deleteProperty(globalThis,key));
+    Reflect.deleteProperty(globalThis,"__shellPageRead"); await window.happyDOM.close();
+  }
+});

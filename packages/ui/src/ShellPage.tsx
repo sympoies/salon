@@ -102,7 +102,7 @@ export function ShellPage({ machines, onExit }: {
     </header>
     <div className="shell-page-status" aria-live="polite">
       <span className="shell-page-chip" data-state={stateLabel ?? "pending"}>
-        {shell ? `${shell.owner} · ${selectedMachine} · ${stateLabel}` : selectedMachine ? "Checking shell…" : "No machines available"}
+        {shell ? `${[shell.owner, selectedMachine, ...(shell.status === "running" ? [shell.tmux_name] : []), stateLabel].join(" · ")}` : selectedMachine ? "Checking shell…" : "No machines available"}
       </span>
       <span className="shell-page-hint">Closing this page keeps your shell running. ⌘⇧S / Ctrl⇧S opens Shell.</span>
       {notice ? <StatusNotice notice={notice} onDismiss={dismiss} surface="shell" /> : null}
