@@ -56,10 +56,10 @@ async function fixture(allowedMachines?: string[], machineNames = { source: "sum
   const srcAddr = await listenOnLoopback(source);
   const dstAddr = await listenOnLoopback(dest);
   const access = new AccessStore(db);
-  access.claimSession({ principalId: "tess", machine: sourceName, sessionId: "source", incarnation: "src-inc", provider: "codex", providerSessionId: "source-provider", consoleRole: "coordinator", treeDepth: 0 });
+  access.claimSession({ principalId: "tess", machine: sourceName, sessionId: "source", incarnation: "src-inc", provider: "codex", providerSessionId: "source-provider", consoleRole: "coordinator" });
   access.claimSession({ principalId: "tess", machine: destinationName, sessionId: "destination", incarnation: "dest-inc",
     ...(bindDestination ? { provider: "codex", providerSessionId: "destination-provider" } : {}),
-    dispatcher: { machine: sourceName, sessionId: "source" }, treeDepth: 1 });
+    dispatcher: { machine: sourceName, sessionId: "source" } });
   access.claimSession({ principalId: "dana", machine: destinationName, sessionId: "other-user", incarnation: "other-inc" });
   access.close();
   const config = makeEdgeConfig({

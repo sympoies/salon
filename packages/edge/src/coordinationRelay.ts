@@ -1,9 +1,9 @@
 import { accountConflict, projectAccount, refusedAccount, translateAccount, type SessionAccountCheck } from "./createAccount.ts";
 import { isAccountProvider, normalizeAccountNickname } from "@agent-console/shared/api";
-import {normalizeSessionRole} from "@agent-console/shared/lineage";
+import { normalizeSessionLineageRef, normalizeSessionRole, SESSION_LINEAGE_SCHEMA } from "@agent-console/shared/lineage";
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { OUTSIDE_COORDINATOR_TREE, publicDispatchedBy, type AccessStore, type SessionDispatcher, type SessionStartMark, type ResumeMoveReceiptKey } from "./accessStore.ts";
+import { publicDispatchedBy, type AccessStore, type SessionDispatcher, type SessionStartMark, type ResumeMoveReceiptKey } from "./accessStore.ts";
 import { singleBearerToken, timingSafeEqualStr } from "./auth.ts";
 import type { ConsoleStartServiceConfig, CoordinationRelayConfig, CrossOwnerMessagingRule, EdgeConfig, MachineConfig, MessagingSelector, PrincipalConfig, ServiceCapability } from "./config.ts";
 import { readJsonBody, readRawBody, RequestBodyTooLargeError, sendJson } from "./http.ts";
@@ -397,8 +397,7 @@ function quotaDetails(value: unknown): Record<string, string | number> | undefin
 }
 
 // Creates a fresh session on `machine` claimed for `principal`, recording the
-// start mark `startMark` resolves (its dispatcher, coordinator role, and
-// coordinator tree depth), and writes the response, or returns false without
+// launch and messaging metadata from `startMark`. Writes the response or returns false without
 // writing (and without starting the mark lookup) when `session` is not a valid
 // create-session body. `lineage` holds the verified lineage, work, and role
 // members to forward in the daemon create body. The lookup never rejects.
@@ -469,7 +468,7 @@ const SERVICE_BOARD_KEYS = ["source_service_id", "source_service_generation", "o
 const SERVICE_PEER_KEYS = ["source_service_id", "source_service_generation"];
 // The daemon sets `lineage`; everything else a service may set in `session`.
 const SERVICE_SESSION_KEYS = ["agent", "cwd", "workspace", "launch_env", "title_mode", "title", "prompt", "agent_args",
-  "agent_profile", "codex_account", "claude_account", "account", "lineage", "notice_kind", "notice_source", "notice_id"];
+  "agent_profile", "codex_account", "claude_account", "account", "lineage", "role", "notice_kind", "notice_source", "notice_id"];
 const MACHINE_NAME = /^[\x21-\x7e]{1,128}$/;
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 interface ServiceSelectors { serviceId: string; generation: string; owner: string; machine: string }
@@ -513,16 +512,25 @@ function serviceRecipientOwners(config: EdgeConfig, admission: ConsoleStartServi
     && serviceMachineAllowed(admission, principal, machine)).map(principal => principal.id);
 }
 
-// A service session is always a console root; the target daemon validates the
-// rest of the lineage.
-function serviceLineage(session: Record<string, unknown>): Record<string, unknown> {
+// A console-start admission is the service's operator capability. It can
+// name a parent, but it cannot impersonate a session opener or set console_role.
+function serviceLineage(session: Record<string, unknown>, admittedRole?: string): Record<string, unknown> {
   const lineage = object(session.lineage);
   const starter = object(lineage?.starter);
-  if (!lineage || lineage.parent !== null || starter?.kind !== "console" || starter.via !== "console") {
-    return fail(400, "lineage-invalid", "a service start must be a console root");
+  if (!lineage || lineage.schema_version !== SESSION_LINEAGE_SCHEMA || lineage.opener !== null
+    || starter?.kind !== "console" || starter.via !== "console"
+    || (lineage.parent !== null && !normalizeSessionLineageRef(lineage.parent))) {
+    return fail(400, "lineage-invalid", "invalid service start lineage");
+  }
+  if (session.role != null && (!normalizeSessionRole(session.role) || (admittedRole && session.role !== admittedRole))) {
+    return fail(400, "role-invalid", "invalid service start role");
+  }
+  const role = admittedRole ?? session.role;
+  if (lineage.parent !== null && (role === "coordinator" || role === "domain-coordinator")) {
+    return fail(400, "role-requires-root", "only a root start may declare the coordinator role");
   }
   if (session.title_mode !== undefined && session.title_mode !== "auto" && session.title_mode !== "pinned") return fail(400, "title-mode-invalid", "invalid title mode");
-  return { lineage, ...(session.title_mode !== undefined ? { title_mode: session.title_mode } : {}) };
+  return { lineage, ...(role ? { role } : {}), ...(session.title_mode !== undefined ? { title_mode: session.title_mode } : {}) };
 }
 
 // The operation id is an idempotency key for the admitted service: a request
@@ -535,8 +543,8 @@ async function serviceCreate(config: EdgeConfig, store: AccessStore, relayMachin
   const session = object(request.session);
   if (!exactKeys(request, SERVICE_CREATE_KEYS) || !selectors || typeof operationId !== "string" || !UUID_V7.test(operationId)
     || !session || Object.keys(session).some(key => !SERVICE_SESSION_KEYS.includes(key))) return fail(400, "invalid-request", "invalid service create request");
-  const lineage = serviceLineage(session);
   const { principal, machine, consoleRole, sessionRole } = serviceAdmission(config, relayMachine, selectors);
+  const lineage = serviceLineage(session, sessionRole);
   const fingerprint = createHash("sha256").update(JSON.stringify([selectors.owner, machine.name, session])).digest("hex");
   const reserve = (): string | null => {
     const sessionId = randomUUID();
@@ -548,16 +556,14 @@ async function serviceCreate(config: EdgeConfig, store: AccessStore, relayMachin
     sendJson(res, 201, { ok: true, data: { session: { id: operation.sessionId, agent: operation.agent, session_incarnation: grant.incarnation } } });
     return null;
   };
-  // A service is no session, so nothing launched or dispatched the root. Only
-  // the admission decides the role, and a coordinator root sits at depth 0.
-  const ownership = consoleRole ? { consoleRole: "coordinator" as const, treeDepth: 0 } : { treeDepth: OUTSIDE_COORDINATOR_TREE };
+  const ownership: SessionStartMark = consoleRole ? { consoleRole } : {};
   const confirm = (sessionId: string, incarnation: string) => {
     if (!store.confirmServiceStart(relayMachine, selectors.serviceId, operationId, machine.name, sessionId, principal.id, incarnation)) {
       throw new Error("service start confirmation failed");
     }
   };
   if (!await createSession(principal, machine, session, async () => ownership,
-    { ...lineage, ...(sessionRole ? { role: sessionRole } : {}) }, reserve, undefined, confirm)) return fail(400, "invalid-request", "invalid service create request");
+    lineage, reserve, undefined, confirm)) return fail(400, "invalid-request", "invalid service create request");
 }
 const RESUME_OR_IDENTITY_KEYS = ["id", "provider_resume_id", "resume_id"];
 
@@ -1182,17 +1188,8 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
       const machineName = request.machine ?? relay.machine;
       const machine = config.machines.find(m => m.name === machineName);
       if (!machine || !principal.machines.includes(machine.name)) return fail(403, "machine-forbidden", "machine is not permitted");
-      // A root start (`agent-session start --via-console --no-parent`, such as
-      // a coordinator's successor) names no parent in its lineage: the caller only
-      // launched it, so it is not marked as dispatched by the caller. A
-      // coordinator role (root starts only) makes it depth 0 of its own tree;
-      // any other root start is outside every coordinator's tree.
-      // Otherwise the caller is recorded as the child's dispatcher, with its
-      // repository read best-effort so the mark outlives the caller (a
-      // snapshot failure never blocks the create; the mark then has no
-      // repository), and the child is one level below the caller in the
-      // caller's coordinator tree. The depth is fixed now, so the child keeps
-      // its marker after the caller and its own ancestors close.
+      // The caller launches a root and dispatches a child. Keep these
+      // immutable grant facts separate from the current lineage parent.
       const rootStart = object(session.lineage)?.parent === null;
       const startMark = async (): Promise<SessionStartMark> => {
         let repoName: string | undefined;
@@ -1205,14 +1202,10 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
         const launcher = { machine: caller.machine, sessionId: caller.session_id, ...(repoName ? { repoName } : {}) };
         if (rootStart) {
           return (lineage.role === "coordinator" || lineage.role === "domain-coordinator")
-            ? { launcher, consoleRole: "coordinator", treeDepth: 0 }
-            : { launcher, treeDepth: OUTSIDE_COORDINATOR_TREE };
+            ? { launcher, consoleRole: "coordinator" }
+            : { launcher };
         }
-        const callerDepth = store.coordinatorTreeDepth(caller.machine, caller.session_id, repoName);
-        return {
-          launcher, dispatcher: launcher,
-          ...(callerDepth !== null ? { treeDepth: callerDepth + 1 } : {}),
-        };
+        return { launcher, dispatcher: launcher };
       };
       const starter = object(object(lineage.lineage)?.starter);
       const recoverable = !rootStart && starter?.via === "console" && object(object(lineage.lineage)?.parent);

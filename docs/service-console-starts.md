@@ -1,6 +1,6 @@
 # Service admission and console starts
 
-An admitted service can discover and message sessions, start console-owned root
+An admitted service can discover and message sessions, start console-owned
 sessions, or do both through the coordination relay. The service has its own identity.
 
 The daemon side is the "Service Console starts v1" section of
@@ -27,7 +27,7 @@ Every entry requires a nonempty `capabilities` array. List one or both of the
 following values.
 
 - `message` allows peer discovery and relayed service messages.
-- `console-start` allows console-root session creation and board scans for
+- `console-start` allows session creation and board scans for
   sessions the service started.
 
 To migrate an existing deployment:
@@ -48,15 +48,25 @@ Entry rules:
 
 Optional roles:
 
-- `"console_role": "coordinator"` gives the root coordinator messaging identity and tree
-  depth 0.
-- Separately, `"session_role"` may be `"coordinator"` or `"domain-coordinator"`.
-- The edge sends that admitted native role to the target daemon.
-- With either field absent, its corresponding identity is absent.
-- The admission alone decides both roles; a service create request cannot supply them.
+- Only the admission can grant the coordinator messaging identity with `"console_role": "coordinator"`.
+- An admission can pin the native `session_role` to `coordinator` or `domain-coordinator`.
+  A request with a different role fails.
+- Without a pinned role, the service may supply a native `session.role`.
+  Both coordinator roles require a root. A native role grants no messaging authority.
 
 To rotate a generation without downtime, list both generations as separate entries, then
 remove the old one.
+
+## Session info
+
+Use `GET /api/sessions/:machine/:id/info` with a console session that can read the target.
+The response includes the session identity and these fields under `data`.
+
+- `parent` is a session reference with an `href`, or null without a known parent.
+  The link checks `created_at` so a reused ID cannot open a different session.
+- `opener` appears only for a known opening session with a different identity from the parent.
+- `badge_source` gives the native role first (`kind: "role"` and `role`).
+  Otherwise it gives `kind: "parent"` and `depth` inside a coordinator tree, or null outside one.
 
 ## Create
 
@@ -74,10 +84,13 @@ remove the old one.
 ```
 
 - The request may not carry `source_session_id` or `source_incarnation`.
-- The `session` lineage must be a console root.
-- `session` may not set `id`, `resume`, `role`, `work` or `origin`.
+- The daemon sends a console start with `lineage.opener` set to null.
+- A service admitted for `console-start` has operator authority to name a parent.
+  Set `lineage.parent` to null for a root or supply `machine`, `session_id` and `session_created_at`.
+- A session-scoped caller can name only itself, with its authenticated incarnation.
+- `session` may not set `id`, `resume`, `console_role`, `work` or `origin`.
 - The created session belongs to `owner` and has no launcher or dispatcher.
-- It sits outside the coordinator tree unless the admission entry sets `console_role`.
+- The current parent chain determines tree membership and depth.
 
 | Code | HTTP | Cause |
 | --- | --- | --- |
@@ -111,7 +124,7 @@ It holds only sessions that:
 
 - this service started, under any generation;
 - are owned by `owner` on `machine`;
-- have a lineage with `parent: null`.
+- have a lineage with `opener: null`, including sessions that now have a parent.
 
 Session-scoped parameters are refused on this query.
 

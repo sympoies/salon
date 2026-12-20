@@ -295,7 +295,7 @@ async function conversationMoveFixture(name: string, live: (read: number, store:
     provider: "claude", providerSessionId: "old-thread", runtimeStartedAt: "2026-01-01T00:00:00.000Z",
     dispatcher: { machine: "summit", sessionId: "dispatcher", repoName: "example" },
     launcher: { machine: "summit", sessionId: "launcher", repoName: "example" },
-    consoleRole: "coordinator", treeDepth: 0,
+    consoleRole: "coordinator",
   });
   store.claimProvider("tess", "summit", "claude", "old-thread");
   store.claimHistory("tess", "summit", "history", "claude", "old-thread");

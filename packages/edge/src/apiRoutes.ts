@@ -144,6 +144,7 @@ const API_ROUTES = [
     params: ["machine", "id"],
   },
   { id: "display-metadata", pattern: "/api/sessions/:machine/:id/display-metadata", methods: ["POST"], params: ["machine", "id"] },
+  { id: "session-info", pattern: "/api/sessions/:machine/:id/info", methods: ["GET"], params: ["machine", "id"] },
   { id: "session-item", pattern: "/api/sessions/:machine/:id", methods: ["PATCH", "DELETE"], params: ["machine", "id"] },
   { id: "create-session", pattern: "/api/sessions/:machine", methods: ["POST"], params: ["machine"] },
 ] as const satisfies readonly ApiRouteSpec[];

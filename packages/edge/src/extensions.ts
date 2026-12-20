@@ -199,8 +199,6 @@ export interface SessionAccountRequest {
 
 export interface EdgeExtension {
   readonly id: string;
-  /** Repository roots from before explicit coordinator roles; display migration only. */
-  readonly legacyCoordinatorRepositories?: readonly string[];
   /** Scoped display metadata. Core response fields win over returned metadata. */
   decorateSessions?(ctx: EdgeDecorationContext, sessions: Array<Record<string, unknown>>): Readonly<Record<string, unknown>> | undefined;
   decorateBoard?(ctx: EdgeDecorationContext, view: BoardView): Readonly<Record<string, unknown>> | undefined;
