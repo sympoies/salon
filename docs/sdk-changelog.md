@@ -6,6 +6,25 @@ Changes in each Salon core SDK release, newest first.
 - To build or consume the packages, see [package consumption](package-consumption.md).
 - Entries are historical records. They describe each release as shipped.
 
+## SDK 0.1.161
+
+Changes in SDK 0.1.161 read the session lineage v2 shape: an immutable opener and
+one mutable parent. The daemon must run agent-session v1.47.11 first.
+
+- Shared, edge and UI read `opener`, `parent` and `parent_revision`. The board
+  extension is `lineage.v2`; the tree, `orphaned`, `subtree` counts and the
+  `root` filter follow `parent` by session id and creation time (pull #1242).
+- A lineage without the v2 shape is unknown: the entry is kept without a parent
+  and never takes one from older fields (pull #1242).
+- A console create sends the v2 lineage body, and pending-session recovery
+  matches the opener (pull #1242).
+- Breaking for consumers: `SessionLineageAdoption` and
+  `normalizeSessionLineageAdoption` are removed from the shared lineage export,
+  and `SessionLineage` drops `root` and `depth` for `opener` and
+  `parent_revision`.
+- The board store migration is forward-only; an edge from 0.1.160 refuses the
+  newer store file (pull #1242).
+
 ## SDK 0.1.160
 
 Changes in SDK 0.1.160 run the session account check on an account switch and
