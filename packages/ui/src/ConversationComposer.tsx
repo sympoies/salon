@@ -81,6 +81,19 @@ export function appendToReplyDraft(drafts: ConversationReplyDrafts, session: Ses
     incarnation: occupied ? before!.incarnation : session.session_incarnation, error: "", outcomeUnknown: before?.outcomeUnknown ?? false });
 }
 
+/**
+ * Focus the reply textarea in a mounted view and put the caret at the end of
+ * the draft, as after appending a quote (#1248). A collapsed composer cannot
+ * take focus; its owner opens it and focuses when it becomes visible.
+ */
+export function focusReplyDraftTextarea(root: ParentNode | null | undefined): void {
+  const textarea = root?.querySelector<HTMLTextAreaElement>(".conversation-composer textarea");
+  if (!textarea) return;
+  textarea.focus();
+  if (document.activeElement !== textarea) return;
+  textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+}
+
 interface ConversationComposerProps {
   readonly session: Session;
   readonly machineReachable: boolean;

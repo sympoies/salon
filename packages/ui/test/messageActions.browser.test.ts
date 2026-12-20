@@ -75,8 +75,12 @@ test("message buttons default to Copy actions at the bottom right and follow the
   const labels = () => page.evaluate<string[]>(
     "[...document.querySelectorAll('[data-history-message-id=plan] .message-actions > *')].map(item => item.innerText)");
   const click = async (selector: string) => {
+    // The Quote settings row can push a button row below the fold; a real
+    // mouse click needs the target inside the viewport first.
     const { x, y } = await page.evaluate<{x:number;y:number}>(`(() => {
-      const box = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+      const element = document.querySelector(${JSON.stringify(selector)});
+      element.scrollIntoView({ block: "center" });
+      const box = element.getBoundingClientRect();
       return {x:box.left+box.width/2,y:box.top+box.height/2};
     })()`);
     await page.click(x, y);

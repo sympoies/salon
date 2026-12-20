@@ -3,21 +3,21 @@ import { test } from "node:test";
 import { markdownToPlainText } from "../src/markdownPlainText.ts";
 import { messageButtonDef, normalizeMessageButtons, visibleMessageButtons } from "../src/messageButtonsPreference.ts";
 
-test("the default shows Copy and Copy as plain text in order and hides Read aloud", () => {
+test("the default shows Copy, Copy as plain text and Quote in order and hides Read aloud", () => {
   const preference = normalizeMessageButtons(null);
   assert.deepEqual(preference, {
     enabled: true,
     mode: "on-demand",
-    order: ["copy", "copy-plain", "read-aloud"],
+    order: ["copy", "copy-plain", "quote", "read-aloud"],
     hidden: ["read-aloud"],
   });
-  assert.deepEqual(visibleMessageButtons(preference), ["copy", "copy-plain"]);
+  assert.deepEqual(visibleMessageButtons(preference), ["copy", "copy-plain", "quote"]);
 });
 
 test("a saved choice keeps its order, drops unknown buttons and honors the master toggle", () => {
   const saved = normalizeMessageButtons({ enabled: true, order: ["read-aloud", "gone", "copy"], hidden: ["copy-plain", "gone"] });
-  assert.deepEqual(saved, { enabled: true, mode: "on-demand", order: ["read-aloud", "copy", "copy-plain"], hidden: ["copy-plain"] });
-  assert.deepEqual(visibleMessageButtons(saved), ["read-aloud", "copy"]);
+  assert.deepEqual(saved, { enabled: true, mode: "on-demand", order: ["read-aloud", "copy", "copy-plain", "quote"], hidden: ["copy-plain"] });
+  assert.deepEqual(visibleMessageButtons(saved), ["read-aloud", "copy", "quote"]);
   assert.deepEqual(visibleMessageButtons({ ...saved, enabled: false }), []);
   assert.deepEqual(normalizeMessageButtons({ hidden: [] }).hidden, []);
 });
@@ -38,13 +38,21 @@ test("speech mode replaces a code block with a spoken placeholder", () => {
 
 test("a button missing from the saved order is appended at the end, not dropped", () => {
   assert.deepEqual(normalizeMessageButtons({ order: ["copy-plain", "copy"], hidden: [] }).order,
-    ["copy-plain", "copy", "read-aloud"]);
+    ["copy-plain", "copy", "quote", "read-aloud"]);
+});
+
+test("a profile saved before Quote existed gets Quote appended to its order", () => {
+  const saved = normalizeMessageButtons({ enabled: true, mode: "always", order: ["copy", "copy-plain", "read-aloud"], hidden: [] });
+  assert.deepEqual(saved.order, ["copy", "copy-plain", "read-aloud", "quote"]);
+  assert.deepEqual(visibleMessageButtons(saved), ["copy", "copy-plain", "read-aloud", "quote"]);
 });
 
 test("a button is available only when its check passes", () => {
-  assert.equal(messageButtonDef("read-aloud").available({ speechAvailable: false }), false);
-  assert.equal(messageButtonDef("read-aloud").available({ speechAvailable: true }), true);
-  assert.equal(messageButtonDef("copy").available({ speechAvailable: false }), true);
+  assert.equal(messageButtonDef("read-aloud").available({ speechAvailable: false, quoteAvailable: true }), false);
+  assert.equal(messageButtonDef("read-aloud").available({ speechAvailable: true, quoteAvailable: false }), true);
+  assert.equal(messageButtonDef("copy").available({ speechAvailable: false, quoteAvailable: false }), true);
+  assert.equal(messageButtonDef("quote").available({ speechAvailable: false, quoteAvailable: false }), false);
+  assert.equal(messageButtonDef("quote").available({ speechAvailable: false, quoteAvailable: true }), true);
 });
 
 test("plain text keeps the text of inline code and links with parentheses", () => {
