@@ -3372,7 +3372,14 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             sendJson(res, 404, { ok: false, error: { message: "session not found" } });
             return;
           }
-          sendJson(res, 200, { ok: true, data: sessionInfo(session) });
+          // Reading the child does not grant access to its parent or opener.
+          const visibleRef = (ref: SessionLineageRef) => {
+            const target = byName.get(ref.machine);
+            if (!target || target.active === false) return false;
+            return !config.multiUser || principalHasGlobalRead(_principal)
+              || (principalCanReadMachine(_principal, ref.machine) && actingOwnerOf(_principal, ref.machine, ref.session_id) !== undefined);
+          };
+          sendJson(res, 200, { ok: true, data: sessionInfo(session, visibleRef) });
         });
         return;
       }
@@ -3903,7 +3910,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
 
 
 /** A link must never follow a reused session id to a different creation. */
-function sessionInfo(session: Record<string, unknown>) {
+function sessionInfo(session: Record<string, unknown>, visible: (ref: SessionLineageRef) => boolean) {
   const { parent, opener } = (session.lineage as SessionLineage | undefined) ?? {};
   const link = (ref: SessionLineageRef) => ({
     machine: ref.machine, session_id: ref.session_id, session_created_at: ref.session_created_at,
@@ -3914,8 +3921,8 @@ function sessionInfo(session: Record<string, unknown>) {
   const tree = session.coordinator_tree as { depth: number } | undefined;
   return {
     machine: session.machine, session_id: session.id, created_at: session.created_at,
-    parent: parent ? link(parent) : null,
-    ...(different ? { opener: link(opener) } : {}),
+    parent: parent && visible(parent) ? link(parent) : null,
+    ...(different && visible(opener) ? { opener: link(opener) } : {}),
     badge_source: session.role ? { kind: "role", role: session.role }
       : tree ? { kind: "parent", depth: tree.depth } : null,
   };

@@ -62,9 +62,9 @@ remove the old one.
 Use `GET /api/sessions/:machine/:id/info` with a console session that can read the target.
 The response includes the session identity and these fields under `data`.
 
-- `parent` is a session reference with an `href`, or null without a known parent.
+- `parent` is a session reference with an `href`, or null when the parent is unknown or outside the reader’s board scope.
   The link checks `created_at` so a reused ID cannot open a different session.
-- `opener` appears only for a known opening session with a different identity from the parent.
+- `opener` appears only for a visible opening session with a different identity from the parent.
 - `badge_source` gives the native role first (`kind: "role"` and `role`).
   Otherwise it gives `kind: "parent"` and `depth` inside a coordinator tree, or null outside one.
 
@@ -85,7 +85,8 @@ The response includes the session identity and these fields under `data`.
 
 - The request may not carry `source_session_id` or `source_incarnation`.
 - The daemon sends a console start with `lineage.opener` set to null.
-- A service admitted for `console-start` has operator authority to name a parent.
+- A service admitted for `console-start` can name a parent owned by the selected owner.
+  Both the service and the owner must have access to the active parent machine.
   Set `lineage.parent` to null for a root or supply `machine`, `session_id` and `session_created_at`.
 - A session-scoped caller can name only itself, with its authenticated incarnation.
 - `session` may not set `id`, `resume`, `console_role`, `work` or `origin`.
@@ -96,7 +97,7 @@ The response includes the session identity and these fields under `data`.
 | --- | --- | --- |
 | `console-start-service-unauthorized` | 403 | no `console-start` admission for this relay machine, service and generation |
 | `console-start-service-owner-denied` | 422 | `owner` is not admitted for the service |
-| `console-start-service-target-denied` | 422 | `machine` is not admitted for the service, or not available to the owner |
+| `console-start-service-target-denied` | 422 | the destination or parent falls outside the service or owner scope |
 | `invalid-request`, `lineage-invalid` | 400 | malformed request or operation id |
 | `console-start-operation-conflict` | 409 | the operation id belongs to a different request |
 | `console-start-unavailable` | 409 | the operation has no confirmed session |

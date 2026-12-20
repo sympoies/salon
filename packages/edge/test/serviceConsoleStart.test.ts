@@ -194,11 +194,36 @@ function grantOf(db: string, sessionId: string) {
   try { return access.sessionGrant("cedar", sessionId); } finally { access.close(); }
 }
 
+test("a service parent must be within the service and owner scope before reserving an operation", async () => {
+  const f = await fixture([{ ...ADMISSION, machines: ["cedar", "maple"] }]);
+  try {
+    const store = new AccessStore(f.db);
+    try {
+      for (const machine of ["summit", "maple", "cedar"]) {
+        store.claimSession({ principalId: machine === "cedar" ? "dana" : "tess", machine, sessionId: "lead", incarnation: "lead-inc" });
+      }
+    } finally { store.close(); }
+    // Excluded by the service, excluded by the owner, then owned by another principal.
+    for (const machine of ["summit", "maple", "cedar"]) {
+      const parent = { machine, session_id: "lead", session_created_at: "2030-01-01T00:00:00Z" };
+      const session = { ...SESSION, lineage: { ...ROOT_LINEAGE, parent } };
+      const result = await create(f.base, { ...SERVICE, session });
+      assert.equal(result.status, 422, machine);
+      assert.equal(result.body.error.code, "console-start-service-target-denied");
+    }
+    assert.equal(f.cedar.creates.length, 0);
+    assert.equal((await create(f.base, { ...SERVICE, session: SESSION })).status, 201);
+  } finally { await f.cleanup(); }
+});
+
 test("an admitted service can name a parent and a role without granting messaging authority", async () => {
   const f = await fixture();
   const parent = { machine: "summit", session_id: "lead", session_created_at: "2030-01-01T00:00:00Z" };
   const session = { ...SESSION, role: "reviewer", lineage: { ...ROOT_LINEAGE, parent } };
   try {
+    const store = new AccessStore(f.db);
+    try { store.claimSession({ principalId: "tess", machine: parent.machine, sessionId: parent.session_id, incarnation: "lead-inc" }); }
+    finally { store.close(); }
     const created = await create(f.base, { ...SERVICE, session });
     assert.equal(created.status, 201);
     assert.equal(f.cedar.creates[0]?.role, "reviewer");

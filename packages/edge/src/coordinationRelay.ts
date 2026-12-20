@@ -491,15 +491,14 @@ function serviceMachineAllowed(admission: ConsoleStartServiceConfig, principal: 
 
 // Binds the selectors to an explicit admission for the authenticated relay
 // machine. Keep service refusals off 401, reserved for rejected relay credentials.
-function serviceAdmission(config: EdgeConfig, relayMachine: string, selectors: ServiceSelectors): { principal: PrincipalConfig; machine: MachineConfig; consoleRole?: "coordinator"; sessionRole?: "coordinator" | "domain-coordinator" } {
+function serviceAdmission(config: EdgeConfig, relayMachine: string, selectors: ServiceSelectors): { principal: PrincipalConfig; machine: MachineConfig; admission: ConsoleStartServiceConfig } {
   const admission = findServiceAdmission(config, relayMachine, selectors.serviceId, selectors.generation, "console-start");
   if (!admission) return fail(403, "console-start-service-unauthorized", "the service is not admitted");
   const principal = config.principals.find(p => p.id === selectors.owner);
   if (!principal || !admission.owners.includes(principal.id)) return fail(422, "console-start-service-owner-denied", "the owner is not admitted for this service");
   const machine = config.machines.find(m => m.name === selectors.machine);
   if (!machine || !serviceMachineAllowed(admission, principal, machine.name)) return fail(422, "console-start-service-target-denied", "the machine is not admitted for this service");
-  return { principal, machine, ...(admission.console_role ? { consoleRole: admission.console_role } : {}),
-    ...(admission.session_role ? { sessionRole: admission.session_role } : {}) };
+  return { principal, machine, admission };
 }
 
 function relayServiceAdmission(config: EdgeConfig, origin: ServiceOrigin): ConsoleStartServiceConfig {
@@ -514,12 +513,12 @@ function serviceRecipientOwners(config: EdgeConfig, admission: ConsoleStartServi
 
 // A console-start admission is the service's operator capability. It can
 // name a parent, but it cannot impersonate a session opener or set console_role.
-function serviceLineage(session: Record<string, unknown>, admittedRole?: string): Record<string, unknown> {
+function serviceLineage(session: Record<string, unknown>, admittedRole?: string) {
   const lineage = object(session.lineage);
   const starter = object(lineage?.starter);
+  const parent = lineage?.parent === null ? null : normalizeSessionLineageRef(lineage?.parent);
   if (!lineage || lineage.schema_version !== SESSION_LINEAGE_SCHEMA || lineage.opener !== null
-    || starter?.kind !== "console" || starter.via !== "console"
-    || (lineage.parent !== null && !normalizeSessionLineageRef(lineage.parent))) {
+    || starter?.kind !== "console" || starter.via !== "console" || parent === undefined) {
     return fail(400, "lineage-invalid", "invalid service start lineage");
   }
   if (session.role != null && (!normalizeSessionRole(session.role) || (admittedRole && session.role !== admittedRole))) {
@@ -530,7 +529,7 @@ function serviceLineage(session: Record<string, unknown>, admittedRole?: string)
     return fail(400, "role-requires-root", "only a root start may declare the coordinator role");
   }
   if (session.title_mode !== undefined && session.title_mode !== "auto" && session.title_mode !== "pinned") return fail(400, "title-mode-invalid", "invalid title mode");
-  return { lineage, ...(role ? { role } : {}), ...(session.title_mode !== undefined ? { title_mode: session.title_mode } : {}) };
+  return { lineage: { ...lineage, parent }, ...(role ? { role } : {}), ...(session.title_mode !== undefined ? { title_mode: session.title_mode } : {}) };
 }
 
 // The operation id is an idempotency key for the admitted service: a request
@@ -543,8 +542,14 @@ async function serviceCreate(config: EdgeConfig, store: AccessStore, relayMachin
   const session = object(request.session);
   if (!exactKeys(request, SERVICE_CREATE_KEYS) || !selectors || typeof operationId !== "string" || !UUID_V7.test(operationId)
     || !session || Object.keys(session).some(key => !SERVICE_SESSION_KEYS.includes(key))) return fail(400, "invalid-request", "invalid service create request");
-  const { principal, machine, consoleRole, sessionRole } = serviceAdmission(config, relayMachine, selectors);
-  const lineage = serviceLineage(session, sessionRole);
+  const { principal, machine, admission } = serviceAdmission(config, relayMachine, selectors);
+  const startOptions = serviceLineage(session, admission.session_role);
+  const { parent } = startOptions.lineage;
+  if (parent && (!serviceMachineAllowed(admission, principal, parent.machine)
+    || !config.machines.some(m => m.name === parent.machine && m.active !== false)
+    || !store.ownsSession(principal.id, parent.machine, parent.session_id, parent.session_incarnation))) {
+    return fail(422, "console-start-service-target-denied", "the parent is not admitted for this service");
+  }
   const fingerprint = createHash("sha256").update(JSON.stringify([selectors.owner, machine.name, session])).digest("hex");
   const reserve = (): string | null => {
     const sessionId = randomUUID();
@@ -556,14 +561,14 @@ async function serviceCreate(config: EdgeConfig, store: AccessStore, relayMachin
     sendJson(res, 201, { ok: true, data: { session: { id: operation.sessionId, agent: operation.agent, session_incarnation: grant.incarnation } } });
     return null;
   };
-  const ownership: SessionStartMark = consoleRole ? { consoleRole } : {};
+  const ownership: SessionStartMark = admission.console_role ? { consoleRole: admission.console_role } : {};
   const confirm = (sessionId: string, incarnation: string) => {
     if (!store.confirmServiceStart(relayMachine, selectors.serviceId, operationId, machine.name, sessionId, principal.id, incarnation)) {
       throw new Error("service start confirmation failed");
     }
   };
   if (!await createSession(principal, machine, session, async () => ownership,
-    lineage, reserve, undefined, confirm)) return fail(400, "invalid-request", "invalid service create request");
+    startOptions, reserve, undefined, confirm)) return fail(400, "invalid-request", "invalid service create request");
 }
 const RESUME_OR_IDENTITY_KEYS = ["id", "provider_resume_id", "resume_id"];
 

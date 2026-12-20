@@ -1225,6 +1225,17 @@ test("session info links the current parent, distinguishes the opener and explai
     assert.equal(detached.parent, null);
     assert.equal(detached.opener.session_id, "dispatcher");
     assert.equal(detached.badge_source, null);
+    const grants = new AccessStore(f.db);
+    try {
+      grants.claimSession({ principalId: "dana", machine: "summit", sessionId: "unowned", incarnation: "unowned-inc" });
+    } finally { grants.close(); }
+    child.lineage = {
+      ...childLineage, parent_revision: 2,
+      parent: { ...callerRef, session_id: "unowned" },
+      opener: { ...callerRef, machine: "maple", session_id: "other-opener" },
+    };
+    const restricted = (await read(path)).body.data;
+    assert.deepEqual([restricted.parent, "opener" in restricted, restricted.badge_source], [null, false, null]);
   } finally { await f.cleanup(); }
 });
 
