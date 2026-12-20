@@ -187,7 +187,7 @@ async function fixture(options: EdgeServerOptions = {}, attestedCreate = false, 
       { machine: "cedar", token: "cedar-relay", ingress_token: "cedar-ingress" },
     ],
   });
-  const edgeOptions = { ...options, extensions: [{ id: "legacy-fixture", legacyCoordinatorRepositories: ["legacy-root"] }, ...(options.extensions ?? [])] };
+  const edgeOptions = options;
   const edge = createEdgeServer(config, edgeOptions);
   const { base } = await listenOnLoopback(edge);
   return {
@@ -302,7 +302,7 @@ test("a restarted edge recovers an authorized create for the owner's board, peer
       ? { ...principal, machines: [...principal.machines, "cedar"] } : principal),
   };
   const script = `import { createEdgeServer } from './packages/edge/src/server.ts';
-    const server = createEdgeServer(JSON.parse(process.argv[1]), { extensions: [{ id: 'legacy-fixture', legacyCoordinatorRepositories: ['legacy-root'] }] });
+    const server = createEdgeServer(JSON.parse(process.argv[1]));
     server.listen(0, '127.0.0.1', () => console.log('READY ' + server.address().port));`;
   const child = spawn(process.execPath, ['--conditions=source', '--input-type=module', '-e', script, JSON.stringify(config)],
     { cwd: join(import.meta.dirname, '../../..'), stdio: ['ignore', 'pipe', 'pipe'] });
@@ -406,7 +406,7 @@ test("recovery refuses invalid pending claims and never rebinds an owner", async
     for (const item of variants) {
       store.savePendingSessionClaim({ machine: "cedar", sessionId: item.id, principalId: "tess", parentMachine: "summit",
         parentId: item.parentId ?? "dispatcher", parentIncarnation: item.parentIncarnation ?? "disp-inc", operationId: item.id,
-        startMark: { treeDepth: 1 }, expiresAt: item.expiresAt ?? now + 60_000 });
+        startMark: {}, expiresAt: item.expiresAt ?? now + 60_000 });
       if (item.owned) store.claimSession({ principalId: "dana", machine: "cedar", sessionId: item.id, incarnation: "existing" });
       if (item.ownedSelf) store.claimSession({ principalId: "tess", machine: "cedar", sessionId: item.id, incarnation: `inc-${item.id}` });
       f.other.sessions.push({ id: item.actualId ?? item.id, status: item.status ?? "running", session_incarnation: item.incarnation ?? `inc-${item.id}`,
@@ -522,7 +522,7 @@ test("periodic recovery claims a pending child that appears after startup", asyn
   const store = new AccessStore(f.db);
   try {
     store.savePendingSessionClaim({ machine: "cedar", sessionId: "delayed", principalId: "tess", parentMachine: "summit",
-      parentId: "dispatcher", parentIncarnation: "disp-inc", operationId: "operation", startMark: { treeDepth: 1 }, expiresAt: Date.now() + 60_000 });
+      parentId: "dispatcher", parentIncarnation: "disp-inc", operationId: "operation", startMark: {}, expiresAt: Date.now() + 60_000 });
   } finally { store.close(); }
   const restarted = createEdgeServer(f.config, f.edgeOptions);
   try {
@@ -1189,6 +1189,53 @@ test("a coordinator's tree depth follows the current parent through stopped sess
     for (const id of [outsiderWorker, outsiderChild]) {
       assert.equal("coordinator_tree" in byId.get(id), false, "a dispatched legacy-root-repo worker is not a legacy coordinator");
     }
+  } finally { await f.cleanup(); }
+});
+
+test("session info links the current parent, distinguishes the opener and explains the marker", async () => {
+  const f = await fixture();
+  try {
+    const root = f.source.sessions[0]!;
+    Object.assign(root, { created_at: callerRef.session_created_at, role: "coordinator", lineage: { ...rootLineage, parent_revision: 0 } });
+    f.source.state.echoLineage = true;
+    const result = await create(f.base, { ...caller, session: { agent: "claude", lineage: childLineage } });
+    const id = result.body.data.session.id;
+    const child = f.source.sessions.find(row => row.id === id)!;
+    child.created_at = "2026-10-02T10:01:00Z";
+    const read = async (path: string, token = f.ownerToken) => {
+      const response = await fetch(f.base + path, { headers: { authorization: `Bearer ${token}` } });
+      return { status: response.status, body: await response.json() as any };
+    };
+    const path = `/api/sessions/summit/${id}/info`;
+    const first = await read(path);
+    assert.equal(first.status, 200);
+    assert.equal(first.body.data.parent.session_id, "dispatcher");
+    assert.equal("opener" in first.body.data, false);
+    assert.deepEqual(first.body.data.badge_source, { kind: "parent", depth: 1 });
+    child.role = "ops";
+    assert.deepEqual((await read(path)).body.data.badge_source, { kind: "role", role: "ops" });
+    delete child.role;
+    const link = first.body.data.parent.href;
+    assert.deepEqual((await read(link)).body.data.badge_source, { kind: "role", role: "coordinator" });
+    assert.equal((await read(path, "browser-dana")).status, 404);
+    root.created_at = "2026-10-02T10:02:00Z";
+    assert.equal((await read(link)).status, 404, "a replacement session cannot take over a parent link");
+    child.lineage = { ...childLineage, parent: null, parent_revision: 1 };
+    const detached = (await read(path)).body.data;
+    assert.equal(detached.parent, null);
+    assert.equal(detached.opener.session_id, "dispatcher");
+    assert.equal(detached.badge_source, null);
+    const grants = new AccessStore(f.db);
+    try {
+      grants.claimSession({ principalId: "dana", machine: "summit", sessionId: "unowned", incarnation: "unowned-inc" });
+    } finally { grants.close(); }
+    child.lineage = {
+      ...childLineage, parent_revision: 2,
+      parent: { ...callerRef, session_id: "unowned" },
+      opener: { ...callerRef, machine: "maple", session_id: "other-opener" },
+    };
+    const restricted = (await read(path)).body.data;
+    assert.deepEqual([restricted.parent, "opener" in restricted, restricted.badge_source], [null, false, null]);
   } finally { await f.cleanup(); }
 });
 

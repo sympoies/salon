@@ -5,18 +5,12 @@ import type { SessionDispatchedBy } from "@agent-console/shared/api";
 import type { ResumeMoveReply } from "./resumeMove.ts";
 
 // The session that started another one through the coordination start route.
-// Display-only metadata; never an authorization input.
+// Cross-owner access also reads the dispatcher and launcher.
 export interface SessionDispatcher {
   readonly machine: string;
   readonly sessionId: string;
   readonly repoName?: string;
 }
-
-const MAX_TREE_DEPTH = 64;
-// The tree depth recorded for a session started outside every coordinator's
-// tree (a root start without the coordinator role, or a session the user
-// starts), so the legacy repository rule never applies to it or its children.
-export const OUTSIDE_COORDINATOR_TREE = -1;
 
 export function publicDispatchedBy(dispatcher: SessionDispatcher | null | undefined): SessionDispatchedBy | null {
   if (!dispatcher) return null;
@@ -32,7 +26,6 @@ export interface SessionStartMark {
   readonly dispatcher?: SessionDispatcher;
   readonly launcher?: SessionDispatcher;
   readonly consoleRole?: "coordinator";
-  readonly treeDepth?: number;
 }
 
 export interface PendingSessionClaim {
@@ -101,9 +94,8 @@ export interface SessionOwnershipInput {
   readonly runtimeStartedAt?: string;
   readonly dispatcher?: SessionDispatcher;
   readonly launcher?: SessionDispatcher;
-  // Recorded once when the session starts; later claims never erase them.
+  // Later claims preserve the original messaging role.
   readonly consoleRole?: "coordinator";
-  readonly treeDepth?: number;
 }
 
 export interface ProviderOwnershipInput {
@@ -190,7 +182,6 @@ interface SessionOwnerRow extends OwnerRow {
   readonly launcher_session_id: string | null;
   readonly launcher_repo_name: string | null;
   readonly console_role: string | null;
-  readonly tree_depth: number | null;
 }
 
 export interface SessionGrant {
@@ -202,7 +193,6 @@ export interface SessionGrant {
   readonly dispatcher: SessionDispatcher | null;
   readonly launcher: SessionDispatcher | null;
   readonly consoleRole: "coordinator" | null;
-  readonly treeDepth: number | null;
 }
 
 interface LayoutRow {
@@ -223,10 +213,7 @@ function normalizedRuntimeStartedAt(value: string | undefined): string | null {
 export class AccessStore {
   readonly #db: DatabaseSync;
 
-  readonly #legacyCoordinatorRepositories: ReadonlySet<string>;
-
-  constructor(path: string, options: { readonly legacyCoordinatorRepositories?: readonly string[] } = {}) {
-    this.#legacyCoordinatorRepositories = new Set(options.legacyCoordinatorRepositories ?? []);
+  constructor(path: string) {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
     this.#db = new DatabaseSync(path);
     this.#db.exec("PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;");
@@ -369,9 +356,6 @@ export class AccessStore {
         this.#db.exec(`ALTER TABLE session_ownership ADD COLUMN ${column} TEXT`);
       }
     }
-    if (!columns.some((column) => column.name === "tree_depth")) {
-      this.#db.exec("ALTER TABLE session_ownership ADD COLUMN tree_depth INTEGER");
-    }
   }
 
   close(): void {
@@ -386,9 +370,9 @@ export class AccessStore {
     this.#db.prepare(`
       INSERT INTO session_ownership
         (machine, session_id, incarnation, principal_id, provider, provider_session_id, runtime_started_at,
-         dispatcher_machine, dispatcher_session_id, dispatcher_repo_name, console_role, tree_depth,
+         dispatcher_machine, dispatcher_session_id, dispatcher_repo_name, console_role,
          launcher_machine, launcher_session_id, launcher_repo_name)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (machine, session_id) DO UPDATE SET
         incarnation = excluded.incarnation,
         provider = COALESCE(excluded.provider, session_ownership.provider),
@@ -403,14 +387,13 @@ export class AccessStore {
         launcher_repo_name = CASE WHEN session_ownership.launcher_machine IS NULL
           THEN excluded.launcher_repo_name ELSE session_ownership.launcher_repo_name END,
         console_role = COALESCE(excluded.console_role, session_ownership.console_role),
-        tree_depth = COALESCE(excluded.tree_depth, session_ownership.tree_depth),
         updated_at = CURRENT_TIMESTAMP
     `).run(
       input.machine, input.sessionId, input.incarnation, input.principalId,
       input.provider ?? null, input.providerSessionId ?? null,
       normalizedRuntimeStartedAt(input.runtimeStartedAt),
       input.dispatcher?.machine ?? null, input.dispatcher?.sessionId ?? null, input.dispatcher?.repoName ?? null,
-      input.consoleRole ?? null, input.treeDepth ?? null,
+      input.consoleRole ?? null,
       input.launcher?.machine ?? null, input.launcher?.sessionId ?? null, input.launcher?.repoName ?? null,
     );
   }
@@ -555,7 +538,7 @@ export class AccessStore {
       const existing = this.sessionGrant(key.machine, key.sessionId);
       if (existing && (existing.principalId !== key.owner || existing.incarnation !== session.session_incarnation)) return false;
       this.claimSession({ principalId: key.owner, machine: key.machine, sessionId: key.sessionId, incarnation: session.session_incarnation,
-        launcher: { machine: key.originMachine, sessionId: key.callerId }, treeDepth: OUTSIDE_COORDINATOR_TREE });
+        launcher: { machine: key.originMachine, sessionId: key.callerId } });
       this.#db.prepare("UPDATE attested_create_fence SET outcome = ? WHERE operation_id = ?").run(JSON.stringify({ status: 201, body: { ok: true, data: { session } } }), key.operationId);
       return true;
     });
@@ -727,7 +710,7 @@ export class AccessStore {
   sessionGrant(machine: string, sessionId: string): SessionGrant | undefined {
     const row = this.#db.prepare(`
       SELECT principal_id, incarnation, provider, provider_session_id, runtime_started_at,
-        dispatcher_machine, dispatcher_session_id, dispatcher_repo_name, console_role, tree_depth,
+        dispatcher_machine, dispatcher_session_id, dispatcher_repo_name, console_role,
         launcher_machine, launcher_session_id, launcher_repo_name
       FROM session_ownership WHERE machine = ? AND session_id = ?
     `).get(machine, sessionId) as unknown as SessionOwnerRow | undefined;
@@ -748,7 +731,6 @@ export class AccessStore {
         ...(row.launcher_repo_name !== null ? { repoName: row.launcher_repo_name } : {}),
       } : null,
       consoleRole: row.console_role === "coordinator" ? row.console_role : null,
-      treeDepth: Number.isSafeInteger(row.tree_depth) ? row.tree_depth : null,
     } : undefined;
   }
 
@@ -771,30 +753,6 @@ export class AccessStore {
       WHERE c.relay_machine = ? AND c.service_id = ? AND c.machine = ? AND c.session_id = ? AND c.principal_id = ?
         AND s.principal_id = c.principal_id AND s.incarnation = c.incarnation
     `).get(relayMachine, serviceId, machine, sessionId, principalId));
-  }
-
-  /**
-   * The session's depth in a coordinator's tree: 0 for a coordinator, or the
-   * depth recorded when it started. A session recorded as outside every tree
-   * stays outside, and so do its children. A session with nothing recorded
-   * was started before depths were recorded: one that nobody dispatched in
-   * a configured legacy coordinator repository (`repoName`) is a coordinator, and any
-   * other takes its dispatcher's depth plus one. Null outside any tree.
-   * Display-only; never an authorization input.
-   */
-  coordinatorTreeDepth(machine: string, sessionId: string, repoName?: string | null, hops = 0,
-    grantOf: (machine: string, sessionId: string) => SessionGrant | undefined = (machine, sessionId) => this.sessionGrant(machine, sessionId),
-  ): number | null {
-    const grant = grantOf(machine, sessionId);
-    // A dispatcher the console never owned is judged by its repository alone.
-    if (!grant) return hops > 0 && typeof repoName === "string" && this.#legacyCoordinatorRepositories.has(repoName) ? 0 : null;
-    if (grant.consoleRole === "coordinator") return 0;
-    if (grant.treeDepth !== null) return grant.treeDepth >= 0 ? grant.treeDepth : null;
-    const dispatcher = grant.dispatcher;
-    if (!dispatcher) return typeof repoName === "string" && this.#legacyCoordinatorRepositories.has(repoName) ? 0 : null;
-    if (hops >= MAX_TREE_DEPTH) return null;
-    const above = this.coordinatorTreeDepth(dispatcher.machine, dispatcher.sessionId, dispatcher.repoName, hops + 1, grantOf);
-    return above === null ? null : above + 1;
   }
 
   advanceSessionIncarnation(

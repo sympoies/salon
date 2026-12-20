@@ -5,7 +5,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { AccessStore, OUTSIDE_COORDINATOR_TREE } from "../src/accessStore.ts";
+import { AccessStore } from "../src/accessStore.ts";
 import type { BoardRecord } from "../src/board/record.ts";
 import { BoardStore } from "../src/board/store.ts";
 import { loadConfig, type ConsoleStartServiceConfig } from "../src/config.ts";
@@ -194,6 +194,69 @@ function grantOf(db: string, sessionId: string) {
   try { return access.sessionGrant("cedar", sessionId); } finally { access.close(); }
 }
 
+test("a service parent must be within the service and owner scope before reserving an operation", async () => {
+  const f = await fixture([{ ...ADMISSION, machines: ["cedar", "maple"] }]);
+  try {
+    const store = new AccessStore(f.db);
+    try {
+      for (const machine of ["summit", "maple", "cedar"]) {
+        store.claimSession({ principalId: machine === "cedar" ? "dana" : "tess", machine, sessionId: "lead", incarnation: "lead-inc" });
+      }
+    } finally { store.close(); }
+    // Excluded by the service, excluded by the owner, then owned by another principal.
+    for (const machine of ["summit", "maple", "cedar"]) {
+      const parent = { machine, session_id: "lead", session_created_at: "2030-01-01T00:00:00Z" };
+      const session = { ...SESSION, lineage: { ...ROOT_LINEAGE, parent } };
+      const result = await create(f.base, { ...SERVICE, session });
+      assert.equal(result.status, 422, machine);
+      assert.equal(result.body.error.code, "console-start-service-target-denied");
+    }
+    assert.equal(f.cedar.creates.length, 0);
+    assert.equal((await create(f.base, { ...SERVICE, session: SESSION })).status, 201);
+  } finally { await f.cleanup(); }
+});
+
+test("an admitted service can name a parent and a role without granting messaging authority", async () => {
+  const f = await fixture();
+  const parent = { machine: "summit", session_id: "lead", session_created_at: "2030-01-01T00:00:00Z" };
+  const session = { ...SESSION, role: "reviewer", lineage: { ...ROOT_LINEAGE, parent } };
+  try {
+    const store = new AccessStore(f.db);
+    try { store.claimSession({ principalId: "tess", machine: parent.machine, sessionId: parent.session_id, incarnation: "lead-inc" }); }
+    finally { store.close(); }
+    const created = await create(f.base, { ...SERVICE, session });
+    assert.equal(created.status, 201);
+    assert.equal(f.cedar.creates[0]?.role, "reviewer");
+    assert.deepEqual(f.cedar.creates[0]?.lineage, session.lineage);
+    const grant = grantOf(f.db, created.body.data.session.id);
+    assert.equal(grant?.consoleRole, null);
+    assert.equal(grant?.dispatcher, null);
+    const denied = await create(f.base, { ...SERVICE, source_service_generation: "other", session });
+    assert.equal(denied.status, 403);
+    assert.equal(f.cedar.creates.length, 1);
+    const invalid = await create(f.base, { ...SERVICE, session: { ...session, role: "coordinator" } });
+    assert.equal(invalid.body.error.code, "role-requires-root");
+    const retry = await create(f.base, { ...SERVICE, session: { ...session, lineage: ROOT_LINEAGE } });
+    assert.equal(retry.body.error.code, "console-start-operation-conflict");
+    assert.equal(f.cedar.creates.length, 1);
+  } finally { await f.cleanup(); }
+});
+
+test("ownership grants omit tree depth even on a coordinator start", async () => {
+  const f = await fixture([COORDINATOR_ADMISSION]);
+  try {
+    const created = await create(f.base, { ...SERVICE, session: SESSION });
+    assert.equal(created.status, 201);
+    const grant = grantOf(f.db, created.body.data.session.id)!;
+    assert.equal(grant.consoleRole, "coordinator");
+    assert.equal(Object.hasOwn(grant, "treeDepth"), false);
+    const db = new DatabaseSync(f.db);
+    try {
+      assert.equal(db.prepare("SELECT name FROM pragma_table_info('session_ownership') WHERE name = 'tree_depth'").get(), undefined);
+    } finally { db.close(); }
+  } finally { await f.cleanup(); }
+});
+
 test("an admission with a console role records it on the root, and an admission without one records none", async () => {
   const f = await fixture([COORDINATOR_ADMISSION, PLAIN_ADMISSION]);
   try {
@@ -203,13 +266,11 @@ test("an admission with a console role records it on the root, and an admission 
     assert.equal(without.status, 201);
     const granted = grantOf(f.db, withRole.body.data.session.id);
     assert.equal(granted?.consoleRole, "coordinator");
-    assert.equal(granted?.treeDepth, 0);
     assert.equal(granted?.launcher, null);
     assert.equal(granted?.dispatcher, null);
     const plain = grantOf(f.db, without.body.data.session.id);
     assert.equal(plain?.consoleRole, null);
-    assert.equal(plain?.treeDepth, OUTSIDE_COORDINATOR_TREE);
-    // Admission selects any daemon role; callers never send console_role.
+    // Only admission grants a messaging role.
     for (const body of f.cedar.creates) assert.equal(JSON.stringify(body).includes("console_role"), false);
   } finally { await f.cleanup(); }
 });
@@ -223,6 +284,8 @@ test("admitted domain coordinator reaches the daemon while a plain service carri
     assert.equal((await create(f.base, { ...PLAIN_SERVICE, session: SESSION }, SECOND_OPERATION)).status, 201);
     assert.equal(f.cedar.creates[0]?.role, "domain-coordinator");
     assert.equal(grantOf(f.db, result.body.data.session.id)?.consoleRole, "coordinator");
+    const conflict = await create(f.base, { ...SERVICE, session: { ...SESSION, role: "reviewer" } });
+    assert.equal(conflict.body.error.code, "role-invalid");
     assert.equal(Object.hasOwn(f.cedar.creates[1]!, "role"), false);
   } finally { await f.cleanup(); }
 });
@@ -241,7 +304,6 @@ for (const [sessionRole, consoleRole] of [
       assert.equal(f.cedar.creates[0]?.role, sessionRole);
       const grant = grantOf(f.db, result.body.data.session.id);
       assert.equal(grant?.consoleRole, consoleRole ?? null);
-      assert.equal(grant?.treeDepth, consoleRole ? 0 : OUTSIDE_COORDINATOR_TREE);
     } finally { await f.cleanup(); }
   });
 }
@@ -257,7 +319,6 @@ test("an idempotent replay keeps the role recorded by the first create", async (
     assert.equal(f.cedar.creates.length, 1);
     const granted = grantOf(f.db, first.body.data.session.id);
     assert.equal(granted?.consoleRole, "coordinator");
-    assert.equal(granted?.treeDepth, 0);
   } finally { await f.cleanup(); }
 });
 
@@ -376,7 +437,8 @@ test("a malformed service create is refused and never reaches a session-scoped p
       [{ ...SERVICE, session: { ...SESSION, id: "chosen" } }, OPERATION, "invalid-request"],
       [{ ...SERVICE, session: { ...SESSION, provider_resume_id: "resume" } }, OPERATION, "invalid-request"],
       [{ ...SERVICE, session: { ...SESSION, resume: "resume" } }, OPERATION, "invalid-request"],
-      [{ ...SERVICE, session: { ...SESSION, role: "coordinator" } }, OPERATION, "invalid-request"],
+      [{ ...SERVICE, session: { ...SESSION, role: "bad role" } }, OPERATION, "role-invalid"],
+      [{ ...SERVICE, session: { ...SESSION, lineage: { ...ROOT_LINEAGE, opener: { machine: "summit", session_id: "other", session_created_at: "2030-01-01T00:00:00Z" } } } }, OPERATION, "lineage-invalid"],
       [{ ...SERVICE, session: { ...SESSION, console_role: "coordinator" } }, OPERATION, "invalid-request"],
       [{ ...SERVICE, console_role: "coordinator", session: SESSION }, OPERATION, "invalid-request"],
       [{ ...SERVICE, session: { ...SESSION, work: {} } }, OPERATION, "invalid-request"],

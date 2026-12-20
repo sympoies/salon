@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
-import { AccessStore, OUTSIDE_COORDINATOR_TREE } from "../src/accessStore.ts";
+import { AccessStore } from "../src/accessStore.ts";
 
 const tempRoot = mkdtempSync(join(tmpdir(), "agent-console-access-store-"));
 after(() => rmSync(tempRoot, { recursive: true, force: true }));
@@ -166,7 +166,7 @@ test("AccessStore keeps a recorded dispatcher through later claims of the same s
 
 test("history matches the latest owned session independently of grant tree marks", () => {
   const path = join(tempRoot, "provider-session.sqlite");
-  const store = new AccessStore(path, { legacyCoordinatorRepositories: ["legacy-root"] });
+  const store = new AccessStore(path);
   try {
     const claim = (sessionId: string, extra = {}) => store.claimImport({
       principalId: "tess",
@@ -174,10 +174,10 @@ test("history matches the latest owned session independently of grant tree marks
       providers: [{ machine: "maple", provider: "claude", providerSessionId: `p-${sessionId.split("-")[0]}` }],
       histories: [],
     });
-    claim("boss", { consoleRole: "coordinator", treeDepth: 0 });
-    claim("kid", { dispatcher: { machine: "maple", sessionId: "boss", repoName: "legacy-root" }, treeDepth: 1 });
-    claim("boss-resumed", { treeDepth: OUTSIDE_COORDINATOR_TREE });
-    claim("kid-resumed", { treeDepth: OUTSIDE_COORDINATOR_TREE });
+    claim("boss", { consoleRole: "coordinator" });
+    claim("kid", { dispatcher: { machine: "maple", sessionId: "boss", repoName: "legacy-root" } });
+    claim("boss-resumed");
+    claim("kid-resumed");
     // CURRENT_TIMESTAMP has one-second resolution: make the resumes strictly newer.
     const raw = new DatabaseSync(path);
     raw.prepare("UPDATE session_ownership SET updated_at = '2999-01-01 00:00:00' WHERE session_id LIKE '%-resumed'").run();
@@ -186,15 +186,6 @@ test("history matches the latest owned session independently of grant tree marks
       { session_id: "boss-resumed", incarnation: "boss-resumed-inc" });
     assert.equal(store.providerSession("tess", "maple", "claude", "p-kid")?.session_id, "kid-resumed");
     assert.equal(store.providerSession("dana", "maple", "claude", "p-kid"), undefined, "another principal finds nothing");
-    // A worker whose legacy-root dispatcher has no grant here (started before the
-    // console owned it) is still one level below a coordinator.
-    claim("orphan", { dispatcher: { machine: "maple", sessionId: "unclaimed-legacy-root", repoName: "legacy-root" } });
-    assert.equal(store.coordinatorTreeDepth("maple", "orphan"), 1);
-    const core = new AccessStore(path);
-    assert.equal(core.coordinatorTreeDepth("maple", "orphan"), null);
-    core.close();
-    claim("stray", { dispatcher: { machine: "maple", sessionId: "unclaimed-other", repoName: "nils-cli" } });
-    assert.equal(store.coordinatorTreeDepth("maple", "stray"), null);
   } finally {
     store.close();
   }

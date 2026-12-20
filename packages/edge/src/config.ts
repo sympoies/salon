@@ -59,8 +59,7 @@ export interface CrossOwnerSessionAccessRule {
 // `relay_machine`, use its declared capabilities for admitted owners and
 // machines. The service has its own origin identity and receives no session,
 // delegation, or browser authority.
-// `console_role` is the only way a service root gets a role; a request never
-// carries one.
+// Only the admission can confer a messaging role.
 export interface ConsoleStartServiceConfig {
   readonly relay_machine: string;
   readonly service_id: string;

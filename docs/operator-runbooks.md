@@ -181,7 +181,7 @@ What deletion does:
 - A deleted session record restored with the same incarnation between the inventory read and
   deletion can lose its grant.
 - Use `--claim-session` to restore the grant for a running session after verifying its identity.
-- Deleting the row also removes its dispatcher, launcher, console role and tree depth.
+- Deleting the row also removes its dispatcher, launcher and console role.
 - `--claim-session` does not restore that metadata.
 - Removing an absent middle session can cut a lineage-based cross-owner viewer off from a present child.
 - Provider and history grants are kept, as described above.

@@ -78,7 +78,7 @@ import {
 } from "@agent-console/shared/api";
 import { normalizeSessionTitleState } from "@agent-console/shared/title";
 import { projectPublicAgentSession, type SessionDispatchedBy } from "@agent-console/shared/api";
-import { SESSION_LINEAGE_SCHEMA, type SessionLineage } from "@agent-console/shared/lineage";
+import { SESSION_LINEAGE_SCHEMA, type SessionLineage, type SessionLineageRef } from "@agent-console/shared/lineage";
 import {
   MAINTENANCE_SCHEMA_VERSION,
   MAINTENANCE_SCHEMA_VERSION_V2,
@@ -129,7 +129,6 @@ import { waitForDrainOrAbort } from "./activityStream.ts";
 import { SessionMutationCoordinator } from "./sessionMutationCoordinator.ts";
 import {
   AccessStore,
-  OUTSIDE_COORDINATOR_TREE,
   publicDispatchedBy,
   type SessionStartMark,
   type PendingSessionClaim,
@@ -355,9 +354,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
   const requestDeadlines = new WeakMap<IncomingMessage, NodeJS.Timeout>();
   const requestPrincipals = new WeakMap<ServerResponse, PrincipalConfig>();
   const accessStore = config.multiUser && config.accessDbPath
-    ? new AccessStore(config.accessDbPath, {
-      legacyCoordinatorRepositories: extensions.extensions.flatMap(extension => extension.legacyCoordinatorRepositories ?? []),
-    })
+    ? new AccessStore(config.accessDbPath)
     : null;
   const machinePreferences = config.accessDbPath ? new MachinePreferencesStore(config.accessDbPath) : null;
   const outboxStore = config.accessDbPath && config.accessDbPath !== ":memory:" ? new OutboxStore(config.accessDbPath) : null;
@@ -2112,7 +2109,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             const grant = actor === _principal.id ? undefined : accessStore.historyGrant(machine.name, historyId);
             const source = grant && viewerHistoryOwner(_principal, machine.name, grant.provider, grant.providerSessionId)?.sessionId;
             if (!claimCreatedDaemonSession(accessStore, actor, machine.name, daemonResult, undefined, undefined,
-              source ? { treeDepth: OUTSIDE_COORDINATOR_TREE, launcher: { machine: machine.name, sessionId: source } } : undefined)) {
+              source ? { launcher: { machine: machine.name, sessionId: source } } : undefined)) {
               sendJson(res, 502, { ok: false, error: { message: "history resume did not confirm an owned session" } });
               return;
             }
@@ -3363,6 +3360,30 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         return;
       }
 
+      case "session-info": {
+        const id = routeParam(route, "id");
+        const createdAt = url.searchParams.get("created_at");
+        await withReadMachine(res, routeParam(route, "machine"), async machine => {
+          const aggregate = await observeSessions(_principal, [machine]);
+          const access = readAccessFor(_principal);
+          const { sessions } = decoratedSessionsForReader(_principal, aggregate.sessions, access);
+          const session = sessions.find(row => row.id === id && (createdAt === null || row.created_at === createdAt));
+          if (!session) {
+            sendJson(res, 404, { ok: false, error: { message: "session not found" } });
+            return;
+          }
+          // Reading the child does not grant access to its parent or opener.
+          const visibleRef = (ref: SessionLineageRef) => {
+            const target = byName.get(ref.machine);
+            if (!target || target.active === false) return false;
+            return !config.multiUser || principalHasGlobalRead(_principal)
+              || (principalCanReadMachine(_principal, ref.machine) && actingOwnerOf(_principal, ref.machine, ref.session_id) !== undefined);
+          };
+          sendJson(res, 200, { ok: true, data: sessionInfo(session, visibleRef) });
+        });
+        return;
+      }
+
       case "session-refresh": {
         if (!csrfExempt(req)) return forbidCrossOrigin(res);
         const sessionId = routeParam(route, "id");
@@ -3888,6 +3909,25 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
 }
 
 
+/** A link must never follow a reused session id to a different creation. */
+function sessionInfo(session: Record<string, unknown>, visible: (ref: SessionLineageRef) => boolean) {
+  const { parent, opener } = (session.lineage as SessionLineage | undefined) ?? {};
+  const link = (ref: SessionLineageRef) => ({
+    machine: ref.machine, session_id: ref.session_id, session_created_at: ref.session_created_at,
+    href: `/api/sessions/${encodeURIComponent(ref.machine)}/${encodeURIComponent(ref.session_id)}/info?created_at=${encodeURIComponent(ref.session_created_at)}`,
+  });
+  const different = opener && (opener.session_id !== parent?.session_id
+    || opener.session_created_at !== parent.session_created_at);
+  const tree = session.coordinator_tree as { depth: number } | undefined;
+  return {
+    machine: session.machine, session_id: session.id, created_at: session.created_at,
+    parent: parent && visible(parent) ? link(parent) : null,
+    ...(different && visible(opener) ? { opener: link(opener) } : {}),
+    badge_source: session.role ? { kind: "role", role: session.role }
+      : tree ? { kind: "parent", depth: tree.depth } : null,
+  };
+}
+
 function markSessionTree(sessions: Array<Record<string, unknown>>, retained: () => readonly BoardTreeNode[]) {
   const nodes = new Map<Record<string, unknown>, BoardTreeNode>();
   for (const session of sessions) {
@@ -4118,9 +4158,7 @@ function claimCreatedDaemonSession(
       ...(typeof resume?.provider === "string" && typeof resume.session_id === "string"
         ? { provider: resume.provider, providerSessionId: resume.session_id }
         : {}),
-      // A session the user starts (no relay start mark) is outside every
-      // coordinator's tree.
-      ...(startMark ?? { treeDepth: OUTSIDE_COORDINATOR_TREE }),
+      ...startMark,
     }],
     providers: typeof resume?.provider === "string" && typeof resume.session_id === "string"
       ? [{ machine, provider: resume.provider, providerSessionId: resume.session_id }]
