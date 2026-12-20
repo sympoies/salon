@@ -31,6 +31,10 @@ const fixture = `
   saveMessageButtons({ enabled: true, mode: "always", order: ["copy", "copy-plain", "read-aloud"], hidden: [] });
   window.requests = [];
   window.contexts = [];
+  // A test can pin the busy retry's jitter draw by seeding the random source.
+  const nativeRandom = Math.random;
+  window.randomSeed = null;
+  Math.random = () => window.randomSeed ?? nativeRandom();
   window.discoveryAttempts = 0;
   window.pendingDiscovery = null;
   window.discoveryEvents = () => debugEvents().filter(event => event.route === "/read-aloud/discovery");
@@ -64,12 +68,12 @@ const fixture = `
       window.discovered = true;
       return Response.json({ok:true,data:{providers}});
     }
-    const entry = {path, method:init.method, body:JSON.parse(init.body), aborted:false, served:false};
+    const entry = {path, method:init.method, body:JSON.parse(init.body), at: performance.now(), aborted:false, served:false};
     requests.push(entry);
     return new Promise((resolve, reject) => {
       init.signal.addEventListener("abort", () => { entry.aborted = true; reject(new DOMException("aborted", "AbortError")); });
-      entry.respond = (code, samples = 4000) => { entry.served = true; resolve(code
-        ? Response.json({error:{code}}, {status: statuses[code] ?? 400})
+      entry.respond = (code, samples = 4000, retryAfter = null) => { entry.served = true; resolve(code
+        ? Response.json({error:{code}}, {status: statuses[code] ?? 400, ...(retryAfter === null ? {} : {headers:{"retry-after":String(retryAfter)}})})
         : new Response(new Int16Array(samples), {headers:{"content-type":"audio/pcm; rate=8000; channels=1"}})); };
     });
   };
@@ -185,28 +189,70 @@ test("a speech service is required, and Markdown is removed before the chosen se
   await click("busy");
   await wait(`contexts[0].state === "closed" && requests.length === 2 && ${button("morning")}.innerText === "Read aloud"`);
 
-  // Each failure names its cause.
+  // Each failure names its cause, and a non-busy failure is never retried.
   await page.evaluate("requests[1].respond('speech-provider-unavailable')");
   await wait(`${button("busy")}.innerText === "Read aloud"`);
   assert.equal(await status("busy"), "The speech service is unavailable");
+  assert.equal(await page.evaluate("requests.length"), 2, "an unavailable answer fails without a retry");
   await click("busy");
   await wait("requests.length === 3");
   await page.evaluate("requests[2].respond('invalid-provider-audio')");
   await wait(`${button("busy")}.innerText === "Read aloud"`);
   assert.equal(await status("busy"), "The speech service returned unusable audio");
+  assert.equal(await page.evaluate("requests.length"), 3, "an unusable-audio answer fails without a retry");
 });
 
-test("a busy answer is retried after a short wait and is not a failure", async t => {
+test("a busy answer is retried with growing waits and is not a failure", async t => {
   const { page, wait, button, click, status } = await openPage(t);
+  // Pin the jitter draw so the growing waits are exact: 375ms then 750ms.
+  await page.evaluate("randomSeed = 0.5");
   await click("busy");
   await wait("requests.length === 1");
   await page.evaluate("requests[0].respond('speech-provider-busy')");
+  // The busy answer keeps the loading state instead of surfacing a failure.
   assert.notEqual(await status("busy"), "The speech service is busy, try again shortly");
+  assert.equal(await page.evaluate("document.body.innerText.includes('Loading')"), true);
   await wait("requests.length === 2");
-  assert.deepEqual(await page.evaluate("requests.map(item => item.body.text)"), ["Check the soil each day.", "Check the soil each day."]);
-  await page.evaluate("requests[1].respond(null)");
+  await page.evaluate("requests[1].respond('speech-provider-busy')");
+  await wait("requests.length === 3");
+  assert.deepEqual(await page.evaluate("requests.map(item => item.body.text)"),
+    ["Check the soil each day.", "Check the soil each day.", "Check the soil each day."]);
+  const [gapOne, gapTwo] = await page.evaluate<number[]>(
+    "(() => { const [first, second, third] = requests; return [second.at - first.at, third.at - second.at]; })()");
+  assert.ok(gapOne >= 300 && gapOne <= 600, `the first busy wait sits near its 375ms jittered backoff (got ${gapOne}ms)`);
+  assert.ok(gapTwo >= 650 && gapTwo <= 1100, `the second busy wait grows to its 750ms jittered backoff (got ${gapTwo}ms)`);
+  await page.evaluate("requests[2].respond(null)");
   await wait(`${button("busy")}.innerText === "Read aloud"`);
   assert.equal(await status("busy"), "");
+});
+
+test("a Retry-After answer is waited out before the next attempt", async t => {
+  const { page, wait, button, click } = await openPage(t);
+  await click("busy");
+  await wait("requests.length === 1");
+  await page.evaluate("requests[0].respond('speech-provider-busy', 4000, 2)");
+  await wait("requests.length === 2");
+  // The wait starts when the answer lands, so the gap between requests covers it in full.
+  const gap = await page.evaluate<number>("requests[1].at - requests[0].at");
+  assert.ok(gap >= 1990, `the client waits at least the two-second Retry-After before retrying (got ${gap}ms)`);
+  await page.evaluate("requests[1].respond(null)");
+  await wait(`${button("busy")}.innerText === "Read aloud"`);
+});
+
+test("Stop during a busy wait cancels the retry and requests nothing more", async t => {
+  const { page, wait, button, click, status } = await openPage(t);
+  await click("busy");
+  await wait("requests.length === 1");
+  // A two-second Retry-After keeps the wait open long enough to press Stop inside it.
+  await page.evaluate("requests[0].respond('speech-provider-busy', 4000, 2)");
+  assert.equal(await page.evaluate("document.body.innerText.includes('Loading')"), true);
+  await click("busy");
+  await wait(`${button("busy")}.innerText === "Read aloud"`);
+  assert.equal(await status("busy"), "");
+  // Past the point an uncancelled retry would have fired, no request follows.
+  await new Promise(resolve => setTimeout(resolve, 2500));
+  assert.equal(await page.evaluate("requests.length"), 1);
+  assert.deepEqual(await page.evaluate("unhandled"), [], "the cancelled wait leaves no unhandled rejection");
 });
 
 test("a failed first discovery attempt is retried and Read aloud still appears", async t => {

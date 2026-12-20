@@ -4,6 +4,7 @@ import { getSpeechProviders, synthesizeChunk } from "./api.ts";
 import { recordDebugEvent } from "./debugLog.ts";
 import { markdownToPlainText } from "./markdownPlainText.ts";
 import { readAloudFailureReason } from "./readAloudFailure.ts";
+import { pause, retryBusySynthesis } from "./speechBusyRetry.ts";
 import { chunkCacheKey, createChunkCache, indexedDbChunkStore, type ChunkCache } from "./speechCache.ts";
 import { CHUNK_CHARS, FIRST_CHUNK_CHARS, splitSpeechText } from "./speechChunks.ts";
 import { loadSpeechEngine } from "./speechEngine.ts";
@@ -73,16 +74,6 @@ export function ReadAloudProvider({ children }: { children: ReactNode }) {
 // Multiple conversation panes can be visible in the same window.
 let stopActive: (() => void) | undefined;
 
-const BUSY_RETRIES = 5;
-const BUSY_BACKOFF_MS = 400;
-
-function pause(ms: number, signal: AbortSignal) {
-  return new Promise<void>(resolve => {
-    const timer = setTimeout(resolve, ms);
-    signal.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
-  });
-}
-
 let sharedCache: ChunkCache | undefined | null = null;
 function chunkCache() {
   if (sharedCache === null) {
@@ -98,16 +89,13 @@ async function loadChunk(provider: Provider, text: string, signal: AbortSignal):
   const cache = chunkCache();
   const cached = await cache?.get(key).catch(() => undefined);
   if (cached) return new DataView(cached);
-  for (let attempt = 0; ; attempt++) {
-    const result = await synthesizeChunk(provider.id, text, signal);
-    if (signal.aborted) return "";
-    if ("pcm" in result) {
-      void cache?.put(key, result.pcm.buffer as ArrayBuffer).catch(() => {});
-      return result.pcm;
-    }
-    if (result.code !== "speech-provider-busy" || attempt >= BUSY_RETRIES) return readAloudFailureReason(result.code, result.status);
-    await pause(BUSY_BACKOFF_MS * (attempt + 1), signal);
+  const result = await retryBusySynthesis(abortSignal => synthesizeChunk(provider.id, text, abortSignal), signal);
+  if (signal.aborted) return "";
+  if ("pcm" in result) {
+    void cache?.put(key, result.pcm.buffer as ArrayBuffer).catch(() => {});
+    return result.pcm;
   }
+  return readAloudFailureReason(result.code, result.status);
 }
 
 export function ReadAloud({ providers, text, onKeep, clearSignal }: {

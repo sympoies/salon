@@ -232,11 +232,24 @@ export const synthesisAudioSeconds = (audio: Buffer) =>
 
 export class SpeechSynthesisError extends SpeechRequestError {
   readonly code: keyof typeof SYNTHESIS_ERRORS;
-  constructor(code: keyof typeof SYNTHESIS_ERRORS) {
+  /** Whole seconds the upstream asked us to wait via its Retry-After; null when it sent none usable. */
+  readonly retryAfterSeconds: number | null;
+  constructor(code: keyof typeof SYNTHESIS_ERRORS, retryAfterSeconds: number | null = null) {
     const [status, message] = SYNTHESIS_ERRORS[code];
     super(status, message);
     this.code = code;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
+}
+
+/** Whole seconds from an upstream Retry-After (delta-seconds or HTTP-date), or null when absent or unusable. */
+function parseRetryAfterSeconds(value: string | null): number | null {
+  if (value === null) return null;
+  const trimmed = value.trim();
+  if (/^\d+$/.test(trimmed)) return Number(trimmed);
+  const date = Date.parse(trimmed);
+  if (Number.isNaN(date)) return null;
+  return Math.max(0, Math.ceil((date - Date.now()) / 1000));
 }
 
 interface SpeechSynthesisRequest {
@@ -294,7 +307,7 @@ export async function synthesizeSpeech(
   try {
     return await authedFetch(`${provider.url}/v1/syntheses`, async (response) => {
       try {
-        if (response.status === 429) throw new SpeechSynthesisError("speech-provider-busy");
+        if (response.status === 429) throw new SpeechSynthesisError("speech-provider-busy", parseRetryAfterSeconds(response.headers.get("retry-after")));
         if (response.status === 503) throw new SpeechSynthesisError("speech-provider-unavailable");
         if (response.status !== 200) throw new SpeechSynthesisError("speech-provider-rejected");
         const type = new MIMEType(response.headers.get("content-type") ?? "");

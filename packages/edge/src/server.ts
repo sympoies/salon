@@ -1796,6 +1796,8 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           });
           if (!res.destroyed && !res.writableEnded) {
             if (error.status === 413 && !req.complete) res.setHeader("connection", "close");
+            // Forward only a Retry-After the upstream provider actually sent.
+            if (error.retryAfterSeconds !== null) res.setHeader("retry-after", String(error.retryAfterSeconds));
             sendJson(res, error.status, { ok: false, error: { code: error.code, message: error.message } });
           }
         }
