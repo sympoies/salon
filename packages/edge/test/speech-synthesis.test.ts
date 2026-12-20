@@ -22,6 +22,7 @@ let providerStatus = 200;
 let providerType = mediaType;
 let providerAudio = audio;
 let chunkedAudio = false;
+let providerRetryAfter: string | null = null;
 
 const upstream = createServer(async (req, res) => {
   const chunks: Buffer[] = [];
@@ -30,6 +31,7 @@ const upstream = createServer(async (req, res) => {
   const canary = `${providerBase} ${providerToken} ${input.text} ${audio}`;
   res.setHeader("x-provider-detail", canary);
   if (providerStatus !== 200) {
+    if (providerRetryAfter !== null) res.setHeader("retry-after", providerRetryAfter);
     res.writeHead(providerStatus, {
       "content-type": "application/json",
       location: `${providerBase}/unexpected`,
@@ -273,6 +275,48 @@ test("synthesis maps provider errors without leaking credentials or media into e
   } finally {
     providerStatus = 200;
   }
+});
+
+test("synthesis passes a usable upstream Retry-After through on 429 and invents none", async () => {
+  const count = calls.length;
+  providerStatus = 429;
+  try {
+    providerRetryAfter = "30";
+    const seconds = await synthesize(selectedInput);
+    assert.equal(seconds.status, 429);
+    assert.equal(seconds.headers.get("retry-after"), "30");
+    assert.equal((await seconds.json()).error.code, "speech-provider-busy");
+
+    // An HTTP-date form is forwarded as the whole seconds that remain.
+    providerRetryAfter = new Date(Date.now() + 45_000).toUTCString();
+    const date = await synthesize(selectedInput);
+    const forwarded = Number(date.headers.get("retry-after"));
+    assert.ok(Number.isFinite(forwarded) && forwarded >= 42 && forwarded <= 45,
+      `an HTTP-date Retry-After is forwarded as whole seconds (got ${date.headers.get("retry-after")})`);
+    await date.arrayBuffer();
+
+    // An unusable value, a malformed date-looking value and a missing one
+    // all stay header-less. A lenient date parser reads "-45" as a
+    // far-future year, so it must never become a huge forwarded wait.
+    providerRetryAfter = "soon";
+    const unusable = await synthesize(selectedInput);
+    assert.equal(unusable.headers.get("retry-after"), null);
+    await unusable.arrayBuffer();
+    providerRetryAfter = "-45";
+    const malformed = await synthesize(selectedInput);
+    assert.equal(malformed.headers.get("retry-after"), null,
+      `a malformed Retry-After is not forwarded (got ${malformed.headers.get("retry-after")})`);
+    await malformed.arrayBuffer();
+    providerRetryAfter = null;
+    const missing = await synthesize(selectedInput);
+    assert.equal(missing.status, 429);
+    assert.equal(missing.headers.get("retry-after"), null, "no Retry-After is invented without one upstream");
+    assert.equal((await missing.json()).error.code, "speech-provider-busy");
+  } finally {
+    providerStatus = 200;
+    providerRetryAfter = null;
+  }
+  assert.equal(calls.length, count + 5);
 });
 
 test("each synthesis request logs its status, error code, text length, audio duration and latency", async (t) => {

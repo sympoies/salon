@@ -46,6 +46,7 @@ import {
   searchWorkdirs,
   uploadAttachment,
   getSpeechProviders,
+  synthesizeChunk,
   transcribeSpeechAudio,
 } from "../src/api.ts";
 import { saveServerUrl, saveToken } from "../src/runtime.ts";
@@ -324,6 +325,25 @@ test("speech upload carries audio while debug events retain no recording or tran
 test("speech transcription returns the optional response label unchanged", async () => {
   setFetchMock(async () => jsonResponse({ ok: true, data: { text: "hello", language: null, provider: "summit", label: " Fast · local " } }));
   assert.equal((await transcribeSpeechAudio("summit", new Blob(["audio"], { type: "audio/webm" }))).label, " Fast · local ");
+});
+
+test("synthesizeChunk surfaces the edge Retry-After as milliseconds and trusts only whole seconds", async () => {
+  const signal = new AbortController().signal;
+  const refused = { error: { code: "speech-provider-busy" } };
+  setFetchMock(async (url, init) => {
+    assert.equal(url, "/api/speech/v1/summit/syntheses");
+    assert.equal(init?.method, "POST");
+    return new Response(JSON.stringify(refused), { status: 429, headers: { "retry-after": "30" } });
+  });
+  assert.deepEqual(await synthesizeChunk("summit", "hello", signal), { code: "speech-provider-busy", status: 429, retryAfterMs: 30_000 });
+  // The edge normalizes a usable upstream Retry-After into whole seconds; a missing
+  // header or any other form reports no wait and the retry keeps its own schedule.
+  setFetchMock(async () => new Response(JSON.stringify(refused), { status: 429 }));
+  assert.deepEqual(await synthesizeChunk("summit", "hello", signal), { code: "speech-provider-busy", status: 429, retryAfterMs: null });
+  setFetchMock(async () => new Response(JSON.stringify(refused), { status: 429, headers: { "retry-after": "Wed, 21 Oct 2026 07:28:00 GMT" } }));
+  assert.deepEqual(await synthesizeChunk("summit", "hello", signal), { code: "speech-provider-busy", status: 429, retryAfterMs: null });
+  setFetchMock(async () => { throw new TypeError("Failed to fetch"); });
+  assert.deepEqual(await synthesizeChunk("summit", "hello", signal), { code: null, status: null, retryAfterMs: null });
 });
 
 test("history messages keep a valid mailbox read event and drop anything unknown", async () => {

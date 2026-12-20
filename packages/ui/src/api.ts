@@ -165,7 +165,7 @@ export async function getSpeechProviders(signal?: AbortSignal): Promise<readonly
       && typeof item.max_duration_seconds === "number" && typeof item.max_bytes === "number");
 }
 
-export type SynthesisResult = { readonly pcm: DataView } | { readonly code: string | null; readonly status: number | null };
+export type SynthesisResult = { readonly pcm: DataView } | { readonly code: string | null; readonly status: number | null; readonly retryAfterMs: number | null };
 
 /** One chunk of text as 8 kHz mono PCM, or the edge's error code (null for an unreadable response or no response). */
 export async function synthesizeChunk(provider: string, text: string, signal: AbortSignal): Promise<SynthesisResult> {
@@ -179,11 +179,17 @@ export async function synthesizeChunk(provider: string, text: string, signal: Ab
     });
   } catch (error) {
     if (signal.aborted) throw error;
-    return { code: null, status: null };
+    return { code: null, status: null, retryAfterMs: null };
   }
   if (!response.ok) {
     const body = await response.json().catch(() => null) as { error?: { code?: unknown } } | null;
-    return { code: typeof body?.error?.code === "string" ? body.error.code : null, status: response.status };
+    // The edge forwards a usable upstream Retry-After as whole seconds on a 429.
+    const retryAfter = (response.headers.get("retry-after") ?? "").trim();
+    return {
+      code: typeof body?.error?.code === "string" ? body.error.code : null,
+      status: response.status,
+      retryAfterMs: /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : null,
+    };
   }
   return { pcm: new DataView(await response.arrayBuffer()) };
 }
