@@ -164,7 +164,7 @@ test("AccessStore keeps a recorded dispatcher through later claims of the same s
   store.close();
 });
 
-test("a history entry keeps the coordinator tree mark of the grant that recorded how its session started", () => {
+test("history matches the latest owned session independently of grant tree marks", () => {
   const path = join(tempRoot, "provider-session.sqlite");
   const store = new AccessStore(path, { legacyCoordinatorRepositories: ["legacy-root"] });
   try {
@@ -176,21 +176,16 @@ test("a history entry keeps the coordinator tree mark of the grant that recorded
     });
     claim("boss", { consoleRole: "coordinator", treeDepth: 0 });
     claim("kid", { dispatcher: { machine: "maple", sessionId: "boss", repoName: "legacy-root" }, treeDepth: 1 });
-    // A later resume from History is a session the user starts: its grant is
-    // recorded outside every tree and must not hide how the session started.
     claim("boss-resumed", { treeDepth: OUTSIDE_COORDINATOR_TREE });
     claim("kid-resumed", { treeDepth: OUTSIDE_COORDINATOR_TREE });
     // CURRENT_TIMESTAMP has one-second resolution: make the resumes strictly newer.
     const raw = new DatabaseSync(path);
     raw.prepare("UPDATE session_ownership SET updated_at = '2999-01-01 00:00:00' WHERE session_id LIKE '%-resumed'").run();
     raw.close();
-    const depthOf = (providerSessionId: string) => {
-      const sessionId = store.providerSession("tess", "maple", "claude", providerSessionId);
-      return sessionId === null ? null : store.coordinatorTreeDepth("maple", sessionId);
-    };
-    assert.equal(depthOf("p-boss"), 0, "a closed coordinator keeps its star in History");
-    assert.equal(depthOf("p-kid"), 1);
-    assert.equal(store.providerSession("dana", "maple", "claude", "p-kid"), null, "another principal finds nothing");
+    assert.deepEqual({ ...store.providerSession("tess", "maple", "claude", "p-boss") },
+      { session_id: "boss-resumed", incarnation: "boss-resumed-inc" });
+    assert.equal(store.providerSession("tess", "maple", "claude", "p-kid")?.session_id, "kid-resumed");
+    assert.equal(store.providerSession("dana", "maple", "claude", "p-kid"), undefined, "another principal finds nothing");
     // A worker whose legacy-root dispatcher has no grant here (started before the
     // console owned it) is still one level below a coordinator.
     claim("orphan", { dispatcher: { machine: "maple", sessionId: "unclaimed-legacy-root", repoName: "legacy-root" } });

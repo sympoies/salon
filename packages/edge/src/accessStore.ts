@@ -18,11 +18,6 @@ const MAX_TREE_DEPTH = 64;
 // starts), so the legacy repository rule never applies to it or its children.
 export const OUTSIDE_COORDINATOR_TREE = -1;
 
-/** The public `coordinator_tree` mark: depth 0 is the coordinator itself. */
-export function publicCoordinatorTree(depth: number | null | undefined): { coordinator_tree?: { depth: number } } {
-  return depth === null || depth === undefined ? {} : { coordinator_tree: { depth } };
-}
-
 export function publicDispatchedBy(dispatcher: SessionDispatcher | null | undefined): SessionDispatchedBy | null {
   if (!dispatcher) return null;
   return {
@@ -1021,22 +1016,13 @@ export class AccessStore {
     `).get(machine, provider, providerSessionId) !== undefined;
   }
 
-  /**
-   * The live session of this principal's grant for a provider session, so a
-   * history entry carries the same coordinator tree mark as its live session.
-   * A grant that records how the session started inside a tree (a role, a
-   * depth, or a dispatcher) wins over a later one that does not, such as the
-   * grant a resume from History records outside every tree.
-   */
-  providerSession(principalId: string, machine: string, provider: string, providerSessionId: string): string | null {
-    const row = this.#db.prepare(`
-      SELECT session_id FROM session_ownership
+  /** Identify the latest owned session for a history entry, independently of its start marks. */
+  providerSession(principalId: string, machine: string, provider: string, providerSessionId: string) {
+    return this.#db.prepare(`
+      SELECT session_id, incarnation FROM session_ownership
       WHERE machine = ? AND provider = ? AND provider_session_id = ? AND principal_id = ?
-      ORDER BY (console_role IS NOT NULL OR tree_depth >= 0 OR dispatcher_machine IS NOT NULL) DESC,
-        updated_at DESC
-      LIMIT 1
-    `).get(machine, provider, providerSessionId, principalId) as { session_id: string } | undefined;
-    return row?.session_id ?? null;
+      ORDER BY updated_at DESC, rowid DESC LIMIT 1
+    `).get(machine, provider, providerSessionId, principalId) as { session_id: string; incarnation: string } | undefined;
   }
 
   /**

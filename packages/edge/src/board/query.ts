@@ -7,7 +7,7 @@ import {
   type BoardState,
 } from "./record.ts";
 import type { BoardMachineView, BoardStore, BoardTreeRow } from "./store.ts";
-import { BoardTree } from "./tree.ts";
+import { BoardTree, coordinatorTree } from "./tree.ts";
 import type { SessionDispatchedBy } from "@agent-console/shared/api";
 
 // The aggregator query (session-board-v1 "Aggregator query contract"): one
@@ -143,14 +143,12 @@ export interface BoardViewContext {
   // Optional display-only dispatcher mark from the access store.
   readonly launcherOf?: (machine: string, sessionId: string) => SessionDispatchedBy | null;
   readonly dispatcherOf?: (machine: string, sessionId: string) => SessionDispatchedBy | null;
-  // Optional display-only coordinator tree depth from the access store.
-  readonly coordinatorTreeOf?: (machine: string, sessionId: string, repoName: string | null) => { coordinator_tree?: { depth: number } };
   readonly nowMs: number;
   readonly includeAncestorContext?: boolean;
 }
 
-const identity = (machine: string, sessionId: string, createdAt?: string): string =>
-  JSON.stringify(createdAt === undefined ? [machine, sessionId] : [machine, sessionId, createdAt]);
+const identity = (machine: string, sessionId: string, createdAt: string): string =>
+  JSON.stringify([machine, sessionId, createdAt]);
 
 /**
  * The lineage.v2 aggregator annotations (session-board-v1 "Aggregator
@@ -172,7 +170,7 @@ function treeAnnotations(
   available: ReadonlySet<string>,
   stoppedSinceMs: number,
   owns: (session: Pick<BoardRecord, "machine" | "session_id">) => boolean,
-): (record: BoardRecord) => { orphaned?: boolean; subtree?: { live: number; stopped: number } } {
+): (record: BoardRecord) => { coordinator_tree?: { depth: number }; orphaned?: boolean; subtree?: { live: number; stopped: number } } {
   const tree = new BoardTree(treeRows);
   const subtrees = new Map<BoardTreeRow, { live: number; stopped: number }>();
   for (const row of treeRows) {
@@ -192,13 +190,14 @@ function treeAnnotations(
     const subtree = lineage?.parent === null || (lineage === null && self !== undefined && subtrees.has(self))
       ? { subtree: (self && subtrees.get(self)) ?? { live: 0, stopped: 0 } }
       : {};
-    if (lineage === null || record.state === "closed") return subtree;
+    const mark = self && coordinatorTree(tree.chain(self));
+    if (lineage === null || record.state === "closed") return { ...mark, ...subtree };
     const parent = lineage.parent;
     const parentRow = parent && tree.resolve(parent);
     const orphaned = parent !== null
       && (parentRow ? parentRow.state === "closed"
         : available.has(parent.machine) && owns({ machine: parent.machine, session_id: parent.session_id }));
-    return { orphaned, ...subtree };
+    return { orphaned, ...mark, ...subtree };
   };
 }
 
@@ -264,7 +263,6 @@ export function buildBoardView(context: BoardViewContext, query: BoardQuery): Bo
       ...annotate(record),
       ...(dispatchedBy ? { dispatched_by: dispatchedBy } : {}),
       ...(launchedBy ? { launched_by: launchedBy } : {}),
-      ...context.coordinatorTreeOf?.(record.machine, record.session_id, record.repo_name),
     };
   };
   const records = rows.slice(0, MAX_RECORDS).map(project);
@@ -273,19 +271,11 @@ export function buildBoardView(context: BoardViewContext, query: BoardQuery): Bo
   if (context.includeAncestorContext) {
     const retainedTree = scopedTree.filter((row) => row.state !== "stopped" || row.updated_ms >= context.nowMs - retentionMs);
     const permitted = new BoardTree(retainedTree);
-    const byId = new Map<string, BoardTreeRow[]>();
-    for (const row of retainedTree) {
-      const key = identity(row.machine, row.session_id);
-      byId.set(key, [...(byId.get(key) ?? []), row]);
-    }
     const seen = new Set(records.map((row) => identity(row.machine, row.session_id, row.created_at)));
     for (const match of records) {
       let row: BoardView["records"][number] | undefined = match;
       while (row) {
-        const legacy = !row.lineage && row.dispatched_by
-          ? byId.get(identity(row.dispatched_by.machine, row.dispatched_by.session_id)) : undefined;
-        const parent = row.lineage ? row.lineage.parent : (legacy?.length === 1
-          ? { ...legacy[0]!, session_created_at: legacy[0]!.created_at } : null);
+        const parent = row.lineage?.parent;
         if (!parent) break;
         const found = permitted.resolve(parent);
         if (!found) break;

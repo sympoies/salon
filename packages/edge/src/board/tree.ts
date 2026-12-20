@@ -17,6 +17,8 @@ export interface BoardTreeNode {
   readonly machine: string;
   readonly session_id: string;
   readonly created_at: string;
+  /** Only an explicit coordinator role on a known v2 root starts a tree. */
+  readonly coordinator?: boolean;
   /** The recorded parent; null for a root and for a session without lineage. */
   readonly parent: BoardParentRef | null;
 }
@@ -33,6 +35,11 @@ export interface ParentChain<T extends BoardTreeNode> {
   /** The node itself first, then each ancestor that resolved. */
   readonly nodes: readonly T[];
   readonly end: ChainEnd;
+}
+
+export function coordinatorTree(chain: ParentChain<BoardTreeNode>): { coordinator_tree?: { depth: number } } {
+  return chain.end.kind === "root" && chain.nodes.at(-1)?.coordinator
+    ? { coordinator_tree: { depth: chain.nodes.length - 1 } } : {};
 }
 
 const identity = (sessionId: string, createdAt: string): string => JSON.stringify([sessionId, createdAt]);

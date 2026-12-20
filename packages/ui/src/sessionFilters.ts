@@ -1,5 +1,4 @@
 const boardRefKey = (ref: { readonly machine: string; readonly session_id: string; readonly session_created_at: string }) => JSON.stringify([ref.machine, ref.session_id, ref.session_created_at]);
-import type { SessionDispatchedBy } from "@agent-console/shared/api";
 import { classifySessionStatus, sessionStatusEvidence, type SessionStatusGroup } from "./sessionStatusGroups.ts";
 
 export interface SessionFilters {
@@ -21,21 +20,21 @@ export interface LineageRecord {
   readonly session_id: string;
   readonly created_at: string;
   readonly lineage?: { readonly parent: import("@agent-console/shared/lineage").SessionLineageRef | null };
-  readonly dispatched_by?: SessionDispatchedBy;
 }
 export const lineageRecordKey = (row: LineageRecord) => boardRefKey({ machine: row.machine, session_id: row.session_id, session_created_at: row.created_at });
 export function lineageParents(records: readonly LineageRecord[]): Map<string, string | null> {
-  const ids = new Map<string, LineageRecord[]>();
+  const byIdentity = new Map<string, string[]>();
+  const identity = (id: string, createdAt: string) => JSON.stringify([id, createdAt]);
   for (const row of records) {
-    const key = JSON.stringify([row.machine, row.session_id]);
-    ids.set(key, [...(ids.get(key) ?? []), row]);
+    const key = identity(row.session_id, row.created_at);
+    byIdentity.set(key, [...(byIdentity.get(key) ?? []), lineageRecordKey(row)]);
   }
   return new Map(records.map(row => {
-    if (row.lineage) {
-      return [lineageRecordKey(row), row.lineage.parent ? boardRefKey(row.lineage.parent) : null];
-    }
-    const candidates = row.dispatched_by ? ids.get(JSON.stringify([row.dispatched_by.machine, row.dispatched_by.session_id])) : undefined;
-    return [lineageRecordKey(row), candidates?.length === 1 ? lineageRecordKey(candidates[0]!) : null];
+    const parent = row.lineage?.parent;
+    const candidates = parent && byIdentity.get(identity(parent.session_id, parent.session_created_at));
+    const match = candidates?.length === 1 ? candidates[0]!
+      : parent && candidates?.includes(boardRefKey(parent)) ? boardRefKey(parent) : null;
+    return [lineageRecordKey(row), match];
   }));
 }
 /** A host's role names for the Roles facet; core falls back to the record's own role. */
