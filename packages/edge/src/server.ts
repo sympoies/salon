@@ -862,10 +862,11 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             continue;
           }
           const lineage = objectProp(session?.lineage);
-          const parent = objectProp(lineage?.parent);
+          // The opener is the creator and never changes; `parent` moves on a later parent change.
+          const opener = objectProp(lineage?.opener);
           const starter = objectProp(lineage?.starter);
-          if (!session || session.status !== "running" || parent?.machine !== pending.parentMachine
-            || parent.session_id !== pending.parentId || parent.session_incarnation !== pending.parentIncarnation
+          if (!session || session.status !== "running" || opener?.machine !== pending.parentMachine
+            || opener.session_id !== pending.parentId || opener.session_incarnation !== pending.parentIncarnation
             || starter?.via !== "console") continue;
           claimCreatedDaemonSession(accessStore, pending.principalId, pending.machine,
             { status: 200, body: { ok: true, data: { session } } }, pending.sessionId, undefined, pending.startMark, pending);
@@ -3381,7 +3382,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             return;
           }
           // A browser create is a console root: the browser cannot name a
-          // parent or a role (session-lineage-work-v1).
+          // parent or a role (session-lineage-work-v2).
           projectedBody.lineage = CONSOLE_ROOT_LINEAGE;
           const providerResumeId = typeof projectedBody.provider_resume_id === "string"
             ? projectedBody.provider_resume_id
@@ -4103,13 +4104,11 @@ function daemonSucceeded(result: DaemonResult): boolean {
     && (result.body as { ok?: unknown } | undefined)?.ok !== false;
 }
 
-// The create-request form of a root: the target daemon names the session
-// itself as `root`, so a recorded lineage always has one.
+// The create-request form of a console root: no opener and no parent.
 const CONSOLE_ROOT_LINEAGE = {
   schema_version: SESSION_LINEAGE_SCHEMA,
+  opener: null,
   parent: null,
-  root: null,
-  depth: 0,
   starter: { kind: "console", via: "console" },
 };
 

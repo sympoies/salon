@@ -103,11 +103,10 @@ export interface Session {
   readonly read_only?: true;
   /** Edge-recorded depth in a coordinator's tree. */
   readonly coordinator_tree?: SessionCoordinatorTree;
-  /** Daemon-recorded console role and lineage (session-lineage-work-v1). */
+  /** Daemon-recorded console role and lineage (session-lineage-work-v2). */
   readonly role?: SessionRole;
   readonly lineage?: SessionLineage;
   readonly work?: import("@agent-console/shared/lineage").SessionWork | null;
-  readonly lineage_adoption?: import("@agent-console/shared/lineage").SessionLineageAdoption;
   readonly machine: string;
 }
 

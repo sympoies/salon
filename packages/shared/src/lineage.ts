@@ -1,10 +1,10 @@
 // Session lineage, work references, and console role
-// (nils-cli crates/agent-session/docs/specs/session-lineage-work-v1.md).
+// (nils-cli crates/agent-session/docs/specs/session-lineage-work-v2.md).
 // The daemon records them once at create time; they are descriptive and never
 // an authorization input. These are strict public projections: a malformed
 // value is dropped as a whole, and unknown members never pass through.
 
-export const SESSION_LINEAGE_SCHEMA = "agent-session.session-lineage.v1";
+export const SESSION_LINEAGE_SCHEMA = "agent-session.session-lineage.v2";
 
 const MAX_REF_STRING = 512;
 const MAX_LABEL = 64;
@@ -23,20 +23,17 @@ export interface SessionLineageStarter {
   readonly via: string;
 }
 
-/** `parent` is null for a root (depth 0); `root` names the tree's first session. */
+/**
+ * `parent` is the session responsible for this one now, null for a root;
+ * `opener` is the session that started it, null for a console, operator or
+ * HTTP start. Root and depth are not stored: readers walk `parent`.
+ */
 export interface SessionLineage {
   readonly schema_version: string;
+  readonly opener: SessionLineageRef | null;
   readonly parent: SessionLineageRef | null;
-  readonly root: SessionLineageRef;
-  readonly depth: number;
+  readonly parent_revision: number;
   readonly starter: SessionLineageStarter;
-}
-
-/** A later steward; readers use `adopted_by ?? lineage.parent` as the effective parent. */
-export interface SessionLineageAdoption {
-  readonly adopted_by: SessionLineageRef | null;
-  readonly revision: number;
-  readonly updated_at: string;
 }
 
 export interface SessionWorkRef {
@@ -91,27 +88,17 @@ export function normalizeSessionLineageStarter(value: unknown): SessionLineageSt
   return kind && via ? { kind, via } : undefined;
 }
 
+/** A lineage without the v2 shape (an older daemon's) is unknown: `undefined`, never read for a parent. */
 export function normalizeSessionLineage(value: unknown): SessionLineage | undefined {
   const raw = record(value);
   if (!raw) return undefined;
   const schemaVersion = text(raw.schema_version, MAX_LABEL);
+  const opener = raw.opener === null ? null : normalizeSessionLineageRef(raw.opener);
   const parent = raw.parent === null ? null : normalizeSessionLineageRef(raw.parent);
-  const root = normalizeSessionLineageRef(raw.root);
-  const depth = count(raw.depth);
+  const revision = count(raw.parent_revision);
   const starter = normalizeSessionLineageStarter(raw.starter);
-  if (!schemaVersion || parent === undefined || !root || depth === undefined || !starter) return undefined;
-  if ((parent === null) !== (depth === 0)) return undefined;
-  return { schema_version: schemaVersion, parent, root, depth, starter };
-}
-
-export function normalizeSessionLineageAdoption(value: unknown): SessionLineageAdoption | undefined {
-  const raw = record(value);
-  if (!raw) return undefined;
-  const adoptedBy = raw.adopted_by === null ? null : normalizeSessionLineageRef(raw.adopted_by);
-  const revision = count(raw.revision);
-  const updatedAt = text(raw.updated_at, MAX_LABEL);
-  if (adoptedBy === undefined || revision === undefined || !updatedAt) return undefined;
-  return { adopted_by: adoptedBy, revision, updated_at: updatedAt };
+  if (schemaVersion !== SESSION_LINEAGE_SCHEMA || opener === undefined || parent === undefined || revision === undefined || !starter) return undefined;
+  return { schema_version: schemaVersion, opener, parent, parent_revision: revision, starter };
 }
 
 function normalizeSessionWorkRef(value: unknown): SessionWorkRef | undefined {

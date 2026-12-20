@@ -15,7 +15,7 @@ import { listenOnLoopback, makeEdgeConfig } from "./support.ts";
 const NOW = Date.parse("2030-01-10T00:00:00Z");
 const OPERATION = "019a3560-0000-7000-8000-000000000001";
 const ROOT_LINEAGE = {
-  schema_version: "agent-session.session-lineage.v1", parent: null, root: null, depth: 0,
+  schema_version: "agent-session.session-lineage.v2", parent: null, opener: null,
   starter: { kind: "console", via: "console" },
 };
 const SERVICE = { source_service_id: "integration", source_service_generation: "generation-1", owner: "tess", machine: "cedar" };
@@ -119,8 +119,7 @@ function boardRow(machine: string, id: string, lineage: unknown): BoardRecord {
 }
 
 const rootLineage = (machine: string, id: string) => ({
-  schema_version: "agent-session.session-lineage.v1", parent: null, effective_parent: null,
-  root: { machine, session_id: id, session_created_at: "2030-01-09T00:00:00Z" }, depth: 0,
+  schema_version: "agent-session.session-lineage.v2", parent: null, opener: null, parent_revision: 0,
   starter: { kind: "console", via: "console" }, ended_ancestors: [],
 });
 

@@ -7,6 +7,7 @@ import {
   type BoardState,
 } from "./record.ts";
 import type { BoardMachineView, BoardStore, BoardTreeRow } from "./store.ts";
+import { BoardTree } from "./tree.ts";
 import type { SessionDispatchedBy } from "@agent-console/shared/api";
 
 // The aggregator query (session-board-v1 "Aggregator query contract"): one
@@ -129,7 +130,7 @@ export interface BoardViewContext {
   // machines whose rows it returns.
   readonly machines: readonly string[];
   // Records the reader may see; applied before the record limit and to the
-  // rows the lineage.v1 annotations count.
+  // rows the lineage.v2 annotations count.
   readonly include?: (record: Pick<BoardRecord, "machine" | "session_id">) => boolean;
   readonly visibleSessions?: readonly (readonly [string, string])[];
   readonly rootVisible?: (root: Pick<BoardRecord, "machine" | "session_id">) => boolean;
@@ -152,19 +153,19 @@ const identity = (machine: string, sessionId: string, createdAt?: string): strin
   JSON.stringify(createdAt === undefined ? [machine, sessionId] : [machine, sessionId, createdAt]);
 
 /**
- * The lineage.v1 aggregator annotations (session-board-v1 "Aggregator
+ * The lineage.v2 aggregator annotations (session-board-v1 "Aggregator
  * annotations"), judged against the rows the reader may see, not only the
- * rows the query's filters return:
+ * rows the query's filters return. The tree follows `lineage.parent` between
+ * rows by `(session_id, session_created_at)`:
  *
- * - `orphaned` on a non-closed record with lineage: its effective parent is a
- *   closed row within retention, or is absent while its machine is available.
- *   A parent on an unavailable or unknown machine, or one the reader does not
- *   own (another principal's, or a session without a grant), is never judged
- *   missing, so the annotation reveals nothing about sessions the reader
- *   cannot see.
- * - `subtree` on a record that is its own root, or a record without lineage
- *   that other rows name as their root: the other live rows of its tree, and
- *   its stopped rows updated within the view's window.
+ * - `orphaned` on a non-closed record with lineage: its parent is a closed row
+ *   within retention, or is absent while its machine is available. A parent on
+ *   an unavailable or unknown machine, or one the reader does not own (another
+ *   principal's, or a session without a grant), is never judged missing, so the
+ *   annotation reveals nothing about sessions the reader cannot see.
+ * - `subtree` on a record without a parent, or a record without lineage that
+ *   other rows name as their parent: the other live rows whose parent chain
+ *   reaches it, and its stopped rows updated within the view's window.
  */
 function treeAnnotations(
   treeRows: readonly BoardTreeRow[],
@@ -172,32 +173,31 @@ function treeAnnotations(
   stoppedSinceMs: number,
   owns: (session: Pick<BoardRecord, "machine" | "session_id">) => boolean,
 ): (record: BoardRecord) => { orphaned?: boolean; subtree?: { live: number; stopped: number } } {
-  const states = new Map<string, BoardTreeRow["state"]>();
-  const subtrees = new Map<string, { live: number; stopped: number }>();
+  const tree = new BoardTree(treeRows);
+  const subtrees = new Map<BoardTreeRow, { live: number; stopped: number }>();
   for (const row of treeRows) {
-    states.set(identity(row.machine, row.session_id, row.created_at), row.state);
-    if (row.state === "closed" || row.root_machine === null || row.root_session_id === null) continue;
+    if (row.state === "closed") continue;
     if (row.state === "stopped" && row.updated_ms < stoppedSinceMs) continue;
-    if (row.root_machine === row.machine && row.root_session_id === row.session_id) continue;
-    const key = identity(row.root_machine, row.root_session_id);
-    const counts = subtrees.get(key) ?? { live: 0, stopped: 0 };
+    const { nodes, end } = tree.chain(row);
+    const top = nodes[nodes.length - 1]!;
+    if (top === row || end.kind !== "root") continue;
+    const counts = subtrees.get(top) ?? { live: 0, stopped: 0 };
     counts[row.state] += 1;
-    subtrees.set(key, counts);
+    subtrees.set(top, counts);
   }
+  const rowOf = (record: BoardRecord) => tree.resolve({ machine: record.machine, session_id: record.session_id, session_created_at: record.created_at });
   return (record) => {
     const lineage = record.lineage;
-    const self = identity(record.machine, record.session_id);
-    const isOwnRoot = lineage !== null && lineage.root.machine === record.machine && lineage.root.session_id === record.session_id;
-    const subtree = isOwnRoot || (lineage === null && subtrees.has(self))
-      ? { subtree: subtrees.get(self) ?? { live: 0, stopped: 0 } }
+    const self = rowOf(record);
+    const subtree = lineage?.parent === null || (lineage === null && self !== undefined && subtrees.has(self))
+      ? { subtree: (self && subtrees.get(self)) ?? { live: 0, stopped: 0 } }
       : {};
     if (lineage === null || record.state === "closed") return subtree;
-    const parent = lineage.effective_parent;
-    const parentState = parent && states.get(identity(parent.machine, parent.session_id, parent.session_created_at));
+    const parent = lineage.parent;
+    const parentRow = parent && tree.resolve(parent);
     const orphaned = parent !== null
-      && (parentState === "closed"
-        || (parentState === undefined && available.has(parent.machine)
-          && owns({ machine: parent.machine, session_id: parent.session_id })));
+      && (parentRow ? parentRow.state === "closed"
+        : available.has(parent.machine) && owns({ machine: parent.machine, session_id: parent.session_id }));
     return { orphaned, ...subtree };
   };
 }
@@ -272,7 +272,7 @@ export function buildBoardView(context: BoardViewContext, query: BoardQuery): Bo
   let contextTruncated = false;
   if (context.includeAncestorContext) {
     const retainedTree = scopedTree.filter((row) => row.state !== "stopped" || row.updated_ms >= context.nowMs - retentionMs);
-    const permitted = new Map(retainedTree.map((row) => [identity(row.machine, row.session_id, row.created_at), row]));
+    const permitted = new BoardTree(retainedTree);
     const byId = new Map<string, BoardTreeRow[]>();
     for (const row of retainedTree) {
       const key = identity(row.machine, row.session_id);
@@ -284,14 +284,16 @@ export function buildBoardView(context: BoardViewContext, query: BoardQuery): Bo
       while (row) {
         const legacy = !row.lineage && row.dispatched_by
           ? byId.get(identity(row.dispatched_by.machine, row.dispatched_by.session_id)) : undefined;
-        const parent = row.lineage?.effective_parent ?? (legacy?.length === 1
+        const parent = row.lineage ? row.lineage.parent : (legacy?.length === 1
           ? { ...legacy[0]!, session_created_at: legacy[0]!.created_at } : null);
         if (!parent) break;
-        const key = identity(parent.machine, parent.session_id, parent.session_created_at);
-        if (seen.has(key) || !permitted.has(key)) break;
+        const found = permitted.resolve(parent);
+        if (!found) break;
+        const key = identity(found.machine, found.session_id, found.created_at);
+        if (seen.has(key)) break;
         if (contextRecords.length >= MAX_RECORDS) { contextTruncated = true; break; }
         seen.add(key);
-        const stored = context.store.recordForIdentity(parent.machine, parent.session_id, parent.session_created_at);
+        const stored = context.store.recordForIdentity(found.machine, found.session_id, found.created_at);
         row = stored ? project(stored) : undefined;
         if (row) contextRecords.push(row);
       }

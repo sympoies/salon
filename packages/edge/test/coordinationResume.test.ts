@@ -166,7 +166,7 @@ test("resume preflight refuses an oversize body as request-too-large and malform
 test("owned resume creates use the dedicated target route and preserve ordinary launch context", async () => {
   const f = await fixture();
   try {
-    const lineage = { schema_version: "agent-session.session-lineage.v1", parent: null, root: null, depth: 0, starter: { kind: "operator", via: "console" } };
+    const lineage = { schema_version: "agent-session.session-lineage.v2", parent: null, opener: null, starter: { kind: "operator", via: "console" } };
     const context = { ...session, workspace: "project.alpha", origin: { parent: { machine: "source", session_id: "caller" } }, lineage, role: "reviewer", title_mode: "pinned", title: "Resumed task", prompt: "Recall the synthetic fact", work: { program: null, issues: [], inherited: true } };
     const result = await f.post("sessions/v1", { ...caller, machine: "target", session: context });
     assert.equal(f.calls[0]?.path, "/sessions/resume/v1");

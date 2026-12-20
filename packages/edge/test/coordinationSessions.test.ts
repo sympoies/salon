@@ -110,7 +110,7 @@ function daemon(machine: string, operatorToken: string, sessions: Array<Record<s
         id: body.id, agent: body.agent, cwd: body.cwd, title: body.title ?? null,
         status: "running", session_incarnation: `inc-${String(body.id)}`, coordination_mode: "advisory", coordination_available: true,
         ...(state.echoLineage && body.lineage ? {
-          lineage: { ...(body.lineage as object), root: (body.lineage as any).root ?? { machine: "summit", session_id: body.id, session_created_at: "2026-10-02T11:00:00Z" } },
+          lineage: { ...(body.lineage as object), parent_revision: 0 },
         } : {}),
         ...(state.echoLineage && body.work ? { work: body.work } : {}),
         ...(state.echoLineage && body.role ? { role: body.role } : {}),
@@ -380,11 +380,11 @@ test("recovery refuses invalid pending claims and never rebinds an owner", async
     { id: "missing-parent", parentId: "absent" },
     { id: "stale-parent", parentIncarnation: "old-inc" },
     { id: "foreign-parent", parentId: "other-parent" },
-    { id: "wrong-parent-machine", lineage: { ...childLineage, parent: { ...callerRef, machine: "elsewhere" } } },
-    { id: "wrong-parent-id", lineage: { ...childLineage, parent: { ...callerRef, session_id: "another" } } },
+    { id: "wrong-parent-machine", lineage: { ...childLineage, opener: { ...callerRef, machine: "elsewhere" } } },
+    { id: "wrong-parent-id", lineage: { ...childLineage, opener: { ...callerRef, session_id: "another" } } },
     { id: "wrong-id", actualId: "different-id" },
     { id: "missing-lineage", lineage: {} },
-    { id: "wrong-lineage", lineage: { ...childLineage, parent: { ...callerRef, session_incarnation: "old-inc" } } },
+    { id: "wrong-lineage", lineage: { ...childLineage, opener: { ...callerRef, session_incarnation: "old-inc" } } },
     { id: "wrong-via", lineage: { ...childLineage, starter: { kind: "session", via: "terminal" } } },
     { id: "missing-incarnation", incarnation: "" },
     { id: "stopped", status: "stopped" },
@@ -392,6 +392,8 @@ test("recovery refuses invalid pending claims and never rebinds an owner", async
     { id: "already-owned", owned: true },
     { id: "owned-same", ownedSelf: true },
     { id: "valid" },
+    // The opener names the creator for good; the parent has since moved.
+    { id: "reparented", lineage: { ...childLineage, parent: { ...callerRef, session_id: "new-parent" }, parent_revision: 1 } },
   ];
   const store = new AccessStore(f.db);
   try {
@@ -419,7 +421,8 @@ test("recovery refuses invalid pending claims and never rebinds an owner", async
     assert.equal(valid?.principalId, "tess");
     const check = new AccessStore(f.db);
     try {
-      for (const item of variants.filter(item => item.id !== "valid" && !item.owned && !item.ownedSelf)) assert.equal(check.sessionGrant("cedar", item.id), undefined, item.id);
+      assert.equal(check.sessionGrant("cedar", "reparented")?.principalId, "tess", "a re-parented child is still claimed by its opener's owner");
+      for (const item of variants.filter(item => item.id !== "valid" && item.id !== "reparented" && !item.owned && !item.ownedSelf)) assert.equal(check.sessionGrant("cedar", item.id), undefined, item.id);
       assert.equal(check.sessionGrant("cedar", "already-owned")?.principalId, "dana");
       assert.equal(check.sessionGrant("cedar", "already-owned")?.incarnation, "existing");
       assert.equal(check.pendingSessionClaims().some(item => item.sessionId === "valid" || item.sessionId === "expired" || item.sessionId === "owned-same"), false);
@@ -868,12 +871,11 @@ test("the owner's list names the dispatching session of a child it started", asy
 });
 
 // The lineage the caller's daemon computes for a relayed start
-// (nils-cli session-lineage-work-v1): the caller is the parent.
-const LINEAGE_SCHEMA = "agent-session.session-lineage.v1";
+// (nils-cli session-lineage-work-v2): the caller is the parent.
+const LINEAGE_SCHEMA = "agent-session.session-lineage.v2";
 const callerRef = { machine: "summit", session_id: "dispatcher", session_created_at: "2026-10-02T10:00:00Z", session_incarnation: "disp-inc" };
-const rootRef = { machine: "moss", session_id: "coordinator", session_created_at: "2026-10-02T09:00:00Z" };
-const childLineage = { schema_version: LINEAGE_SCHEMA, parent: callerRef, root: rootRef, depth: 2, starter: { kind: "session", via: "console" } };
-const rootLineage = { schema_version: LINEAGE_SCHEMA, parent: null, root: null, depth: 0, starter: { kind: "operator", via: "console" } };
+const childLineage = { schema_version: LINEAGE_SCHEMA, opener: callerRef, parent: callerRef, starter: { kind: "session", via: "console" } };
+const rootLineage = { schema_version: LINEAGE_SCHEMA, parent: null, opener: null, starter: { kind: "operator", via: "console" } };
 const work = { program: { provider: "github", repository: "example-org/agent-console", number: 1 }, issues: [], inherited: true };
 
 for (const [name, lineage, role] of [
@@ -982,13 +984,13 @@ test("the owner's list shows the lineage, work, and role a lineage-aware daemon 
     const coordinator = await create(f.base, { ...caller, session: { agent: "claude", lineage: rootLineage, role: "coordinator" } });
     const byId = new Map((await listSessions(f.base, "browser-tess", "summit")).map((s: any) => [s.id, s]));
     const listedChild = byId.get(child.body.data.session.id);
-    assert.deepEqual(listedChild.lineage, childLineage);
+    assert.deepEqual(listedChild.lineage, { ...childLineage, parent_revision: 0 });
     assert.deepEqual(listedChild.work, work);
     assert.deepEqual(listedChild.dispatched_by, { machine: "summit", session_id: "dispatcher", repo_name: "legacy-root" },
       "the dispatcher mark stays as the fallback for older daemons");
     const listedCoordinator = byId.get(coordinator.body.data.session.id);
     assert.equal(listedCoordinator.role, "coordinator");
-    assert.equal(listedCoordinator.lineage.depth, 0);
+    assert.equal(listedCoordinator.lineage.parent, null);
     assert.equal("dispatched_by" in listedCoordinator, false);
   } finally { await f.cleanup(); }
 });
@@ -1008,7 +1010,7 @@ test("a relayed lineage must name the calling session as its parent", async () =
       assert.equal(result.body.error.code, "lineage-parent-mismatch", JSON.stringify(parent));
     }
     const foreignOnRoot = await create(f.base, {
-      ...caller, session: { agent: "claude", lineage: { ...rootLineage, parent: { ...callerRef, session_id: "someone-else" }, depth: 1 } },
+      ...caller, session: { agent: "claude", lineage: { ...rootLineage, parent: { ...callerRef, session_id: "someone-else" } } },
     });
     assert.equal(foreignOnRoot.body.error.code, "lineage-parent-mismatch", "a parent is checked whatever the starter kind");
     const mainAgent = await create(f.base, {
@@ -1052,7 +1054,7 @@ test("a browser create starts a console root", async () => {
     });
     assert.equal(response.status, 201);
     assert.deepEqual(f.source.creates[0]!.lineage, {
-      schema_version: LINEAGE_SCHEMA, parent: null, root: null, depth: 0, starter: { kind: "console", via: "console" },
+      schema_version: LINEAGE_SCHEMA, parent: null, opener: null, starter: { kind: "console", via: "console" },
     }, "the browser cannot name a parent");
     assert.equal(Object.hasOwn(f.source.creates[0]!, "role"), false, "the browser cannot claim a role");
     assert.equal(f.source.creates[0]!.workspace, "team-1");

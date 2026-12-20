@@ -6,7 +6,6 @@ import { normalizeSessionModelSettings } from "./sessionModel.ts";
 import { normalizeActivityTurnState } from "./activity.ts";
 import {
   normalizeSessionLineage,
-  normalizeSessionLineageAdoption,
   normalizeSessionRole,
   normalizeSessionWork,
 } from "./lineage.ts";
@@ -647,7 +646,7 @@ export function projectPublicAgentSession(value: unknown): Record<string, unknow
   if (Object.hasOwn(raw, "startup")) {
     out.startup = normalizeStartupStatus(raw.startup);
   }
-  // session-lineage-work-v1: `null` means none was recorded; a malformed
+  // session-lineage-work-v2: `null` means none was recorded; a malformed
   // value is dropped.
   const lineage = normalizeSessionLineage(raw.lineage);
   if (lineage) out.lineage = lineage;
@@ -656,8 +655,6 @@ export function projectPublicAgentSession(value: unknown): Record<string, unknow
     const work = normalizeSessionWork(raw.work);
     if (work) out.work = work;
   }
-  const adoption = normalizeSessionLineageAdoption(raw.lineage_adoption);
-  if (adoption) out.lineage_adoption = adoption;
   const role = normalizeSessionRole(raw.role);
   if (role) out.role = role;
   return out;
