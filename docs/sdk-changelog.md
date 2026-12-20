@@ -6,6 +6,25 @@ Changes in each Salon core SDK release, newest first.
 - To build or consume the packages, see [package consumption](package-consumption.md).
 - Entries are historical records. They describe each release as shipped.
 
+## SDK 0.1.162
+
+An authorized service can start a session with a parent and a role. Session
+info shows the visible parent, a distinct opener and the source of the badge.
+An explicit role takes precedence over depth (pull #1253).
+
+- When upgrading, remove the `legacyCoordinatorRepositories` extension option.
+  Ownership grants no longer store tree depth (pull #1253).
+- The board, session list and history derive coordinator depth from the
+  current parent chain. Moving a session also moves its workers in the UI
+  tree (pull #1252).
+- A regression test checks that the service board identifies roots by the
+  original opener even after the parent changes (pull #1247).
+- The Shell page shows the target session name while the shell is running
+  (pull #1250).
+- Read-aloud retries use longer, randomized waits when the speech provider
+  is busy. They honor `Retry-After` within a 30-second budget per chunk.
+  Stop cancels a pending retry (pull #1243).
+
 ## SDK 0.1.161
 
 Changes in SDK 0.1.161 read the session lineage v2 shape: an immutable opener and
