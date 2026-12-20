@@ -689,7 +689,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
   };
   // A filtered session list may omit a stopped or remote ancestor. Use only
   // retained board rows in the reader's scope, without another daemon request.
-  const retainedTreeRows = (principal: PrincipalConfig, access = viewerAccessFor(principal)) => {
+  const retainedTreeRows = (principal: PrincipalConfig) => {
     if (!board) return [];
     const now = board.now();
     const configuredMachines = sessionMachinesForReader(principal, config.machines)
@@ -699,13 +699,15 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       .filter(machine => machine.available).map(machine => machine.machine);
     const rows = board.store.treeRows({ configuredMachines, availableMachines, closedSinceMs: now - BOARD_RETENTIONS[board.retention] });
     if (!config.multiUser || principalHasGlobalRead(principal)) return rows;
+    // List-only managed grants do not extend board visibility.
+    const access = viewerAccessFor(principal);
     return rows.filter(row => accessStore?.ownsSession(principal.id, row.machine, row.session_id)
       || access?.(row.machine, row.session_id));
   };
   const decoratedSessionsForReader = (principal: PrincipalConfig, sessions: Array<Record<string, unknown>>, access = viewerAccessFor(principal)) => {
     assertRequestAuthorized();
     const visible = config.multiUser ? visibleSessions(principal, sessions, accessStore, access, principalHasGlobalRead(principal)) : sessions;
-    const scoped = markSessionTree(visible, () => retainedTreeRows(principal, access));
+    const scoped = markSessionTree(visible, () => retainedTreeRows(principal));
     const metadata = Object.assign({}, ...extensions.extensions.map(extension => extension.decorateSessions?.(decorationContext(principal), scoped)));
     return { sessions: scoped, metadata };
   };

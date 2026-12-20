@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { PROMPT_CREATE_TIMEOUT_MS } from "@agent-console/shared/api";
+import { TestCredentialStore } from "../src/testCredentials.ts";
 import { AccessStore } from "../src/accessStore.ts";
 import { BoardStore } from "../src/board/store.ts";
 import { projectBoardRecord } from "../src/board/record.ts";
@@ -172,6 +173,7 @@ async function fixture(options: EdgeServerOptions = {}, attestedCreate = false, 
     ...(successionStop ? { successionStopEnabled: true } : {}),
     ...(resumeMove ? { resumeMove: true } : {}),
     principals: [
+      ...(options.board ? [{ id: "tester-reader", token: "", managedCredential: true, machines: ["summit", "cedar"], permissions: [] }] : []),
       { id: "tess", token: ownerToken, machines: ["summit", otherMachine], permissions: [] },
       { id: "dana", token: "browser-dana", machines: ["summit", "maple"], permissions: [] },
     ],
@@ -1190,7 +1192,7 @@ test("a coordinator's tree depth follows the current parent through stopped sess
   } finally { await f.cleanup(); }
 });
 
-test("the owner's history marks the entry of a child the dispatcher started", async () => {
+test("the owner's history marks the entry of a child the dispatcher started", async t => {
   const f = await fixture({ board: { autoStart: false } });
   try {
     const result = await create(f.base, { ...caller, session: { agent: "claude", cwd: "/w" } });
@@ -1246,6 +1248,22 @@ test("the owner's history marks the entry of a child the dispatcher started", as
     } finally { board.close(); }
     const listed = await listSessions(f.base, "browser-tess", "summit");
     assert.deepEqual(listed.find(session => session.id === childId).coordinator_tree, { depth: 2 });
+    await t.test("list-only grants cannot supply retained ancestors hidden from the board", async () => {
+      const credentials = new TestCredentialStore(f.db);
+      let reader = "";
+      try { credentials.issue("tester-reader", value => { reader = value; }); }
+      finally { credentials.close(); }
+      const grants = new AccessStore(f.db);
+      try {
+        grants.addManagedGrant("tester-reader", "summit", childId);
+        grants.addManagedGrant("tester-reader", "summit", "dispatcher");
+        grants.addManagedGrant("tester-reader", "cedar", "center");
+      } finally { grants.close(); }
+      assert.deepEqual((await boardView(f.base, reader)).records, []);
+      const visible = await listSessions(f.base, reader, "summit");
+      assert.deepEqual(visible.map(row => row.id), [childId]);
+      assert.equal(visible[0].coordinator_tree, undefined);
+    });
     const updated = await fetch(`${f.base}/api/history/sessions?machine=summit`, { headers: { authorization: "Bearer browser-tess" } });
     const history = (await updated.json() as any).data.sessions;
     assert.deepEqual(history.find((row: any) => row.id === "h-child").coordinator_tree, { depth: 2 });
