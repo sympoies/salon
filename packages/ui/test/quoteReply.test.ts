@@ -10,6 +10,7 @@ import { buildQuoteReply } from "../src/quoteReply.ts";
 import { plainVoiceOnlyMessage } from "../src/voicePrompt.ts";
 import type { ConversationReplyDrafts } from "../src/ConversationComposer.tsx";
 import type { Session } from "../src/types.ts";
+import { assertActiveElement, assertNoElement } from "./support/domAssert.ts";
 import { makeSession } from "./support/fixtures.ts";
 import { createUiSsrHarness } from "./support/ssr.ts";
 
@@ -157,7 +158,7 @@ test("focusing the composer after a quote leaves the caret at the end of the dra
     await h.append(buildQuoteReply({ text: "First answer.", time: "14:32" }));
     await h.focus();
     const textarea = h.textarea();
-    assert.equal(h.window.document.activeElement, textarea);
+    assertActiveElement(h.window, textarea);
     assert.equal(textarea.selectionStart, textarea.value.length);
     assert.equal(textarea.selectionEnd, textarea.value.length);
   } finally { await h.close(); }
@@ -238,9 +239,9 @@ test("a composer view offers Quote on the assistant answer and appends it to the
   try {
     await h.render();
     await h.waitFor(() => h.container.querySelector('[data-history-message-id="answer-1"] .message-actions'));
-    const quote = h.container.querySelector<HTMLButtonElement>('[data-history-message-id="answer-1"] [data-message-action="quote"]');
-    assert.ok(quote, "an assistant answer row shows Quote when the view has a composer");
-    await act(async () => quote!.click());
+    const quoteButton = h.container.querySelector<HTMLButtonElement>('[data-history-message-id="answer-1"] [data-message-action="quote"]');
+    assert.ok(quoteButton, "an assistant answer row shows Quote when the view has a composer");
+    await act(async () => quoteButton!.click());
     assert.equal(h.drafts.get("fixture/quote-tile")?.text, "> assistant\n> Water early.");
     const textarea = h.container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply to session"]')!;
     assert.equal(textarea.value, "> assistant\n> Water early.");
@@ -252,7 +253,7 @@ test("a read-only session keeps the Copy buttons but shows no Quote", async () =
   try {
     await h.render();
     await h.waitFor(() => h.container.querySelector('[data-history-message-id="answer-1"] .message-actions'));
-    assert.equal(h.container.querySelector('[data-message-action="quote"]'), null,
+    assertNoElement(h.container, '[data-message-action="quote"]',
       "a read-only session has no editable composer, so no Quote");
     assert.ok(h.container.querySelector('[data-message-action="copy"]'), "the Copy buttons still show");
   } finally { await h.close(); }
