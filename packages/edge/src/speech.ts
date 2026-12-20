@@ -242,11 +242,17 @@ export class SpeechSynthesisError extends SpeechRequestError {
   }
 }
 
-/** Whole seconds from an upstream Retry-After (delta-seconds or HTTP-date), or null when absent or unusable. */
+// The only HTTP-date form a compliant sender generates (RFC 9110 IMF-fixdate).
+// A lenient Date.parse would read values like "-45" as far-future years, so a
+// date-shaped Retry-After must match this shape before it is parsed.
+const IMF_FIXDATE = /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT$/;
+
+/** Whole seconds from an upstream Retry-After (delta-seconds or IMF-fixdate HTTP-date), or null when absent or unusable. */
 function parseRetryAfterSeconds(value: string | null): number | null {
   if (value === null) return null;
   const trimmed = value.trim();
   if (/^\d+$/.test(trimmed)) return Number(trimmed);
+  if (!IMF_FIXDATE.test(trimmed)) return null;
   const date = Date.parse(trimmed);
   if (Number.isNaN(date)) return null;
   return Math.max(0, Math.ceil((date - Date.now()) / 1000));

@@ -295,11 +295,18 @@ test("synthesis passes a usable upstream Retry-After through on 429 and invents 
       `an HTTP-date Retry-After is forwarded as whole seconds (got ${date.headers.get("retry-after")})`);
     await date.arrayBuffer();
 
-    // An unusable value and a missing one both stay header-less.
+    // An unusable value, a malformed date-looking value and a missing one
+    // all stay header-less. A lenient date parser reads "-45" as a
+    // far-future year, so it must never become a huge forwarded wait.
     providerRetryAfter = "soon";
     const unusable = await synthesize(selectedInput);
     assert.equal(unusable.headers.get("retry-after"), null);
     await unusable.arrayBuffer();
+    providerRetryAfter = "-45";
+    const malformed = await synthesize(selectedInput);
+    assert.equal(malformed.headers.get("retry-after"), null,
+      `a malformed Retry-After is not forwarded (got ${malformed.headers.get("retry-after")})`);
+    await malformed.arrayBuffer();
     providerRetryAfter = null;
     const missing = await synthesize(selectedInput);
     assert.equal(missing.status, 429);
@@ -309,7 +316,7 @@ test("synthesis passes a usable upstream Retry-After through on 429 and invents 
     providerStatus = 200;
     providerRetryAfter = null;
   }
-  assert.equal(calls.length, count + 4);
+  assert.equal(calls.length, count + 5);
 });
 
 test("each synthesis request logs its status, error code, text length, audio duration and latency", async (t) => {
