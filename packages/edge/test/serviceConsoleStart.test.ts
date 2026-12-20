@@ -557,6 +557,34 @@ test("the scan returns only this service's root sessions for the owner on the ma
   } finally { await f.cleanup(); }
 });
 
+test("the scan shows a re-parented start as a root and a session with an opener as not a root", async () => {
+  const f = await fixture();
+  try {
+    const reparented = (await create(f.base, { ...SERVICE, session: SESSION })).body.data.session.id as string;
+    const opened = (await create(f.base, { ...SERVICE, session: SESSION }, SECOND_OPERATION)).body.data.session.id as string;
+    const elsewhere = { machine: "cedar", session_id: "elsewhere", session_created_at: "2030-01-09T00:00:00Z" };
+    const board = new BoardStore(f.boardDb);
+    board.applySnapshot("cedar", [
+      // Started by this service and re-parented since: the opener stays null,
+      // so the scan still shows it as the root top-level session.
+      boardRow("cedar", reparented, {
+        schema_version: "agent-session.session-lineage.v2", parent: elsewhere, opener: null, parent_revision: 1,
+        starter: { kind: "console", via: "console" }, ended_ancestors: [],
+      }),
+      // Started by another session: a non-null opener rules it out as a root,
+      // even though it carries no parent.
+      boardRow("cedar", opened, {
+        schema_version: "agent-session.session-lineage.v2", parent: null, opener: elsewhere, parent_revision: 0,
+        starter: { kind: "session", via: "console" }, ended_ancestors: [],
+      }),
+    ], true, NOW - 1000);
+    board.close();
+    const result = await scan(f.base, SERVICE);
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.body.records.map((record: any) => [record.machine, record.session_id]), [["cedar", reparented]]);
+  } finally { await f.cleanup(); }
+});
+
 test("a session the service started that lost its root lineage is not a candidate", async () => {
   const f = await fixture();
   try {
