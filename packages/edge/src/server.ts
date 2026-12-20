@@ -78,7 +78,7 @@ import {
 } from "@agent-console/shared/api";
 import { normalizeSessionTitleState } from "@agent-console/shared/title";
 import { projectPublicAgentSession, type SessionDispatchedBy } from "@agent-console/shared/api";
-import { SESSION_LINEAGE_SCHEMA } from "@agent-console/shared/lineage";
+import { SESSION_LINEAGE_SCHEMA, type SessionLineage } from "@agent-console/shared/lineage";
 import {
   MAINTENANCE_SCHEMA_VERSION,
   MAINTENANCE_SCHEMA_VERSION_V2,
@@ -130,7 +130,6 @@ import { SessionMutationCoordinator } from "./sessionMutationCoordinator.ts";
 import {
   AccessStore,
   OUTSIDE_COORDINATOR_TREE,
-  publicCoordinatorTree,
   publicDispatchedBy,
   type SessionStartMark,
   type PendingSessionClaim,
@@ -140,7 +139,8 @@ import { handleCompanionIngress, handleCoordinationRelay, isCoordinationRoute, a
 import { COMPANION_INGRESS_PATH, handleDeviceInbox, handleInboxRequest, isDeviceInboxRoute } from "./companionInbox.ts";
 import { CompanionInboxStore } from "./companionInboxStore.ts";
 import { BoardQueryError } from "./board/query.ts";
-import { BOARD_RECORD_SCHEMA, BOARD_SNAPSHOT_SCHEMA } from "./board/record.ts";
+import { BoardTree, coordinatorTree, type BoardTreeNode } from "./board/tree.ts";
+import { BOARD_RETENTIONS, BOARD_RECORD_SCHEMA, BOARD_SNAPSHOT_SCHEMA } from "./board/record.ts";
 import { boardViewForRequest } from "./board/routes.ts";
 import { sessionViewerAccess } from "./crossOwnerSessionAccess.ts";
 import { openBoardService, type BoardServiceOptions } from "./board/service.ts";
@@ -687,9 +687,25 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         && byName.get(machine)?.active !== false && accessStore?.ownsSession(owner, machine, sessionId) === true;
     };
   };
+  // A filtered session list may omit a stopped or remote ancestor. Use only
+  // retained board rows in the reader's scope, without another daemon request.
+  const retainedTreeRows = (principal: PrincipalConfig, access = viewerAccessFor(principal)) => {
+    if (!board) return [];
+    const now = board.now();
+    const configuredMachines = sessionMachinesForReader(principal, config.machines)
+      .filter(machine => machine.active !== false && (!config.multiUser || principalCanReadMachine(principal, machine.name)))
+      .map(machine => machine.name);
+    const availableMachines = board.store.machineStatuses(configuredMachines, now)
+      .filter(machine => machine.available).map(machine => machine.machine);
+    const rows = board.store.treeRows({ configuredMachines, availableMachines, closedSinceMs: now - BOARD_RETENTIONS[board.retention] });
+    if (!config.multiUser || principalHasGlobalRead(principal)) return rows;
+    return rows.filter(row => accessStore?.ownsSession(principal.id, row.machine, row.session_id)
+      || access?.(row.machine, row.session_id));
+  };
   const decoratedSessionsForReader = (principal: PrincipalConfig, sessions: Array<Record<string, unknown>>, access = viewerAccessFor(principal)) => {
     assertRequestAuthorized();
-    const scoped = config.multiUser ? visibleSessions(principal, sessions, accessStore, access, principalHasGlobalRead(principal)) : sessions;
+    const visible = config.multiUser ? visibleSessions(principal, sessions, accessStore, access, principalHasGlobalRead(principal)) : sessions;
+    const scoped = markSessionTree(visible, () => retainedTreeRows(principal, access));
     const metadata = Object.assign({}, ...extensions.extensions.map(extension => extension.decorateSessions?.(decorationContext(principal), scoped)));
     return { sessions: scoped, metadata };
   };
@@ -1946,12 +1962,16 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             if (value !== null) qs.set(key, value);
           }
           const suffix = qs.size > 0 ? `?${qs.toString()}` : "";
+          const history = await daemonFetch(machine, `/history/sessions${suffix}`, {
+            timeoutMs: HISTORY_DAEMON_TIMEOUT_MS,
+            debug: daemonDebug(requestId),
+          });
+          const rows = config.multiUser ? retainedTreeRows(_principal) : [];
+          const tree = new BoardTree(rows);
+          const byIncarnation = new Map(rows.filter(row => row.machine === machine.name)
+            .map(row => [JSON.stringify([row.session_id, row.session_incarnation]), row]));
           forwardHistorySessionsDaemon(
-            res,
-            await daemonFetch(machine, `/history/sessions${suffix}`, {
-              timeoutMs: HISTORY_DAEMON_TIMEOUT_MS,
-              debug: daemonDebug(requestId),
-            }),
+            res, history,
             config.multiUser
               ? (session) => {
                   const historyId = session.id;
@@ -1990,11 +2010,10 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
                     accessStore.providerDispatcher(claimant, machine.name, provider, providerSessionId),
                   );
                   const liveSession = accessStore.providerSession(claimant, machine.name, provider, providerSessionId);
+                  const row = liveSession && byIncarnation.get(JSON.stringify([liveSession.session_id, liveSession.incarnation]));
                   const marks = {
                     ...(dispatchedBy ? { dispatched_by: dispatchedBy } : {}),
-                    ...publicCoordinatorTree(liveSession === null ? null : accessStore.coordinatorTreeDepth(
-                      machine.name, liveSession, typeof session.repo_name === "string" ? session.repo_name : null,
-                    )),
+                    ...(row && coordinatorTree(tree.chain(row))),
                   };
                   return Object.keys(marks).length > 0 ? marks : undefined;
                 }
@@ -3867,6 +3886,32 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
 }
 
 
+function markSessionTree(sessions: Array<Record<string, unknown>>, retained: () => readonly BoardTreeNode[]) {
+  const nodes = new Map<Record<string, unknown>, BoardTreeNode>();
+  for (const session of sessions) {
+    // aggregateSessions has already projected the public v2 lineage.
+    const lineage = session.lineage as SessionLineage | undefined;
+    if (typeof session.machine !== "string" || typeof session.id !== "string" || typeof session.created_at !== "string") continue;
+    nodes.set(session, {
+      machine: session.machine, session_id: session.id, created_at: session.created_at,
+      parent: lineage?.parent ?? null,
+      coordinator: lineage?.parent === null && (session.role === "coordinator" || session.role === "domain-coordinator"),
+    });
+  }
+  const current = [...nodes.values()];
+  let tree = new BoardTree(current);
+  if (current.some(node => node.parent && !tree.resolve(node.parent))) {
+    // Prefer the current list over a previous board snapshot of the same session.
+    const key = (node: BoardTreeNode) => JSON.stringify([node.machine, node.session_id, node.created_at]);
+    const listed = new Set(current.map(key));
+    tree = new BoardTree([...current, ...retained().filter(node => !listed.has(key(node)))]);
+  }
+  return sessions.map(session => {
+    const node = nodes.get(session);
+    return node ? { ...session, ...coordinatorTree(tree.chain(node)) } : session;
+  });
+}
+
 // Observation must not run ownership inheritance, repair, or provider claims
 // on behalf of a global reader. The durable owner remains the original one.
 function observedSessions(sessions: Array<Record<string, unknown>>, store: AccessStore): Array<Record<string, unknown>> {
@@ -3883,8 +3928,6 @@ function observedSessions(sessions: Array<Record<string, unknown>>, store: Acces
       // A session without an ownership row stays listed and marked, so the
       // console can point at the repairable gap instead of hiding it.
       ...(grant ? {} : { unowned: true }),
-      ...publicCoordinatorTree(store.coordinatorTreeDepth(machine, id,
-        typeof session.repo_name === "string" ? session.repo_name : null)),
     };
   });
 }
@@ -3911,7 +3954,6 @@ function visibleSessions(
   const needsBinding = new Set<number>();
   const dispatchers = new Map<number, SessionDispatchedBy>();
   const launchers = new Map<number, SessionDispatchedBy>();
-  const treeDepths = new Map<number, number>();
   // The principal each visible session is claimed for: the caller, or the rule
   // owner for a selected session, so ownership stays with the owner.
   const claimants = new Map<number, string>();
@@ -3961,8 +4003,6 @@ function visibleSessions(
     if (dispatchedBy) dispatchers.set(index, dispatchedBy);
     const launchedBy = publicDispatchedBy(grant.launcher);
     if (launchedBy) launchers.set(index, launchedBy);
-    const treeDepth = store.coordinatorTreeDepth(machine, id, typeof session.repo_name === "string" ? session.repo_name : null);
-    if (treeDepth !== null) treeDepths.set(index, treeDepth);
     const startedAt = typeof session.runtime_started_at === "string"
       ? Date.parse(session.runtime_started_at) : NaN;
     if (
@@ -4008,7 +4048,6 @@ function visibleSessions(
       ...session,
       ...(dispatchedBy ? { dispatched_by: dispatchedBy } : {}),
       ...(launchedBy ? { launched_by: launchedBy } : {}),
-      ...publicCoordinatorTree(treeDepths.get(index)),
     }];
   });
 }

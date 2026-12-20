@@ -10,6 +10,8 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { PROMPT_CREATE_TIMEOUT_MS } from "@agent-console/shared/api";
 import { AccessStore } from "../src/accessStore.ts";
+import { BoardStore } from "../src/board/store.ts";
+import { projectBoardRecord } from "../src/board/record.ts";
 import type { BoardView } from "../src/board/query.ts";
 import { MachinePreferencesStore } from "../src/machinePreferences.ts";
 import { createEdgeServer, type EdgeServerOptions } from "../src/server.ts";
@@ -165,6 +167,7 @@ async function fixture(options: EdgeServerOptions = {}, attestedCreate = false, 
   access.close();
   const config = makeEdgeConfig({
     openAccess: false, multiUser: true, accessDbPath: db,
+    ...(options.board ? { board: { dbPath: join(dir, "board.sqlite"), retention: "3d" as const } } : {}),
     ...(attestedCreate ? { attestedCreateEnabled: true } : {}),
     ...(successionStop ? { successionStopEnabled: true } : {}),
     ...(resumeMove ? { resumeMove: true } : {}),
@@ -1123,22 +1126,21 @@ test("a failed caller snapshot never blocks the create; the mark then has no rep
   } finally { await f.cleanup(); }
 });
 
-// The coordinator tree (nils-cli#2032 A2): the edge records each
-// session's depth in a coordinator's tree when it starts, so a marker never
-// changes after an ancestor closes. `dispatcher` (repo legacy-root, no role) is a
-// coordinator from before the explicit role.
-test("a coordinator's tree depth is recorded at start and survives intermediate sessions closing", async () => {
+test("a coordinator's tree depth follows the current parent through stopped sessions", async () => {
   const f = await fixture();
   try {
+    f.source.state.echoLineage = true;
     const start = async (from: string, session: Record<string, unknown> = {}) => {
       const incarnation = from === "dispatcher" ? "disp-inc" : `inc-${from}`;
       const parent = { machine: "summit", session_id: from, session_created_at: "2026-10-02T10:00:00Z", session_incarnation: incarnation };
       const result = await create(f.base, {
         source_session_id: from, source_incarnation: incarnation,
-        session: { agent: "claude", lineage: { ...childLineage, parent }, ...session },
+        session: { agent: "claude", lineage: { ...childLineage, opener: parent, parent }, ...session },
       });
       assert.equal(result.status, 201, JSON.stringify(result.body));
-      return result.body.data.session.id as string;
+      const id = result.body.data.session.id as string;
+      f.source.sessions.find(s => s.id === id)!.created_at = callerRef.session_created_at;
+      return id;
     };
     const rootStart = (from: string, role: "coordinator" | "domain-coordinator" | null) => start(from, { lineage: rootLineage, role });
     const boss = await rootStart("dispatcher", "coordinator");
@@ -1147,8 +1149,8 @@ test("a coordinator's tree depth is recorded at start and survives intermediate 
     const domainKid = await start(domainBoss);
     const kid = await start(boss);
     const grand = await start(kid);
-    f.source.sessions.splice(f.source.sessions.findIndex((s) => s.id === kid), 1);
     const great = await start(grand);
+    f.source.sessions.find(s => s.id === kid)!.status = "stopped";
     const solo = await rootStart(boss, null);
     // A --no-parent root in the legacy-root repository that does not declare the
     // role is still outside every tree, and so are its children.
@@ -1168,15 +1170,20 @@ test("a coordinator's tree depth is recorded at start and survives intermediate 
     assert.equal(depth(successor), 0, "a second coordinator during a handoff");
     assert.equal(depth(domainBoss), 0, "a domain coordinator starts its own tree");
     assert.equal(depth(domainKid), 1, "a child of a domain coordinator is one level deep");
-    assert.equal(depth(grand), 2, "the grandchild keeps its depth after its parent closed");
+    assert.equal(depth(grand), 2, "the stopped parent still counts");
     assert.equal(depth(great), 3);
-    assert.equal(byId.has(kid), false);
+    assert.equal(depth(kid), 1);
     for (const id of [solo, soloKid]) {
       assert.equal("coordinator_tree" in byId.get(id), false, "a --no-parent root and its children are outside the tree");
     }
-    assert.equal(depth(legacyKid), 1, "a child of a coordinator from before the role (repo legacy-root)");
-    assert.equal(depth(legacyGrand), 2);
-    assert.equal(depth("dispatcher"), 0, "a legacy-root-repo root from before the explicit role is the legacy coordinator");
+    const adopted = f.source.sessions.find(s => s.id === solo)!;
+    adopted.lineage = { ...rootLineage, parent: { ...callerRef, session_id: boss }, parent_revision: 1 };
+    const moved = await listSessions(f.base, "browser-tess", "summit");
+    assert.deepEqual(moved.find(s => s.id === solo).coordinator_tree, { depth: 1 });
+    assert.deepEqual(moved.find(s => s.id === soloKid).coordinator_tree, { depth: 2 });
+    for (const id of ["dispatcher", legacyKid, legacyGrand]) {
+      assert.equal(depth(id), undefined, "a repository name cannot establish coordinator membership");
+    }
     for (const id of [outsiderWorker, outsiderChild]) {
       assert.equal("coordinator_tree" in byId.get(id), false, "a dispatched legacy-root-repo worker is not a legacy coordinator");
     }
@@ -1184,7 +1191,7 @@ test("a coordinator's tree depth is recorded at start and survives intermediate 
 });
 
 test("the owner's history marks the entry of a child the dispatcher started", async () => {
-  const f = await fixture();
+  const f = await fixture({ board: { autoStart: false } });
   try {
     const result = await create(f.base, { ...caller, session: { agent: "claude", cwd: "/w" } });
     const childId = result.body.data.session.id as string;
@@ -1205,8 +1212,44 @@ test("the owner's history marks the entry of a child the dispatcher started", as
     assert.equal(response.status, 200);
     const byId = new Map(((await response.json() as any).data.sessions as any[]).map((s) => [s.id, s]));
     assert.deepEqual(byId.get("h-child")?.dispatched_by, { machine: "summit", session_id: "dispatcher", repo_name: "legacy-root" });
-    assert.deepEqual(byId.get("h-child")?.coordinator_tree, { depth: 1 }, "the history entry keeps the tree depth");
+    assert.equal(byId.get("h-child")?.coordinator_tree, undefined, "a dispatcher without lineage supplies no depth");
     assert.equal("dispatched_by" in byId.get("h-disp"), false, "legacy-root's own history entry has no dispatcher");
+
+    // Only the board still has the stopped parent. Its new parent changes
+    // both the filtered session list and history, without changing the grants.
+    const start = callerRef.session_created_at;
+    const child = f.source.sessions.find(session => session.id === childId)!;
+    Object.assign(child, { created_at: start, lineage: { ...childLineage, parent_revision: 0 } });
+    f.source.sessions.splice(f.source.sessions.findIndex(session => session.id === "dispatcher"), 1);
+    const owner = new AccessStore(f.db);
+    owner.claimSession({ machine: "cedar", sessionId: "center", principalId: "tess", incarnation: "center-inc" });
+    owner.close();
+    const board = new BoardStore(f.config.board!.dbPath);
+    const center = { ...callerRef, machine: "cedar", session_id: "center" };
+    const record = (machine: string, id: string, incarnation: string, parent: typeof callerRef | null, stopped = false) => {
+      const row = projectBoardRecord({
+        machine, session_id: id, session_incarnation: incarnation, provider: "claude",
+        created_at: start, updated_at: new Date().toISOString(), state: stopped ? "stopped" : "live",
+        runtime_status: stopped ? "stopped" : "running", messaging_supported: false,
+        title: null, title_state: null, turn_state: null, agent_profile: null, repo_name: null,
+        cwd: null, closed_at: null, close_reason: null, summary: null,
+        role: id === "center" ? "coordinator" : null,
+        lineage: { ...(id === childId ? childLineage : rootLineage), parent, parent_revision: stopped ? 1 : 0, budget: null },
+      }, machine, "snapshot");
+      assert.ok(row);
+      return row;
+    };
+    try {
+      board.applySnapshot("cedar", [record("cedar", "center", "center-inc", null)], true, Date.now());
+      board.applySnapshot("summit", [record("summit", "dispatcher", "disp-inc", center, true),
+        record("summit", childId, String(child.session_incarnation), callerRef)], true, Date.now());
+    } finally { board.close(); }
+    const listed = await listSessions(f.base, "browser-tess", "summit");
+    assert.deepEqual(listed.find(session => session.id === childId).coordinator_tree, { depth: 2 });
+    const updated = await fetch(`${f.base}/api/history/sessions?machine=summit`, { headers: { authorization: "Bearer browser-tess" } });
+    const history = (await updated.json() as any).data.sessions;
+    assert.deepEqual(history.find((row: any) => row.id === "h-child").coordinator_tree, { depth: 2 });
+    assert.deepEqual(history.find((row: any) => row.id === "h-disp").coordinator_tree, { depth: 1 });
 
     const dana = await fetch(`${f.base}/api/history/sessions?machine=summit`, { headers: { authorization: "Bearer browser-dana" } });
     assert.deepEqual((await dana.json() as any).data.sessions, [], "another principal sees neither entry");

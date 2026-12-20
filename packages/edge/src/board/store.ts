@@ -82,11 +82,14 @@ interface MachineRow {
 
 /** One stored row's tree position, for the lineage.v2 annotations. */
 export interface BoardTreeRow extends BoardTreeNode {
+  readonly session_incarnation: string | null;
   readonly state: "live" | "stopped" | "closed";
   readonly updated_ms: number;
 }
 
 interface TreeRowSql {
+  readonly session_incarnation?: string | null;
+  readonly coordinator?: number;
   readonly machine: string;
   readonly session_id: string;
   readonly created_at: string;
@@ -99,6 +102,7 @@ interface TreeRowSql {
 
 function treeRow(row: TreeRowSql): BoardTreeRow {
   return {
+    session_incarnation: row.session_incarnation ?? null, coordinator: row.coordinator === 1,
     machine: row.machine, session_id: row.session_id, created_at: row.created_at, state: row.state, updated_ms: row.updated_ms,
     parent: row.parent_machine !== null && row.parent_session_id !== null && row.parent_created_at !== null
       ? { machine: row.parent_machine, session_id: row.parent_session_id, session_created_at: row.parent_created_at } : null,
@@ -438,7 +442,11 @@ export class BoardStore {
     readonly configuredMachines: readonly string[];
   }): BoardTreeRow[] {
     return (this.#db.prepare(`
-      SELECT machine, session_id, created_at, state, updated_ms, parent_machine, parent_session_id, parent_created_at FROM board_record
+      SELECT machine, session_id, created_at, state, updated_ms, parent_machine, parent_session_id, parent_created_at,
+        json_extract(record_json, '$.session_incarnation') AS session_incarnation,
+        json_type(record_json, '$.lineage.parent') = 'null'
+          AND json_extract(record_json, '$.role') IN ('coordinator', 'domain-coordinator') AS coordinator
+      FROM board_record
       WHERE (state IN ('live', 'stopped') AND machine IN (SELECT value FROM json_each(?)))
         OR (state = 'closed' AND closed_ms >= ? AND machine IN (SELECT value FROM json_each(?)))
     `).all(

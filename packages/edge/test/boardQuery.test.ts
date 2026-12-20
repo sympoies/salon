@@ -8,7 +8,7 @@ import { after, test } from "node:test";
 import { runTestCredential } from "../scripts/test-credential.ts";
 import { AccessStore } from "../src/accessStore.ts";
 import { sessionViewerAccess } from "../src/crossOwnerSessionAccess.ts";
-import { buildBoardView, parseBoardQuery } from "../src/board/query.ts";
+import { buildBoardView, parseBoardQuery, type BoardView } from "../src/board/query.ts";
 import type { BoardRecord } from "../src/board/record.ts";
 import { BoardStore } from "../src/board/store.ts";
 import { boardViewForRequest } from "../src/board/routes.ts";
@@ -354,6 +354,7 @@ test("lineage.v2: the view carries role, lineage, and work, the root filter, and
     }
     // Coordinators, and a --no-parent root that is not one.
     assert.equal(byId.get("boss").role, "coordinator");
+    assert.deepEqual(byId.get("grand").coordinator_tree, { depth: 2 }, "a retained closed ancestor still counts");
     assert.equal(byId.get("boss2").role, "coordinator", "two coordinators at once");
     assert.equal(byId.get("solo").role, null);
     assert.equal(byId.get("solo").lineage.parent, null);
@@ -413,6 +414,40 @@ test("lineage.v2: a parent with the same id and another created_at is not the pa
     assert.deepEqual(byId.get("boss").subtree, { live: 1, stopped: 0 });
     assert.equal(byId.get("kid").orphaned, false);
     assert.equal(byId.get("resumed-kid").orphaned, true, "the id is present, but not as that creation: the parent is missing");
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test("an adopted operator start moves its worker into the coordinator tree even when stopped", async () => {
+  const f = await fixture({
+    ownerSessions: TREE_SESSIONS,
+    startMarks: [
+      { sessionId: "grand", dispatcher: { machine: "host-a", sessionId: "kid" } },
+      { sessionId: "legacy", dispatcher: { machine: "host-a", sessionId: "boss" } },
+    ],
+    seed: store => store.applySnapshot("host-a", [
+      row("host-a", "boss", { role: "domain-coordinator", lineage: treeLineage(null) }),
+      row("host-a", "kid", { state: "stopped", runtime_status: "stopped",
+        lineage: { ...treeLineage(null), parent: ref("boss"), parent_revision: 1 } }),
+      row("host-a", "grand", { lineage: treeLineage("kid") }),
+      row("host-a", "solo", { role: "ops", lineage: treeLineage(null) }),
+      row("host-a", "solo-kid", { lineage: treeLineage("solo") }),
+      row("host-a", "legacy", { repo_name: "old", lineage: null }),
+    ], true, NOW - 5_000),
+  });
+  try {
+    const board: BoardView = (await uiBoard(f.base)).body.data.board;
+    const depths = new Map(board.records.map(record => [record.session_id, record.coordinator_tree?.depth]));
+    assert.equal(depths.get("grand"), 2);
+    assert.equal(depths.get("kid"), 1);
+    assert.equal(depths.get("boss"), 0);
+    for (const id of ["solo", "solo-kid", "legacy"]) {
+      assert.ok(depths.has(id), id);
+      assert.equal(depths.get(id), undefined, id);
+    }
+    assert.deepEqual(keys((await uiBoard(f.base, "?root=boss")).body.data.board).sort(), ["host-a/boss", "host-a/grand", "host-a/kid"]);
+    assert.deepEqual((await uiBoard(f.base, "?repo=old")).body.data.board.context_records ?? [], []);
   } finally {
     await f.cleanup();
   }

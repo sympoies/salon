@@ -1,4 +1,4 @@
-import { publicCoordinatorTree, publicDispatchedBy, type AccessStore, type SessionGrant } from "../accessStore.ts";
+import { publicDispatchedBy, type AccessStore, type SessionGrant } from "../accessStore.ts";
 import { principalHasGlobalRead, type EdgeConfig, type PrincipalConfig } from "../config.ts";
 import { buildBoardView, parseBoardQuery, type BoardView } from "./query.ts";
 import type { BoardRecord } from "./record.ts";
@@ -91,8 +91,6 @@ export function boardViewForRequest(
       ? {
         launcherOf: (machine: string, sessionId: string) => publicDispatchedBy(grantOf(machine, sessionId)?.launcher),
         dispatcherOf: (machine: string, sessionId: string) => publicDispatchedBy(grantOf(machine, sessionId)?.dispatcher),
-        coordinatorTreeOf: (machine: string, sessionId: string, repoName: string | null) =>
-          publicCoordinatorTree(accessStore.coordinatorTreeDepth(machine, sessionId, repoName, 0, grantOf)),
       }
       : {}),
     nowMs: board.now(),

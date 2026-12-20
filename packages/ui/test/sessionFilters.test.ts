@@ -150,7 +150,11 @@ test("lineage parents follow `parent` by identity and ignore every older field",
   const resumed = { machine: "host-a", session_id: "resumed", created_at: at, lineage: v2(ref("boss", "2031-01-01T00:00:00Z")) };
   // Fields a v1 record carried: they are not the parent any more.
   const stale = { machine: "host-a", session_id: "stale", created_at: at, lineage: { ...v2(ref("boss")), effective_parent: ref("kid") }, lineage_adoption: { adopted_by: ref("kid") } };
-  const parents = lineageParents([boss, kid, resumed, stale] as never);
+  const unknown = { machine: "host-a", session_id: "unknown", created_at: at, dispatched_by: ref("boss") };
+  const moved = { ...kid, session_id: "moved", lineage: v2({ ...ref("boss"), machine: "host-b" }) };
+  const parents = lineageParents([boss, kid, resumed, stale, unknown, moved] as never);
+  assert.equal(parents.get(lineageRecordKey(unknown)), null);
+  assert.equal(parents.get(lineageRecordKey(moved)), lineageRecordKey(boss));
   assert.equal(parents.get(lineageRecordKey(boss)), null);
   assert.equal(parents.get(lineageRecordKey(kid)), lineageRecordKey(boss));
   assert.notEqual(parents.get(lineageRecordKey(resumed)), lineageRecordKey(boss), "same id, other creation: not the parent");

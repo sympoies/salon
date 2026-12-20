@@ -731,10 +731,8 @@ export interface SessionDispatchedBy {
 }
 
 /**
- * The session's depth in a coordinator's tree (the coordinator and the sessions started
- * inside its dispatch tree): 0 for a coordinator, 1 for a session it started,
- * and so on. The edge records it when the session starts, so it never changes
- * after an ancestor closes. Absent outside every coordinator's tree.
+ * Depth along the current parent chain to a coordinator root, starting at
+ * zero. Absent when the chain cannot be resolved to a coordinator.
  * Display-only and never an authorization input.
  */
 export interface SessionCoordinatorTree {
