@@ -6,6 +6,17 @@ Changes in each Salon core SDK release, newest first.
 - To build or consume the packages, see [package consumption](package-consumption.md).
 - Entries are historical records. They describe each release as shipped.
 
+## SDK 0.1.163
+
+Changes in SDK 0.1.163 keep the Mailbox hover preview under the pointer in a
+narrow pane.
+
+- The preview caps to a fraction of the row, so a narrow row keeps room to
+  shift. A preview wide enough that neither side of the pointer fits is
+  centered on the pointer and clamped inside the row instead of pinning to the
+  row's left edge. Wide-row placement, keyboard focus and touch behavior are
+  unchanged (pull #1257).
+
 ## SDK 0.1.162
 
 An authorized service can start a session with a parent and a role. Session
