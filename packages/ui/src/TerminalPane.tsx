@@ -689,7 +689,13 @@ export function TerminalPane({
         </div>
       ) : uploadStatus ? <div className={`upload-status ${uploadStatus.kind}`}>{uploadStatus.message}</div> : null}
       {status === "closed" ? (
-        <button className="terminal-reconnect" onClick={() => setLocalReconnect((e) => e + 1)}>
+        <button className="terminal-reconnect" onClick={() => {
+          if (agent === "shell" && window.navigator.onLine === false) {
+            statusController.failStandalone("Offline. Reconnect when the network returns.");
+            return;
+          }
+          setLocalReconnect((e) => e + 1);
+        }}>
           Reconnect
         </button>
       ) : null}

@@ -797,3 +797,64 @@ for (const code of ["auth-quarantined", "busy"]) {
     assert.equal(socket.sent.at(-1), JSON.stringify({ text: "fresh action" }));
   });
 }
+
+function shellTransport() {
+  const socket = new FakeSocket();
+  const statuses: TerminalTransportStatus[] = [];
+  const shellWindow = Object.assign(new EventTarget(), { navigator: { onLine: true } });
+  const rejections: string[] = [];
+  const controller = createTerminalTransportController<ReturnType<typeof setTimeout>>({
+    machine: "maple",
+    id: "shell",
+    shellWindow,
+    attachTarget: async () => ({ url: "ws://shell" }),
+    createWebSocket: () => socket,
+    sendFallback: async () => ({ ok: false, error: "Disconnected" }),
+    onInputRejected: ({ message }) => rejections.push(message!),
+    setStatus: (status) => statuses.push(status),
+    shouldReconnect: () => false,
+    setTimeout: (callback, delay) => setTimeout(callback, delay),
+    clearTimeout: (timer) => clearTimeout(timer),
+  });
+  return { controller, socket, statuses, shellWindow, rejections };
+}
+
+test("Shell leaves open within 30 seconds of silent loss without onclose", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { controller, socket, statuses } = shellTransport();
+  t.after(() => controller.dispose());
+  await controller.connect();
+  socket.open();
+  assert.equal(statuses.at(-1), "open");
+  t.mock.timers.tick(15_000);
+  t.mock.timers.tick(15_000);
+  assert.equal(statuses.at(-1), "closed");
+  assert.equal(controller.currentWebSocket(), null);
+  assert.equal(socket.closed, true);
+});
+
+test("an idle Shell stays open on negative capability replies and closes immediately offline", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { controller, socket, statuses, shellWindow, rejections } = shellTransport();
+  t.after(() => controller.dispose());
+  await controller.connect();
+  socket.open();
+  for (let i = 0; i < 4; i++) {
+    assert.equal(socket.sent[i], JSON.stringify({ subscribe: ["provider-prompt.v1"] }));
+    socket.onmessage?.({ data: JSON.stringify({
+      schema_version: "agent-session.attach.v1", type: "capability", capability: "provider-prompt.v1",
+      supported: false, provider: null, prompt_max_bytes: 16_384,
+    }) });
+    t.mock.timers.tick(15_000);
+  }
+  assert.equal(statuses.at(-1), "open");
+  shellWindow.navigator.onLine = false;
+  shellWindow.dispatchEvent(new Event("offline"));
+  assert.equal(statuses.at(-1), "closed");
+  assert.equal(socket.closed, true);
+  const sent = socket.sent.length;
+  await controller.sendInput({ text: "pwd" });
+  t.mock.timers.tick(15_000);
+  assert.equal(socket.sent.length, sent);
+  assert.deepEqual(rejections, ["Disconnected"]);
+});

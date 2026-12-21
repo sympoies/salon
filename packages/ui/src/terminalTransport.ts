@@ -17,6 +17,7 @@ export const WEB_SOCKET_OPEN_STATE = 1;
 const WEB_SOCKET_CONNECTING_STATE = 0;
 export const DEFAULT_RECONNECT_DELAYS_MS = [350, 800, 1600, 3200, 5000, 10000, 30000] as const;
 export const PROVIDER_PROMPT_CAPABILITY_TIMEOUT_MS = 2_000;
+const SHELL_PROBE_INTERVAL_MS = 15_000;
 export const DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
 export function backgroundReconnectOffsetMs(machine: string, id: string): number {
   let hash = 2166136261;
@@ -224,6 +225,7 @@ export interface TerminalTransportController {
 export interface TerminalTransportControllerOptions<TTimer = number> extends Partial<TimeoutScheduler<TTimer>> {
   readonly machine: string;
   readonly id: string;
+  readonly shellWindow?: EventTarget & { readonly navigator: Pick<Navigator, "onLine"> };
   readonly attachTarget: (machine: string, id: string, recovery?: boolean) => Promise<AttachTarget>;
   readonly createWebSocket: TerminalTransportSocketFactory;
   readonly sendFallback: (
@@ -248,6 +250,7 @@ export interface TerminalTransportControllerOptions<TTimer = number> extends Par
 export function createTerminalTransportController<TTimer = number>({
   machine,
   id,
+  shellWindow,
   attachTarget,
   createWebSocket,
   sendFallback,
@@ -272,6 +275,11 @@ export function createTerminalTransportController<TTimer = number>({
   let providerPromptMode: ProviderPromptCapabilityMode | null = null;
   let providerPromptTimer: TTimer | null = null;
   let connectTimer: TTimer | null = null;
+  let probeTimer: TTimer | null = null;
+  const clearProbe = () => {
+    if (probeTimer !== null) clearTimer(probeTimer);
+    probeTimer = null;
+  };
   let connectionAttempt = 0;
   let phase: "idle" | "connecting" | "open" = "idle";
   let recoveryRequested = false;
@@ -327,12 +335,13 @@ export function createTerminalTransportController<TTimer = number>({
     onInputRejected,
   });
 
-  const markClosed = (ws: TerminalTransportSocket, attempt: number) => {
+  const markClosed = (ws: TerminalTransportSocket | null, attempt: number) => {
     if (connectionAttempt !== attempt || activeWs !== ws) {
       return;
     }
     activeWs = null;
     phase = "idle";
+    clearProbe();
     clearConnectTimer();
     clearProviderPromptTimer();
     setProviderPromptMode("fallback");
@@ -352,10 +361,26 @@ export function createTerminalTransportController<TTimer = number>({
     });
   };
 
+  const offline = () => {
+    reconnect.cancel();
+    if (phase === "idle") return;
+    const ws = activeWs;
+    // Invalidate an outstanding attach ticket even if no socket exists yet.
+    markClosed(ws, ++connectionAttempt);
+    ws?.close();
+  };
+  shellWindow?.addEventListener("offline", offline);
+
   const connect = async (): Promise<void> => {
     if (disposed) {
       return;
     }
+    if (shellWindow?.navigator.onLine === false) {
+      if (phase === "idle") setStatus("closed");
+      else offline();
+      return;
+    }
+    clearProbe();
     const attempt = ++connectionAttempt;
     const recovery = recoveryRequested;
     recoveryRequested = false;
@@ -397,6 +422,22 @@ export function createTerminalTransportController<TTimer = number>({
       }, connectTimeoutMs);
       assigned = true;
       connectTimer = firedBeforeAssignment ? null : nextTimer;
+      // Shell answers every subscription, including when prompts are unsupported.
+      // Agent subscriptions can restart discovery, so never probe those terminals.
+      let awaitingReply = false;
+      const probe = () => {
+        if (disposed || connectionAttempt !== attempt || activeWs !== ws) return;
+        if (!awaitingReply && ws.readyState === WEB_SOCKET_OPEN_STATE) {
+          try {
+            awaitingReply = true;
+            ws.send(providerPromptSubscriptionFrame());
+            probeTimer = setTimer(probe, SHELL_PROBE_INTERVAL_MS);
+            return;
+          } catch { /* a failed send also means the connection is unusable */ }
+        }
+        markClosed(ws, attempt);
+        ws.close();
+      };
       ws.onopen = () => {
         if (disposed || connectionAttempt !== attempt || activeWs !== ws) {
           return;
@@ -407,6 +448,7 @@ export function createTerminalTransportController<TTimer = number>({
           markClosed(ws, attempt);
           return;
         }
+        if (shellWindow) probeTimer = setTimer(probe, SHELL_PROBE_INTERVAL_MS);
         reconnect.resetAttempts();
         phase = "open";
         clearConnectTimer();
@@ -430,6 +472,7 @@ export function createTerminalTransportController<TTimer = number>({
           const providerFrame = parseProviderPromptServerFrame(ev.data);
           if (providerFrame) {
             if (providerFrame.kind === "capability") {
+              awaitingReply = false;
               if (providerFrame.supported) {
                 clearProviderPromptTimer();
                 setProviderPromptMode("supported");
@@ -511,6 +554,8 @@ export function createTerminalTransportController<TTimer = number>({
     dispose() {
       disposed = true;
       phase = "idle";
+      shellWindow?.removeEventListener("offline", offline);
+      clearProbe();
       reconnect.dispose();
       clearProviderPromptTimer();
       clearConnectTimer();

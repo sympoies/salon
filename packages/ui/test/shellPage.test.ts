@@ -11,7 +11,7 @@ function deferred<T>() { let resolve!: (value: T) => void; const promise = new P
 const stopped = { schema_version: "agent-session.shell.v1", owner: "alice", status: "stopped", incarnation: null, tmux_name: "ac-shell-alice" };
 const running = { ...stopped, status: "running", incarnation: "shell-one" };
 
-test("Shell page reads on entry, opens once, serializes reconnect and ends only explicitly", async () => {
+test("Shell page reads on entry, opens once, serializes reconnect and ends only explicitly", async (t) => {
   const calls: unknown[][] = [];
   let pending: ReturnType<typeof deferred<unknown>> | null = null;
   const mock = async (...args: unknown[]) => { calls.push(args); return pending ? pending.promise : args[1] === "DELETE" ? stopped : args[1] === "POST" ? running : stopped; };
@@ -50,6 +50,34 @@ test("Shell page reads on entry, opens once, serializes reconnect and ends only 
     assertNoElement(container,"[data-shell-terminal]");
     assert.equal(button("Open Shell").disabled,false);
     await act(async () => click("Open Shell"));
+    const beforeOffline = calls.length;
+    const setOnline = (value: boolean) => Object.defineProperty(window.navigator, "onLine", { configurable: true, value });
+    const status = async (state: "open" | "closed") => {
+      await act(async () => { (globalThis as any).__shellPageStatus(state); });
+    };
+    const offlineNotice = /Offline\. Reconnect when the network returns/;
+    await t.test("automatic Shell recovery clears offline feedback", async () => {
+      setOnline(false);
+      await status("closed");
+      assert.match(container.textContent!, /Shell is disconnected/);
+      await act(async () => click("Reconnect"));
+      assert.match(container.textContent!, offlineNotice);
+      setOnline(true);
+      await status("open");
+      assert.ok(container.querySelector('[data-state="open"]'));
+      assert.doesNotMatch(container.textContent!, offlineNotice);
+    });
+    await t.test("offline Reconnect shows feedback again after dismissal", async () => {
+      setOnline(false);
+      await status("closed");
+      await act(async () => click("Reconnect"));
+      await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Dismiss status notice"]')!.click());
+      assert.doesNotMatch(container.textContent!, offlineNotice);
+      await act(async () => click("Reconnect"));
+      assert.match(container.textContent!, offlineNotice);
+    });
+    assert.equal(calls.length, beforeOffline, "neither close nor Reconnect starts a request offline");
+    setOnline(true);
     pending = deferred();
     await act(async () => click("Reconnect"));
     assert.equal(button("End Shell").disabled,true);

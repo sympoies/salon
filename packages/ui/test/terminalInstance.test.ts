@@ -2946,6 +2946,26 @@ test("refocusing the terminal recovers a composition stranded by the file choose
 });
 
 
+test("offline Shell Reconnect keeps cached scrollback available", async () => {
+  const mounted = await mountTerminalPane({ agent: "shell" });
+  const terminal = mounted.harness.terminals[0]!;
+  const transport = mounted.harness.transports[0]!;
+  Object.defineProperty(mounted.window.navigator, "onLine", { configurable: true, value: false });
+  await act(async () => transport.options.setStatus("closed"));
+  await press(mounted, "Reconnect");
+  assert.match(mounted.container.textContent!, /Offline\. Reconnect when the network returns/);
+  assert.equal(mounted.harness.terminals.length, 1);
+  terminal.buffer.active.baseY = 80;
+  terminal.buffer.active.viewportY = 40;
+  for (const [type, clientY] of [["touchstart", 300], ["touchmove", 250]] as const) {
+    const event = new mounted.window.Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "touches", { value: [{ clientX: 100, clientY }] });
+    await act(async () => { terminal.openHost!.dispatchEvent(event); });
+  }
+  assert.ok(terminal.scrollLinesCalls.length > 0);
+  assert.deepEqual(transport.sentInputs, []);
+});
+
 test("Shell terminal uses shell attach and local clipboard without agent fallback or model processing", async () => {
   const mounted = await mountTerminalPane({agent:"shell",id:"shell-one"}); enableMacTauri(mounted);
   const terminal = mounted.harness.terminals[0]; const transport = mounted.harness.transports[0];
