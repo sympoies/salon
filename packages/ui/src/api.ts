@@ -505,6 +505,7 @@ export async function listSessions(
       ...projectPublicAgentSession(rawSession),
       ...(savedDraft ? { stale_draft: savedDraft } : {}),
       ...(dispatchedBy ? { dispatched_by: dispatchedBy } : {}),
+      ...(rawSession.unowned === true && rawSession.read_only !== true ? { unowned: true } : {}),
       ...(rawSession.read_only === true ? { read_only: true as const } : {}),
       ...(coordinatorTree ? { coordinator_tree: coordinatorTree } : {}),
       ...(rawMachine ? { machine: rawMachine } : {}),
@@ -2169,6 +2170,22 @@ export async function updateSessionTitleMode(session: Session, mode: "auto" | "p
 export type SessionRefreshResult =
   | { readonly ok: true; readonly session: Record<string, unknown>; readonly changed: readonly string[]; readonly unavailable: readonly string[] }
   | { readonly ok: false; readonly code?: string; readonly error: string };
+
+export async function claimSession(machine: string, id: string, incarnation: string): Promise<void> {
+  const response = await postJson(`/api/sessions/${encodeURIComponent(machine)}/${encodeURIComponent(id)}/claim`, {
+    expected_session_incarnation: incarnation,
+  });
+  const body = response.body as { ok?: boolean; error?: { code?: string; message?: string } } | undefined;
+  if (response.status === 200 && body?.ok === true) return;
+  const error = body?.error;
+  if (response.status === 409 && error?.code === "session-claim-refused") {
+    throw new Error(`Claim refused: ${error.message}`);
+  }
+  if (response.status === 502 && error?.code === "session-claim-unavailable") {
+    throw new Error("Claim unavailable. Could not verify the daemon inventory.");
+  }
+  throw new Error(`Session claim failed (${response.status}).`);
+}
 
 /** Re-reads one session's model, reasoning effort, title and context usage on its host. */
 export async function refreshSessionInfo(target: { readonly machine: string; readonly id: string }): Promise<SessionRefreshResult> {

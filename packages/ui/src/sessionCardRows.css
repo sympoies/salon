@@ -161,6 +161,15 @@ summary.mobile-session-card-open {
   outline-offset: -2px;
 }
 
+.unowned-badge {
+  flex: none;
+  padding: 0 0.35em;
+  border: 1px solid currentColor;
+  border-radius: var(--r-xs);
+  color: var(--accent);
+  font-size: 0.75rem;
+}
+
 .saved-draft-marker {
   color: var(--muted, #777);
   font-size: 0.75rem;

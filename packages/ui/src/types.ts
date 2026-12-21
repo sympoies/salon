@@ -52,6 +52,7 @@ export interface Session {
   readonly identity?: SessionIdentity;
   readonly display_revision?: number;
   /** Random daemon runtime identity for delete/recreate and resume ABA protection. */
+  readonly unowned?: true;
   readonly session_incarnation?: string;
   readonly cwd?: string;
   readonly status: string;

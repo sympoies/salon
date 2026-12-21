@@ -169,6 +169,75 @@ test("the macOS title bar keeps the status counts while an overlay backgrounds t
   assert.equal(titleBarCounts.hasAttribute("inert"), false, "usable again once the overlay closes");
 });
 
+for (const width of [1280, 390]) {
+  test(`claiming an unowned session confirms its incarnation and refreshes the list at ${width}px`, async () => {
+    const mounted = installDom({ web: true });
+    Object.defineProperty(mounted.window, "innerWidth", { configurable: true, value: width });
+    cleanupStack.push(mounted.cleanup);
+    const ssr = createUiSsrHarness([terminalPaneMockPlugin()]);
+    cleanupStack.push(ssr.close);
+    const originalFetch = globalThis.fetch;
+    cleanupStack.push(async () => { globalThis.fetch = originalFetch; });
+    const session = makeSession({ machine: "fixture", id: "sample", title: "Sample", session_incarnation: "runtime-42" });
+    const claims: unknown[] = [];
+    let owned = false;
+    globalThis.fetch = async (input, init) => {
+      const path = new URL(String(input), "https://console.test").pathname;
+      if (path === "/api/sessions") {
+        const sessions = [
+          owned ? session : { ...session, unowned: true },
+          { ...session, id: "observer", title: "Observer", unowned: true, read_only: true },
+        ];
+        return Response.json({ ok: true, data: { sessions, machines: [{ name: "fixture", ok: true }] } });
+      }
+      if (path === "/api/sessions/fixture/sample/claim") {
+        claims.push([init?.method, JSON.parse(String(init?.body))]);
+        if (claims.length === 1) return Response.json({ ok: false, error: {
+          code: "session-claim-refused", message: "daemon session runtime changed",
+        } }, { status: 409 });
+        if (claims.length === 2) return Response.json({ ok: false, error: {
+          code: "session-claim-unavailable", message: "daemon inventory request failed",
+        } }, { status: 502 });
+        owned = true;
+        return Response.json({ ok: true, data: { machine: "fixture", session_id: "sample", session_incarnation: "runtime-42" } });
+      }
+      return Response.json({ ok: false }, { status: 404 });
+    };
+    const { Dashboard } = await ssr.loadModule<typeof import("../src/Dashboard.tsx")>("/src/Dashboard.tsx");
+    await act(async () => mounted.root.render(createElement(Dashboard, {
+      active: true, machines: ["fixture"], enabledMachines: ["fixture"], machineColors: {},
+      onDebug() {}, onUsage() {}, onSettings() {},
+    })));
+    const root = mounted.container;
+    const menu = () => root.querySelector<HTMLElement>('[aria-label="Session menu for Sample"]');
+    await waitForCondition(() => !!menu(), "the listed session");
+    assert.equal(menu()?.querySelector(".unowned-badge")?.textContent, "Unowned");
+    assert.equal(root.querySelectorAll(".unowned-badge").length, 1);
+    const click = async (element: HTMLElement) => act(async () => { element.click(); await flushPromises(); });
+    const open = async () => {
+      await click(menu()!);
+      await click(findTextButton(root, "Claim session"));
+      const dialog = root.querySelector<HTMLElement>('[aria-labelledby="claim-session-title"]');
+      assert.ok(dialog);
+      assert.equal(dialog.querySelector("code")?.textContent, "runtime-42");
+      return dialog;
+    };
+    await click(findTextButton(await open(), "Cancel"));
+    assert.equal(claims.length, 0);
+    const dialog = await open();
+    const confirm = () => click(findTextButton(dialog, "Claim session"));
+    await confirm();
+    assert.match(dialog.querySelector('[role="alert"]')?.textContent ?? "", /Claim refused: daemon session runtime changed/);
+    await confirm();
+    assert.match(dialog.querySelector('[role="alert"]')?.textContent ?? "", /Claim unavailable.*daemon inventory/);
+    await confirm();
+    assert.deepEqual(claims, Array(3).fill(["POST", { expected_session_incarnation: "runtime-42" }]));
+    await waitForCondition(() => !!menu() && !root.querySelector(".unowned-badge"), "the refreshed owned row");
+    await click(menu()!);
+    assert.doesNotMatch(root.textContent ?? "", /Claim session/);
+  });
+}
+
 // A Dashboard with one listed session and a badge that exposes the refresh hook
 // and the live session object the dashboard currently holds for it.
 async function mountRefreshDashboard(refreshSessionInfo: () => Promise<unknown>, options: { readonly web?: boolean } = {}) {
@@ -940,6 +1009,7 @@ function dashboardApiMockPlugin(): Plugin {
         const mock = () => globalThis.__agentConsoleDashboardBehaviorApiMock ?? {};
         const ok = async () => ({ ok: true });
         const layout = (order = []) => ({ order, revision: null, reachable: false, conflict: false });
+        export const claimSession = () => { throw new Error("Unexpected claim"); };
         export const archiveSession = (...args) => mock().archiveSession?.(...args) ?? ok();
         export const createSession = (...args) => mock().createSession?.(...args) ?? ok();
         export const fetchLayoutOrder = (...args) => mock().fetchLayoutOrder?.(...args) ?? Promise.resolve(layout());

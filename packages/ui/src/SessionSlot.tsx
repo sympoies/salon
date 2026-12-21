@@ -389,6 +389,7 @@ interface SessionSlotActions {
   readonly onResume: (session: Session) => Promise<void>;
   readonly reportExtensionError?: (message: string | null) => void;
   readonly onAutoResume: (session: Session, enabled: boolean) => Promise<boolean>;
+  readonly onClaim?: (session: Session) => void;
   readonly onAccount: (session: Session, account: string) => Promise<void>;
   /** Re-verifies (or restarts) a quarantined session; resolves after the refresh with any safe error text and recheck state. */
   readonly onReverify: (session: Session) => Promise<ReverifyOutcome>;
@@ -507,6 +508,7 @@ export function SessionSlot({
     reportExtensionError,
     onAutoResume,
     onAccount,
+    onClaim,
     onReverify,
     onKill,
     copySessionCommand,
@@ -673,7 +675,7 @@ export function SessionSlot({
           session={s} machineColors={machineColors} accounts={accounts}
           accountPendingKey={accountPendingKey} currentKey={slot} open={open}
           onOpenChange={(next) => setOpenSlotMenuKey(next ? slotMenuKey : null)}
-          beginTitleEdit={beginTitleEdit} onAccount={onAccount}
+          beginTitleEdit={beginTitleEdit} onClaim={onClaim} onAccount={onAccount}
           onConversation={offerTerminal ? undefined : onConversation}
           onTerminal={offerTerminal ? onTerminal : undefined}
           // A session's menu navigates in the shared sort order and never

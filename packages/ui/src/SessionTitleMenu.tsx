@@ -89,7 +89,7 @@ const SESSION_MENU_MIN_TITLE_PX = 120;
 // An ordered menu (the focused header) lists the sessions in the shared sort
 // order with their positions, and choosing one navigates to it.
 export function SessionTitleMenu({ session, options, machineColors, accounts, accountPendingKey,
-  currentKey, open, onOpenChange, beginTitleEdit, onConversation, onTerminal, onAccount, onSelect, onNewSession,
+  currentKey, open, onOpenChange, beginTitleEdit, onConversation, onTerminal, onClaim, onAccount, onSelect, onNewSession,
   selectionEnabled = true, ordered = false, onMoveHere, mobile = false, descriptionId,
 }: {
   readonly session: Session;
@@ -104,6 +104,7 @@ export function SessionTitleMenu({ session, options, machineColors, accounts, ac
   readonly onConversation?: (session: Session) => void;
   /** Switches the tile back to its terminal (phone Conversation's way back to session mode). */
   readonly onTerminal?: (session: Session) => void;
+  readonly onClaim?: (session: Session) => void;
   readonly onAccount: (session: Session, account: string) => Promise<void>;
   readonly onSelect: (key: string) => void;
   readonly onNewSession: () => void;
@@ -147,6 +148,7 @@ export function SessionTitleMenu({ session, options, machineColors, accounts, ac
           {/* A work reference carried by the title links to its issue; the
               plain label stays the fallback when nothing is linkable. */}
           <span className={mobile ? "mobile-session-card-title" : "slot-title-label"}>{workRefTitleNodes(session.title, session.work) ?? sessionLabel(session)}</span>
+          {session.unowned && <span className="unowned-badge">Unowned</span>}
           {savedDraftLabel ? <span className="saved-draft-marker" title={savedDraftLabel}>{savedDraftLabel}</span> : null}
         </span>
       </summary>
@@ -166,6 +168,13 @@ export function SessionTitleMenu({ session, options, machineColors, accounts, ac
             }}
           >
             <span className="slot-menu-label">Rename title</span>
+          </button>
+        )}
+        {session.unowned && onClaim && (
+          <button className="control-menu slot-menu-item" type="button" role="menuitem" tabIndex={-1}
+            disabled={!session.session_incarnation}
+            onClick={() => { closeMenu(); onClaim(session); }}>
+            <span className="slot-menu-label">Claim session</span>
           </button>
         )}
         {([["conversation", "Conversation", onConversation], ["terminal", "Terminal", onTerminal]] as const).map(([display, label, choose]) => (
