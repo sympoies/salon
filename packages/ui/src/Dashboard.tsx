@@ -27,6 +27,7 @@ import {
   inspectSessionMaintenance,
   executeSessionMaintenanceAction,
   listSessions,
+  claimSession,
   refreshSessionInfo,
   resetSessionPollRequests,
   resumeSession,
@@ -759,6 +760,9 @@ export function Dashboard({
   const transientNoticeControl = useMemo<TransientNoticeControl>(() => ({ show: showTransientNotice }), [showTransientNotice]);
   const [repairingSessions, setRepairingSessions] = useState(false);
   const repairOpenerRef = useRef<HTMLElement | null>(null);
+  const [pendingClaim, setPendingClaim] = useState<Session | null>(null);
+  const [claiming, setClaiming] = useState(false);
+  const [claimError, setClaimError] = useState<string | null>(null);
   const [pendingRepair, setPendingRepair] = useState<{
     readonly plan: SessionRepairPlan;
     readonly machines: string;
@@ -2035,6 +2039,25 @@ export function Dashboard({
     }
   };
 
+  const onClaim = (session: Session) => {
+    setClaimError(null);
+    setPendingClaim(session);
+  };
+
+  const confirmClaim = async () => {
+    if (!pendingClaim?.session_incarnation || claiming) return;
+    setClaiming(true);
+    try {
+      await claimSession(pendingClaim.machine, pendingClaim.id, pendingClaim.session_incarnation);
+      setPendingClaim(null);
+      await refresh();
+    } catch (err) {
+      setClaimError((err as Error).message);
+    } finally {
+      setClaiming(false);
+    }
+  };
+
   const onAccount = async (s: Session, account: string) => {
     const provider = sessionAccountProvider(s.agent);
     if (!provider) return;
@@ -3169,6 +3192,7 @@ export function Dashboard({
           onOpen={onOverviewSession}
           onResume={onResume}
           onAutoResume={onAutoResume}
+          onClaim={onClaim}
           onAccount={onAccount}
           onLineageMarker={followLineageMarker}
         />
@@ -3286,6 +3310,7 @@ export function Dashboard({
                   onResume,
                   reportExtensionError: setError,
                   onAutoResume,
+                  onClaim,
                   onAccount,
                   onReverify,
                   onKill,
@@ -3337,6 +3362,19 @@ export function Dashboard({
           showTrigger={false}
         />
       ) : null}
+
+      {pendingClaim && (
+        <Modal ariaLabelledby="claim-session-title" busy={claiming} onClose={() => setPendingClaim(null)}>
+          <h2 id="claim-session-title">Claim session</h2>
+          <p>Take ownership of {pendingClaim.machine} / {pendingClaim.id}?</p>
+          <p>Session incarnation: <code>{pendingClaim.session_incarnation}</code></p>
+          {claimError && <p role="alert">{claimError}</p>}
+          <div className="modal-actions">
+            <button className="btn ghost" type="button" disabled={claiming} onClick={() => setPendingClaim(null)}>Cancel</button>
+            <button className="btn" type="button" disabled={claiming} onClick={() => void confirmClaim()}>{claiming ? "Claiming…" : "Claim session"}</button>
+          </div>
+        </Modal>
+      )}
 
       {pendingRepair ? (
         <Modal

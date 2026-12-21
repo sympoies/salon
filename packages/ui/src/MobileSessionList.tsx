@@ -58,6 +58,7 @@ export interface MobileSessionListProps {
   readonly onOpen: (key: string) => void;
   readonly onResume: (session: Session) => void | Promise<void>;
   readonly onAutoResume: (session: Session, enabled: boolean) => Promise<boolean>;
+  readonly onClaim?: (session: Session) => void;
   readonly onAccount: (session: Session, account: string) => Promise<void>;
   /** Follow this session's lineage marker. */
   readonly onLineageMarker?: (session: Session, navigation?: SessionBadgeNavigation) => void;
@@ -94,6 +95,7 @@ export function MobileSessionList({
   onResume,
   onAutoResume,
   onAccount,
+  onClaim,
   onLineageMarker,
 }: MobileSessionListProps) {
   const [openMenuKey, setOpenMenuKey] = useState<string | null>(null);
@@ -155,7 +157,7 @@ export function MobileSessionList({
                       session={session} options={options} ordered machineColors={machineColors}
                       accounts={sessionAccountChoices(session, accountsByProvider)} accountPendingKey={accountPendingKey}
                       currentKey={key} open={openMenuKey === key} onOpenChange={(open) => setOpenMenuKey(open ? key : null)}
-                      beginTitleEdit={beginTitleEdit} onConversation={(!historyMachineNames || historyMachineNames.has(session.machine)) ? onConversation : undefined} onAccount={onAccount}
+                      beginTitleEdit={beginTitleEdit} onClaim={onClaim} onConversation={(!historyMachineNames || historyMachineNames.has(session.machine)) ? onConversation : undefined} onAccount={onAccount}
                       onSelect={onOpen} onMoveHere={onMoveSessionHere ? (selectedKey) => onMoveSessionHere(session, selectedKey) : undefined}
                       onNewSession={() => onNewSession(session)} mobile descriptionId={promptPreview ? promptId : undefined}
                     />
