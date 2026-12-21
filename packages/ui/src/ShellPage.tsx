@@ -8,6 +8,8 @@ import { useStatusNotice } from "./useStatusNotice.ts";
 import { AppSelect } from "./AppSelect.tsx";
 import { useConfirmation } from "./useConfirmation.tsx";
 
+const OFFLINE_RECONNECT = "Offline. Reconnect when the network returns.";
+
 export function ShellPage({ machines, onExit }: {
   readonly machines: readonly string[];
   readonly onExit: () => void;
@@ -41,7 +43,11 @@ export function ShellPage({ machines, onExit }: {
   useLayoutEffect(dismissConfirmation, [dismissConfirmation, selectedMachine, shell?.incarnation]);
 
   useEffect(() => {
-    if (connection === "open") { closedCheck.current = null; return; }
+    if (connection === "open") {
+      closedCheck.current = null;
+      setError((current) => current === OFFLINE_RECONNECT ? null : current);
+      return;
+    }
     if (connection !== "closed" || shell?.status !== "running" || !shell.incarnation
       || operation.current || busy || closedCheck.current === shell.incarnation) return;
     if (window.navigator.onLine === false) return;
@@ -57,7 +63,7 @@ export function ShellPage({ machines, onExit }: {
 
   const act = async (method: "GET" | "POST" | "DELETE") => {
     if (method === "GET" && window.navigator.onLine === false) {
-      setError("Offline. Reconnect when the network returns.");
+      setError(OFFLINE_RECONNECT);
       return;
     }
     if (operation.current || !selectedMachine) return;
@@ -112,7 +118,10 @@ export function ShellPage({ machines, onExit }: {
       <span className="shell-page-hint">{stateLabel === "closed"
         ? "Shell is disconnected. Reconnect before typing."
         : "Closing this page keeps your shell running. ⌘⇧S / Ctrl⇧S opens Shell."}</span>
-      {notice ? <StatusNotice notice={notice} onDismiss={dismiss} surface="shell" /> : null}
+      {notice ? <StatusNotice notice={notice} onDismiss={() => {
+        if (error === OFFLINE_RECONNECT) setError(null);
+        dismiss();
+      }} surface="shell" /> : null}
     </div>
     {shell?.status === "running" && shell.incarnation
       ? <TerminalPane key={`${selectedMachine}/${shell.incarnation}`} machine={selectedMachine} id={shell.incarnation}
