@@ -6,6 +6,15 @@ Changes in each Salon core SDK release, newest first.
 - To build or consume the packages, see [package consumption](package-consumption.md).
 - Entries are historical records. They describe each release as shipped.
 
+## SDK 0.1.164
+
+You can now quote an assistant answer in a reply draft.
+
+- Select **Quote** on an assistant answer to append it as a Markdown blockquote
+  after any text you have typed. Long answers keep the beginning and end with
+  an omission count in between. You can hide or reorder **Quote** in Settings
+  (pull #1251, Refs #1248).
+
 ## SDK 0.1.163
 
 Changes in SDK 0.1.163 keep the Mailbox hover preview under the pointer in a
