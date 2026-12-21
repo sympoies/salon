@@ -201,7 +201,7 @@ const paneBoundaries: Plugin = {
         sessions: [{ id: "history", machine, provider: "claude", provider_session_id: "thread", title: "Quote work",
           cwd: "/workspace", created_at: "2026-10-11T00:00:00Z", updated_at: "2026-10-11T00:00:00Z", resumable: true }] });
       export const listHistoryMessages = async () => ({ ok: true,
-        messages: [{ id: "answer-1", role: "assistant", text: "Water early." }] });
+        messages: globalThis.__quoteHistory ?? [{ id: "answer-1", role: "assistant", text: "Water early." }] });
     `;
   },
 };
@@ -294,4 +294,61 @@ test("Quote stays hidden while a reply send is pending and returns after it sett
       assert.ok(!h.drafts.get("fixture/quote-tile")?.sending, "the draft settles after the reply is sent");
     } finally { delete (globalThis as Record<string, unknown>).__quotePersist; }
   } finally { await h.close(); }
+});
+
+// The owner side after sending: the optimistic outgoing bubble must show the
+// quote the way the reloaded transcript echo does - a blockquote over the
+// answer with the reply typed after it as its own paragraph, not literal
+// "> " markers (issue #1248 criterion 4).
+
+test("a sent quote bubble renders the answer as a blockquote and the typed reply after it", async () => {
+  const window = new Window({ url: "http://localhost" });
+  const globals = { window, document: window.document, HTMLElement: window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true };
+  const previous = new Map(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+  const container = window.document.createElement("div"); window.document.body.append(container);
+  const root = createRoot(container);
+  const ssr = createUiSsrHarness();
+  try {
+    const { OutgoingBubble } = await ssr.loadModule<typeof import("../src/OutgoingBubble.tsx")>("/src/OutgoingBubble.tsx");
+    const text = `${buildQuoteReply({ text: "Water early.", time: "14:32" })}Agreed.`;
+    await act(async () => root.render(createElement(OutgoingBubble, { uploadSessionId: "fixture", text })));
+    const quoteBlock = container.querySelector("blockquote");
+    assert.ok(quoteBlock, "the sent bubble renders the quote as a blockquote, not literal markers");
+    assert.match(quoteBlock!.textContent ?? "", /assistant · 14:32/);
+    assert.match(quoteBlock!.textContent ?? "", /Water early\./);
+    assert.doesNotMatch(quoteBlock!.textContent ?? "", /Agreed\./, "the typed reply stays outside the blockquote");
+    assert.doesNotMatch(container.textContent ?? "", /> assistant/, "no literal quote markers remain visible");
+    assert.match(container.textContent ?? "", /Agreed\./, "the typed reply is visible after the quote");
+  } finally {
+    await act(async () => root.unmount()); await ssr.close();
+    for (const [key, value] of previous) value ? Object.defineProperty(globalThis, key, value) : Reflect.deleteProperty(globalThis, key);
+    await window.happyDOM.close();
+  }
+});
+
+// The same view after a reload: the reloaded transcript echo shows the reply
+// outside the quoted block, so the pending bubble and the echo agree.
+
+test("the reloaded transcript echo keeps the typed reply outside the quoted blockquote", async () => {
+  const sent = `${buildQuoteReply({ text: "Water early.", time: "14:32" })}Agreed.`;
+  (globalThis as Record<string, unknown>).__quoteHistory = [
+    { id: "answer-1", role: "assistant", text: "Water early." },
+    { id: "sent-1", role: "user", text: sent },
+  ];
+  const h = await mountPane();
+  try {
+    await h.render();
+    await h.waitFor(() => h.container.querySelector('[data-history-message-id="sent-1"]'));
+    const bubble = h.container.querySelector('[data-history-message-id="sent-1"]')!;
+    const quoteBlock = bubble.querySelector("blockquote");
+    assert.ok(quoteBlock, "the reloaded echo renders the quote as a blockquote");
+    assert.match(quoteBlock!.textContent ?? "", /Water early\./);
+    assert.doesNotMatch(quoteBlock!.textContent ?? "", /Agreed\./, "the typed reply stays outside the blockquote in the echo");
+    assert.doesNotMatch(bubble.textContent ?? "", /> assistant/, "no literal quote markers in the echo");
+    assert.match(bubble.textContent ?? "", /Agreed\./, "the typed reply is visible in the echo");
+  } finally {
+    delete (globalThis as Record<string, unknown>).__quoteHistory;
+    await h.close();
+  }
 });
