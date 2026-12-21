@@ -94,6 +94,18 @@ export function focusReplyDraftTextarea(root: ParentNode | null | undefined): vo
   textarea.setSelectionRange(textarea.value.length, textarea.value.length);
 }
 
+/**
+ * Whether the session's reply draft is mid-send (#1248). Views offering Quote
+ * hide it while a send is pending: a successful send clears the draft, so a
+ * quote appended during the send would be lost.
+ */
+export function useReplyDraftSending(drafts: ConversationReplyDrafts, session: Session): boolean {
+  const key = sessionKey(session);
+  const subscribe = useCallback((listener: () => void) => subscribeDraft(drafts, key, listener), [drafts, key]);
+  const readSending = useCallback(() => drafts.get(key)?.sending ?? false, [drafts, key]);
+  return useSyncExternalStore(subscribe, readSending, readSending);
+}
+
 interface ConversationComposerProps {
   readonly session: Session;
   readonly machineReachable: boolean;

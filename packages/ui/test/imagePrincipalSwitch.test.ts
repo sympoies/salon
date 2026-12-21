@@ -20,7 +20,7 @@ const fixture: Plugin = {
     if (id === "\0switch-shell") return "export function ShellPage() { return null }";
     if (id === "\0switch-login") return `import React from 'react'; import {login} from '/src/api.ts';
       export function Login({onSignedIn}) { return React.createElement('button',{'data-testid':'sign-in',onClick:async()=>{if(await login('fixture-token')) onSignedIn()}},'Sign in') }`;
-    if (id === "\0switch-controls") return "export function ConversationComposer(){return null} export function OutgoingReplies(){return null} export function SharedOutgoingReplies(){return null}";
+    if (id === "\0switch-controls") return "export function ConversationComposer(){return null} export function OutgoingReplies(){return null} export function SharedOutgoingReplies(){return null} export function appendToReplyDraft(){} export function focusReplyDraftTextarea(){} export function useReplyDraftSending(){return false}";
     if (id === "\0switch-conversation") return `
       const image = 'a'.repeat(16)+'.0.0.'+'b'.repeat(32);
       const conversation = {session:{id:'history',machine:'fixture',provider:'codex'},messages:[{id:'message',role:'user',text:'Image',images:[{id:image}]}],latestMessagePaging:true,loading:false,viewportRef:{current:null}};

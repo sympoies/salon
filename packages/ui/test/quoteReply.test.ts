@@ -19,50 +19,52 @@ import { createUiSsrHarness } from "./support/ssr.ts";
 
 test("a short answer is quoted in full under a role and time header", () => {
   assert.equal(buildQuoteReply({ text: "Water early.", time: "14:32" }),
-    "> assistant · 14:32\n> Water early.");
+    "> assistant · 14:32\n> Water early.\n\n");
 });
 
 test("the header carries the role alone when the message has no time", () => {
-  assert.equal(buildQuoteReply({ text: "Water early." }), "> assistant\n> Water early.");
+  assert.equal(buildQuoteReply({ text: "Water early." }), "> assistant\n> Water early.\n\n");
 });
 
 test("every excerpt line is prefixed and an empty line stays a blockquote line", () => {
   assert.equal(buildQuoteReply({ text: "one\n\ntwo", time: "09:05" }),
-    "> assistant · 09:05\n> one\n>\n> two");
+    "> assistant · 09:05\n> one\n>\n> two\n\n");
 });
 
 test("control characters go, tabs become spaces and CRLF becomes LF, so the outbox accepts the quote", () => {
   assert.equal(buildQuoteReply({ text: "a\u0000b\tc\u007fd", time: "10:00" }),
-    "> assistant · 10:00\n> ab    cd");
+    "> assistant · 10:00\n> ab    cd\n\n");
   assert.equal(buildQuoteReply({ text: "p\u000bq\u000cr\u000bs\nx\r\ny" }),
-    "> assistant\n> pqrs\n> x\n> y");
+    "> assistant\n> pqrs\n> x\n> y\n\n");
 });
 
 test("normalization runs before the caps, so stripped characters do not push a message over them", () => {
   const quote = buildQuoteReply({ text: "a\u0000".repeat(350) });
-  assert.equal(quote, `> assistant\n> ${"a".repeat(350)}`);
+  assert.equal(quote, `> assistant\n> ${"a".repeat(350)}\n\n`);
 });
 
 test("an answer over the caps is quoted as head, an omission count and tail", () => {
   const text = `${"A".repeat(500)}b${"C".repeat(150)}`;
   assert.equal(text.length, 651);
   assert.equal(buildQuoteReply({ text, time: "11:00" }),
-    `> assistant · 11:00\n> ${"A".repeat(400)}\n> […101 characters omitted]\n> ${"C".repeat(150)}`);
+    `> assistant · 11:00\n> ${"A".repeat(400)}\n> […101 characters omitted]\n> ${"C".repeat(150)}\n\n`);
 });
 
 test("the character cap keeps a 600-character answer in full and cuts a 601-character one", () => {
   const full = buildQuoteReply({ text: "x".repeat(600) });
-  assert.equal(full, `> assistant\n> ${"x".repeat(600)}`);
+  assert.equal(full, `> assistant\n> ${"x".repeat(600)}\n\n`);
   const cut = buildQuoteReply({ text: "x".repeat(601) });
-  assert.deepEqual(cut.split("\n"), ["> assistant", `> ${"x".repeat(400)}`, "> […51 characters omitted]", `> ${"x".repeat(150)}`]);
+  assert.deepEqual(cut.split("\n"), ["> assistant", `> ${"x".repeat(400)}`, "> […51 characters omitted]", `> ${"x".repeat(150)}`, "", ""]);
 });
 
 test("the line cap keeps a 12-line answer in full and cuts a 13-line one", () => {
   const lines = (count: number) => Array.from({ length: count }, (_, index) => `line ${index}`).join("\n");
-  assert.equal(buildQuoteReply({ text: lines(12) }), `> assistant\n${lines(12).split("\n").map(line => `> ${line}`).join("\n")}`);
+  assert.equal(buildQuoteReply({ text: lines(12) }), `> assistant\n${lines(12).split("\n").map(line => `> ${line}`).join("\n")}\n\n`);
+  // The character windows would cover all 93 characters, but the line cap
+  // binds: six head lines, the omission count and six tail lines.
+  const answerLines = lines(13).split("\n");
   const cut = buildQuoteReply({ text: lines(13) });
-  // 93 characters fit in the head, so nothing is dropped and no omission line appears.
-  assert.equal(cut, `> assistant\n${lines(13).split("\n").map(line => `> ${line}`).join("\n")}`);
+  assert.equal(cut, `> assistant\n${answerLines.slice(0, 6).map(line => `> ${line}`).join("\n")}\n> […8 characters omitted]\n${answerLines.slice(-6).map(line => `> ${line}`).join("\n")}\n\n`);
 });
 
 test("a built quote always passes the outbox text rules and stays far under the byte cap", () => {
@@ -82,7 +84,7 @@ test("a built quote always passes the outbox text rules and stays far under the 
 test("a quote block is never mistaken for a voice block when the reply is sent", () => {
   const quote = buildQuoteReply({ text: "Plan?", time: "14:32" });
   assert.equal(plainVoiceOnlyMessage(quote), quote);
-  const draft = `${quote}\n\nSounds good.`;
+  const draft = `${quote}Sounds good.`;
   assert.equal(plainVoiceOnlyMessage(draft), draft);
 });
 
@@ -142,12 +144,22 @@ test("a quote appends to the draft after typed text, and a second quote stacks b
     await h.render();
     await h.write("keep this");
     await h.append(buildQuoteReply({ text: "First answer.", time: "14:32" }));
-    assert.equal(h.textarea().value, "keep this\n\n> assistant · 14:32\n> First answer.");
+    assert.equal(h.textarea().value, "keep this\n\n> assistant · 14:32\n> First answer.\n\n");
     await h.append(buildQuoteReply({ text: "Second answer." }));
     assert.equal(h.textarea().value,
-      "keep this\n\n> assistant · 14:32\n> First answer.\n\n> assistant\n> Second answer.");
+      "keep this\n\n> assistant · 14:32\n> First answer.\n\n> assistant\n> Second answer.\n\n");
     // The draft store holds exactly the textarea text; sending is unchanged.
     assert.equal(h.drafts.get("fixture/quote")?.text, h.textarea().value);
+  } finally { await h.close(); }
+});
+
+test("text typed right after a quote starts its own paragraph instead of joining the quote", async () => {
+  const h = await mountComposer();
+  try {
+    await h.render();
+    await h.append(buildQuoteReply({ text: "Water early.", time: "14:32" }));
+    await h.write(`${h.textarea().value}Agreed.`);
+    assert.equal(h.textarea().value, "> assistant · 14:32\n> Water early.\n\nAgreed.");
   } finally { await h.close(); }
 });
 
@@ -177,7 +189,7 @@ const paneBoundaries: Plugin = {
     if (id.endsWith("api.ts")) return "\0quote-api";
   },
   load(id) {
-    if (id === "\0quote-shared-outbox") return sharedAdmissionFixture("async () => ({ ok: true })");
+    if (id === "\0quote-shared-outbox") return sharedAdmissionFixture("async (...args) => globalThis.__quotePersist ? await globalThis.__quotePersist(...args) : { ok: true }");
     if (id === "\0quote-speech") return `export function SpeechComposer() { return null; }`;
     if (id === "\0quote-resources") return `
       export const RESOURCE_RECONCILE_MS = 30000;
@@ -242,9 +254,9 @@ test("a composer view offers Quote on the assistant answer and appends it to the
     const quoteButton = h.container.querySelector<HTMLButtonElement>('[data-history-message-id="answer-1"] [data-message-action="quote"]');
     assert.ok(quoteButton, "an assistant answer row shows Quote when the view has a composer");
     await act(async () => quoteButton!.click());
-    assert.equal(h.drafts.get("fixture/quote-tile")?.text, "> assistant\n> Water early.");
+    assert.equal(h.drafts.get("fixture/quote-tile")?.text, "> assistant\n> Water early.\n\n");
     const textarea = h.container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply to session"]')!;
-    assert.equal(textarea.value, "> assistant\n> Water early.");
+    assert.equal(textarea.value, "> assistant\n> Water early.\n\n");
   } finally { await h.close(); }
 });
 
@@ -256,5 +268,30 @@ test("a read-only session keeps the Copy buttons but shows no Quote", async () =
     assertNoElement(h.container, '[data-message-action="quote"]',
       "a read-only session has no editable composer, so no Quote");
     assert.ok(h.container.querySelector('[data-message-action="copy"]'), "the Copy buttons still show");
+  } finally { await h.close(); }
+});
+
+test("Quote stays hidden while a reply send is pending and returns after it settles", async () => {
+  const h = await mountPane();
+  try {
+    await h.render();
+    await h.waitFor(() => h.container.querySelector('[data-history-message-id="answer-1"] .message-actions'));
+    assert.ok(h.container.querySelector('[data-message-action="quote"]'), "Quote shows before the send starts");
+    // A deferred outbox admission keeps the send pending until the test releases it.
+    let release: ((result: { ok: boolean }) => void) | undefined;
+    const persist = new Promise<{ ok: boolean }>(resolve => { release = resolve; });
+    (globalThis as Record<string, unknown>).__quotePersist = () => persist;
+    try {
+      const textarea = h.container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply to session"]')!;
+      const prop = Object.keys(textarea).find(key => key.startsWith("__reactProps$"))!;
+      await act(async () => (textarea as unknown as Record<string, { onChange(event: { target: { value: string } }): void }>)[prop]!.onChange({ target: { value: "Sounds good." } }));
+      const sendButton = h.container.querySelector<HTMLButtonElement>(".conversation-send")!;
+      await act(async () => sendButton.click());
+      await h.waitFor(() => !h.container.querySelector('[data-message-action="quote"]'));
+      assert.ok(h.drafts.get("fixture/quote-tile")?.sending, "the draft is sending while the reply is pending");
+      await act(async () => release!({ ok: true }));
+      await h.waitFor(() => h.container.querySelector('[data-message-action="quote"]'));
+      assert.ok(!h.drafts.get("fixture/quote-tile")?.sending, "the draft settles after the reply is sent");
+    } finally { delete (globalThis as Record<string, unknown>).__quotePersist; }
   } finally { await h.close(); }
 });

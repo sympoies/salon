@@ -10,7 +10,7 @@ import { OutgoingReplies } from "./OutgoingReplies.tsx";
 import { useLiveConversation } from "./useLiveConversation.ts";
 import { CloseIcon, PinIcon, RefreshIcon, ReplyIcon } from "./icons.tsx";
 import { Modal } from "./Modal.tsx";
-import { ConversationComposer, appendToReplyDraft, focusReplyDraftTextarea, type ConversationRecovery, type ConversationReplyDrafts } from "./ConversationComposer.tsx";
+import { ConversationComposer, appendToReplyDraft, focusReplyDraftTextarea, useReplyDraftSending, type ConversationRecovery, type ConversationReplyDrafts } from "./ConversationComposer.tsx";
 import { sessionKey } from "./layout.ts";
 import { buildQuoteReply, type ReplyQuote } from "./quoteReply.ts";
 import { isReadOnlySession } from "./readOnlySession.ts";
@@ -62,6 +62,8 @@ export function LiveConversationPanel({ session, onClose, machineReachable = tru
     setComposerOpen(true);
     focusReplyDraftTextarea(panelRef.current);
   }, [drafts, session]);
+  // A successful send clears the draft, so Quote hides while a send is pending.
+  const draftSending = useReplyDraftSending(drafts, session);
   const wasVoiceOpen = useRef(false);
   useEffect(() => {
     onBusyChange?.(sending || voiceOpen);
@@ -170,7 +172,7 @@ export function LiveConversationPanel({ session, onClose, machineReachable = tru
           {outgoing}
         </>) : conversation.session ? (
           <HistoryConversationView conversation={conversation} uploadSessionId={session.id} working={conversationTurnWorking(session.turn_state)} onJumpToLatest={jumpToLatest}
-            onQuote={isReadOnlySession(session) ? undefined : handleQuote} outgoing={outgoing} />
+            onQuote={isReadOnlySession(session) || draftSending ? undefined : handleQuote} outgoing={outgoing} />
         ) : (<>
           {resolving ? <p className="history-empty">Finding this session in history…</p> : null}
           {outgoing}

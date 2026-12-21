@@ -1,7 +1,7 @@
 import { SharedOutgoingReplies } from "./SharedOutgoingReplies.tsx";
 import { useCallback, useEffect, useId, useRef, useState, type MutableRefObject } from "react";
 import { sharedOutboxClient } from "./sharedOutboxClient.ts";
-import { ConversationComposer, appendToReplyDraft, focusReplyDraftTextarea, type ConversationRecovery, type ConversationReplyDrafts } from "./ConversationComposer.tsx";
+import { ConversationComposer, appendToReplyDraft, focusReplyDraftTextarea, useReplyDraftSending, type ConversationRecovery, type ConversationReplyDrafts } from "./ConversationComposer.tsx";
 import { conversationTurnWorking, HistoryConversationView } from "./HistoryConversation.tsx";
 import { OutgoingReplies } from "./OutgoingReplies.tsx";
 import { sessionLabel } from "./format.ts";
@@ -36,6 +36,8 @@ export function SessionConversationPane({ session, machineReachable, replyDrafts
     appendToReplyDraft(drafts, session, buildQuoteReply(quote));
     focusReplyDraftTextarea(rootRef.current);
   }, [drafts, session]);
+  // A successful send clears the draft, so Quote hides while a send is pending.
+  const draftSending = useReplyDraftSending(drafts, session);
   const { conversation, providerSessionId, error, resolving } = useLiveConversation(session, {
     machineReachable, paused: !active || voiceOpen,
   });
@@ -63,7 +65,7 @@ export function SessionConversationPane({ session, machineReachable, replyDrafts
           <>
             {!conversation.loading && conversation.messages.length === 0 ? <p className="history-empty">No conversation messages yet.</p> : null}
             <HistoryConversationView conversation={conversation} uploadSessionId={session.id} working={conversationTurnWorking(session.turn_state)} outgoing={outgoing}
-              onQuote={isReadOnlySession(session) ? undefined : handleQuote} onJumpToLatest={() => {
+              onQuote={isReadOnlySession(session) || draftSending ? undefined : handleQuote} onJumpToLatest={() => {
                 if (conversation.session) void conversation.open(conversation.session, conversation.latestMessagePaging);
               }} />
           </>

@@ -1,7 +1,7 @@
 import { sharedOutboxClient } from "./sharedOutboxClient.ts";
 import { SharedOutgoingReplies } from "./SharedOutgoingReplies.tsx";
 import { useCallback, useEffect, useRef, useState, type MutableRefObject, type TouchEvent as ReactTouchEvent } from "react";
-import { ConversationComposer, appendToReplyDraft, focusReplyDraftTextarea, type ConversationRecovery, type ConversationReplyDrafts } from "./ConversationComposer.tsx";
+import { ConversationComposer, appendToReplyDraft, focusReplyDraftTextarea, useReplyDraftSending, type ConversationRecovery, type ConversationReplyDrafts } from "./ConversationComposer.tsx";
 import { conversationTurnWorking, HistoryConversationView } from "./HistoryConversation.tsx";
 import { OutgoingReplies } from "./OutgoingReplies.tsx";
 import { sessionLabel } from "./format.ts";
@@ -61,6 +61,8 @@ export function PhoneConversationPane({ session, machineReachable, active = true
     appendToReplyDraft(drafts, session, buildQuoteReply(quote));
     focusReplyDraftTextarea(rootRef.current);
   }, [drafts, session]);
+  // A successful send clears the draft, so Quote hides while a send is pending.
+  const draftSending = useReplyDraftSending(drafts, session);
   const busy = sending || voiceOpen;
   useEffect(() => {
     onBusyChange?.(busy);
@@ -109,7 +111,7 @@ export function PhoneConversationPane({ session, machineReachable, active = true
           {outgoing}
         </>) : historySession ? (
           <HistoryConversationView conversation={conversation} uploadSessionId={session.id} working={conversationTurnWorking(session.turn_state)} onJumpToLatest={jumpToLatest}
-            onQuote={isReadOnlySession(session) ? undefined : handleQuote} outgoing={outgoing} />
+            onQuote={isReadOnlySession(session) || draftSending ? undefined : handleQuote} outgoing={outgoing} />
         ) : (<>
           {resolving ? <p className="history-empty">Finding this session in history…</p> : null}
           {outgoing}
