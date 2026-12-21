@@ -160,12 +160,15 @@ An authenticated running-session snapshot may include `provider_continuity`:
 
 ### Automatic advance
 
-- A valid chain may connect the existing grant's incarnation and conversation to the current snapshot.
+- The chain must include the granted conversation at or before the granted incarnation
+  and continue without gaps to the current snapshot.
 - Then the relay atomically advances both values for the same owner and selectors.
 - Mailbox routes, peer discovery and the relay board read (`GET /api/coordination/board/v1`)
   check the caller's own machine snapshot.
 - The owner's session list checks the listed snapshot.
-- A clear followed by an in-place runtime replacement therefore recovers on the next of these reads.
+- If a clear changes the conversation and a resume updates only the granted incarnation,
+  refresh the owner's session list after the next resume. The read repairs the grant automatically
+  while the chain still contains both values in order.
 - The session list never returns `provider_continuity`.
 - Missing, malformed, inconsistent, or stale evidence is ignored.
 - The existing refusal and recovery procedure still apply.
