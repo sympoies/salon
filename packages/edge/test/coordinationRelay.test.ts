@@ -264,6 +264,25 @@ for (const via of ["relay", "discovery"] as const) {
   }
 }
 
+test("discovery repairs a stuck grant whose conversation predates its incarnation", async () => {
+  const f = await fixture();
+  try {
+    const before = readGrant(f.db, "cedar", "destination")!;
+    f.state.destinationIncarnation = "live-inc";
+    f.state.destinationResume.session_id = "new-conversation";
+    f.state.destinationContinuity = { schema_version: "agent-session.provider-continuity.v1", provider: "codex", links: [
+      { kind: "clear", from_incarnation: "old-inc", to_incarnation: "old-inc", from_conversation: "destination-provider", to_conversation: "new-conversation", at_epoch: 1 },
+      { kind: "resume", from_incarnation: "old-inc", to_incarnation: "dest-inc", from_conversation: "new-conversation", to_conversation: "new-conversation", at_epoch: 2 },
+      { kind: "resume", from_incarnation: "dest-inc", to_incarnation: "live-inc", from_conversation: "new-conversation", to_conversation: "new-conversation", at_epoch: 3 },
+    ] };
+    const body = await (await discover(f)).json() as { peers: Array<{ session_id: string }> };
+    assert.ok(body.peers.some(peer => peer.session_id === "destination"));
+    assert.deepEqual(readGrant(f.db, "cedar", "destination"), {
+      ...before, incarnation: "live-inc", providerSessionId: "new-conversation",
+    });
+  } finally { await f.cleanup(); }
+});
+
 test("clear then restart with continuity restores discovery and delivery", async () => {
   const f = await fixture();
   try {
@@ -285,7 +304,7 @@ test("clear then restart with continuity restores discovery and delivery", async
   } finally { await f.cleanup(); }
 });
 
-for (const reason of ["missing", "provider", "start", "broken", "time", "unsafe-time", "blank-id", "long-id", "control-id", "length", "end", "stopped", "malformed", "kind", "array-kind", "object-kind"] as const) {
+for (const reason of ["missing", "provider", "live-provider", "start", "broken", "time", "unsafe-time", "blank-id", "long-id", "control-id", "length", "end", "stopped", "malformed", "kind", "array-kind", "object-kind"] as const) {
   test(`continuity refuses ${reason} evidence without failing discovery`, async () => {
     const f = await fixture();
     try {
@@ -297,6 +316,7 @@ for (const reason of ["missing", "provider", "start", "broken", "time", "unsafe-
         { kind: "clear", from_incarnation: "dest-inc", to_incarnation: "cleared-inc", from_conversation: "destination-provider", to_conversation: "new-conversation", at_epoch: 1 },
         { kind: "restart", from_incarnation: "cleared-inc", to_incarnation: "restarted-inc", from_conversation: "new-conversation", to_conversation: "new-conversation", at_epoch: 2 },
       ];
+      if (reason === "live-provider") f.state.destinationResume.provider = "claude";
       if (reason === "start") links[0]!.from_conversation = "other";
       if (reason === "broken") links[1]!.from_incarnation = "other";
       if (reason === "time") links[1]!.at_epoch = 0;

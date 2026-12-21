@@ -297,13 +297,16 @@ export function continuityConversation(session: Record<string, unknown>, provide
     if ((!incarnationChanged && !conversationChanged)
       || (incarnationChanged && incarnations.has(link.to_incarnation))
       || (conversationChanged && conversations.has(link.to_conversation))) return null;
+    // A resume can advance only the grant's incarnation after an unseen clear.
+    // Check the chain through this source endpoint, before adding its successor.
+    if (link.from_incarnation === incarnation && conversations.has(conversation)) starts = true;
     incarnations.add(link.to_incarnation);
     conversations.add(link.to_conversation);
-    if (link.from_incarnation === incarnation && link.from_conversation === conversation) starts = true;
     previous = link;
   }
   const resume = object(session.provider_resume);
   if (!starts || !previous || previous.to_incarnation !== session.session_incarnation
+    || (resume && "provider" in resume && resume.provider !== provider)
     || (resume && "session_id" in resume && resume.session_id !== previous.to_conversation)) return null;
   return previous.to_conversation as string;
 }

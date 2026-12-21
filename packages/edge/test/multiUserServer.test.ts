@@ -419,15 +419,22 @@ test("a restarted runtime is automatically restored only with its exact owned pr
   }
 });
 
-test("a switched runtime after an untracked clear stays visible through proven continuity", async () => {
+test("a switched runtime after an untracked clear stays visible through proven continuity", () => checkClearContinuity(false));
+test("a second resume after a clear and incarnation-only advance stays visible to the owner",
+  () => checkClearContinuity(true));
+
+test("a second resume after a clear stays hidden when the live provider conflicts with the chain",
+  () => checkClearContinuity(true, "codex"));
+
+async function checkClearContinuity(secondResume: boolean, liveProvider = "claude") {
   // The clear changed the conversation without a new incarnation, so the
   // grant kept the pre-clear conversation; the in-place switch then started
   // a new incarnation on the cleared conversation.
   const session = {
-    id: "switched-after-clear", agent: "claude", status: "running",
+    id: "switched-after-clear", agent: liveProvider, status: "running",
     session_incarnation: "switched-new",
     runtime_started_at: "2026-09-22T00:00:00Z",
-    provider_resume: { provider: "claude", session_id: "cleared-conversation" },
+    provider_resume: { provider: liveProvider, session_id: "cleared-conversation" },
     provider_continuity: { schema_version: "agent-session.provider-continuity.v1", provider: "claude", links: [
       { kind: "clear", from_incarnation: "switched-old", to_incarnation: "switched-old", from_conversation: "first-conversation", to_conversation: "cleared-conversation", at_epoch: 1 },
       { kind: "resume", from_incarnation: "switched-old", to_incarnation: "switched-new", from_conversation: "cleared-conversation", to_conversation: "cleared-conversation", at_epoch: 2 },
@@ -441,6 +448,14 @@ test("a switched runtime after an untracked clear stays visible through proven c
     runtimeStartedAt: "2026-09-21T00:00:00Z",
   });
   access.claimProvider("owner", "hub", "claude", "first-conversation");
+  if (secondResume) {
+    assert.equal(access.advanceSessionIncarnation("owner", "hub", session.id, "switched-old", "switched-new"), true);
+    session.provider_continuity.links.push({
+      kind: "resume", from_incarnation: "switched-new", to_incarnation: "switched-again",
+      from_conversation: "cleared-conversation", to_conversation: "cleared-conversation", at_epoch: 3,
+    });
+    session.session_incarnation = "switched-again";
+  }
   access.close();
   const grant = () => {
     const reader = new AccessStore(statePath);
@@ -450,19 +465,25 @@ test("a switched runtime after an untracked clear stays visible through proven c
     // Another principal's list neither shows the session nor advances its grant.
     const viewer = await (await api("/api/sessions?machines=hub", "viewer-token")).json() as any;
     assert.equal(viewer.data.sessions.some((entry: any) => entry.id === session.id), false);
-    assert.equal(grant()?.incarnation, "switched-old");
+    assert.equal(grant()?.incarnation, secondResume ? "switched-new" : "switched-old");
     assert.equal(grant()?.providerSessionId, "first-conversation");
 
     const body = await (await api("/api/sessions?machines=hub", "owner-token")).json() as any;
     const listed = body.data.sessions.find((entry: any) => entry.id === session.id);
+    if (liveProvider !== "claude") {
+      assert.equal(listed, undefined);
+      assert.equal(grant()?.incarnation, "switched-new");
+      assert.equal(grant()?.providerSessionId, "first-conversation");
+      return;
+    }
     assert.ok(listed);
     assert.equal(Object.hasOwn(listed, "provider_continuity"), false);
-    assert.equal(grant()?.incarnation, "switched-new");
+    assert.equal(grant()?.incarnation, session.session_incarnation);
     assert.equal(grant()?.providerSessionId, "cleared-conversation");
   } finally {
     daemonSessions.splice(daemonSessions.indexOf(session), 1);
   }
-});
+}
 
 test("a switched runtime without continuity from the granted conversation stays hidden", async () => {
   const resumed = (from: string) => ({ kind: "resume", from_incarnation: "unproven-old", to_incarnation: "unproven-new",
@@ -472,6 +493,12 @@ test("a switched runtime without continuity from the granted conversation stays 
     { id: "unproven-start", links: [
       { kind: "clear", from_incarnation: "unproven-old", to_incarnation: "unproven-old", from_conversation: "other-conversation", to_conversation: "cleared-conversation", at_epoch: 1 },
       resumed("cleared-conversation"),
+    ] },
+    // The granted conversation appears only after the granted incarnation ended.
+    { id: "unproven-order", links: [
+      { kind: "resume", from_incarnation: "unproven-old", to_incarnation: "unproven-middle", from_conversation: "other-conversation", to_conversation: "other-conversation", at_epoch: 1 },
+      { kind: "clear", from_incarnation: "unproven-middle", to_incarnation: "unproven-middle", from_conversation: "other-conversation", to_conversation: "first-conversation", at_epoch: 2 },
+      { kind: "clear", from_incarnation: "unproven-middle", to_incarnation: "unproven-new", from_conversation: "first-conversation", to_conversation: "cleared-conversation", at_epoch: 3 },
     ] },
     { id: "unproven-empty", links: [] },
   ];
