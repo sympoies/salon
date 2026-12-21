@@ -6,6 +6,16 @@ Changes in each Salon core SDK release, newest first.
 - To build or consume the packages, see [package consumption](package-consumption.md).
 - Entries are historical records. They describe each release as shipped.
 
+## SDK 0.1.165
+
+Console can now start agy sessions through the relay.
+
+- The relay preserves the supported launch environment settings and returns
+  the model confirmed by the daemon (pull #1266).
+- Shell detects a silent connection loss and closes the socket after one
+  missed reply (pull #1263).
+- Root users can claim an unowned session from its session menu (pull #1264).
+
 ## SDK 0.1.164
 
 You can now quote an assistant answer in a reply draft.
