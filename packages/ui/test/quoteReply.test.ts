@@ -327,6 +327,37 @@ test("a sent quote bubble renders the answer as a blockquote and the typed reply
   }
 });
 
+// The same Markdown rendering the sent bubble shares with the echo also
+// applies to ordinary text split around an inline attachment chip: both
+// sides stay visible and the chip keeps its name between them.
+
+test("text around an inline attachment chip stays visible in the pending bubble", async () => {
+  const window = new Window({ url: "http://localhost" });
+  const globals = { window, document: window.document, HTMLElement: window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true };
+  const previous = new Map(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+  const container = window.document.createElement("div"); window.document.body.append(container);
+  const root = createRoot(container);
+  const ssr = createUiSsrHarness();
+  try {
+    const { OutgoingBubble } = await ssr.loadModule<typeof import("../src/OutgoingBubble.tsx")>("/src/OutgoingBubble.tsx");
+    const path = "/fixture/sessions/sample/attachments/shot.png";
+    await act(async () => root.render(createElement(OutgoingBubble, { uploadSessionId: "sample",
+      text: `Before '${path}' after`,
+      attachments: [{ path, original_name: "Shot.png" }] })));
+    const chip = container.querySelector(".attachment-chip");
+    assert.ok(chip, "the inline image keeps its chip between the two text parts");
+    assert.match(chip!.textContent ?? "", /Shot\.png/);
+    assert.match(container.textContent ?? "", /Before/, "the text before the chip is visible");
+    assert.match(container.textContent ?? "", /after/, "the text after the chip is visible");
+    assert.doesNotMatch(container.textContent ?? "", /\[file\]|\/fixture/, "no literal marker or raw path leaks");
+  } finally {
+    await act(async () => root.unmount()); await ssr.close();
+    for (const [key, value] of previous) value ? Object.defineProperty(globalThis, key, value) : Reflect.deleteProperty(globalThis, key);
+    await window.happyDOM.close();
+  }
+});
+
 // The same view after a reload: the reloaded transcript echo shows the reply
 // outside the quoted block, so the pending bubble and the echo agree.
 
