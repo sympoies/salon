@@ -8,16 +8,19 @@ const unsavedValues = new Map<string | null, string>();
 /** What a button's availability check can see; extend it when a later button needs more. */
 export interface MessageButtonContext {
   readonly speechAvailable: boolean;
+  /** The view has an editable composer to append a quote to; the History viewer does not. */
+  readonly quoteAvailable: boolean;
 }
 
 /**
- * The button contract. A later button (for example Quote) is one more entry here:
+ * The button contract. A later button is one more entry here:
  * the Settings editor and the saved order pick it up, and a saved order that does
  * not list it yet gets it appended at the end.
  */
 export const MESSAGE_BUTTON_DEFS = [
   { id: "copy", label: "Copy", defaultOn: true, available: () => true },
   { id: "copy-plain", label: "Copy as plain text", defaultOn: true, available: () => true },
+  { id: "quote", label: "Quote", defaultOn: true, available: (context: MessageButtonContext) => context.quoteAvailable },
   { id: "read-aloud", label: "Read aloud", defaultOn: false, available: (context: MessageButtonContext) => context.speechAvailable },
 ] as const;
 export type MessageButton = typeof MESSAGE_BUTTON_DEFS[number]["id"];
@@ -53,8 +56,8 @@ export function visibleMessageButtons(preference: MessageButtonsPreference): Mes
 }
 
 /** The buttons a message can actually show: visible in Settings and available for this message and view. */
-export function availableMessageButtons(preference: MessageButtonsPreference, speechAvailable: boolean): MessageButton[] {
-  return visibleMessageButtons(preference).filter(id => messageButtonDef(id).available({ speechAvailable }));
+export function availableMessageButtons(preference: MessageButtonsPreference, context: MessageButtonContext): MessageButton[] {
+  return visibleMessageButtons(preference).filter(id => messageButtonDef(id).available(context));
 }
 
 function snapshot() {

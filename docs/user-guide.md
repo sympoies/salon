@@ -91,6 +91,18 @@ Session cards show a preview line:
 - Otherwise it uses the first available synthesis service.
 - It uses the service's default voice.
 
+## Quote a reply
+
+- Select **Quote** under an assistant answer to append it to the reply composer as a Markdown
+  blockquote, under a header with the role and the message time, after anything you already typed.
+- An answer over 600 characters or 12 lines is quoted as its first 400 characters, a line with the
+  number of omitted characters, and its last 150 characters.
+- Tabs and control characters never join the draft, so the quote sends like typed text.
+- Quotes stack and stay editable: trim or remove the quoted text before sending. The agent receives
+  the text as typed and recognizes the quoted message by its content.
+- **Quote** shows only in a conversation with a reply composer, never in the history viewer or a
+  read-only session. Settings → Message buttons hides, reorders or turns the buttons off.
+
 ## Inspect agent tools
 
 ### Tool rows

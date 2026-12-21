@@ -1,6 +1,7 @@
 import { MessageActions } from "./MessageActions.tsx";
 import { onDemandBubbleProps } from "./messageActionsOpen.ts";
 import { availableMessageButtons, useMessageButtons } from "./messageButtonsPreference.ts";
+import type { ReplyQuote } from "./quoteReply.ts";
 import { SynthesisProviders } from "./ReadAloud.tsx";
 import { useSharedOutbox } from "./sharedOutboxClient.ts";
 import { useAutoHideScrollbar } from "./autoHideScrollbar.ts";
@@ -404,6 +405,7 @@ export function HistoryConversationView({
   outgoing = null,
   uploadSessionId,
   resolveSenderTitle,
+  onQuote,
 }: {
   readonly resolveSenderTitle?: (machine: string, id: string) => SenderIdentity | undefined;
   readonly conversation: HistoryConversation;
@@ -414,13 +416,15 @@ export function HistoryConversationView({
   readonly outgoing?: ReactNode;
   /** The live session whose own quoted upload paths show as chips in user messages (#222). */
   readonly uploadSessionId?: string;
+  /** Appends a quote of an assistant answer to the reply draft (#1248); only a view with an editable composer passes it. */
+  readonly onQuote?: (quote: ReplyQuote) => void;
 }) {
   const contextResolver = useContext(SenderTitleContext);
   const messageButtons = useMessageButtons();
   const speechAvailable = useContext(SynthesisProviders).length > 0;
   // Only a bubble that can show at least one button takes part in Show on demand (focus, right-click, tap).
   const onDemandButtons = messageButtons.enabled && messageButtons.mode === "on-demand"
-    && availableMessageButtons(messageButtons, speechAvailable).length > 0;
+    && availableMessageButtons(messageButtons, { speechAvailable, quoteAvailable: Boolean(onQuote) }).length > 0;
   useAutoHideScrollbar(conversation.viewportRef);
   const {
     session,
@@ -575,7 +579,8 @@ export function HistoryConversationView({
                     sentReply={user && uploadSessionId ? {sessionId: uploadSessionId, turnId: message.id} : undefined}
                     attachmentPaths={user && uploadSessionId ? uploadedFilePaths(stripPasteWrappers(originalCaption), uploadSessionId) : undefined} /> : null}
                   {message.role === "assistant" && caption.trim()
-                    ? <MessageActions key={`actions/${session?.machine}/${session?.id}`} text={caption} messageKey={`${session?.machine}/${session?.id}/${message.id}`} />
+                    ? <MessageActions key={`actions/${session?.machine}/${session?.id}`} text={caption} messageKey={`${session?.machine}/${session?.id}/${message.id}`}
+                        onQuote={onQuote ? () => onQuote({ text: caption, time: sentAt }) : undefined} />
                     : null}
                   {imageOnly && !user ? time : null}
                 </div>}

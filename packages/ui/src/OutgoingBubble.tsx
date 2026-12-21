@@ -3,7 +3,7 @@ import { sanitizeAttachmentName, CONVERSATION_IMAGE_TYPES } from "@agent-console
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { copyTextToClipboard } from "./clipboard.ts";
-import { AttachmentChip } from "./MessageMarkdown.tsx";
+import { AttachmentChip, MessageMarkdown } from "./MessageMarkdown.tsx";
 import { linkUploadedFiles, outgoingReplyCopyText, separateFileUploads, type OutgoingAttachment } from "./attachmentPaths.ts";
 import { useDismissOnOutside } from "./useDismissOnOutside.ts";
 import { useMenuFocus } from "./useMenuFocus.ts";
@@ -65,10 +65,14 @@ export function OutgoingBubble({ text, onDismiss, uploadSessionId, attachments =
   const linked = linkUploadedFiles(text, uploadSessionId);
   const cards = separateFileUploads(linked);
   const parts = cards.text.split(/(\[file\]\(#salon-attachment-\d+\))/g);
+  // Text parts render through the transcript's safe Markdown renderer, so a
+  // quoted answer shows as a blockquote with a following reply outside it,
+  // exactly like the reloaded echo (#1248 criterion 4). Attachment markers
+  // keep their inline chips below; the copy action keeps the raw text.
   const content = <div className="history-outgoing-text message-markdown">{parts.map((part, index) => {
     const number = /^\[file\]\(#salon-attachment-(\d+)\)$/.exec(part)?.[1];
     const file = number === undefined ? undefined : linked.files[Number(number)];
-    if (!file) return part;
+    if (!file) return part ? <MessageMarkdown key={index} text={part} /> : null;
     const attachment = attachments.find(value => value.path === file.path);
     const name = sanitizeAttachmentName(attachment?.original_name);
     const label = name ?? "[Image]";

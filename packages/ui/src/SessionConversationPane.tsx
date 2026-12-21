@@ -1,10 +1,12 @@
 import { SharedOutgoingReplies } from "./SharedOutgoingReplies.tsx";
-import { useEffect, useId, useState, type MutableRefObject } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type MutableRefObject } from "react";
 import { sharedOutboxClient } from "./sharedOutboxClient.ts";
-import { ConversationComposer, type ConversationRecovery, type ConversationReplyDrafts } from "./ConversationComposer.tsx";
+import { ConversationComposer, appendToReplyDraft, focusReplyDraftTextarea, useReplyDraftSending, type ConversationRecovery, type ConversationReplyDrafts } from "./ConversationComposer.tsx";
 import { conversationTurnWorking, HistoryConversationView } from "./HistoryConversation.tsx";
 import { OutgoingReplies } from "./OutgoingReplies.tsx";
 import { sessionLabel } from "./format.ts";
+import { buildQuoteReply, type ReplyQuote } from "./quoteReply.ts";
+import { isReadOnlySession } from "./readOnlySession.ts";
 import { useLiveConversation } from "./useLiveConversation.ts";
 import type { Session } from "./types.ts";
 
@@ -26,6 +28,16 @@ export function SessionConversationPane({ session, machineReachable, replyDrafts
 }) {
   const composerId = useId();
   const [voiceOpen, setVoiceOpen] = useState(false);
+  const rootRef = useRef<HTMLElement>(null);
+  // The Quote action and the composer share one draft map, even without an owner-supplied one.
+  const localDrafts = useRef<ConversationReplyDrafts>(new Map()).current;
+  const drafts = replyDrafts ?? localDrafts;
+  const handleQuote = useCallback((quote: ReplyQuote) => {
+    appendToReplyDraft(drafts, session, buildQuoteReply(quote));
+    focusReplyDraftTextarea(rootRef.current);
+  }, [drafts, session]);
+  // A successful send clears the draft, so Quote hides while a send is pending.
+  const draftSending = useReplyDraftSending(drafts, session);
   const { conversation, providerSessionId, error, resolving } = useLiveConversation(session, {
     machineReachable, paused: !active || voiceOpen,
   });
@@ -40,7 +52,7 @@ export function SessionConversationPane({ session, machineReachable, replyDrafts
   }, [historySession, latestMessagePaging, openConversation, refreshRef, session]);
   const outgoing = <><OutgoingReplies session={session} messages={conversation.messages} /><SharedOutgoingReplies replyDrafts={replyDrafts} session={session} messages={conversation.messages} older={conversation.session ? { machine: conversation.session.machine, historyId: conversation.session.id, cursor: conversation.olderCursor } : undefined} /></>;
   return (
-    <section className="slot-conversation-pane history-viewer" aria-label={`Conversation for ${sessionLabel(session)}`}
+    <section ref={rootRef} className="slot-conversation-pane history-viewer" aria-label={`Conversation for ${sessionLabel(session)}`}
       onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
       <div className="slot-conversation-history history-viewer">
         {!providerSessionId ? (<>
@@ -52,16 +64,17 @@ export function SessionConversationPane({ session, machineReachable, replyDrafts
         </>) : conversation.session ? (
           <>
             {!conversation.loading && conversation.messages.length === 0 ? <p className="history-empty">No conversation messages yet.</p> : null}
-            <HistoryConversationView conversation={conversation} uploadSessionId={session.id} working={conversationTurnWorking(session.turn_state)} outgoing={outgoing} onJumpToLatest={() => {
-              if (conversation.session) void conversation.open(conversation.session, conversation.latestMessagePaging);
-            }} />
+            <HistoryConversationView conversation={conversation} uploadSessionId={session.id} working={conversationTurnWorking(session.turn_state)} outgoing={outgoing}
+              onQuote={isReadOnlySession(session) || draftSending ? undefined : handleQuote} onJumpToLatest={() => {
+                if (conversation.session) void conversation.open(conversation.session, conversation.latestMessagePaging);
+              }} />
           </>
         ) : (<>
           <p className="history-empty">{resolving ? "Finding this session in history…" : "Loading conversation…"}</p>
           {outgoing}
         </>)}
       </div>
-      <ConversationComposer session={session} machineReachable={machineReachable} replyDrafts={replyDrafts} messages={conversation.messages}
+      <ConversationComposer session={session} machineReachable={machineReachable} replyDrafts={drafts} messages={conversation.messages}
         messagesReady={conversation.messagesLoaded && !resolving && !conversation.loading && !conversation.browsingOlder && conversation.messagePage === 0} recovery={recovery} composerId={composerId}
         commandBarOpen={commandBarOpen} onToggleCommandBar={onToggleCommandBar} onBusyChange={ignoreBusyChange} onVoiceOpenChange={setVoiceOpen} />
     </section>

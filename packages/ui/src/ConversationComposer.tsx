@@ -81,6 +81,31 @@ export function appendToReplyDraft(drafts: ConversationReplyDrafts, session: Ses
     incarnation: occupied ? before!.incarnation : session.session_incarnation, error: "", outcomeUnknown: before?.outcomeUnknown ?? false });
 }
 
+/**
+ * Focus the reply textarea in a mounted view and put the caret at the end of
+ * the draft, as after appending a quote (#1248). A collapsed composer cannot
+ * take focus; its owner opens it and focuses when it becomes visible.
+ */
+export function focusReplyDraftTextarea(root: ParentNode | null | undefined): void {
+  const textarea = root?.querySelector<HTMLTextAreaElement>(".conversation-composer textarea");
+  if (!textarea) return;
+  textarea.focus();
+  if (document.activeElement !== textarea) return;
+  textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+}
+
+/**
+ * Whether the session's reply draft is mid-send (#1248). Views offering Quote
+ * hide it while a send is pending: a successful send clears the draft, so a
+ * quote appended during the send would be lost.
+ */
+export function useReplyDraftSending(drafts: ConversationReplyDrafts, session: Session): boolean {
+  const key = sessionKey(session);
+  const subscribe = useCallback((listener: () => void) => subscribeDraft(drafts, key, listener), [drafts, key]);
+  const readSending = useCallback(() => drafts.get(key)?.sending ?? false, [drafts, key]);
+  return useSyncExternalStore(subscribe, readSending, readSending);
+}
+
 interface ConversationComposerProps {
   readonly session: Session;
   readonly machineReachable: boolean;

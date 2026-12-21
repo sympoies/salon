@@ -167,6 +167,13 @@ The [user guide](docs/user-guide.md) has the full reference for each feature.
 - The action appears only when a service offers speech synthesis.
 - Details: [user guide](docs/user-guide.md#listen-to-a-reply).
 
+### Quote a reply
+
+- **Quote** appends an assistant answer to the reply draft as a blockquote, after anything already typed.
+- A long answer keeps its head and tail with an omission count between them.
+- The button appears on assistant answers only in a conversation with a reply composer.
+- Details: [user guide](docs/user-guide.md#quote-a-reply).
+
 ### Inspect agent tools
 
 - Conversations show compact tool rows and **Thinking** rows you can expand.

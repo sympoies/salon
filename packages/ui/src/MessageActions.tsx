@@ -21,8 +21,19 @@ function CopyButton({ id, text }: { readonly id: "copy" | "copy-plain"; readonly
   </button>;
 }
 
+function QuoteButton({ onQuote }: { readonly onQuote: () => void }) {
+  return <button type="button" className="message-action" data-message-action="quote" onClick={onQuote}>
+    {messageButtonDef("quote").label}
+  </button>;
+}
+
 /** The buttons under an assistant message, chosen and ordered in Settings; in on-demand mode only while asked for. */
-export function MessageActions({ text, messageKey }: { readonly text: string; readonly messageKey: string }) {
+export function MessageActions({ text, messageKey, onQuote }: {
+  readonly text: string;
+  readonly messageKey: string;
+  /** Appends a quote of this message to the reply draft; absent when the view has no editable composer. */
+  readonly onQuote?: () => void;
+}) {
   const providers = useContext(SynthesisProviders);
   const preference = useMessageButtons();
   const open = useOpenMessage() === messageKey;
@@ -47,12 +58,15 @@ export function MessageActions({ text, messageKey }: { readonly text: string; re
       document.removeEventListener("pointerdown", onPress);
     };
   }, [open, keep, preference.mode]);
-  const ids = availableMessageButtons(preference, providers.length > 0);
+  const ids = availableMessageButtons(preference, { speechAvailable: providers.length > 0, quoteAvailable: Boolean(onQuote) });
   const visible = shown ? ids : keep ? ids.filter(id => id === "read-aloud") : [];
   if (!visible.length) return null;
   return <div className="message-actions" ref={row}>
-    {visible.map(id => id === "read-aloud"
-      ? <ReadAloud key={id} providers={providers} text={text} onKeep={setKeep} clearSignal={dismissals} />
-      : <CopyButton key={id} id={id} text={text} />)}
+    {visible.map(id => {
+      if (id === "read-aloud") return <ReadAloud key={id} providers={providers} text={text} onKeep={setKeep} clearSignal={dismissals} />;
+      // Quote is only in `ids` when onQuote is present; the guard keeps the types honest.
+      if (id === "quote") return onQuote ? <QuoteButton key={id} onQuote={onQuote} /> : null;
+      return <CopyButton key={id} id={id} text={text} />;
+    })}
   </div>;
 }

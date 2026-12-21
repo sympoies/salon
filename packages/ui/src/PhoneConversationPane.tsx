@@ -1,10 +1,12 @@
 import { sharedOutboxClient } from "./sharedOutboxClient.ts";
 import { SharedOutgoingReplies } from "./SharedOutgoingReplies.tsx";
-import { useCallback, useEffect, useState, type MutableRefObject, type TouchEvent as ReactTouchEvent } from "react";
-import { ConversationComposer, type ConversationRecovery, type ConversationReplyDrafts } from "./ConversationComposer.tsx";
+import { useCallback, useEffect, useRef, useState, type MutableRefObject, type TouchEvent as ReactTouchEvent } from "react";
+import { ConversationComposer, appendToReplyDraft, focusReplyDraftTextarea, useReplyDraftSending, type ConversationRecovery, type ConversationReplyDrafts } from "./ConversationComposer.tsx";
 import { conversationTurnWorking, HistoryConversationView } from "./HistoryConversation.tsx";
 import { OutgoingReplies } from "./OutgoingReplies.tsx";
 import { sessionLabel } from "./format.ts";
+import { buildQuoteReply, type ReplyQuote } from "./quoteReply.ts";
+import { isReadOnlySession } from "./readOnlySession.ts";
 import type { SessionSwipeDirection } from "./sessionSwipe.ts";
 import { useLiveConversation } from "./useLiveConversation.ts";
 import { useSessionSwipe } from "./useSessionSwipe.ts";
@@ -51,6 +53,16 @@ export function PhoneConversationPane({ session, machineReachable, active = true
 }) {
   const [sending, setSending] = useState(false);
   const [voiceOpen, setVoiceOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  // The Quote action and the composer share one draft map, even without an owner-supplied one.
+  const localDrafts = useRef<ConversationReplyDrafts>(new Map()).current;
+  const drafts = replyDrafts ?? localDrafts;
+  const handleQuote = useCallback((quote: ReplyQuote) => {
+    appendToReplyDraft(drafts, session, buildQuoteReply(quote));
+    focusReplyDraftTextarea(rootRef.current);
+  }, [drafts, session]);
+  // A successful send clears the draft, so Quote hides while a send is pending.
+  const draftSending = useReplyDraftSending(drafts, session);
   const busy = sending || voiceOpen;
   useEffect(() => {
     onBusyChange?.(busy);
@@ -88,7 +100,7 @@ export function PhoneConversationPane({ session, machineReachable, active = true
   const outgoing = <><OutgoingReplies session={session} messages={conversation.messages} /><SharedOutgoingReplies replyDrafts={replyDrafts} key={proofGeneration} historyPending={proofGeneration !== 0 && !conversation.messagesLoaded} session={session} messages={conversation.messages} older={conversation.session ? { machine: conversation.session.machine, historyId: conversation.session.id, cursor: conversation.olderCursor } : undefined} /></>;
   return (
     // A double-click selects history text; it never toggles the focused session.
-    <div className="phone-conversation-pane" onDoubleClick={(event) => event.stopPropagation()}>
+    <div ref={rootRef} className="phone-conversation-pane" onDoubleClick={(event) => event.stopPropagation()}>
       {error ? <div className="history-error" role="alert">{error}</div> : null}
       <section className="history-viewer phone-conversation-viewer" aria-label={`Conversation for ${sessionLabel(session)}`}
         {...swipeHandlers}>
@@ -99,13 +111,13 @@ export function PhoneConversationPane({ session, machineReachable, active = true
           {outgoing}
         </>) : historySession ? (
           <HistoryConversationView conversation={conversation} uploadSessionId={session.id} working={conversationTurnWorking(session.turn_state)} onJumpToLatest={jumpToLatest}
-            outgoing={outgoing} />
+            onQuote={isReadOnlySession(session) || draftSending ? undefined : handleQuote} outgoing={outgoing} />
         ) : (<>
           {resolving ? <p className="history-empty">Finding this session in history…</p> : null}
           {outgoing}
         </>)}
       </section>
-      <ConversationComposer session={session} machineReachable={machineReachable} replyDrafts={replyDrafts} messages={conversation.messages}
+      <ConversationComposer session={session} machineReachable={machineReachable} replyDrafts={drafts} messages={conversation.messages}
         messagesReady={conversation.messagesLoaded && !resolving && !conversation.loading && !conversation.browsingOlder && conversation.messagePage === 0} recovery={recovery} onTerminal={onTerminal}
         commandBarOpen={commandBarOpen} onToggleCommandBar={onToggleCommandBar} onBusyChange={setSending} onVoiceOpenChange={setVoiceOpen} />
     </div>

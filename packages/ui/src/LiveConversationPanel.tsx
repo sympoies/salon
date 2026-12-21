@@ -10,8 +10,10 @@ import { OutgoingReplies } from "./OutgoingReplies.tsx";
 import { useLiveConversation } from "./useLiveConversation.ts";
 import { CloseIcon, PinIcon, RefreshIcon, ReplyIcon } from "./icons.tsx";
 import { Modal } from "./Modal.tsx";
-import { ConversationComposer, type ConversationRecovery, type ConversationReplyDrafts } from "./ConversationComposer.tsx";
+import { ConversationComposer, appendToReplyDraft, focusReplyDraftTextarea, useReplyDraftSending, type ConversationRecovery, type ConversationReplyDrafts } from "./ConversationComposer.tsx";
 import { sessionKey } from "./layout.ts";
+import { buildQuoteReply, type ReplyQuote } from "./quoteReply.ts";
+import { isReadOnlySession } from "./readOnlySession.ts";
 import type { Session } from "./types.ts";
 
 /**
@@ -48,9 +50,20 @@ export function LiveConversationPanel({ session, onClose, machineReachable = tru
   }, [docked, replyDrafts, sending, session]);
   const wasComposerOpen = useRef(composerOpen);
   useEffect(() => {
-    if (!wasComposerOpen.current && composerOpen) panelRef.current?.querySelector<HTMLTextAreaElement>(".conversation-composer textarea")?.focus();
+    if (!wasComposerOpen.current && composerOpen) focusReplyDraftTextarea(panelRef.current);
     wasComposerOpen.current = composerOpen;
   }, [composerOpen]);
+  // The Quote action and the composer share one draft map, even without an owner-supplied one.
+  const localDrafts = useRef<ConversationReplyDrafts>(new Map()).current;
+  const drafts = replyDrafts ?? localDrafts;
+  const handleQuote = useCallback((quote: ReplyQuote) => {
+    appendToReplyDraft(drafts, session, buildQuoteReply(quote));
+    // A collapsed composer cannot take focus yet; opening it focuses the textarea with the caret at the end.
+    setComposerOpen(true);
+    focusReplyDraftTextarea(panelRef.current);
+  }, [drafts, session]);
+  // A successful send clears the draft, so Quote hides while a send is pending.
+  const draftSending = useReplyDraftSending(drafts, session);
   const wasVoiceOpen = useRef(false);
   useEffect(() => {
     onBusyChange?.(sending || voiceOpen);
@@ -159,13 +172,13 @@ export function LiveConversationPanel({ session, onClose, machineReachable = tru
           {outgoing}
         </>) : conversation.session ? (
           <HistoryConversationView conversation={conversation} uploadSessionId={session.id} working={conversationTurnWorking(session.turn_state)} onJumpToLatest={jumpToLatest}
-            outgoing={outgoing} />
+            onQuote={isReadOnlySession(session) || draftSending ? undefined : handleQuote} outgoing={outgoing} />
         ) : (<>
           {resolving ? <p className="history-empty">Finding this session in history…</p> : null}
           {outgoing}
         </>)}
       </section>
-      <ConversationComposer session={session} machineReachable={machineReachable} replyDrafts={replyDrafts} messages={conversation.messages}
+      <ConversationComposer session={session} machineReachable={machineReachable} replyDrafts={drafts} messages={conversation.messages}
         messagesReady={conversation.messagesLoaded && !resolving && !conversation.loading && !conversation.browsingOlder && conversation.messagePage === 0} recovery={recovery} onTerminal={onTerminal}
         hidden={!docked && !showComposer && !composerOpen} onBusyChange={setSending} onVoiceOpenChange={setVoiceOpen} />
     </Modal>
