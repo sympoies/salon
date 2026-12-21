@@ -608,7 +608,8 @@
   gap: var(--space-xs);
   box-sizing: border-box;
   width: max-content;
-  max-width: min(28rem, 100%);
+  /* The row-fraction cap leaves the preview room to shift toward the pointer in a narrow row. */
+  max-width: min(28rem, 75%);
   margin-top: var(--space-xs);
   padding: var(--space-sm) var(--space-md);
   border: 1px solid var(--border-default);

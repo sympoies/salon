@@ -202,3 +202,71 @@ test("the hover preview opens under the pointer, flips and clamps inside the pan
     assert.ok(Math.abs(focused.left - focused.summaryLeft) <= 1, `keyboard focus keeps the left placement: ${JSON.stringify(focused)}`);
   } finally { await page?.close(); rmSync(temp, { recursive: true, force: true }); }
 });
+
+test("in a row only slightly wider than the preview, the hover follows the pointer near the right edge and overlaps it when neither side fits, never pinning to the row's left edge", { skip: !hasHeadlessChrome(), timeout: 60000 }, async () => {
+  const temp = mkdtempSync(join(tmpdir(), "mailbox-hover-tight-"));
+  let page: Awaited<ReturnType<typeof launch>> | undefined;
+  try {
+    // The preceding tests can set NODE_ENV=development; keep React's runtime mode aligned with the JSX mode Vite chooses.
+    const bundle = await build({
+      root: fileURLToPath(new URL("..", import.meta.url)), resolve: { conditions: ["source"] }, configFile: false, logLevel: "silent",
+      define: { "process.env.NODE_ENV": JSON.stringify(process.env.NODE_ENV ?? "production") },
+      plugins: [react(), {
+        name: "mailbox-hover-tight-fixture",
+        resolveId(id) { if (id.endsWith("/mailbox-hover-tight-fixture.tsx")) return "\0mailbox-hover-tight-fixture.tsx"; },
+        load(id) {
+          if (id !== "\0mailbox-hover-tight-fixture.tsx") return;
+          return `import React from 'react';
+            import { createRoot } from 'react-dom/client';
+            import { MailboxEventRow } from '/src/MailboxEventRow.tsx';
+            const row = <MailboxEventRow event={${JSON.stringify(event)}} body={${JSON.stringify(body)}} time={<time>12:34</time>} resolveSenderTitle={() => undefined} />;
+            createRoot(document.querySelector('#tight')).render(row);`;
+        },
+      }],
+      build: { write: false, minify: false, target: "esnext", lib: { entry: "mailbox-hover-tight-fixture.tsx", name: "Fixture", formats: ["iife"] } },
+    });
+    const output = Array.isArray(bundle) ? bundle[0] : bundle;
+    assert.ok(output && "output" in output);
+    const code = output.output.find(item => item.type === "chunk")?.code;
+    assert.ok(code);
+    const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
+    const file = join(temp, "tight.html");
+    // The row is narrower than the width cap, so a preview capped to the full row leaves no room to shift.
+    writeFileSync(file, `<!doctype html><html data-theme="dark"><meta charset="utf-8"><style>${css}html,body{margin:0;background:var(--surface-canvas)}
+      #tight{width:400px;margin:40px 0 240px 20px}</style>
+      <div id="tight"></div><script>${code.replaceAll("</script", "<\\/script")}</script>`);
+    page = await launch(temp);
+    await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+    await page.send("Emulation.setEmulatedMedia", { features: [{ name: "hover", value: "hover" }, { name: "pointer", value: "fine" }] });
+    await page.navigate(`file://${file}`);
+    await page.evaluate<void>(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+    const measure = () => page!.evaluate<{ shown: boolean; left: number; right: number; width: number; summaryLeft: number; summaryRight: number; paneLeft: number; paneRight: number; y: number }>(`(() => {
+      const summary = document.querySelector('#tight summary'), hover = summary.querySelector('.mailbox-event-hover');
+      const s = summary.getBoundingClientRect(), h = hover.getBoundingClientRect(), p = document.querySelector('#tight').getBoundingClientRect();
+      return { shown: getComputedStyle(hover).display !== 'none', left: h.left, right: h.right, width: h.width, summaryLeft: s.left, summaryRight: s.right, paneLeft: p.left, paneRight: p.right, y: s.top + s.height / 2 };
+    })()`);
+    const hoverAt = async (offset: (m: Awaited<ReturnType<typeof measure>>) => number) => {
+      await page!.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 5, y: 5 });
+      const rest = await measure();
+      const x = offset(rest);
+      await page!.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y: rest.y });
+      await new Promise(resolve => setTimeout(resolve, 100));
+      return { x, box: await measure() };
+    };
+
+    // Near the right end: the preview keeps room to shift, and its right side reaches the pointer instead of the
+    // preview pinning to the row's left edge.
+    const right = await hoverAt(m => m.summaryRight - 10);
+    assert.equal(right.box.shown, true, "hover shows the preview");
+    assert.ok(right.box.left > right.box.summaryLeft + 1, `not pinned to the row's left edge: ${JSON.stringify(right)}`);
+    assert.ok(right.box.right >= right.x - 1, `right side reaches the pointer: ${JSON.stringify(right)}`);
+    assert.ok(right.box.width < right.box.summaryRight - right.box.summaryLeft, `preview keeps room to shift in the row: ${JSON.stringify(right)}`);
+    assert.ok(right.box.right <= right.box.paneRight + 1, "stays inside the pane");
+
+    // Toward the middle: neither side fits, so the preview overlaps the pointer x and stays inside the row.
+    const middle = await hoverAt(m => m.summaryLeft + (m.summaryRight - m.summaryLeft) / 2);
+    assert.ok(middle.box.left > middle.box.summaryLeft + 1, `not pinned to the row's left edge: ${JSON.stringify(middle)}`);
+    assert.ok(middle.box.left <= middle.x && middle.box.right >= middle.x, `overlaps the pointer x: ${JSON.stringify(middle)}`);
+    assert.ok(middle.box.left >= middle.box.paneLeft - 1 && middle.box.right <= middle.box.paneRight + 1, `stays inside the pane: ${JSON.stringify(middle)}`);
+  } finally { await page?.close(); rmSync(temp, { recursive: true, force: true }); }
+});
