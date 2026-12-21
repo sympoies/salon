@@ -13,6 +13,7 @@ const fixture = `
   import { createRoot } from "react-dom/client";
   import { AgentBadge } from "/src/AgentBadge.tsx";
   import { SessionConversationPane } from "/src/SessionConversationPane.tsx";
+  import { SessionModelBadge } from "/src/SessionModelBadge.tsx";
   import { SessionSlot } from "/src/SessionSlot.tsx";
   import { makeSessionSlotProps } from "/test/support/fixtures.ts";
   import { listSessions } from "/src/api.ts";
@@ -23,7 +24,7 @@ const fixture = `
     cwd: "/work/example", created_at: now, updated_at: now, resumable: false,
   };
   const session = {
-    machine: "fixture", id: "sample", agent: "agy", status: "running", session_incarnation: "runtime-1",
+    machine: "fixture", id: "sample", agent: "agy", model: "example-model", status: "running", session_incarnation: "runtime-1",
     terminal: "attachable", terminal_input: "read_only",
     provider_resume: { provider: "agy", session_id: history.provider_session_id },
     turn_state: {
@@ -46,6 +47,14 @@ const fixture = `
     if (path === "/api/history/sessions/fixture/agy-history/messages") return json({
       ok: true, data: { messages: [
         { id: "prompt-1", role: "user", text: "Write a concise greeting." },
+        { id: "tools", role: "assistant", text: "", tool_parts: [
+          { kind: "tool_call", id: "read", name: "read_file", input_summary: "null" },
+          { kind: "tool_call", id: "run", name: "run_command", call_id: "command",
+            input_summary: JSON.stringify({ command: "echo hello" }) },
+        ] },
+        { id: "output", role: "assistant", text: "", tool_parts: [
+          { kind: "tool_result", id: "result", call_id: "command", summary: "hello" },
+        ] },
         { id: "reply-1", role: "assistant", text: "Hello from the fixture." },
         { id: "wake-1", role: "notice", text: "<!-- agent-notice:v1 kind=mailbox.wake source=fixture -->\\n\\nMailbox: check the inbox." },
       ] },
@@ -81,6 +90,7 @@ const fixture = `
     const root = createRoot(document.querySelector("#root"));
     window.showConversation = (incarnation = selected.session_incarnation) => root.render(<>
       <AgentBadge agent={selected.agent} />
+      <SessionModelBadge session={selected} />
       <SessionConversationPane session={{ ...selected, session_incarnation: incarnation }} machineReachable />
     </>);
     window.showTerminal = mode => {
@@ -137,6 +147,15 @@ test("agy conversation and the advertised read-only pane use the normal session 
   assert.match(await textOf('[data-history-message-id="prompt-1"]'), /Write a concise greeting/);
   assert.match(await textOf('[data-history-message-id="reply-1"]'), /Hello from the fixture/);
   assert.match(await textOf('[data-history-message-id="wake-1"]'), /Mailbox/);
+  await page.evaluate('document.querySelector(".conversation-tool-group-toggle")?.click()');
+  await wait('document.querySelector(".conversation-tool-toggle")');
+  assert.deepEqual(await page.evaluate(`[...document.querySelectorAll(".conversation-tool-toggle")].map(
+    row => [row.ariaLabel, row.querySelector(".conversation-tool-input")?.textContent ?? null]
+  )`), [["read_file", null], ["run_command", "echo hello"]]);
+  await page.evaluate(`document.querySelector('[aria-label="run_command"]').click()`);
+  await wait('document.querySelector(".conversation-tool-result")');
+  assert.equal(await textOf(".conversation-tool-result"), "hello");
+  assert.equal(await textOf(".session-model-badge"), "example-model");
   assert.match(await textOf(".history-working"), /Working/);
   assert.equal(await page.evaluate('!!document.querySelector(\'button[aria-label="Approve"],button[aria-label="Deny"]\')'), false);
 

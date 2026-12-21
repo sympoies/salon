@@ -27,7 +27,8 @@ function readableToolInput(input: string | undefined): { primary?: string; descr
   if (!input) return { primary: input };
   let value: unknown;
   try { value = JSON.parse(input); } catch { return { primary: input }; }
-  if (!value || typeof value !== "object" || Array.isArray(value)) return { primary: input };
+  if (value === null) return {};
+  if (typeof value !== "object" || Array.isArray(value)) return { primary: input };
   const fields = value as Record<string, unknown>;
   const description = typeof fields.description === "string" ? fields.description : undefined;
   for (const key of ["command", "cmd", "file_path", "path"]) {

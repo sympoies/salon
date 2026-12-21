@@ -7,7 +7,7 @@ test("namespaced model IDs survive normalization, projection, and display", () =
   for (const model of ["meta-llama/llama-3.1-8b-instruct", "hf.co/org/model", "org/local-model:8b", `org/${"m".repeat(124)}`]) {
     assert.deepEqual(normalizeSessionModelSettings({ model, reasoning_effort: "high" }), { model, reasoning_effort: "high" });
     assert.equal(projectPublicAgentSession({ id: "session", agent: "other-provider", model }).model, model);
-    assert.equal(sessionModelLabel({ model }), `${model} · unknown`);
+    assert.equal(sessionModelLabel({ model }), model);
   }
 });
 
