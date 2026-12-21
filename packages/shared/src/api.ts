@@ -423,7 +423,9 @@ export function normalizeSessionLaunchEnv(value: unknown): Readonly<Record<strin
   const entries = Object.entries(value);
   if (entries.length > 16) return undefined;
   for (const [key, item] of entries) {
-    if (key.length > 128 || !/^AGENT_RUNTIME_[A-Z0-9_]+$/.test(key)
+    const supportedKey = key === "AGENT_SESSION_AGY_MODEL" || key === "FORGE_IDENTITY_PRINCIPAL"
+      || /^AGENT_RUNTIME_[A-Z0-9_]+$/.test(key);
+    if (key.length > 128 || !supportedKey
       || /SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|API_KEY|PRIVATE_KEY/.test(key)
       || typeof item !== "string" || new TextEncoder().encode(item).length > 1024
       || /\p{Cc}/u.test(item)) return undefined;
