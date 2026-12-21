@@ -111,6 +111,7 @@ function daemon(machine: string, operatorToken: string, sessions: Array<Record<s
       // the lineage, work, and role it was given.
       const session = {
         id: body.id, agent: body.agent, cwd: body.cwd, title: body.title ?? null,
+        ...(body.agent === "agy" ? { model: "fixture-confirmed-model" } : {}),
         status: "running", session_incarnation: `inc-${String(body.id)}`, coordination_mode: "advisory", coordination_available: true,
         ...(state.echoLineage && body.lineage ? {
           lineage: { ...(body.lineage as object), parent_revision: 0 },
@@ -687,12 +688,28 @@ test("the child session may start on another machine the owner is permitted", as
   } finally { await f.cleanup(); }
 });
 
-for (const [name, launch_env] of [
+test("a coordinated create returns the daemon-confirmed model", async () => {
+  const f = await fixture();
+  try {
+    const result = await create(f.base, {
+      ...caller, machine: f.otherMachine, session: { agent: "agy", cwd: "/fixture" },
+    });
+    assert.equal(result.status, 201);
+    assert.equal(f.other.creates.length, 1);
+    assert.equal(result.body.data.session.model, "fixture-confirmed-model");
+  } finally { await f.cleanup(); }
+});
+
+for (const [name, launch_env, agent = "codex"] of [
   ["literal values", {
     AGENT_RUNTIME_SUPPRESS_MEMORY: "1",
     AGENT_RUNTIME_SUPPRESS_HEALTH: "",
     AGENT_RUNTIME_CUSTOM_SWITCH: "  a=b=$(literal)  ",
   }],
+  ["agy model and forge principal", {
+    AGENT_SESSION_AGY_MODEL: "fixture-model",
+    FORGE_IDENTITY_PRINCIPAL: "fixture-worker",
+  }, "agy"],
   ["empty map", {}],
   ["absent map", undefined],
 ] as const) {
@@ -702,7 +719,7 @@ for (const [name, launch_env] of [
       const result = await create(f.base, {
         ...caller, machine: f.otherMachine,
         session: {
-          agent: "codex", ...(launch_env !== undefined ? { launch_env } : {}),
+          agent, ...(launch_env !== undefined ? { launch_env } : {}),
           env: { PRIVATE_TOKEN: "fixture-only" }, environment: { PRIVATE_TOKEN: "fixture-only" },
           credentials: { token: "fixture-only" }, private_extra: "fixture-only",
         },
@@ -733,6 +750,7 @@ test("malformed or private launch_env is refused before creating a session", asy
   const f = await fixture();
   try {
     for (const launch_env of [null, [], "bad", { PRIVATE_TOKEN: "fixture-only" },
+      { AGENT_SESSION_AGY_MODEL_EXTRA: "fixture-model" }, { FORGE_IDENTITY_PRINCIPAL_EXTRA: "fixture-worker" },
       { AGENT_RUNTIME_API_KEY: "fixture-only" }, { AGENT_RUNTIME_SUPPRESS_MEMORY: 1 },
       { AGENT_RUNTIME_SUPPRESS_MEMORY: "bad\nvalue" },
       { AGENT_RUNTIME_SUPPRESS_MEMORY: "é".repeat(513) },
