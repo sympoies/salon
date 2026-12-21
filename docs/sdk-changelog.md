@@ -6,6 +6,16 @@ Changes in each Salon core SDK release, newest first.
 - To build or consume the packages, see [package consumption](package-consumption.md).
 - Entries are historical records. They describe each release as shipped.
 
+## SDK 0.1.166
+
+Session ownership recovery and session metadata display are more robust.
+
+- The owner list and the relay recover ownership across a clear followed by
+  consecutive resumes, so a session with a stale grant becomes visible again
+  (pull #1270).
+- Tool rows omit serialized null inputs, and model badges omit the reasoning
+  effort suffix when the model reports no effort (pull #1273).
+
 ## SDK 0.1.165
 
 Console can now start agy sessions through the relay.
