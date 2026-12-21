@@ -32,12 +32,14 @@ export function MailboxEventRow({ event, body, time, resolveSenderTitle }: { rea
   const preview = useMemo(() => mailboxPreview(body), [body]);
   const label = `Mailbox ${title ? `${title}, ` : ""}${id}, ${sender.machine}, ${event.category}, ${state}${preview ? `, ${preview}` : ""}`;
   const hoverRef = useRef<HTMLSpanElement>(null);
-  // Open the hover preview under the pointer: its left edge at the pointer, or its right edge when the row has no room on the right, clamped to the row.
+  // Open the hover preview under the pointer: its left edge at the pointer, or its right edge when the row has no room
+  // on the right; when the preview is wide enough that neither side fits, centered on the pointer and clamped inside the row.
   const placeHover = (pointer: PointerEvent<HTMLElement>) => {
     const hover = hoverRef.current;
     if (pointer.pointerType === "touch" || !hover) return;
     const row = pointer.currentTarget.getBoundingClientRect(), x = pointer.clientX - row.left, width = hover.offsetWidth;
-    pointer.currentTarget.style.setProperty("--hover-x", `${x + width <= row.width ? x : Math.max(0, x - width)}px`);
+    const left = x + width <= row.width ? x : x - width >= 0 ? x - width : Math.min(Math.max(0, x - width / 2), row.width - width);
+    pointer.currentTarget.style.setProperty("--hover-x", `${left}px`);
   };
   return <div className="session-notice mailbox-event">
     <details className="mailbox-event-disclosure" open={loadMailboxRowsExpanded()}>
