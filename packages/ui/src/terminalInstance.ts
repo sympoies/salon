@@ -858,6 +858,7 @@ export function createTerminalInstance(hostEl: HTMLDivElement, deps: TerminalIns
     transport = createTerminalTransportController({
       machine: deps.machine,
       id: deps.id,
+      shellWindow: deps.agent === "shell" ? window : undefined,
       attachTarget: deps.agent === "shell" ? shellAttachTarget : attachTarget,
       createWebSocket: (url, protocols) => new WebSocket(url, protocols ? [...protocols] : undefined),
       sendFallback: deps.agent === "shell"

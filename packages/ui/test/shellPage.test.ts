@@ -50,6 +50,14 @@ test("Shell page reads on entry, opens once, serializes reconnect and ends only 
     assertNoElement(container,"[data-shell-terminal]");
     assert.equal(button("Open Shell").disabled,false);
     await act(async () => click("Open Shell"));
+    const beforeOffline = calls.length;
+    Object.defineProperty(window.navigator, "onLine", { configurable: true, value: false });
+    await act(async () => { (globalThis as any).__shellPageStatus("closed"); });
+    assert.match(container.textContent!, /Shell is disconnected/);
+    await act(async () => click("Reconnect"));
+    assert.match(container.textContent!, /Offline\. Reconnect when the network returns/);
+    assert.equal(calls.length, beforeOffline, "neither close nor Reconnect starts a request offline");
+    Object.defineProperty(window.navigator, "onLine", { configurable: true, value: true });
     pending = deferred();
     await act(async () => click("Reconnect"));
     assert.equal(button("End Shell").disabled,true);
