@@ -306,6 +306,7 @@ export function continuityConversation(session: Record<string, unknown>, provide
   }
   const resume = object(session.provider_resume);
   if (!starts || !previous || previous.to_incarnation !== session.session_incarnation
+    || (resume && "provider" in resume && resume.provider !== provider)
     || (resume && "session_id" in resume && resume.session_id !== previous.to_conversation)) return null;
   return previous.to_conversation as string;
 }

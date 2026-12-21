@@ -304,7 +304,7 @@ test("clear then restart with continuity restores discovery and delivery", async
   } finally { await f.cleanup(); }
 });
 
-for (const reason of ["missing", "provider", "start", "broken", "time", "unsafe-time", "blank-id", "long-id", "control-id", "length", "end", "stopped", "malformed", "kind", "array-kind", "object-kind"] as const) {
+for (const reason of ["missing", "provider", "live-provider", "start", "broken", "time", "unsafe-time", "blank-id", "long-id", "control-id", "length", "end", "stopped", "malformed", "kind", "array-kind", "object-kind"] as const) {
   test(`continuity refuses ${reason} evidence without failing discovery`, async () => {
     const f = await fixture();
     try {
@@ -316,6 +316,7 @@ for (const reason of ["missing", "provider", "start", "broken", "time", "unsafe-
         { kind: "clear", from_incarnation: "dest-inc", to_incarnation: "cleared-inc", from_conversation: "destination-provider", to_conversation: "new-conversation", at_epoch: 1 },
         { kind: "restart", from_incarnation: "cleared-inc", to_incarnation: "restarted-inc", from_conversation: "new-conversation", to_conversation: "new-conversation", at_epoch: 2 },
       ];
+      if (reason === "live-provider") f.state.destinationResume.provider = "claude";
       if (reason === "start") links[0]!.from_conversation = "other";
       if (reason === "broken") links[1]!.from_incarnation = "other";
       if (reason === "time") links[1]!.at_epoch = 0;

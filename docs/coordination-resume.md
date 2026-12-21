@@ -155,7 +155,7 @@ An authenticated running-session snapshot may include `provider_continuity`:
 - Identifiers must be nonblank, control-free strings of at most 256 UTF-8 bytes.
 - Once an incarnation or conversation is replaced, it cannot return later in the chain.
 - A link must change at least one of these values.
-- The last endpoint must match the current incarnation and any reported provider conversation.
+- The last endpoint must match the current incarnation and any reported resume provider and conversation.
 - Only daemon-performed lifecycle operations on the same managed session supply this evidence.
 
 ### Automatic advance

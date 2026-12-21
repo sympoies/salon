@@ -423,15 +423,18 @@ test("a switched runtime after an untracked clear stays visible through proven c
 test("a second resume after a clear and incarnation-only advance stays visible to the owner",
   () => checkClearContinuity(true));
 
-async function checkClearContinuity(secondResume: boolean) {
+test("a second resume after a clear stays hidden when the live provider conflicts with the chain",
+  () => checkClearContinuity(true, "codex"));
+
+async function checkClearContinuity(secondResume: boolean, liveProvider = "claude") {
   // The clear changed the conversation without a new incarnation, so the
   // grant kept the pre-clear conversation; the in-place switch then started
   // a new incarnation on the cleared conversation.
   const session = {
-    id: "switched-after-clear", agent: "claude", status: "running",
+    id: "switched-after-clear", agent: liveProvider, status: "running",
     session_incarnation: "switched-new",
     runtime_started_at: "2026-09-22T00:00:00Z",
-    provider_resume: { provider: "claude", session_id: "cleared-conversation" },
+    provider_resume: { provider: liveProvider, session_id: "cleared-conversation" },
     provider_continuity: { schema_version: "agent-session.provider-continuity.v1", provider: "claude", links: [
       { kind: "clear", from_incarnation: "switched-old", to_incarnation: "switched-old", from_conversation: "first-conversation", to_conversation: "cleared-conversation", at_epoch: 1 },
       { kind: "resume", from_incarnation: "switched-old", to_incarnation: "switched-new", from_conversation: "cleared-conversation", to_conversation: "cleared-conversation", at_epoch: 2 },
@@ -467,6 +470,12 @@ async function checkClearContinuity(secondResume: boolean) {
 
     const body = await (await api("/api/sessions?machines=hub", "owner-token")).json() as any;
     const listed = body.data.sessions.find((entry: any) => entry.id === session.id);
+    if (liveProvider !== "claude") {
+      assert.equal(listed, undefined);
+      assert.equal(grant()?.incarnation, "switched-new");
+      assert.equal(grant()?.providerSessionId, "first-conversation");
+      return;
+    }
     assert.ok(listed);
     assert.equal(Object.hasOwn(listed, "provider_continuity"), false);
     assert.equal(grant()?.incarnation, session.session_incarnation);
