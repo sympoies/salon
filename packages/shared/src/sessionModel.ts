@@ -27,5 +27,6 @@ export function normalizeSessionModelSettings(value: unknown): Required<SessionM
 
 export function sessionModelLabel(value: SessionModelSettings): string {
   const settings = normalizeSessionModelSettings(value);
-  return `${settings.model ?? "unknown"} · ${settings.reasoning_effort ?? "unknown"}`;
+  const model = settings.model ?? "unknown";
+  return settings.reasoning_effort ? `${model} · ${settings.reasoning_effort}` : model;
 }

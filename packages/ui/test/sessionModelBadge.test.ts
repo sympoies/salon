@@ -18,18 +18,18 @@ function badgeText(html: string): string | null {
 const ssr = createUiSsrHarness();
 after(async () => ssr.close());
 
-test("session model badge shows each provider and independent unknown values", async () => {
+test("session model badge shows provider models and omits missing effort", async () => {
   const { SessionModelBadge } = await ssr.loadModule<{ SessionModelBadge: ComponentType<{ session: SessionModelSettings }> }>("/src/SessionModelBadge.tsx");
   for (const [agent, model, effort] of [["codex", "example-model", "medium"], ["claude", "opus", "medium"], ["other-provider", "local-model", null]] as const) {
     const session = makeSession({ agent, model, reasoning_effort: effort });
-    const label = `${model} · ${effort ?? "unknown"}`;
+    const label = effort ? `${model} · ${effort}` : model;
     assert.equal(badgeText(renderComponent(SessionModelBadge, { session })), label);
     const input = { session, machineReachable: true, focused: false, nowMs: Date.now() };
     const rows = buildSessionActivityDetails({ ...input, effective: selectSessionActivity(input) }).flatMap((group) => group.rows);
     assert.equal(rows.find((row) => row.label === "Model")?.value, model);
     assert.equal(rows.find((row) => row.label === "Reasoning effort")?.value, effort ?? "unknown");
   }
-  assert.equal(badgeText(renderComponent(SessionModelBadge, { session: {} })), "unknown · unknown");
+  assert.equal(badgeText(renderComponent(SessionModelBadge, { session: {} })), "unknown");
   assert.equal(sessionModelLabel({ model: null, reasoning_effort: "low" }), "unknown · low");
 });
 

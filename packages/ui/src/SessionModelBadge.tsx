@@ -52,7 +52,7 @@ export function SessionModelBadge({ session, interactive = true }: { readonly se
       onBlur={interactive ? close : undefined}
       onClick={interactive ? event => { event.stopPropagation(); if (timerRef.current !== null) clearTimeout(timerRef.current); timerRef.current = null; setOpen(true); } : undefined}>
       <span className="session-model-name">{settings.model ?? "unknown"}</span>
-      <span className="session-model-effort">{` · ${settings.reasoning_effort ?? "unknown"}`}</span>
+      {settings.reasoning_effort ? <span className="session-model-effort">{` · ${settings.reasoning_effort}`}</span> : null}
       {usage ? (
         <span data-context-usage="true" style={{ flex: "none", whiteSpace: "nowrap", ...(usage.stale ? { opacity: 0.55 } : {}) }}>
           <span data-context-sep="true">{" · "}</span>
