@@ -118,11 +118,13 @@ function database(factory: IDBFactory | undefined): Promise<IDBDatabase> {
 export function sharedOutboxNamespace(): string {
   return JSON.stringify([apiBase() || (typeof window === "undefined" ? "" : window.location.origin), getPrincipalStorageNamespace()]);
 }
-export function sharedOutboxTarget(session: Session): SharedOutboxTarget {
+type ReplySession = Pick<Session, "machine" | "id" | "agent" | "provider_resume" | "session_incarnation">;
+
+export function sharedOutboxTarget(session: ReplySession): SharedOutboxTarget {
   if (!session.session_incarnation) throw new Error("This session cannot confirm a safe reply target.");
   return { machine: session.machine, id: session.id, incarnation: session.session_incarnation };
 }
-export function usesSharedOutbox(session: Session): boolean {
+export function usesSharedOutbox(session: ReplySession): boolean {
   const provider = session.provider_resume?.provider ?? session.agent;
   return isOutboxProvider(provider) && Boolean(session.session_incarnation);
 }
@@ -399,12 +401,16 @@ export class SharedOutboxClient {
       attachments: Object.fromEntries(Object.entries(row.attachments ?? {}).filter(([key]) => key !== id)),
       attachmentNames: Object.fromEntries(Object.entries(row.attachmentNames ?? {}).filter(([, value]) => value.intentId !== id)) }));
   }
-  async enqueue(session: Session, text: string, attachments: readonly OutgoingAttachment[] = []): Promise<string> {
+  async enqueue(session: ReplySession, text: string, attachments: readonly OutgoingAttachment[] = []): Promise<string> {
     this.requireActive();
     text = text.replace(/\r\n?/g, "\n").replace(/\t/g, "    ");
     if (/[\u0000-\u0009\u000b-\u001f\u007f]/.test(text)) throw new Error("The reply contains unsupported control characters. Your draft has been kept.");
     if (new TextEncoder().encode(text).length > SHARED_OUTBOX_MAX_TEXT_BYTES) throw new Error("The reply exceeds the 16 KiB limit. Your draft has been kept.");
     if (!usesSharedOutbox(session) || !validOutboxText(text)) throw new Error("This reply cannot be queued. Keep the draft and check the target and text.");
+    if ((session.provider_resume?.provider ?? session.agent) === "agy") {
+      if (attachments.length) throw new Error("Remove attachments before sending this reply.");
+      if (text.trimStart().startsWith("!")) throw new Error("Antigravity cannot run shell commands in this conversation. Your draft was kept.");
+    }
     const target = sharedOutboxTarget(session), id = crypto.randomUUID();
     const paths = uploadedFilePaths(text, session.id);
     const attached = attachments.filter(file => paths.includes(file.path));
