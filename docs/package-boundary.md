@@ -579,17 +579,74 @@ Run the owner tool against the edge state database.
 
 ```bash
 agent-console-test-credential grant --db /path/to/state.sqlite --principal tester-reader --machine host --session SESSION_ID
+agent-console-test-credential grant --db /path/to/state.sqlite --principal tester-reader --machine host --session SESSION_ID --history
 agent-console-test-credential grants --db /path/to/state.sqlite --principal tester-reader
 agent-console-test-credential ungrant --db /path/to/state.sqlite --principal tester-reader --machine host --session SESSION_ID
 ```
 
 - `GET /api/sessions` adds only the granted machine and session, with its live incarnation.
 - The reader can use existing tester GET routes for that session, including glance and buffer.
-- The grant adds no history, write, control or terminal access.
+- The grant adds no write, control or terminal access. It adds no history access unless
+  the owner opts in with `--history`.
 - Ownership, send grants and service board completeness stay unchanged.
 - The tool refuses unowned and root-owned sessions. A change of owner invalidates access.
 - `ungrant` removes one grant. `revoke` removes all grants for that principal.
 - The tool audits changes. They take effect on the next request without a restart.
+
+#### History access
+
+`grant --history` also lets the reader follow the text of that session's current
+conversation. Each `grant` sets the whole scope, so a later `grant` without the flag
+turns history off. Grants made before this option existed have no history access. A
+`sender-` principal cannot have it. `grants` shows the setting, and the audit records
+`grant-history`.
+
+The reader can use three routes:
+
+| Route | What the reader gets |
+| --- | --- |
+| `GET /api/history/sessions?machine=…` | Only the granted conversation's entry, with `title: null`, `resumable: false` and no prompt previews. |
+| `GET /api/history/sessions/:machine/:id/messages` | The latest user and assistant text, at most 50 messages. |
+| `GET /api/resources/events` with `conversations` | The same text again whenever it changes. |
+
+List the conversation once before reading it. The list records the entry for the
+session's owner, never for the reader.
+
+Limits on what the reader can ask for:
+
+- `q` must equal the provider session ID of a granted session. Any other search gets a
+  400, because a search looks inside every conversation on the machine.
+- `limit` can only lower the number of messages. `cursor` and `direction=older` get a 400.
+- The edge reads back at most three daemon pages (300 rows). If all of them are tool
+  rows, the reader gets no messages.
+- Stars, resume, images and remote images stay refused.
+
+What the edge leaves out:
+
+- Tool calls and results, reasoning, goals, notices, mailbox events, compaction, runtime
+  commands and shell commands.
+- Image and file metadata, and the path of an upload in a prompt. A path without closing
+  quotes, such as the one in Claude's `[Image: source: …]`, takes the rest of its line
+  with it, because nothing shows where the file name ends. A path the assistant writes in
+  its own answer stays.
+- An assistant message without typed text parts. Its plain text can contain reasoning.
+  With an unsupported transcript version, the reader therefore sees prompts but no
+  replies.
+- Blocks a provider added to a user message, such as system reminders and environment
+  context. The edge drops a block when any of its lines opens with a tag or a known
+  heading. If no block is left, or the blocks cannot be separated, it drops the message.
+
+The last rule also hides a prompt that a person wrote with a line of HTML or XML. Markup
+inside pasted content is kept when the paste has matching boundaries.
+
+**System text is not removed completely.** The daemon does not say which text a person
+wrote, so the edge goes by tags and headings. Added text with no tag and no known heading
+stays visible. Treat the opt-in as sharing the whole conversation with the reader, and do
+not use it where added context must stay private.
+
+Access ends with `ungrant`, `revoke`, a new owner, or a newer session that continues the
+same conversation. A newer session needs its own grant. Requests are refused at once, and
+an open event stream closes within about three seconds without sending more text.
 
 ### Send-only principals
 

@@ -33,6 +33,12 @@ Replies to Antigravity sessions go through the shared outbox.
 - Typed replies, dictation and the first prompt after creation use the shared
   outbox for Antigravity. Attachments and a leading `!` are rejected before a
   reply is queued (pull #1286).
+- Breaking for consumers: `GUARDED_REPLY_PROVIDERS`, `GuardedReplyProvider` and
+  `isGuardedReplyProvider` are removed from `@agent-console/shared/api`.
+  `submitGuardedSessionPrompt` and the `require_idle` prompt field are removed
+  from `@agent-console/ui/api` (pull #1286).
+- `OUTBOX_PROVIDERS` and `OutboxProvider` in `@agent-console/shared/api` now
+  include `agy` (pull #1285).
 
 ## SDK 0.1.167
 

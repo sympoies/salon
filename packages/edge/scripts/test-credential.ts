@@ -11,7 +11,7 @@ const GRANT_ACTIONS = ["grant", "ungrant"];
 export function runTestCredential(args: string[]): void {
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
     db: { type: "string" }, principal: { type: "string" }, "out-file": { type: "string" },
-    machine: { type: "string" }, session: { type: "string" },
+    machine: { type: "string" }, session: { type: "string" }, history: { type: "boolean" },
   } });
   const [action] = positionals;
   const grantAction = GRANT_ACTIONS.includes(action ?? "");
@@ -21,6 +21,7 @@ export function runTestCredential(args: string[]): void {
     || (!["audit", "grants"].includes(action!) && !values.principal)
     || (grantAction !== Boolean(values.machine && values.session))
     || (!grantAction && (values.machine !== undefined || values.session !== undefined))
+    || (values.history !== undefined && (action !== "grant" || !values.principal!.startsWith("tester-")))
     || (action === "create" && (!values["out-file"] || !isAbsolute(values["out-file"])))
     || (action !== "create" && values["out-file"])) {
     throw new Error("invalid arguments");
@@ -47,10 +48,10 @@ export function runTestCredential(args: string[]): void {
     } else if (grantAction) {
       const target = { principal: values.principal!, machine: values.machine!, session: values.session! };
       const result = action === "grant"
-        ? { owner: withAccess(values.db, access => access.addManagedGrant(target.principal, target.machine, target.session)) }
+        ? { owner: withAccess(values.db, access => access.addManagedGrant(target.principal, target.machine, target.session, values.history)) }
         : { removed: withAccess(values.db, access => access.removeManagedGrant(target.principal, target.machine, target.session)) };
-      if (action === "grant" || result.removed) store.recordGrantChange(target.principal, action as "grant" | "ungrant");
-      console.log(JSON.stringify({ ok: true, action, ...target, ...result }));
+      if (action === "grant" || result.removed) store.recordGrantChange(target.principal, values.history ? "grant-history" : action as "grant" | "ungrant");
+      console.log(JSON.stringify({ ok: true, action, ...target, ...(values.history ? { history: true } : {}), ...result }));
     } else {
       console.log(JSON.stringify({ ok: true, audit: store.audit(values.principal) }));
     }

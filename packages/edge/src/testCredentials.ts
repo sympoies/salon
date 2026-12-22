@@ -73,7 +73,7 @@ export class TestCredentialStore {
   signIn(id: string): void { this.#audit(id, "sign-in"); }
 
   /** Records an owner-local session grant change; the grant itself lives in the access store. */
-  recordGrantChange(id: string, action: "grant" | "ungrant"): void {
+  recordGrantChange(id: string, action: "grant" | "grant-history" | "ungrant"): void {
     if (!validManagedId(id)) throw new Error("invalid managed principal");
     this.#audit(id, action);
   }
@@ -106,7 +106,7 @@ export class TestCredentialStore {
       WHERE (? IS NULL OR principal_id=?) ORDER BY id`).all(id ?? null, id ?? null) as ReturnType<TestCredentialStore["audit"]>;
   }
 
-  #audit(id: string, action: "create" | "revoke" | "sign-in" | "grant" | "ungrant"): void {
+  #audit(id: string, action: "create" | "revoke" | "sign-in" | "grant" | "grant-history" | "ungrant"): void {
     this.#db.prepare("INSERT INTO test_credential_audit(principal_id, action, occurred_at, actor) VALUES (?, ?, ?, ?)")
       .run(id, action, new Date().toISOString(), action === "sign-in" ? `principal:${id}` : `owner-local:${process.getuid?.() ?? "unknown"}`);
   }

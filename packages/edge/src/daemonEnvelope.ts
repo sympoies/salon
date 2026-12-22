@@ -179,17 +179,122 @@ function projectHistoryMessage(value: unknown, resolveIntent?: (binding: PromptR
   return projected;
 }
 
+/** The entry a history read grant shows: what a client needs to find the conversation, without its content. */
+function projectHistoryTextSession(session: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  const { id, provider, provider_session_id, agent_profile, cwd, created_at, updated_at } = session;
+  return { id, provider, provider_session_id, ...(agent_profile ? { agent_profile } : {}), cwd, created_at, updated_at,
+    title: null, resumable: false };
+}
+
+// The composer sends an upload as its single-quoted host path (ui/src/attachmentPaths.ts). The match
+// starts at the path itself, so another quote in the prompt cannot hide it. Its size limits bound the work.
+// A quote right before a letter or digit is an apostrophe in the name, not the end of the path.
+const quotedUpload = (quote: string, char: string) => {
+  const name = `${char}{1,255}`;
+  return `${quote}/(?:${name}/){0,64}?sessions/${name}/attachments/${name}${quote}(?![\\p{L}\\p{N}])`;
+};
+const QUOTED_UPLOAD = new RegExp(`${quotedUpload("'", "(?:[^'/\\0]|'\\\\'')")}|${quotedUpload('"', '[^"/\\0]')}`, "gu");
+const UPLOAD_DIRECTORY = /\/sessions\/[^/\n]+\/attachments\//;
+
+/**
+ * `text` without upload paths. Nothing shows where a path without closing quotes ends, such as the one
+ * in Claude's `[Image: source: …]`, so its line is cut at the first slash.
+ */
+function withoutUploadPaths(text: string): string {
+  return text.replace(QUOTED_UPLOAD, "").split("\n").map(line => UPLOAD_DIRECTORY.test(line)
+    ? line.slice(0, line.indexOf("/")).replace(/\[Image: source: $/, "") : line).join("\n");
+}
+
+// Providers add context to a user message below a tag or a fixed heading, in its own block or joined to
+// the prompt. Any line with such an opening marks the text as added, although a person may have typed it.
+const ADDED_OPENING = /^[ \t]*(?:<[A-Za-z][\w-]*(?=[\s/>])|<!-- agent-notice:|# AGENTS\.md instructions |\[Request interrupted by user)/m;
+// These tags count even inside a paste.
+const KNOWN_ADDED_TAG = /^[ \t]*<(?:system-reminder|task-notification|cross-session-message|agent-message|bash-|local-command-|command-|environment_context|user_instructions|INSTRUCTIONS|turn_aborted|subagent_notification|user_shell_command)/m;
+
+/** `text` without its pastes. A paste whose closing tag does not match stays, so its tag counts as added. */
+function outsidePastes(text: string): string {
+  let outside = "";
+  let from = 0;
+  for (const open of text.matchAll(/<pasted_content id="([^"]*)">/g)) {
+    if (open.index < from) continue;
+    const close = `</pasted_content id="${open[1]}">`;
+    const end = text.indexOf(close, open.index);
+    if (end < 0) continue;
+    outside += text.slice(from, open.index);
+    from = end + close.length;
+  }
+  return outside + text.slice(from);
+}
+
+/** The text of an untouched typed part; a part with any `presentation`, such as reasoning, is left out. */
+function plainTextParts(value: unknown): string[] {
+  return (Array.isArray(value) ? value.slice(0, 256) : []).flatMap((part: unknown) => {
+    const item = part && typeof part === "object" ? part as Record<string, unknown> : {};
+    return item.kind === "text" && typeof item.text === "string" && item.text && (item.presentation === undefined || item.presentation === null)
+      ? [item.text] : [];
+  });
+}
+
+/** What the user typed, without the blocks that hold added text. Undefined when nothing else is left. */
+function typedUserText(text: string, parts: readonly string[]): string | undefined {
+  const added = (value: string) => ADDED_OPENING.test(outsidePastes(value)) || KNOWN_ADDED_TAG.test(value);
+  const compact = (value: string) => value.replace(/\s+/g, "");
+  // Parts can be absent or cut off, and a slash command's part keeps markup that its text does not have.
+  if (compact(parts.join("")) !== compact(text)) return added(text) ? undefined : text;
+  const typed = parts.filter(part => !added(part));
+  return typed.length === parts.length ? text : typed.length ? typed.join("\n") : undefined;
+}
+
+/**
+ * The only row a history read grant shows: what the user typed or the assistant answered. Reasoning is
+ * joined into an assistant row's `text`, so its text comes from the typed parts alone and a row
+ * without them is left out.
+ */
+function projectHistoryTextMessage(value: unknown): Record<string, unknown> | null {
+  const row = projectHistoryMessage(value);
+  if (!row) return null;
+  const raw = value as Record<string, unknown>;
+  if (raw.role !== row.role || (raw.row_class !== undefined && raw.row_class !== null)) return null;
+  let text: string;
+  if (row.role === "user") {
+    const own = typedUserText(row.text as string, plainTextParts(raw.parts));
+    if (own === undefined || parseSessionNotice(own)) return null;
+    text = own;
+    const typed = withoutUploadPaths(text);
+    if (typed !== text) text = typed.trim();
+  } else if (row.role === "assistant") {
+    text = plainTextParts(raw.parts).join("\n");
+    if (text.length > 64 * 1024) return null;
+  } else return null;
+  if (!text.trim()) return null;
+  return { id: row.id, role: row.role, text, ...(row.timestamp ? { timestamp: row.timestamp } : {}) };
+}
+
+/** A daemon page reduced to `projectHistoryTextMessage` rows; its cursors stay inside the edge. */
+export function projectHistoryTextDaemonData(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  if (!Array.isArray(raw.messages)) return null;
+  const olderCursor = boundedHistoryString(raw.older_cursor, 256);
+  return { messages: raw.messages.flatMap(message => projectHistoryTextMessage(message) ?? []),
+    ...(olderCursor ? { older_cursor: olderCursor } : {}) };
+}
+
+/** `include` answers "text" for an entry only a history read grant opens. */
 export function projectHistorySessionsDaemonData(
   value: unknown,
-  include: (session: Readonly<Record<string, unknown>>) => boolean = () => true,
+  include: (session: Readonly<Record<string, unknown>>) => boolean | "text" = () => true,
   annotate?: (session: Readonly<Record<string, unknown>>) => Readonly<Record<string, unknown>> | undefined,
+  textReader = false,
 ): Record<string, unknown> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;
   if (!Array.isArray(raw.sessions)) return null;
   const sessions = raw.sessions.slice(0, 100).flatMap((session) => {
     const projected = projectHistorySession(session);
-    if (!projected || !include(projected)) return [];
+    const access = projected && include(projected);
+    if (!projected || !access) return [];
+    if (access === "text") return [projectHistoryTextSession(projected)];
     const extra = annotate?.(projected);
     return [extra ? { ...projected, ...extra } : projected];
   });
@@ -200,8 +305,8 @@ export function projectHistorySessionsDaemonData(
     const capabilities = raw.capabilities as Record<string, unknown>;
     const projectedCapabilities: Record<string, boolean> = {
       ...(capabilities.latest_message_paging === true ? { latest_message_paging: true } : {}),
-      ...(capabilities.star === true ? { star: true } : {}),
-      ...(capabilities.resume === true ? { resume: true } : {}),
+      ...(capabilities.star === true && !textReader ? { star: true } : {}),
+      ...(capabilities.resume === true && !textReader ? { resume: true } : {}),
     };
     if (Object.keys(projectedCapabilities).length > 0) projected.capabilities = projectedCapabilities;
   }
@@ -268,13 +373,14 @@ function forwardProjectedHistoryDaemon(
 export function forwardHistorySessionsDaemon(
   res: ServerResponse,
   r: DaemonResult,
-  include?: (session: Readonly<Record<string, unknown>>) => boolean,
+  include?: (session: Readonly<Record<string, unknown>>) => boolean | "text",
   annotate?: (session: Readonly<Record<string, unknown>>) => Readonly<Record<string, unknown>> | undefined,
+  textReader = false,
 ): void {
   forwardProjectedHistoryDaemon(
     res,
     r,
-    (value) => projectHistorySessionsDaemonData(value, include, annotate),
+    (value) => projectHistorySessionsDaemonData(value, include, annotate, textReader),
     "session history",
   );
 }
