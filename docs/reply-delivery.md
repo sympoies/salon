@@ -15,7 +15,10 @@ The unshipped steering proposal lives in [Reply steering](design/reply-steering.
 
 - The [composer](../packages/ui/src/ConversationComposer.tsx) sends supported-provider replies
   through `SharedOutboxClient.enqueue`.
-- Voice submissions use the same path.
+- Voice replies sent from the composer use the same path.
+- For Antigravity (`agy`), standalone dictation and the first prompt after creation also use the journal.
+  Saving a prompt transfers it to the journal. Delivery still needs confirmation.
+- Antigravity accepts text only. Attachments and replies starting with `!` are refused.
 - Desktop Enter submits.
 - Shift+Enter inserts a newline.
 - On a phone, Enter inserts a newline.
@@ -77,9 +80,11 @@ The [dispatcher](../packages/edge/src/sharedOutbox.ts) runs on the edge.
 - It records the exact payload and a fresh request ID durably before provider I/O.
 - Edit or cancel and the claim compete in one transaction; the winner decides.
 - A claimed row is never posted again, even if the process dies before the POST.
-- It sends the head reply at once, whether or not a turn is running (#906).
-- It submits through `prompt/v2` with `require_idle: false`.
-- There is no idle boundary.
+- For Claude and Codex it submits through `prompt/v2` with `require_idle: false`, even mid-turn.
+- For Antigravity it waits for `idle` or `waiting` and sends with `require_idle: true`.
+  Neither mode needs an idle boundary token.
+- If Antigravity becomes busy before delivery, a definite `busy` or `send-session-not-idle` refusal
+  puts the reply back in the queue for another attempt after a delay.
 - The daemon owns input admission and real-composer protection.
 - The provider queues or takes typed input itself.
 - One claim is in flight per target.
@@ -107,7 +112,9 @@ Busy terminal draft or blocked agent:
 
 ## Stale limits
 
-- An unclaimed reply is sent only within 5 minutes of admission or of the last explicit Retry.
+- The normal deadline is 5 minutes after admission or the last explicit Retry.
+- For Antigravity each observation of `starting` or `working` refreshes that window for the session.
+  A long turn can finish without losing queued replies. The edge forgets these observations on restart.
 - A reply that met a permission prompt within those 5 minutes may wait up to 15 minutes.
 - The 15-minute allowance lives only in the edge process memory.
 - An edge restart forgets it.
@@ -118,6 +125,9 @@ Busy terminal draft or blocked agent:
 
 ## Unconfirmed delivery
 
+- **Delivery unconfirmed** means the text may already have arrived.
+  This includes Antigravity's `send-native-unconfirmed` diagnostic.
+- The edge checks the original receipt and never resends the reply automatically under any key.
 - An unconfirmed attempt first pauses later items in the queue.
 - After 2 minutes, a dispatch check releases that pause.
 - The release does not retry or resolve the original attempt.

@@ -1584,10 +1584,10 @@ export async function sendSessionInput(
   return response.status >= 500 ? { ...coded, outcomeUnknown: true } : coded;
 }
 
-export type SubmitSessionPromptBody = { readonly text: string } & (
-  | { readonly expected_session_incarnation?: undefined; readonly require_idle?: never }
-  | { readonly expected_session_incarnation: string; readonly require_idle?: boolean }
-);
+export interface SubmitSessionPromptBody {
+  readonly text: string;
+  readonly expected_session_incarnation?: string;
+}
 
 export interface SubmitSessionPromptResult extends SendSessionInputResult {
   /** Delivered behind the session's running turn; it runs when that turn ends. */
@@ -1611,14 +1611,13 @@ async function submitSessionPromptRequest(
   const result = resultOf(response);
   const code = (response.body as { error?: { code?: unknown } } | undefined)?.error?.code;
   if (response.status === 409 && expectedSessionIncarnation !== undefined
-    && body.require_idle !== true && code === "structured-prompt-unavailable") {
+    && code === "structured-prompt-unavailable") {
     return { ok: false, code: "structured-prompt-unavailable", error: STRUCTURED_PROMPT_UNAVAILABLE_MESSAGE };
   }
   if (response.status < 200 || response.status >= 300) {
-    const refusal = body.require_idle === true && typeof code === "string" ? { ...result, code } : result;
     return response.status >= 500 && response.status !== 501
-      ? { ...refusal, outcomeUnknown: true }
-      : refusal;
+      ? { ...result, outcomeUnknown: true }
+      : result;
   }
   if (!result.ok && !response.malformed) {
     return result;
@@ -1653,21 +1652,6 @@ export async function submitSessionPrompt(
     notePromptDelivery(machine, id, body.expected_session_incarnation, {ok: false, outcomeUnknown: true});
     throw error;
   }
-}
-
-/** Guarded replies always carry the runtime fence and require idle at the daemon. */
-export function submitGuardedSessionPrompt(
-  machine: string, id: string, body: SubmitSessionPromptBody, signal?: AbortSignal,
-): Promise<SubmitSessionPromptResult> {
-  const incarnation = body.expected_session_incarnation;
-  if (!incarnation?.trim()) {
-    return Promise.resolve({ ok: false, error: "This session cannot confirm a safe reply target." });
-  }
-  return submitSessionPrompt(machine, id, {
-    text: body.text,
-    expected_session_incarnation: incarnation,
-    require_idle: true,
-  }, signal);
 }
 
 export async function lookupSessionPromptReceipt(machine: string, id: string, requestId: string, incarnation: string): Promise<ApiResult & {readonly receipt?: PromptReceipt; readonly notFound?: boolean}> {

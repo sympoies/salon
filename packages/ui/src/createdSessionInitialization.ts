@@ -41,7 +41,7 @@ export type CreatedPromptSubmitResult =
         | "startup-failed"
         | "startup-unknown";
     }
-  | { readonly status: "submitted"; readonly session: CreatedSessionTarget }
+  | { readonly status: "submitted" | "journaled"; readonly session: CreatedSessionTarget }
   | { readonly status: "unknown"; readonly session: CreatedSessionTarget; readonly error: string }
   | {
       readonly status: "failed";
@@ -64,7 +64,7 @@ export function recoverableCreatedPrompt(
   prompt: string | null,
   result: CreatedSessionInitializationResult,
 ): string | null {
-  if (!prompt?.trim() || result.prompt.status === "submitted") {
+  if (!prompt?.trim() || result.prompt.status === "submitted" || result.prompt.status === "journaled") {
     return null;
   }
   return prompt;
@@ -89,15 +89,15 @@ export interface InitializeCreatedSessionInput {
   readonly defaultAutoResume: DefaultAutoResumeInitialization;
   /** @deprecated Optional compatibility seam; terminal writes cannot acknowledge provider submission. */
   readonly sendSessionInput?: (machine: string, id: string, body: SendSessionInputBody) => Promise<SendSessionInputResult>;
-  /** Versioned provider-control mutation; old daemons reject this route. */
+  /** A local journal commit transfers ownership without confirming delivery. */
   readonly submitSessionPrompt?: (
     machine: string,
     id: string,
     body: {
       readonly text: string;
-      readonly expected_session_incarnation?: string;
+      readonly expected_session_incarnation: string;
     },
-  ) => Promise<SendSessionInputResult>;
+  ) => Promise<SendSessionInputResult & { readonly journaled?: true }>;
 }
 
 export function defaultAutoResumeForCreate(
@@ -167,7 +167,7 @@ async function submitCreatedPrompt(
       error: "Initial prompt submission requires an authoritative runtime incarnation; copy and submit this retained prompt manually.",
     };
   }
-  let result: SendSessionInputResult;
+  let result: SendSessionInputResult & { readonly journaled?: true };
   try {
     result = submitSessionPrompt
       ? await submitSessionPrompt(target.machine, target.id, {
@@ -199,7 +199,7 @@ async function submitCreatedPrompt(
       ...(result.code ? { code: result.code } : {}),
     };
   }
-  return { status: "submitted", session: target };
+  return { status: result.journaled ? "journaled" : "submitted", session: target };
 }
 
 export async function initializeCreatedSession({

@@ -18,6 +18,14 @@ const fixture = `
   import { makeSessionSlotProps } from "/test/support/fixtures.ts";
   import { listSessions } from "/src/api.ts";
 
+  import { setPrincipalStorageNamespace } from "/src/storage.ts";
+  setPrincipalStorageNamespace("owner");
+  const items = [];
+  const put = IDBObjectStore.prototype.put;
+  IDBObjectStore.prototype.put = function(value, ...args) {
+    if (window.failStorage && value.admissions?.length) return this.transaction.abort();
+    return put.call(this, value, ...args);
+  };
   const now = new Date().toISOString();
   const history = {
     id: "agy-history", provider: "agy", provider_session_id: "conversation-1",
@@ -59,15 +67,18 @@ const fixture = `
         { id: "wake-1", role: "notice", text: "<!-- agent-notice:v1 kind=mailbox.wake source=fixture -->\\n\\nMailbox: check the inbox." },
       ] },
     });
-    if (init?.method === "POST") window.fixtureRequests.push({ path, body: JSON.parse(init.body) });
-    if (path === "/api/sessions/fixture/sample/prompt/v2") {
-      if (window.replyFailure === "lost") throw new TypeError("Connection lost");
-      if (window.replyFailure === "server") return json({ ok: false }, 500);
-      if (window.replyFailure === "unacknowledged") return json({ ok: true, data: {} });
-      if (window.refuseReply) return json({
-        ok: false, error: { code: "session-incarnation-conflict", message: "The session changed. Refresh before sending a reply." },
-      }, 409);
-      return json({ ok: true, data: { submitted: true, session_incarnation: "runtime-1" } });
+    if (init?.method === "POST" || init?.method === "PUT") {
+      window.fixtureRequests.push({ path, body: JSON.parse(init.body) });
+    }
+    if (path.endsWith("/outbox-blockers")) return json({ ok: true, data: { blockers: [], retirements: [] } });
+    if (path.endsWith("/outbox")) return json({ ok: true, data: { items, revision: items.length, compose_holds: [] } });
+    if (path.includes("/outbox/") && init?.method === "PUT") {
+      const body = JSON.parse(init.body);
+      const item = { id: path.split("/").at(-1), text: body.text, session_incarnation: body.expected_session_incarnation,
+        state: "queued", revision: 1, created_at: Date.now(), updated_at: Date.now(),
+        receipt: null, request_id: null, edit_hold: null, error_code: null };
+      items.push(item);
+      return json({ ok: true, data: { item } }, 201);
     }
     return json({ ok: false }, 404);
   };
@@ -176,51 +187,29 @@ test("agy conversation and the advertised read-only pane use the normal session 
   assert.equal(await page.evaluate('document.querySelector(\'[aria-label="Reply to session"]\').value'), "! echo hello");
   assert.deepEqual(await page.evaluate("window.fixtureRequests"), [], "a shell reply must not start an ACP turn");
 
-  await page.evaluate("window.refuseReply = true");
+  await page.evaluate("window.failStorage = true");
   await writeReply("A follow-up");
   await page.pressEnter();
   await wait('document.querySelector(".conversation-composer [role=alert]")');
-  assert.match(await textOf(".conversation-composer [role=alert]"), /session changed/i);
+  assert.match(await textOf(".conversation-composer [role=alert]"), /could not save/i);
   assert.equal(await page.evaluate('document.querySelector(\'[aria-label="Reply to session"]\').value'), "A follow-up");
-  const guardedRequest = {
-    path: "/api/sessions/fixture/sample/prompt/v2",
-    body: { text: "A follow-up", expected_session_incarnation: "runtime-1", require_idle: true },
-  };
-  assert.deepEqual(await page.evaluate("window.fixtureRequests"), [guardedRequest]);
+  assert.deepEqual(await page.evaluate("window.fixtureRequests"), []);
 
-  await page.evaluate("window.refuseReply = false");
-  await page.pressEnter();
-  await wait('document.querySelector(\'[aria-label="Reply to session"]\').value === ""');
-  assert.deepEqual(await page.evaluate("window.fixtureRequests"), [guardedRequest, guardedRequest]);
+  await page.evaluate(`window.failStorage = false; document.querySelector('[aria-label="Send reply"]').click()`);
+  await wait('document.querySelector(\'[aria-label="Reply to session"]\').value === "" && window.fixtureRequests.length');
+  const expectedRequests = await page.evaluate<{ path: string; body: unknown }[]>("window.fixtureRequests");
+  assert.equal(expectedRequests.length, 1);
+  assert.match(expectedRequests[0]!.path, /^\/api\/sessions\/fixture\/sample\/outbox\/[a-z0-9-]+$/);
+  assert.deepEqual(expectedRequests[0]!.body, { text: "A follow-up", expected_session_incarnation: "runtime-1" });
 
   await writeReply("Draft for the original incarnation");
   await page.evaluate('window.showConversation("runtime-2")');
   await wait('document.querySelector(".conversation-hint")?.textContent.includes("This session restarted")');
   assert.equal(await page.evaluate('document.querySelector(\'[aria-label="Send reply"]\').disabled'), true);
   await page.pressEnter();
-  assert.deepEqual(await page.evaluate("window.fixtureRequests"), [guardedRequest, guardedRequest]);
+  assert.deepEqual(await page.evaluate("window.fixtureRequests"), expectedRequests);
   await page.evaluate('[...document.querySelectorAll("button")].find(button => button.textContent === "Discard draft").click()');
   await wait('document.querySelector(\'[aria-label="Reply to session"]\').value === ""');
-
-  const expectedRequests = [guardedRequest, guardedRequest];
-  for (const failure of ["lost", "server", "unacknowledged"]) {
-    const reply = `Reply with a ${failure} response`;
-    await page.evaluate(`window.replyFailure = ${JSON.stringify(failure)}`);
-    await writeReply(reply);
-    await page.pressEnter();
-    await wait('document.querySelector(".conversation-composer [role=alert]")?.textContent.includes("may have been sent")');
-    assert.equal(await page.evaluate('document.querySelector(\'[aria-label="Reply to session"]\').value'), reply);
-    assert.equal(await page.evaluate('document.querySelector(\'[aria-label="Send reply"]\').disabled'), true);
-    expectedRequests.push({
-      path: guardedRequest.path,
-      body: { text: reply, expected_session_incarnation: "runtime-2", require_idle: true },
-    });
-    await page.evaluate('window.replyFailure = null; window.showConversation("runtime-2")');
-    await page.pressEnter();
-    assert.deepEqual(await page.evaluate("window.fixtureRequests"), expectedRequests);
-    await page.evaluate('[...document.querySelectorAll("button")].find(button => button.textContent === "I checked the session").click()');
-    await wait('!document.querySelector(\'[aria-label="Send reply"]\').disabled');
-  }
 
   await page.setViewport(390, 800, 1, true);
   await page.evaluate('window.showTerminal("read")');

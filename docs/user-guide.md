@@ -155,16 +155,20 @@ A refused reply stays visible with its available recovery actions.
 
 ### How the queue sends
 
-- The server sends queued replies in order while the session is running, even mid-turn.
-- It holds them while the session waits at a permission prompt.
-- A reply that waits more than 5 minutes is refused and waits for your **Retry**.
+- Claude and Codex receive queued replies in order, even mid-turn.
+- Antigravity queues text replies until the session is ready for input.
+  This includes dictation and the first prompt when you create a session.
+  You cannot attach files or start a reply with `!`.
+- The server holds replies while the session waits at a permission prompt.
+- Replies normally expire after 5 minutes and wait for your **Retry**.
+  Each time the server sees Antigravity starting or working, it refreshes the 5-minute window.
   A reply held at a permission prompt gets 15 minutes.
 
 ### Delivery unconfirmed
 
 **Delivery unconfirmed** means a reply may already have arrived:
 
-- Salon does not send that attempt again.
+- Check the conversation before sending the same text again. Salon never retries an unconfirmed reply automatically.
 - Later replies wait up to 2 minutes. Then the server continues the queue
   without resending the attempt.
 - When the transcript shows the reply, Salon marks it delivered and the notice disappears.

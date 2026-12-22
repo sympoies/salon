@@ -682,14 +682,6 @@ test("agy is a recognized provider that reports usage without account-provider c
   assert.equal(normalizeAgentLaunchProfiles([{ id: "agy", label: "Agy", agent: "agy" }])[0]?.agent, "agy");
 });
 
-test("guarded replies are available only for Agy", async () => {
-  const { isGuardedReplyProvider } = await import("../src/api.ts");
-  assert.equal(isGuardedReplyProvider("agy"), true);
-  for (const provider of ["codex", "claude", "unknown-provider", undefined]) {
-    assert.equal(isGuardedReplyProvider(provider), false);
-  }
-});
-
 test("public session records preserve the announced read-only terminal mode", () => {
   const session = { agent: "agy", terminal: "attachable", terminal_input: "read_only" };
   assert.deepEqual(projectPublicAgentSession(session), session);

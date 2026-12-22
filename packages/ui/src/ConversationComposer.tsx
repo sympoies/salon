@@ -1,11 +1,11 @@
-import { isGuardedReplyProvider, isOutboxProvider } from "@agent-console/shared/api";
+import { isOutboxProvider } from "@agent-console/shared/api";
 import { CONVERSATION_IMAGE_TYPES } from "@agent-console/shared/conversation-images";
 import { extractUploadedFiles, type OutgoingAttachment } from "./attachmentPaths.ts";
 import { sharedOutboxClient, useSharedOutbox, usesSharedOutbox } from "./sharedOutboxClient.ts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ClipboardEvent, DragEvent } from "react";
 import { conversationOutbox, useConversationOutbox } from "./conversationOutbox.ts";
-import { uploadAttachment, fetchSavedDrafts, fetchSavedDraftText, discardSavedDraft, submitGuardedSessionPrompt } from "./api.ts";
+import { uploadAttachment, fetchSavedDrafts, fetchSavedDraftText, discardSavedDraft } from "./api.ts";
 import type { SavedDraft } from "@agent-console/shared";
 import { ConversationAttachIcon, ConversationCommandsIcon, ConversationMicIcon, ConversationSendIcon } from "./icons.tsx";
 import { shellQuotePathForTerminal } from "./shellQuote.ts";
@@ -29,20 +29,17 @@ import type { HistoryMessage, Session } from "./types.ts";
 // A working session queues replies; the message list shows Working (#942).
 const BUSY_REPLY_HINT = "busy";
 
-const UNKNOWN_REPLY_OUTCOME = "The reply may have been sent. A busy session shows it as a queued message; check the session before trying again.";
-
 export interface ConversationReplyDraft {
   readonly text: string;
   readonly attachments?: readonly OutgoingAttachment[];
   readonly incarnation: string | undefined;
   readonly error: string;
-  readonly outcomeUnknown: boolean;
   readonly sending?: boolean;
 }
 export type ConversationReplyDrafts = Map<string, ConversationReplyDraft>;
 export interface ConversationRecovery { onRecover(): void; readonly pending: boolean }
 
-// Each dashboard owns its draft map. Subscribers share pending/unknown state
+// Each dashboard owns its draft map. Subscribers share pending state
 // synchronously, including when a tile and the full pane coexist or remount.
 const draftListeners = new WeakMap<ConversationReplyDrafts, Map<string, Set<() => void>>>();
 
@@ -66,7 +63,7 @@ function blockSeparator(text: string): string {
 function publishDraft(drafts: ConversationReplyDrafts, key: string, draft: ConversationReplyDraft) {
   const previous = drafts.get(key);
   const becameEmpty = Boolean(previous?.text || previous?.attachments?.length) && !draft.text && !draft.attachments?.length;
-  if (!draft.text && !draft.attachments?.length && !draft.error && !draft.outcomeUnknown && !draft.sending) drafts.delete(key);
+  if (!draft.text && !draft.attachments?.length && !draft.error && !draft.sending) drafts.delete(key);
   else drafts.set(key, draft);
   for (const listener of draftListeners.get(drafts)?.get(key) ?? []) listener();
   if (becameEmpty) conversationOutbox().wake();
@@ -78,7 +75,7 @@ export function appendToReplyDraft(drafts: ConversationReplyDrafts, session: Ses
   const before = drafts.get(key);
   const occupied = Boolean(before?.text || before?.attachments?.length);
   publishDraft(drafts, key, { ...before, text: (before?.text ?? "") + blockSeparator(before?.text ?? "") + text,
-    incarnation: occupied ? before!.incarnation : session.session_incarnation, error: "", outcomeUnknown: before?.outcomeUnknown ?? false });
+    incarnation: occupied ? before!.incarnation : session.session_incarnation, error: "" });
 }
 
 /**
@@ -143,18 +140,15 @@ function EditableConversationComposer({ session, machineReachable, replyDrafts, 
   const localDrafts = useRef<ConversationReplyDrafts>(new Map()).current;
   const drafts = replyDrafts ?? localDrafts;
   const emptyDraft = useMemo<ConversationReplyDraft>(() => ({
-    text: "", incarnation: session.session_incarnation, error: "", outcomeUnknown: false,
+    text: "", incarnation: session.session_incarnation, error: "",
   }), [session.session_incarnation]);
   const subscribe = useCallback((listener: () => void) => subscribeDraft(drafts, key, listener), [drafts, key]);
   const readDraft = useCallback(() => drafts.get(key) ?? emptyDraft, [drafts, key, emptyDraft]);
   const reply = useSyncExternalStore(subscribe, readDraft, readDraft);
-  const { text: draft, incarnation: draftIncarnation, error, outcomeUnknown } = reply;
+  const { text: draft, incarnation: draftIncarnation, error } = reply;
   const sending = reply.sending ?? false;
   const provider = session.provider_resume?.provider ?? session.agent;
-  const guardedReply = isGuardedReplyProvider(session.agent);
-  const unknownReplyOutcome = guardedReply
-    ? "The reply may have been sent. Check the conversation before trying again."
-    : UNKNOWN_REPLY_OUTCOME;
+  const agy = provider === "agy";
   const outbox = useConversationOutbox();
   const shared = useSharedOutbox(session);
   const sharedReply = usesSharedOutbox(session);
@@ -239,7 +233,7 @@ function EditableConversationComposer({ session, machineReachable, replyDrafts, 
     }
     const linked = extractUploadedFiles(savedText, session.id);
     const text = linked.text;
-    updateReply({ text, attachments: linked.files.map(({ path }) => ({ path })), incarnation: session.session_incarnation, error: readDraft().outcomeUnknown ? unknownReplyOutcome : "" });
+    updateReply({ text, attachments: linked.files.map(({ path }) => ({ path })), incarnation: session.session_incarnation, error: "" });
     savedRequest.current++; setSavedOpen(false); setSavedText(null);
   };
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -275,9 +269,9 @@ function EditableConversationComposer({ session, machineReachable, replyDrafts, 
   const restarted = Boolean(draft || reply.attachments?.length) && draftIncarnation !== session.session_incarnation;
   const hint = restarted ? "This session restarted. Discard this draft before replying to the new session."
     : !machineReachable || session.status !== "running" ? "This session is unavailable. Return to the terminal to check it."
-    : !session.session_incarnation ? (guardedReply ? "This session cannot confirm a safe reply target." : "This session cannot confirm a safe reply target. Use the terminal.")
-    : !guardedReply && !isOutboxProvider(provider) ? "Replies are unavailable for this provider. Use the terminal."
-    : !guardedReply && (state?.phase === "working" || state?.phase === "starting") ? BUSY_REPLY_HINT
+    : !session.session_incarnation ? (agy ? "This session cannot confirm a safe reply target." : "This session cannot confirm a safe reply target. Use the terminal.")
+    : !isOutboxProvider(provider) ? "Replies are unavailable for this provider. Use the terminal."
+    : !agy && (state?.phase === "working" || state?.phase === "starting") ? BUSY_REPLY_HINT
     : "";
   // A stopped session the Dashboard can resume offers Recover here instead of
   // the terminal hint (#921); a failed startup keeps its own Retry there.
@@ -319,24 +313,23 @@ function EditableConversationComposer({ session, machineReachable, replyDrafts, 
     return () => clearTimeout(timer);
   }, [hint, state?.phase, lastActivityAt, now]);
   // The resend waits for any tracked reply and for the draft, as a typed reply would.
-  const resendAction = !guardedReply && stuck?.action && queued.length === 0 && !sharedPending && !draft && !reply.attachments?.length && !sending && !resending ? stuck.action : undefined;
-  const canSend = (!hint || hint === BUSY_REPLY_HINT) && !sending && !uploading && !outcomeUnknown && Boolean(draft.trim() || reply.attachments?.length);
+  const resendAction = !agy && stuck?.action && queued.length === 0 && !sharedPending && !draft && !reply.attachments?.length && !sending && !resending ? stuck.action : undefined;
+  const canSend = (!hint || hint === BUSY_REPLY_HINT) && !sending && !uploading && Boolean(draft.trim() || reply.attachments?.length);
   useEffect(() => {
     void outbox.reconcile(session, machineReachable).catch(() => {});
     void outbox.expire(session).catch(() => {});
-    if (usesSharedOutbox(session)) void outbox.transfer(session, items => sharedOutboxClient().transferAdmissions(session, items)).catch(() => {});
-  }, [outbox, outboxVersion, session, machineReachable]);
+    if (!agy && sharedReply) void outbox.transfer(session, items => sharedOutboxClient().transferAdmissions(session, items)).catch(() => {});
+  }, [outbox, outboxVersion, session, machineReachable, agy, sharedReply]);
 
   const updateDraft = (text: string) => {
-    updateReply({ text, incarnation: draft || readDraft().attachments?.length ? draftIncarnation : session.session_incarnation, error: outcomeUnknown ? unknownReplyOutcome : "" });
+    updateReply({ text, incarnation: draft || readDraft().attachments?.length ? draftIncarnation : session.session_incarnation, error: "" });
   };
   // Files go to the session host; their paths are added when the reply is sent.
-  // An uncertain earlier reply keeps its notice, as typing and voice do.
-  const failed = (message: string) => updateReply({ error: readDraft().outcomeUnknown ? `${message} ${unknownReplyOutcome}` : message });
+  const failed = (message: string) => updateReply({ error: message });
   const attach = async (files: readonly File[]) => {
-    if (guardedReply || files.length === 0) return;
+    if (agy || files.length === 0) return;
     setUploading(files.length === 1 ? "Uploading file…" : `Uploading ${files.length} files…`);
-    updateReply({ error: readDraft().outcomeUnknown ? unknownReplyOutcome : "" });
+    updateReply({ error: "" });
     const attachments: OutgoingAttachment[] = [];
     try {
       for (const file of files) {
@@ -358,7 +351,7 @@ function EditableConversationComposer({ session, machineReachable, replyDrafts, 
       if (mounted.current) setUploading("");
     }
   };
-  const attachBlocked = guardedReply || sending || Boolean(uploading) || restarted || (Boolean(hint) && hint !== BUSY_REPLY_HINT);
+  const attachBlocked = agy || sending || Boolean(uploading) || restarted || (Boolean(hint) && hint !== BUSY_REPLY_HINT);
   // Paste and drop take the terminal's file extraction and the same upload as the
   // paperclip. Files win over any path text beside them, so a client-local path
   // is never sent; plain text stays an ordinary textarea paste (#1049).
@@ -392,42 +385,17 @@ function EditableConversationComposer({ session, machineReachable, replyDrafts, 
     const content = paths ? `${paths}${text.trim() ? `\n${text}` : ""}` : text;
     const allowed = (!hint || hint === BUSY_REPLY_HINT)
       && (expectedIncarnation === undefined || expectedIncarnation === session.session_incarnation)
-      && !sending && !uploading && !outcomeUnknown
-      && !currentDraft.sending && !currentDraft.outcomeUnknown && Boolean(content.trim());
+      && !sending && !uploading
+      && !currentDraft.sending && Boolean(content.trim());
     if (!allowed) return false;
-    const incarnation = session.session_incarnation;
-    if (guardedReply && (!incarnation || paths)) {
-      if (paths) updateReply({ error: "Remove attachments before sending this reply." });
-      return false;
-    }
     const prompt = plainVoiceOnlyMessage(content.trim());
-    // agy's ACP prompt sends a leading ! to the model. Only its terminal has Bash mode.
-    if (session.agent === "agy" && prompt.startsWith("!")) {
-      updateReply({ error: "Antigravity cannot run shell commands in this conversation. Your draft was kept." });
-      return false;
-    }
     updateReply({ sending: true, error: "" });
     try {
-      if (guardedReply && incarnation) {
-        const result = await submitGuardedSessionPrompt(session.machine, session.id, {
-          text: prompt,
-          expected_session_incarnation: incarnation,
-        });
-        if (!result.ok) {
-          updateReply({
-            error: result.outcomeUnknown ? unknownReplyOutcome : result.error ?? "The reply was refused.",
-            outcomeUnknown: result.outcomeUnknown === true,
-          });
-          return false;
-        }
-      } else {
-        await shared.enqueue(session, prompt, currentDraft.attachments);
-      }
-      if (currentIncarnation.current === currentDraft.incarnation) updateReply({ text: "", attachments: [], error: "", outcomeUnknown: false });
+      await shared.enqueue(session, prompt, currentDraft.attachments);
+      if (currentIncarnation.current === currentDraft.incarnation) updateReply({ text: "", attachments: [], error: "" });
       return true;
     } catch (cause) {
-      if (guardedReply) updateReply({ error: unknownReplyOutcome, outcomeUnknown: true });
-      else updateReply({ error: cause instanceof Error ? cause.message : "Could not save the reply. Your draft has been kept." });
+      updateReply({ error: cause instanceof Error ? cause.message : "Could not save the reply. Your draft has been kept." });
       return false;
     } finally {
       updateReply({ sending: false });
@@ -438,7 +406,7 @@ function EditableConversationComposer({ session, machineReachable, replyDrafts, 
   // receives it as typed input. It leaves the draft and its attachments alone.
   const commandBlock = (command: ProviderCommand) => conversationCommandBlock(command)
     ?? (hint && hint !== BUSY_REPLY_HINT ? hint : null)
-    ?? (sending || uploading ? "A reply is being sent." : outcomeUnknown ? UNKNOWN_REPLY_OUTCOME : null);
+    ?? (sending || uploading ? "A reply is being sent." : null);
   const sendCommand = async (command: ProviderCommand) => {
     if (command.kind !== "text" || commandBlock(command)) return;
     try {
@@ -492,7 +460,7 @@ function EditableConversationComposer({ session, machineReachable, replyDrafts, 
       {commandBarOpen ? <ProviderCommandBar commands={providerCommands(session.agent)} blockedReason={commandBlock}
         onCommand={(command) => void sendCommand(command)} /> : null}
       <div className="conversation-composer-row">
-        {guardedReply ? null : <>
+        {agy ? null : <>
           <button type="button" className="conversation-attach" aria-label="Attach files" title="Attach files"
             disabled={attachBlocked}
             onClick={() => fileInputRef.current?.click()}><ConversationAttachIcon /></button>
@@ -529,11 +497,8 @@ function EditableConversationComposer({ session, machineReachable, replyDrafts, 
       {status ? <p className={error ? "history-error" : "conversation-hint"} role={error ? "alert" : "status"}>{status}</p> : null}
       <div className="conversation-composer-actions">
         {restarted ? <button type="button" className="btn ghost" disabled={sending} onClick={() => {
-          updateReply({ text: "", attachments: [], incarnation: session.session_incarnation, error: "", outcomeUnknown: false });
+          updateReply({ text: "", attachments: [], incarnation: session.session_incarnation, error: "" });
         }}>Discard draft</button> : null}
-        {outcomeUnknown ? <button type="button" className="btn ghost" onClick={() => {
-          updateReply({ outcomeUnknown: false, error: "" });
-        }}>I checked the session</button> : null}
       </div>
       <SpeechComposer machine={session.machine} id={session.id} agent={session.agent} sessionIncarnation={draftIncarnation ?? session.session_incarnation ?? ""}
         targetLabel={sessionLabel(session)} showTrigger={false} openRequestToken={voiceToken}
@@ -541,13 +506,13 @@ function EditableConversationComposer({ session, machineReachable, replyDrafts, 
         onTranscript={(text) => {
           const current = readDraft();
           const separator = blockSeparator(current.text);
-          updateReply({ text: `${current.text}${separator}${text}`, error: current.outcomeUnknown ? unknownReplyOutcome : "" });
+          updateReply({ text: `${current.text}${separator}${text}`, error: "" });
         }}
         onSendTranscript={(text, expectedIncarnation) => {
           const current = readDraft();
           const separator = blockSeparator(current.text);
           const content = `${current.text}${separator}${text}`;
-          updateReply({ text: content, incarnation: expectedIncarnation, error: current.outcomeUnknown ? unknownReplyOutcome : "" });
+          updateReply({ text: content, incarnation: expectedIncarnation, error: "" });
           return send(content, expectedIncarnation);
         }} />
     </footer>

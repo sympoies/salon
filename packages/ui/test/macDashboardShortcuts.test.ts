@@ -1,5 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
+import { IDBFactory } from "fake-indexeddb";
 import { Window } from "happy-dom";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
@@ -61,10 +62,10 @@ async function mountDashboard(macTauri = true, sessions = SESSIONS, mockHttp = f
   const window = new Window({ url: "http://localhost" });
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });
   if (macTauri) Object.assign(window, { __TAURI_INTERNALS__: {} });
-  const names = ["window", "document", "Element", "HTMLElement", "HTMLInputElement", "HTMLTextAreaElement", "HTMLSelectElement", "Event", "MouseEvent", "KeyboardEvent", "localStorage", "IS_REACT_ACT_ENVIRONMENT"] as const;
+  const names = ["indexedDB", "window", "document", "Element", "HTMLElement", "HTMLInputElement", "HTMLTextAreaElement", "HTMLSelectElement", "Event", "MouseEvent", "KeyboardEvent", "localStorage", "IS_REACT_ACT_ENVIRONMENT"] as const;
   const previous = Object.fromEntries(names.map((name) => [name, globalThis[name]]));
   Object.assign(globalThis, {
-    window, document: window.document, Element: window.Element, HTMLElement: window.HTMLElement,
+    indexedDB: mockHttp ? new IDBFactory() : undefined, window, document: window.document, Element: window.Element, HTMLElement: window.HTMLElement,
     HTMLInputElement: window.HTMLInputElement, HTMLTextAreaElement: window.HTMLTextAreaElement,
     HTMLSelectElement: window.HTMLSelectElement, Event: window.Event, MouseEvent: window.MouseEvent,
     KeyboardEvent: window.KeyboardEvent, localStorage: window.localStorage, IS_REACT_ACT_ENVIRONMENT: true,
@@ -75,6 +76,12 @@ async function mountDashboard(macTauri = true, sessions = SESSIONS, mockHttp = f
   const ssr = createUiSsrHarness([shortcutBoundary(
     sessions, mockHttp, createFixture?.machine ?? { name: "fixture", ok: true }, createFixture?.stagedPrompt,
   )]);
+  if (mockHttp) {
+    const storage = await ssr.loadModule<typeof import("../src/storage.ts")>("/src/storage.ts");
+    storage.setPrincipalStorageNamespace("owner");
+    const runtime = await ssr.loadModule<typeof import("../src/runtime.ts")>("/src/runtime.ts");
+    runtime.recordNativeAuthentication(runtime.nativeConnectionConfigGeneration(), true, "owner");
+  }
   const { Dashboard } = await ssr.loadModule<typeof import("../src/Dashboard.tsx")>("/src/Dashboard.tsx");
   await act(async () => root.render(createElement(Dashboard, {
     active: true, machines: ["fixture"], enabledMachines: ["fixture"], machineColors: {}, defaultAutoResume: false,
@@ -96,7 +103,7 @@ async function mountDashboard(macTauri = true, sessions = SESSIONS, mockHttp = f
   const focusedSlot = () => container.querySelector<HTMLElement>(".terminal-slot.is-focused")?.dataset.slotKey ?? null;
   await settle(() => pageLabel() === "1 / 2", "the two-page list did not render");
   return {
-    window, container, press, settle, pageLabel, focusedSlot,
+    window, container, press, settle, pageLabel, focusedSlot, ssr,
     async close() {
       await act(async () => root.unmount());
       await ssr.close();
@@ -184,19 +191,38 @@ test("Command-T leaves the New session dialog open outside the macOS app", async
   } finally { await h.close(); }
 });
 
-test("a staged initial prompt for an advertised Agy profile requires idle", async () => {
+function agyOutbox(id: string) {
+  const path = `/api/sessions/fixture/${id}/outbox`;
+  const admissions: unknown[] = [], direct: string[] = [];
+  const items: unknown[] = [];
+  function respond(url: string, init?: RequestInit) {
+    const route = url.split("?")[0]!;
+    if (route.endsWith("/prompt/v2")) direct.push(route);
+    if (route === path) return jsonResponse({ ok: true, data: { revision: items.length, items, compose_holds: [] } });
+    if (route === path + "-blockers") return jsonResponse({ ok: true, data: { blockers: [], retirements: [] } });
+    if (route.startsWith(path + "/") && init?.method === "PUT") {
+      const body = JSON.parse(String(init.body));
+      admissions.push(body);
+      const item = { id: route.split("/").at(-1), session_incarnation: body.expected_session_incarnation, text: body.text,
+        state: "queued", revision: 1, created_at: Date.now(), updated_at: Date.now(),
+        request_id: null, edit_hold: null, receipt: null, error_code: null };
+      items.push(item);
+      return jsonResponse({ ok: true, data: { item } }, { status: 201 });
+    }
+    return jsonResponse({ ok: false }, { status: 404 });
+  }
+  return { direct, admissions, respond };
+}
+
+test("a staged Agy prompt waits for the created incarnation to appear and uploads once", async () => {
   const createRequests: CreateBody[] = [];
-  const promptRequests: unknown[] = [];
+  const outbox = agyOutbox("created-agy");
   setFetchMock((path, init) => {
     if (path === "/api/sessions/fixture" && init?.method === "POST") {
       createRequests.push(JSON.parse(String(init.body)));
       return jsonResponse({ ok: true, data: { session: { id: "created-agy", agent: "agy", session_incarnation: "created-runtime" } } });
     }
-    if (path === "/api/sessions/fixture/created-agy/prompt/v2") {
-      promptRequests.push(JSON.parse(String(init?.body)));
-      return jsonResponse({ ok: false, error: { code: "busy", message: "The session is busy." } }, { status: 409 });
-    }
-    return jsonResponse({ ok: false }, { status: 404 });
+    return outbox.respond(path, init);
   });
   let h: Awaited<ReturnType<typeof mountDashboard>> | undefined;
   try {
@@ -213,12 +239,50 @@ test("a staged initial prompt for an advertised Agy profile requires idle", asyn
     assert.deepEqual(createRequests.map(({ agent, agent_profile, prompt }) => ({ agent, agent_profile, prompt })), [
       { agent: "agy", agent_profile: "restricted-agy", prompt: undefined },
     ]);
-    await mounted.settle(() => promptRequests.length > 0, "the initial prompt was not submitted");
-    assert.deepEqual(promptRequests, [{
-      text: "Review the fixture",
-      expected_session_incarnation: "created-runtime",
-      require_idle: true,
-    }]);
+    await mounted.settle(() => !create(), "initialization did not finish");
+    assert.deepEqual(outbox.direct, []);
+    assertNoElement(mounted.container, ".create-prompt-recovery", "the journal owns the staged prompt");
+    const { sharedOutboxClient, sharedOutboxTarget } = await mounted.ssr.loadModule<typeof import("../src/sharedOutboxClient.ts")>("/src/sharedOutboxClient.ts");
+    const client = sharedOutboxClient();
+    const created = makeSession({ machine: "fixture", id: "created-agy", agent: "agy", session_incarnation: "created-runtime" });
+    const target = sharedOutboxTarget(created);
+    await act(async () => client.sync(target));
+    assert.equal(client.state(target).admissions.length, 1);
+    assert.deepEqual(outbox.admissions, []);
+    client.observe([...SESSIONS, created]);
+    await act(async () => { mounted.window.dispatchEvent(new mounted.window.Event("online")); });
+    await mounted.settle(() => !client.state(target).admissions.length, "the new session did not synchronize");
+    await act(async () => client.sync(target));
+    assert.deepEqual(outbox.admissions, [{ text: "Review the fixture", expected_session_incarnation: "created-runtime" }]);
+    assert.equal(client.state(target).admissions.length, 0);
+  } finally {
+    await h?.close();
+    restoreFetch();
+  }
+});
+
+test("a rejected Agy initial prompt remains available for recovery", async () => {
+  const outbox = agyOutbox("created-agy");
+  setFetchMock((path, init) => path === "/api/sessions/fixture" && init?.method === "POST"
+    ? jsonResponse({ ok: true, data: { session: { id: "created-agy", agent: "agy", session_incarnation: "created-runtime" } } })
+    : outbox.respond(path, init));
+  const stagedPrompt = "! echo example";
+  let h: Awaited<ReturnType<typeof mountDashboard>> | undefined;
+  try {
+    h = await mountDashboard(true, SESSIONS, true, {
+      machine: { name: "fixture", ok: true, agent_profiles: [{ id: "restricted-agy", label: "Restricted Agy", agent: "agy" }] },
+      stagedPrompt,
+    });
+    const mounted = h;
+    await mounted.press(COMMAND_T);
+    const create = () => [...mounted.container.querySelectorAll("button")].find(button => button.textContent === "Create with Agy");
+    await mounted.settle(() => create()?.disabled === false, "the create dialog was unavailable");
+    await act(async () => create()!.click());
+    const recovery = () => mounted.container.querySelector<HTMLTextAreaElement>(".create-prompt-recovery textarea");
+    await mounted.settle(() => !!recovery(), "the initial prompt was lost");
+    assert.equal(recovery()?.value, stagedPrompt);
+    assert.deepEqual(outbox.direct, []);
+    assert.deepEqual(outbox.admissions, []);
   } finally {
     await h?.close();
     restoreFetch();
@@ -283,7 +347,7 @@ test("a read-only session ignores the rename, close and voice shortcuts and says
   } finally { await h.close(); }
 });
 
-test("Command-I fences Agy dictation and requires acknowledgement before retrying an uncertain send", async () => {
+test("Command-I journals one fenced Agy transcript during a working turn", async () => {
   const now = new Date().toISOString();
   const sessions = SESSIONS.map((session, index) => index !== 1 ? session : {
     ...session,
@@ -297,8 +361,7 @@ test("Command-I fences Agy dictation and requires acknowledgement before retryin
       current_turn: { started_at: now },
     } as const,
   });
-  const requests: unknown[] = [];
-  let loseReply = false;
+  const outbox = agyOutbox("s2");
   setFetchMock((path, init) => {
     if (path === "/api/speech/providers") {
       return jsonResponse({ ok: true, data: { providers: [
@@ -308,15 +371,7 @@ test("Command-I fences Agy dictation and requires acknowledgement before retryin
     if (path === "/api/speech/speech/transcriptions") {
       return jsonResponse({ ok: true, data: { text: "Voice transcript", language: "English", provider: "speech" } });
     }
-    if (path === "/api/sessions/fixture/s2/prompt/v2") {
-      const body = JSON.parse(String(init?.body));
-      requests.push(body);
-      if (loseReply) return jsonResponse({ ok: false }, { status: 500 });
-      return body.require_idle === true
-        ? jsonResponse({ ok: false, error: { code: "busy", message: "The session is busy." } }, { status: 409 })
-        : jsonResponse({ ok: true, data: { submitted: true, session_incarnation: sessions[1]!.session_incarnation } });
-    }
-    return jsonResponse({ ok: false }, { status: 404 });
+    return outbox.respond(path, init);
   });
   const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
   const recorderDescriptor = Object.getOwnPropertyDescriptor(globalThis, "MediaRecorder");
@@ -360,30 +415,13 @@ test("Command-I fences Agy dictation and requires acknowledgement before retryin
     await click("Record");
     await click("Stop recording");
     await click("Send");
-    assert.deepEqual(requests, [{
+    await mounted.settle(() => outbox.direct.length + outbox.admissions.length > 0, "no voice submission");
+    assert.deepEqual(outbox.direct, []);
+    assert.deepEqual(outbox.admissions, [{
       text: "🎙️ Voice transcript",
       expected_session_incarnation: sessions[1]!.session_incarnation,
-      require_idle: true,
-    }], "the voice shortcut must require idle on the fenced request");
-    assert.match(voice()?.querySelector('[role="alert"]')?.textContent ?? "", /session is busy/i);
-    assert.equal(voice()?.querySelector("textarea")?.value, "Voice transcript");
-
-    loseReply = true;
-    await click("Send");
-    await mounted.settle(
-      () => /may have been sent/i.test(voice()?.querySelector('[role="alert"]')?.textContent ?? ""),
-      "The voice dialog did not report uncertain delivery",
-    );
-    assert.equal(requests.length, 2);
-    await mounted.press({ key: "Enter", code: "Enter", metaKey: false }, voice()!);
-    assert.equal(requests.length, 2, "Enter must not resend an uncertain Agy transcript");
-    assert.equal(voice()?.querySelector("textarea")?.value, "Voice transcript");
-    assert.ok([...(voice()?.querySelectorAll("button") ?? [])].every(button => button.textContent !== "Send" || button.disabled));
-
-    await click("I checked the session");
-    loseReply = false;
-    await click("Send");
-    assert.equal(requests.length, 3);
+    }]);
+    assertNoElement(mounted.window.document, '[aria-label="Voice prompt"]', "the journal owns the transcript");
   } finally {
     await h?.close();
     if (navigatorDescriptor) Object.defineProperty(globalThis, "navigator", navigatorDescriptor);

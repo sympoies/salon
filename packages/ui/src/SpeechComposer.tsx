@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import { isGuardedReplyProvider } from "@agent-console/shared/api";
+import { sharedOutboxClient } from "./sharedOutboxClient.ts";
 import type { SpeechProviderSummary } from "@agent-console/shared/speech";
-import { getSpeechEngines, getSpeechProviders, submitGuardedSessionPrompt, submitSessionPrompt, transcribeSpeechAudio } from "./api.ts";
+import { getSpeechEngines, getSpeechProviders, submitSessionPrompt, transcribeSpeechAudio } from "./api.ts";
 import { Modal } from "./Modal.tsx";
 import { useShortcutClose } from "./useShortcutClose.ts";
 import { isAndroidTauri } from "./runtime.ts";
@@ -40,10 +40,6 @@ export function SpeechComposer({ machine, id, agent, sessionIncarnation, onBefor
   readonly onSendTranscript?: (text: string, expectedSessionIncarnation: string) => Promise<boolean>;
   readonly onOpenChange?: (open: boolean) => void;
 }) {
-  const guardedReply = isGuardedReplyProvider(agent);
-  const unknownOutcome = guardedReply
-    ? "The reply may have been sent. Check the conversation before trying again."
-    : UNKNOWN_PROMPT_OUTCOME;
   const [open, setOpen] = useState(false);
   const [providers, setProviders] = useState<readonly SpeechProviderSummary[]>([]);
   const [loadingProviders, setLoadingProviders] = useState(false);
@@ -52,7 +48,6 @@ export function SpeechComposer({ machine, id, agent, sessionIncarnation, onBefor
   const [seconds, setSeconds] = useState(0);
   const [text, setText] = useState("");
   const [replyRetained, setReplyRetained] = useState(false);
-  const [outcomeUnknown, setOutcomeUnknown] = useState(false);
   const [language, setLanguage] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [answeredBy, setAnsweredBy] = useState<string | null>(null);
@@ -92,7 +87,6 @@ export function SpeechComposer({ machine, id, agent, sessionIncarnation, onBefor
     setPhase("ready");
     setText("");
     setReplyRetained(false);
-    setOutcomeUnknown(false);
     setError("");
   };
 
@@ -268,7 +262,7 @@ export function SpeechComposer({ machine, id, agent, sessionIncarnation, onBefor
   const send = async () => {
     const currentGeneration = generation.current;
     const edited = text.trim();
-    if (!edited || replyRetained || outcomeUnknown) return;
+    if (!edited || replyRetained) return;
     if (onSendTranscript) {
       setPhase("sending");
       setError("");
@@ -278,10 +272,8 @@ export function SpeechComposer({ machine, id, agent, sessionIncarnation, onBefor
         if (sent) close();
         else {
           setReplyRetained(true);
+          setError("Reply was not sent. The transcript remains in your reply draft.");
           setPhase("review");
-          setError(guardedReply
-            ? "The transcript remains in your reply draft. Check the conversation for delivery status."
-            : "Reply was not sent. The transcript remains in your reply draft.");
         }
       } catch (cause) {
         if (generation.current !== currentGeneration) return;
@@ -298,29 +290,29 @@ export function SpeechComposer({ machine, id, agent, sessionIncarnation, onBefor
     setPhase("sending");
     setError("");
     try {
-      const submit = guardedReply ? submitGuardedSessionPrompt : submitSessionPrompt;
-      const result = await submit(machine, id, {
-        text: plainVoiceOnlyMessage(quoteVoiceTranscript(edited, label)),
-        expected_session_incarnation: draftIncarnation.current,
-      });
-      if (generation.current !== currentGeneration) return;
-      if (!result.ok) {
-        if (guardedReply && result.outcomeUnknown) setOutcomeUnknown(true);
-        setError(result.outcomeUnknown
-          ? unknownOutcome
-          : result.error ?? "The prompt was not sent.");
-        setPhase("review");
-        return;
+      const prompt = plainVoiceOnlyMessage(quoteVoiceTranscript(edited, label));
+      if (agent === "agy") {
+        await sharedOutboxClient().enqueue({ machine, id, agent, session_incarnation: draftIncarnation.current }, prompt);
+        if (generation.current !== currentGeneration) return;
+      } else {
+        const result = await submitSessionPrompt(machine, id, {
+          text: prompt, expected_session_incarnation: draftIncarnation.current,
+        });
+        if (generation.current !== currentGeneration) return;
+        if (!result.ok) {
+          setError(result.outcomeUnknown ? UNKNOWN_PROMPT_OUTCOME : result.error ?? "The prompt was not sent.");
+          setPhase("review");
+          return;
+        }
       }
       openRef.current = false;
       setOpen(false);
       setText("");
       setPhase("ready");
-    } catch {
+    } catch (cause) {
       if (generation.current !== currentGeneration) return;
       setPhase("review");
-      if (guardedReply) setOutcomeUnknown(true);
-      setError(unknownOutcome);
+      setError(agent === "agy" ? (cause instanceof Error ? cause.message : "Could not save the transcript.") : UNKNOWN_PROMPT_OUTCOME);
     }
   };
 
@@ -341,7 +333,7 @@ export function SpeechComposer({ machine, id, agent, sessionIncarnation, onBefor
     } else if (phase === "recording") {
       event.preventDefault();
       stopTracks();
-    } else if (phase === "review" && text.trim() && !outcomeUnknown) {
+    } else if (phase === "review" && text.trim()) {
       event.preventDefault();
       void send();
     }
@@ -356,7 +348,7 @@ export function SpeechComposer({ machine, id, agent, sessionIncarnation, onBefor
         <Modal androidBackEntry={`voice-prompt-${machine}-${id}`} onClose={close} busy={phase === "sending"} className="speech-modal" ariaLabel="Voice prompt" onDialogKeyDown={onDialogKeyDown}>
           <h2>Voice prompt</h2>
           <p>Record up to {providers.find((item) => item.id === providerId)?.max_duration_seconds ?? 90} seconds. Review the transcript before {onSendTranscript ? "sending your reply" : onTranscript ? "adding it to your reply" : `sending it to ${targetLabel ?? machine}`}.</p>
-          {!outcomeUnknown ? <p className="speech-hint">Press Enter to start or stop recording, then Enter to {onTranscript && !onSendTranscript ? "use" : "send"} the reviewed transcript. Escape closes this dialog.</p> : null}
+          <p className="speech-hint">Press Enter to start or stop recording, then Enter to {onTranscript && !onSendTranscript ? "use" : "send"} the reviewed transcript. Escape closes this dialog.</p>
           {providers.length > 1 ? (
             <label>Speech service
               <AppSelect aria-label="Speech service" value={providerId} disabled={phase === "recording" || phase === "transcribing" || phase === "sending"} onChange={(event) => setProviderId(event.target.value)}>
@@ -382,13 +374,9 @@ export function SpeechComposer({ machine, id, agent, sessionIncarnation, onBefor
             <button type="button" className="btn ghost" onClick={close} disabled={phase === "sending"}>{replyRetained ? "Return to draft" : "Cancel"}</button>
             {phase === "recording" ? <button type="button" className="btn" onClick={stopTracks}>Stop recording</button> : null}
             {phase === "ready" && retryable ? <button type="button" className="btn" onClick={() => { const kept = retained.current; const target = providers.find((item) => item.id === providerId); if (kept && target) transcribe(target, kept, generation.current); }}>Retry transcription</button> : null}
-            {phase === "ready" || (phase === "review" && !replyRetained && !outcomeUnknown) ? <button type="button" className="btn" onClick={() => void start()} disabled={!providerId}>Record{phase === "review" ? " again" : ""}</button> : null}
+            {phase === "ready" || (phase === "review" && !replyRetained) ? <button type="button" className="btn" onClick={() => void start()} disabled={!providerId}>Record{phase === "review" ? " again" : ""}</button> : null}
             {phase === "review" && !replyRetained && onTranscript ? <button type="button" className="btn" onClick={insert} disabled={!text.trim()}>Insert to edit</button> : null}
-            {outcomeUnknown ? <button type="button" className="btn ghost" onClick={() => {
-              setOutcomeUnknown(false);
-              setError("");
-            }}>I checked the session</button> : null}
-            {phase === "review" && !replyRetained ? <button type="button" className="btn primary" onClick={() => void send()} disabled={!text.trim() || outcomeUnknown}>{onTranscript && !onSendTranscript ? "Use transcript" : "Send"}</button> : null}
+            {phase === "review" && !replyRetained ? <button type="button" className="btn primary" onClick={() => void send()} disabled={!text.trim()}>{onTranscript && !onSendTranscript ? "Use transcript" : "Send"}</button> : null}
           </div>
         </Modal>, document.body,
       ) : null}

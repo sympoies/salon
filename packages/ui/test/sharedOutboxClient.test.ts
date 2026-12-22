@@ -2996,3 +2996,14 @@ test("#994 a clear refused because the account changed is reported as failed wit
     assert.equal(h.snapshot().items[0]!.state, "submitted");
   } finally { await h.close(); }
 });
+
+test("the agy journal rejects restored attachments and shell commands before admission", async () => {
+  const agy = makeSession({ machine: session.machine, id: session.id, session_incarnation: session.session_incarnation, agent: "agy" });
+  const h = await fixture(new IDBFactory(), false, agy);
+  try {
+    await assert.rejects(h.client.enqueue(agy, "Review the file", [{ path: "/uploads/note.txt" }]), /remove attachments/i);
+    await assert.rejects(h.client.enqueue(agy, "  ! echo hello"), /cannot run shell commands/i);
+    assert.equal(h.client.state(h.target).admissions.length, 0);
+    assert.deepEqual(h.admissions, []);
+  } finally { await h.close(); }
+});

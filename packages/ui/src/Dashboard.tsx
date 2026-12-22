@@ -34,7 +34,6 @@ import {
   setSessionAutoResume,
   switchSessionAccount,
   reverifySessionAccount,
-  submitGuardedSessionPrompt,
   submitSessionPrompt,
 } from "./api.ts";
 import { recordDebugEvent } from "./debugLog.ts";
@@ -88,7 +87,7 @@ import {
   type SlotKey,
 } from "./layout.ts";
 import type { CreateBody, DashboardSession, Session, SessionsResponse } from "./types.ts";
-import { ACCOUNT_PROVIDER_LABELS, isGuardedReplyProvider, type AgentLaunchProfileSummary } from "@agent-console/shared/api";
+import { ACCOUNT_PROVIDER_LABELS, type AgentLaunchProfileSummary } from "@agent-console/shared/api";
 import type { MaintenanceAction, MaintenanceOperation } from "@agent-console/shared/maintenance";
 import { AsyncButton } from "./AsyncButton.tsx";
 import { BrandMark, BrandTitle } from "./BrandTitle.tsx";
@@ -1848,8 +1847,7 @@ export function Dashboard({
       pendingCreatedFocusFulfilledRef.current = false;
       const targetSlot = pendingSlot;
       setPendingSlot(null);
-      const submitInitialPrompt = isGuardedReplyProvider(r.session?.agent ?? createBody.agent)
-        ? submitGuardedSessionPrompt : submitSessionPrompt;
+      const agent = r.session?.agent ?? createBody.agent;
       const initializationResult = await initializeCreatedSession({
         machine,
         createdId: r.id,
@@ -1873,11 +1871,20 @@ export function Dashboard({
           : defaultAutoResumeInitialization,
         submitSessionPrompt: (targetMachine, id, promptBody) => requestWithCreateLifecycleDeadline(
           "Structured initial prompt submission",
-          (signal) => submitInitialPrompt(targetMachine, id, promptBody, signal),
+          async (signal) => {
+            if (agent !== "agy") return submitSessionPrompt(targetMachine, id, promptBody, signal);
+            try {
+              await sharedOutboxClient().enqueue({ machine: targetMachine, id, agent,
+                session_incarnation: promptBody.expected_session_incarnation }, promptBody.text);
+              return { ok: true, journaled: true as const };
+            } catch (cause) {
+              return { ok: false, error: cause instanceof Error ? cause.message : "Could not save the initial prompt." };
+            }
+          },
         ),
       });
       // Keep the modal above every terminal until auto-resume and the staged
-      // prompt have reached a terminal outcome, so user input cannot overtake
+      // prompt have finished initialization, so user input cannot overtake
       // the initial prompt while the new session appears through polling.
       const refusalMessage = initializationResult.prompt.status === "failed"
         && initializationResult.prompt.code === "structured-prompt-unavailable"
