@@ -6,6 +6,17 @@ Changes in each Salon core SDK release, newest first.
 - To build or consume the packages, see [package consumption](package-consumption.md).
 - Entries are historical records. They describe each release as shipped.
 
+## SDK 0.1.168
+
+Replies to Antigravity sessions go through the shared outbox.
+
+- The edge holds a reply until the session is idle or waiting, then sends it
+  with a request key. A busy refusal returns the reply to the queue
+  (pull #1285).
+- Typed replies, dictation and the first prompt after creation use the shared
+  outbox for Antigravity. Attachments and a leading `!` are rejected before a
+  reply is queued (pull #1286).
+
 ## SDK 0.1.167
 
 The top bar usage strip can be shorter and keeps the weekly window when narrow.
