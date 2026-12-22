@@ -158,10 +158,11 @@ A refused reply stays visible with its available recovery actions.
 - Claude and Codex receive queued replies in order, even mid-turn.
 - Antigravity queues text replies until the session is ready for input.
   This includes dictation and the first prompt when you create a session.
+  The first prompt goes out as soon as the new session has started.
   You cannot attach files or start a reply with `!`.
 - The server holds replies while the session waits at a permission prompt.
 - Replies normally expire after 5 minutes and wait for your **Retry**.
-  Each time the server sees Antigravity starting or working, it refreshes the 5-minute window.
+  Each time the server sees Antigravity still starting up or working, it refreshes the 5-minute window.
   A reply held at a permission prompt gets 15 minutes.
 
 ### Delivery unconfirmed

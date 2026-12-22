@@ -80,7 +80,7 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
   t.mock.timers.enable({ apis: ["Date"], now: 1_900_000_000_000 });
   const directory = mkdtempSync(join(tmpdir(), "console-shared-delivery-"));
   const statePath = join(directory, "state.sqlite");
-  const state = { incarnation, sessionPresent: true, sessionsAvailable: true, duplicateSessions: false, provider: "codex", phase: "working", revision: 1, mode: "refused", boundary: crypto.randomUUID(), posts: [] as Record<string, unknown>[], deleteCalls: 0,
+  const state = { incarnation, sessionPresent: true, sessionsAvailable: true, duplicateSessions: false, provider: "codex", phase: "working", startup: undefined as "starting" | "ready" | undefined, revision: 1, mode: "refused", boundary: crypto.randomUUID(), posts: [] as Record<string, unknown>[], deleteCalls: 0,
     lookups: [] as string[], receipts: new Map<string, unknown>(), submitted: 0, lookup: "normal", observation: undefined as string | undefined, lookupWait: undefined as Promise<void> | undefined, postWait: undefined as Promise<void> | undefined };
   const compactionKeys = new Set<string>();
   const daemon = createServer(async (req, res) => {
@@ -94,6 +94,8 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
     if (req.url === "/sessions") return void res.end(JSON.stringify({ ok: true, data: { sessions: state.sessionPresent ? [
       { id: "session-a", status: "running", agent: state.provider, session_incarnation: state.incarnation,
         provider_resume: { provider: state.provider, session_id: "provider-a" },
+        ...(state.startup ? { startup: { schema_version: "agent-session.startup.v1", state: state.startup,
+          stage: "provider_client", started_at: new Date(Date.now() - 10_000).toISOString() } } : {}),
         capabilities: ["agent-session.reply-delivery.idle-boundary.v1"], idle_ready_boundary: { token: state.boundary, generation: "1" },
         turn_state: { schema_version: "agent-session.turn-state.v1", phase: state.phase, revision: state.revision,
           phase_changed_at: new Date(Date.now() - 10_000).toISOString(),
@@ -224,6 +226,30 @@ test("a working session receives the reply at once without the idle gate, for bo
     assert.equal(f.state.posts.length, 1, "restart must not repeat native handoff");
   });
 });
+
+// Both ways to begin a new agy session use this route. The create form queues its prompt while the
+// session is still launching; a composer reply can also come after the launch.
+for (const [source, launch] of [["create form", "starting"], ["composer", "ready"]] as const) {
+  test(`the first agy prompt from the ${source} is sent once to a session that has had no turn`, async t => {
+    const f = await fixture(t);
+    f.state.provider = "agy";
+    f.state.phase = "starting";
+    f.state.startup = launch;
+    f.state.mode = "submitted";
+    await f.admit();
+    if (launch === "starting") {
+      await new Promise(resolve => setTimeout(resolve, 100));
+      assert.equal(f.state.posts.length, 0, "nothing is sent before the launch is ready");
+      f.state.startup = "ready";
+    }
+    await f.until(async () => (await f.list()).items[0]?.state === "submitted");
+    assert.equal(f.state.phase, "starting");
+    assert.equal(f.state.posts[0]!.require_idle, true);
+    await f.restart();
+    await f.list();
+    assert.equal(f.state.posts.length, 1, "restart must not send the prompt again");
+  });
+}
 
 test("agy unconfirmed native delivery survives restart, missing and late busy lookups without replay", async t => {
   const f = await fixture(t);

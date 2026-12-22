@@ -83,6 +83,8 @@ The [dispatcher](../packages/edge/src/sharedOutbox.ts) runs on the edge.
 - For Claude and Codex it submits through `prompt/v2` with `require_idle: false`, even mid-turn.
 - For Antigravity it waits for `idle` or `waiting` and sends with `require_idle: true`.
   Neither mode needs an idle boundary token.
+- A new Antigravity session reports `starting` until its first turn. Once `startup.state` is
+  `ready`, the edge sends the first prompt anyway, and the daemon decides whether it is idle.
 - If Antigravity becomes busy before delivery, a definite `busy` or `send-session-not-idle` refusal
   puts the reply back in the queue for another attempt after a delay.
 - The daemon owns input admission and real-composer protection.
@@ -113,7 +115,8 @@ Busy terminal draft or blocked agent:
 ## Stale limits
 
 - The normal deadline is 5 minutes after admission or the last explicit Retry.
-- For Antigravity each observation of `starting` or `working` refreshes that window for the session.
+- For Antigravity each observation of `working`, or of `starting` before its startup is ready,
+  refreshes that window for the session.
   A long turn can finish without losing queued replies. The edge forgets these observations on restart.
 - A reply that met a permission prompt within those 5 minutes may wait up to 15 minutes.
 - The 15-minute allowance lives only in the edge process memory.

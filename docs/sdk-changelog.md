@@ -6,6 +6,15 @@ Changes in each Salon core SDK release, newest first.
 - To build or consume the packages, see [package consumption](package-consumption.md).
 - Entries are historical records. They describe each release as shipped.
 
+## SDK 0.1.170
+
+- A new Antigravity session now receives its first prompt, whether entered when
+  it was created or in the composer. Before, the prompt stayed queued
+  (issue #1280).
+- A prompt that has already waited more than 5 minutes when the edge restarts for
+  the upgrade is refused as expired. Use **Retry** to send it. If several
+  prompts wait in one session, retry the oldest first.
+
 ## SDK 0.1.169
 
 The terminal key bar starts with Voice, Upload and Provider commands.
