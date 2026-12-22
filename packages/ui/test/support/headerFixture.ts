@@ -23,8 +23,9 @@ export async function headerFixture() {
   const usage = renderComponent(HeaderUsageReadout, { providers: (["claude", "codex"] as const).map(provider => ({
     provider, account: `fixture-${provider}`, profile: `fixture-${provider}`, switch_key: `fixture-${provider}`, label: provider,
     ok: true, stale: false, plan: "pro", updated_at: now / 1000, note: null, error: null, reason_code: null,
-    windows: [{ key: "5h", label: "5h", used_percent: 40, window_minutes: 300, resets_at: now / 1000 + 3600 },
-      { key: "weekly", label: "weekly", used_percent: 60, window_minutes: 10080, resets_at: now / 1000 + 601200 }],
+    // 5h has the lower remaining share, so a one-window header proves it keeps weekly (#1279).
+    windows: [{ key: "5h", label: "5h", used_percent: 60, window_minutes: 300, resets_at: now / 1000 + 3600 },
+      { key: "weekly", label: "weekly", used_percent: 40, window_minutes: 10080, resets_at: now / 1000 + 601200 }],
   })), now, onOpen() {} });
   const brand = renderComponent(BrandTitle, { onMarkClick() {} });
   const layouts = renderComponent(LayoutPicker, { auto: true, mode: 6, displayedMode: 6, onToggleAuto() {}, onSelect() {} });
@@ -62,6 +63,7 @@ export const headerMeasure = `
   inline:[...header.querySelectorAll('.layout-picker-inline button')].filter(visible).length,
   picker:visible(header.querySelector('.layout-picker-trigger')),newVisible:visible(header.querySelector('.dashboard-new-session')),
   chip:visible(header.querySelector('[data-filter-chip="repo"]')), usage:visible(header.querySelector('.header-usage')),
+  usageWindows:[...header.querySelectorAll('.hu-win')].filter(visible).length,
   usageText:[...header.querySelectorAll('.hu-reset')].filter(visible).length, arrows:[...header.querySelectorAll('.session-list-page-button')].filter(visible).length,
   overflow:document.documentElement.scrollWidth-innerWidth};
 `;

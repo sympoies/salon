@@ -6,9 +6,11 @@ const KEY = "ac.headerUsage";
 export interface HeaderUsagePreference {
   readonly order: readonly string[];
   readonly hidden: readonly string[];
+  /** Off leaves the 5h window out of the top bar strip only. */
+  readonly showFiveHour: boolean;
 }
 
-const initial: HeaderUsagePreference = { order: [], hidden: [] };
+const initial: HeaderUsagePreference = { order: [], hidden: [], showFiveHour: true };
 
 export const HeaderUsagePreferenceContext = createContext<{
   preference: HeaderUsagePreference;
@@ -20,7 +22,7 @@ function load(): HeaderUsagePreference {
     ? value.filter(id => typeof id === "string") : [];
   try {
     const saved = JSON.parse(localStorageGetItem(KEY) ?? "null");
-    return { order: ids(saved?.order), hidden: ids(saved?.hidden) };
+    return { order: ids(saved?.order), hidden: ids(saved?.hidden), showFiveHour: saved?.showFiveHour !== false };
   } catch {
     return initial;
   }

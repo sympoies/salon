@@ -20,6 +20,7 @@ import {
   windowTitle,
 } from "../src/headerUsageModel.ts";
 import type { ProviderUsage, UsageWindow } from "../src/api.ts";
+import type { Session } from "../src/types.ts";
 import { createUiSsrHarness, renderComponent } from "./support/ssr.ts";
 import { assertNoElement } from "./support/domAssert.ts";
 import { uiSource, uiStyles } from "./support/source.ts";
@@ -94,7 +95,7 @@ test("top bar settings persist order and visibility, including an empty strip an
   try {
     await render(1);
     assert.deepEqual(shown(), ["claude", "codex"]);
-    assert.equal(container.querySelectorAll("input:checked").length, 2);
+    assert.equal(container.querySelectorAll("[data-reorder-key] input:checked").length, 2);
     await click('[aria-label="Move Codex left"]');
     assert.deepEqual(shown(), ["codex", "claude"]);
     await click('[data-reorder-key="claude"] input');
@@ -1322,4 +1323,103 @@ test("windows that are neither 5h nor weekly keep their reader order after the t
     order.every((index, i) => index !== -1 && (i === 0 || order[i - 1] < index)),
     `the card renders 5h, then Weekly, then the other windows in reader order; got ${JSON.stringify(order)}`,
   );
+});
+
+// #1279: a header too narrow for both windows keeps the weekly one.
+test("a one-window header keeps weekly, and the lowest remaining window when there is no weekly", async () => {
+  const { HeaderUsageReadout } = await ssr.loadModule<typeof import("../src/HeaderUsage.tsx")>("/src/HeaderUsage.tsx");
+  const now = 1_784_000_100_000;
+  const kept = (windows: UsageWindow[]) => {
+    const html = renderComponent(HeaderUsageReadout, {
+      providers: [provider({ account: "acct-a", updated_at: now / 1000 - 120, windows })], now, onOpen() {},
+    });
+    return [...html.matchAll(/<span class="hu-win"[^>]*>/g)].filter(([tag]) => tag.includes("data-kept-when-narrow"))
+      .map(([tag]) => /data-window-key="([^"]*)"/.exec(tag)?.[1]);
+  };
+  const fiveHour = usageWindow({ used_percent: 90 });
+  const daily = usageWindow({ key: "daily", label: "Daily", used_percent: 95 });
+  assert.deepEqual(kept([fiveHour, daily]), ["daily"], "without weekly, the lowest remaining window is kept");
+  assert.deepEqual(kept([fiveHour]), ["5h"], "a lone 5h window is kept");
+  assert.deepEqual(kept([fiveHour, usageWindow({ key: "weekly", label: "Weekly", used_percent: 20 })]), ["weekly"],
+    "5h at 10% remaining and weekly at 80% remaining keeps weekly");
+});
+
+// #1279: the setting only shapes the top bar strip.
+test("the 5-hour setting is on by default and survives a reload, a reorder and hiding a harness", async () => {
+  const { DashboardUsageProvider, HeaderUsageReadout } = await ssr.loadModule<typeof import("../src/HeaderUsage.tsx")>("/src/HeaderUsage.tsx");
+  const { HeaderUsageSettings } = await ssr.loadModule<typeof import("../src/HeaderUsageSettings.tsx")>("/src/HeaderUsageSettings.tsx");
+  const { SessionAccountQuota } = await ssr.loadModule<typeof import("../src/SessionAccountBadge.tsx")>("/src/SessionAccountBadge.tsx");
+  const { ProviderCard } = await ssr.loadModule<typeof import("../src/UsagePanel.tsx")>("/src/UsagePanel.tsx");
+  const window = new Window({ url: "https://console.example.test" });
+  const previous = { window: globalThis.window, document: globalThis.document, IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT };
+  Object.assign(globalThis, { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true });
+  // Saved before the setting existed.
+  window.localStorage.setItem("ac.headerUsage", JSON.stringify({ order: ["codex", "claude"], hidden: [] }));
+  const container = window.document.createElement("div");
+  const root = createRoot(container);
+  const now = 1_784_000_100_000;
+  const windows = [usageWindow({ used_percent: 90 }), usageWindow({ key: "weekly", label: "Weekly", used_percent: 20 })];
+  const providers = [provider({ account: "blue", updated_at: now / 1000, windows }), provider({ provider: "claude", label: "Claude", updated_at: now / 1000, windows })];
+  const session = { id: "quota", machine: "summit", agent: "codex", status: "running",
+    codex_account: { supported: true, state: "bound", effective_account: "blue" } } as unknown as Session;
+  const render = (key: number) => act(async () => {
+    root.render(createElement(DashboardUsageProvider, { key, fetcher: async () => ({ providers, reachable: true }), children: [
+      createElement(HeaderUsageReadout, { key: "header", providers, now, onOpen() {} }),
+      createElement(SessionAccountQuota, { key: "focused", session, now }),
+      createElement(ProviderCard, { key: "card", provider: providers[0]!, now }),
+      createElement(HeaderUsageSettings, { key: "settings" }),
+    ] }));
+  });
+  const setting = () => [...container.querySelectorAll<HTMLLabelElement>("label")].find(label => label.textContent === "Show 5-hour usage")!.querySelector("input")!;
+  const keys = (scope: string) => [...container.querySelectorAll<HTMLElement>(`${scope} .hu-win`)].map(el => el.dataset.windowKey);
+  const click = (target: HTMLElement) => act(async () => { target.click(); });
+  try {
+    await render(1);
+    assert.equal(setting().checked, true, "a preference saved without the setting loads as on");
+    assert.deepEqual(keys(".header-usage"), ["5h", "weekly", "5h", "weekly"]);
+    await click(setting());
+    const assertOff = (stripKeys: string[], when: string) => {
+      assert.equal(setting().checked, false, `the setting stays off ${when}`);
+      assert.deepEqual(keys(".header-usage"), stripKeys, `the strip leaves out 5h ${when}`);
+      assert.deepEqual(keys(".session-quota"), ["5h", "weekly"], "the focused session header is unchanged");
+      assert.deepEqual([...container.querySelectorAll(".usage-window-label")].map(el => el.textContent), ["5h", "Weekly"], "the Usage page card is unchanged");
+    };
+    assertOff(["weekly", "weekly"], "after it is unchecked");
+    await render(2);
+    assertOff(["weekly", "weekly"], "after a reload");
+    await click(container.querySelector<HTMLElement>('[aria-label="Move Codex right"]')!);
+    assertOff(["weekly", "weekly"], "after a reorder");
+    await click(container.querySelector<HTMLElement>('[data-reorder-key="claude"] input')!);
+    await render(3);
+    assertOff(["weekly"], "after hiding a harness");
+    await click(setting());
+    assert.deepEqual(keys(".header-usage"), ["5h", "weekly"], "turning it on shows 5h again");
+  } finally {
+    await act(async () => root.unmount());
+    Object.assign(globalThis, previous);
+    await window.happyDOM.close();
+  }
+});
+
+test("with the 5h window off, the strip and its label drop 5h only beside a weekly window", async () => {
+  const { HeaderUsageReadout } = await ssr.loadModule<typeof import("../src/HeaderUsage.tsx")>("/src/HeaderUsage.tsx");
+  const { HeaderUsagePreferenceContext } = await ssr.loadModule<typeof import("../src/headerUsagePreference.ts")>("/src/headerUsagePreference.ts");
+  const now = 1_784_000_100_000;
+  const strip = (windows: UsageWindow[]) => {
+    const html = renderComponent(HeaderUsagePreferenceContext.Provider, {
+      value: { preference: { order: [], hidden: [], showFiveHour: false }, save() {} },
+      children: createElement(HeaderUsageReadout, { providers: [provider({ account: "acct-a", updated_at: now / 1000 - 120, windows })], now, onOpen() {} }),
+    });
+    return { keys: [...html.matchAll(/data-window-key="([^"]*)"/g)].map(match => match[1]), label: /aria-label="(Usage\.[^"]*)"/.exec(html)?.[1] ?? "" };
+  };
+  const fiveHour = usageWindow({ used_percent: 90 });
+  const weekly = usageWindow({ key: "weekly", label: "Weekly", used_percent: 20 });
+  const daily = usageWindow({ key: "daily", label: "Daily", used_percent: 50 });
+  const both = strip([fiveHour, weekly, daily]);
+  assert.deepEqual(both.keys, ["weekly"], "no other window takes the place of 5h");
+  assert.match(both.label, /Weekly 80% left/);
+  assert.doesNotMatch(both.label, /5h|Daily/);
+  const lone = strip([fiveHour]);
+  assert.deepEqual(lone.keys, ["5h"], "an account with only a 5h window still shows it");
+  assert.match(lone.label, /5h 10% left/);
 });

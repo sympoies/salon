@@ -30,15 +30,20 @@ export function HeaderUsageSettings() {
           renderLabel={id => (
             <label>
               <input type="checkbox" className="control-checkbox" checked={!hidden.includes(id)}
-                onChange={event => save({ order, hidden: event.currentTarget.checked
+                onChange={event => save({ ...preference, order, hidden: event.currentTarget.checked
                   ? hidden.filter(item => item !== id) : [...hidden, id] })} />
               <AgentBadge agent={id} decorative />
               <span className="settings-editor-name">{label(id)}</span>
             </label>
           )}
-          onReorder={items => save({ order: items, hidden })}
+          onReorder={items => save({ ...preference, order: items })}
         />
       )}</FittingEditor>
+      <label className="settings-editor-master">
+        <input type="checkbox" className="control-checkbox" checked={preference.showFiveHour}
+          onChange={event => save({ ...preference, showFiveHour: event.currentTarget.checked })} />
+        <span className="settings-editor-name">Show 5-hour usage</span>
+      </label>
     </section>
   );
 }

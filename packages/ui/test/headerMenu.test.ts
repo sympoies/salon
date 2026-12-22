@@ -72,7 +72,7 @@ test("HeaderMenu retains the compact Auto action while New stays in the primary 
   assert.match(headerMenuSource, /header-menu-compact-action[\s\S]*?disabled=\{newSessionDisabled\}[\s\S]*?select\(onNewSession\)/);
   assert.match(dashboardSource, /autoLayoutEnabled=\{autoLayout\}[\s\S]*?onAutoLayout=\{\(\) => setAutoLayout\(\(current\) => !current\)\}/);
   assert.match(dashboardSource, /onNewSession=\{\(\) => setShowCreate\(true\)\}[\s\S]*?newSessionDisabled=/);
-  assert.match(css, /data-header-compact="5"[^}]*\.header-menu-compact-action\[role="menuitemcheckbox"\]\s*\{\s*display:flex;/);
+  assert.match(css, /data-header-compact="6"[^}]*\.header-menu-compact-action\[role="menuitemcheckbox"\]\s*\{\s*display:flex;/);
 });
 
 test("HeaderMenu exposes the compact Auto layout state as a checked menu item", async () => {
