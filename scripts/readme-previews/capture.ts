@@ -28,6 +28,7 @@ const scoped = (key: string) => `agent-console.principal.open-access.${key}`;
 const desktopSettings = {
   "ac.themeMode": "dark",
   [scoped("ac.showPageRail")]: "1",
+  [scoped("ac.sessionRow")]: JSON.stringify({ order: ["status", "agent", "role", "repo"], hidden: ["repo"] }),
   [scoped("ac.sessionListDisplay")]: "conversation",
   [scoped("agent-console.layout.mode")]: "3",
   [scoped("agent-console.layout.auto")]: "0",
@@ -120,6 +121,7 @@ async function main(): Promise<void> {
       await page.setViewport(1280, 1000, 1);
       await page.navigate(`${origin}?preview=desktop`);
       await until(page, `document.querySelectorAll(".session-page-rail .session-page-index-group").length === 3`, "three session pages");
+      await until(page, `!document.querySelector(".session-page-rail .repo-badge")`, "the page list without repo badges");
       const terminalSwitch = '[data-slot-index="2"] [aria-label="Switch to terminal"]';
       await until(page, `document.querySelector('${terminalSwitch}')`, "the release tile");
       await page.evaluate(`document.querySelector('${terminalSwitch}').click()`);
