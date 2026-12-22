@@ -116,6 +116,7 @@ import {
   forwardHistoryResumeDaemon,
   forwardHistoryStarDaemon,
   forwardHistorySessionsDaemon,
+  projectHistoryTextDaemonData,
   forwardMaintenanceActionDaemon,
   forwardMaintenancePreviewDaemon,
   forwardSessionDeleteDaemon,
@@ -264,8 +265,13 @@ export interface EdgeServerOptions {
   readonly extensions?: readonly EdgeExtension[];
 }
 
+const HISTORY_TEXT_LIMIT = 50;
+// How often an open stream rechecks a history read grant. An idle conversation may not be read for 30 s.
+const HISTORY_GRANT_RECHECK_MS = 2000;
+
 // Read a small, bounded number of pages when tool-only records consume the page.
-async function readConversationWindow(machine: MachineConfig, id: string, query: URLSearchParams, signal?: AbortSignal, resolveIntent?: (binding: PromptRequestBinding) => string | undefined, includeOwner: () => boolean = () => false): Promise<DaemonResult> {
+// `textOnly` keeps the rows a history read grant shows and drops the others before they are counted.
+async function readConversationWindow(machine: MachineConfig, id: string, query: URLSearchParams, signal?: AbortSignal, resolveIntent?: (binding: PromptRequestBinding) => string | undefined, includeOwner: () => boolean = () => false, textOnly = false): Promise<DaemonResult> {
   const messages: unknown[] = [];
   const seenCursors = new Set<string>();
   let nextCursor: unknown;
@@ -289,7 +295,8 @@ async function readConversationWindow(machine: MachineConfig, id: string, query:
       throw error;
     }
     const envelope = objectProp(result.body);
-    const data = result.status === 200 && envelope?.ok !== false ? projectHistoryMessagesDaemonData(envelope?.data, resolveIntent, includeOwner()) : null;
+    const data = result.status === 200 && envelope?.ok !== false
+      ? textOnly ? projectHistoryTextDaemonData(envelope?.data) : projectHistoryMessagesDaemonData(envelope?.data, resolveIntent, includeOwner()) : null;
     if (!data) return result.status === 200 && envelope?.ok !== false
       ? { status: 502, body: { ok: false, error: { message: "invalid history conversation response" } } }
       : result;
@@ -305,6 +312,7 @@ async function readConversationWindow(machine: MachineConfig, id: string, query:
     query.set("direction", "older");
     query.set("cursor", olderCursor);
   }
+  if (textOnly) return { status: 200, body: { ok: true, data: { messages: messages.slice(-HISTORY_TEXT_LIMIT) } } };
   return { status: 200, body: { ok: true, data: { messages, ...(nextCursor ? { next_cursor: nextCursor } : {}), ...(olderCursor ? { older_cursor: olderCursor } : {}) } } };
 }
 
@@ -658,6 +666,18 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     !config.multiUser || isRootPrincipal(principal) || Boolean(accessStore?.ownsHistory(principal.id, machine, historyId));
   const canReadHistory = (principal: PrincipalConfig, machine: string, historyId: string) =>
     principalHasGlobalRead(principal) || historyActor(principal, machine, historyId) !== undefined;
+
+  // A read grant with the history opt-in shows the text of its session's current conversation and
+  // nothing else. It never passes through the checks above, so no other history route widens.
+  const historyTextGrants = (principal: PrincipalConfig, machine: string) =>
+    principal.managedCredential && !isSendOnlyPrincipal(principal) && !principal.permissions.length
+      && principalCanAccessMachine(principal, machine) && byName.get(machine)?.active !== false
+      ? accessStore?.historyReadGrants(principal.id, machine) ?? [] : [];
+  const canReadHistoryText = (principal: PrincipalConfig, machine: string, historyId: string) => {
+    const entry = accessStore?.historyGrant(machine, historyId);
+    return entry !== undefined && historyTextGrants(principal, machine).some(grant => grant.ownerId === entry.principalId
+      && grant.provider === entry.provider && grant.providerSessionId === entry.providerSessionId);
+  };
 
   const decorationContext = (principal: PrincipalConfig) => ({
     principal: { id: config.multiUser ? principal.id : "operator", permissions: principal.permissions },
@@ -1380,7 +1400,8 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     if (config.multiUser && isHistoryItem) {
       const machine = routeParam(route, "machine");
       const historyId = routeParam(route, "id");
-      if (["history-messages", "history-image", "remote-image"].includes(route.id) ? !canReadHistory(_principal, machine, historyId)
+      if (["history-messages", "history-image", "remote-image"].includes(route.id)
+        ? !canReadHistory(_principal, machine, historyId) && !(route.id === "history-messages" && canReadHistoryText(_principal, machine, historyId))
         : historyActor(_principal, machine, historyId) === undefined) {
         sendJson(res, 404, { ok: false, error: { message: "history session not found" } });
         return;
@@ -1959,6 +1980,15 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             const value = url.searchParams.get(key);
             if (value !== null) qs.set(key, value);
           }
+          // A search matches inside every conversation, so a history grant may only look up its own
+          // provider session. A reader with another way in keeps its search without the granted rows.
+          const q = qs.get("q");
+          const textGrants = config.multiUser ? historyTextGrants(_principal, machine.name) : [];
+          const textReader = textGrants.length > 0 && !principalHasGlobalRead(_principal) && !viewerAccessFor(_principal);
+          if (textReader && q !== null && !textGrants.some(grant => grant.providerSessionId === q)) {
+            sendJson(res, 400, { ok: false, error: { message: "history search is limited to a granted provider session" } });
+            return;
+          }
           const suffix = qs.size > 0 ? `?${qs.toString()}` : "";
           const history = await daemonFetch(machine, `/history/sessions${suffix}`, {
             timeoutMs: HISTORY_DAEMON_TIMEOUT_MS,
@@ -1985,7 +2015,16 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
                   // Claim before root's read-only access, so root still owns its own history (#936 F1).
                   const claimant = historyClaimant(_principal, machine.name, provider, providerSessionId);
                   if (claimant === undefined) {
-                    return principalHasGlobalRead(_principal);
+                    if (principalHasGlobalRead(_principal)) return true;
+                    if (q !== null && q !== providerSessionId) return false;
+                    const owner = historyTextGrants(_principal, machine.name)
+                      .find(grant => grant.provider === provider && grant.providerSessionId === providerSessionId)?.ownerId;
+                    // The claim stays with the session's owner. An entry another principal holds is left out.
+                    if (owner === undefined || !accessStore.ownsProvider(owner, machine.name, provider, providerSessionId)
+                      || (accessStore.historyGrant(machine.name, historyId)?.principalId ?? owner) !== owner) return false;
+                    assertRequestAuthorized();
+                    accessStore.claimHistory(owner, machine.name, historyId, provider, providerSessionId);
+                    return "text";
                   }
                   assertRequestAuthorized();
                   accessStore.claimHistory(
@@ -2016,6 +2055,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
                   return Object.keys(marks).length > 0 ? marks : undefined;
                 }
               : undefined,
+            textReader,
           );
         });
         return;
@@ -2045,6 +2085,26 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       case "history-messages": {
         const historyId = routeParam(route, "id");
         await withReadMachine(res, routeParam(route, "machine"), async (machine) => {
+          if (config.multiUser && !canReadHistory(_principal, machine.name, historyId)) {
+            // Only a history read grant reaches this point: the latest text, never an older page.
+            if (url.searchParams.has("cursor") || (url.searchParams.get("direction") ?? "latest") !== "latest") {
+              sendJson(res, 400, { ok: false, error: { message: "only the latest messages are available" } });
+              return;
+            }
+            const result = await readConversationWindow(machine, historyId, new URLSearchParams({ direction: "latest" }), undefined, undefined, undefined, true);
+            // The grant can end while the daemon reads.
+            assertRequestAuthorized();
+            if (!canReadHistoryText(_principal, machine.name, historyId)) {
+              sendJson(res, 404, { ok: false, error: { message: "history session not found" } });
+              return;
+            }
+            const data = result.status === 200 ? objectProp(objectProp(result.body)?.data) : undefined;
+            if (!data) { forwardHistoryMessagesDaemon(res, result); return; }
+            const limit = Number(url.searchParams.get("limit"));
+            const messages = data.messages as unknown[];
+            sendJson(res, 200, { ok: true, data: { messages: Number.isSafeInteger(limit) && limit > 0 ? messages.slice(-limit) : messages } });
+            return;
+          }
           const qs = new URLSearchParams({ parts: "v1" });
           for (const key of ["cursor", "limit", "direction"] as const) {
             const value = url.searchParams.get(key);
@@ -2137,20 +2197,27 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           sendJson(res, 400, { ok: false, error: { message: "invalid resource subscriptions" } });
           return;
         }
+        // Conversations this stream may show only as granted text. Each one keeps that mode for its lifetime.
+        const textOnly = new Set<ResourceSubscription>();
+        const watchKey = (subscription: ResourceSubscription) =>
+          JSON.stringify([_principal.id, subscription, ...(textOnly.has(subscription) ? ["text"] : [])]);
         const subscriptions: ResourceSubscription[] = resources.map((resource) => resource === "sessions"
           ? { resource: "sessions", machines: only.map((machine) => machine.name) }
           : { resource: "layout" });
         for (const row of conversations) {
           const item = objectProp(row);
-          if (typeof item?.machine !== "string" || typeof item.id !== "string" || !item.id || item.id.length > 256
-            || !permitted.some((machine) => machine.name === item.machine)
-            || (config.multiUser && !canReadHistory(_principal, item.machine, item.id))) {
+          const known = typeof item?.machine === "string" && typeof item.id === "string" && item.id && item.id.length <= 256
+            && permitted.some((machine) => machine.name === item.machine);
+          const full = known && (!config.multiUser || canReadHistory(_principal, item.machine as string, item.id as string));
+          if (!known || (!full && !canReadHistoryText(_principal, item.machine as string, item.id as string))) {
             sendJson(res, 404, { ok: false, error: { message: "history session not found" } });
             return;
           }
-          subscriptions.push({ resource: "conversation", machine: item.machine, id: item.id });
+          const subscription: ResourceSubscription = { resource: "conversation", machine: item.machine as string, id: item.id as string };
+          if (!full) textOnly.add(subscription);
+          subscriptions.push(subscription);
         }
-        if (!resourceWatches.hasCapacity(subscriptions.map((subscription) => JSON.stringify([_principal.id, subscription])))) {
+        if (!resourceWatches.hasCapacity(subscriptions.map(watchKey))) {
           sendJson(res, 503, { ok: false, error: { message: "resource watch capacity reached" } });
           return;
         }
@@ -2161,10 +2228,23 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         res.write(": agent-console.resources.v1\n\n");
         const dispose: Array<() => void> = [];
         const closed = new Promise<void>((resolve) => res.once("close", resolve));
+        const authorized = () => principalForRequest(req)?.id === _principal.id && [...textOnly].every(subscription =>
+          subscription.resource === "conversation" && canReadHistoryText(_principal, subscription.machine, subscription.id));
+        if (textOnly.size) {
+          const recheck = setInterval(() => {
+            let allowed = false;
+            // A failed check ends the stream; thrown from a timer it would end the process.
+            try { allowed = authorized(); } catch { /* treated as refused */ }
+            if (!allowed) res.end();
+          }, HISTORY_GRANT_RECHECK_MS);
+          recheck.unref();
+          dispose.push(() => clearInterval(recheck));
+        }
         try {
           for (const subscription of subscriptions) {
             const resource = resourceKey(subscription);
-            const key = JSON.stringify([_principal.id, subscription]);
+            const key = watchKey(subscription);
+            const textMode = textOnly.has(subscription);
             const load = async (signal: AbortSignal): Promise<unknown> => {
               if (subscription.resource === "sessions") {
                 const aggregate = await observeSessions(_principal, sessionMachinesForReader(_principal, only));
@@ -2177,11 +2257,11 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
                 if (!config.layout) throw new Error("layout disabled");
                 return fetchLayoutOrder(config.layout);
               }
-              if (config.multiUser && !canReadHistory(_principal, subscription.machine, subscription.id)) {
+              if (config.multiUser && !(textMode ? canReadHistoryText : canReadHistory)(_principal, subscription.machine, subscription.id)) {
                 throw new Error("history unavailable");
               }
               const machine = byName.get(subscription.machine)!;
-              const result = await readConversationWindow(machine, subscription.id, new URLSearchParams({ direction: "latest" }), signal, historyIntentResolver(_principal, machine.name), () => canReadOwnerHistory(_principal, machine.name, subscription.id));
+              const result = await readConversationWindow(machine, subscription.id, new URLSearchParams({ direction: "latest" }), signal, historyIntentResolver(_principal, machine.name), () => canReadOwnerHistory(_principal, machine.name, subscription.id), textMode);
               const data = result.status === 200 && objectProp(result.body)?.ok !== false ? objectProp(objectProp(result.body)?.data) : null;
               if (!data) throw new Error("conversation unavailable");
               return data;
@@ -2193,10 +2273,10 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
               subscription.resource === "conversation" ? 3000 : subscription.resource === "sessions" ? 4000 : 5000,
               (observation) => {
                 if (res.destroyed || res.writableEnded) return;
-                // Credentials can expire or be revoked while the shared source
+                // Credentials and history grants can end while the shared source
                 // read is pending. Authorize this response at delivery, never
                 // bind the principal-scoped producer to one subscriber's cookie.
-                if (principalForRequest(req)?.id !== _principal.id) { res.end(); return; }
+                if (!authorized()) { res.end(); return; }
                 const now = performance.now();
                 if (!observation.changed && observation.available === lastAvailable && now - lastWriteAt < 15_000) return;
                 lastAvailable = observation.available;

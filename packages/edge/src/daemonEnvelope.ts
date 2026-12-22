@@ -179,17 +179,92 @@ function projectHistoryMessage(value: unknown, resolveIntent?: (binding: PromptR
   return projected;
 }
 
+/** The entry a history read grant shows: what a client needs to find the conversation, without its content. */
+function projectHistoryTextSession(session: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  const { id, provider, provider_session_id, agent_profile, cwd, created_at, updated_at } = session;
+  return { id, provider, provider_session_id, ...(agent_profile ? { agent_profile } : {}), cwd, created_at, updated_at,
+    title: null, resumable: false };
+}
+
+// The composer sends an upload as its single-quoted host path (ui/src/attachmentPaths.ts).
+const QUOTED_TOKEN = /(?<![A-Za-z0-9])'((?:[^']|'\\'')*)'/g;
+const UPLOAD_PATH = /^\/(?:[^/\0]+\/)*sessions\/[^/\0]+\/attachments\/[^/\0]+$/;
+
+// Providers add context to a user message as separate blocks that open with a tag or a fixed heading. A
+// block with any such opening is not the user's text; a paste wrapper is.
+const ADDED_BLOCK = /^\s*(?:<(?!pasted_content\b)[A-Za-z][\w-]*(?=[\s/>])|<!-- agent-notice:|# AGENTS\.md instructions |\[Request interrupted by user)/;
+// Known tags count on any line, because the blocks can be joined or cut off.
+const ADDED_LINE = /^[ \t]*<(?:system-reminder|task-notification|cross-session-message|agent-message|bash-|local-command-|command-|environment_context|user_instructions|INSTRUCTIONS|turn_aborted|subagent_notification|user_shell_command)/m;
+
+/** The text of an untouched typed part; a part with any `presentation`, such as reasoning, is left out. */
+function plainTextParts(value: unknown): string[] {
+  return (Array.isArray(value) ? value.slice(0, 256) : []).flatMap((part: unknown) => {
+    const item = part && typeof part === "object" ? part as Record<string, unknown> : {};
+    return item.kind === "text" && typeof item.text === "string" && item.text && (item.presentation === undefined || item.presentation === null)
+      ? [item.text] : [];
+  });
+}
+
+/** What the user typed, without the blocks a provider added. Undefined when they cannot be separated. */
+function typedUserText(text: string, parts: readonly string[]): string | undefined {
+  // The daemon shows a slash command as typed, while its part keeps the command markup.
+  const command = text.startsWith("/") && parts.length > 0 && parts.every(part => /^\s*<command-/.test(part));
+  const blocks = parts.length && !command ? parts : [text];
+  const typed = blocks.filter(block => !ADDED_BLOCK.test(block) && !ADDED_LINE.test(block));
+  if (typed.length < blocks.length) return typed.length ? typed.join("\n") : undefined;
+  return ADDED_LINE.test(text) ? undefined : text;
+}
+
+/**
+ * The only row a history read grant shows: what the user typed or the assistant answered. Reasoning is
+ * joined into an assistant row's `text`, so its text comes from the typed parts alone and a row
+ * without them is left out.
+ */
+function projectHistoryTextMessage(value: unknown): Record<string, unknown> | null {
+  const row = projectHistoryMessage(value);
+  if (!row) return null;
+  const raw = value as Record<string, unknown>;
+  if (raw.role !== row.role || (raw.row_class !== undefined && raw.row_class !== null)) return null;
+  let text: string;
+  if (row.role === "user") {
+    const own = typedUserText(row.text as string, plainTextParts(raw.parts));
+    if (own === undefined || parseSessionNotice(own)) return null;
+    text = own;
+    const typed = text.replace(QUOTED_TOKEN, (whole, path: string) => UPLOAD_PATH.test(path.replaceAll("'\\''", "'")) ? "" : whole);
+    if (typed !== text) text = typed.trim();
+  } else if (row.role === "assistant") {
+    text = plainTextParts(raw.parts).join("\n");
+    if (text.length > 64 * 1024) return null;
+  } else return null;
+  if (!text.trim()) return null;
+  return { id: row.id, role: row.role, text, ...(row.timestamp ? { timestamp: row.timestamp } : {}) };
+}
+
+/** A daemon page reduced to `projectHistoryTextMessage` rows; its cursors stay inside the edge. */
+export function projectHistoryTextDaemonData(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const raw = value as Record<string, unknown>;
+  if (!Array.isArray(raw.messages)) return null;
+  const olderCursor = boundedHistoryString(raw.older_cursor, 256);
+  return { messages: raw.messages.flatMap(message => projectHistoryTextMessage(message) ?? []),
+    ...(olderCursor ? { older_cursor: olderCursor } : {}) };
+}
+
+/** `include` answers "text" for an entry only a history read grant opens. */
 export function projectHistorySessionsDaemonData(
   value: unknown,
-  include: (session: Readonly<Record<string, unknown>>) => boolean = () => true,
+  include: (session: Readonly<Record<string, unknown>>) => boolean | "text" = () => true,
   annotate?: (session: Readonly<Record<string, unknown>>) => Readonly<Record<string, unknown>> | undefined,
+  textReader = false,
 ): Record<string, unknown> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;
   if (!Array.isArray(raw.sessions)) return null;
   const sessions = raw.sessions.slice(0, 100).flatMap((session) => {
     const projected = projectHistorySession(session);
-    if (!projected || !include(projected)) return [];
+    const access = projected && include(projected);
+    if (!projected || !access) return [];
+    if (access === "text") return [projectHistoryTextSession(projected)];
     const extra = annotate?.(projected);
     return [extra ? { ...projected, ...extra } : projected];
   });
@@ -200,8 +275,8 @@ export function projectHistorySessionsDaemonData(
     const capabilities = raw.capabilities as Record<string, unknown>;
     const projectedCapabilities: Record<string, boolean> = {
       ...(capabilities.latest_message_paging === true ? { latest_message_paging: true } : {}),
-      ...(capabilities.star === true ? { star: true } : {}),
-      ...(capabilities.resume === true ? { resume: true } : {}),
+      ...(capabilities.star === true && !textReader ? { star: true } : {}),
+      ...(capabilities.resume === true && !textReader ? { resume: true } : {}),
     };
     if (Object.keys(projectedCapabilities).length > 0) projected.capabilities = projectedCapabilities;
   }
@@ -268,13 +343,14 @@ function forwardProjectedHistoryDaemon(
 export function forwardHistorySessionsDaemon(
   res: ServerResponse,
   r: DaemonResult,
-  include?: (session: Readonly<Record<string, unknown>>) => boolean,
+  include?: (session: Readonly<Record<string, unknown>>) => boolean | "text",
   annotate?: (session: Readonly<Record<string, unknown>>) => Readonly<Record<string, unknown>> | undefined,
+  textReader = false,
 ): void {
   forwardProjectedHistoryDaemon(
     res,
     r,
-    (value) => projectHistorySessionsDaemonData(value, include, annotate),
+    (value) => projectHistorySessionsDaemonData(value, include, annotate, textReader),
     "session history",
   );
 }

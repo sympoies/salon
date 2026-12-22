@@ -579,17 +579,71 @@ Run the owner tool against the edge state database.
 
 ```bash
 agent-console-test-credential grant --db /path/to/state.sqlite --principal tester-reader --machine host --session SESSION_ID
+agent-console-test-credential grant --db /path/to/state.sqlite --principal tester-reader --machine host --session SESSION_ID --history
 agent-console-test-credential grants --db /path/to/state.sqlite --principal tester-reader
 agent-console-test-credential ungrant --db /path/to/state.sqlite --principal tester-reader --machine host --session SESSION_ID
 ```
 
 - `GET /api/sessions` adds only the granted machine and session, with its live incarnation.
 - The reader can use existing tester GET routes for that session, including glance and buffer.
-- The grant adds no history, write, control or terminal access.
+- The grant adds no write, control or terminal access. It adds no history access unless
+  the owner opts in with `--history`.
 - Ownership, send grants and service board completeness stay unchanged.
 - The tool refuses unowned and root-owned sessions. A change of owner invalidates access.
 - `ungrant` removes one grant. `revoke` removes all grants for that principal.
 - The tool audits changes. They take effect on the next request without a restart.
+
+#### History access
+
+`grant --history` also lets the reader follow the text of that session's current
+conversation. Each `grant` sets the whole scope, so a later `grant` without the flag
+turns history off. Grants made before this option existed have no history access. A
+`sender-` principal cannot have it. `grants` shows the setting, and the audit records
+`grant-history`.
+
+The reader can use three routes:
+
+| Route | What the reader gets |
+| --- | --- |
+| `GET /api/history/sessions?machine=…` | Only the granted conversation's entry, with `title: null`, `resumable: false` and no prompt previews. |
+| `GET /api/history/sessions/:machine/:id/messages` | The latest user and assistant text, at most 50 messages. |
+| `GET /api/resources/events` with `conversations` | The same text again whenever it changes. |
+
+List the conversation once before reading it. The list records the entry for the
+session's owner, never for the reader.
+
+Limits on what the reader can ask for:
+
+- `q` must equal the provider session ID of a granted session. Any other search gets a
+  400, because a search looks inside every conversation on the machine.
+- `limit` can only lower the number of messages. `cursor` and `direction=older` get a 400.
+- The edge reads back at most three daemon pages (300 rows). If all of them are tool
+  rows, the reader gets no messages.
+- Stars, resume, images and remote images stay refused.
+
+What the edge leaves out:
+
+- Tool calls and results, reasoning, goals, notices, mailbox events, compaction, runtime
+  commands and shell commands.
+- Image and file metadata, and the quoted path of an upload in a prompt.
+- An assistant message without typed text parts. Its plain text can contain reasoning.
+  With an unsupported transcript version, the reader therefore sees prompts but no
+  replies.
+- Blocks a provider added to a user message, such as system reminders and environment
+  context. A block counts as added when it opens with a tag or a known heading. A prompt
+  that opens with a tag is left out too, except for pasted content.
+
+The edge cannot recognize everything. These stay visible:
+
+- Added text without a tag or a known heading.
+- Added text under an unknown tag, when the daemon joined it to the prompt and sent no parts.
+- A file path that a person typed.
+
+Treat the opt-in as sharing the conversation with the reader.
+
+Access ends with `ungrant`, `revoke`, a new owner, or a newer session that continues the
+same conversation. A newer session needs its own grant. Requests are refused at once, and
+an open event stream closes within about three seconds without sending more text.
 
 ### Send-only principals
 

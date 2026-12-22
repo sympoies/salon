@@ -1,0 +1,426 @@
+import { strict as assert } from "node:assert";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer, type ServerResponse } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test, type TestContext } from "node:test";
+import { runTestCredential } from "../scripts/test-credential.ts";
+import { AccessStore } from "../src/accessStore.ts";
+import { loadConfig } from "../src/config.ts";
+import { createEdgeServer } from "../src/server.ts";
+import { TestCredentialStore } from "../src/testCredentials.ts";
+import { listenOnLoopback } from "./support.ts";
+
+const READER = "tester-reader";
+type Row = Record<string, unknown>;
+const text = (id: string, role: "user" | "assistant", value: string): Row => ({ id, role, text: value,
+  timestamp: "2030-01-01T00:00:00Z", parts: [{ kind: "text", id, text: value }] });
+const tool = (id: string): Row => ({ id, role: "assistant", text: "",
+  parts: [{ kind: "tool_result", id, call_id: id, summary: `HIDDEN tool output ${id}` }] });
+
+/** An edge over a fake daemon with one conversation per session; `granted` is the session under test. */
+async function fixture(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), "console-read-grant-history-"));
+  const path = join(dir, "access.sqlite");
+  const credentials = new TestCredentialStore(path);
+  let token = "";
+  credentials.issue(READER, value => { token = value; });
+  const conversations = new Map<string, Row[]>([
+    ["history-granted", [text("u1", "user", "Question"), text("a1", "assistant", "Answer")]],
+    ["history-other", [text("o1", "user", "HIDDEN other session")]],
+  ]);
+  const entries = ["granted", "other"];
+  const calls: string[] = [];
+  const streams: ServerResponse[] = [];
+  let hold: Promise<void> | undefined;
+  const daemon = createServer(async (req, res) => {
+    const url = new URL(req.url!, "http://daemon");
+    calls.push(`${req.method} ${url.pathname}${url.search}`);
+    const [, , , id = "", kind] = url.pathname.split("/");
+    if (kind === "events") {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      streams.push(res);
+      res.write(change("sync", id));
+      return;
+    }
+    res.setHeader("content-type", "application/json");
+    if (url.pathname === "/history/sessions") {
+      // The daemon may match a search inside any conversation, so it always returns every row.
+      res.end(JSON.stringify({ ok: true, data: { truncated: true, next_cursor: "page-2",
+        capabilities: { latest_message_paging: true, star: true, resume: true },
+        sessions: entries.map(name => ({ id: `history-${name}`, provider: "claude", provider_session_id: `thread-${name}`,
+          agent_profile: "claude-work", cwd: "/workspace", created_at: "2030-01-01T00:00:00Z", updated_at: "2030-01-02T00:00:00Z",
+          resumable: true, repo_name: "HIDDEN repo", title: "HIDDEN title", prompt_preview: "HIDDEN preview",
+          first_user_prompt_preview: "HIDDEN first", last_user_prompt_preview: "HIDDEN last", starred_at: "2030-01-01T00:00:00Z" })) } }));
+      return;
+    }
+    const rows = conversations.get(id) ?? [];
+    const end = url.searchParams.get("direction") === "older" ? Number(url.searchParams.get("cursor")) : rows.length;
+    const start = Math.max(0, end - Number(url.searchParams.get("limit") ?? 100));
+    const body = JSON.stringify({ ok: true, data: { messages: rows.slice(start, end), next_cursor: "next",
+      ...(start > 0 ? { older_cursor: String(start) } : {}) } });
+    await hold;
+    res.end(body);
+  });
+  const change = (kind: string, id: string) => `event: history-change\nid: c\ndata: ${JSON.stringify({
+    schema_version: "agent-session.history-change.v1", history_id: id, kind })}\n\n`;
+  const daemonBase = (await listenOnLoopback(daemon)).base;
+  const config = loadConfig({
+    AGENT_CONSOLE_STATE_DB: path, AGENT_CONSOLE_INSECURE_COOKIE: "1",
+    AGENT_CONSOLE_MACHINES: JSON.stringify([{ name: "fixture", url: daemonBase, token: "daemon-fixture" }]),
+    AGENT_CONSOLE_PRINCIPALS: JSON.stringify([
+      { id: "owner", token: "owner-fixture", machines: ["fixture"], permissions: [] },
+      { id: "other-owner", token: "other-owner-fixture", machines: ["fixture"], permissions: [] },
+      { id: READER, managedCredential: true, machines: ["fixture"], permissions: [] },
+    ]),
+  });
+  const access = new AccessStore(path);
+  const claim = (principalId: string, sessionId: string, thread: string) => access.claimSession({ principalId, machine: "fixture",
+    sessionId, incarnation: `${sessionId}-inc`, provider: "claude", providerSessionId: thread });
+  for (const name of ["granted", "other"]) {
+    claim("owner", name, `thread-${name}`);
+    access.claimProvider("owner", "fixture", "claude", `thread-${name}`);
+  }
+  const edge = createEdgeServer(config);
+  const { base } = await listenOnLoopback(edge);
+  t.after(async () => {
+    for (const stream of streams) stream.destroy();
+    for (const server of [edge, daemon]) {
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+    }
+    access.close(); credentials.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const command = (action: string, ...flags: string[]) => runTestCredential([action, "--db", path, "--principal", READER,
+    ...(action === "revoke" ? [] : ["--machine", "fixture", "--session", "granted"]), ...flags]);
+  const call = (endpoint: string, method = "GET", bearer = token) => fetch(base + endpoint, { method,
+    headers: { authorization: `Bearer ${bearer}`, "x-console-expected-principal": bearer === token ? READER : "owner" } });
+  const list = async (query = "") => {
+    const response = await call(`/api/history/sessions?machine=fixture${query}`);
+    assert.equal(response.status, 200);
+    return (await response.json() as { data: { sessions: Row[]; capabilities?: Row; next_cursor?: string } }).data;
+  };
+  const messages = async (query = "?limit=100&direction=latest") => {
+    const response = await call(`/api/history/sessions/fixture/history-granted/messages${query}`);
+    assert.equal(response.status, 200);
+    return (await response.json() as { data: { messages: Row[] } }).data;
+  };
+  const follow = async (id = "history-granted") => {
+    const params = new URLSearchParams({ resources: "", conversation_snapshots: "1",
+      conversations: JSON.stringify([{ machine: "fixture", id }]) });
+    const response = await call(`/api/resources/events?${params}`);
+    let received = "";
+    let closed = false;
+    if (response.status === 200) void (async () => {
+      const decoder = new TextDecoder();
+      try { for await (const chunk of response.body!) received += decoder.decode(chunk as Uint8Array, { stream: true }); } catch { /* aborted by teardown */ }
+      closed = true;
+    })();
+    else await response.arrayBuffer();
+    return { status: response.status, received: () => received, closed: () => closed };
+  };
+  return { path, config, access, calls, entries, conversations, claim, command, call, list, messages, follow,
+    allow: () => assert.doesNotThrow(() => command("grant", "--history"), "the owner tool accepts the history opt-in"),
+    hold(value: Promise<void> | undefined) { hold = value; },
+    notify() { for (const stream of streams) stream.write(change("changed", "history-granted")); } };
+}
+
+async function until(condition: () => boolean, message: string, ms = 5000): Promise<void> {
+  for (const deadline = Date.now() + ms; Date.now() < deadline;) {
+    if (condition()) return;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.fail(message);
+}
+
+test("a read grant without the history opt-in gives no history", async t => {
+  const f = await fixture(t);
+  f.command("grant");
+  assert.deepEqual((await f.list()).sessions, []);
+  assert.equal((await f.call("/api/history/sessions/fixture/history-granted/messages")).status, 404);
+  assert.equal((await f.follow()).status, 404);
+});
+
+test("an opted-in reader lists by provider session, reads the latest text and follows updates", async t => {
+  const f = await fixture(t);
+  f.allow();
+  const listed = await f.list("&q=thread-granted");
+  assert.deepEqual(listed.sessions, [{ id: "history-granted", provider: "claude", provider_session_id: "thread-granted",
+    agent_profile: "claude-work", cwd: "/workspace", created_at: "2030-01-01T00:00:00Z", updated_at: "2030-01-02T00:00:00Z",
+    title: null, resumable: false }]);
+  assert.deepEqual(listed.capabilities, { latest_message_paging: true });
+  assert.equal(listed.next_cursor, "page-2", "list paging keeps working");
+  assert.deepEqual(await f.messages(), { messages: [
+    { id: "u1", role: "user", text: "Question", timestamp: "2030-01-01T00:00:00Z" },
+    { id: "a1", role: "assistant", text: "Answer", timestamp: "2030-01-01T00:00:00Z" },
+  ] });
+  const stream = await f.follow();
+  assert.equal(stream.status, 200);
+  await until(() => stream.received().includes("Answer"), "the first snapshot arrives");
+  f.conversations.get("history-granted")!.push(text("a2", "assistant", "Follow-up"));
+  f.notify();
+  await until(() => /event: changed\ndata: [^\n]*Follow-up/.test(stream.received()), "the update arrives");
+  assert.equal((await f.call("/api/history/sessions/fixture/history-other/messages")).status, 404);
+  assert.equal((await f.follow("history-other")).status, 404);
+});
+
+test("a history search accepts only the exact provider session of an opted-in session", async t => {
+  const f = await fixture(t);
+  f.allow();
+  const before = f.calls.length;
+  const bodies = new Set<string>();
+  for (const q of ["HIDDEN", "absent", "thread-other", "thread-grante", "thread-granted ", "THREAD-GRANTED", ""]) {
+    const response = await f.call(`/api/history/sessions?machine=fixture&q=${encodeURIComponent(q)}`);
+    assert.equal(response.status, 400, JSON.stringify(q));
+    bodies.add(await response.text());
+  }
+  assert.equal(bodies.size, 1, "a refused search says nothing about a match");
+  assert.equal(f.calls.length, before, "a refused search never reaches the daemon");
+});
+
+test("each granted session is matched to its own owner, entry and search", async t => {
+  const f = await fixture(t);
+  f.allow();
+  f.access.addManagedGrant(READER, "fixture", "other", true);
+  assert.deepEqual((await f.list("&q=thread-granted")).sessions.map(row => row.id), ["history-granted"],
+    "a search shows no second granted entry that matched");
+  assert.equal((await f.list()).sessions.length, 2);
+
+  // Another principal holds the provider session of one entry and the entry of the other.
+  for (const name of ["third", "fourth"]) {
+    f.entries.push(name);
+    f.claim("owner", name, `thread-${name}`);
+    f.access.addManagedGrant(READER, "fixture", name, true);
+  }
+  f.access.claimProvider("other-owner", "fixture", "claude", "thread-third");
+  f.access.claimProvider("owner", "fixture", "claude", "thread-fourth");
+  f.access.claimHistory("other-owner", "fixture", "history-fourth", "claude", "thread-elsewhere");
+  assert.deepEqual((await f.list()).sessions.map(row => row.id), ["history-granted", "history-other"]);
+  assert.equal(f.access.historyGrant("fixture", "history-fourth")?.principalId, "other-owner");
+
+  // The new owner of a granted session holds every claim, but never gave this reader a grant.
+  f.access.revokeSession("owner", "fixture", "granted", "granted-inc");
+  f.claim("other-owner", "granted", "thread-next");
+  f.access.claimHistory("other-owner", "fixture", "history-granted-next", "claude", "thread-next");
+  f.conversations.set("history-granted-next", [text("n1", "user", "HIDDEN new owner")]);
+  assert.equal((await f.call("/api/history/sessions/fixture/history-granted-next/messages")).status, 404);
+});
+
+test("a machine taken out of service gives no granted history", async t => {
+  const f = await fixture(t);
+  f.allow();
+  await f.list();
+  assert.equal((await f.messages()).messages.length, 2);
+  Object.assign(f.config.machines[0]!, { active: false });
+  assert.equal((await f.call("/api/history/sessions/fixture/history-granted/messages")).status, 404);
+  assert.deepEqual((await f.list()).sessions, []);
+});
+
+test("only user and assistant text leaves the edge", async t => {
+  const f = await fixture(t);
+  f.allow();
+  const upload = "/state/sessions/granted/attachments/HIDDEN-photo.png";
+  f.conversations.set("history-granted", [
+    { ...text("u1", "user", `Look '${upload}'`), images: [{ id: `${"a".repeat(16)}.0.0.${"b".repeat(32)}`, origin: "user_attachment",
+      attachment_ref: "HIDDEN-ref", original_name: "HIDDEN-name.png", upload_path: upload }],
+      prompt_request: { request_id: "HIDDEN-request", session_id: "granted", session_incarnation: "granted-inc" } },
+    { id: "a1", role: "assistant", text: "HIDDEN reasoning\nVisible answer", parts: [
+      { kind: "text", id: "a1", text: "HIDDEN reasoning", presentation: "summary" },
+      { kind: "text", id: "a1", text: "Visible answer" },
+      { kind: "tool_call", id: "a1", call_id: "c1", name: "HIDDEN-tool", input_summary: "HIDDEN input", owner_input_summary: "HIDDEN owner" }] },
+    { id: "a2", role: "assistant", text: "HIDDEN reasoning only", parts: [{ kind: "text", id: "a2", text: "HIDDEN reasoning only", presentation: "summary" }] },
+    { id: "a3", role: "assistant", text: "HIDDEN unclassified text" },
+    tool("t1"),
+    { id: "u2", role: "user", text: "", parts: [{ kind: "tool_result", id: "u2", call_id: "c1", summary: "HIDDEN result" }] },
+    { id: "g1", role: "goal", text: "HIDDEN goal" },
+    { id: "n1", role: "notice", text: "HIDDEN plain notice", row_class: "notice" },
+    { id: "n2", role: "user", text: "<!-- agent-notice:v1 kind=mailbox.wake source=fixture -->\n\nHIDDEN notice" },
+    { id: "r1", role: "user", text: "HIDDEN command", row_class: "runtime_command" },
+    { id: "s1", role: "user", text: "HIDDEN shell", row_class: "shell_command", shell_command: { phase: "input", command: "HIDDEN shell" } },
+    { id: "c1", role: "user", text: "HIDDEN compaction", row_class: "compaction", compaction: { summary_truncated: false } },
+  ]);
+  const listed = await f.list();
+  const read = await f.messages();
+  assert.deepEqual(read.messages, [
+    { id: "u1", role: "user", text: "Look", timestamp: "2030-01-01T00:00:00Z" },
+    { id: "a1", role: "assistant", text: "Visible answer" },
+  ]);
+  const stream = await f.follow();
+  await until(() => stream.received().includes("Visible answer"), "the snapshot arrives");
+  assert.doesNotMatch(JSON.stringify([listed, read]) + stream.received(), /HIDDEN/);
+});
+
+test("text a provider added to a user message is left out", async t => {
+  const f = await fixture(t);
+  f.allow();
+  await f.list();
+  const user = (id: string, ...blocks: string[]): Row => ({ id, role: "user", text: blocks.join("\n"),
+    parts: blocks.map(value => ({ kind: "text", id, text: value })) });
+  const paste = '<pasted_content id="p">\nLong prompt\n</pasted_content id="p">';
+  f.conversations.set("history-granted", [
+    user("typed", "First line\n<b>quoted</b> markup\n<https://example.test>"),
+    user("mixed", "Typed", "<system-reminder>\nHIDDEN reminder\n</system-reminder>"),
+    user("unknown", "Typed too", "<some_new_context>\nHIDDEN context\n</some_new_context>"),
+    user("image", '<image name="HIDDEN">', "Typed with image"),
+    user("only", "<user_instructions>\nHIDDEN instructions\n</user_instructions>"),
+    user("agents", "# AGENTS.md instructions for HIDDEN\n\n<INSTRUCTIONS>\nHIDDEN\n</INSTRUCTIONS>"),
+    user("inside", "Typed and\n<system-reminder>HIDDEN joined</system-reminder>"),
+    user("both", '<image name="HIDDEN">', "Typed and\n<system-reminder>HIDDEN joined</system-reminder>"),
+    user("pasted-notice", '<pasted_content id="n">\n<!-- agent-notice:v1 kind=mailbox.wake source=fixture -->\n\nHIDDEN notice\n</pasted_content id="n">'),
+    { id: "no-parts", role: "user", text: "Typed\n<system-reminder>\nHIDDEN without parts\n</system-reminder>" },
+    { id: "cut", role: "user", text: "Typed\n<task-notification>HIDDEN beyond the part budget", parts: [{ kind: "text", id: "cut", text: "Typed" }] },
+    { id: "slash", role: "user", text: "/goal ship it", parts: [{ kind: "text", id: "slash",
+      text: "<command-name>/goal</command-name>\n<command-args>ship it</command-args>" }] },
+    user("paste", paste),
+  ]);
+  assert.deepEqual((await f.messages()).messages.map(row => [row.id, row.text]), [
+    ["typed", "First line\n<b>quoted</b> markup\n<https://example.test>"],
+    ["mixed", "Typed"], ["unknown", "Typed too"], ["image", "Typed with image"],
+    ["slash", "/goal ship it"], ["paste", paste],
+  ]);
+});
+
+test("the text limit is fixed, applies after filtering and cannot be paged past", async t => {
+  const f = await fixture(t);
+  f.allow();
+  await f.list();
+  const tools = (count: number, name: string) => Array.from({ length: count }, (_, n) => tool(`${name}-${n}`));
+  const reply = text("reply", "assistant", "Last reply");
+  f.conversations.set("history-granted", [text("ask", "user", "Ask"), ...tools(60, "before"), reply, ...tools(130, "after")]);
+  assert.deepEqual((await f.messages()).messages.map(row => row.id), ["ask", "reply"], "tool rows do not hide the last reply");
+  f.conversations.set("history-granted", [reply, ...tools(300, "beyond")]);
+  assert.deepEqual((await f.messages()).messages, [], "the server looks back at most three pages");
+
+  f.conversations.set("history-granted", Array.from({ length: 180 }, (_, n) => text(`m${n}`, "user", `Message ${n}`)));
+  const latest = await f.messages();
+  assert.deepEqual(latest.messages.map(row => row.id), Array.from({ length: 50 }, (_, n) => `m${n + 130}`));
+  assert.deepEqual(Object.keys(latest), ["messages"], "no message cursor is offered");
+  assert.equal((await f.messages("?limit=5&direction=latest")).messages.length, 5);
+  for (const query of ["?cursor=130&direction=older", "?direction=older", "?direction=latest&cursor=1", "?cursor=1"]) {
+    assert.equal((await f.call(`/api/history/sessions/fixture/history-granted/messages${query}`)).status, 400, query);
+  }
+});
+
+const removals: Array<[string, (f: Awaited<ReturnType<typeof fixture>>) => void, number]> = [
+  ["ungrant", f => f.command("ungrant"), 404],
+  ["a grant without the opt-in", f => f.command("grant"), 404],
+  ["revoke", f => f.command("revoke"), 401],
+  ["a change of owner", f => {
+    f.access.revokeSession("owner", "fixture", "granted", "granted-inc");
+    f.claim("other-owner", "granted", "thread-granted");
+  }, 404],
+  ["a replacement session", f => f.claim("owner", "replacement", "thread-granted"), 404],
+];
+for (const [name, remove, status] of removals) {
+  test(`${name} ends history access at once and closes an idle open stream`, async t => {
+    const f = await fixture(t);
+    f.allow();
+    await f.list();
+    const stream = await f.follow();
+    // The daemon's sync event causes one more read. After it, only the 30 s reconcile poll is due.
+    await until(() => f.calls.filter(call => call.includes("/history-granted/messages")).length === 2, "the stream is idle");
+    await new Promise(resolve => setTimeout(resolve, 200));
+    assert.match(stream.received(), /Answer/);
+    remove(f);
+    assert.equal((await f.call("/api/history/sessions/fixture/history-granted/messages")).status, status);
+    f.conversations.get("history-granted")!.push(text("late", "assistant", "HIDDEN after removal"));
+    const removed = Date.now();
+    await until(stream.closed, "the open stream ends", 3000);
+    assert.ok(Date.now() - removed < 3000);
+    assert.doesNotMatch(stream.received(), /HIDDEN/);
+  });
+}
+
+test("an update right after the grant is removed is not sent", async t => {
+  const f = await fixture(t);
+  f.allow();
+  await f.list();
+  const stream = await f.follow();
+  await until(() => f.calls.filter(call => call.includes("/history-granted/messages")).length === 2, "the stream is idle");
+  f.conversations.get("history-granted")!.push(text("late", "assistant", "HIDDEN update"));
+  f.command("ungrant");
+  f.notify();
+  await until(stream.closed, "the open stream ends", 3000);
+  assert.match(stream.received(), /Answer/);
+  assert.doesNotMatch(stream.received(), /HIDDEN/);
+});
+
+test("content already being read when the grant is removed is never delivered", async t => {
+  const f = await fixture(t);
+  f.allow();
+  await f.list();
+  const stream = await f.follow();
+  await until(() => stream.received().includes("Answer"), "the first snapshot arrives");
+  let release = () => {};
+  f.hold(new Promise(resolve => { release = resolve; }));
+  const reads = () => f.calls.filter(call => call.includes("/history-granted/messages")).length;
+  const before = reads();
+  f.conversations.get("history-granted")!.push(text("late", "assistant", "HIDDEN in flight"));
+  const request = f.call("/api/history/sessions/fixture/history-granted/messages");
+  f.notify();
+  await until(() => reads() === before + 2, "both reads are in flight");
+  f.command("ungrant");
+  release();
+  const response = await request;
+  assert.equal(response.status, 404);
+  assert.doesNotMatch(await response.text(), /HIDDEN/);
+  await until(stream.closed, "the open stream ends", 3000);
+  assert.doesNotMatch(stream.received(), /HIDDEN/);
+});
+
+test("history reading adds no other access, ownership or log content", async t => {
+  const f = await fixture(t);
+  f.allow();
+  const written: string[] = [];
+  for (const stream of [process.stdout, process.stderr]) {
+    const write = stream.write.bind(stream);
+    t.mock.method(stream, "write", ((chunk: string | Uint8Array, ...rest: never[]) => { written.push(String(chunk)); return write(chunk, ...rest); }) as typeof stream.write);
+  }
+  f.conversations.set("history-granted", [text("u1", "user", "UNLOGGED question")]);
+  await f.list();
+  assert.equal((await f.messages()).messages.length, 1);
+  assert.doesNotMatch(written.join(""), /UNLOGGED/);
+  const history = "/api/history/sessions/fixture/history-granted";
+  for (const route of ["star", "resume"]) assert.equal((await f.call(`${history}/${route}`, "POST")).status, 403, route);
+  const image = `${"a".repeat(16)}.0.0.${"b".repeat(32)}`;
+  for (const route of [`images/${image}`, `remote-image/${image}`]) assert.equal((await f.call(`${history}/${route}`)).status, 404, route);
+  for (const route of ["send", "archive", "attach-ticket"]) assert.equal((await f.call(`/api/sessions/fixture/granted/${route}`, "POST")).status, 403, route);
+  assert.equal(f.access.historyGrant("fixture", "history-granted")?.principalId, "owner");
+  assert.equal(f.access.ownsProvider("owner", "fixture", "claude", "thread-granted"), true);
+  assert.equal(f.access.ownsHistory(READER, "fixture", "history-granted"), false);
+  const owner = await f.call("/api/history/sessions?machine=fixture&q=anything", "GET", "owner-fixture");
+  assert.match(await owner.text(), /HIDDEN title/, "the owner keeps the full history");
+});
+
+test("only a read grant can opt in, and each grant sets the whole scope", async t => {
+  const f = await fixture(t);
+  assert.throws(() => runTestCredential(["grant", "--db", f.path, "--principal", "sender-fixture", "--machine", "fixture",
+    "--session", "granted", "--history"]), /invalid arguments/);
+  assert.throws(() => f.command("ungrant", "--history"), /invalid arguments/);
+  f.allow();
+  assert.equal(f.access.managedGrants(READER)[0]?.history, true);
+  f.command("grant");
+  assert.equal(f.access.managedGrants(READER)[0]?.history, false);
+  const store = new TestCredentialStore(f.path);
+  t.after(() => store.close());
+  assert.deepEqual(store.audit(READER).map(row => row.action), ["create", "grant-history", "grant"]);
+});
+
+test("grants stored before the opt-in existed stay without history", t => {
+  const dir = mkdtempSync(join(tmpdir(), "console-read-grant-migration-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "access.sqlite");
+  const old = new DatabaseSync(path);
+  old.exec(`CREATE TABLE read_grant (principal_id TEXT NOT NULL, machine TEXT NOT NULL, session_id TEXT NOT NULL,
+    owner_principal_id TEXT NOT NULL, granted_at TEXT NOT NULL, PRIMARY KEY (principal_id, machine, session_id)) STRICT;
+    INSERT INTO read_grant VALUES ('${READER}', 'fixture', 'granted', 'owner', '2030-01-01T00:00:00Z');`);
+  old.close();
+  for (let open = 0; open < 2; open++) {
+    const access = new AccessStore(path);
+    assert.deepEqual(access.managedGrants(), [{ principal_id: READER, machine: "fixture", session_id: "granted",
+      owner_principal_id: "owner", granted_at: "2030-01-01T00:00:00Z", history: false }]);
+    access.close();
+  }
+});

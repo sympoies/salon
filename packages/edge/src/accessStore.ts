@@ -336,11 +336,17 @@ export class AccessStore {
         session_id TEXT NOT NULL,
         owner_principal_id TEXT NOT NULL,
         granted_at TEXT NOT NULL,
+        history INTEGER NOT NULL DEFAULT 0 CHECK (history IN (0, 1)),
         PRIMARY KEY (principal_id, machine, session_id)
       ) STRICT;
       -- Retired per-principal header account choice.
       DROP TABLE IF EXISTS principal_claude_display;
     `);
+    const readGrantColumns = this.#db.prepare("PRAGMA table_info(read_grant)").all() as Array<{ name: string }>;
+    if (!readGrantColumns.some((column) => column.name === "history")) {
+      // An earlier grant gave no history, so it stays without it until the owner grants again.
+      this.#db.exec("ALTER TABLE read_grant ADD COLUMN history INTEGER NOT NULL DEFAULT 0 CHECK (history IN (0, 1))");
+    }
     const columns = this.#db.prepare("PRAGMA table_info(session_ownership)").all() as Array<{ name: string }>;
     if (!columns.some((column) => column.name === "provider")) {
       this.#db.exec("ALTER TABLE session_ownership ADD COLUMN provider TEXT");
@@ -429,17 +435,26 @@ export class AccessStore {
     }
   }
 
-  /** Grants a managed principal one session and returns the current owner the grant is bound to. */
-  addManagedGrant(principalId: string, machine: string, sessionId: string): string {
+  /**
+   * Grants a managed principal one session and returns the current owner the grant is bound to.
+   * Each call sets the whole scope: without `history`, a read grant gives no conversation text.
+   */
+  addManagedGrant(principalId: string, machine: string, sessionId: string, history = false): string {
+    const table = managedGrantTable(principalId);
+    if (history && table !== "read_grant") throw new Error("only a read grant can include history");
     this.#db.exec("BEGIN IMMEDIATE");
     try {
       const owner = this.sessionGrant(machine, sessionId)?.principalId;
       if (owner === undefined || owner === "root") throw new Error("session has no eligible owner");
       this.#db.prepare(`
-        INSERT INTO ${managedGrantTable(principalId)} (principal_id, machine, session_id, owner_principal_id, granted_at) VALUES (?, ?, ?, ?, ?)
+        INSERT INTO ${table} (principal_id, machine, session_id, owner_principal_id, granted_at) VALUES (?, ?, ?, ?, ?)
         ON CONFLICT (principal_id, machine, session_id) DO UPDATE SET
           owner_principal_id = excluded.owner_principal_id, granted_at = excluded.granted_at
       `).run(principalId, machine, sessionId, owner, new Date().toISOString());
+      if (table === "read_grant") {
+        this.#db.prepare("UPDATE read_grant SET history = ? WHERE principal_id = ? AND machine = ? AND session_id = ?")
+          .run(history ? 1 : 0, principalId, machine, sessionId);
+      }
       this.#db.exec("COMMIT");
       return owner;
     } catch (error) {
@@ -461,13 +476,33 @@ export class AccessStore {
     return row?.owner_principal_id;
   }
 
-  managedGrants(principalId?: string): Array<{ principal_id: string; machine: string; session_id: string; owner_principal_id: string; granted_at: string }> {
-    return this.#db.prepare(`
-      SELECT principal_id, machine, session_id, owner_principal_id, granted_at FROM (
-        SELECT * FROM send_grant UNION ALL SELECT * FROM read_grant
+  managedGrants(principalId?: string): Array<{ principal_id: string; machine: string; session_id: string; owner_principal_id: string; granted_at: string; history: boolean }> {
+    const rows = this.#db.prepare(`
+      SELECT principal_id, machine, session_id, owner_principal_id, granted_at, history FROM (
+        SELECT principal_id, machine, session_id, owner_principal_id, granted_at, 0 AS history FROM send_grant
+        UNION ALL SELECT principal_id, machine, session_id, owner_principal_id, granted_at, history FROM read_grant
       )
       WHERE (? IS NULL OR principal_id = ?) ORDER BY principal_id, machine, session_id
-    `).all(principalId ?? null, principalId ?? null) as ReturnType<AccessStore["managedGrants"]>;
+    `).all(principalId ?? null, principalId ?? null) as Array<Omit<ReturnType<AccessStore["managedGrants"]>[number], "history"> & { history: number }>;
+    return rows.map(row => ({ ...row, history: row.history === 1 }));
+  }
+
+  /**
+   * The provider sessions on `machine` whose history a read grant opens, with the owner each grant is
+   * bound to. That owner must still own the granted session, and the session must be the newest one of
+   * its provider session, whoever owns the others: a replacement needs its own grant. `updated_at`
+   * moves on every listing, so the insertion order decides which is newest.
+   */
+  historyReadGrants(principalId: string, machine: string): Array<{ provider: string; providerSessionId: string; ownerId: string }> {
+    const rows = this.#db.prepare(`
+      SELECT s.provider, s.provider_session_id, s.principal_id FROM read_grant g
+      JOIN session_ownership s ON s.machine = g.machine AND s.session_id = g.session_id AND s.principal_id = g.owner_principal_id
+      WHERE g.principal_id = ? AND g.machine = ? AND g.history = 1
+        AND s.provider IS NOT NULL AND s.provider_session_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM session_ownership newer WHERE newer.machine = s.machine AND newer.provider = s.provider
+          AND newer.provider_session_id = s.provider_session_id AND newer.rowid > s.rowid)
+    `).all(principalId, machine) as unknown as Array<{ provider: string; provider_session_id: string; principal_id: string }>;
+    return rows.map(row => ({ provider: row.provider, providerSessionId: row.provider_session_id, ownerId: row.principal_id }));
   }
 
   sessionGrantsForPrincipal(principalId: string, machine: string): Array<{ sessionId: string; incarnation: string }> {
