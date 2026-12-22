@@ -48,6 +48,13 @@ test("provider prompt server frame parser accepts only the exact capability and 
   );
   assert.deepEqual(
     parseProviderPromptServerFrame(JSON.stringify({
+      schema_version: "agent-session.attach.v1", type: "capability", capability: "provider-prompt.v1",
+      supported: true, provider: "agy", prompt_max_bytes: 16_384,
+    })),
+    { kind: "unknown_control" },
+  );
+  assert.deepEqual(
+    parseProviderPromptServerFrame(JSON.stringify({
       schema_version: "agent-session.attach.event.v1",
       type: "prompt_submitted",
       event_id: "pp-1",

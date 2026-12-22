@@ -1,4 +1,3 @@
-import { isOutboxProvider } from "@agent-console/shared/api";
 import { isPromptIncarnation, isPromptRequestId } from "@agent-console/shared/prompt-receipt";
 import { SHARED_OUTBOX_MAX_TEXT_BYTES, validOutboxText, type SharedOutboxItem } from "@agent-console/shared/shared-outbox";
 import type { MachineConfig } from "./config.ts";
@@ -87,7 +86,7 @@ export function createExtensionOutbox(options: ExtensionOutboxOptions): EdgeOutb
     if (!session || session.session_incarnation !== target.incarnation) return failure({ status: 409, code: "session-changed" });
     if (operation === "admit") {
       const provider = (session.provider_resume as { provider?: unknown } | undefined)?.provider ?? session.agent;
-      if (!isOutboxProvider(provider)) return failure({ status: 409, code: "provider-unsupported" });
+      if (provider !== "codex" && provider !== "claude") return failure({ status: 409, code: "provider-unsupported" });
       // Resolve the opt-in dynamic scope after every exact-target and provider fence and
       // before any durable work. A replay or read never re-resolves it.
       if (options.submissionScopeActive) {

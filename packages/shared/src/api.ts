@@ -131,7 +131,7 @@ export function isAgentProvider(value: unknown): value is AgentProvider {
   return (AGENT_PROVIDERS as readonly unknown[]).includes(value);
 }
 
-export const OUTBOX_PROVIDERS = ["codex", "claude"] as const satisfies readonly AgentProvider[];
+export const OUTBOX_PROVIDERS = ["codex", "claude", "agy"] as const satisfies readonly AgentProvider[];
 export type OutboxProvider = (typeof OUTBOX_PROVIDERS)[number];
 export function isOutboxProvider(value: unknown): value is OutboxProvider {
   return (OUTBOX_PROVIDERS as readonly unknown[]).includes(value);

@@ -25,6 +25,7 @@ const secondaryToken = "secondary-fixture";
 const bridgeToken = "bridge-fixture";
 
 interface Variant {
+  readonly provider?: string;
   /** Whether the relay route declares the on-behalf capability. */
   readonly capability?: boolean;
   /** The bridge principal's configuration; `null` removes it. */
@@ -55,7 +56,7 @@ async function fixture(t: TestContext, outboxPollIntervalMs = 60_000, initial: V
       pending?.entered();
       await pending?.resume;
       return res.end(JSON.stringify({ ok: true, data: { sessions: [{
-        id: input.target.sessionId, status: running ? "running" : "stopped", agent: "codex",
+        id: input.target.sessionId, status: running ? "running" : "stopped", agent: initial.provider ?? "codex",
         session_incarnation: input.target.sessionIncarnation, capabilities: ["agent-session.reply-delivery.idle-boundary.v1"],
         idle_ready_boundary: { token: crypto.randomUUID(), generation: "1" },
       }] } }));
@@ -158,6 +159,12 @@ async function expectError(response: Response, status: number, code: string) {
   assert.equal(response.status, status, JSON.stringify(result));
   assert.deepEqual(result, { ok: false, status, error: { status, code } });
 }
+
+test("agy composer support does not grant extension submission", async t => {
+  const f = await fixture(t, 60_000, { provider: "agy" });
+  await expectError(await f.call("PUT", primaryToken, input), 409, "provider-unsupported");
+  assert.deepEqual(f.posts, []);
+});
 
 test("extension admission uses one durable record, returns 200 on replay and rejects changed content", async t => {
   const f = await fixture(t, 50);

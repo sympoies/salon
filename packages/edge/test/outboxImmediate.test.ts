@@ -14,7 +14,7 @@ const target = { principalId: "owner", machine: "fixture", sessionId: "session-a
 const other = { ...target, sessionId: "session-b" };
 const multiline = "First line\n\n  indented second line\nlast line";
 
-async function fixture(t: TestContext, provider: "claude" | "codex" = "claude", seed?: (path: string, generation: string) => void) {
+async function fixture(t: TestContext, provider: "claude" | "codex" | "agy" = "claude", seed?: (path: string, generation: string) => void) {
   const directory = mkdtempSync(join(tmpdir(), "outbox-immediate-"));
   const daemon = {
     phase: "waiting",
@@ -116,6 +116,90 @@ for (const provider of ["claude", "codex"] as const) {
   }
 }
 
+test("agy waits through a long observed turn and delivers the queue in order once idle", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const f = await fixture(t, "agy");
+  f.daemon.boundary = crypto.randomUUID();
+  f.admit("first", multiline);
+  const anotherSender = { ...target, principalId: "second-owner" };
+  f.admit("second", "Later reply", anotherSender);
+  for (const phase of ["starting", "working", "working", "working", "working"]) {
+    f.daemon.phase = phase;
+    await f.dispatcher.tick();
+    assert.equal(f.item("first").state, "queued");
+    assert.equal(f.item("first").request_id, null);
+    assert.equal(f.item("second", anotherSender).state, "queued");
+    assert.deepEqual(f.daemon.posts, []);
+    now += 4 * 60_000;
+  }
+  f.daemon.phase = "idle";
+  await f.dispatcher.tick();
+  await f.dispatcher.tick();
+  await f.dispatcher.tick();
+  assert.deepEqual(f.daemon.delivered, [multiline, "Later reply"]);
+  assert.equal(f.daemon.posts.length, 2);
+  for (const post of f.daemon.posts) {
+    assert.equal(post.require_idle, true);
+    assert.equal(post.expected_session_incarnation, target.incarnation);
+    assert.equal(typeof post.request_id, "string");
+    assert.equal("expected_idle_ready_boundary" in post, false);
+  }
+});
+
+test("agy does not dispatch without a known idle phase or preserve a backlog through an outage", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const f = await fixture(t, "agy");
+  f.admit("first", "Queued reply");
+  for (const phase of ["unknown", "unresponsive", "working"]) {
+    f.daemon.phase = phase;
+    await f.dispatcher.tick();
+    assert.equal(f.item("first").state, "queued");
+  }
+  f.daemon.listing = false;
+  now += 6 * 60_000;
+  await f.dispatcher.tick();
+  f.daemon.listing = true;
+  f.daemon.phase = "idle";
+  await f.dispatcher.tick();
+  assert.equal(f.item("first").error_code, "outbox-reply-stale");
+  assert.deepEqual(f.daemon.posts, []);
+});
+
+for (const code of ["busy", "send-session-not-idle"]) {
+  test(`agy requeues a definite ${code} refusal with backoff and delivers once when waiting`, async t => {
+    let now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    const f = await fixture(t, "agy");
+    f.daemon.refusal = code;
+    f.admit("first", "Queued reply");
+    await f.dispatcher.tick();
+    assert.equal(f.item("first").state, "queued");
+    assert.equal(f.item("first").receipt?.code, code);
+    f.daemon.refusal = null;
+    await f.dispatcher.tick();
+    assert.equal(f.daemon.posts.length, 1);
+    now += 2_000;
+    await f.dispatcher.tick();
+    await f.dispatcher.tick();
+    assert.equal(f.item("first").state, "submitted");
+    assert.deepEqual(f.daemon.delivered, ["Queued reply"]);
+    assert.equal(f.daemon.posts.length, 2);
+    assert.notEqual(f.daemon.posts[0]!.request_id, f.daemon.posts[1]!.request_id);
+  });
+}
+
+test("agy refuses a leading bang before dispatch, including after a queue edit", async t => {
+  const f = await fixture(t, "agy");
+  f.admit("first", "Ordinary text");
+  f.hold("first");
+  f.store.editQueueItem(target, "first", f.item("first").revision, "edit-hold", "  !echo hello");
+  await f.dispatcher.tick();
+  assert.equal(f.item("first").state, "refused");
+  assert.deepEqual(f.daemon.posts, []);
+});
+
 test("an offered idle boundary is not used", async t => {
   const f = await fixture(t);
   f.daemon.boundary = crypto.randomUUID();
@@ -177,6 +261,7 @@ test("an upgrade from 0.1.120 dispatches a new reply without replaying the uncer
   assert.equal(f.item(id).request_id, requestId);
   assert.equal(f.store.queueRetirements(target, true)[0]?.since, recorded, "history shows when delivery became uncertain");
   using db = new DatabaseSync(f.path);
+  assert.equal(db.prepare("SELECT idle_without_boundary FROM outbox_attempts WHERE request_id=?").get(requestId)?.idle_without_boundary, 0);
   assert.equal(db.prepare("SELECT reason FROM outbox_queue_acknowledgements WHERE request_id=?").get(requestId)?.reason,
     "pre-queue-upgrade");
   assert.equal(db.prepare("SELECT unknown_since FROM outbox_attempts WHERE request_id=?").get(requestId)?.unknown_since,

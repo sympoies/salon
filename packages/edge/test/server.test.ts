@@ -554,7 +554,7 @@ test("issue 17 and durable-session routes proxy title, workdirs, repo URL, resum
   }
 });
 
-test("attachment uploads refuse a guarded-reply provider before forwarding the body", async () => {
+test("attachment uploads refuse agy before forwarding the body", async () => {
   const daemonCalls: string[] = [];
   const daemon = createHttpServer((req, res) => {
     daemonCalls.push(`${req.method} ${req.url}`);

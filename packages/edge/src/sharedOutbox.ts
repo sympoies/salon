@@ -1,4 +1,4 @@
-import { normalizeActivityTurnState } from "@agent-console/shared/activity";
+import { isActivityTurnWaitingPhase, normalizeActivityTurnState } from "@agent-console/shared/activity";
 import { isOutboxProvider } from "@agent-console/shared/api";
 import { createHash } from "node:crypto";
 import { normalizePromptReceipt, type PromptReceipt } from "@agent-console/shared/prompt-receipt";
@@ -95,6 +95,8 @@ export class SharedOutboxDispatcher {
   readonly #active = new Set<string>();
   /** Replies seen behind a prompt while still in time, by admission time; a restart forgets them. */
   readonly #prompted = new Map<string, number>();
+  /** Only a recent observation of an active agy turn extends a queued reply's lifetime. */
+  readonly #working = new Map<string, number>();
   constructor(options: OutboxDispatchOptions) { this.#options = options; }
   #credentialActive(attempt: OutboxAttempt): boolean {
     return attempt.deviceId === null || this.#options.deviceActive?.(attempt.deviceId, attempt.target.principalId) === true;
@@ -106,9 +108,14 @@ export class SharedOutboxDispatcher {
     const since = this.#options.store.waitingSince({ target, item });
     return { key: JSON.stringify([target, item.id, since]), since };
   }
+  // Work belongs to the session, even when multiple principals share its FIFO.
+  #turnKey(target: OutboxTarget): string {
+    return JSON.stringify([target.machine, target.sessionId, target.incarnation]);
+  }
   #overdue(target: OutboxTarget, item: SharedOutboxItem, now = Date.now()): boolean {
     const { key, since } = this.#waiting(target, item);
-    return now - since > (this.#prompted.has(key) ? PROMPT_MAX_WAIT_MS : SEND_MAX_WAIT_MS);
+    const lastWork = this.#working.get(this.#turnKey(target)) ?? 0;
+    return now - Math.max(since, lastWork) > (this.#prompted.has(key) ? PROMPT_MAX_WAIT_MS : SEND_MAX_WAIT_MS);
   }
   /** Age out unclaimed replies, whether or not the session can be listed or claimed now. */
   #expire(target: OutboxTarget, now: number): void {
@@ -145,6 +152,7 @@ export class SharedOutboxDispatcher {
       const now = Date.now();
       store.expireCompactionRetries(now);
       for (const [key, since] of this.#prompted) if (now - since > PROMPT_MAX_WAIT_MS) this.#prompted.delete(key);
+      for (const [key, seen] of this.#working) if (now - seen > SEND_MAX_WAIT_MS) this.#working.delete(key);
       // Classify expiry and release blockers at the same cutoff, before any daemon I/O.
       for (const target of store.targetsWith(["queued"])) {
         if (access(target, "observe")) this.#expire(target, now);
@@ -193,13 +201,22 @@ export class SharedOutboxDispatcher {
         if (typeof provider !== "string" || !provider) continue;
         if (!isOutboxProvider(provider)) { store.refuse(candidate, "outbox-provider-changed"); continue; }
         if (session.status !== "running") continue;
-        // Replies are sent at once, working turn or not; the daemon owns input admission and
-        // composer protection. It takes none at a prompt, so wait that one out. An old
-        // reply, possibly re-sent by hand, waits for an explicit Retry.
-        const prompting = normalizeActivityTurnState(session.turn_state)?.phase === "needs_input";
-        if (prompting) this.#notePrompt(target);
+        const requireIdle = provider === "agy";
+        if (requireIdle && candidate.item.text.trimStart().startsWith("!")) {
+          store.refuse(candidate, "structured-prompt-unsupported"); continue;
+        }
+        const phase = normalizeActivityTurnState(session.turn_state)?.phase;
+        if (phase === "needs_input") this.#notePrompt(target);
         if (this.#overdue(target, candidate.item)) { store.refuse(candidate, "outbox-reply-stale"); continue; }
-        if (prompting) continue;
+        if (phase === "needs_input") continue;
+        // Only agy must wait for idle. Refresh the whole FIFO while work is observed,
+        // so the next round's pre-observation expiry still catches stale outages.
+        if (requireIdle && !isActivityTurnWaitingPhase(phase)) {
+          if (phase === "working" || phase === "starting") {
+            this.#working.set(this.#turnKey(target), Date.now());
+          }
+          continue;
+        }
         // Resolve the opt-in dynamic scope after every static fence and immediately before
         // the durable claim. Unattempted extension work is refused in place, never submitted
         // against a replacement target; an already-claimed attempt reconciles unchanged.
@@ -215,7 +232,7 @@ export class SharedOutboxDispatcher {
             store.refuse(candidate, "outbox-authorization-changed"); continue;
           }
         }
-        const attempt = store.claim(candidate, null, undefined, true);
+        const attempt = store.claim(candidate, null, undefined, !requireIdle);
         if (!attempt) continue;
         this.#active.add(attempt.item.request_id!);
         try {
@@ -224,7 +241,7 @@ export class SharedOutboxDispatcher {
           const result = await daemonFetch(current.machine, `/sessions/${encodeURIComponent(target.sessionId)}/prompt/v2`, {
             method: "POST", timeoutMs,
             body: { text: attempt.item.text, expected_session_incarnation: target.incarnation,
-              request_id: attempt.item.request_id, require_idle: false },
+              request_id: attempt.item.request_id, require_idle: requireIdle },
           });
           if (this.#stopped) return;
           const after = access(target, "dispatch");
