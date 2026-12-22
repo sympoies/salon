@@ -271,6 +271,13 @@ test("text a provider added to a user message is left out", async t => {
     user("pasted-notice", '<pasted_content id="n">\n<!-- agent-notice:v1 kind=mailbox.wake source=fixture -->\n\nHIDDEN notice\n</pasted_content id="n">'),
     { id: "no-parts", role: "user", text: "Typed\n<system-reminder>\nHIDDEN without parts\n</system-reminder>" },
     { id: "cut", role: "user", text: "Typed\n<task-notification>HIDDEN beyond the part budget", parts: [{ kind: "text", id: "cut", text: "Typed" }] },
+    { id: "unknown-no-parts", role: "user", text: "Typed\n<some_new_context>\nHIDDEN unknown\n</some_new_context>" },
+    { id: "unknown-cut", role: "user", text: "Typed\n<some_new_context>HIDDEN unknown", parts: [{ kind: "text", id: "unknown-cut", text: "Typed" }] },
+    { id: "after-paste", role: "user", text: `${paste}\n<some_new_context>HIDDEN after a paste</some_new_context>` },
+    { id: "open-paste", role: "user", text: '<pasted_content id="q">\nHIDDEN unclear paste\n</pasted_content id="other">' },
+    { id: "known-in-paste", role: "user", text: '<pasted_content id="k">\n<system-reminder>HIDDEN in a paste</system-reminder>\n</pasted_content id="k">' },
+    { id: "plain-no-parts", role: "user", text: "Is 1 <2 true?\nSee <b>this</b> line" },
+    { id: "paste-no-parts", role: "user", text: `Before\n<pasted_content id="p">\n<div>pasted markup</div>\n</pasted_content id="p">` },
     { id: "slash", role: "user", text: "/goal ship it", parts: [{ kind: "text", id: "slash",
       text: "<command-name>/goal</command-name>\n<command-args>ship it</command-args>" }] },
     user("paste", paste),
@@ -278,6 +285,8 @@ test("text a provider added to a user message is left out", async t => {
   assert.deepEqual((await f.messages()).messages.map(row => [row.id, row.text]), [
     ["typed", "First line\n<b>quoted</b> markup\n<https://example.test>"],
     ["mixed", "Typed"], ["unknown", "Typed too"], ["image", "Typed with image"],
+    ["plain-no-parts", "Is 1 <2 true?\nSee <b>this</b> line"],
+    ["paste-no-parts", `Before\n<pasted_content id="p">\n<div>pasted markup</div>\n</pasted_content id="p">`],
     ["slash", "/goal ship it"], ["paste", paste],
   ]);
 });

@@ -190,11 +190,28 @@ function projectHistoryTextSession(session: Readonly<Record<string, unknown>>): 
 const QUOTED_TOKEN = /(?<![A-Za-z0-9])'((?:[^']|'\\'')*)'/g;
 const UPLOAD_PATH = /^\/(?:[^/\0]+\/)*sessions\/[^/\0]+\/attachments\/[^/\0]+$/;
 
-// Providers add context to a user message as separate blocks that open with a tag or a fixed heading. A
-// block with any such opening is not the user's text; a paste wrapper is.
-const ADDED_BLOCK = /^\s*(?:<(?!pasted_content\b)[A-Za-z][\w-]*(?=[\s/>])|<!-- agent-notice:|# AGENTS\.md instructions |\[Request interrupted by user)/;
-// Known tags count on any line, because the blocks can be joined or cut off.
-const ADDED_LINE = /^[ \t]*<(?:system-reminder|task-notification|cross-session-message|agent-message|bash-|local-command-|command-|environment_context|user_instructions|INSTRUCTIONS|turn_aborted|subagent_notification|user_shell_command)/m;
+// Providers add context to a user message as separate blocks that open with a tag or a fixed heading.
+// A block with any such opening is not the user's text.
+const ADDED_OPENING = String.raw`(?:<[A-Za-z][\w-]*(?=[\s/>])|<!-- agent-notice:|# AGENTS\.md instructions |\[Request interrupted by user)`;
+const ADDED_BLOCK = new RegExp(String.raw`^\s*${ADDED_OPENING}`);
+const ADDED_IN_TEXT = new RegExp(String.raw`^[ \t]*${ADDED_OPENING}`, "m");
+// These tags count on any line, even inside a typed block or a paste.
+const KNOWN_ADDED_TAG = /^[ \t]*<(?:system-reminder|task-notification|cross-session-message|agent-message|bash-|local-command-|command-|environment_context|user_instructions|INSTRUCTIONS|turn_aborted|subagent_notification|user_shell_command)/m;
+
+/** `text` without its pastes. A paste whose closing tag does not match stays, so its tag counts as added. */
+function outsidePastes(text: string): string {
+  let outside = "";
+  let from = 0;
+  for (const open of text.matchAll(/<pasted_content id="([^"]*)">/g)) {
+    if (open.index < from) continue;
+    const close = `</pasted_content id="${open[1]}">`;
+    const end = text.indexOf(close, open.index);
+    if (end < 0) continue;
+    outside += text.slice(from, open.index);
+    from = end + close.length;
+  }
+  return outside + text.slice(from);
+}
 
 /** The text of an untouched typed part; a part with any `presentation`, such as reasoning, is left out. */
 function plainTextParts(value: unknown): string[] {
@@ -207,12 +224,13 @@ function plainTextParts(value: unknown): string[] {
 
 /** What the user typed, without the blocks a provider added. Undefined when they cannot be separated. */
 function typedUserText(text: string, parts: readonly string[]): string | undefined {
-  // The daemon shows a slash command as typed, while its part keeps the command markup.
-  const command = text.startsWith("/") && parts.length > 0 && parts.every(part => /^\s*<command-/.test(part));
-  const blocks = parts.length && !command ? parts : [text];
-  const typed = blocks.filter(block => !ADDED_BLOCK.test(block) && !ADDED_LINE.test(block));
-  if (typed.length < blocks.length) return typed.length ? typed.join("\n") : undefined;
-  return ADDED_LINE.test(text) ? undefined : text;
+  const compact = (value: string) => value.replace(/\s+/g, "");
+  // Parts can be absent or cut off, and a slash command's part keeps markup that its text does not have.
+  if (compact(parts.join("")) !== compact(text)) {
+    return ADDED_IN_TEXT.test(outsidePastes(text)) || KNOWN_ADDED_TAG.test(text) ? undefined : text;
+  }
+  const typed = parts.filter(part => !ADDED_BLOCK.test(outsidePastes(part)) && !KNOWN_ADDED_TAG.test(part));
+  return typed.length === parts.length ? text : typed.length ? typed.join("\n") : undefined;
 }
 
 /**
