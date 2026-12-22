@@ -136,6 +136,13 @@ test("owned uploads render an image chip and neutral file card while hiding tran
   assert.doesNotMatch(container.textContent ?? "", /notes\.txt|\/state\/sessions/);
 });
 
+test("an earlier unpaired apostrophe does not hide the upload chip", async () => {
+  const { container } = await renderMarkdown(`Summarise the '90s report '${OWN_DIR}/shot.png'`, { uploadSessionId: "s-1" });
+  const chips = [...container.querySelectorAll<HTMLButtonElement>("button.attachment-chip")];
+  assert.deepEqual(chips.map((chip) => chip.textContent), ["[Image shot.png]"]);
+  assert.doesNotMatch(container.textContent ?? "", /\/state\/sessions/, "the linked path leaves no raw transport path behind");
+});
+
 test("selecting an image chip or file card copies the exact path and shows feedback", async () => {
   const copied: string[] = [];
   const previous = Object.getOwnPropertyDescriptor(globalThis, "navigator");
