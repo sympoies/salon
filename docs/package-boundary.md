@@ -625,7 +625,10 @@ What the edge leaves out:
 
 - Tool calls and results, reasoning, goals, notices, mailbox events, compaction, runtime
   commands and shell commands.
-- Image and file metadata, and the quoted path of an upload in a prompt.
+- Image and file metadata, and the path of an upload in a prompt. A path without closing
+  quotes, such as the one in Claude's `[Image: source: …]`, takes the rest of its line
+  with it, because nothing shows where the file name ends. A path the assistant writes in
+  its own answer stays.
 - An assistant message without typed text parts. Its plain text can contain reasoning.
   With an unsupported transcript version, the reader therefore sees prompts but no
   replies.

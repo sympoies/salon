@@ -186,9 +186,24 @@ function projectHistoryTextSession(session: Readonly<Record<string, unknown>>): 
     title: null, resumable: false };
 }
 
-// The composer sends an upload as its single-quoted host path (ui/src/attachmentPaths.ts).
-const QUOTED_TOKEN = /(?<![A-Za-z0-9])'((?:[^']|'\\'')*)'/g;
-const UPLOAD_PATH = /^\/(?:[^/\0]+\/)*sessions\/[^/\0]+\/attachments\/[^/\0]+$/;
+// The composer sends an upload as its single-quoted host path (ui/src/attachmentPaths.ts). The match
+// starts at the path itself, so another quote in the prompt cannot hide it. Its size limits bound the work.
+// A quote right before a letter or digit is an apostrophe in the name, not the end of the path.
+const quotedUpload = (quote: string, char: string) => {
+  const name = `${char}{1,255}`;
+  return `${quote}/(?:${name}/){0,64}?sessions/${name}/attachments/${name}${quote}(?![\\p{L}\\p{N}])`;
+};
+const QUOTED_UPLOAD = new RegExp(`${quotedUpload("'", "(?:[^'/\\0]|'\\\\'')")}|${quotedUpload('"', '[^"/\\0]')}`, "gu");
+const UPLOAD_DIRECTORY = /\/sessions\/[^/\n]+\/attachments\//;
+
+/**
+ * `text` without upload paths. Nothing shows where a path without closing quotes ends, such as the one
+ * in Claude's `[Image: source: …]`, so its line is cut at the first slash.
+ */
+function withoutUploadPaths(text: string): string {
+  return text.replace(QUOTED_UPLOAD, "").split("\n").map(line => UPLOAD_DIRECTORY.test(line)
+    ? line.slice(0, line.indexOf("/")).replace(/\[Image: source: $/, "") : line).join("\n");
+}
 
 // Providers add context to a user message below a tag or a fixed heading, in its own block or joined to
 // the prompt. Any line with such an opening marks the text as added, although a person may have typed it.
@@ -245,7 +260,7 @@ function projectHistoryTextMessage(value: unknown): Record<string, unknown> | nu
     const own = typedUserText(row.text as string, plainTextParts(raw.parts));
     if (own === undefined || parseSessionNotice(own)) return null;
     text = own;
-    const typed = text.replace(QUOTED_TOKEN, (whole, path: string) => UPLOAD_PATH.test(path.replaceAll("'\\''", "'")) ? "" : whole);
+    const typed = withoutUploadPaths(text);
     if (typed !== text) text = typed.trim();
   } else if (row.role === "assistant") {
     text = plainTextParts(raw.parts).join("\n");

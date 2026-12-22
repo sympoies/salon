@@ -296,6 +296,38 @@ test("text a provider added to a user message is left out", async t => {
   ]);
 });
 
+test("an upload path never reaches the reader, whatever stands around it", async t => {
+  const f = await fixture(t);
+  f.allow();
+  await f.list();
+  const path = "/state/HIDDEN dir/sessions/granted/attachments/HIDDEN name.pdf";
+  const cases: [id: string, sent: string, shown: string | null][] = [
+    ["apostrophe", `Summarise the '90s report '${path}'`, "Summarise the '90s report"],
+    ["measure", `a 5 ' gap '${path}' here`, "a 5 ' gap  here"],
+    ["non-ascii", `Résumé' of '${path}'`, "Résumé' of"],
+    ["after-letter", `see'${path}'`, "see"],
+    ["two", `It's '${path}' and '${path}', isn't it?`, "It's  and , isn't it?"],
+    ["quote-in-name", `Read '/state/sessions/granted/attachments/HIDDEN'\\''s name.pdf' now`, "Read  now"],
+    ["double", `the '90s "${path}" report`, "the '90s  report"],
+    ["at-root", `Read '/sessions/granted/attachments/HIDDEN.pdf'`, "Read"],
+    // Without a closing quote nothing shows where the name ends, so the rest of the line goes.
+    ["unclosed", `Read '${path}\nand answer`, "Read '\nand answer"],
+    ["open-apostrophe", "Read '/state/sessions/granted/attachments/it's HIDDEN.pdf' now", "Read '"],
+    ["bare", `Read ${path} now\nand answer`, "Read \nand answer"],
+    ["image-source", `[Image #1] Describe it\n[Image: source: ${path}]`, "[Image #1] Describe it"],
+    ["quoted-text", `He said 'yes', "no" and 'don't know'`, `He said 'yes', "no" and 'don't know'`],
+    ["only-path", `'${path}'`, null],
+    ["other-path", "Compare '/workspace/a.txt' and/or '/workspace/sessions/b.txt'", "Compare '/workspace/a.txt' and/or '/workspace/sessions/b.txt'"],
+  ];
+  f.conversations.set("history-granted", cases.map(([id, sent]) => text(id, "user", sent)));
+  const read = await f.messages();
+  assert.deepEqual(read.messages.map(row => [row.id, row.text]),
+    cases.flatMap(([id, , shown]) => shown === null ? [] : [[id, shown]]));
+  const stream = await f.follow();
+  await until(() => stream.received().includes("and answer"), "the snapshot arrives");
+  assert.doesNotMatch(JSON.stringify(read) + stream.received(), /HIDDEN/);
+});
+
 test("the text limit is fixed, applies after filtering and cannot be paged past", async t => {
   const f = await fixture(t);
   f.allow();
