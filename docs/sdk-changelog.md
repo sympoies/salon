@@ -6,6 +6,16 @@ Changes in each Salon core SDK release, newest first.
 - To build or consume the packages, see [package consumption](package-consumption.md).
 - Entries are historical records. They describe each release as shipped.
 
+## SDK 0.1.167
+
+The top bar usage strip can be shorter and keeps the weekly window when narrow.
+
+- A new "Show 5-hour usage" setting leaves the 5-hour window out of the top bar
+  usage strip. It is on by default, and an account without a weekly window still
+  shows its 5-hour window (pull #1282).
+- Narrow top bars that keep one window per account now keep the weekly window.
+  The desktop bar does this before Usage moves into the More menu (pull #1282).
+
 ## SDK 0.1.166
 
 Session ownership recovery and session metadata display are more robust.
