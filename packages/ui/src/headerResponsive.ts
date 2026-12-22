@@ -1,9 +1,9 @@
-export const HEADER_COMPACT_STAGES = [0, 1, 2, 3, 4, 5] as const;
+export const HEADER_COMPACT_STAGES = [0, 1, 2, 3, 4, 5, 6] as const;
 export type HeaderCompactStage = (typeof HEADER_COMPACT_STAGES)[number];
 
 /** Return the least compact stage that fits, or the fully collapsed stage. */
 export function chooseHeaderCompactStage(fits: (stage: HeaderCompactStage) => boolean): HeaderCompactStage {
-  return HEADER_COMPACT_STAGES.find(fits) ?? 5;
+  return HEADER_COMPACT_STAGES.find(fits) ?? 6;
 }
 
 /**

@@ -180,8 +180,8 @@ test("phone quota fits whole accounts and keeps its step as countdowns change", 
             ? "all windows" : windows[0]?.meter ? "one meter" : windows[0]?.label ? "window percent" : "percent only"));
           assert.deepEqual([...detail], ["percent only", "window percent", "one meter", "all windows"]);
           for (const { windows } of narrow.filter(snapshot => snapshot.windows.length === 1)) {
-            assert.equal(windows[0]?.key, "weekly", "the lowest remaining window is kept");
-            assert.equal(windows[0]?.percent, "40%");
+            assert.equal(windows[0]?.key, "weekly", "the weekly window is kept although 5h has less left");
+            assert.equal(windows[0]?.percent, "60%");
           }
         });
       }

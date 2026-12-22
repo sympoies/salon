@@ -40,8 +40,8 @@ for (const theme of ["dark", "paper"]) for (const [width, height, coarse] of cas
         assert.equal(c.title, c.name);
       }
       assert.equal(m.badges, m.providers, "each visible entry identifies its provider");
-      if (width < 760) assert.deepEqual(m.windows, ["weekly:40%"], "the tight header shows the lowest remaining window");
-      else if (width === 1512 || coarse) assert.ok(m.windows.includes("5h:60%") && m.windows.includes("weekly:40%"), JSON.stringify(m));
+      if (width < 760) assert.deepEqual(m.windows, ["weekly:60%"], "the tight header shows the weekly window");
+      else if (width === 1512 || coarse) assert.ok(m.windows.includes("5h:40%") && m.windows.includes("weekly:60%"), JSON.stringify(m));
       if (width === 1512) assert.ok(m.providers > 1 || m.resets > 0, "desktop uses available space for more detail");
       assert.deepEqual(m.overlaps, []);
       assert.deepEqual(m.clipped, []);

@@ -67,6 +67,31 @@ export function compactUsageWindows(provider: Pick<ProviderUsage, "windows">): r
   return orderedUsageWindows(provider.windows).slice(0, COMPACT_USAGE_WINDOW_LIMIT);
 }
 
+// The windows the top bar strip shows for one account. With the 5h window
+// turned off, an account that reports no weekly window still shows it. The
+// bound applies first, so no other window takes the place of the 5h one.
+export function headerUsageWindows(
+  provider: Pick<ProviderUsage, "windows">,
+  showFiveHour: boolean,
+): readonly UsageWindow[] {
+  const windows = compactUsageWindows(provider);
+  return showFiveHour || !windows.some((window) => window.key === "weekly")
+    ? windows
+    : windows.filter((window) => window.key !== "5h");
+}
+
+// The window that stays when a narrow top bar has room for one per account:
+// weekly, else the lowest known remaining percentage (the first one in a tie).
+export function narrowUsageWindow(windows: readonly UsageWindow[]): UsageWindow | undefined {
+  return windows.find((window) => window.key === "weekly")
+    ?? windows.reduce<UsageWindow | undefined>((lowest, window) => {
+      if (!lowest) return window;
+      const remaining = remainingUsagePercent(window.used_percent) ?? Infinity;
+      const lowestRemaining = remainingUsagePercent(lowest.used_percent) ?? Infinity;
+      return remaining < lowestRemaining ? window : lowest;
+    }, undefined);
+}
+
 // Keep unmatched login labels out of the card and header.
 export function usageAccountName(provider: Pick<ProviderUsage, "provider" | "account">): string | null {
   if (!provider.account) return null;
@@ -170,7 +195,7 @@ export function headerUsageOrder(providers: readonly ProviderUsage[], saved: rea
 export function pickHeaderUsage(
   providers: readonly ProviderUsage[],
   defaults: Partial<Readonly<Record<UsageProvider, string | null>>> = {},
-  preference: HeaderUsagePreference = { order: [], hidden: [] },
+  preference: Pick<HeaderUsagePreference, "order" | "hidden"> = { order: [], hidden: [] },
 ): ProviderUsage[] {
   return headerUsageOrder(providers, preference.order).flatMap((provider) => {
     if (preference.hidden.includes(provider)) return [];

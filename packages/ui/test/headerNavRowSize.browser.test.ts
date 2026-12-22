@@ -45,7 +45,7 @@ test("the pager and filter row uses the header type size and a compact height at
           const probe=document.createElement('span');probe.style.fontSize=phone?'var(--text-md)':'var(--text-sm)';document.body.append(probe);
           const chip=document.querySelector('.session-filter-searchbar .session-filter-chip');
           const placeholder=document.querySelector('.session-filter-placeholder');
-          const pageProbe=document.createElement('span');pageProbe.style.fontSize=phone?'var(--text-md)':document.querySelector('.workspace-head').dataset.headerCompact==='5'?'var(--text-xs)':'var(--text-sm)';document.body.append(pageProbe);
+          const pageProbe=document.createElement('span');pageProbe.style.fontSize=phone?'var(--text-md)':document.querySelector('.workspace-head').dataset.headerCompact==='6'?'var(--text-xs)':'var(--text-sm)';document.body.append(pageProbe);
           const result={pageExpected:px(pageProbe),textMd:px(probe),pagerHeight:need('.session-list-pagination').getBoundingClientRect().height,
             pageLabelFont:px(need('.session-list-page-label')),arrowFont:px(need('.session-list-page-button')),
             barHeight:need('.session-filter-searchbar').getBoundingClientRect().height,

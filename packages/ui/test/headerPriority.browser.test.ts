@@ -7,7 +7,7 @@ after(() => closeHeaderMeasurementPage());
 
 // #957: the top bar degrades in one documented order (see the priority comment
 // above the desktop row in styles.css). Kept longest: pager, New and More; then
-// status counts; then the filter field; then Usage; the brand shows its mark only.
+// status counts; then the filter field; then Usage, which keeps one window per account first; the brand shows its mark only.
 // The layout picker collapses to its menu before anything else.
 const desktopTier = noticeFixtureFontScript + 'document.documentElement.dataset.phoneTier="false";document.documentElement.dataset.phoneHeader="false";';
 const macTier = noticeFixtureFontScript + 'document.documentElement.dataset.phoneTier="true";document.documentElement.dataset.phoneHeader="true";document.documentElement.dataset.macTitlebar="true";';
@@ -17,7 +17,9 @@ interface Row {
   readonly picker: boolean;
   readonly brandText: boolean;
   readonly usageDetail: boolean;
+  readonly fiveHour: boolean;
   readonly usage: boolean;
+  readonly usageWindows: string[];
   readonly filterFull: boolean;
   readonly countsFull: boolean;
   readonly always: string[];
@@ -34,7 +36,7 @@ const measureRow = `
   const controls=[...header.querySelectorAll('.brand-title,.session-status-count,.session-list-pagination,.session-filter-searchbar,.header-usage,.layout-picker,.header-menu-trigger,.dashboard-new-session')].filter(visible).map(e=>e.getBoundingClientRect());
   const result={stage:Number(header.dataset.headerCompact),picker:shown('.layout-picker-inline button'),
     brandText:visible(header.querySelector('.brand-title h1'))&&header.querySelector('.brand-title h1').getBoundingClientRect().width>1,
-    usageDetail:shown('.hu-reset'),usage:shown('.header-usage'),filterFull:shown('.session-filter-placeholder')||[...header.querySelectorAll('.session-filter-chip-label')].some(visible)&&[...header.querySelectorAll('.session-filter-chip-label')].every(l=>l.scrollWidth<=l.clientWidth+1),
+    usageDetail:shown('.hu-reset'),fiveHour:shown('.hu-win[data-window-key="5h"]'),usage:shown('.header-usage'),usageWindows:[...header.querySelectorAll('.hu-win')].filter(visible).map(e=>e.dataset.windowKey),filterFull:shown('.session-filter-placeholder')||[...header.querySelectorAll('.session-filter-chip-label')].some(visible)&&[...header.querySelectorAll('.session-filter-chip-label')].every(l=>l.scrollWidth<=l.clientWidth+1),
     countsFull:!!count&&visible(count)&&parseFloat(getComputedStyle(count).paddingLeft)>0,always,
     overlap:controls.some((a,i)=>controls.some((b,j)=>i<j&&Math.min(a.right,b.right)-Math.max(a.left,b.left)>1)),
     overflow:document.documentElement.scrollWidth-innerWidth};
@@ -65,14 +67,22 @@ for (const [label, tier, from, to, chips] of [
         assert.ok(row.overflow <= 1, `no horizontal overflow: ${detail}`);
       }
       // Each feature degrades once and stays degraded as the width shrinks.
-      for (const key of ["picker", "brandText", "usageDetail", "usage", "filterFull", "countsFull"] as const) {
+      for (const key of ["picker", "brandText", "usageDetail", "fiveHour", "usage", "filterFull", "countsFull"] as const) {
         const off = offWidth(rows, key);
         assert.ok(rows.every(([width, row]) => width > off || !row[key]), `${key} stays degraded below ${off}px`);
       }
-      const order = (["picker", "usageDetail", "usage", "filterFull", "countsFull"] as const).map(key => [key, offWidth(rows, key)] as const);
+      const order = (["picker", "usageDetail", "fiveHour", "usage", "filterFull", "countsFull"] as const).map(key => [key, offWidth(rows, key)] as const);
       const detail = JSON.stringify(order);
       for (let i = 1; i < order.length; i++) {
         assert.ok(order[i - 1]![1] >= order[i]![1], `${order[i - 1]![0]} degrades before ${order[i]![0]}: ${detail}`);
+      }
+      // #1279: where both windows no longer fit, the desktop strip first keeps the weekly one per
+      // account. The narrow macOS row starts below the width where Usage left the row.
+      if (tier === desktopTier) {
+        const weeklyOnly = rows.filter(([, row]) => row.usage && !row.fiveHour);
+        assert.ok(weeklyOnly.length > 0, `the strip keeps one window before it leaves the row: ${detail}`);
+        for (const [width, row] of weeklyOnly) assert.deepEqual(row.usageWindows, ["weekly", "weekly"], `each account keeps weekly at ${width}px`);
+        assert.ok(offWidth(rows, "usage") > 0, `Usage still leaves the row at a narrower width: ${detail}`);
       }
       assert.ok(offWidth(rows, "brandText") >= offWidth(rows, "usageDetail"), `the brand shows its mark only before Usage compacts: ${detail}`);
     } finally { await fixture.close(); }

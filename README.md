@@ -152,7 +152,8 @@ The [user guide](docs/user-guide.md) has the full reference for each feature.
 ### Customize the Settings display
 
 - **Session rows** sets which session items show and in what order.
-- **Top bar usage** sets which harnesses the usage strip shows and in what order.
+- **Top bar usage** sets which harnesses the usage strip shows, in what order,
+  and whether it includes the 5-hour window.
 - Details: [user guide](docs/user-guide.md#customize-the-settings-display).
 
 ### Read session previews and restore drafts

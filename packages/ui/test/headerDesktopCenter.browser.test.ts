@@ -53,9 +53,9 @@ test("the desktop header leads with the logo, sizes the filter to its content an
         assert.equal(m.titleAccessible, true, `the title stays the accessible page heading: ${detail}`);
         assert.ok(Number(m.filterWidth) < Number(m.panelWidth), `the filter field is narrower than its panel: ${detail}`);
         // The filter field outranks Usage (#957): with an active filter chip, or
-        // the web status counts at 1280px, Usage moves into More at stage 3.
+        // the web status counts at 1280px, Usage moves into More at stage 4.
         if (width === 1920 || !chips && (native || width > 1280)) assert.equal(m.usageVisible, true, `quotas stay visible at ${width}px: ${detail}`);
-        assert.equal(m.usageVisible, Number(m.stage) < 3, `Usage leaves the row from stage 3: ${detail}`);
+        assert.equal(m.usageVisible, Number(m.stage) < 4, `Usage leaves the row from stage 4: ${detail}`);
         if (m.usageVisible) assert.ok(Number(m.usageCenterOffset) <= 1, `quotas sit at the row center: ${detail}`);
         assert.equal(m.overlap, false, `controls never overlap: ${detail}`);
         assert.ok(Number(m.overflow) <= 1, `no horizontal overflow: ${detail}`);

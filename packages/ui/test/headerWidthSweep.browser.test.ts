@@ -15,6 +15,8 @@ interface Sweep {
   readonly sizes: Record<string, string>;
   readonly quota: number;
   readonly detail: string | null;
+  /** The shown windows of each shown account. */
+  readonly windows: string[][];
 }
 
 const COMPONENTS = "brand-title,session-status-counts,session-list-pagination,session-filters-summary,session-filter-searchbar,header-usage,layout-picker,header-menu,dashboard-new-session";
@@ -37,7 +39,9 @@ const script = () => `
   const missing=[['.brand-title-mark','logo'],['.dashboard-new-session','new'],['.header-menu-trigger','more']].filter(([s,n])=>!(mac&&n==='logo')&&!present(s)).map(([,n])=>n);
   const buttons={more:'.header-menu-trigger',new:'.dashboard-new-session',layout:'.layout-picker-trigger',auto:'.layout-picker .is-auto',pane:'.layout-picker-inline button',pager:'.session-list-page-button'};
   const sizes={};for(const [k,s] of Object.entries(buttons)){const found=[...new Set([...header.querySelectorAll(s)].map(e=>e.getBoundingClientRect()).filter(r=>r.width>0).map(r=>r.width.toFixed(0)+'x'+r.height.toFixed(0)))];if(found.length)sizes[k]=found.join('/');}
-  const quota=[...header.querySelectorAll('.header-usage .hu-provider')].filter(e=>e.getBoundingClientRect().width>0).length;const result={overlaps,outside,missing,sizes,quota,detail:header.getAttribute('data-quota-detail')};
+  const quota=[...header.querySelectorAll('.header-usage .hu-provider')].filter(e=>e.getBoundingClientRect().width>0).length;
+  const shown=e=>e.getBoundingClientRect().width>0;const windows=[...header.querySelectorAll('.header-usage .hu-provider')].filter(shown).map(p=>[...p.querySelectorAll('.hu-win')].filter(shown).map(w=>w.dataset.windowKey));
+  const result={overlaps,outside,missing,sizes,quota,windows,detail:header.getAttribute('data-quota-detail')};
 `;
 
 for (const width of [320, 360, 412, 480, 600, 700, 760, 761, 800, 900, 1024, 1280]) {
@@ -55,6 +59,8 @@ for (const width of [320, 360, 412, 480, 600, 700, 760, 761, 800, 900, 1024, 128
         assert.deepEqual(m.outside, [], `every component stays inside the header: ${detail}`);
         if (grid) assert.ok(m.sizes.layout || m.sizes.auto, `the layout control stays visible: ${detail}`);
         assert.deepEqual(m.missing, [], `the logo, New session and More stay visible: ${detail}`);
+        // #1279: an account reduced to one window keeps weekly, although 5h has less left.
+        for (const windows of m.windows) assert.deepEqual(windows, windows.length === 1 ? ["weekly"] : ["5h", "weekly"], `the shown windows: ${detail}`);
         // #957: the list pager keeps previous and next at every width, beside its page number.
         if (!focused) assert.ok(m.sizes.pager, `the pager arrows stay visible: ${detail}`);
         assert.equal(new Set(Object.values(m.sizes)).size, 1, `header buttons share one size: ${detail}`);
@@ -107,7 +113,7 @@ for (const mac of [false, true]) for (const width of [900, 1280]) {
     const fixture = await headerFixture();
     try {
       const m = await measureHeaderMarkupWhenReady<Sweep>(fixture.markup(width, false, false, true), width,
-        `document.querySelector('.workspace-head').dataset.headerCompact='5';${script()}`, tierScript(false, false, mac));
+        `document.querySelector('.workspace-head').dataset.headerCompact='6';${script()}`, tierScript(false, false, mac));
       const detail = JSON.stringify(m);
       assert.deepEqual(m.overlaps, [], `no component overlaps another: ${detail}`);
       assert.ok(m.sizes.layout && m.sizes.new && m.sizes.more, `More, New and the layout trigger are on screen: ${detail}`);

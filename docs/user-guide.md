@@ -46,10 +46,14 @@ Open **Settings → Display → Top bar usage**.
 - Drag the handles or use the arrow buttons to put harnesses in order.
 - Uncheck a harness to hide it. Uncheck all of them to remove the strip.
 - New harnesses appear at the end.
+- Uncheck **Show 5-hour usage** to leave the 5-hour window out of the strip.
+  An account that reports only a 5-hour window still shows it.
+  The Usage page and the focused session header do not change.
+- When the top bar is too narrow for both windows, each account keeps only its weekly window.
 - The Usage page uses the same order for its harness filter and cards.
   Unchecked harnesses still appear there, after the checked ones.
 
-Salon saves both choices on this device.
+Salon saves these choices on this device.
 
 ## Read session previews and restore drafts
 
