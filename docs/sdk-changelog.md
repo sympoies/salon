@@ -6,6 +6,14 @@ Changes in each Salon core SDK release, newest first.
 - To build or consume the packages, see [package consumption](package-consumption.md).
 - Entries are historical records. They describe each release as shipped.
 
+## SDK 0.1.169
+
+The terminal key bar starts with Voice, Upload and Provider commands.
+
+- The `/` (Provider commands) button moves from first place to directly after
+  Upload. Its label, states and command row are unchanged. A shell session has
+  no Upload button and keeps the same relative order (pull #1290).
+
 ## SDK 0.1.168
 
 Replies to Antigravity sessions go through the shared outbox.
