@@ -8,12 +8,23 @@ Changes in each Salon core SDK release, newest first.
 
 ## SDK 0.1.170
 
+New Antigravity sessions receive their first prompt, and a read grant can cover
+the conversation text.
+
 - A new Antigravity session now receives its first prompt, whether entered when
   it was created or in the composer. Before, the prompt stayed queued
   (issue #1280).
 - A prompt that has already waited more than 5 minutes when the edge restarts for
   the upgrade is refused as expired. Use **Retry** to send it. If several
   prompts wait in one session, retry the oldest first.
+- `agent-console-test-credential grant --history` lets a managed reader list,
+  read and follow the user and assistant text of one granted session. It is off
+  by default, and existing grants stay without history. Text that a provider
+  added without a tag or a known heading stays visible to that reader, so treat
+  the option as sharing the whole conversation (pull #1294).
+- At startup the edge adds a `history` column to its `read_grant` table. After
+  that, the `grants` command of an older `agent-console-test-credential` fails
+  on the same database, so update that tool together with the edge.
 
 ## SDK 0.1.169
 
