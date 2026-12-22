@@ -3,21 +3,25 @@
  * the "fernlight" project, its sessions and their conversations. Nothing is
  * read from a real host, account or session.
  */
+import type { MailboxEvent } from "../../packages/shared/src/mailboxEvent.ts";
+
 export const MACHINE = "workspace";
 /** The instant the page believes it is, so elapsed-time labels never change. */
 export const NOW = "2026-10-29T09:30:00.000Z";
 const at = (minutesAgo: number) => new Date(Date.parse(NOW) - minutesAgo * 60_000).toISOString();
 /**
- * Conversation messages are dated the day before NOW. The UI labels a message
- * dated today with a fixed non-English word, so a plain date keeps the previews
- * readable; session state times stay recent.
+ * Use the previous day for a calendar date in the conversation while session state times stay recent.
  */
 const DAY = 24 * 60;
 const msgAt = (minutesAgo: number) => at(minutesAgo + DAY);
 
 export interface FixtureMessage {
   readonly id: string;
-  readonly role: "user" | "assistant";
+  readonly role: "user" | "assistant" | "notice";
+  readonly parts?: readonly {
+    kind: "tool_call"; id: string; call_id: string; name: string; input_summary: string; status: "completed";
+  }[];
+  readonly mailbox?: MailboxEvent;
   readonly text: string;
   readonly timestamp: string;
   readonly images?: readonly { readonly id: string }[];
@@ -46,38 +50,55 @@ const compactionTitle = "fernlight#398 flaky rollup compaction test";
 
 const retryMessages: FixtureMessage[] = [
   { id: "m412-1", role: "user", timestamp: msgAt(9),
-    text: "Ingest workers hammer the broker right after a restart. Add exponential backoff with jitter, cap it at 30s, and keep the existing retry metrics." },
+    text: "Stagger retries after a broker restart. Cap the delay at 30 s." },
   { id: "m412-2", role: "assistant", timestamp: msgAt(6), images: [{ id: CHART_IMAGE_ID }],
     text: [
       "Plan:",
       "",
-      "1. Replace the fixed 500 ms retry delay in `ingest/src/worker.rs` with exponential backoff.",
-      "2. Add full jitter and cap the delay at 30 s.",
-      "3. Leave `ingest_retry_total` and `ingest_retry_delay_seconds` unchanged.",
+      "1. Double the delay on each retry.",
+      "2. Cap it at 30 s and add full jitter.",
+      "3. Keep both retry metrics.",
       "",
       "```diff",
       "--- a/ingest/src/worker.rs",
       "+++ b/ingest/src/worker.rs",
-      "@@ fn next_delay(attempt: u32) -> Duration {",
-      "-    Duration::from_millis(500)",
-      "+    let exp = BASE.saturating_mul(1 << attempt.min(16));",
-      "+    exp.min(MAX_DELAY).mul_f64(jitter())",
-      " }",
+      "- BASE",
+      "+ let n = retry.min(16);",
+      "+ let d = BASE * (1 << n);",
+      "+ jitter(d.min(CAP))",
       "```",
       "",
       "`cargo test -p ingest` — 48 passed",
       "",
-      "Broker connections after a restart, before and after the change:",
+      "Connections after restart:",
     ].join("\n") },
-  { id: "m412-3", role: "user", timestamp: msgAt(3),
-    text: "<!-- agent-notice:v1 kind=schedule.pulse source=scheduler -->\n\nCI for #412 passed" },
+  { id: "m412-3", role: "notice", timestamp: msgAt(3),
+    text: "<!-- agent-notice:v1 kind=ci.result source=checks -->\n\nCI for #412 passed\nAll 48 tests passed on the release candidate." },
+  { id: "m412-4", role: "notice", timestamp: msgAt(2),
+    text: "<!-- agent-notice:v1 kind=mailbox.read source=agent-session id=load-test -->\n\nPeak dropped by 70%.",
+    mailbox: {
+      schema_version: "agent-session.mailbox-read-event.v1", message_id: "load-test",
+      sender: { kind: "session", machine: MACHINE, session_id: "fl-metrics" },
+      category: "report", state: "read", read_at: msgAt(2), acknowledged_at: null,
+      revision: 1, availability: "complete", body_prefix: "none",
+    } },
 ];
 
+function bashCall(id: string, minutesAgo: number, command: string): FixtureMessage {
+  return { id, role: "assistant", text: "", timestamp: msgAt(minutesAgo),
+    parts: [{ kind: "tool_call", id: id + "-part", call_id: id, name: "Bash", input_summary: command, status: "completed" }] };
+}
+
 const compactionMessages: FixtureMessage[] = [
+  { id: "m398-clear", role: "user", timestamp: msgAt(17), text: "/clear" },
+  { id: "m398-request", role: "user", timestamp: msgAt(16), text: "Can you reproduce the compaction race?" },
+  bashCall("replay", 15, "cargo test rollup::shutdown"),
   { id: "m398-1", role: "assistant", timestamp: msgAt(14),
-    text: "Reproduced 3 of 50 runs. The compaction timer races with shutdown; the fix is to cancel the timer before draining. Want me to open a PR?" },
-  { id: "m398-2", role: "user", timestamp: msgAt(12), text: "Yes — open it and link #398." },
-  { id: "m398-3", role: "assistant", timestamp: msgAt(11), text: "Opened PR #415." },
+    text: "It failed 3 times in 50 runs. I’ll cancel the timer before draining." },
+  bashCall("format", 13, "cargo fmt --check"),
+  bashCall("test", 12, "cargo test -p rollup"),
+  bashCall("diff", 12, "git diff --check"),
+  { id: "m398-3", role: "assistant", timestamp: msgAt(11), text: "All 50 reruns passed. Opened PR #415." },
 ];
 
 const generic = (id: string, user: string, agent: string): FixtureMessage[] => [
@@ -96,7 +117,23 @@ export const SESSIONS: readonly FixtureSession[] = [
     messages: generic("docs", "Write the v0.9 config migration guide.", "The guide is in `docs/migration-0.9.md`.") },
   { key: "deps", createdMinutesAgo: 95, id: "fl-deps", history: "h-fl-deps", provider: "codex", title: "deps: bump tokio and axum", phase: "idle", changedMinutesAgo: 55,
     messages: generic("deps", "Bump tokio and axum.", "Both are updated and the build is green.") },
+  { key: "metrics", createdMinutesAgo: 94, id: "fl-metrics", history: "h-fl-metrics", provider: "claude", title: "Tester · load test", phase: "working", changedMinutesAgo: 3,
+    messages: generic("metrics", "Expose queue depth per worker.", "Checking the new gauge against the load test.") },
+  { key: "retention", createdMinutesAgo: 93, id: "fl-retention", history: "h-fl-retention", provider: "codex", title: "review retention defaults", phase: "waiting", changedMinutesAgo: 8,
+    messages: generic("retention", "Review the retention policy.", "Should archived runs keep the same expiry?") },
 ];
+
+export const RELEASE_OUTPUT = [
+  "\x1b[36m$\x1b[0m fernlight release check 0.9.0-rc.2",
+  "",
+  "  \x1b[32m✓\x1b[0m Version and lockfile match",
+  "  \x1b[32m✓\x1b[0m Changelog updated",
+  "  \x1b[32m✓\x1b[0m All 48 ingest tests passed",
+  "  \x1b[32m✓\x1b[0m Package checksums verified",
+  "",
+  "\x1b[33mApproval required\x1b[0m",
+  "Create tag v0.9.0-rc.2? [y/N] ",
+].join("\r\n");
 
 /** What the stand-in daemon says it can do; the UI turns these into the conversation views. */
 export const CAPABILITIES = { history: true, archive: true, history_star: true, last_prompt: true, last_message: true };
@@ -105,7 +142,7 @@ export const CAPABILITIES = { history: true, archive: true, history_star: true, 
 export function daemonSession(session: FixtureSession) {
   const changed = at(session.changedMinutesAgo);
   // Previews of the latest real prompt and message; notices are not either.
-  const spoken = session.messages.filter(message => !message.text.startsWith("<!--"));
+  const spoken = session.messages.filter(message => message.role !== "notice" && !message.parts);
   const lastUser = [...spoken].reverse().find(message => message.role === "user");
   const lastMessage = spoken.at(-1);
   const turn = {
