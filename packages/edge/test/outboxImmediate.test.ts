@@ -18,6 +18,8 @@ async function fixture(t: TestContext, provider: "claude" | "codex" | "agy" = "c
   const directory = mkdtempSync(join(tmpdir(), "outbox-immediate-"));
   const daemon = {
     phase: "waiting",
+    /** The daemon's launch projection, when the listing carries one. */
+    startup: null as "starting" | "ready" | null,
     /** Offered, or not, as the listing pleases; it must not matter. */
     boundary: null as string | null,
     refusal: null as string | null,
@@ -34,6 +36,8 @@ async function fixture(t: TestContext, provider: "claude" | "codex" | "agy" = "c
     const busy = phase === "working" || phase === "needs_input";
     return { id: sessionId, status: daemon.status, agent: provider, session_incarnation: target.incarnation,
       capabilities: ["agent-session.reply-delivery.idle-boundary.v1"],
+      ...(daemon.startup ? { startup: { schema_version: "agent-session.startup.v1", state: daemon.startup,
+        stage: "provider_client", started_at: "2026-01-01T00:00:00Z" } } : {}),
       ...(daemon.boundary ? { idle_ready_boundary: { token: daemon.boundary, generation: "1" } } : {}),
       turn_state: { schema_version: "agent-session.turn-state.v1", phase, revision: 1,
         phase_changed_at: "2026-01-01T00:00:00Z", source: { kind: "provider_hook", provider, confidence: "observed" },
@@ -101,7 +105,7 @@ function assertSentUngated(post: Record<string, unknown>) {
 }
 
 for (const provider of ["claude", "codex"] as const) {
-  for (const phase of ["working", "waiting", "unknown"] as const) {
+  for (const phase of ["starting", "working", "waiting", "unknown"] as const) {
     for (const [name, text] of [["single-line", "Only line"], ["multi-line", multiline]] as const) {
       test(`a ${name} reply to a ${provider} session in ${phase} is sent in the first round`, async t => {
         const f = await fixture(t, provider);
@@ -145,6 +149,59 @@ test("agy waits through a long observed turn and delivers the queue in order onc
     assert.equal(typeof post.request_id, "string");
     assert.equal("expected_idle_ready_boundary" in post, false);
   }
+});
+
+// A new session stays in `starting` until its first turn, and only this queue can begin that turn.
+test("agy gets the first prompt once its startup is ready, while the phase is still starting", async t => {
+  const f = await fixture(t, "agy");
+  f.daemon.phase = "starting";
+  f.daemon.startup = "ready";
+  f.admit("first", "First prompt");
+  await f.dispatcher.tick();
+  await f.dispatcher.tick();
+  assert.deepEqual(f.daemon.delivered, ["First prompt"]);
+  assert.equal(f.daemon.posts.length, 1);
+  assert.equal(f.daemon.posts[0]!.require_idle, true, "the daemon still decides whether the session is idle");
+  assert.equal(f.item("first").state, "submitted");
+});
+
+for (const startup of ["starting", null] as const) {
+  test(`agy holds the first prompt while its startup is ${startup ?? "not reported"}`, async t => {
+    let now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    const f = await fixture(t, "agy");
+    f.daemon.phase = "starting";
+    f.daemon.startup = startup;
+    f.admit("first", "First prompt");
+    for (let round = 0; round < 3; round += 1) {
+      await f.dispatcher.tick();
+      assert.equal(f.item("first").state, "queued");
+      now += 4 * 60_000;
+    }
+    assert.deepEqual(f.daemon.posts, []);
+  });
+}
+
+test("agy requeues the first prompt when a ready session is not idle, then delivers it once", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const f = await fixture(t, "agy");
+  f.daemon.phase = "starting";
+  f.daemon.startup = "ready";
+  f.daemon.refusal = "send-session-not-idle";
+  f.admit("first", "First prompt");
+  await f.dispatcher.tick();
+  assert.equal(f.item("first").state, "queued");
+  assert.equal(f.item("first").receipt?.code, "send-session-not-idle");
+  f.daemon.refusal = null;
+  await f.dispatcher.tick();
+  assert.equal(f.daemon.posts.length, 1, "the retry waits for its delay");
+  now += 2_000;
+  await f.dispatcher.tick();
+  await f.dispatcher.tick();
+  assert.deepEqual(f.daemon.delivered, ["First prompt"]);
+  assert.equal(f.daemon.posts.length, 2);
+  assert.equal(f.item("first").state, "submitted");
 });
 
 test("agy does not dispatch without a known idle phase or preserve a backlog through an outage", async t => {

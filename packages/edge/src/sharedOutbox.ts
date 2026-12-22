@@ -1,5 +1,5 @@
 import { isActivityTurnWaitingPhase, normalizeActivityTurnState } from "@agent-console/shared/activity";
-import { isOutboxProvider } from "@agent-console/shared/api";
+import { isOutboxProvider, normalizeStartupStatus } from "@agent-console/shared/api";
 import { createHash } from "node:crypto";
 import { normalizePromptReceipt, type PromptReceipt } from "@agent-console/shared/prompt-receipt";
 import { CLAUDE_COMPACTION_IN_PROGRESS, type SharedOutboxItem } from "@agent-console/shared/shared-outbox";
@@ -211,7 +211,10 @@ export class SharedOutboxDispatcher {
         if (phase === "needs_input") continue;
         // Only agy must wait for idle. Refresh the whole FIFO while work is observed,
         // so the next round's pre-observation expiry still catches stale outages.
-        if (requireIdle && !isActivityTurnWaitingPhase(phase)) {
+        // A new session stays in `starting` until its first turn, which only this queue can begin.
+        // Once its startup is ready the daemon can answer require_idle, so let it decide.
+        const awaitsFirstTurn = phase === "starting" && normalizeStartupStatus(session.startup)?.state === "ready";
+        if (requireIdle && !isActivityTurnWaitingPhase(phase) && !awaitsFirstTurn) {
           if (phase === "working" || phase === "starting") {
             this.#working.set(this.#turnKey(target), Date.now());
           }
