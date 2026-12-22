@@ -1202,11 +1202,11 @@ test("TerminalPane inserts a provider command's text without Enter and sends a k
   assert.match(source, /const sendTerminalSequence = \(sequence: string\) => \{[\s\S]*?sendTransportInput\(\{ text: sequence \}\);/);
 });
 
-test("TerminalPane leads the key bar with the Provider commands toggle", () => {
-  // The terminal has no composer, so the toggle sits at the bottom-left of the existing key bar.
+test("TerminalPane puts the Provider commands toggle between Upload and the special keys", () => {
+  // The conversation composer has the same order: the toggle follows Attach.
   assert.match(
     source,
-    /className="key-bar" aria-label="Special keys"[\s\S]*?aria-label="Provider commands"[\s\S]*?aria-pressed=\{commandBarOpen\}[\s\S]*?disabled=\{!commandsAvailable\}[\s\S]*?onClick=\{onToggleCommandBar\}[\s\S]*?className="[^"]*key upload-key"/,
+    /className="key-bar" aria-label="Special keys"[\s\S]*?className="[^"]*key upload-key"[\s\S]*?aria-label="Provider commands"[\s\S]*?aria-pressed=\{commandBarOpen\}[\s\S]*?disabled=\{!commandsAvailable\}[\s\S]*?onClick=\{onToggleCommandBar\}[\s\S]*?TERMINAL_KEY_BAR\.map/,
   );
 });
 

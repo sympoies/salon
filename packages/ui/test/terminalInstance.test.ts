@@ -3042,6 +3042,38 @@ test("TerminalPane ignores a quarantine rejection that arrives after an identity
   assert.equal(alertText(mounted), null);
 });
 
+const keyBarNames = (mounted: MountedPane) =>
+  Array.from(mounted.container.querySelectorAll(".key-bar button"), button => button.getAttribute("aria-label") ?? button.textContent);
+const SPECIAL_KEY_LABELS = ["Esc", "Tab", "←", "→", "↑", "↓", "Enter"];
+
+test("TerminalPane orders the key bar Voice, Upload, Provider commands, then the special keys", async () => {
+  let open = false;
+  const mounted = await mountTerminalPane({
+    agent: "claude", sessionIncarnation: "runtime-1", showKeyBar: true,
+    commandsAvailable: true, onToggleCommandBar: () => { open = !open; },
+  });
+  assert.deepEqual(keyBarNames(mounted), ["Record voice prompt", "Upload", "Provider commands", ...SPECIAL_KEY_LABELS]);
+
+  const toggle = () => buttonNamed(mounted.container, "/");
+  const rowShown = () => mounted.container.querySelector(".provider-command-bar") !== null;
+  assert.equal(toggle().disabled, false);
+  for (const expected of [true, false]) {
+    await press(mounted, "/");
+    await mounted.rerender({ commandBarOpen: open });
+    assert.equal(rowShown(), expected);
+    assert.equal(toggle().getAttribute("aria-pressed"), String(expected));
+  }
+});
+
+test("TerminalPane keeps the key bar order for a shell, without Upload and with Provider commands disabled", async () => {
+  const mounted = await mountTerminalPane({
+    agent: "shell", sessionIncarnation: "runtime-1", showKeyBar: true,
+    commandsAvailable: false, onToggleCommandBar() {},
+  });
+  assert.deepEqual(keyBarNames(mounted), ["Record voice prompt", "Provider commands", ...SPECIAL_KEY_LABELS]);
+  assert.equal(buttonNamed(mounted.container, "/").disabled, true);
+});
+
 for (const agent of ["claude", "codex"]) {
   test(`TerminalPane sends /clear and Enter to ${agent} unguarded`, async () => {
     const typed = await mountTerminalPane({ agent });
