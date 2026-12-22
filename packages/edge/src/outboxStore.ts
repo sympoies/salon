@@ -302,6 +302,9 @@ export class OutboxStore {
         if (!attempts.some(column => column.name === "observed_idle_only")) {
           this.#db.exec("ALTER TABLE outbox_attempts ADD COLUMN observed_idle_only INTEGER NOT NULL DEFAULT 0");
         }
+        if (!attempts.some(column => column.name === "idle_without_boundary")) {
+          this.#db.exec("ALTER TABLE outbox_attempts ADD COLUMN idle_without_boundary INTEGER NOT NULL DEFAULT 0");
+        }
         if (!columns.some(column => column.name === "retried_at")) {
           this.#db.exec("ALTER TABLE outbox_items ADD COLUMN retried_at INTEGER NOT NULL DEFAULT 0");
         }
@@ -947,10 +950,14 @@ export class OutboxStore {
         .get(boundary, current.target.machine, current.target.sessionId, current.target.incarnation);
       if (used) return undefined;
       const requestId = randomUUID();
-      this.#db.prepare("INSERT INTO outbox_attempts(request_id,scope,intent_id,payload_hash,idle_boundary,blocker_id,observed_idle_only) VALUES(?,?,?,?,?,?,?)")
+      const idleWithoutBoundary = !observedIdleOnly && boundary === null;
+      const payload = observedIdleOnly ? [current.item.text, false]
+        : idleWithoutBoundary ? [current.item.text, true] : [current.item.text, true, boundary];
+      this.#db.prepare(`INSERT INTO outbox_attempts(request_id,scope,intent_id,payload_hash,idle_boundary,blocker_id,
+        observed_idle_only,idle_without_boundary) VALUES(?,?,?,?,?,?,?,?)`)
         .run(requestId, key(current.target), current.item.id,
-          fingerprint(JSON.stringify(observedIdleOnly ? [current.item.text, false] : [current.item.text, true, boundary])),
-          boundary, randomBytes(32).toString("hex"), observedIdleOnly ? 1 : 0);
+          fingerprint(JSON.stringify(payload)),
+          boundary, randomBytes(32).toString("hex"), observedIdleOnly ? 1 : 0, idleWithoutBoundary ? 1 : 0);
       const submitDeadlineAt = claimedAt + SHARED_PROMPT_SUBMIT_TIMEOUT_MS;
       const sending = this.#write(current.target, { ...current.item, state: "sending", request_id: requestId, receipt: null },
         submitDeadlineAt);
@@ -985,9 +992,15 @@ export class OutboxStore {
       // A failed lookup cannot invalidate pending; a valid unknown receipt can.
       if (value == null && current.receipt?.outcome === "pending") return;
       const reported = normalizePromptReceipt(value, identity);
+      const storedAttempt = this.#db.prepare("SELECT obsolete,idle_without_boundary FROM outbox_attempts WHERE request_id=?")
+        .get(identity.request_id) as { obsolete: number; idle_without_boundary: number } | undefined;
+      const idleWithoutBoundary = storedAttempt?.idle_without_boundary === 1;
+      // An unconfirmed agy send may already be in the transcript. Only positive
+      // delivery evidence can resolve it, even after a restart or queue release.
+      if (idleWithoutBoundary && current.state === "unknown" && reported?.outcome !== "submitted") return;
       // A slash command never reaches the transcript, so a daemon-reported unknown
       // can never be confirmed. A lost reply (no receipt) stays unknown (#952).
-      const receipt: PromptReceipt = reported?.outcome === "unknown" && isSlashCommandReply(current.text)
+      const receipt: PromptReceipt = !idleWithoutBoundary && reported?.outcome === "unknown" && isSlashCommandReply(current.text)
         ? { ...identity, outcome: "command_dispatched", code: null }
         : reported ?? { ...identity, outcome: "unknown", code: "structured-prompt-outcome-unknown" };
       if ((current.state === "unknown" || (current.state === "sending" && receipt.outcome === "pending"))
@@ -996,9 +1009,8 @@ export class OutboxStore {
       if (receipt.outcome === "unknown") this.#db.prepare("UPDATE outbox_attempts SET unknown_since=COALESCE(unknown_since,?) WHERE request_id=?")
         .run(Date.now(), identity.request_id);
       const acknowledged = this.#db.prepare("SELECT 1 FROM outbox_queue_acknowledgements WHERE request_id=?").get(identity.request_id);
-      const storedAttempt = this.#db.prepare("SELECT obsolete FROM outbox_attempts WHERE request_id=?").get(identity.request_id) as { obsolete: number } | undefined;
-      // No boundary and a gated send means a transferred historical claim.
-      const lookupOnly = (attempt.idleBoundary === null && !attempt.observedIdleOnly) || Boolean(acknowledged) || storedAttempt?.obsolete === 1;
+      const historical = attempt.idleBoundary === null && !attempt.observedIdleOnly && !idleWithoutBoundary;
+      const lookupOnly = historical || Boolean(acknowledged) || storedAttempt?.obsolete === 1;
       if (receipt.outcome === "refused" && (receipt.code === "busy" || receipt.code === "stale-idle-ready-boundary")) {
         this.#write(attempt.target, { ...current, state: lookupOnly ? "refused" : "queued", request_id: lookupOnly ? current.request_id : null,
           receipt, error_code: receipt.code }, lookupOnly ? 0 : Date.now() + COMPACTION_RETRY_DELAY_MS);
@@ -1013,7 +1025,7 @@ export class OutboxStore {
           Date.now() + Math.min(COMPACTION_RETRY_DELAY_MS * 2 ** (drafts - 1), DRAFT_RETRY_MAX_DELAY_MS));
         return;
       }
-      if (!lookupOnly && retryCompaction && receipt.outcome === "refused" && receipt.code === CLAUDE_COMPACTION_IN_PROGRESS) {
+      if (!lookupOnly && !idleWithoutBoundary && retryCompaction && receipt.outcome === "refused" && receipt.code === CLAUDE_COMPACTION_IN_PROGRESS) {
         const now = Date.now();
         // Keep a single budget from the first definite refusal, including across restarts.
         const retryUntil = row.compaction_retry_until || now + COMPACTION_RETRY_WINDOW_MS;

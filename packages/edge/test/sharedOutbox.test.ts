@@ -105,6 +105,9 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
       const body = JSON.parse(text) as Record<string, unknown>; state.posts.push(body); state.boundary = crypto.randomUUID();
       await state.postWait;
       if (res.destroyed) return;
+      if (state.provider === "agy" && !body.request_id) {
+        res.writeHead(409); return void res.end(JSON.stringify({ ok: false, error: { code: "structured-prompt-unsupported" } }));
+      }
       const requestId = String(body.request_id);
       const compacting = state.mode === "compaction" || compactionKeys.has(requestId);
       const code = compacting ? "claude-compaction-in-progress" : state.mode.startsWith("prompt-attempt") ? state.mode : state.mode === "refused"
@@ -113,7 +116,8 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
         outcome: code ? "refused" : state.mode.startsWith("command") ? "command_dispatched" : "submitted",
         code, ...(!code && !state.mode.startsWith("command") ? { delivery_kind: "idle_boundary" } : {}),
         ...(state.observation ? { observation: state.observation } : {}) };
-      if (state.mode === "unknown-receipt") {
+      if (state.mode === "unknown-receipt" || state.mode === "send-native-unconfirmed") {
+        if (state.mode === "send-native-unconfirmed") state.submitted++;
         const unknown = { ...receipt, outcome: "unknown", code: "structured-prompt-outcome-unknown", confirmation_diagnostic: "acceptance_unobservable" };
         state.receipts.set(requestId, unknown);
         res.writeHead(409); return void res.end(JSON.stringify({ ok: false, error: { code: "structured-prompt-outcome-unknown", details: { receipt: unknown } } }));
@@ -219,6 +223,47 @@ test("a working session receives the reply at once without the idle gate, for bo
     await f.list();
     assert.equal(f.state.posts.length, 1, "restart must not repeat native handoff");
   });
+});
+
+test("agy unconfirmed native delivery survives restart, missing and late busy lookups without replay", async t => {
+  const f = await fixture(t);
+  f.state.provider = "agy";
+  f.state.phase = "idle";
+  f.state.mode = "send-native-unconfirmed";
+  f.state.lookup = "missing";
+  await f.admit();
+  await f.until(async () => (await f.list()).items[0]?.state === "unknown" && f.state.lookups.length > 0);
+  const id = (await f.list()).items[0]!.request_id!;
+  assert.equal(typeof id, "string");
+  assert.equal(f.state.posts[0]!.request_id, id);
+  assert.equal(f.state.submitted, 1);
+  f.state.receipts.set(id, { request_id: id, session_id: "session-a", session_incarnation: incarnation,
+    outcome: "refused", code: "busy" });
+  f.state.lookup = "normal";
+  await f.restart();
+  const previous = f.state.lookups.length;
+  await f.until(() => f.state.lookups.length >= previous + 2);
+  f.advance(3 * 60_000);
+  await f.until(async () => {
+    const response = await f.request(`-blockers?expected_session_incarnation=${incarnation}`);
+    return (await response.json()).data.blockers.length === 0;
+  });
+  assert.equal((await f.list()).items[0]!.state, "unknown");
+  f.state.receipts.set(id, { request_id: id, session_id: "session-a", session_incarnation: incarnation,
+    outcome: "submitted", code: null, delivery_proof: "transcript_match" });
+  await f.until(async () => (await f.list()).items[0]?.state === "submitted");
+  assert.ok(f.state.lookups.every(key => key === id));
+  assert.equal(f.state.posts.length, 1);
+});
+
+test("agy unknown slash text does not become a confirmed command", async t => {
+  const f = await fixture(t);
+  f.state.provider = "agy";
+  f.state.phase = "waiting";
+  f.state.mode = "unknown-receipt";
+  await f.admit("command", "/example");
+  await f.until(async () => (await f.list()).items[0]?.receipt != null);
+  assert.equal((await f.list()).items[0]?.state, "unknown");
 });
 
 test("unguarded delete of a replacement ignores obsolete unknown attempts but preserves lookup evidence", async t => {

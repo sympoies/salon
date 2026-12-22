@@ -65,7 +65,6 @@ import {
   USAGE_PROVIDERS,
   isUsageProvider,
   isOutboxProvider,
-  isGuardedReplyProvider,
   ACCOUNT_SWITCH_TIMEOUT_MS,
   SESSION_LIST_REVISION_HEADER,
   createSessionTimeoutMs,
@@ -3270,7 +3269,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
               return;
             }
           }
-          if (isGuardedReplyProvider(agent)) {
+          if (agent === "agy") {
             closeIncompleteUpload();
             sendJson(res, 409, { ok: false, error: {
               code: "attachment-provider-unsupported",

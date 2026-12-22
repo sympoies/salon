@@ -667,11 +667,14 @@ test("public session records project only the frozen resume-move lineage", () =>
 test("agy is a recognized provider that reports usage without account-provider capabilities", async () => {
   const { AGENT_PROVIDERS, ACCOUNT_PROVIDERS, OUTBOX_PROVIDERS, RESUME_PROVIDERS, USAGE_PROVIDERS, isAccountProvider, isOutboxProvider, isResumeProvider, isUsageProvider, normalizeAgentLaunchProfiles } = await import("../src/api.ts");
   assert.deepEqual(AGENT_PROVIDERS, ["codex", "claude", "agy"]);
-  for (const list of [ACCOUNT_PROVIDERS, OUTBOX_PROVIDERS, RESUME_PROVIDERS]) assert.deepEqual(list, ["codex", "claude"]);
+  assert.deepEqual(OUTBOX_PROVIDERS, ["codex", "claude", "agy"]);
+  for (const provider of OUTBOX_PROVIDERS) assert.equal(isOutboxProvider(provider), true);
+  assert.equal(isOutboxProvider("unknown-provider"), false);
+  for (const list of [ACCOUNT_PROVIDERS, RESUME_PROVIDERS]) assert.deepEqual(list, ["codex", "claude"]);
   // Agy reports quota, so it is a usage provider (listed so the header shows Claude, Codex, then agy).
   assert.deepEqual(USAGE_PROVIDERS, ["agy", "codex", "claude"]);
   assert.equal(isUsageProvider("agy"), true);
-  for (const guard of [isAccountProvider, isOutboxProvider, isResumeProvider]) {
+  for (const guard of [isAccountProvider, isResumeProvider]) {
     assert.equal(guard("agy"), false);
     assert.equal(guard("codex"), true);
     assert.equal(guard("claude"), true);
