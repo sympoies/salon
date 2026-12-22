@@ -8,8 +8,9 @@ Changes in each Salon core SDK release, newest first.
 
 ## SDK 0.1.170
 
-- A new Antigravity session now receives the first prompt entered when it was
-  created. Before, the prompt stayed queued (issue #1280).
+- A new Antigravity session now receives its first prompt, whether entered when
+  it was created or in the composer. Before, the prompt stayed queued
+  (issue #1280).
 
 ## SDK 0.1.169
 

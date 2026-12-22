@@ -204,6 +204,46 @@ test("agy requeues the first prompt when a ready session is not idle, then deliv
   assert.equal(f.item("first").state, "submitted");
 });
 
+// The listing can still say `starting` for a while after the first prompt is accepted. The daemon
+// opens a turn only while idle, so it refuses the second prompt until the first turn ends.
+test("agy sends two prompts queued on a starting session in order, the second after the first turn", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const f = await fixture(t, "agy");
+  f.daemon.phase = "starting";
+  f.daemon.startup = "ready";
+  let turnRunning = false;
+  f.daemon.onPost = () => {
+    f.daemon.refusal = turnRunning ? "send-session-not-idle" : null;
+    turnRunning = true;
+  };
+  f.admit("first", "First prompt");
+  f.admit("second", "Second prompt");
+  await f.dispatcher.tick();
+  assert.deepEqual(f.daemon.delivered, ["First prompt"]);
+  assert.equal(f.item("second").state, "queued");
+  for (const phase of ["starting", "working"]) {
+    f.daemon.phase = phase;
+    for (let round = 0; round < 3; round += 1) {
+      now += 2_000;
+      await f.dispatcher.tick();
+      assert.deepEqual(f.daemon.delivered, ["First prompt"], `the second prompt waits while the listing says ${phase}`);
+      assert.equal(f.item("second").state, "queued");
+    }
+  }
+  f.restart();
+  turnRunning = false;
+  f.daemon.phase = "waiting";
+  now += 60_000;
+  await f.dispatcher.tick();
+  now += 60_000;
+  await f.dispatcher.tick();
+  assert.deepEqual(f.daemon.delivered, ["First prompt", "Second prompt"]);
+  assert.ok(f.daemon.posts.every(post => post.require_idle === true));
+  assert.equal(f.item("first").state, "submitted");
+  assert.equal(f.item("second").state, "submitted");
+});
+
 test("agy does not dispatch without a known idle phase or preserve a backlog through an outage", async t => {
   let now = Date.now();
   t.mock.method(Date, "now", () => now);
