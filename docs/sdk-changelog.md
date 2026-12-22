@@ -22,6 +22,9 @@ the conversation text.
   by default, and existing grants stay without history. Text that a provider
   added without a tag or a known heading stays visible to that reader, so treat
   the option as sharing the whole conversation (pull #1294).
+- At startup the edge adds a `history` column to its `read_grant` table. After
+  that, the `grants` command of an older `agent-console-test-credential` fails
+  on the same database, so update that tool together with the edge.
 
 ## SDK 0.1.169
 
