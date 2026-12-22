@@ -27,6 +27,7 @@ const MAX_BYTES = 300 * 1024;
 const scoped = (key: string) => `agent-console.principal.open-access.${key}`;
 const desktopSettings = {
   "ac.themeMode": "dark",
+  [scoped("ac.showPageRail")]: "1",
   [scoped("ac.sessionListDisplay")]: "conversation",
   [scoped("agent-console.layout.mode")]: "3",
   [scoped("agent-console.layout.auto")]: "0",
@@ -118,10 +119,29 @@ async function main(): Promise<void> {
       await page.addInitScript(`if (location.search === "?preview=desktop") { ${seedStorage(desktopSettings)} }`);
       await page.setViewport(1280, 1000, 1);
       await page.navigate(`${origin}?preview=desktop`);
-      await until(page, `document.body.innerText.includes("CI for #412 passed")`, "the #412 conversation");
+      await until(page, `document.querySelectorAll(".session-page-rail .session-page-index-group").length === 3`, "three session pages");
+      const terminalSwitch = '[data-slot-index="2"] [aria-label="Switch to terminal"]';
+      await until(page, `document.querySelector('${terminalSwitch}')`, "the release tile");
+      await page.evaluate(`document.querySelector('${terminalSwitch}').click()`);
+      await until(page, `document.querySelector(".xterm-rows")?.textContent.includes("Create tag")`, "the release prompt");
+      await until(page, `document.querySelector('[aria-label="System notice"]') && document.querySelector(".mailbox-event")`, "the notice and mailbox rows");
+      await until(page, `document.querySelector(".conversation-tool-toggle") && document.querySelector('.conversation-tool-group-toggle[aria-expanded="false"]')`, "the tool call and collapsed group");
       await until(page, `[...document.querySelectorAll(".history-bubble img")].some(image => image.complete && image.naturalWidth > 0)`, "the chart image");
       await page.evaluate(`document.querySelectorAll(".history-messages").forEach(pane => { pane.scrollTop = pane.scrollHeight; })`);
       await settle();
+      // Freeze pulsing status icons and repaint the settled tiles together.
+      await page.evaluate(`(async () => {
+        for (const animation of document.getAnimations()) {
+          animation.pause();
+          animation.currentTime = 0;
+        }
+        const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+        document.body.style.visibility = "hidden";
+        await frame();
+        await frame();
+        document.body.style.visibility = "";
+        await frame();
+      })()`);
       save("desktop-dark-1280.png", await page.screenshot());
     }
 

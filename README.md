@@ -23,17 +23,17 @@ Each works with an API key or a subscription login.
 
 <p>
   <img src="docs/assets/readme/desktop-dark-1280.png" width="73.62%"
-    alt="Salon in the Dark theme on a desktop browser: three session tiles,
-      with the retry-backoff conversation open on the left, showing a plan,
-      a diff, a test result, a chart and a scheduled notice">
+    alt="Salon in the Dark theme with eight sessions across three pages,
+      two conversations and a terminal awaiting approval. The conversations
+      show a retry chart, a system notice, a mailbox report and Bash calls.">
   <img src="docs/assets/readme/phone-paper-390.png" width="24.38%"
     alt="Salon in the Paper theme on a phone: the retry-backoff conversation
       with a plan, a diff and a test result, and a reply composer at the bottom">
 </p>
 
-*UI preview with synthetic data: desktop in the Dark theme, phone in the Paper theme*
+*Desktop in Dark and phone in Paper show the same retry change.*
 
-- The previews use fictional sessions from a stand-in daemon, not a provider session.
+- A stand-in daemon supplies eight fictional sessions and fixed terminal output.
 - To regenerate them, see [UI previews](DEVELOPMENT.md#ui-previews).
 
 ## Get started
