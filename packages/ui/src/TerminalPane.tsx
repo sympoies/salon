@@ -828,15 +828,6 @@ export function TerminalPane({
               }} />
             ) : null}
             <nav className="key-bar" aria-label="Special keys">
-              {onToggleCommandBar ? <button
-                type="button"
-                className="control-key key command-key"
-                aria-label="Provider commands"
-                aria-pressed={commandBarOpen}
-                disabled={!commandsAvailable}
-                onMouseDown={preventKeyBarMouseFocus}
-                onClick={onToggleCommandBar}
-              >/</button> : null}
               {sessionIncarnation ? <SpeechComposer machine={machine} id={id} agent={agent} sessionIncarnation={sessionIncarnation} onBeforeOpen={blurTerminal} /> : null}
               {agent !== "shell" ? <button
                 type="button"
@@ -854,6 +845,15 @@ export function TerminalPane({
               >
                 Upload
               </button> : null}
+              {onToggleCommandBar ? <button
+                type="button"
+                className="control-key key command-key"
+                aria-label="Provider commands"
+                aria-pressed={commandBarOpen}
+                disabled={!commandsAvailable}
+                onMouseDown={preventKeyBarMouseFocus}
+                onClick={onToggleCommandBar}
+              >/</button> : null}
               {TERMINAL_KEY_BAR.map((entry) => (
                 <button
                   key={entry.id}
