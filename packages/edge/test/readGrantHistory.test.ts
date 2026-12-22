@@ -260,7 +260,9 @@ test("text a provider added to a user message is left out", async t => {
     parts: blocks.map(value => ({ kind: "text", id, text: value })) });
   const paste = '<pasted_content id="p">\nLong prompt\n</pasted_content id="p">';
   f.conversations.set("history-granted", [
-    user("typed", "First line\n<b>quoted</b> markup\n<https://example.test>"),
+    user("typed", "First <b>line</b>\n<https://example.test>"),
+    // The accepted cost: a prompt with its own markup line cannot be told from added text.
+    user("own-markup", "HIDDEN own prompt\n<div>typed by a person</div>"),
     user("mixed", "Typed", "<system-reminder>\nHIDDEN reminder\n</system-reminder>"),
     user("unknown", "Typed too", "<some_new_context>\nHIDDEN context\n</some_new_context>"),
     user("image", '<image name="HIDDEN">', "Typed with image"),
@@ -269,6 +271,8 @@ test("text a provider added to a user message is left out", async t => {
     user("inside", "Typed and\n<system-reminder>HIDDEN joined</system-reminder>"),
     user("both", '<image name="HIDDEN">', "Typed and\n<system-reminder>HIDDEN joined</system-reminder>"),
     user("pasted-notice", '<pasted_content id="n">\n<!-- agent-notice:v1 kind=mailbox.wake source=fixture -->\n\nHIDDEN notice\n</pasted_content id="n">'),
+    user("same-block", "Typed and\n<some_new_context>\nHIDDEN in the typed block\n</some_new_context>"),
+    user("same-block-kept", "Typed separately", "More\n  <some_new_context>HIDDEN in one of two blocks</some_new_context>"),
     { id: "no-parts", role: "user", text: "Typed\n<system-reminder>\nHIDDEN without parts\n</system-reminder>" },
     { id: "cut", role: "user", text: "Typed\n<task-notification>HIDDEN beyond the part budget", parts: [{ kind: "text", id: "cut", text: "Typed" }] },
     { id: "unknown-no-parts", role: "user", text: "Typed\n<some_new_context>\nHIDDEN unknown\n</some_new_context>" },
@@ -283,8 +287,9 @@ test("text a provider added to a user message is left out", async t => {
     user("paste", paste),
   ]);
   assert.deepEqual((await f.messages()).messages.map(row => [row.id, row.text]), [
-    ["typed", "First line\n<b>quoted</b> markup\n<https://example.test>"],
+    ["typed", "First <b>line</b>\n<https://example.test>"],
     ["mixed", "Typed"], ["unknown", "Typed too"], ["image", "Typed with image"],
+    ["same-block-kept", "Typed separately"],
     ["plain-no-parts", "Is 1 <2 true?\nSee <b>this</b> line"],
     ["paste-no-parts", `Before\n<pasted_content id="p">\n<div>pasted markup</div>\n</pasted_content id="p">`],
     ["slash", "/goal ship it"], ["paste", paste],

@@ -630,22 +630,16 @@ What the edge leaves out:
   With an unsupported transcript version, the reader therefore sees prompts but no
   replies.
 - Blocks a provider added to a user message, such as system reminders and environment
-  context. A block counts as added when it opens with a tag or a known heading.
-- The whole user message when its blocks cannot be separated and any line opens with a tag
-  or a known heading.
+  context. The edge drops a block when any of its lines opens with a tag or a known
+  heading. If no block is left, or the blocks cannot be separated, it drops the message.
 
-The last two rules can also hide a prompt that a person wrote with such a tag. Markup
+The last rule also hides a prompt that a person wrote with a line of HTML or XML. Markup
 inside pasted content is kept when the paste has matching boundaries.
 
 **System text is not removed completely.** The daemon does not say which text a person
-wrote, so the edge goes by tags and headings. These stay visible:
-
-- Added text with no tag and no known heading.
-- Added text under an unknown tag inside the same block as the prompt.
-- A file path that a person typed.
-
-Treat the opt-in as sharing the whole conversation with the reader, and do not use it
-where added context must stay private.
+wrote, so the edge goes by tags and headings. Added text with no tag and no known heading
+stays visible. Treat the opt-in as sharing the whole conversation with the reader, and do
+not use it where added context must stay private.
 
 Access ends with `ungrant`, `revoke`, a new owner, or a newer session that continues the
 same conversation. A newer session needs its own grant. Requests are refused at once, and

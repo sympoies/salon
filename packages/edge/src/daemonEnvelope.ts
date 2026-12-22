@@ -190,12 +190,10 @@ function projectHistoryTextSession(session: Readonly<Record<string, unknown>>): 
 const QUOTED_TOKEN = /(?<![A-Za-z0-9])'((?:[^']|'\\'')*)'/g;
 const UPLOAD_PATH = /^\/(?:[^/\0]+\/)*sessions\/[^/\0]+\/attachments\/[^/\0]+$/;
 
-// Providers add context to a user message as separate blocks that open with a tag or a fixed heading.
-// A block with any such opening is not the user's text.
-const ADDED_OPENING = String.raw`(?:<[A-Za-z][\w-]*(?=[\s/>])|<!-- agent-notice:|# AGENTS\.md instructions |\[Request interrupted by user)`;
-const ADDED_BLOCK = new RegExp(String.raw`^\s*${ADDED_OPENING}`);
-const ADDED_IN_TEXT = new RegExp(String.raw`^[ \t]*${ADDED_OPENING}`, "m");
-// These tags count on any line, even inside a typed block or a paste.
+// Providers add context to a user message below a tag or a fixed heading, in its own block or joined to
+// the prompt. Any line with such an opening marks the text as added, although a person may have typed it.
+const ADDED_OPENING = /^[ \t]*(?:<[A-Za-z][\w-]*(?=[\s/>])|<!-- agent-notice:|# AGENTS\.md instructions |\[Request interrupted by user)/m;
+// These tags count even inside a paste.
 const KNOWN_ADDED_TAG = /^[ \t]*<(?:system-reminder|task-notification|cross-session-message|agent-message|bash-|local-command-|command-|environment_context|user_instructions|INSTRUCTIONS|turn_aborted|subagent_notification|user_shell_command)/m;
 
 /** `text` without its pastes. A paste whose closing tag does not match stays, so its tag counts as added. */
@@ -222,14 +220,13 @@ function plainTextParts(value: unknown): string[] {
   });
 }
 
-/** What the user typed, without the blocks a provider added. Undefined when they cannot be separated. */
+/** What the user typed, without the blocks that hold added text. Undefined when nothing else is left. */
 function typedUserText(text: string, parts: readonly string[]): string | undefined {
+  const added = (value: string) => ADDED_OPENING.test(outsidePastes(value)) || KNOWN_ADDED_TAG.test(value);
   const compact = (value: string) => value.replace(/\s+/g, "");
   // Parts can be absent or cut off, and a slash command's part keeps markup that its text does not have.
-  if (compact(parts.join("")) !== compact(text)) {
-    return ADDED_IN_TEXT.test(outsidePastes(text)) || KNOWN_ADDED_TAG.test(text) ? undefined : text;
-  }
-  const typed = parts.filter(part => !ADDED_BLOCK.test(outsidePastes(part)) && !KNOWN_ADDED_TAG.test(part));
+  if (compact(parts.join("")) !== compact(text)) return added(text) ? undefined : text;
+  const typed = parts.filter(part => !added(part));
   return typed.length === parts.length ? text : typed.length ? typed.join("\n") : undefined;
 }
 
