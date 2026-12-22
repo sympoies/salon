@@ -108,9 +108,14 @@ export class SharedOutboxDispatcher {
     const since = this.#options.store.waitingSince({ target, item });
     return { key: JSON.stringify([target, item.id, since]), since };
   }
+  // Work belongs to the session, even when multiple principals share its FIFO.
+  #turnKey(target: OutboxTarget): string {
+    return JSON.stringify([target.machine, target.sessionId, target.incarnation]);
+  }
   #overdue(target: OutboxTarget, item: SharedOutboxItem, now = Date.now()): boolean {
     const { key, since } = this.#waiting(target, item);
-    return now - (this.#working.get(key) ?? since) > (this.#prompted.has(key) ? PROMPT_MAX_WAIT_MS : SEND_MAX_WAIT_MS);
+    const lastWork = this.#working.get(this.#turnKey(target)) ?? 0;
+    return now - Math.max(since, lastWork) > (this.#prompted.has(key) ? PROMPT_MAX_WAIT_MS : SEND_MAX_WAIT_MS);
   }
   /** Age out unclaimed replies, whether or not the session can be listed or claimed now. */
   #expire(target: OutboxTarget, now: number): void {
@@ -208,7 +213,7 @@ export class SharedOutboxDispatcher {
         // so the next round's pre-observation expiry still catches stale outages.
         if (requireIdle && !isActivityTurnWaitingPhase(phase)) {
           if (phase === "working" || phase === "starting") {
-            for (const item of store.queued(target)) this.#working.set(this.#waiting(target, item).key, Date.now());
+            this.#working.set(this.#turnKey(target), Date.now());
           }
           continue;
         }

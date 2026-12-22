@@ -122,12 +122,14 @@ test("agy waits through a long observed turn and delivers the queue in order onc
   const f = await fixture(t, "agy");
   f.daemon.boundary = crypto.randomUUID();
   f.admit("first", multiline);
-  f.admit("second", "Later reply");
+  const anotherSender = { ...target, principalId: "second-owner" };
+  f.admit("second", "Later reply", anotherSender);
   for (const phase of ["starting", "working", "working", "working", "working"]) {
     f.daemon.phase = phase;
     await f.dispatcher.tick();
     assert.equal(f.item("first").state, "queued");
     assert.equal(f.item("first").request_id, null);
+    assert.equal(f.item("second", anotherSender).state, "queued");
     assert.deepEqual(f.daemon.posts, []);
     now += 4 * 60_000;
   }
@@ -165,26 +167,28 @@ test("agy does not dispatch without a known idle phase or preserve a backlog thr
   assert.deepEqual(f.daemon.posts, []);
 });
 
-test("agy requeues a definite busy refusal with backoff and delivers once when waiting", async t => {
-  let now = Date.now();
-  t.mock.method(Date, "now", () => now);
-  const f = await fixture(t, "agy");
-  f.daemon.refusal = "busy";
-  f.admit("first", "Queued reply");
-  await f.dispatcher.tick();
-  assert.equal(f.item("first").state, "queued");
-  assert.equal(f.item("first").receipt?.code, "busy");
-  f.daemon.refusal = null;
-  await f.dispatcher.tick();
-  assert.equal(f.daemon.posts.length, 1);
-  now += 2_000;
-  await f.dispatcher.tick();
-  await f.dispatcher.tick();
-  assert.equal(f.item("first").state, "submitted");
-  assert.deepEqual(f.daemon.delivered, ["Queued reply"]);
-  assert.equal(f.daemon.posts.length, 2);
-  assert.notEqual(f.daemon.posts[0]!.request_id, f.daemon.posts[1]!.request_id);
-});
+for (const code of ["busy", "send-session-not-idle"]) {
+  test(`agy requeues a definite ${code} refusal with backoff and delivers once when waiting`, async t => {
+    let now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    const f = await fixture(t, "agy");
+    f.daemon.refusal = code;
+    f.admit("first", "Queued reply");
+    await f.dispatcher.tick();
+    assert.equal(f.item("first").state, "queued");
+    assert.equal(f.item("first").receipt?.code, code);
+    f.daemon.refusal = null;
+    await f.dispatcher.tick();
+    assert.equal(f.daemon.posts.length, 1);
+    now += 2_000;
+    await f.dispatcher.tick();
+    await f.dispatcher.tick();
+    assert.equal(f.item("first").state, "submitted");
+    assert.deepEqual(f.daemon.delivered, ["Queued reply"]);
+    assert.equal(f.daemon.posts.length, 2);
+    assert.notEqual(f.daemon.posts[0]!.request_id, f.daemon.posts[1]!.request_id);
+  });
+}
 
 test("agy refuses a leading bang before dispatch, including after a queue edit", async t => {
   const f = await fixture(t, "agy");
