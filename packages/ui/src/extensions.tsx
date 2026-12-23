@@ -270,10 +270,20 @@ const DisplayDefaultsContext = createContext(resolveDisplayDefaults(EMPTY_DISPLA
 const EMPTY_REGISTRY = createUiExtensionRegistry([]);
 const UiExtensionsContext = createContext<UiExtensionRegistry>(EMPTY_REGISTRY);
 
+/** The earlier object while its JSON content stays the same. */
+function useSameContent<T>(value: T): T {
+  return useMemo(() => value, [JSON.stringify(value)]);
+}
+
 export function UiExtensionsProvider({ registry, children }: { readonly registry: UiExtensionRegistry; readonly children?: ReactNode }) {
   const { subscribe, snapshot } = registry.displayDefaults ?? NO_DISPLAY_DEFAULTS;
   const current = useSyncExternalStore(subscribe, snapshot, snapshot);
-  const defaults = useMemo(() => resolveDisplayDefaults(current), [current]);
+  const resolved = useMemo(() => resolveDisplayDefaults(current), [current]);
+  // An update keeps the order and colors it does not change, so an open Settings page keeps a color being picked.
+  const machineOrderDefaults = useSameContent(resolved.machineOrderDefaults);
+  const machineColorDefaults = useSameContent(resolved.machineColorDefaults);
+  const defaults = useMemo(() => ({ ...resolved, machineOrderDefaults, machineColorDefaults }),
+    [resolved, machineOrderDefaults, machineColorDefaults]);
   return <UiExtensionsContext.Provider value={registry}>
     <DisplayDefaultsContext.Provider value={defaults}>{children}</DisplayDefaultsContext.Provider>
   </UiExtensionsContext.Provider>;
