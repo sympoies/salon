@@ -6,6 +6,22 @@ Changes in each Salon core SDK release, newest first.
 - To build or consume the packages, see [package consumption](package-consumption.md).
 - Entries are historical records. They describe each release as shipped.
 
+## SDK 0.1.171
+
+A browser can stay signed in for 30 days after token sign-in, and uploaded files
+show as chips in more messages.
+
+- `login(token, { rememberBrowser: true })` from `@agent-console/ui/api` signs
+  the browser in as a revocable device for 30 days. The deadline is fixed, and
+  activity does not extend it. Without the option, sign-in still lasts 12 hours.
+  The built-in login page does not use the option (issue #1301).
+- Only a configured main token can remember a browser. Signing out, revoking the
+  device or rotating the main token ends its access. Each remembered sign-in adds
+  an entry to the device list. If a browser loses its cookie without signing out,
+  the old entry stays valid until it is revoked or expires.
+- An uploaded file now shows as a chip when an unpaired apostrophe comes earlier
+  in the message. Before, the message showed the raw file path (issue #1295).
+
 ## SDK 0.1.170
 
 New Antigravity sessions receive their first prompt, and a read grant can cover
