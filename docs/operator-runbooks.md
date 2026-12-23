@@ -262,6 +262,40 @@ agent-console-machine-preferences --db "$STATE_DB" --principal "$PRINCIPAL" --ma
 - The edge creates the database with mode 0600. At startup it removes group and other
   access from an existing database and its `-wal` and `-shm` files.
 
+## Find out why a machine is unavailable
+
+The edge reads the session board of every configured machine about every 30 seconds.
+`GET /api/board` lists each machine under `data.board.machines`:
+
+```json
+{
+  "machine": "example-host",
+  "available": false,
+  "last_seen_at": "2030-01-01T00:00:00.000Z",
+  "failure": { "class": "http-status", "status": 401, "since": "2030-01-01T00:00:30.000Z" }
+}
+```
+
+- `last_seen_at` is the last good read, or null when there was none.
+- `failure` is present only while the last read failed. A good read removes it.
+- `failure.since` is when the current run of failures began. Another class or status code
+  starts a new run. An edge restart does not.
+- `failure.status` is present only for `http-status`.
+
+| `failure.class` | Meaning |
+| --- | --- |
+| `http-status` | The machine answered with an HTTP status other than 200. With 401, check the operator token in the edge configuration. |
+| `timeout` | The full answer did not arrive within 10 seconds. |
+| `connection` | The connection could not be opened, or broke before the answer was complete. |
+| `response-too-large` | The answer was larger than 4 MiB. |
+| `invalid-body` | The answer had HTTP status 200, but its body was not a valid board for this machine. |
+
+- To find a refused token, alert when `status` is 401 and `since` is more than an hour old.
+- `available: false` without `failure` means that the last good read is over 90 seconds old,
+  that no read has finished yet, or that the edge could not save what it read.
+- The edge keeps only the class, the status code and the times. It never stores or logs the
+  token, the response body, the URL or the error text.
+
 ## Repair one verified completed archive
 
 This repairs one legacy [outbox lifecycle fence](outbox-lifecycle-recovery.md).

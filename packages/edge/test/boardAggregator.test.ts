@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -339,7 +339,7 @@ test("a stored row from before lineage v2 migrates to lineage unknown and follow
   const old = record("host-a", "old", { lineage: v1Lineage });
   raw.prepare("INSERT INTO board_record (machine, session_id, created_at, state, repo_name, updated_ms, record_json, root_machine, root_session_id) VALUES (?, ?, ?, 'live', ?, ?, ?, 'host-a', 'boss')")
     .run("host-a", "old", "2030-01-01T00:00:00Z", "nils-cli", T0, JSON.stringify(old));
-  raw.exec("PRAGMA user_version = " + (BOARD_STORE_VERSION - 1));
+  raw.exec("PRAGMA user_version = 2");
   raw.close();
   const store = new BoardStore(path);
   try {
@@ -385,7 +385,9 @@ test("rejects a response whose machine differs from the configured name", async 
     a.envelopeMachine = "impostor";
     await agg.ingestAll();
     assert.deepEqual(store.rows(), []);
-    assert.deepEqual(store.machineStatuses(["host-a"], clock.now), [{ machine: "host-a", available: false, last_seen_at: null }]);
+    assert.deepEqual(store.machineStatuses(["host-a"], clock.now), [
+      { machine: "host-a", available: false, last_seen_at: null, failure: { class: "invalid-body", since: iso(T0) } },
+    ]);
 
     a.envelopeMachine = undefined;
     a.records = [record("host-a", "s1"), record("impostor", "s9")];
@@ -473,7 +475,9 @@ test("marks a failing or stale machine unavailable, keeps its rows, and never lo
   try {
     const agg = aggregator(store, [a], clock);
     await agg.ingestAll();
-    assert.deepEqual(store.machineStatuses(["host-a"], clock.now), [{ machine: "host-a", available: false, last_seen_at: null }]);
+    assert.deepEqual(store.machineStatuses(["host-a"], clock.now), [
+      { machine: "host-a", available: false, last_seen_at: null, failure: { class: "http-status", status: 404, since: iso(T0) } },
+    ]);
 
     a.snapshotStatus = undefined;
     a.records = [record("host-a", "s1")];
@@ -483,7 +487,9 @@ test("marks a failing or stale machine unavailable, keeps its rows, and never lo
     a.snapshotStatus = { status: 500, body: "not json" };
     clock.now = T0 + 30_000;
     await agg.ingestAll();
-    assert.deepEqual(store.machineStatuses(["host-a"], clock.now), [{ machine: "host-a", available: false, last_seen_at: iso(T0) }]);
+    assert.deepEqual(store.machineStatuses(["host-a"], clock.now), [
+      { machine: "host-a", available: false, last_seen_at: iso(T0), failure: { class: "http-status", status: 500, since: iso(T0 + 30_000) } },
+    ]);
     assert.equal(store.rows().length, 1, "rows of an unavailable machine are retained");
 
     // A machine whose last success is older than the freshness window is stale.
@@ -500,6 +506,121 @@ test("marks a failing or stale machine unavailable, keeps its rows, and never lo
     store.close();
   }
   assert.deepEqual(logged, []);
+});
+
+test("the board response names why each machine's last read failed, without the token or the body", async (t) => {
+  const secret = "synthetic-operator-token";
+  const page = `<html>synthetic-response-body ${secret}</html>`;
+  const answers: Record<string, { status: number; body: string; headers?: Record<string, string> }> = {
+    "html-401": { status: 401, body: page },
+    "empty-401": { status: 401, body: "" },
+    "redirect-302": { status: 302, body: "", headers: { location: "/synthetic-login" } },
+    "gone-410": { status: 410, body: page },
+    "html-200": { status: 200, body: page },
+    "huge-200": { status: 200, body: page + "x".repeat(5 * 1024 * 1024) },
+  };
+  const servers: Server[] = [];
+  const machines: Array<{ name: string; url: string; token: string }> = [];
+  const addMachine = async (name: string, server: Server): Promise<void> => {
+    servers.push(server);
+    machines.push({ name, url: (await listenOnLoopback(server)).base, token: secret });
+  };
+  for (const [name, answer] of Object.entries(answers)) {
+    await addMachine(name, createServer((_req, res) => {
+      res.writeHead(answer.status, answer.headers);
+      res.end(answer.body);
+    }));
+  }
+  const refused = createServer();
+  await addMachine("refused", refused);
+  await closeAll(refused);
+  let reached = (): void => {};
+  const requested = new Promise<void>((resolve) => { reached = resolve; });
+  // Headers arrive, the body never ends.
+  await addMachine("stalled", createServer((_req, res) => {
+    res.writeHead(200);
+    res.write("{");
+    reached();
+  }));
+
+  const dbPath = freshDb();
+  const store = new BoardStore(dbPath);
+  // A stored cursor, so the 410 is read as a possible expired cursor.
+  store.applyClosed("gone-410", [], "L1:0");
+  const logged: unknown[] = [];
+  const original = { log: console.log, error: console.error, warn: console.warn, info: console.info };
+  console.log = console.error = console.warn = console.info = (...args: unknown[]) => { logged.push(args); };
+  let edge: Server | undefined;
+  try {
+    const agg = new BoardAggregator(store, machines, { retention: "3d", now: () => T0 });
+    await Promise.all(machines.filter((machine) => machine.name !== "stalled").map((machine) => agg.ingestMachine(machine)));
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const stalled = agg.ingestMachine(machines.find((machine) => machine.name === "stalled")!);
+    await requested;
+    t.mock.timers.tick(10_000);
+    await stalled;
+    t.mock.timers.reset();
+    store.close();
+
+    // The edge opens the store afterwards and does not ingest: a restart keeps the reasons.
+    edge = createEdgeServer(makeEdgeConfig({ machines, board: { dbPath, retention: "3d" } }), { board: { autoStart: false, now: () => T0 + 1000 } });
+    const { base } = await listenOnLoopback(edge);
+    const text = await (await fetch(`${base}/api/board`)).text();
+    const view = (JSON.parse(text) as { data: { board: { machines: Array<{ machine: string; available: boolean; failure?: unknown }> } } }).data.board;
+    const since = iso(T0);
+    assert.deepEqual(Object.fromEntries(view.machines.map((machine) => [machine.machine, machine.failure])), {
+      "html-401": { class: "http-status", status: 401, since },
+      "empty-401": { class: "http-status", status: 401, since },
+      "redirect-302": { class: "http-status", status: 302, since },
+      "gone-410": { class: "http-status", status: 410, since },
+      "html-200": { class: "invalid-body", since },
+      "huge-200": { class: "response-too-large", since },
+      refused: { class: "connection", since },
+      stalled: { class: "timeout", since },
+    });
+    assert.ok(view.machines.every((machine) => machine.available === false));
+
+    const kept = ["", "-wal"].map((suffix) => `${dbPath}${suffix}`).filter((path) => existsSync(path)).map((path) => readFileSync(path, "latin1"));
+    for (const [where, value] of [["response", text], ["logs", JSON.stringify(logged)], ["store", kept.join("")]] as const) {
+      for (const hidden of [secret, "synthetic-response-body", "synthetic-login", "127.0.0.1"]) {
+        assert.equal(value.includes(hidden), false, `${hidden} in the ${where}`);
+      }
+    }
+  } finally {
+    Object.assign(console, original);
+    t.mock.timers.reset();
+    await closeAll(...servers.filter((server) => server !== refused), ...(edge ? [edge] : []));
+  }
+  assert.deepEqual(logged, []);
+});
+
+test("a failure keeps its start while it repeats and clears on a good read", async () => {
+  const a = await fakeDaemon("host-a");
+  const path = freshDb();
+  let store = new BoardStore(path);
+  const clock = { now: T0 };
+  const ingestAt = async (offset: number, status?: number) => {
+    a.snapshotStatus = status === undefined ? undefined : { status, body: "refused" };
+    clock.now = T0 + offset;
+    await aggregator(store, [a], clock).ingestAll();
+    return store.machineStatuses(["host-a"], clock.now)[0]!;
+  };
+  try {
+    const refusal = (status: number, offset: number) => ({ class: "http-status", status, since: iso(T0 + offset) });
+    assert.deepEqual((await ingestAt(0, 401)).failure, refusal(401, 0));
+    assert.deepEqual((await ingestAt(30_000, 401)).failure, refusal(401, 0));
+    store.close();
+    store = new BoardStore(path);
+    assert.deepEqual((await ingestAt(60_000, 401)).failure, refusal(401, 0), "a restart does not end the run");
+    assert.deepEqual((await ingestAt(90_000, 403)).failure, refusal(403, 90_000), "another status starts a new run");
+    // A 200 whose body is not a board envelope is another class.
+    assert.deepEqual((await ingestAt(120_000, 200)).failure, { class: "invalid-body", since: iso(T0 + 120_000) });
+    assert.deepEqual(await ingestAt(150_000), { machine: "host-a", available: true, last_seen_at: iso(T0 + 150_000) });
+    assert.deepEqual((await ingestAt(180_000, 401)).failure, refusal(401, 180_000), "a good read ended the earlier run");
+  } finally {
+    store.close();
+    await closeAll(a.server);
+  }
 });
 
 test("a row vanishes only after two complete snapshots at least 60 seconds apart", async () => {

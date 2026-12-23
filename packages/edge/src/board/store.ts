@@ -56,28 +56,45 @@ const MIGRATIONS: readonly string[] = [
   ALTER TABLE board_record ADD COLUMN parent_session_id TEXT;
   ALTER TABLE board_record ADD COLUMN parent_created_at TEXT;
   `,
+  // Why the last ingestion attempt failed, and when that run of failures began.
+  `
+  ALTER TABLE board_machine ADD COLUMN failure_class TEXT;
+  ALTER TABLE board_machine ADD COLUMN failure_status INTEGER;
+  ALTER TABLE board_machine ADD COLUMN failure_since_ms INTEGER;
+  `,
 ];
 export const BOARD_STORE_VERSION = MIGRATIONS.length;
 
 // Two consecutive complete snapshots at least this far apart confirm absence.
 const VANISH_CONFIRM_MS = 60_000;
 
+/** Why an ingestion attempt failed. Never carries a token, body, URL or error text. */
+export type BoardFailure =
+  | { readonly class: "http-status"; readonly status: number }
+  | { readonly class: "timeout" | "connection" | "response-too-large" | "invalid-body" };
+
 export interface BoardMachineStatus {
   readonly cursor: string | null;
   readonly lastSeenMs: number | null;
   readonly lastAttemptOk: boolean;
+  readonly failure: BoardMachineView["failure"];
 }
 
 export interface BoardMachineView {
   readonly machine: string;
   readonly available: boolean;
   readonly last_seen_at: string | null;
+  /** Present only while the last attempt failed. `since` is when failures of this class and status began. */
+  readonly failure?: BoardFailure & { readonly since: string };
 }
 
 interface MachineRow {
   readonly closed_cursor: string | null;
   readonly last_seen_ms: number | null;
   readonly last_attempt_ok: number;
+  readonly failure_class: BoardFailure["class"] | null;
+  readonly failure_status: number | null;
+  readonly failure_since_ms: number | null;
 }
 
 /** One stored row's tree position, for the lineage.v2 annotations. */
@@ -198,12 +215,20 @@ export class BoardStore {
 
   machineStatus(machine: string): BoardMachineStatus {
     const row = this.#db.prepare(
-      "SELECT closed_cursor, last_seen_ms, last_attempt_ok FROM board_machine WHERE machine = ?",
+      `SELECT closed_cursor, last_seen_ms, last_attempt_ok, failure_class, failure_status, failure_since_ms
+       FROM board_machine WHERE machine = ?`,
     ).get(machine) as MachineRow | undefined;
     return {
       cursor: row?.closed_cursor ?? null,
       lastSeenMs: row?.last_seen_ms ?? null,
       lastAttemptOk: row?.last_attempt_ok === 1,
+      failure: row && row.failure_class !== null && row.failure_since_ms !== null
+        ? {
+          class: row.failure_class,
+          ...(row.failure_status === null ? {} : { status: row.failure_status }),
+          since: new Date(row.failure_since_ms).toISOString(),
+        } as BoardMachineView["failure"]
+        : undefined,
     };
   }
 
@@ -219,6 +244,7 @@ export class BoardStore {
         machine,
         available: status.lastAttemptOk && status.lastSeenMs !== null && nowMs - status.lastSeenMs <= freshnessMs,
         last_seen_at: status.lastSeenMs === null ? null : new Date(status.lastSeenMs).toISOString(),
+        ...(status.failure ? { failure: status.failure } : {}),
       };
     });
   }
@@ -240,12 +266,22 @@ export class BoardStore {
   /**
    * A failed ingestion attempt: the machine becomes unavailable, and pending
    * absence observations are discarded because the next snapshot is no longer
-   * consecutive with them.
+   * consecutive with them. The start time is kept while the class and status
+   * repeat. `failure` is null when the edge itself failed, not the read.
    */
-  recordFailure(machine: string): void {
+  recordFailure(machine: string, failure: BoardFailure | null, nowMs: number): void {
+    const failureClass = failure?.class ?? null;
+    const status = failure?.class === "http-status" ? failure.status : null;
     this.#transaction(() => {
       this.#ensureMachine(machine);
-      this.#db.prepare("UPDATE board_machine SET last_attempt_ok = 0 WHERE machine = ?").run(machine);
+      this.#db.prepare(`
+        UPDATE board_machine SET
+          last_attempt_ok = 0,
+          failure_since_ms = CASE WHEN failure_class IS ? AND failure_status IS ? THEN failure_since_ms ELSE ? END,
+          failure_class = ?,
+          failure_status = ?
+        WHERE machine = ?
+      `).run(failureClass, status, failure ? nowMs : null, failureClass, status, machine);
       this.#db.prepare("UPDATE board_record SET missing_since_ms = NULL WHERE machine = ?").run(machine);
     });
   }
@@ -290,8 +326,11 @@ export class BoardStore {
         }
       }
       for (const record of records) this.#upsert(record);
-      this.#db.prepare("UPDATE board_machine SET last_seen_ms = ?, last_attempt_ok = 1 WHERE machine = ?")
-        .run(nowMs, machine);
+      this.#db.prepare(`
+        UPDATE board_machine SET last_seen_ms = ?, last_attempt_ok = 1,
+          failure_class = NULL, failure_status = NULL, failure_since_ms = NULL
+        WHERE machine = ?
+      `).run(nowMs, machine);
     });
   }
 
