@@ -170,9 +170,12 @@ test("the page menu shows the repo badge with title priority, a correct +N count
         const box = chip.getBoundingClientRect();
         const title = chip.querySelector('.session-page-index-title');
         const repo = chip.querySelector('.repo-badge'), repoLine = repo.querySelector('.repo-badge-line');
+        const role = chip.querySelector('.session-role-chip');
         const titleBox = title.getBoundingClientRect();
         const repoShown = repo.getClientRects().length > 0 && repo.getBoundingClientRect().width > 0;
         return {
+          roleShown: role.getClientRects().length > 0 && role.getBoundingClientRect().width > 0,
+          roleWidth: Math.round(role.getBoundingClientRect().width),
           order: [...chip.children].map(identify).filter(Boolean),
           oneLine: [...chip.children].every(child => !child.getClientRects().length
             || (child.getBoundingClientRect().top >= box.top - 1 && child.getBoundingClientRect().bottom <= box.bottom + 1)) && box.height <= 34,
@@ -186,13 +189,14 @@ test("the page menu shows the repo badge with title priority, a correct +N count
       menuOverflow: menu.scrollWidth - menu.clientWidth, pageOverflow: document.documentElement.scrollWidth - innerWidth,
     };
   })()`;
-  interface MeasuredRow { readonly order: string[]; readonly oneLine: boolean; readonly titleWidth: number; readonly titleInside: boolean; readonly repoShown: boolean; readonly repoTruncated: boolean; readonly repoReadable: number }
+  interface MeasuredRow { readonly order: string[]; readonly oneLine: boolean; readonly titleWidth: number; readonly titleInside: boolean; readonly roleShown: boolean; readonly roleWidth: number; readonly repoShown: boolean; readonly repoTruncated: boolean; readonly repoReadable: number }
   interface Measured { readonly rows: MeasuredRow[]; readonly visible: number; readonly more: number; readonly menuOverflow: number; readonly pageOverflow: number }
   const ORDER = [".session-activity-fixed", ".agent-badge", ".session-role-chip", ".repo-badge", ".session-page-index-title"];
   // Desktop: eight sessions overflow the menu into +N, and every visible chip keeps the badge order on one line.
   const desktop = await page.evaluate<Measured>(measure);
   assert.equal(desktop.visible + desktop.more, rows.length, "desktop: every session is a chip or inside the +N count");
-  assert.ok(desktop.more > 0, `desktop: eight sessions overflow the menu into +N (visible ${desktop.visible})`);
+  assert.equal(desktop.visible, 4, "desktop: the widened chips keep exactly four per line at 1280px");
+  assert.equal(desktop.more, 4, "desktop: the +N count lists the other four sessions");
   for (const [i, row] of desktop.rows.entries()) {
     assert.deepEqual(row.order, ORDER, `desktop row ${i}: harness, role, repo, title in DOM order`);
     assert.ok(row.oneLine, `desktop row ${i}: the chip stays on one line`);
@@ -205,20 +209,25 @@ test("the page menu shows the repo badge with title priority, a correct +N count
   assert.ok(desktop.rows[0].repoTruncated, "desktop: the long repo name truncates before the title gives way");
   assert.ok(desktop.menuOverflow <= 0 && desktop.pageOverflow <= 0,
     `desktop: nothing overflows horizontally (menu ${desktop.menuOverflow}px, page ${desktop.pageOverflow}px)`);
-  // Phone: the menu narrows to the viewport, keeps one readable line per chip and never scrolls sideways.
-  await page.setViewport(390, 800, 1);
-  await page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
-  const phone = await page.evaluate<Measured>(measure);
-  assert.equal(phone.visible + phone.more, rows.length, "phone: every session is a chip or inside the +N count");
-  for (const [i, row] of phone.rows.entries()) {
-    assert.ok(row.oneLine, `phone row ${i}: the chip stays on one line`);
-    assert.ok(row.titleInside && row.titleWidth >= 32, `phone row ${i}: the title keeps its 2rem minimum (${row.titleWidth}px)`);
-    const label = rows[i].repo;
-    assert.ok(!row.repoShown || row.repoReadable >= Math.min(4, label.length),
-      `phone row ${i}: the repo badge hides whole or keeps four characters of "${label}" (shown ${row.repoShown}, readable ${row.repoReadable})`);
+  // Phone: the menu narrows to the viewport, keeps one readable line per chip, keeps the role hint
+  // visible as it was before the menu badges grew, and never scrolls sideways.
+  for (const width of [390, 360, 320]) {
+    await page.setViewport(width, 800, 1);
+    await page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+    const phone = await page.evaluate<Measured>(measure);
+    assert.equal(phone.visible + phone.more, rows.length, `${width}px: every session is a chip or inside the +N count`);
+    for (const [i, row] of phone.rows.entries()) {
+      assert.ok(row.oneLine, `${width}px row ${i}: the chip stays on one line`);
+      assert.ok(row.titleInside && row.titleWidth >= 32, `${width}px row ${i}: the title keeps its 2rem minimum (${row.titleWidth}px)`);
+      assert.ok(row.roleShown && row.roleWidth >= 12,
+        `${width}px row ${i}: the role hint stays visible on a phone as before (${row.roleWidth}px)`);
+      const label = rows[i].repo;
+      assert.ok(!row.repoShown || row.repoReadable >= Math.min(4, label.length),
+        `${width}px row ${i}: the repo badge hides whole or keeps four characters of "${label}" (shown ${row.repoShown}, readable ${row.repoReadable})`);
+    }
+    assert.ok(phone.menuOverflow <= 0 && phone.pageOverflow <= 0,
+      `${width}px: nothing overflows horizontally (menu ${phone.menuOverflow}px, page ${phone.pageOverflow}px)`);
   }
-  assert.ok(phone.menuOverflow <= 0 && phone.pageOverflow <= 0,
-    `phone: nothing overflows horizontally (menu ${phone.menuOverflow}px, page ${phone.pageOverflow}px)`);
 });
 
 // #1027: the installed client registers its own role badge — an icon with flex: none that is not a

@@ -1,5 +1,9 @@
 import { build } from "vite";
 import react from "@vitejs/plugin-react";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { launchPage } from "./support/browserPage.ts";
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
@@ -134,5 +138,136 @@ test("picker chips keep one line and count overflow with session badges at deskt
     assert.ok(expected, `${width}px has an expected capacity`);
     assert.equal(m.visible, expected.visible, `${width}px: the page shows exactly ${expected.visible} of the six chips`);
     assert.equal(m.more, expected.more, `${width}px: the "+N" count lists the other sessions`);
+  }
+});
+
+// #1027 review: the widened menu chip exists to fit the repo badge. With Repo hidden there is no
+// badge to fit, so the chip keeps its narrow base width and the base capacity instead of giving
+// up a chip per line for nothing.
+test("with the repo hidden the menu chips keep the narrow base width and capacity", { timeout: 30_000 }, async t => {
+  if (!hasHeadlessChrome()) { t.skip("headless Chrome unavailable"); return; }
+  const entry = `
+    import React from "react";
+    import { createRoot } from "react-dom/client";
+    import { SessionPageIndex } from "/src/SessionPageIndex.tsx";
+    import "/src/styles.css";
+    localStorage.setItem("ac.sessionRow", JSON.stringify({ order: ["status", "agent", "role", "repo"], hidden: ["repo"] }));
+    const rows = [
+      { title: "A very long session title that keeps going well past any sensible menu width", repo: "a-very-long-repository-name" },
+      ...Array.from({ length: 7 }, (_, i) => ({ title: "Session " + (i + 2), repo: "widget" })),
+    ];
+    const sessions = rows.map((row, i) => ({ key: "fixture:" + i, agent: i % 2 ? "claude" : "codex", label: row.title, repo: row.repo,
+      session: { id: "fixture:" + i, machine: "fixture-host", agent: i % 2 ? "claude" : "codex", title: row.title } }));
+    createRoot(document.querySelector("main")).render(React.createElement(SessionPageIndex,
+      { pages: [{ page: 1, sessions }], currentPage: 1, variant: "menu", machineColors: {}, onSelect() {} }));
+  `;
+  const bundle = await build({ root: new URL("..", import.meta.url).pathname, configFile: false, logLevel: "silent",
+    resolve: { conditions: ["source"] }, define: { "process.env.NODE_ENV": JSON.stringify("production") },
+    plugins: [react(), { name: "picker-repo-off", resolveId(id) { if (id.endsWith("picker-repo-off")) return "\0picker-repo-off"; },
+      load(id) { if (id === "\0picker-repo-off") return entry; } }],
+    build: { write: false, lib: { entry: "picker-repo-off", name: "PickerRepoOff", formats: ["iife"] } } });
+  const output = Array.isArray(bundle) ? bundle[0] : bundle;
+  assert.ok(output && "output" in output);
+  const code = output.output.filter(item => item.type === "chunk").map(item => item.code).join("\n");
+  const css = output.output.filter(item => item.type === "asset" && item.fileName.endsWith(".css")).map(item => String(item.source)).join("\n");
+  const page = await launchPage();
+  t.after(() => page.close());
+  // A file URL gives the page a real origin, so the fixture can hide Repo through saved settings.
+  const temp = mkdtempSync(join(tmpdir(), "salon-picker-repo-off-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const file = join(temp, "fixture.html");
+  writeFileSync(file, `<!doctype html><meta charset="utf-8"><style>${css}</style><main class="session-list-page-menu"></main><script>${code.replaceAll("</script", "<\\/script")}</script>`);
+  await page.setViewport(1280, 900, 1);
+  await page.navigate(pathToFileURL(file).href);
+  await page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+  for (const width of [1280, 360]) {
+    await page.setViewport(width, 800, 1);
+    await page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+    const m = await page.evaluate<{ badges: number; minWidth: string; visible: number; more: number; overflow: number }>(`(() => {
+      const menu = document.querySelector('main');
+      const chips = [...menu.querySelectorAll('.session-page-index-session')];
+      const more = menu.querySelector('.session-page-index-more');
+      return { badges: menu.querySelectorAll('.repo-badge').length,
+        minWidth: chips.length ? getComputedStyle(chips[0]).minWidth : '',
+        visible: chips.length, more: more ? Number(more.textContent.replace('+', '')) : 0,
+        overflow: menu.scrollWidth - menu.clientWidth };
+    })()`);
+    assert.equal(m.badges, 0, `${width}px: a hidden repo leaves no badge element in the menu`);
+    assert.equal(m.minWidth, "154px",
+      `${width}px: the chip keeps the base 9.625rem floor when there is no badge to fit (min-width ${m.minWidth})`);
+    assert.equal(m.visible + m.more, 8, `${width}px: every session is a chip or inside the +N count`);
+    if (width === 1280) {
+      assert.equal(m.visible, 5, "desktop: Repo off restores the base capacity of five chips per line");
+      assert.equal(m.more, 3, "desktop: the +N count lists the other three sessions");
+    }
+    assert.ok(m.overflow <= 0, `${width}px: nothing overflows horizontally (${m.overflow}px)`);
+  }
+});
+
+// #1027 review: the capacity count reads the first chip's min-width only, so a widened chip must not be
+// decided per chip. On a line where only some chips carry a repo badge, every chip keeps one width and
+// "+N" still counts the hidden sessions correctly.
+test("a line whose first session has no repo still widens every chip and counts +N correctly", { timeout: 30_000 }, async t => {
+  if (!hasHeadlessChrome()) { t.skip("headless Chrome unavailable"); return; }
+  const entry = `
+    import React from "react";
+    import { createRoot } from "react-dom/client";
+    import { SessionPageIndex } from "/src/SessionPageIndex.tsx";
+    import "/src/styles.css";
+    localStorage.setItem("ac.sessionRow", JSON.stringify({ order: ["status", "agent", "role", "repo"], hidden: [] }));
+    const rows = [
+      { title: "A very long session title that keeps going well past any sensible menu width", repo: "a-very-long-repository-name" },
+      ...Array.from({ length: 7 }, (_, i) => ({ title: "Session " + (i + 2), repo: "widget" })),
+    ];
+    const sessions = rows.map((row, i) => ({ key: "fixture:" + i, agent: i % 2 ? "claude" : "codex", label: row.title, repo: row.repo,
+      session: { id: "fixture:" + i, machine: "fixture-host", agent: i % 2 ? "claude" : "codex", title: row.title, role: "coordinator" } }));
+    createRoot(document.querySelector("main")).render(React.createElement(SessionPageIndex,
+      { pages: [{ page: 1, sessions }], currentPage: 1, variant: "menu", machineColors: {}, onSelect() {} }));
+  `;
+  const bundle = await build({ root: new URL("..", import.meta.url).pathname, configFile: false, logLevel: "silent",
+    resolve: { conditions: ["source"] }, define: { "process.env.NODE_ENV": JSON.stringify("production") },
+    plugins: [react(), { name: "picker-mixed", resolveId(id) { if (id.endsWith("picker-mixed")) return "\0picker-mixed"; },
+      load(id) { if (id === "\0picker-mixed") return entry; } }],
+    build: { write: false, lib: { entry: "picker-mixed", name: "PickerMixed", formats: ["iife"] } } });
+  const output = Array.isArray(bundle) ? bundle[0] : bundle;
+  assert.ok(output && "output" in output);
+  const code = output.output.filter(item => item.type === "chunk").map(item => item.code).join("\n");
+  const css = output.output.filter(item => item.type === "asset" && item.fileName.endsWith(".css")).map(item => String(item.source)).join("\n");
+  const page = await launchPage();
+  t.after(() => page.close());
+  const temp = mkdtempSync(join(tmpdir(), "salon-picker-mixed-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const file = join(temp, "fixture.html");
+  writeFileSync(file, `<!doctype html><meta charset="utf-8"><style>${css}</style><main class="session-list-page-menu"></main><script>${code.replaceAll("</script", "<\\/script")}</script>`);
+  await page.setViewport(1280, 900, 1);
+  await page.navigate(pathToFileURL(file).href);
+  await page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+  // A session entry always carries a repo label, so a chip without a badge is expressed at the DOM
+  // level: drop the first chip's badge to stand for a line whose first session has no repo.
+  await page.evaluate("(() => { document.querySelector('.session-page-index-session')?.querySelector('.repo-badge')?.remove(); })()");
+  for (const width of [1280, 360]) {
+    // The extra viewport step makes the capacity count recompute after the badge removal.
+    await page.setViewport(width - 1, 800, 1);
+    await page.setViewport(width, 800, 1);
+    await page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+    const m = await page.evaluate<{ firstBadge: boolean; widths: string[]; visible: number; more: number; overflow: number }>(`(() => {
+      const menu = document.querySelector('main');
+      const chips = [...menu.querySelectorAll('.session-page-index-session')];
+      const more = menu.querySelector('.session-page-index-more');
+      return { firstBadge: !!chips[0].querySelector('.repo-badge'),
+        widths: chips.map(chip => getComputedStyle(chip).minWidth),
+        visible: chips.length, more: more ? Number(more.textContent.replace('+', '')) : 0,
+        overflow: menu.scrollWidth - menu.clientWidth };
+    })()`);
+    assert.ok(!m.firstBadge, `${width}px: the first session has no repo, so its chip carries no badge`);
+    const floor = width === 1280 ? "224px" : "154px";
+    assert.ok(m.widths.every(value => value === floor),
+      `${width}px: one line keeps one chip width of ${floor} for the capacity count (got ${m.widths.join(', ')})`);
+    assert.equal(m.visible + m.more, 8, `${width}px: every session is a chip or inside the +N count`);
+    if (width === 1280) {
+      assert.equal(m.visible, 4, "desktop: a mixed line counts like the uniform repo-on line");
+      assert.equal(m.more, 4, "desktop: the +N count lists the other four sessions");
+    }
+    assert.ok(m.overflow <= 0, `${width}px: nothing overflows horizontally (${m.overflow}px)`);
   }
 });
