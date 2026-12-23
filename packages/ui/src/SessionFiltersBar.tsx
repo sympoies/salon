@@ -5,7 +5,7 @@ import { CLEAR_SESSION_FILTERS, sessionWorkspaceOptions, workspaceLabel, session
 import { sessionListHarnessLabel } from "./sessionListNavigation.ts";
 import { useAndroidBackEntry } from "./useAndroidBackEntry.ts";
 import { useDismissOnOutside } from "./useDismissOnOutside.ts";
-import { useUiExtensions } from "./extensions.tsx";
+import { useUiExtensions, type SessionAttentionCoverage } from "./extensions.tsx";
 import { CloseIcon, SelectChevronIcon } from "./icons.tsx";
 import { SessionStatusCountButtons, sessionStatusCountValues } from "./SessionStatusCountButtons.tsx";
 import type { OfflineCountMachine } from "./headerCountAvailability.ts";
@@ -15,6 +15,7 @@ export interface SessionFiltersBarProps {
   readonly filters: SessionFilters;
   readonly records?: readonly FilterRecord[];
   readonly countRecords?: readonly FilterRecord[];
+  readonly attentionCoverage?: ReadonlyMap<string, SessionAttentionCoverage>;
   readonly offlineCountMachines?: readonly OfflineCountMachine[];
   readonly countsAvailable?: boolean;
   readonly onChange: (filters: SessionFilters) => void;
@@ -62,7 +63,7 @@ function rebaseDraft(draft: SessionFilters, previous: SessionFilters, next: Sess
     ...(workspaceUntouched ? { workspaces: next.workspaces, excludedWorkspaces: next.excludedWorkspaces } : {}),
   };
 }
-export function SessionFiltersBar({ records, countRecords, offlineCountMachines = [], countsAvailable = records !== undefined,
+export function SessionFiltersBar({ records, countRecords, attentionCoverage, offlineCountMachines = [], countsAvailable = records !== undefined,
   filters, onChange, machines, roles, harnesses, roleOf, resultCount,
   statusCounts = { working: 0, waiting: 0, attention: 0, unknown: 0, stopped: 0 }, compactHeader = false, mobile, notice, open: controlledOpen,
   onOpenChange, children, statusNotice, noticeInField = false, statusCountsTarget }: SessionFiltersBarProps) {
@@ -197,6 +198,7 @@ export function SessionFiltersBar({ records, countRecords, offlineCountMachines 
     {notice ? <p className="session-filter-notice" role="status">{notice}</p> : null}
   </>;
   const statusCountsElement = <SessionStatusCountButtons offlineCountMachines={offlineCountMachines}
+    attentionCoverage={attentionCoverage} hosts={(open ? draft : filters).hosts}
     activeGroup={filters.statusGroup} onToggle={toggleStatus}
     counts={records === undefined && countsAvailable ? statusCounts
       : sessionStatusCountValues(snapshot, open ? draft : filters, countsAvailable, roleOf)} />;

@@ -4,6 +4,7 @@ import { after, test } from "node:test";
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { makeSession, makeSessionSlotProps } from "./support/fixtures.ts";
+import type { Session } from "../src/types.ts";
 import { uiSource } from "./support/source.ts";
 import { createUiSsrHarness } from "./support/ssr.ts";
 
@@ -215,4 +216,37 @@ test("the default entry mounts the app through mountApp with no extensions", asy
   for (const [subpath, target] of Object.entries({ "./app": "./src/mountApp.tsx", "./extensions": "./src/extensions.tsx", "./vite": "./vite.shared.ts" })) {
     assert.equal(manifest.exports?.[subpath]?.source, target);
   }
+});
+
+test("one attention policy projects reasons once, isolating failures and keeping machine coverage separate", async () => {
+  const { createUiExtensionRegistry } = await extensions();
+  const { projectSessionAttention } = await ssr.loadModule<typeof import("../src/sessionAttention.ts")>("/src/sessionAttention.ts");
+  const { countSessionStatuses, sessionStatusEvidence } = await ssr.loadModule<typeof import("../src/sessionStatusGroups.ts")>("/src/sessionStatusGroups.ts");
+  const rows = ["north", "south", "west"].map(machine => makeSession({ machine, turn_state: { phase: "idle" } as Session["turn_state"] }));
+  const machines = [...rows.map(row => row.machine), "empty"];
+  let calls = 0;
+  const registry = createUiExtensionRegistry([{ id: "checks", sessionAttention: () => ({
+    coverageByMachine: new Map([["empty", "incomplete"], ["hidden", "unknown"]]),
+    reasonFor(row) {
+      calls++;
+      if (row.machine === "south") throw new Error("private failure");
+      return row.machine === "north" ? "  Review requested  " : "   ";
+    },
+  }) }]);
+  assert.throws(() => createUiExtensionRegistry([...registry.extensions, { id: "other", sessionAttention: () => null }]),
+    /multiple session attention policies/);
+  const projected = projectSessionAttention(rows, machines, registry.sessionAttention);
+  assert.deepEqual(projected.sessions.map(row => sessionStatusEvidence(row).attentionReason), ["Review requested", undefined, undefined]);
+  assert.equal(countSessionStatuses(projected.sessions, sessionStatusEvidence).attention, 1);
+  assert.equal(calls, 3);
+  assert.deepEqual(projected.coverage, new Map([["empty", "incomplete"], ["south", "unknown"]]));
+  assert.equal(countSessionStatuses(rows, sessionStatusEvidence).waiting, 3, "raw records stay unchanged");
+  for (const policy of [undefined, () => undefined]) {
+    const snapshot = projectSessionAttention(rows, machines, policy);
+    assert.equal(snapshot.sessions, rows);
+    assert.equal(snapshot.coverage.size, 0);
+  }
+  const failed = projectSessionAttention(rows, machines, () => { throw new Error("unavailable"); });
+  assert.equal(failed.sessions, rows);
+  assert.deepEqual(failed.coverage, new Map(machines.map(name => [name, "unknown"])));
 });

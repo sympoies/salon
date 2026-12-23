@@ -104,7 +104,16 @@ export type ConversationRowPresentation =
   | { readonly label: string; readonly text: string }
   | { readonly summary: string };
 
+/** Machines omitted from the map have no reported gap. */
+export type SessionAttentionCoverage = "incomplete" | "unknown";
+export interface SessionAttention {
+  readonly reasonFor?: (session: Session) => string | null | undefined;
+  readonly coverageByMachine?: ReadonlyMap<string, SessionAttentionCoverage>;
+}
+
 export interface UiExtension {
+  /** Confirmed reasons and coverage gaps for the current session list. */
+  readonly sessionAttention?: (sessions: readonly Session[], ext?: Readonly<Record<string, unknown>>) => SessionAttention | null | undefined;
   readonly id: string;
   /** Pure display policy for conversation rows. */
   readonly conversationRow?: (row: ConversationRow) => ConversationRowPresentation | null | undefined;
@@ -129,6 +138,7 @@ export interface UiExtension {
 }
 
 export interface UiExtensionRegistry {
+  readonly sessionAttention?: UiExtension["sessionAttention"];
   readonly extensions: readonly UiExtension[];
   readonly diagnosticProbes: readonly { readonly name: string; readonly route: string }[];
   readonly sessionActions: readonly (SessionActionSlot & { readonly key: string })[];
@@ -166,6 +176,7 @@ export function createUiExtensionRegistry(extensions: readonly UiExtension[]): U
   const appProviders: ComponentType<{ readonly children?: ReactNode; readonly permissions: ReadonlySet<string> }>[] = [];
   let usageProviders: UiExtension["usageProviders"];
   let sessionOrdering: SessionOrdering | undefined;
+  let sessionAttention: UiExtension["sessionAttention"];
   let sessionRole: UiExtension["sessionRole"];
   let onSessionList: UiExtension["onSessionList"];
   for (const extension of extensions) {
@@ -176,6 +187,10 @@ export function createUiExtensionRegistry(extensions: readonly UiExtension[]): U
     if (extension.usageProviders) {
       if (usageProviders) throw new Error("multiple usage presentation policies");
       usageProviders = extension.usageProviders;
+    }
+    if (extension.sessionAttention) {
+      if (sessionAttention) throw new Error("multiple session attention policies");
+      sessionAttention = extension.sessionAttention;
     }
     if (extension.sessionRole) {
       if (sessionRole) throw new Error("multiple session role policies");
@@ -231,7 +246,7 @@ export function createUiExtensionRegistry(extensions: readonly UiExtension[]): U
       copyFormats.push(Object.freeze({ id: format.id, label: format.label, value: format.value.bind(format) }));
     }
   }
-  return Object.freeze({ diagnosticProbes: Object.freeze(diagnosticProbes), usageProviders, sessionActions: Object.freeze(sessionActions), sessionRole, onSessionList, sessionOrdering, settingsPanels: Object.freeze(settingsPanels), appProviders: Object.freeze(appProviders), extensions: Object.freeze([...extensions]), sessionBadges: Object.freeze(sessionBadges),
+  return Object.freeze({ diagnosticProbes: Object.freeze(diagnosticProbes), usageProviders, sessionActions: Object.freeze(sessionActions), sessionRole, sessionAttention, onSessionList, sessionOrdering, settingsPanels: Object.freeze(settingsPanels), appProviders: Object.freeze(appProviders), extensions: Object.freeze([...extensions]), sessionBadges: Object.freeze(sessionBadges),
     workspaceLabels: workspaceLabels as ReadonlyMap<string, string>, machineColorDefaults: Object.freeze(machineColorDefaults), machineOrderDefaults: Object.freeze(machineOrderDefaults),
     copyFormats: Object.freeze(copyFormats) });
 }

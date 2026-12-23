@@ -57,3 +57,11 @@ test("status counts keep each of the five groups separate", () => {
   ], record => record);
   assert.deepEqual(counts, { working: 1, waiting: 1, attention: 4, unknown: 1, stopped: 1 });
 });
+
+test("a confirmed reason promotes waiting and idle only, counting native attention once", () => {
+  const rows = ["idle", "waiting", "needs_input", "unknown", "working", "idle"].map((turnPhase, index) => ({
+    turnPhase, runtimeStatus: index === 5 ? "stopped" : "running", attentionReason: "Review requested",
+  }));
+  assert.deepEqual(rows.map(classifySessionStatus), ["attention", "attention", "attention", "unknown", "working", "stopped"]);
+  assert.deepEqual(countSessionStatuses(rows, row => row), { working: 1, waiting: 0, attention: 3, unknown: 1, stopped: 1 });
+});

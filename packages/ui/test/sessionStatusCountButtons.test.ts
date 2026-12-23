@@ -51,3 +51,22 @@ for (const mode of ["list", "header"] as const) {
     }
   }
 }
+
+test("only selected machines qualify the attention count, alongside independent offline notices", async () => {
+  const { SessionStatusCountButtons } = await ssr.loadModule<typeof import("../src/SessionStatusCountButtons.tsx")>("/src/SessionStatusCountButtons.tsx");
+  const render = (hosts: string[] | null, offline = false) => renderComponent(SessionStatusCountButtons, {
+    counts: { working: 0, waiting: 0, unknown: 0, stopped: 0, attention: 0 }, hosts,
+    attentionCoverage: new Map([["north", "incomplete"], ["south", "unknown"]]),
+    activeGroup: null, offlineCountMachines: offline ? [{ name: "west", since: 0, held: false }] : [], onToggle() {},
+  });
+  const partial = render(["north"]);
+  assert.match(partial, /Needs attention: – sessions \(partial counts\)/);
+  assert.match(partial, /Waiting: 0 sessions"/);
+  assert.match(partial, /coverage incomplete/);
+  assert.doesNotMatch(partial, /south|Offline hosts/);
+  assert.match(render(["east"]), /Needs attention: 0 sessions"/);
+  assert.doesNotMatch(render(["east"]), /header-counts-notice/);
+  const mixed = render(null, true);
+  assert.match(mixed, /coverage unknown/);
+  assert.match(mixed, /offline since/);
+});

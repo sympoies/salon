@@ -108,6 +108,7 @@ import type { SessionTileDisplays } from "./sessionTileDisplay.ts";
 import { SessionListNavigator } from "./SessionListNavigator.tsx";
 import { SessionPageIndex, SessionPageRailFrame } from "./SessionPageIndex.tsx";
 import { useShowPageRail } from "./pageRailPreference.ts";
+import { projectSessionAttention } from "./sessionAttention.ts";
 import { countSessionStatuses, sessionStatusEvidence } from "./sessionStatusGroups.ts";
 import { SessionStatusCountButtons, sessionStatusCountValues } from "./SessionStatusCountButtons.tsx";
 import { updateHeaderCountAvailability, sameHeaderCountAvailability, type HeaderCountAvailability, type HeaderCountObservation } from "./headerCountAvailability.ts";
@@ -619,7 +620,7 @@ export function Dashboard({
   const [machineFilter, setMachineFilter] = useState<string>(ALL);
   const machineFilterRef = useRef(machineFilter);
   machineFilterRef.current = machineFilter;
-  const { workspaceLabels, sessionRole: createSessionRole, onSessionList } = useUiExtensions();
+  const { workspaceLabels, sessionRole: createSessionRole, sessionAttention, onSessionList } = useUiExtensions();
   const workspaceLabelsRef = useRef(workspaceLabels);
   workspaceLabelsRef.current = workspaceLabels;
   const workspacePreferencesLoadedRef = useRef(false);
@@ -1037,10 +1038,14 @@ export function Dashboard({
     return () => clearTimeout(timer);
   }, [repairMessage]);
 
+  const { sessions: displaySessions, coverage: attentionCoverage } = useMemo(
+    () => projectSessionAttention(sessions, enabledMachines, sessionAttention, sessionExtensions),
+    [sessions, enabledMachines, sessionAttention, sessionExtensions],
+  );
   const visible = useMemo(() => {
-    const filtered = focusedKey === null || machineFilter === ALL ? sessions : sessions.filter((s) => s.machine === machineFilter);
+    const filtered = focusedKey === null || machineFilter === ALL ? displaySessions : displaySessions.filter((s) => s.machine === machineFilter);
     return sortByDefaultSessionOrder(filtered, machines);
-  }, [machines, sessions, machineFilter, focusedKey]);
+  }, [machines, displaySessions, machineFilter, focusedKey]);
 
   // Desktop grid size: fixed to the picked mode, or auto-sized to the session
   // count when "Auto" is on (so it grows/shrinks on add/delete). Mobile is always
@@ -1218,8 +1223,8 @@ export function Dashboard({
   const overviewCountRecords = useMemo(() => overviewFilterRecords.filter(session => headerCounts.includedMachines.has(session.machine)), [overviewFilterRecords, headerCounts]);
   // The title bar's single-session copy counts the grid's sessions: every counted
   // host, whatever the focused view's host select shows (#938 review F1).
-  const statusCountRecords = useMemo(() => sessions.filter(session => headerCounts.includedMachines.has(session.machine))
-    .map(session => ({ ...session, session_id: session.id, created_at: session.created_at ?? "", provider: session.agent })), [sessions, headerCounts]);
+  const statusCountRecords = useMemo(() => displaySessions.filter(session => headerCounts.includedMachines.has(session.machine))
+    .map(session => ({ ...session, session_id: session.id, created_at: session.created_at ?? "", provider: session.agent })), [displaySessions, headerCounts]);
   const shortcutSessionKeys = useMemo(
     () => overviewFilteredSessions.map(sessionKey),
     [overviewFilteredSessions],
@@ -2144,8 +2149,9 @@ export function Dashboard({
 
       const filters = sessionFiltersRef.current;
       const selectedMachine = machineFilterRef.current;
+      const snapshot = projectSessionAttention(res.sessions, enabledMachinesRef.current, sessionAttention, res.ext);
       const repairRecords = filterRecords(
-        res.sessions.map(session => ({ ...session, session_id: session.id,
+        snapshot.sessions.map(session => ({ ...session, session_id: session.id,
           created_at: session.created_at ?? "", provider: session.agent })),
         filters,
         createSessionRole?.(res.sessions.map(session => ({ ...session, session_id: session.id, created_at: session.created_at ?? "", provider: session.agent })), res.ext) ?? roleOf,
@@ -2179,6 +2185,8 @@ export function Dashboard({
     closeOpenSlotMenus,
     machines,
     roleOf,
+    sessionAttention,
+    createSessionRole,
     repairingSessions,
     pendingRepair,
     applyLiveSessionList,
@@ -2899,6 +2907,7 @@ export function Dashboard({
   // title bar, else in a strip above the session, logo first on desktop.
   const focusedStatusCounts = focusedKey === null ? null : <SessionStatusCountButtons
     counts={sessionStatusCountValues(statusCountRecords, sessionFilters, countsAvailable, roleOf)}
+    attentionCoverage={attentionCoverage} hosts={sessionFilters.hosts}
     activeGroup={sessionFilters.statusGroup} offlineCountMachines={headerCounts.offlineMachines}
     onToggle={group => changeSessionFilters({ ...sessionFilters, statusGroup: sessionFilters.statusGroup === group ? null : group })} />;
   const nativeNoticeTarget = typeof document !== "undefined" && isMacTauri()
@@ -2966,6 +2975,7 @@ export function Dashboard({
               machineColors={machineColors}
               records={overviewFilterRecords}
               countRecords={overviewCountRecords}
+              attentionCoverage={attentionCoverage}
               offlineCountMachines={headerCounts.offlineMachines}
               countsAvailable={countsAvailable}
               filters={sessionFilters}

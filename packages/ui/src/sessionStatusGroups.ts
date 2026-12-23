@@ -1,3 +1,5 @@
+import { DASHBOARD_ATTENTION_REASON } from "./types.ts";
+
 export const SESSION_STATUS_GROUPS = ["working", "waiting", "attention", "unknown", "stopped"] as const;
 export type SessionStatusGroup = typeof SESSION_STATUS_GROUPS[number];
 /** Full names shared by status controls and filter summaries. */
@@ -14,6 +16,7 @@ export interface SessionStatusEvidence {
   readonly turnPhase?: string | null;
   readonly lastTurnOutcome?: string | null;
   readonly error?: boolean;
+  readonly attentionReason?: string;
 }
 
 /** Maps runtime, turn, and outcome evidence to the five compact status groups.
@@ -36,7 +39,7 @@ export function classifySessionStatus(evidence: SessionStatusEvidence): SessionS
       return "attention";
     }
     if (evidence.turnPhase === "idle" || evidence.turnPhase === "waiting") {
-      return evidence.lastTurnOutcome === "failed" ? "attention" : "waiting";
+      return evidence.lastTurnOutcome === "failed" || evidence.attentionReason ? "attention" : "waiting";
     }
     return "unknown";
   }
@@ -44,6 +47,7 @@ export function classifySessionStatus(evidence: SessionStatusEvidence): SessionS
 }
 
 interface StatusRecord {
+  readonly [DASHBOARD_ATTENTION_REASON]?: string;
   readonly status?: string | null;
   readonly runtime_status?: string | null;
   readonly turn_state?: { readonly phase?: string | null; readonly last_turn?: { readonly outcome?: string | null } | null } | null;
@@ -53,6 +57,7 @@ interface StatusRecord {
 /** The one evidence reading behind header counts, filters and cards (#873). */
 export function sessionStatusEvidence(record: StatusRecord): SessionStatusEvidence {
   return {
+    attentionReason: record[DASHBOARD_ATTENTION_REASON],
     runtimeStatus: record.runtime_status ?? record.status,
     turnPhase: record.turn_state?.phase,
     lastTurnOutcome: record.turn_state?.last_turn?.outcome,

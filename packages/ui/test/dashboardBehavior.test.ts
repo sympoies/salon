@@ -7901,3 +7901,40 @@ test("#1307 an empty list whose hosts are all disabled says so and links to Acco
   await render(["host-b", "host-a"]);
   assert.match(empty(), /No sessions/);
 });
+
+test("focused counts and card reasons follow coverage and replacement snapshots", async () => {
+  const mounted = installDom();
+  cleanupStack.push(mounted.cleanup);
+  const ssr = createUiSsrHarness([dashboardApiMockPlugin(), asyncPollMockPlugin(), terminalPaneMockPlugin()]);
+  cleanupStack.push(ssr.close);
+  const session = makeSession({ id: "review", title: "Review", turn_state: { phase: "waiting" } as Session["turn_state"] });
+  let ext: Record<string, unknown> = { flagged: true };
+  globalThis.__agentConsoleDashboardBehaviorApiMock = {
+    listSessions: async () => ({ ok: true, sessions: [session], machines: [{ name: "summit", ok: true }], ext }),
+  };
+  const Dashboard = await extendedDashboard(ssr, {
+    sessionAttention: (_: readonly Session[], data?: Record<string, unknown>) => {
+      if (data?.failed) throw new Error("private check failed");
+      return data?.flagged ? { reasonFor: () => "Review requested" } : undefined;
+    },
+  });
+  await act(async () => {
+    mounted.root.render(createElement(Dashboard, { active: true, machines: ["summit"], enabledMachines: ["summit"],
+      machineColors: {}, onDebug() {}, onUsage() {}, onSettings() {} }));
+    await flushPromises();
+  });
+  await openFirstSession(mounted, "Open Review");
+  const count = () => mounted.container.querySelector('.slot-focus-strip [data-status-group="attention"]')?.getAttribute("aria-label");
+  assert.equal(count(), "Needs attention: 1 session");
+  assert.equal(mounted.container.querySelector(".session-attention-reason")?.textContent, "Review requested");
+  const poll = async () => act(async () => { await globalThis.__agentConsoleDashboardPollTask?.(); await flushPromises(); });
+  ext = { failed: true };
+  await poll();
+  assert.equal(count(), "Needs attention: – sessions (partial counts)");
+  assert.match(mounted.container.textContent ?? "", /summit: coverage unknown/);
+  assert.doesNotMatch(mounted.container.textContent ?? "", /private check failed|Review requested/);
+  ext = {};
+  await poll();
+  assert.equal(count(), "Needs attention: 0 sessions");
+  assertNoElement(mounted.container, ".header-counts-notice");
+});

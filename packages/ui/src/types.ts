@@ -123,7 +123,10 @@ export interface DashboardActivityObservation {
   readonly frozenSemanticNowMs?: number;
 }
 
+export const DASHBOARD_ATTENTION_REASON: unique symbol = Symbol("dashboard-attention-reason");
+
 export type DashboardSession = Session & {
+  readonly [DASHBOARD_ATTENTION_REASON]?: string;
   readonly [DASHBOARD_UNAVAILABLE_SINCE]?: string;
   readonly [DASHBOARD_ACTIVITY_OBSERVATION]?: DashboardActivityObservation;
 };

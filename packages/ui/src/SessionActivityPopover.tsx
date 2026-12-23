@@ -26,7 +26,7 @@ import {
 } from "./sessionActivity.ts";
 import { sessionKey } from "./layout.ts";
 import { localStorageGetItem, localStorageSetItem } from "./storage.ts";
-import type { DashboardSession } from "./types.ts";
+import { DASHBOARD_ATTENTION_REASON, type DashboardSession } from "./types.ts";
 import { useSharedClock } from "./useSharedClock.ts";
 import { useTooltip } from "./useTooltip.tsx";
 import type { ActivityDeliveryState } from "./activityStream.ts";
@@ -450,6 +450,10 @@ export function SessionActivityPopover({
               label={`Provider session ID (${providerName})`} value={session.provider_resume?.session_id}
               copyLabel={`Copy ${providerName} provider session ID`} onCopyStart={pin} />
           </span>
+          {session[DASHBOARD_ATTENTION_REASON] && <span className="session-activity-group">
+            <span className="session-activity-group-title">Needs attention</span>
+            <span className="session-activity-value">{session[DASHBOARD_ATTENTION_REASON]}</span>
+          </span>}
           {effective.attentionText ? <span className="session-activity-attention">
             <span>{effective.attentionText}</span>
             <IconButton preset="compact" type="button" className="session-activity-attention-dismiss" aria-label="Dismiss the input-requested notice" onClick={event=>{event.stopPropagation();dismissAttention(effective.attentionDismissKey)}}><CloseIcon /></IconButton>

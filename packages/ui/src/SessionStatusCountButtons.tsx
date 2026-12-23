@@ -1,3 +1,4 @@
+import type { SessionAttentionCoverage } from "./extensions.tsx";
 import { CardStatusIcon } from "./CardStatusIcon.tsx";
 import { HeaderCountsNotice } from "./HeaderCountsNotice.tsx";
 import type { OfflineCountMachine } from "./headerCountAvailability.ts";
@@ -14,6 +15,8 @@ export function sessionStatusCountValues(records: readonly FilterRecord[], filte
 }
 
 export interface SessionStatusCountButtonsProps {
+  readonly attentionCoverage?: ReadonlyMap<string, SessionAttentionCoverage>;
+  readonly hosts?: readonly string[] | null;
   readonly counts: SessionStatusCountValues;
   readonly activeGroup: SessionStatusGroup | null | undefined;
   readonly offlineCountMachines: readonly OfflineCountMachine[];
@@ -21,12 +24,15 @@ export interface SessionStatusCountButtonsProps {
 }
 
 /** The title bar's status count buttons, shared by the session list and the single-session view (#938). */
-export function SessionStatusCountButtons({ counts, activeGroup, offlineCountMachines, onToggle }: SessionStatusCountButtonsProps) {
+export function SessionStatusCountButtons({ counts, activeGroup, offlineCountMachines, onToggle,
+  attentionCoverage, hosts }: SessionStatusCountButtonsProps) {
+  const gaps = [...(attentionCoverage ?? [])].filter(([machine]) => !hosts || hosts.includes(machine));
   return <div className="session-status-counts" role="group" aria-label="Session status counts">
     {SESSION_STATUS_GROUPS.map(group => {
       const label = SESSION_STATUS_LABELS[group];
-      const count = counts[group];
-      const accessibleName = `${label}: ${count} ${count === 1 ? "session" : "sessions"}${offlineCountMachines.length ? " (partial counts)" : ""}`;
+      const uncertain = group === "attention" && gaps.length > 0;
+      const count = uncertain && counts[group] === 0 ? "–" : counts[group];
+      const accessibleName = `${label}: ${count} ${count === 1 ? "session" : "sessions"}${offlineCountMachines.length || uncertain ? " (partial counts)" : ""}`;
       // State unknown is exceptional: shown only while a session is in it or
       // its filter is on, so the usual header keeps its four counts (#873).
       if (group === "unknown" && !(typeof count === "number" && count > 0) && activeGroup !== group) return null;
@@ -38,6 +44,6 @@ export function SessionStatusCountButtons({ counts, activeGroup, offlineCountMac
         <CardStatusIcon state={iconState} dot /><span aria-hidden="true">{count}</span>
         <span className="sr-only">{accessibleName}</span>
       </button>;
-    })}<HeaderCountsNotice machines={offlineCountMachines} />
+    })}<HeaderCountsNotice machines={offlineCountMachines} gaps={gaps} />
   </div>;
 }
