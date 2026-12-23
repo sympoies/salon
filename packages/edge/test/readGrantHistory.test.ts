@@ -10,7 +10,7 @@ import { AccessStore } from "../src/accessStore.ts";
 import { loadConfig } from "../src/config.ts";
 import { createEdgeServer } from "../src/server.ts";
 import { TestCredentialStore } from "../src/testCredentials.ts";
-import { listenOnLoopback } from "./support.ts";
+import { clearedSession, listenOnLoopback } from "./support.ts";
 
 const READER = "tester-reader";
 type Row = Record<string, unknown>;
@@ -31,6 +31,7 @@ async function fixture(t: TestContext) {
     ["history-other", [text("o1", "user", "HIDDEN other session")]],
   ]);
   const entries = ["granted", "other"];
+  const sessions: Row[] = [];
   const calls: string[] = [];
   const streams: ServerResponse[] = [];
   let hold: Promise<void> | undefined;
@@ -45,6 +46,10 @@ async function fixture(t: TestContext) {
       return;
     }
     res.setHeader("content-type", "application/json");
+    if (url.pathname === "/sessions") {
+      res.end(JSON.stringify({ ok: true, data: { sessions } }));
+      return;
+    }
     if (url.pathname === "/history/sessions") {
       // The daemon may match a search inside any conversation, so it always returns every row.
       res.end(JSON.stringify({ ok: true, data: { truncated: true, next_cursor: "page-2",
@@ -121,7 +126,7 @@ async function fixture(t: TestContext) {
     else await response.arrayBuffer();
     return { status: response.status, received: () => received, closed: () => closed };
   };
-  return { path, config, access, calls, entries, conversations, claim, command, call, list, messages, follow,
+  return { path, config, access, calls, entries, sessions, conversations, claim, command, call, list, messages, follow,
     allow: () => assert.doesNotThrow(() => command("grant", "--history"), "the owner tool accepts the history opt-in"),
     hold(value: Promise<void> | undefined) { hold = value; },
     notify() { for (const stream of streams) stream.write(change("changed", "history-granted")); } };
@@ -376,6 +381,27 @@ for (const [name, remove, status] of removals) {
     await until(stream.closed, "the open stream ends", 3000);
     assert.ok(Date.now() - removed < 3000);
     assert.doesNotMatch(stream.received(), /HIDDEN/);
+  });
+}
+
+for (const restartedAs of [undefined, "replacement-restarted"]) {
+  test(`a replacement session that clears${restartedAs ? " and restarts" : ""} does not give the earlier reader its history back`, async t => {
+    const f = await fixture(t);
+    f.allow();
+    await f.list();
+    const status = async () => (await f.call("/api/history/sessions/fixture/history-granted/messages")).status;
+    assert.equal(await status(), 200);
+    f.claim("owner", "replacement", "thread-granted");
+    assert.equal(await status(), 404);
+    f.conversations.get("history-granted")!.push(text("late", "assistant", "HIDDEN replacement text"));
+    f.sessions.push({ id: "replacement", agent: "claude", status: "running", ...clearedSession({
+      provider: "claude", incarnation: "replacement-inc", first: "thread-granted", clears: 1, ...(restartedAs ? { restartedAs } : {}) }) });
+    assert.equal((await f.call("/api/sessions?machines=fixture", "GET", "owner-fixture")).status, 200);
+    assert.equal(f.access.sessionGrant("fixture", "replacement")?.providerSessionId, "thread-granted-cleared-1");
+    assert.equal(await status(), 404);
+    // The owner can still opt in again.
+    f.allow();
+    assert.equal(await status(), 200);
   });
 }
 

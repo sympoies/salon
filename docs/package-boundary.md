@@ -609,6 +609,10 @@ The reader can use three routes:
 | `GET /api/history/sessions/:machine/:id/messages` | The latest user and assistant text, at most 50 messages. |
 | `GET /api/resources/events` with `conversations` | The same text again whenever it changes. |
 
+The text follows the granted session when a clear starts a new conversation. If a newer session
+continues the granted conversation, the reader loses the text. Once that session clears, history
+stays off until the owner runs `grant --history` again.
+
 List the conversation once before reading it. The list records the entry for the
 session's owner, never for the reader.
 

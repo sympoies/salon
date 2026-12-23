@@ -820,8 +820,18 @@ export class AccessStore {
         UPDATE session_ownership SET incarnation = ?, provider_session_id = ?, updated_at = CURRENT_TIMESTAMP
         WHERE machine = ? AND session_id = ? AND principal_id = ? AND incarnation = ? AND provider_session_id = ?
       `).run(nextIncarnation, nextConversation, machine, sessionId, principalId, previousIncarnation, previousConversation);
-      if (result.changes === 1) this.#db.prepare(`UPDATE service_start_confirmation SET incarnation = ?
-        WHERE machine = ? AND session_id = ? AND principal_id = ? AND incarnation = ?`).run(nextIncarnation, machine, sessionId, principalId, previousIncarnation);
+      if (result.changes === 1) {
+        this.#db.prepare(`UPDATE service_start_confirmation SET incarnation = ?
+          WHERE machine = ? AND session_id = ? AND principal_id = ? AND incarnation = ?`).run(nextIncarnation, machine, sessionId, principalId, previousIncarnation);
+        // This session replaced any older one on the conversation it leaves. `historyReadGrants` sees that
+        // only while both name it, so end those history opt-ins before the evidence is gone.
+        if (nextConversation !== previousConversation) this.#db.prepare(`
+          UPDATE read_grant SET history = 0 WHERE history = 1 AND machine = ? AND session_id IN (
+            SELECT older.session_id FROM session_ownership older
+            JOIN session_ownership moved ON moved.machine = older.machine AND moved.provider = older.provider
+            WHERE moved.machine = ? AND moved.session_id = ? AND older.provider_session_id = ? AND older.rowid < moved.rowid)
+        `).run(machine, machine, sessionId, previousConversation);
+      }
       this.#db.exec("RELEASE service_continuity_advance");
       return result.changes === 1;
     } catch (error) { this.#db.exec("ROLLBACK TO service_continuity_advance; RELEASE service_continuity_advance"); throw error; }
