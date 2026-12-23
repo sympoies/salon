@@ -66,10 +66,10 @@ export function useLiveConversation(session: Session, {
         if (cancelled) return;
         if (!found.ok) {
           // A running session's first transcript can lag the cached history snapshot: wait and keep
-          // retrying instead of reporting a miss. A true miss (not running, past the window, or a
-          // failed or limited search) keeps the error.
+          // retrying instead of reporting a miss, even when the search hit the host's scan limit. A
+          // miss when not running or past the window, or a failed search, keeps the error.
           firstMissAt ??= Date.now();
-          if (found.notFound && statusRef.current === "running" && Date.now() - firstMissAt < HISTORY_WAIT_MS) {
+          if ((found.notFound || found.scanLimited) && statusRef.current === "running" && Date.now() - firstMissAt < HISTORY_WAIT_MS) {
             setWaiting(true);
             setError(undefined);
             return;

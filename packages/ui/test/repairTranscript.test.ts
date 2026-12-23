@@ -53,3 +53,15 @@ test("#994 repair cannot check a transcript it cannot find, read or reach back t
     ["only"], "the whole transcript is enough when no older page remains");
   } finally { await ssr.close(); }
 });
+
+test("repair never reads a scan-limited history miss as an empty transcript", async () => {
+  const { ssr, read } = await load();
+  try {
+    let reads = 0;
+    assert.equal(await read(session, 1_000, {
+      listHistorySessions: async () => ({ ok: true, sessions: [], truncated: true, latestMessagePaging: true }),
+      listHistoryMessages: async () => { reads++; return { ok: true, messages: [] }; },
+    }), null, "the reply stays unchecked");
+    assert.equal(reads, 0);
+  } finally { await ssr.close(); }
+});

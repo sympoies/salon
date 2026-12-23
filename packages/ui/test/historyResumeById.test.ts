@@ -63,3 +63,20 @@ test("findHistoryEntry matches a row with no agent_profile for a live session bu
     { ok: false, error: "No Claude session with ID claude-1 is in maple history.", notFound: true },
   );
 });
+
+// A scan-limited miss is not proof of absence, so it never carries the clean-miss marker.
+test("findHistoryEntry marks a scan-limited miss apart from a clean miss and from too many matches", async () => {
+  const target = { providerSessionId: "claude-1", label: "Claude" };
+  assert.deepEqual(
+    await findHistoryEntry("maple", target, async () => ({ ok: true, sessions: [], truncated: true })),
+    {
+      ok: false,
+      error: "The maple history scan limit was reached before Claude session claude-1 was found.",
+      scanLimited: true,
+    },
+  );
+  assert.deepEqual(
+    await findHistoryEntry("maple", target, async () => ({ ok: true, sessions: [], truncated: true, nextCursor: "more" })),
+    { ok: false, error: "Too many history entries match claude-1; paste the full Claude session ID." },
+  );
+});
