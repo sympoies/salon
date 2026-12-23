@@ -11,8 +11,11 @@ export interface HistoryEntryTarget {
 
 export type HistoryEntryResolution =
   | { readonly ok: true; readonly session: HistorySession; readonly latestMessagePaging: boolean }
-  /** `notFound` marks a clean miss: the search finished and no entry matched. */
-  | { readonly ok: false; readonly error: string; readonly notFound?: true };
+  /**
+   * `notFound` marks a clean miss: the search finished and no entry matched. `scanLimited` marks a
+   * miss after the host stopped at its scan limit, which is not proof that the session is absent.
+   */
+  | { readonly ok: false; readonly error: string; readonly notFound?: true; readonly scanLimited?: true };
 
 export type HistorySessionLister = (
   machine: string,
@@ -68,6 +71,7 @@ export async function findHistoryEntry(
     return {
       ok: false,
       error: `The ${machine} history scan limit was reached before ${target.label} session ${target.providerSessionId} was found.`,
+      scanLimited: true,
     };
   }
   if (!match) {

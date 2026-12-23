@@ -202,6 +202,10 @@ test("discovery preserves search failures and serializes refreshes until lookup 
   });
   assert.equal(searches, 2, "focus and visibility changes share the pending search");
   assert.match(mounted.container.textContent ?? "", /History search unavailable/);
+  // Past the waiting window, a scan-limited miss is reported instead of waited on.
+  const realNow = Date.now;
+  Date.now = () => realNow() + 120_000;
+  cleanups.push(() => { Date.now = realNow; });
   await act(async () => {
     pending.resolve({ ok: true, sessions: [], truncated: true });
     await flush();
@@ -1767,6 +1771,64 @@ test("a running session still missing after the waiting window reports the histo
   await act(async () => { mounted.window.dispatchEvent(new mounted.window.Event("focus")); await flush(); });
   await act(async () => flush());
   assert.match(mounted.container.textContent ?? "", /No Codex session with ID provider-7 is in maple history\./);
+});
+
+for (const view of ["panel", "tile", "phone"] as const) test(`${view} waits through a scan-limited miss on a running session, then opens its first transcript`, async () => {
+  const mounted = installDom(); cleanups.push(mounted.cleanup);
+  let tick!: () => void;
+  const schedule = mounted.window.setTimeout.bind(mounted.window);
+  Reflect.set(mounted.window, "setTimeout", (callback: () => void, ms: number) => {
+    if (ms !== 3000) return schedule(callback, ms);
+    tick = callback;
+    return 540;
+  });
+  const ssr = createUiSsrHarness([conversationApiMockPlugin()]); cleanups.push(ssr.close);
+  let available = false;
+  globalThis.__agentConsoleConversationApiMock = {
+    listHistorySessions: async () => ({ ok: true, truncated: true, latestMessagePaging: true, sessions: available ? [historyEntry()] : [] }),
+    listHistoryMessages: async () => ({ ok: true, messages: [{ id: "reply", role: "assistant", text: "the provider reply" }] }),
+  };
+  const component = view === "panel" ? "LiveConversationPanel" : view === "tile" ? "SessionConversationPane" : "PhoneConversationPane";
+  const module = await ssr.loadModule<Record<string, import("react").ComponentType<any>>>(`/src/${component}.tsx`);
+  await act(async () => {
+    mounted.root.render(createElement(module[component]!, { session: liveSession(), machineReachable: true, onClose() {}, swipeEnabled: false, onSwipe() {}, refreshRef: { current: null } }));
+    await flush();
+  });
+  await act(async () => flush());
+  assertNoElement(mounted.container, '[role="alert"]', "a scan-limited miss inside the window is a waiting state, not an error");
+  assert.match(mounted.container.textContent ?? "", /Finding this session in history/);
+  available = true;
+  await act(async () => { tick(); await flush(); });
+  await act(async () => flush());
+  assert.match(mounted.container.textContent ?? "", /the provider reply/);
+  assertNoElement(mounted.container, '[role="alert"]');
+});
+
+for (const status of ["stopped", "running"] as const) test(`a scan-limited miss on a ${status} session reports the limit${status === "running" ? " once the waiting window ends" : " at once"}`, async () => {
+  const mounted = installDom(); cleanups.push(mounted.cleanup);
+  const ssr = createUiSsrHarness([conversationApiMockPlugin()]); cleanups.push(ssr.close);
+  globalThis.__agentConsoleConversationApiMock = {
+    listHistorySessions: async () => ({ ok: true, truncated: true, sessions: [] }),
+    listHistoryMessages: async () => ({ ok: true, messages: [] }),
+  };
+  const realNow = Date.now;
+  let now = 1_000_000;
+  Date.now = () => now;
+  cleanups.push(() => { Date.now = realNow; });
+  const { LiveConversationPanel } = await loadPanel(ssr);
+  await act(async () => {
+    mounted.root.render(createElement(LiveConversationPanel, { session: liveSession({ status }), onClose() {} }));
+    await flush();
+  });
+  await act(async () => flush());
+  if (status === "running") {
+    now += 120_000;
+    await act(async () => { mounted.window.dispatchEvent(new mounted.window.Event("focus")); await flush(); });
+    await act(async () => flush());
+  }
+  assert.match(mounted.container.querySelector('[role="alert"]')?.textContent ?? "",
+    /The maple history scan limit was reached before Codex session provider-7 was found\./);
+  assert.doesNotMatch(mounted.container.textContent ?? "", /Finding this session in history/);
 });
 
 test("a miss on a session that is not running recovers once it runs again, without a focus change", async () => {
