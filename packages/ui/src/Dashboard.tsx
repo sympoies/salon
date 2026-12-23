@@ -131,6 +131,7 @@ import {
   stepSessionListPage,
 } from "./sessionListNavigation.ts";
 import { MobileSessionList } from "./MobileSessionList.tsx";
+import type { SessionOpener } from "./SessionActivityPopover.tsx";
 import { SessionMaintenanceDrawer } from "./SessionMaintenanceDrawer.tsx";
 import { StatusNotice } from "./StatusNotice.tsx";
 import { useStatusNotice } from "./useStatusNotice.ts";
@@ -2602,6 +2603,17 @@ export function Dashboard({
     }
   }, [onFocusSession, sessionsByKey]);
 
+  // Searches every listed session, not only the filtered machine, and never matches a reused id.
+  const sessionOpener = useCallback<SessionOpener>((ref) => {
+    const target = displaySessions.find(session => session.machine === ref.machine && session.id === ref.session_id
+      && session.created_at === ref.session_created_at);
+    return target && (() => {
+      if (phoneConversationLockedRef.current) return;
+      if (focusedKey === null && openByPhonePreference(target)) return;
+      enterSession(sessionKey(target), target.machine);
+    });
+  }, [displaySessions, enterSession, focusedKey, openByPhonePreference]);
+
   const onOverviewSession = useCallback((key: string) => {
     const session = sessionsByKey.get(key);
     if (session && openByPhonePreference(session)) return;
@@ -3222,6 +3234,7 @@ export function Dashboard({
           onClaim={onClaim}
           onAccount={onAccount}
           onLineageMarker={followLineageMarker}
+          sessionOpener={sessionOpener}
         />
       ) : (
         <SessionPageRailFrame rail={showPageRail && pageRailAvailable
@@ -3352,6 +3365,7 @@ export function Dashboard({
                   onTerminal: viewport.mobile ? openPhoneTerminal : androidTileGrid ? undefined : chooseTileTerminal,
                   onConversationBusyChange: setConversationBusy,
                   onLineageMarker: (session, navigation) => { if (!phoneConversationLocked) followLineageMarker(session, navigation); },
+                  sessionOpener,
                 }}
                 terminal={{
                   terminalLayoutKey,

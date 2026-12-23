@@ -31,6 +31,8 @@ import { useSharedClock } from "./useSharedClock.ts";
 import { useTooltip } from "./useTooltip.tsx";
 import type { ActivityDeliveryState } from "./activityStream.ts";
 import { writeTerminalClipboardText } from "./terminalClipboard.ts";
+import { getSessionInfo, type SessionInfo } from "./api.ts";
+import type { SessionLineageRef } from "@agent-console/shared/lineage";
 
 const PREVIEW_DELAY_MS = 260;
 const PREVIEW_CLOSE_MS = 120;
@@ -101,6 +103,9 @@ function writeCompletionAcknowledgement(key: string, value: string): boolean {
   return true;
 }
 
+/** Returns the action that opens the referenced session, or undefined when the console does not list it. */
+export type SessionOpener = (ref: SessionLineageRef) => (() => void) | undefined;
+
 export interface SessionActivityPopoverProps {
   readonly session: DashboardSession;
   readonly machineReachable: boolean;
@@ -113,6 +118,7 @@ export interface SessionActivityPopoverProps {
   readonly monotonicNowMs?: number;
   readonly activityDeliveryState?: ActivityDeliveryState;
   readonly onOpenChange?: (open: boolean) => void;
+  readonly sessionOpener?: SessionOpener;
 }
 
 function ActivityIdentityRow({ label, value, copyLabel, onCopyStart }: {
@@ -144,6 +150,46 @@ function ActivityIdentityRow({ label, value, copyLabel, onCopyStart }: {
       </span> : null}
     </span>
   </span>;
+}
+
+/** Mounted only while the panel is open; shows nothing until the edge answers, and nothing when it cannot. */
+function SessionLineageRows({ machine, id, createdAt, sessionOpener, onOpenSession }: {
+  readonly machine: string;
+  readonly id: string;
+  readonly createdAt: string;
+  readonly sessionOpener?: SessionOpener;
+  readonly onOpenSession: () => void;
+}) {
+  const [info, setInfo] = useState<SessionInfo | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    void getSessionInfo({ machine, id, created_at: createdAt }, controller.signal)
+      .then(result => { if (!controller.signal.aborted) setInfo(result); });
+    return () => controller.abort();
+  }, [machine, id, createdAt]);
+  const sessionRow = (label: string, ref: SessionLineageRef | undefined) => {
+    if (!ref) return null;
+    const openSession = sessionOpener?.(ref);
+    return <span className="session-activity-row">
+      <span className="session-activity-label">{label}</span>
+      <span className="session-activity-value">
+        {openSession ? <button type="button" className="control-reference session-activity-session-link"
+          aria-label={`Open ${label.toLowerCase()} session ${ref.session_id}`}
+          onClick={event => { event.stopPropagation(); onOpenSession(); openSession(); }}>{ref.session_id}</button> : ref.session_id}
+      </span>
+    </span>;
+  };
+  const source = info?.badgeSource;
+  return <>
+    {sessionRow("Parent", info?.parent)}
+    {sessionRow("Opener", info?.opener)}
+    {source ? <span className="session-activity-row">
+      <span className="session-activity-label">Badge source</span>
+      <span className="session-activity-value">
+        {source.kind === "role" ? `Explicit role (${source.role})` : `Derived from parent (depth ${source.depth})`}
+      </span>
+    </span> : null}
+  </>;
 }
 
 export function usePreviewPinnedPopover(onOpenChange?: (open: boolean) => void) {
@@ -361,6 +407,7 @@ export function SessionActivityPopover({
   monotonicNowMs,
   activityDeliveryState,
   onOpenChange,
+  sessionOpener,
 }: SessionActivityPopoverProps) {
   const acknowledgementSessionKey = sessionKey(session);
   const completionKey = completionAcknowledgementKey(session);
@@ -374,6 +421,7 @@ export function SessionActivityPopover({
     popoverRef,
     preview,
     scheduleClose,
+    close,
     onClick,
     onBlur,
     pin,
@@ -449,6 +497,9 @@ export function SessionActivityPopover({
             <ActivityIdentityRow key={`provider:${session.provider_resume?.session_id ?? ""}`}
               label={`Provider session ID (${providerName})`} value={session.provider_resume?.session_id}
               copyLabel={`Copy ${providerName} provider session ID`} onCopyStart={pin} />
+            {session.created_at ? <SessionLineageRows key={JSON.stringify([session.machine, session.id, session.created_at])}
+              machine={session.machine} id={session.id} createdAt={session.created_at}
+              sessionOpener={sessionOpener} onOpenSession={close} /> : null}
           </span>
           {session[DASHBOARD_ATTENTION_REASON] && <span className="session-activity-group">
             <span className="session-activity-group-title">Needs attention</span>

@@ -19,6 +19,7 @@ import type {
   MaintenanceActionApiResult,
   MaintenancePreviewResult,
   SendSessionInputBody,
+  SessionInfo,
 } from "../src/api.ts";
 import { resolveToggleFocusTarget } from "../src/dashboardShortcuts.ts";
 import { useDashboardKeyboard } from "../src/useDashboardKeyboard.ts";
@@ -265,6 +266,38 @@ async function mountRefreshDashboard(refreshSessionInfo: () => Promise<unknown>,
       onDebug() {}, onUsage() {}, onSettings() {} }))));
   await waitForCondition(() => hook !== undefined && live !== undefined, "a mounted refresh consumer");
   return { mounted, refresh: (target: { machine: string; id: string }) => hook.refresh(target), live: () => live! };
+}
+
+for (const width of [1440, 390]) {
+  test(`${width}px: the activity panel opens a parent on another machine, but never a session that reused its id`, async () => {
+    const mounted = installDom();
+    Object.defineProperty(mounted.window, "innerWidth", { configurable: true, value: width });
+    Object.defineProperty(mounted.window, "innerHeight", { configurable: true, value: width <= 760 ? 844 : 900 });
+    cleanupStack.push(mounted.cleanup);
+    const ssr = createUiSsrHarness([dashboardApiMockPlugin(), terminalPaneMockPlugin()]);
+    cleanupStack.push(ssr.close);
+    const parent = { machine: "maple", session_id: "parent", session_created_at: "2026-07-01T00:00:00Z" };
+    const opener = { machine: "maple", session_id: "reused", session_created_at: "2026-07-01T00:00:00Z" };
+    globalThis.__agentConsoleDashboardBehaviorApiMock = {
+      listSessions: async () => ({ ok: true, sessions: [
+        makeSession({ id: "child", machine: "fixture", title: "Child" }),
+        makeSession({ id: "parent", machine: "maple", title: "Parent", created_at: parent.session_created_at }),
+        makeSession({ id: "reused", machine: "maple", title: "Replacement", created_at: "2026-07-02T00:00:00Z" }),
+      ], machines: [{ name: "fixture", ok: true }, { name: "maple", ok: true }] }),
+      getSessionInfo: async session => session.id === "child" ? { parent, opener } : null,
+    };
+    const { Dashboard } = await ssr.loadModule<typeof import("../src/Dashboard.tsx")>("/src/Dashboard.tsx");
+    await act(async () => mounted.root.render(createElement(Dashboard, { active: true, machines: ["fixture", "maple"],
+      enabledMachines: ["fixture", "maple"], machineColors: {}, onDebug() {}, onUsage() {}, onSettings() {} })));
+    await waitForCondition(() => mounted.container.querySelector('[aria-label="Open Child"]') !== null, "the session list");
+    const card = mounted.container.querySelector('[aria-label="Open Child"]')!.closest("li")!;
+    await act(async () => { card.querySelector<HTMLButtonElement>(".session-activity-trigger")!.click(); await flushPromises(); });
+    assert.match(card.textContent ?? "", /Openerreused/);
+    assertNoElement(card, '[aria-label="Open opener session reused"]');
+    await act(async () => { card.querySelector<HTMLButtonElement>('[aria-label="Open parent session parent"]')!.click(); await flushPromises(); });
+    const focused = () => mounted.container.querySelector(".terminal-slot.is-focused");
+    await waitForCondition(() => /Parent/.test(focused()?.textContent ?? ""), "the parent session view");
+  });
 }
 
 const refreshReply = (id: string, incarnation: string) => ({ ok: true, changed: ["model"], unavailable: ["account"],
@@ -724,6 +757,7 @@ interface DashboardBehaviorApiMock {
     readonly startup?: StartupStatus | null;
     readonly runtimeRefusal?: string;
   }>;
+  readonly getSessionInfo?: (session: { readonly id: string }) => Promise<SessionInfo | null>;
   readonly fetchLayoutOrder?: () => Promise<LayoutOrderResult>;
   readonly fetchRepoRemoteUrl?: (machine: string, cwd?: string | null) => Promise<string>;
   readonly killSession?: (machine: string, id: string) => Promise<{
@@ -1028,6 +1062,7 @@ function dashboardApiMockPlugin(): Plugin {
         export const listAccounts = (...args) => mock().listAccounts?.(...args) ?? Promise.resolve({ accounts: [] });
         export const switchSessionAccount = (...args) => mock().switchSessionAccount?.(...args) ?? ok();
         export const putLayoutOrder = (order, ...args) => mock().putLayoutOrder?.(order, ...args) ?? Promise.resolve(layout(order));
+        export const getSessionInfo = (...args) => mock().getSessionInfo?.(...args) ?? Promise.resolve(null);
         export const refreshSessionInfo = (...args) => mock().refreshSessionInfo?.(...args) ?? Promise.resolve({ ok: false, error: "refresh unavailable" });
         export const resumeSession = (...args) => mock().resumeSession?.(...args) ?? ok();
         export const restartRuntime = (...args) => mock().restartRuntime?.(...args) ?? ok();

@@ -7,6 +7,7 @@ import { isPromptRequestId, normalizePromptReceipt, normalizePromptRequestBindin
 import { notePromptDelivery, STRUCTURED_PROMPT_UNAVAILABLE_MESSAGE } from "./promptDelivery.ts";
 import { normalizeSessionModelSettings } from "@agent-console/shared/session-model";
 import { normalizeEmergencyShell, type EmergencyShell } from "@agent-console/shared/shell";
+import { normalizeSessionLineageRef, normalizeSessionRole, type SessionLineageRef } from "@agent-console/shared/lineage";
 import { readReachableWithRecovery } from "./reachableRequest.ts";
 import type { AsyncPollTick } from "./useAsyncPoll.ts";
 import type { SpecialKey } from "./frames.ts";
@@ -2169,6 +2170,36 @@ export async function claimSession(machine: string, id: string, incarnation: str
     throw new Error("Claim unavailable. Could not verify the daemon inventory.");
   }
   throw new Error(`Session claim failed (${response.status}).`);
+}
+
+export interface SessionInfo {
+  readonly parent?: SessionLineageRef;
+  readonly opener?: SessionLineageRef;
+  readonly badgeSource?: { readonly kind: "role"; readonly role: string } | { readonly kind: "parent"; readonly depth: number };
+}
+
+/** The parent, opener and badge source this reader may see for exactly this session creation, or null when unavailable. */
+export async function getSessionInfo(
+  session: { readonly machine: string; readonly id: string; readonly created_at: string }, signal?: AbortSignal,
+): Promise<SessionInfo | null> {
+  let response: Json;
+  try {
+    response = await req(`/api/sessions/${encodeURIComponent(session.machine)}/${encodeURIComponent(session.id)}/info?created_at=${encodeURIComponent(session.created_at)}`, { signal });
+  } catch {
+    return null;
+  }
+  const data = (response.body as { data?: { parent?: unknown; opener?: unknown; badge_source?: { kind?: unknown; role?: unknown } | null } } | undefined)?.data;
+  if (!resultOf(response).ok || !data) return null;
+  const parent = normalizeSessionLineageRef(data.parent);
+  const opener = normalizeSessionLineageRef(data.opener);
+  const role = data.badge_source?.kind === "role" ? normalizeSessionRole(data.badge_source.role) : undefined;
+  // A depth without a visible parent would reveal that a hidden one exists.
+  const tree = parent && data.badge_source?.kind === "parent" ? normalizeSessionCoordinatorTree(data.badge_source) : undefined;
+  return {
+    ...(parent ? { parent } : {}),
+    ...(opener ? { opener } : {}),
+    ...(role ? { badgeSource: { kind: "role", role } } : tree ? { badgeSource: { kind: "parent", depth: tree.depth } } : {}),
+  };
 }
 
 /** Re-reads one session's model, reasoning effort, title and context usage on its host. */
