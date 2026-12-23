@@ -26,12 +26,8 @@ test("Secondary pages delegate keyboard and Android dismissal to the common moda
   assert.doesNotMatch(appSource, /useAndroidBackEntry/);
 });
 
-test("App exposes permitted hosts and migrates the retired hidden-host preference", () => {
-  assert.match(appSource, /hostVisibilityMigrationPending, acknowledgeHostVisibilityMigration, resolveEnabledMachines/);
+test("App exposes permitted hosts and drops the retired hidden-host preference", () => {
   assert.match(appSource, /import \{ loadMachineColors, resetMachineColor, saveMachineColors, setMachineColor, type MachineColorMap \} from "\.\/machineColors\.ts";/);
-  assert.match(appSource, /resolveEnabledMachines\(machines\)/);
-  assert.match(appSource, /hostMigrationNotice/);
-  assert.match(appSource, /acknowledgeHostVisibilityMigration\(\)/);
   assert.match(appSource, /const \{ machineColorDefaults, machineOrderDefaults \} = useUiExtensions\(\);/);
   // Settings and the Session filter share one order: saved, else extension default, else server.
   assert.match(appSource, /orderMachines\(serverMachines, machineOrder, machineOrderDefaults\)/);
@@ -43,10 +39,10 @@ test("App exposes permitted hosts and migrates the retired hidden-host preferenc
   assert.match(appSource, /setMachineColors\(loadMachineColors\(undefined, machineColorDefaults\)\);\s*setMachineOrder\(loadMachineOrder\(\)\);/);
   assert.match(appSource, /const \[machineColors, setMachineColors\] = useState<MachineColorMap>\(\(\) => loadMachineColors\(undefined, machineColorDefaults\)\);/);
   // The gear is available on web and native now, not gated behind isTauri().
-  assert.match(appSource, /onSettings=\{\(\) => setView\(\{ kind: "settings" \}\)\}/);
+  assert.match(appSource, /onSettings=\{\(section\) => setView\(\{ kind: "settings", section \}\)\}/);
   assert.doesNotMatch(appSource, /onSettings=\{isTauri\(\)/);
   // Dashboard receives the principal-permitted set; Session filters own visibility.
-  assert.match(appSource, /enabledMachines=\{enabledMachines\}/);
+  assert.match(appSource, /enabledMachines=\{machines\}/);
   assert.match(appSource, /machineColors=\{machineColors\}/);
   assert.match(appSource, /onMachineColorChange=\{updateMachineColor\}/);
   assert.match(appSource, /onMachineColorReset=\{resetMachineColorOverride\}/);

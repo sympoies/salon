@@ -234,6 +234,34 @@ From the console API:
 - The claim records the authenticated root principal as the operator.
 - It refuses a session that has an owner, a pending claim or a changed runtime, exactly as the command does.
 
+## Enable or disable a host for an account
+
+Host preferences belong to the account, so a change applies on every device. A host
+without a stored preference is enabled.
+
+From the console API:
+
+- `GET /api/machine-preferences` lists the granted hosts with `enabled`, `active` and `last_change`.
+- `PUT /api/machine-preferences/<machine>` changes one host. Send `enabled` (true or false)
+  and a non-empty `reason`.
+- Add `initialize_only: true` to set a value only when the account has none.
+  - The edge answers 409 when the account already has a value.
+  - The edge refuses `initialize_only: true` with `enabled: false`. It answers 400 and
+    writes neither a preference nor an audit row.
+  - To disable a host, leave `initialize_only` out.
+
+From the edge host, for example when an account cannot sign in to change it:
+
+```bash
+agent-console-machine-preferences --db "$STATE_DB" --principal "$PRINCIPAL" --machine "$MACHINE" --enable --reason "$REASON" --actor "$OPERATOR"
+```
+
+- Run it as the owner of the state database.
+- It applies the change at once. It has no `--check` mode.
+- The command refuses a database that the group or others can access.
+- The edge creates the database with mode 0600. At startup it removes group and other
+  access from an existing database and its `-wal` and `-shm` files.
+
 ## Repair one verified completed archive
 
 This repairs one legacy [outbox lifecycle fence](outbox-lifecycle-recovery.md).

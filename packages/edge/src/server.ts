@@ -97,6 +97,7 @@ import { createEdgeExtensionRegistry, type EdgeExtension, type EdgeOutboxError, 
 import { createExtensionConversation } from "./extensionConversation.ts";
 import { createExtensionOutbox, type ExtensionOutboxOptions } from "./extensionOutbox.ts";
 import { createCsrfExempt, forbidCrossOrigin, sameOrigin, sameOriginOrNativeApp } from "./csrf.ts";
+import { secureStateDatabase } from "./stateDatabase.ts";
 import { MachinePreferenceInitializedError, MachinePreferencesStore, applyMachinePreferences, validPreferenceReason } from "./machinePreferences.ts";
 import {
   forwardAutoResumeDaemon,
@@ -333,6 +334,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
   const failedCreateLookupIntervalMs = options.failedCreateLookupIntervalMs ?? FAILED_CREATE_LOOKUP_INTERVAL_MS;
   // Validated before anything starts, so a bad extension fails startup.
   const extensions = createEdgeExtensionRegistry(options.extensions ?? []);
+  if (config.accessDbPath) secureStateDatabase(config.accessDbPath);
   const store = new SessionStore(config.accessDbPath ?? ":memory:", options.authNow);
   const devicePrincipals = new WeakMap<PrincipalConfig, DeviceIdentity>();
   const deviceCredentials = new DeviceCredentialStore(config.accessDbPath ?? ":memory:", id => {
@@ -1695,6 +1697,11 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           || ("initialize_only" in body && body.initialize_only !== true)
           || typeof body.enabled !== "boolean" || !validPreferenceReason(body.reason)) {
           sendJson(res, 400, { ok: false, error: { message: "enabled and a non-empty reason are required" } }); return;
+        }
+        // Initialization fills in a value the account never chose, so it must not
+        // hide a host. Installed apps can still send this from their old import (#1307).
+        if (body.initialize_only === true && !body.enabled) {
+          sendJson(res, 400, { ok: false, error: { message: "initialize_only cannot disable a host" } }); return;
         }
         try {
           assertRequestAuthorized();

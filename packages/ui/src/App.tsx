@@ -8,7 +8,7 @@ import { capturePairingLanding, landingPairingCode } from "./pairingLanding.ts";
 import { PairingRecipient } from "./PairingRecipient.tsx";
 import { clearPairingLink, pendingPairingLink, subscribePairingLink, subscribeAuthenticationRejected, recordNativeAuthentication, nativeConnectionConfigGeneration } from "./runtime.ts";
 import { Login } from "./Login.tsx";
-import { Settings } from "./Settings.tsx";
+import { Settings, type SettingsSection } from "./Settings.tsx";
 import { loadPhoneSessionOpen, savePhoneSessionOpen } from "./phoneSessionOpen.ts";
 import { loadAndroidLayout, saveAndroidLayout, type AndroidLayout } from "./androidLayout.ts";
 import { loadPhoneFocusCounts, savePhoneFocusCounts } from "./phoneFocusCounts.ts";
@@ -19,7 +19,7 @@ import { Dashboard } from "./Dashboard.tsx";
 import { DebugPanel } from "./DebugPanel.tsx";
 import { UsagePanel } from "./UsagePanel.tsx";
 import { appBootElapsedMs, isAndroidTauri, isMacTauri, isTauri, needsDeviceConfig } from "./runtime.ts";
-import { hostVisibilityMigrationPending, acknowledgeHostVisibilityMigration, resolveEnabledMachines } from "./enabledMachines.ts";
+import { removeOldHostList } from "./oldHostList.ts";
 import { loadMachineOrder, orderMachines, saveMachineOrder } from "./machineOrder.ts";
 import { loadMachineColors, resetMachineColor, saveMachineColors, setMachineColor, type MachineColorMap } from "./machineColors.ts";
 import { loadDefaultAutoResume, saveDefaultAutoResume } from "./autoResumeDefault.ts";
@@ -42,7 +42,7 @@ import { ANDROID_STARTUP_RECOVERY_DEADLINE_MS, runStartupAuthCheck } from "./sta
 import type { AgentConsolePrincipal } from "@agent-console/shared/api";
 import { useUiExtensions } from "./extensions.tsx";
 
-type View = { kind: "shell" } | { kind: "dashboard" } | { kind: "debug" } | { kind: "usage"; anchor?: { element: HTMLElement; center: number; bottom: number } } | { kind: "settings" };
+type View = { kind: "shell" } | { kind: "dashboard" } | { kind: "debug" } | { kind: "usage"; anchor?: { element: HTMLElement; center: number; bottom: number } } | { kind: "settings"; section?: SettingsSection };
 
 function overlayLabel(view: View): string {
   switch (view.kind) {
@@ -148,7 +148,6 @@ export default function App() {
     return () => window.removeEventListener("keydown", handle, true);
   }, [authed, closeOverlay, openShell, shellOpen]);
 
-  const [hostMigrationNotice, setHostMigrationNotice] = useState(false);
   // Host color defaults come from the distribution's extensions (#918).
   const { machineColorDefaults, machineOrderDefaults } = useUiExtensions();
   const [machineOrder, setMachineOrder] = useState<readonly string[]>(() => loadMachineOrder());
@@ -170,14 +169,6 @@ export default function App() {
   const [terminalSelectedPaneRealtime, setTerminalSelectedPaneRealtime] = useState(
     () => loadTerminalSelectedPaneRealtime(),
   );
-  const enabledMachines = useMemo(
-    () => resolveEnabledMachines(machines),
-    [machines],
-  );
-  const dismissHostMigrationNotice = useCallback(() => {
-    acknowledgeHostVisibilityMigration();
-    setHostMigrationNotice(false);
-  }, []);
   const updateMachineColor = useCallback((name: string, color: string) => {
     setMachineColors((prev) => {
       const next = setMachineColor(prev, name, color, machineColorDefaults);
@@ -295,7 +286,7 @@ export default function App() {
     if (status.authenticated) {
       setSignedOutReason(undefined);
       conversationImageCache.reloadVisible();
-      setHostMigrationNotice(hostVisibilityMigrationPending());
+      removeOldHostList();
       setMachineColors(loadMachineColors(undefined, machineColorDefaults));
       setMachineOrder(loadMachineOrder());
       setDefaultAutoResume(loadDefaultAutoResume());
@@ -420,9 +411,7 @@ export default function App() {
       <Dashboard
         active={dashboardActive}
         machines={machines}
-        enabledMachines={enabledMachines}
-        hostMigrationNotice={hostMigrationNotice}
-        onDismissHostMigration={dismissHostMigrationNotice}
+        enabledMachines={machines}
         defaultCreateMachine={principal?.defaultCreateMachine}
         machineColors={machineColors}
         defaultAutoResume={defaultAutoResume}
@@ -439,7 +428,7 @@ export default function App() {
         operatorCapabilities={operatorCapabilities}
         onDebug={() => operatorCapabilities.debug && setView({ kind: "debug" })}
         onUsage={openUsage}
-        onSettings={() => setView({ kind: "settings" })}
+        onSettings={(section) => setView({ kind: "settings", section })}
         onShell={openShell}
       />
       </ReadAloudProvider>
@@ -477,7 +466,7 @@ export default function App() {
       <Modal className="page-overlay" backdropClassName="app-overlay" androidBackEntry="secondary-panel" onClose={closeOverlay} ariaLabel={overlayLabel(view)}>
         <Settings
           variant="manage"
-          onHostPreferenceMigrationDone={dismissHostMigrationNotice}
+          openSection={view.section}
           machines={machines}
           machineColors={machineColors}
           defaultAutoResume={defaultAutoResume}

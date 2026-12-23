@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { MachinePreference } from "@agent-console/shared/api";
 import { listMachinePreferences, listSessions, updateMachinePreference } from "./api.ts";
-import { completeLegacyHostPreferenceMigration, legacyHostPreferenceSeed } from "./enabledMachines.ts";
 import { getPrincipalStorageNamespace } from "./storage.ts";
 
-export function HostPreferencesSettings({ machines, onMigrationDone }: {
+export function HostPreferencesSettings({ machines, reveal = false }: {
   readonly machines: readonly string[];
-  readonly onMigrationDone?: () => void;
+  /** Scroll here on mount, for a link that opens Settings on this section. */
+  readonly reveal?: boolean;
 }) {
   const [preferences, setPreferences] = useState<MachinePreference[] | null>(null);
   const [online, setOnline] = useState<ReadonlySet<string>>(new Set());
@@ -14,7 +14,11 @@ export function HostPreferencesSettings({ machines, onMigrationDone }: {
   const [reason, setReason] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [migrationDone, setMigrationDone] = useState(false);
+  const section = useRef<HTMLElement>(null);
+  useEffect(() => {
+    // Centered, because the Settings header stays on top of the page.
+    if (reveal) section.current?.scrollIntoView({ block: "center" });
+  }, [reveal]);
   const generation = useRef(0);
   const mounted = useRef(true);
   const refreshing = useRef(false);
@@ -48,31 +52,7 @@ export function HostPreferencesSettings({ machines, onMigrationDone }: {
     const timer = setInterval(() => void refresh(), 4000);
     return () => { alive = false; mounted.current = false; generation.current++; clearInterval(timer); };
   }, [reload]);
-  const legacy = migrationDone ? null : legacyHostPreferenceSeed(preferences?.map(row => row.name) ?? []);
-  const finishMigration = () => {
-    if (!completeLegacyHostPreferenceMigration()) {
-      setError("Could not remove the old device preference. Try again."); return;
-    }
-    setMigrationDone(true); onMigrationDone?.();
-  };
-  const migrate = async () => {
-    if (!legacy || !preferences) return;
-    const principal = getPrincipalStorageNamespace();
-    const isCurrent = () => mounted.current && principal === getPrincipalStorageNamespace();
-    setSaving(true); setError(null);
-    try {
-      for (const host of preferences.filter(row => row.last_change === null)) {
-        if (!isCurrent()) return;
-        const result = await updateMachinePreference(host.name, legacy.has(host.name), "Imported this device's previous host preference", true);
-        if (!isCurrent()) return;
-        if (!result.ok) { setError("Could not import all host preferences. Account changes were preserved; refresh and try again."); await reload(); return; }
-      }
-      if (!isCurrent()) return;
-      finishMigration(); await reload();
-    } catch { if (isCurrent()) setError("Could not import host preferences. Try again."); }
-    finally { if (mounted.current) setSaving(false); }
-  };
-  return <section className="settings-section" aria-label="Account host preferences">
+  return <section ref={section} className="settings-section" aria-label="Account host preferences">
     <h2 className="settings-section-title">Account hosts</h2>
     <p className="settings-hint">Changes apply to this account on every device. Disabling hides a host from the session list and counts. Existing terminals remain connected.</p>
     {error ? <p className="err" role="alert">{error}</p> : null}
@@ -108,13 +88,5 @@ export function HostPreferencesSettings({ machines, onMigrationDone }: {
         <button className="btn ghost" type="button" disabled={saving} onClick={() => setSelected(null)}>Cancel</button>
       </div>
     </form> : null}
-    {legacy && preferences ? <div>
-      <p className="settings-hint">This device has an old host preference. Import it once for hosts without an account preference, or keep the account values. Either choice removes the old device preference.</p>
-      <p className="settings-hint">Previously enabled: {legacy.size ? [...legacy].join(", ") : "none"}. Existing account changes stay unchanged.</p>
-      <div className="settings-actions">
-        <button className="btn" type="button" disabled={saving} onClick={() => void migrate()}>Import device preference</button>
-        <button className="btn ghost" type="button" disabled={saving} onClick={finishMigration}>Keep account preferences</button>
-      </div>
-    </div> : null}
   </section>;
 }

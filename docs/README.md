@@ -11,7 +11,7 @@ Index of the documentation under `docs/`, grouped by audience.
 ## Operators
 
 - [Container development](container-development.md): run the core packages in one non-root container.
-- [Operator runbooks](operator-runbooks.md): `import-owner` ownership repairs and legacy archive fence repair.
+- [Operator runbooks](operator-runbooks.md): ownership repairs, account host preferences and archive fence repair.
 - [Outbox lifecycle recovery](outbox-lifecycle-recovery.md): archive, delete and stop fences on reply admission.
 
 ## SDK consumers

@@ -7867,3 +7867,36 @@ test("#994 Dashboard repair shows the Sent replies it will clear and reports fai
   assert.match(toast?.textContent ?? "", /cleared 1 Sent reply; 1 reply clear failed; could not check replies in 1 session\./);
   assert.match(toast?.className ?? "", /is-attention/);
 });
+
+test("#1307 an empty list whose hosts are all disabled says so and links to Account hosts", async () => {
+  const ssr = createUiSsrHarness([dashboardApiMockPlugin(), terminalPaneMockPlugin()]);
+  cleanupStack.push(() => ssr.close());
+  const mounted = installDom(); cleanupStack.push(mounted.cleanup);
+  const active = new Map([["host-a", false], ["host-b", false]]);
+  globalThis.__agentConsoleDashboardBehaviorApiMock = {
+    listSessions: async () => ({ ok: true, sessions: [],
+      machines: [...active].map(([name, on]) => on ? { name, ok: true } : { name, ok: false, active: false }) }),
+  };
+  const opened: unknown[][] = [];
+  const { Dashboard } = await ssr.loadModule<typeof import("../src/Dashboard.tsx")>("/src/Dashboard.tsx");
+  const render = async (machines: readonly string[]) => act(async () => {
+    mounted.root.render(createElement(Dashboard, { active: true, machines, enabledMachines: machines, machineColors: {},
+      onDebug() {}, onUsage() {}, onSettings: (...args: unknown[]) => { opened.push(args); } }));
+    await flushPromises();
+  });
+  await render(["host-a", "host-b"]);
+  const empty = () => mounted.container.querySelector(".empty")?.textContent ?? "";
+  assert.match(empty(), /All hosts are disabled/);
+  assert.doesNotMatch(empty(), /New/, "creating a session cannot help while every host is disabled");
+  await act(async () => findTextButton(mounted.container, "Open Account hosts").click());
+  assert.deepEqual(opened, [["account-hosts"]]);
+  // A saved filter must not hide the cause.
+  await openSessionFilters(mounted);
+  await setVisibleHosts(mounted, ["host-a"]);
+  assert.match(empty(), /All hosts are disabled/);
+  // One enabled host is enough for the ordinary empty state.
+  await act(async () => { findTextButton(mounted.container, "Clear all").click(); await flushPromises(); });
+  active.set("host-b", true);
+  await render(["host-b", "host-a"]);
+  assert.match(empty(), /No sessions/);
+});

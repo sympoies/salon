@@ -475,7 +475,6 @@ test("closed filters signal pending notices on the trigger",async()=>{
  const Navigator=await loadNavigator();
  for(const [props,noticeText] of [
   [{notice:"Host list is temporarily incomplete."},"Notice: Host list is temporarily incomplete."],
-  [{migrationNotice:true},"Notice: Host filter notice available."],
  ] as const){
   const html=renderComponent(Navigator,{...base,...props});
   assert.ok(html.includes(noticeText),noticeText);

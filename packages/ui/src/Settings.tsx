@@ -50,6 +50,9 @@ import { AppSelect } from "./AppSelect.tsx";
 const categories = ["Display", "Sessions", "System"] as const;
 const categoryKey = "ac.settingsCategory";
 
+/** Sections that other pages can link to. */
+export type SettingsSection = "account-hosts";
+
 export interface SettingsProps {
   // The connect variant waits for the returned connection check and shows its outcome.
   readonly onSaved: () => void | Promise<ConnectFailure | undefined>;
@@ -88,7 +91,8 @@ export interface SettingsProps {
   readonly onTerminalSelectedPaneRealtimeChange: (enabled: boolean) => void;
   readonly openAccess: boolean;
   readonly onSignedOut: () => void;
-  readonly onHostPreferenceMigrationDone?: () => void;
+  /** The section a link asked for; without it the page opens on the last used category. */
+  readonly openSection?: SettingsSection;
 }
 
 const CONNECT_FAILURE_MESSAGE: Record<ConnectFailure, string> = {
@@ -136,10 +140,11 @@ export function Settings({
   onTerminalSelectedPaneRealtimeChange,
   openAccess,
   onSignedOut,
-  onHostPreferenceMigrationDone,
+  openSection,
 }: SettingsProps) {
   const { machineColorDefaults } = useUiExtensions();
   const [category, setCategory] = useState(() => {
+    if (openSection === "account-hosts") return "System";
     const saved = localStorageGetItem(categoryKey);
     return categories.find(name => name === saved) ?? categories[0];
   });
@@ -611,7 +616,7 @@ export function Settings({
           </section>
         ) : null}
 
-        <HostPreferencesSettings machines={machines} onMigrationDone={onHostPreferenceMigrationDone} />
+        <HostPreferencesSettings machines={machines} reveal={openSection === "account-hosts"} />
 
         <section className="settings-section" aria-label="Version information">
           <h2 className="settings-section-title">Version</h2>

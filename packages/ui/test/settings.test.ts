@@ -78,63 +78,6 @@ test("Settings offers manual account host toggles with a required reason for onl
   assertNoElement(section, '[role="alert"]', "a successful account refresh clears its earlier availability error");
 });
 
-test("Settings offers migration once, seeds only untouched account hosts and can discard without writes", async () => {
-  const writes: unknown[] = [];
-  const rows = [
-    { name: "fixture-a", enabled: false, active: false, last_change: { actor: "owner-local:fixture", reason: "Owner maintenance", at: "2026-10-13T00:00:00Z", revision: 1 } },
-    { name: "fixture-b", enabled: true, active: true, last_change: null as unknown },
-  ];
-  const globals = globalThis as typeof globalThis & Record<string, unknown>;
-  globals.__hostMigrationRows = rows;
-  globals.__hostMigrationWrite = (name: string, enabled: boolean, reason: string, initial: boolean) => {
-    writes.push([name, enabled, reason, initial]);
-    const row = rows.find(row => row.name === name)!;
-    row.enabled = enabled; row.active = enabled;
-    row.last_change = { actor: "principal:fixture", reason, at: "2026-10-13T00:00:01Z", revision: 1 };
-  };
-  const harness = createUiSsrHarness([{
-    name: "host-migration-api-boundary",
-    transform(code, id) {
-      if (!id.endsWith("/src/api.ts")) return;
-      return code.replace("export async function listMachinePreferences(", "export async function originalListMachinePreferences(")
-        .replace("export async function updateMachinePreference(", "export async function originalUpdateMachinePreference(")
-        .replace("export async function listSessions(", "export async function originalListSessions(") + `
-        export const listMachinePreferences = async () => ({ok:true,machines:globalThis.__hostMigrationRows});
-        export const listSessions = async () => ({ok:true,sessions:[],machines:[]});
-        export const updateMachinePreference = async (...args) => { globalThis.__hostMigrationWrite(...args); return {ok:true}; };
-      `;
-    },
-  }]);
-  cleanupStack.push(async () => { await harness.close(); delete globals.__hostMigrationRows; delete globals.__hostMigrationWrite; });
-  const mounted = installDom(); cleanupStack.push(mounted.cleanup);
-  const storage = await harness.loadModule<typeof import("../src/storage.ts")>("/src/storage.ts");
-  storage.setPrincipalStorageNamespace(null);
-  const legacyKey = "ac.enabledMachines.optIn";
-  mounted.window.localStorage.setItem(legacyKey, '["fixture-a","not-granted"]');
-  const { Settings } = await harness.loadModule<{ Settings: ComponentType<SettingsProps> }>("/src/Settings.tsx");
-  const props = { ...versionSettingsProps(), machines: ["fixture-a", "fixture-b"] };
-  await act(async () => mounted.root.render(createElement(Settings, props)));
-  const button = (text: string) => [...mounted.container.querySelectorAll<HTMLButtonElement>("button")].find(row => row.textContent === text);
-  assert.equal(writes.length, 0, "reading old device storage never changes account preferences");
-  const apply = button("Import device preference"); assert.ok(apply);
-  await act(async () => apply.click());
-  assert.deepEqual(writes, [["fixture-b", false, "Imported this device's previous host preference", true]]);
-  assert.equal(rows[0].enabled, false, "existing owner-local disable is preserved");
-  assert.equal(mounted.window.localStorage.getItem(legacyKey), null);
-  assert.equal(Boolean(button("Import device preference")), false);
-  await act(async () => mounted.root.render(null));
-  await act(async () => mounted.root.render(createElement(Settings, props)));
-  assert.equal(Boolean(button("Import device preference")), false, "remount does not offer a completed migration");
-  await act(async () => mounted.root.render(null));
-  mounted.window.localStorage.removeItem("ac.machinePreferences.migrationSeen");
-  mounted.window.localStorage.setItem(legacyKey, "[]");
-  await act(async () => mounted.root.render(createElement(Settings, props)));
-  const keep = button("Keep account preferences"); assert.ok(keep);
-  await act(async () => keep.click());
-  assert.equal(writes.length, 1, "discarding old intent makes no server writes");
-  assert.equal(mounted.window.localStorage.getItem(legacyKey), null);
-});
-
 test("Settings offers persistent session list display with Terminal as the default", async () => {
   const { Settings } = await ssr.loadModule<{ Settings: ComponentType<SettingsProps> }>("/src/Settings.tsx");
   const mounted = installDom();
