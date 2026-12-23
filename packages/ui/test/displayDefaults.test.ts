@@ -97,7 +97,8 @@ async function mountApp(saved: Record<string, unknown> = {}) {
     colors: () => Object.fromEntries([...container.querySelectorAll("[data-host]")]
       .map(host => [host.getAttribute("data-host"), /--machine-accent:\s*([^;]+)/.exec(host.innerHTML)?.[1]])),
     savedColors: () => JSON.parse(window.localStorage.getItem(colorsKey) ?? "{}") as Record<string, string>,
-    async pickColor(machine: string, color: string) {
+    /** Opens Settings and picks a color without committing it; returns the input. */
+    async draftColor(machine: string, color: string) {
       const open = container.querySelector('[aria-label="Open Settings"]') as unknown as HTMLElement;
       await act(async () => open.click());
       const input = await waitFor(`[aria-label="Color for ${machine}"]`) as HTMLInputElement;
@@ -106,7 +107,13 @@ async function mountApp(saved: Record<string, unknown> = {}) {
         input.focus();
         setValue.call(input, color);
         input.dispatchEvent(new window.Event("input", { bubbles: true }) as unknown as Event);
+        // React loads before the test window exists, so it reads typed values on key events.
+        input.dispatchEvent(new window.Event("keyup", { bubbles: true }) as unknown as Event);
       });
+      return input;
+    },
+    async pickColor(machine: string, color: string) {
+      const input = await this.draftColor(machine, color);
       await act(async () => input.blur());
     },
     async close() {
@@ -155,5 +162,18 @@ test("changing another host's color before the defaults arrive keeps a saved cor
     assert.deepEqual(app.savedColors(), { mesa: "#82aaff", cedar: "#123456" });
     await app.arrive({ machineColors: { mesa: "#ef5350" } });
     assert.equal(app.colors().mesa, "#82aaff");
+  } finally { await app.close(); }
+});
+
+test("a color being picked survives an update that does not change any default color", { timeout: 15_000 }, async () => {
+  const app = await mountApp();
+  try {
+    const machineColors = { mesa: "#ef5350" };
+    await app.arrive({ workspaceLabels: { alpha: "Alpha" }, machineColors });
+    const input = await app.draftColor("cedar", "#123456");
+    await app.arrive({ workspaceLabels: { alpha: "Alpha", beta: "Beta" }, machineColors: { ...machineColors } });
+    assert.equal(input.value, "#123456");
+    await act(async () => input.blur());
+    assert.deepEqual(app.savedColors(), { cedar: "#123456" });
   } finally { await app.close(); }
 });
