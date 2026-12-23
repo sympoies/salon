@@ -407,8 +407,8 @@ export async function getAuthStatus(options?: { initialStartup?: boolean }): Pro
   };
 }
 
-export async function login(token: string): Promise<boolean> {
-  const r = await postJson("/api/auth/login", { token });
+export async function login(token: string, options?: { rememberBrowser?: boolean }): Promise<boolean> {
+  const r = await postJson("/api/auth/login", { token, rememberBrowser: options?.rememberBrowser });
   return r.status === 200;
 }
 

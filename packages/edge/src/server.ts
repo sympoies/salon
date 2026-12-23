@@ -1070,15 +1070,19 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
 
     if (method === "POST" && path === "/api/auth/login") {
       if (!sameOrigin(req, res)) return;
-      const body = (await readJsonBody(req).catch(() => undefined)) as { token?: unknown } | undefined;
+      const body = (await readJsonBody(req).catch(() => undefined)) as { token?: unknown; rememberBrowser?: unknown } | undefined;
       const token = typeof body?.token === "string" ? body.token : "";
       const principal = principalForToken(token);
-      // A send-only credential is bearer-only and never receives a cookie.
-      if (!principal || isSendOnlyPrincipal(principal)) {
+      const remember = body?.rememberBrowser === true;
+      // Only a main token can enroll a device. Send-only credentials are always bearer-only.
+      if (!principal || isSendOnlyPrincipal(principal)
+        || (remember && (principal.managedCredential || devicePrincipals.has(principal)))) {
         sendJson(res, 401, { ok: false, error: { message: "invalid token" } });
         return;
       }
-      const device = devicePrincipals.get(principal);
+      const device = remember
+        ? deviceCredentials.issue(principal.id, browserDeviceName(req.headers["user-agent"]))
+        : devicePrincipals.get(principal);
       if (device) res.setHeader("set-cookie", deviceCookie(device.credential, config.secureCookie));
       else {
         const id = store.create(principal.id, principal.token);
@@ -4321,6 +4325,20 @@ function projectCreateSessionBody(value: unknown): Record<string, unknown> | nul
   }
   if (!projectAccount(raw, body)) return null;
   return body;
+}
+
+// Keep only display labels, never the raw user agent.
+function browserDeviceName(agent = ""): string {
+  const browser = /Edg(A|iOS)?\//.test(agent) ? "Edge"
+    : /Firefox\/|FxiOS\//.test(agent) ? "Firefox"
+    : /Chrome\/|CriOS\//.test(agent) ? "Chrome"
+    : /Safari\//.test(agent) ? "Safari" : "Browser";
+  const platform = /Android/.test(agent) ? "Android"
+    : /iPhone|iPad|iPod/.test(agent) ? "iOS"
+    : /Windows/.test(agent) ? "Windows"
+    : /Macintosh/.test(agent) ? "macOS"
+    : /Linux/.test(agent) ? "Linux" : undefined;
+  return platform ? `${browser} on ${platform}` : browser;
 }
 
 function sessionCookie(id: string, maxAge: number, secure: boolean): string {

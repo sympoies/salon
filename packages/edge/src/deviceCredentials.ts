@@ -183,17 +183,22 @@ export class DeviceCredentialStore {
         || (currentPrincipal !== undefined && currentPrincipal !== row.principal)
         || !/^[A-Za-z0-9_-]{43}$/.test(input.verifier) || row.challenge !== credentialHash(input.verifier)
         || row.challenge !== input.challenge || row.delivery !== input.delivery || row.origin !== input.origin) throw new PairingError();
-      const main = this.mainFor(row.principal);
-      if (!main) throw new PairingError();
-      const credential = `salon_device_${randomBytes(32).toString("base64url")}`;
-      const id = randomUUID();
       const now = this.now();
       this.#db.prepare("UPDATE device_pairings SET consumed=? WHERE id=?").run(now, row.id);
-      this.#db.prepare("INSERT INTO device_credentials VALUES (?,?,?,?,?,?,?,?,NULL)")
-        .run(id, credentialHash(credential), row.principal, generation(credential, main), row.name!, now, now, now + DEVICE_LIFETIME_MS);
+      const issued = this.issue(row.principal, row.name!, now);
       this.#db.exec("COMMIT");
-      return { id, principal: row.principal, credential, expires_at: now + DEVICE_LIFETIME_MS };
+      return issued;
     } catch (error) { this.#db.exec("ROLLBACK"); throw error; }
+  }
+  issue(principal: string, name: string, now = this.now()) {
+    const main = this.mainFor(principal);
+    if (!main) throw new PairingError();
+    const credential = `salon_device_${randomBytes(32).toString("base64url")}`;
+    const id = randomUUID();
+    const expires_at = now + DEVICE_LIFETIME_MS;
+    this.#db.prepare("INSERT INTO device_credentials VALUES (?,?,?,?,?,?,?,?,NULL)")
+      .run(id, credentialHash(credential), principal, generation(credential, main), name, now, now, expires_at);
+    return { id, principal, credential, expires_at };
   }
   authenticate(credential: string, touch = true): DeviceIdentity | undefined {
     if (!DEVICE_TOKEN.test(credential)) return undefined;

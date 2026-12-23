@@ -7,6 +7,7 @@ import { normalizeActivityStreamEvent } from "@agent-console/shared/activity";
 import type { SessionTitleState } from "@agent-console/shared/title";
 import {
   getAuthStatus,
+  login,
   createSession,
   fetchRepoRemoteUrl,
   fetchSessionBuffer,
@@ -73,6 +74,21 @@ test("host preference client projects safe account values and sends explicit rea
 afterEach(() => {
   restoreFetch();
   clearDebugEvents();
+});
+
+test("login sends the remember option only on request and keeps the token out of debug events", async () => {
+  const token = "browser-login-fixture";
+  const requests: unknown[] = [];
+  setFetchMock(async (url, init) => {
+    assert.equal(url, "/api/auth/login");
+    assert.equal(init?.method, "POST");
+    requests.push(JSON.parse(String(init?.body)));
+    return jsonResponse({ ok: true });
+  });
+  assert.equal(await login(token), true);
+  assert.equal(await login(token, { rememberBrowser: true }), true);
+  assert.deepEqual(requests, [{ token }, { token, rememberBrowser: true }]);
+  assert.equal(JSON.stringify(debugEvents()).includes(token), false);
 });
 
 async function withNativeHttp(
