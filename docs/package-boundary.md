@@ -91,8 +91,8 @@ Behavior:
 
 ### Session attention
 
-One UI extension can supply a pure `sessionAttention(sessions, ext)` policy.
-It receives the current sessions and the session list's extension data.
+One UI extension can supply a pure `sessionAttention(sessions, ext, machines)` policy.
+It receives the current sessions, the list's extension data and all enabled machine names.
 Return a `SessionAttention` object or return nothing to keep the usual counts.
 
 ```ts

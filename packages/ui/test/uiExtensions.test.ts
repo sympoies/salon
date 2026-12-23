@@ -246,6 +246,10 @@ test("one attention policy projects reasons once, isolating failures and keeping
     assert.equal(snapshot.sessions, rows);
     assert.equal(snapshot.coverage.size, 0);
   }
+  const empty = projectSessionAttention([], machines, (_rows, _ext, enabled) => ({
+    coverageByMachine: new Map(enabled.map(name => [name, "incomplete"] as const)),
+  }));
+  assert.deepEqual(empty.coverage, new Map(machines.map(name => [name, "incomplete"])));
   const failed = projectSessionAttention(rows, machines, () => { throw new Error("unavailable"); });
   assert.equal(failed.sessions, rows);
   assert.deepEqual(failed.coverage, new Map(machines.map(name => [name, "unknown"])));

@@ -10,7 +10,7 @@ export function projectSessionAttention(
   const coverage = new Map<string, SessionAttentionCoverage>();
   if (!policy) return { sessions, coverage };
   try {
-    const result = policy(sessions, ext);
+    const result = policy(sessions, ext, machines);
     for (const machine of machines) {
       const gap = result?.coverageByMachine?.get(machine);
       if (gap) coverage.set(machine, gap);

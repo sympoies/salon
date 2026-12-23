@@ -112,9 +112,11 @@ export interface SessionAttention {
 }
 
 export interface UiExtension {
-  /** Confirmed reasons and coverage gaps for the current session list. */
-  readonly sessionAttention?: (sessions: readonly Session[], ext?: Readonly<Record<string, unknown>>) => SessionAttention | null | undefined;
   readonly id: string;
+  /** Enabled machines include those without rows in the current session list. */
+  readonly sessionAttention?: (
+    sessions: readonly Session[], ext: Readonly<Record<string, unknown>> | undefined, machines: readonly string[],
+  ) => SessionAttention | null | undefined;
   /** Pure display policy for conversation rows. */
   readonly conversationRow?: (row: ConversationRow) => ConversationRowPresentation | null | undefined;
   readonly sessionBadges?: readonly SessionBadgeSlot[];
