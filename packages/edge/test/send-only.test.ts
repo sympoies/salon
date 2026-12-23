@@ -195,10 +195,12 @@ test("a send-only credential is refused on ungranted sessions and on every other
   assert.deepEqual(f.speechCalls, [], "refused requests never reach the speech provider");
   assert.notEqual(await f.upgrade("/api/sessions/fixture/granted/attach"), 101);
   assert.deepEqual(f.calls, []);
-  const login = await fetch(`${f.base}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ token: f.token }) });
-  assert.equal(login.status, 401, "a send-only credential is bearer-only");
-  assert.equal(login.headers.get("set-cookie"), null);
+  for (const rememberBrowser of [undefined, true]) {
+    const login = await fetch(`${f.base}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ token: f.token, rememberBrowser }) });
+    assert.equal(login.status, 401, "a send-only credential is bearer-only");
+    assert.equal(login.headers.get("set-cookie"), null);
+  }
 });
 
 test("a send-only credential may transcribe speech but not synthesize it", async t => {

@@ -481,6 +481,79 @@ for (const multiUser of [false, true]) test(`pairing binds explicit consent and 
   } finally { await f.close(); }
 });
 
+test("remembered browser survives restart beyond 12 hours and expires exactly at 30 days", async () => {
+  const f = await fixture(true);
+  try {
+    const token = "primary-fixture";
+    const login = await f.call("login", { token, rememberBrowser: true },
+      { origin: f.base, "user-agent": "Mozilla/5.0 (Android) Chrome/123.0 Mobile Safari/537.36" });
+    assert.equal(login.status, 200);
+    assert.deepEqual(login.body, { ok: true });
+    const cookie = cookieFrom(login.response);
+    assert.equal(cookie.includes(token), false);
+    const attributes = login.response.headers.get("set-cookie")!.split("; ").slice(1);
+    for (const attribute of ["HttpOnly", "SameSite=Strict", "Path=/", `Max-Age=${90 * 86_400}`]) {
+      assert.ok(attributes.includes(attribute), attribute);
+    }
+    const authenticated = async (cookie: string) => (await f.call("status", undefined, { cookie })).body.authenticated;
+    f.advance(12 * 60 * 60 * 1000 - 1);
+    assert.equal(await authenticated(f.cookie), true);
+    f.advance(1);
+    assert.equal(await authenticated(f.cookie), false);
+    await f.restart();
+    assert.equal(await authenticated(cookie), true, "remembered login must survive the ordinary session deadline");
+    const { devices, can_manage } = (await f.call("devices", undefined, { cookie })).body.data;
+    assert.equal(can_manage, false);
+    assert.equal(devices.length, 1);
+    assert.equal(devices[0].name, "Chrome on Android");
+    assert.equal(devices[0].principal, "primary");
+    assert.equal(devices[0].current, true);
+    assert.equal(devices[0].expires_at - devices[0].created, 30 * DAY);
+    f.advance(30 * DAY - DAY / 2 - 1);
+    assert.equal(await authenticated(cookie), true);
+    f.advance(1);
+    assert.equal(await authenticated(cookie), false);
+  } finally { await f.close(); }
+});
+
+test("remembered browsers can be revoked separately and end on logout or main token rotation", async () => {
+  const f = await fixture();
+  try {
+    const remember = async () => cookieFrom((await f.call("login", { token: "primary-fixture", rememberBrowser: true })).response);
+    const authenticated = async (cookie: string) => (await f.call("status", undefined, { cookie })).body.authenticated;
+    const first = await remember();
+    const second = await remember();
+    const third = await remember();
+    const list = await f.call("devices", undefined, { cookie: first });
+    const current = list.body.data.devices.find((device: Data) => device.current);
+    assert.equal((await f.call(`devices/${current.id}`, undefined, { cookie: f.cookie }, "DELETE")).status, 200);
+    assert.equal(await authenticated(first), false);
+    assert.equal(await authenticated(second), true);
+    const logout = await f.call("logout", {}, { cookie: second });
+    assert.equal(logout.status, 200);
+    assert.match(logout.response.headers.get("set-cookie") ?? "", /Max-Age=0/);
+    assert.equal(await authenticated(second), false, "replaying the cookie after logout fails");
+    assert.equal(await authenticated(third), true);
+    await f.restart("rotated-fixture");
+    assert.equal(await authenticated(third), false);
+  } finally { await f.close(); }
+});
+
+test("remembering a browser requires a same-origin main token login", async () => {
+  const f = await fixture(true);
+  try {
+    const request = { token: "primary-fixture", rememberBrowser: true };
+    const foreign = await f.call("login", request, { origin: "https://other.example" });
+    assert.equal(foreign.status, 403);
+    assert.equal(foreign.response.headers.has("set-cookie"), false);
+    const { token } = await f.issue();
+    const device = await f.call("login", { token, rememberBrowser: true }, { cookie: f.cookie });
+    assert.equal(device.status, 401);
+    assert.equal(device.response.headers.has("set-cookie"), false);
+    assert.equal((await f.call("devices", undefined, { cookie: f.cookie })).body.data.devices.length, 1);
+  } finally { await f.close(); }
+});
+
 test("device identity cannot escape through login, mixed credentials, pairing management or renewal", async () => {
   const f = await fixture(true);
   try {

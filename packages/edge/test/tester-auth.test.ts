@@ -142,6 +142,10 @@ test("tester cookies/native auth stay scoped across redeploy and revoke immediat
   try {
     let { base } = await listenOnLoopback(edge);
     const cookie = await loginCookie(base, token);
+    const remembered = await fetch(`${base}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ token, rememberBrowser: true }) });
+    assert.equal(remembered.status, 401);
+    assert.equal(remembered.headers.has("set-cookie"), false);
     const ownerCookie = await loginCookie(base, "owner-fixture");
     const status = async (headers: Record<string, string>) => (await (await fetch(`${base}/api/auth/status`, { headers })).json());
     assert.equal((await status({ cookie })).principal.id, "tester-resident");

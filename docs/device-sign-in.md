@@ -44,6 +44,31 @@ Reference for the edge's device pairing protocol.
 - Pairing is unavailable for managed tester principals.
 - The configured single-token principal may pair through its main token.
 
+## Remember a browser at token sign-in
+
+Call `login` from `@agent-console/ui/api` when the user chooses to remember this browser.
+
+```ts
+const signedIn = await login(token, { rememberBrowser: true });
+```
+
+The client sends `rememberBrowser: true` alongside `token` in the JSON body of `POST /api/auth/login`.
+Omit the option or set it to `false` for the usual fixed 12-hour session.
+The built-in login page keeps that default.
+
+The same-origin check still applies. Only a configured main token can enroll a browser this way.
+Send-only, managed test and device credentials cannot use the option.
+The edge returns the usual success response and sets the HttpOnly device cookie.
+The client never saves the main token.
+
+The device list shows `<browser> on <platform>`, for example `Chrome on Android`.
+The edge uses fixed labels from the user agent, falls back to `Browser` and omits an unknown platform.
+The name is for display only.
+
+The device survives edge restarts with retained state and expires after 30 days.
+Activity never extends that deadline. Signing out, revoking the device or rotating the main token ends access.
+Use a main credential to manage pairing or explicitly renew a device.
+
 ## Create, claim and confirm on both devices
 
 1. **Create.** Authenticated `POST /api/auth/pairings` creates a pending request.
@@ -285,7 +310,7 @@ Deployment:
 
 - Device authorization expires 30 days after issue.
 - Reads, activity, last-used updates and cookie refresh never change `expires_at`.
-- Main-token browser sessions keep their existing fixed 12-hour lifetime.
+- Main-token login without the remember option keeps its fixed 12-hour lifetime.
 - Browser device cookies authenticate directly against their own credential record.
   - This preserves its identity, generation, revocation and server-authoritative expiry.
   - They are not translated into ordinary 12-hour main sessions.
@@ -312,7 +337,7 @@ This lets a main session Renew a different browser device.
 
 ### Missing secrets
 
-- A browser that has cleared/expired its transport cookie must pair again.
+- A browser that loses its transport cookie must pair or sign in again.
 - Renew cannot restore a missing client secret.
 - Native local storage has the same missing-secret limitation.
 - Acceptance distinguishes retained-cookie authentication from the server's fixed authorization deadline.
