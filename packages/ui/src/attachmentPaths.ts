@@ -2,15 +2,16 @@ import { sanitizeAttachmentName } from "@agent-console/shared/conversation-image
 
 // The composer sends an uploaded file as its single-quoted host path (see
 // shellQuote.ts). The daemon stores uploads at <state>/sessions/<id>/attachments/<name>. The match
-// starts at the path itself, so an earlier unpaired apostrophe cannot take the opening quote. Its
-// size limits bound the work; they mirror the edge copy in daemonEnvelope.ts. A quote right before
-// a letter or digit is an apostrophe in the name, not the end of the path.
+// starts at the path itself, so an earlier unpaired apostrophe cannot take the opening quote. The
+// size limits bound the work and mirror the edge copy in daemonEnvelope.ts; its stricter ending is
+// not mirrored, because there a missed path is cut from the line while here text can follow the
+// closing quote directly.
 const UPLOAD_NAME = "(?:[^'/\\0]|'\\\\''){1,255}";
-const QUOTED_UPLOAD = new RegExp(`'(/(?:${UPLOAD_NAME}/){0,64}?sessions/${UPLOAD_NAME}/attachments/${UPLOAD_NAME})'(?![\\p{L}\\p{N}])`, "gu");
+const QUOTED_UPLOAD = new RegExp(`'(/(?:${UPLOAD_NAME}/){0,64}?sessions/${UPLOAD_NAME}/attachments/${UPLOAD_NAME})'`, "g");
 const UPLOAD_PATH = /^\/(?:[^/\0]+\/)*sessions\/([^/\0]+)\/attachments\/([^/\0]+)$/;
 const IMAGE_NAME = /\.(?:png|jpe?g|gif|webp|bmp|avif|heic)$/i;
 // Inline code spans keep their text exactly.
-const INLINE_CODE_OR_QUOTED = new RegExp(`(\`[^\`\\n]*\`)|${QUOTED_UPLOAD.source}`, "gu");
+const INLINE_CODE_OR_QUOTED = new RegExp(`(\`[^\`\\n]*\`)|${QUOTED_UPLOAD.source}`, "g");
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 const INDENTED = /^(?: {4}|\t)/;
 

@@ -30,6 +30,25 @@ test("an upload placed right after a letter or a digit is found", () => {
   assert.deepEqual(uploadedFilePaths(`page2'${OWN}/name.pdf'`, "s1"), [`${OWN}/name.pdf`]);
 });
 
+// Text can continue right after the closing quote. CJK writing systems join words without spaces,
+// so a directly following letter must not hide the path; these shapes were found before the fix.
+test("an upload directly followed by Chinese text is still found", () => {
+  const text = `'${OWN}/name.pdf'請看`;
+  const file = { path: `${OWN}/name.pdf`, label: "[File name.pdf]" };
+  const linked = linkUploadedFiles(text, "s1");
+  assert.deepEqual(linked.files, [file]);
+  assert.equal(linked.text, `[file](#salon-attachment-0)請看`);
+  assert.equal(extractUploadedFiles(text, "s1").text, `請看`);
+  assert.equal(shortenUploadedFiles(text), `[File name.pdf]請看`);
+  assert.deepEqual(uploadedFilePaths(text, "s1"), [`${OWN}/name.pdf`]);
+});
+
+test("an upload directly followed by an ASCII letter is still found", () => {
+  const linked = linkUploadedFiles(`'${OWN}/name.pdf'please`, "s1");
+  assert.deepEqual(linked.files, [{ path: `${OWN}/name.pdf`, label: "[File name.pdf]" }]);
+  assert.equal(linked.text, `[file](#salon-attachment-0)please`);
+});
+
 test("extractUploadedFiles removes an owned upload that follows an earlier unpaired apostrophe", () => {
   const result = extractUploadedFiles(`Summarise the '90s report '${OWN}/name.pdf'`, "s1");
   assert.equal(result.text, `Summarise the '90s report `);
