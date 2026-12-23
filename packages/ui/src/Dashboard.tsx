@@ -576,6 +576,10 @@ const DEFAULT_OPERATOR_CAPABILITIES = {
   usage: true,
 } as const;
 
+function attentionMachineNames(permitted: readonly string[], metadata: ReadonlyMap<string, SessionsResponse["machines"][number]>) {
+  return permitted.filter(name => metadata.get(name)?.active !== false);
+}
+
 export function Dashboard({
   active,
   machines,
@@ -642,7 +646,6 @@ export function Dashboard({
     setHeaderCounts({ observations: new Map(), includedMachines: new Set(), offlineMachines: [], available: false });
   }, []);
   const [sessionsLoaded, setSessionsLoaded] = useState(false);
-  const [allHostsDisabled, setAllHostsDisabled] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { notice: statusNotice, dismiss: dismissStatusNotice } = useStatusNotice(error, undefined, { loaded: sessionsLoaded, machines });
   const [showCreate, setShowCreate] = useState(false);
@@ -682,7 +685,10 @@ export function Dashboard({
   const enabledMachines = permittedMachines;
   const permittedMachinesRef = useRef(permittedMachines);
   permittedMachinesRef.current = permittedMachines;
-  const machineMetadataRef = useRef(new Map<string, SessionsResponse["machines"][number]>());
+  const [machineMetadata, setMachineMetadata] = useState(() => new Map<string, SessionsResponse["machines"][number]>());
+  const machineMetadataRef = useRef(machineMetadata);
+  const attentionMachines = useMemo(() => attentionMachineNames(enabledMachines, machineMetadata), [enabledMachines, machineMetadata]);
+  const allHostsDisabled = enabledMachines.length > 0 && attentionMachines.length === 0;
   const attentionAlertTrackerRef = useRef<AttentionAlertTracker | null>(null);
   const alertChimeRef = useRef<(() => void) | null>(null);
   const attentionAlertsRef = useRef(attentionAlerts);
@@ -914,8 +920,8 @@ export function Dashboard({
       const retained = new Map([...machineMetadataRef.current].filter(([name]) => permitted.has(name)));
       for (const machine of res.machines) if (permitted.has(machine.name)) retained.set(machine.name, machine);
       machineMetadataRef.current = retained;
+      setMachineMetadata(retained);
       const machines = [...retained.values()];
-      setAllHostsDisabled(permitted.size > 0 && [...permitted].every(name => retained.get(name)?.active === false));
       // A host whose poll failed keeps its last known history capability; a
       // retired host (active: false) loses it. Dropping it on every failure
       // would swap the phone Conversation for the terminal until the next poll,
@@ -1039,8 +1045,8 @@ export function Dashboard({
   }, [repairMessage]);
 
   const { sessions: displaySessions, coverage: attentionCoverage } = useMemo(
-    () => projectSessionAttention(sessions, enabledMachines, sessionAttention, sessionExtensions),
-    [sessions, enabledMachines, sessionAttention, sessionExtensions],
+    () => projectSessionAttention(sessions, attentionMachines, sessionAttention, sessionExtensions),
+    [sessions, attentionMachines, sessionAttention, sessionExtensions],
   );
   const visible = useMemo(() => {
     const filtered = focusedKey === null || machineFilter === ALL ? displaySessions : displaySessions.filter((s) => s.machine === machineFilter);
@@ -2149,7 +2155,8 @@ export function Dashboard({
 
       const filters = sessionFiltersRef.current;
       const selectedMachine = machineFilterRef.current;
-      const snapshot = projectSessionAttention(res.sessions, enabledMachinesRef.current, sessionAttention, res.ext);
+      const names = attentionMachineNames(enabledMachinesRef.current, machineMetadataRef.current);
+      const snapshot = projectSessionAttention(res.sessions, names, sessionAttention, res.ext);
       const repairRecords = filterRecords(
         snapshot.sessions.map(session => ({ ...session, session_id: session.id,
           created_at: session.created_at ?? "", provider: session.agent })),
