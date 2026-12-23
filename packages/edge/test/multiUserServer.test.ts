@@ -9,7 +9,7 @@ import { ActivitySseDecoder } from "@agent-console/shared/activity";
 import { AccessStore } from "../src/accessStore.ts";
 import { createEdgeServer } from "../src/server.ts";
 import type { PrincipalPermission } from "../src/config.ts";
-import { closeServers, listenOnLoopback, makeEdgeConfig } from "./support.ts";
+import { clearedSession, closeServers, listenOnLoopback, makeEdgeConfig } from "./support.ts";
 
 const tempRoot = mkdtempSync(join(tmpdir(), "agent-console-multi-user-"));
 const statePath = join(tempRoot, "access.sqlite");
@@ -484,6 +484,78 @@ async function checkClearContinuity(secondResume: boolean, liveProvider = "claud
     daemonSessions.splice(daemonSessions.indexOf(session), 1);
   }
 }
+
+async function withClearedSession(id: string, run: (f: {
+  clear: (clears: number, restartedAs?: string) => string;
+  session: Record<string, unknown>;
+  listed: (token: string) => Promise<boolean>;
+  grant: () => ReturnType<AccessStore["sessionGrant"]>;
+}) => Promise<void>) {
+  const session: Record<string, unknown> = { id, agent: "claude", status: "running" };
+  const clear = (clears: number, restartedAs?: string) => {
+    const next = clearedSession({ provider: "claude", incarnation: "cleared-inc", first: `${id}-conversation`, clears, ...(restartedAs ? { restartedAs } : {}) });
+    Object.assign(session, next, { runtime_started_at: restartedAs ? "2026-09-22T00:00:00Z" : "2026-09-21T00:00:00Z" });
+    return next.provider_resume.session_id;
+  };
+  const access = new AccessStore(statePath);
+  access.claimSession({
+    principalId: "owner", machine: "hub", sessionId: id, incarnation: "cleared-inc",
+    provider: "claude", providerSessionId: clear(0), runtimeStartedAt: "2026-09-21T00:00:00Z",
+  });
+  access.close();
+  daemonSessions.push(session);
+  try {
+    await run({
+      clear, session,
+      listed: async token => {
+        const body = await (await api("/api/sessions?machines=hub", token)).json() as any;
+        return body.data.sessions.some((entry: any) => entry.id === id);
+      },
+      grant: () => {
+        const reader = new AccessStore(statePath);
+        try { return reader.sessionGrant("hub", id); } finally { reader.close(); }
+      },
+    });
+  } finally {
+    daemonSessions.splice(daemonSessions.indexOf(session), 1);
+  }
+}
+
+test("a session listed between more than 16 clears stays visible after the restart", async t => {
+  await withClearedSession("often-cleared", async ({ clear, listed, grant }) => {
+    const advance = t.mock.method(AccessStore.prototype, "advanceSessionContinuity");
+    const before = grant()!;
+    const middle = clear(10);
+    // Another principal's list neither shows the session nor advances its grant.
+    assert.equal(await listed("viewer-token"), false);
+    assert.deepEqual(grant(), before);
+    assert.equal(await listed("owner-token"), true);
+    assert.deepEqual(grant(), { ...before, providerSessionId: middle });
+    // The grant names the live conversation now, so the next refresh does not advance it again.
+    assert.equal(await listed("owner-token"), true);
+    assert.equal(advance.mock.callCount(), 1);
+
+    const live = clear(20, "often-restarted-inc");
+    assert.equal(await listed("owner-token"), true);
+    const after = grant()!;
+    assert.equal(after.principalId, "owner");
+    assert.equal(after.incarnation, "often-restarted-inc");
+    assert.equal(after.providerSessionId, live);
+  });
+});
+
+test("an unproven clear on the same incarnation stays listed without advancing the grant", async () => {
+  await withClearedSession("unproven-clear", async ({ clear, session, listed, grant }) => {
+    const before = grant();
+    clear(17);
+    assert.equal(await listed("owner-token"), true);
+    assert.deepEqual(grant(), before);
+    clear(1);
+    delete session.provider_continuity;
+    assert.equal(await listed("owner-token"), true);
+    assert.deepEqual(grant(), before);
+  });
+});
 
 test("a switched runtime without continuity from the granted conversation stays hidden", async () => {
   const resumed = (from: string) => ({ kind: "resume", from_incarnation: "unproven-old", to_incarnation: "unproven-new",

@@ -166,6 +166,10 @@ An authenticated running-session snapshot may include `provider_continuity`:
 - Mailbox routes, peer discovery and the relay board read (`GET /api/coordination/board/v1`)
   check the caller's own machine snapshot.
 - The owner's session list checks the listed snapshot.
+- A clear that keeps the incarnation advances the granted conversation at the next of these reads.
+  If the chain does not prove that change, the grant stays as it is and the session stays usable.
+- The chain keeps only its newest 16 links. If enough clears happen without such a read, it no longer
+  holds the granted conversation, and the next restart is refused until a maintainer repairs the grant.
 - If a clear changes the conversation and a resume updates only the granted incarnation,
   refresh the owner's session list after the next resume. The read repairs the grant automatically
   while the chain still contains both values in order.
