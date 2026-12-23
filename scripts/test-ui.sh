@@ -74,7 +74,9 @@ trap cleanup_run_root EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-export NODE_OPTIONS="${NODE_OPTIONS:-} --conditions=source"
+# Node derives its default heap limit from the memory it can see, so a tight
+# memory scope lowers it. Set it here; packages/ui's test script uses the same value.
+export NODE_OPTIONS="${NODE_OPTIONS:-} --conditions=source --max-old-space-size=4096"
 # Keep the assertion safety guard ahead of either test partition.
 node --test test/domAssertSafety.test.ts
 files=()
