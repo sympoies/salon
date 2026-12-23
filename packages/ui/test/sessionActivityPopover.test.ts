@@ -219,6 +219,74 @@ test("Activity identities retain the exact selectable value after clipboard reje
   assert.ok(mounted.container.querySelector('[role="dialog"]'));
 });
 
+const parentRef = { machine: "maple", session_id: "parent-1", session_created_at: "2026-07-10T10:00:00Z" };
+const openerRef = { machine: "summit", session_id: "opener-1", session_created_at: "2026-07-10T09:00:00Z" };
+
+/** Opens the panel on a child session while the session-info endpoint gives `answer`. */
+async function openLineagePanel(answer: () => Promise<Response>, input: Partial<SessionActivityPopoverProps> = {}) {
+  const requests: string[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (request: unknown) => { requests.push(String(request)); return answer(); }) as typeof fetch;
+  cleanupStack.push(async () => { globalThis.fetch = realFetch; });
+  const mounted = await renderPopover({ session: makeSession({ id: "child-1", created_at: "2026-07-10T11:00:00Z" }), ...input });
+  assert.deepEqual(requests, [], "a closed panel requests nothing");
+  await act(async () => {
+    mounted.container.querySelector<HTMLButtonElement>(".session-activity-trigger")!
+      .dispatchEvent(new mounted.window.MouseEvent("click", { bubbles: true }));
+    await new Promise(resolve => setTimeout(resolve, 0));
+  });
+  const identifiers = mounted.container.querySelector(".session-activity-group")!;
+  const rows = [...identifiers.querySelectorAll(".session-activity-row")].map(row => [
+    row.querySelector(".session-activity-label")?.textContent, row.querySelector(".session-activity-value")?.textContent,
+  ]);
+  return { mounted, requests, rows };
+}
+const infoReply = (data: object) => async () => new Response(JSON.stringify({ ok: true, data }), { status: 200 });
+const todaysRows = [["Agent-session ID", "child-1"], ["Provider session ID (Codex)", "Unavailable"]];
+
+test("the panel links the parent of exactly this session creation and explains a derived badge", async () => {
+  const opened: unknown[] = [];
+  const { mounted, requests, rows } = await openLineagePanel(infoReply({ parent: parentRef, badge_source: { kind: "parent", depth: 2 } }),
+    { sessionOpener: ref => () => opened.push(ref) });
+  assert.deepEqual(requests, ["/api/sessions/summit/child-1/info?created_at=2026-07-10T11%3A00%3A00Z"]);
+  assert.deepEqual(rows, [...todaysRows, ["Parent", "parent-1"], ["Badge source", "Derived from parent (depth 2)"]]);
+  const link = mounted.container.querySelector<HTMLButtonElement>('button[aria-label="Open parent session parent-1"]');
+  assert.ok(link);
+  await act(async () => link.dispatchEvent(new mounted.window.MouseEvent("click", { bubbles: true })));
+  assert.deepEqual(opened, [parentRef]);
+  assertNoElement(mounted.container, ".session-activity-popover", "following the link closes the panel");
+});
+
+test("the panel links a separate opener and names an explicit role", async () => {
+  const opened: unknown[] = [];
+  const { mounted, rows } = await openLineagePanel(
+    infoReply({ parent: parentRef, opener: openerRef, badge_source: { kind: "role", role: "ops" } }),
+    { sessionOpener: ref => () => opened.push(ref) });
+  assert.deepEqual(rows, [...todaysRows, ["Parent", "parent-1"], ["Opener", "opener-1"], ["Badge source", "Explicit role (ops)"]]);
+  await act(async () => mounted.container.querySelector<HTMLButtonElement>('button[aria-label="Open opener session opener-1"]')!
+    .dispatchEvent(new mounted.window.MouseEvent("click", { bubbles: true })));
+  assert.deepEqual(opened, [openerRef]);
+});
+
+test("a parent the console cannot open is named without a dead link", async () => {
+  const { mounted, rows } = await openLineagePanel(infoReply({ parent: parentRef, badge_source: null }), { sessionOpener: () => undefined });
+  assert.deepEqual(rows, [...todaysRows, ["Parent", "parent-1"]]);
+  assertNoElement(mounted.container, 'button[aria-label^="Open parent session"]');
+});
+
+for (const [name, answer] of [
+  ["no parent, opener or badge", infoReply({ parent: null, badge_source: null })],
+  ["a hidden parent behind a derived badge", infoReply({ parent: null, badge_source: { kind: "parent", depth: 1 } })],
+  ["a refused request", async () => new Response(JSON.stringify({ ok: false, error: { message: "session not found" } }), { status: 404 })],
+  ["an unreachable server", async () => { throw new TypeError("fixture offline"); }],
+] as const) {
+  test(`the panel keeps today's rows for ${name}`, async () => {
+    const { requests, rows } = await openLineagePanel(answer);
+    assert.equal(requests.length, 1);
+    assert.deepEqual(rows, todaysRows);
+  });
+}
+
 for (const machineReachable of [true, false]) {
   test(`missing timing keeps a placeholder beside the activity icon (reachable=${machineReachable})`, async () => {
     const mounted = await renderPopover({

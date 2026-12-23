@@ -4,7 +4,7 @@ import { useAutoHideScrollbar } from "./autoHideScrollbar.ts";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { AgentBadge } from "./AgentBadge.tsx";
 import { DASHBOARD_ATTENTION_REASON } from "./types.ts";
-import { SessionActivityPopover } from "./SessionActivityPopover.tsx";
+import { SessionActivityPopover, type SessionOpener } from "./SessionActivityPopover.tsx";
 import { SessionBadges, type SessionBadgeNavigation } from "./extensions.tsx";
 import type { CardPreview } from "./cardPreview.ts";
 import { sessionCardPreview } from "./sessionPromptPreview.ts";
@@ -63,6 +63,7 @@ export interface MobileSessionListProps {
   readonly onAccount: (session: Session, account: string) => Promise<void>;
   /** Follow this session's lineage marker. */
   readonly onLineageMarker?: (session: Session, navigation?: SessionBadgeNavigation) => void;
+  readonly sessionOpener?: SessionOpener;
 }
 
 // Mobile overview: one scannable status card per session instead of a grid of
@@ -98,6 +99,7 @@ export function MobileSessionList({
   onAccount,
   onClaim,
   onLineageMarker,
+  sessionOpener,
 }: MobileSessionListProps) {
   const [openMenuKey, setOpenMenuKey] = useState<string | null>(null);
   const nowMs = useSharedClock(clockActive);
@@ -195,6 +197,7 @@ export function MobileSessionList({
                       clockActive={clockActive}
                       nowMs={nowMs}
                       activityDeliveryState={activityDeliveryState}
+                      sessionOpener={sessionOpener}
                     />
                   </span>
                 </div>

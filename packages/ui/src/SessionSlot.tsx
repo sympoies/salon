@@ -41,7 +41,7 @@ import type { SessionListDisplay } from "./sessionListDisplay.ts";
 import type { MachineColorMap } from "./machineColors.ts";
 import { RepoBadge } from "./RepoBadge.tsx";
 import { DASHBOARD_ATTENTION_REASON } from "./types.ts";
-import { SessionActivityPopover } from "./SessionActivityPopover.tsx";
+import { SessionActivityPopover, type SessionOpener } from "./SessionActivityPopover.tsx";
 import { SessionActions, SessionBadges, useUiExtensions, type SessionBadgeNavigation } from "./extensions.tsx";
 import { groupNavigableSessionKeys } from "./sessionNavigator.ts";
 import type { ActivityDeliveryState } from "./activityStream.ts";
@@ -408,6 +408,7 @@ interface SessionSlotActions {
   readonly onConversationBusyChange?: (busy: boolean) => void;
   /** Follow this session's lineage marker. */
   readonly onLineageMarker?: (session: Session, navigation?: SessionBadgeNavigation) => void;
+  readonly sessionOpener?: SessionOpener;
 }
 
 interface SessionSlotTerminal {
@@ -522,6 +523,7 @@ export function SessionSlot({
     onTerminal,
     onConversationBusyChange,
     onLineageMarker,
+    sessionOpener,
   } = actions;
   const {
     terminalLayoutKey,
@@ -765,6 +767,7 @@ export function SessionSlot({
       nowMs={now}
       activityDeliveryState={activityDeliveryState}
       onOpenChange={setActivityOpen}
+      sessionOpener={sessionOpener}
     />
   ) : null;
   const closeButton = s && !readOnly ? (

@@ -26,6 +26,11 @@ test("Activity details support genuine text selection and exact keyboard ID copy
         if (window.copies.length === 1) await new Promise(resolve => setTimeout(resolve, 500));
       }
     }});
+    window.lineage = ["parent", "opener"].map(kind => ({machine:"fixture",session_id:kind + "-" + "c".repeat(140),session_created_at:"2026-07-01T00:00:00Z"}));
+    window.fetch = async url => String(url).includes("/info?created_at=")
+      ? new Response(JSON.stringify({ok:true,data:{parent:window.lineage[0],opener:window.lineage[1],badge_source:{kind:"parent",depth:1}}}))
+      : new Response("{}",{status:404});
+    window.openedSessions = [];
     const root = createRoot(document.querySelector("#root"));
     window.unmountFixture = () => root.unmount();
     const mobile = innerWidth <= 900;
@@ -36,6 +41,7 @@ test("Activity details support genuine text selection and exact keyboard ID copy
       handleSlotDragStart(){window.sessionActions.push("drag");},
       onKill(){window.sessionActions.push("kill");},
       onFocusSession(){window.sessionActions.push("focus");}});
+    props.actions.sessionOpener = ref => () => window.openedSessions.push(ref.session_id);
     root.render(React.createElement("ul", {className:"session-workspace " + (mobile ? "mobile" : "desktop"),style:{margin:20,width:280}},
       React.createElement(SessionSlot,props)));
   `;
@@ -147,11 +153,25 @@ test("Activity details support genuine text selection and exact keyboard ID copy
         assert.ok(layout.panelOverflow<=1,`${width}px full IDs do not overflow the panel`);
         assert.equal(layout.buttons.length,2);
         for(const button of layout.buttons){assert.ok(button.overflow<=1,"ID wraps without horizontal clipping");assert.ok(button.height>button.lineHeight,"long ID is readable over multiple lines");}
+        const link = `${panel}?.querySelector(".session-activity-session-link")`;
+        await waitFor(`${link} != null`);
+        for (const kind of ["parent","opener"]) {
+          await key("Tab","Tab",9);
+          assert.match(await evaluate("document.activeElement.getAttribute('aria-label')"),new RegExp(`^Open ${kind} session ${kind}-c+$`),`${width}px keyboard reaches the ${kind} link`);
+          const fit = await evaluate(`(()=>{const b=document.activeElement,p=${panel},r=b.getBoundingClientRect(),q=p.getBoundingClientRect();return {overflow:b.scrollWidth-b.clientWidth,panelOverflow:p.scrollWidth-p.clientWidth,inPanel:r.left>=q.left&&r.right<=q.right,inViewport:q.left>=0&&q.right<=innerWidth};})()`);
+          assert.ok(fit.overflow<=1&&fit.panelOverflow<=1&&fit.inPanel&&fit.inViewport,`${width}px the ${kind} link wraps inside the panel`);
+        }
         await key("Escape","Escape",27);
         await waitFor(`${panel} === null`);
         assert.equal(await evaluate(`document.activeElement === ${trigger}`),true,"Escape restores Activity trigger focus");
         assert.equal(await evaluate('document.querySelector(".slot-head").draggable'),width>900,"closing Activity restores native header drag");
         assert.deepEqual(await evaluate("window.sessionActions"),[],"selection and clipboard never initiate another session action");
+        await key("Enter","Enter",13);
+        await waitFor(`${link} != null && document.activeElement === ${panel}`);
+        for (let stop = 0; stop < 3; stop += 1) await key("Tab","Tab",9);
+        await key("Enter","Enter",13);
+        await waitFor(`${panel} === null`);
+        assert.deepEqual(await evaluate("window.openedSessions"),await evaluate("[window.lineage[0].session_id]"),`${width}px Enter opens the parent session`);
         await evaluate("window.unmountFixture()");
         }
       }

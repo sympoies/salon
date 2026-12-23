@@ -4828,7 +4828,8 @@ button.session-activity-trigger:hover,
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.session-activity-id-copy {
+.session-activity-id-copy,
+.session-activity-session-link {
   display: block;
   width: 100%;
   max-width: 100%;
@@ -4845,10 +4846,15 @@ button.session-activity-trigger:hover,
   user-select: text;
   cursor: copy;
 }
-.session-activity-id-copy:hover {
+.session-activity-session-link {
+  cursor: pointer;
+}
+.session-activity-id-copy:hover,
+.session-activity-session-link:hover {
   text-decoration: underline;
 }
-.session-activity-id-copy:focus-visible {
+.session-activity-id-copy:focus-visible,
+.session-activity-session-link:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
