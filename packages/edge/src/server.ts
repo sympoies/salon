@@ -4093,29 +4093,34 @@ function visibleSessions(
     const claimant = grant.principalId === principalId ? principalId
       : viewerAccess?.(machine, id) ? grant.principalId : undefined;
     if (claimant === undefined) return false;
-    if (grant.incarnation !== incarnation) {
+    // A conversation change the console did not see (such as a clear)
+    // leaves the grant's provider id behind; the daemon's continuity chain
+    // from the granted incarnation and conversation proves the successor.
+    const continuity = listedProviderContinuity(session);
+    const continued = session.status === "running" && continuity !== undefined && grant.provider && grant.providerSessionId
+      ? continuityConversation({ ...session, provider_continuity: continuity }, grant.provider,
+        grant.incarnation, grant.providerSessionId)
+      : null;
+    const advanceContinuity = () => continued !== null && store.advanceSessionContinuity(
+      claimant, machine, id, grant.incarnation, grant.providerSessionId!, incarnation, continued,
+    );
+    if (grant.incarnation === incarnation) {
+      // A clear keeps the incarnation. Follow each proven one so the grant stays
+      // inside the daemon's 16-link window; an unproven one still stays listed.
+      advanceContinuity();
+    } else {
       if (
         session.status !== "running"
         || typeof resume?.provider !== "string"
         || typeof resume.session_id !== "string"
       ) return false;
-      // A conversation change the console did not see (such as a clear)
-      // leaves the grant's provider id behind; the daemon's continuity chain
-      // from the granted incarnation and conversation proves the successor.
-      const continuity = listedProviderContinuity(session);
-      const continued = continuity !== undefined && grant.provider && grant.providerSessionId
-        ? continuityConversation({ ...session, provider_continuity: continuity }, grant.provider,
-          grant.incarnation, grant.providerSessionId)
-        : null;
       if (
         !store.repairSessionIncarnation(
           claimant, machine, id, grant.incarnation, incarnation, resume.provider, resume.session_id,
           false, false, typeof session.runtime_started_at === "string" ? session.runtime_started_at : undefined,
         )
         && !store.ownsSession(claimant, machine, id, incarnation)
-        && !(continued && store.advanceSessionContinuity(
-          claimant, machine, id, grant.incarnation, grant.providerSessionId!, incarnation, continued,
-        ))
+        && !advanceContinuity()
       ) return false;
     }
     visible.add(index);

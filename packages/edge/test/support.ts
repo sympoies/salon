@@ -36,6 +36,28 @@ export async function listenOnLoopback(server: NetServer): Promise<{ base: strin
   return { base: `http://127.0.0.1:${port}`, port };
 }
 
+// A session cleared `clears` times on one incarnation, then optionally restarted.
+// Like the daemon, it keeps only the newest 16 links. Conversation 0 is `first`.
+export function clearedSession({ provider, incarnation, first, clears, restartedAs }: {
+  provider: string; incarnation: string; first: string; clears: number; restartedAs?: string;
+}) {
+  const conversation = (index: number) => index === 0 ? first : `${first}-cleared-${index}`;
+  const last = conversation(clears);
+  const links = Array.from({ length: clears }, (_, index) => ({
+    kind: "clear", from_incarnation: incarnation, to_incarnation: incarnation,
+    from_conversation: conversation(index), to_conversation: conversation(index + 1), at_epoch: index + 1,
+  }));
+  if (restartedAs) links.push({
+    kind: "restart", from_incarnation: incarnation, to_incarnation: restartedAs,
+    from_conversation: last, to_conversation: last, at_epoch: clears + 1,
+  });
+  return {
+    session_incarnation: restartedAs ?? incarnation,
+    provider_resume: { provider, session_id: last },
+    provider_continuity: { schema_version: "agent-session.provider-continuity.v1", provider, links: links.slice(-16) },
+  };
+}
+
 export function cookieFrom(res: Response): string {
   const setCookie = res.headers.get("set-cookie") ?? "";
   const cookie = setCookie.split(";")[0] ?? "";

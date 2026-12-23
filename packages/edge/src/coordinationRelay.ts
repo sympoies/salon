@@ -313,20 +313,25 @@ export function continuityConversation(session: Record<string, unknown>, provide
 function grant(store: AccessStore, target: Identity, state?: Snapshot): string {
   const grant = store.sessionGrant(target.machine, target.session_id);
   if (!grant) return fail(403, "ownership-unknown", `session ownership is unknown; ${OWNERSHIP_RECOVERY}`);
-  if (grant.incarnation !== target.session_incarnation) {
-    const session = state?.sessions.find(s => s.id === target.session_id);
-    const resume = object(session?.provider_resume);
-    // Only the configured machine's live snapshot can prove a native resume.
-    // Advance the existing owner's exact grant; never claim or rebind identity.
-    const live = session && session.status === "running" && session.session_incarnation === target.session_incarnation;
+  const session = state?.sessions.find(s => s.id === target.session_id);
+  const resume = object(session?.provider_resume);
+  // Only the configured machine's live snapshot can prove a native resume.
+  // Advance the existing owner's exact grant; never claim or rebind identity.
+  const live = session && session.status === "running" && session.session_incarnation === target.session_incarnation;
+  const nextConversation = live && grant.provider && grant.providerSessionId
+    ? continuityConversation(session, grant.provider, grant.incarnation, grant.providerSessionId) : null;
+  const advanceContinuity = () => nextConversation !== null && store.advanceSessionContinuity(grant.principalId, target.machine, target.session_id,
+    grant.incarnation, grant.providerSessionId!, target.session_incarnation, nextConversation);
+  if (grant.incarnation === target.session_incarnation) {
+    // A clear keeps the incarnation. Follow each proven one so the grant stays
+    // inside the daemon's 16-link window; an unproven one is not a refusal.
+    advanceContinuity();
+  } else {
     const nativeResume = live && grant.provider && grant.providerSessionId
       && resume?.provider === grant.provider && resume.session_id === grant.providerSessionId;
-    const nextConversation = live && grant.provider && grant.providerSessionId
-      ? continuityConversation(session, grant.provider, grant.incarnation, grant.providerSessionId) : null;
     const advanced = nativeResume
       ? store.advanceSessionIncarnation(grant.principalId, target.machine, target.session_id, grant.incarnation, target.session_incarnation)
-      : nextConversation && store.advanceSessionContinuity(grant.principalId, target.machine, target.session_id,
-        grant.incarnation, grant.providerSessionId!, target.session_incarnation, nextConversation);
+      : advanceContinuity();
     if (!advanced) {
       return fail(409, "session-incarnation-conflict", `session continuity is unproven; ${CONTINUITY_RECOVERY}`);
     }

@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { AccessStore } from "../src/accessStore.ts";
 import { claimSessionOwner } from "../scripts/import-owner.ts";
 import { createEdgeServer } from "../src/server.ts";
-import { listenOnLoopback, makeEdgeConfig } from "./support.ts";
+import { clearedSession, listenOnLoopback, makeEdgeConfig } from "./support.ts";
 
 const SERVICE_ORIGIN = { machine: "summit", service_id: "monitor.service", service_generation: "generation-1" };
 const SERVICE_QUERY = { source_service_id: SERVICE_ORIGIN.service_id, source_service_generation: SERVICE_ORIGIN.service_generation };
@@ -340,6 +340,72 @@ for (const reason of ["missing", "provider", "live-provider", "start", "broken",
       assert.equal(body.peers.some(peer => peer.session_id === "destination"), false);
       assert.deepEqual(body.excluded, reason === "stopped" ? [] : [{ machine: "cedar", session_id: "destination", reason: "ownership-binding-stale" }]);
       assert.equal((await send(f.base, f.envelope)).status, 409);
+      assert.deepEqual(readGrant(f.db, "cedar", "destination"), before);
+    } finally { await f.cleanup(); }
+  });
+}
+
+function clearDestination(f: Awaited<ReturnType<typeof fixture>>, clears: number, restartedAs?: string) {
+  const session = clearedSession({ provider: "codex", incarnation: "dest-inc", first: "destination-provider", clears, ...(restartedAs ? { restartedAs } : {}) });
+  f.state.destinationIncarnation = session.session_incarnation;
+  f.state.destinationResume = session.provider_resume;
+  f.state.destinationContinuity = session.provider_continuity;
+  f.envelope.to.session_incarnation = session.session_incarnation;
+  return session.provider_resume.session_id;
+}
+
+test("a grant observed between more than 16 clears survives the restart", async t => {
+  const f = await fixture();
+  const advance = t.mock.method(AccessStore.prototype, "advanceSessionContinuity");
+  try {
+    const before = readGrant(f.db, "cedar", "destination")!;
+    const middle = clearDestination(f, 10);
+    assert.equal((await discover(f)).status, 200);
+    assert.deepEqual(readGrant(f.db, "cedar", "destination"), { ...before, providerSessionId: middle });
+    // The grant names the live conversation now, so later reads leave the store alone.
+    assert.equal((await discover(f)).status, 200);
+    assert.equal((await send(f.base, f.envelope)).status, 200);
+    assert.equal(advance.mock.callCount(), 1);
+
+    const live = clearDestination(f, 20, "restarted-inc");
+    const body = await (await discover(f)).json() as { peers: Array<{ session_id: string }>; excluded: unknown[] };
+    assert.ok(body.peers.some(peer => peer.session_id === "destination"));
+    assert.deepEqual(body.excluded, []);
+    f.envelope.message_id = "0d9c1c52-6a0e-4a55-9f0b-3c1f5d1f7c11";
+    assert.equal((await send(f.base, f.envelope)).status, 200);
+    assert.deepEqual(readGrant(f.db, "cedar", "destination"), { ...before, incarnation: "restarted-inc", providerSessionId: live });
+  } finally { await f.cleanup(); }
+});
+
+test("more than 16 unobserved clears before a restart stay refused with the repair command", async () => {
+  const f = await fixture();
+  try {
+    const before = readGrant(f.db, "cedar", "destination");
+    clearDestination(f, 17, "restarted-inc");
+    const result = await send(f.base, f.envelope);
+    assert.equal(result.status, 409);
+    const error = result.body.error as { code: string; message: string };
+    assert.equal(error.code, "session-incarnation-conflict");
+    assert.match(error.message, /import-owner --repair-session/);
+    assert.equal(f.state.writes, 0);
+    assert.deepEqual(readGrant(f.db, "cedar", "destination"), before);
+  } finally { await f.cleanup(); }
+});
+
+for (const reason of ["missing", "start", "end", "provider"] as const) {
+  test(`a clear with ${reason} evidence keeps the grant and the session usable`, async () => {
+    const f = await fixture();
+    try {
+      const before = readGrant(f.db, "cedar", "destination");
+      clearDestination(f, 1);
+      const continuity = f.state.destinationContinuity as ReturnType<typeof clearedSession>["provider_continuity"];
+      if (reason === "missing") f.state.destinationContinuity = undefined;
+      if (reason === "start") continuity.links[0]!.from_conversation = "other-conversation";
+      if (reason === "end") continuity.links[0]!.to_conversation = "other-conversation";
+      if (reason === "provider") continuity.provider = "claude";
+      const body = await (await discover(f)).json() as { peers: Array<{ session_id: string }> };
+      assert.ok(body.peers.some(peer => peer.session_id === "destination"));
+      assert.equal((await send(f.base, f.envelope)).status, 200);
       assert.deepEqual(readGrant(f.db, "cedar", "destination"), before);
     } finally { await f.cleanup(); }
   });
