@@ -81,7 +81,7 @@ export function filterRecords<T extends FilterRecord>(records: readonly T[], fil
       && !filters.excludedWorkspaces?.includes(row.workspace ?? null)
       && (allRolesSelected || filters.roles!.includes(recordRole(row, roleOf)))
       && (filters.harnesses === null || filters.harnesses.includes(row.provider))
-      && (!filters.repo || (row.repo_name?.trim() || row.cwd?.replace(/\/+$/, "").split("/").at(-1)) === filters.repo)
+      && (!filters.repo || (row.repo_name?.trim() || row.cwd?.split("/").filter(Boolean).at(-1)) === filters.repo)
       && (filters.statusGroup === null || classifySessionStatus(sessionStatusEvidence(row)) === filters.statusGroup);
   });
 }

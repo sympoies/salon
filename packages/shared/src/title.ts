@@ -6,7 +6,7 @@ const TITLE_ACTION_SEPARATORS = [TITLE_SEPARATOR, " — ", " – "] as const;
 const MIN_SUFFIX_CHARS = 32;
 const MAX_TITLE_REFERENCES = 2;
 const TITLE_REFERENCE_PATTERN = /^(?:[a-z][a-z0-9._-]{1,63} )?#[1-9]\d{0,9}$/;
-const SKILL_INVOCATION_PATTERN = /^[$/]([a-z][a-z0-9:_-]*)(?:\s+(.+))?$/;
+const SKILL_INVOCATION_PATTERN = /^[$/]([a-z][a-z0-9:_-]*)(?:\s+(\S.*))?$/;
 
 const GENERIC_LONG_TOKEN_PATTERN = /\b[A-Za-z0-9+\/_=-]{40,}\b/g;
 const LONG_TOKEN_SEGMENT_SEPARATOR = /[-_/]+/;
@@ -98,7 +98,7 @@ function sensitiveUrlComponent(value: string): boolean {
 
 function hasSensitiveUrlParameterAssignment(value: string): boolean {
   return value.split(/[&;]/).some((part) => {
-    const name = part.match(/^\s*([^=:?#]+)\s*[:=]/)?.[1];
+    const name = part.trimStart().match(/^([^=:?#]+)[:=]/)?.[1];
     return name !== undefined && SENSITIVE_URL_PARAMETER_NAME_PATTERN.test(name);
   });
 }
