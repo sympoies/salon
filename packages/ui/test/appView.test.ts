@@ -28,7 +28,7 @@ test("Secondary pages delegate keyboard and Android dismissal to the common moda
 
 test("App exposes permitted hosts and drops the retired hidden-host preference", () => {
   assert.match(appSource, /import \{ loadMachineColors, resetMachineColor, saveMachineColors, setMachineColor, type MachineColorMap \} from "\.\/machineColors\.ts";/);
-  assert.match(appSource, /const \{ machineColorDefaults, machineOrderDefaults \} = useUiExtensions\(\);/);
+  assert.match(appSource, /const \{ machineColorDefaults, machineOrderDefaults \} = useDisplayDefaults\(\);/);
   // Settings and the Session filter share one order: saved, else extension default, else server.
   assert.match(appSource, /orderMachines\(serverMachines, machineOrder, machineOrderDefaults\)/);
   assert.match(appSource, /onMachineOrderChange=\{updateMachineOrder\}/);
@@ -36,8 +36,8 @@ test("App exposes permitted hosts and drops the retired hidden-host preference",
   assert.match(appSource, /const updateMachineOrder = useCallback\(\(order: readonly string\[\]\) => \{\s*saveMachineOrder\(order\);\s*setMachineOrder\(order\);/);
   assert.match(appSource, /const restoreMachineOrder = useCallback\(\(\) => updateMachineOrder\(\[\]\), \[updateMachineOrder\]\);/);
   assert.match(appSource, /onMachineOrderRestore=\{restoreMachineOrder\}/);
-  assert.match(appSource, /setMachineColors\(loadMachineColors\(undefined, machineColorDefaults\)\);\s*setMachineOrder\(loadMachineOrder\(\)\);/);
-  assert.match(appSource, /const \[machineColors, setMachineColors\] = useState<MachineColorMap>\(\(\) => loadMachineColors\(undefined, machineColorDefaults\)\);/);
+  assert.match(appSource, /setMachineColors\(loadMachineColors\(\)\);\s*setMachineOrder\(loadMachineOrder\(\)\);/);
+  assert.match(appSource, /const \[machineColors, setMachineColors\] = useState<MachineColorMap>\(\(\) => loadMachineColors\(\)\);/);
   // The gear is available on web and native now, not gated behind isTauri().
   assert.match(appSource, /onSettings=\{\(section\) => setView\(\{ kind: "settings", section \}\)\}/);
   assert.doesNotMatch(appSource, /onSettings=\{isTauri\(\)/);

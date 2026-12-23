@@ -3,12 +3,12 @@
 // A distribution entry passes extensions to `mountApp`; core never imports
 // them. Core remains usable without extensions; badge slots show a plain
 // role label when the session supplies one.
-import { createContext, Fragment, useContext, useSyncExternalStore, type ComponentType, type ReactNode } from "react";
+import { createContext, Fragment, useContext, useMemo, useSyncExternalStore, type ComponentType, type ReactNode } from "react";
 import { normalizeSessionWorkspace, type SessionCoordinatorTree, type SessionDispatchedBy, type ProviderUsage } from "@agent-console/shared/api";
 import type { FilterRecord, SessionRoleResolver } from "./sessionFilters.ts";
 import type { Session } from "./types.ts";
 import type { SessionRole } from "@agent-console/shared/lineage";
-import { createMachineColorMap, normalizeMachineColor } from "./machineColors.ts";
+import { createMachineColorMap, normalizeMachineColor, type MachineColorMap } from "./machineColors.ts";
 
 export {
   useSessionRefresh,
@@ -111,6 +111,22 @@ export interface SessionAttention {
   readonly coverageByMachine?: ReadonlyMap<string, SessionAttentionCoverage>;
 }
 
+/** Display defaults a host application may learn after sign-in. Invalid entries are ignored. */
+export interface DisplayDefaults {
+  /** Display names for workspace slugs, in filter order; core shows the slug itself (#895). */
+  readonly workspaceLabels?: Readonly<Record<string, string>>;
+  /** Host order for the Machines list and Session filter, until the device saves its own; core keeps server order. */
+  readonly machineOrder?: readonly string[];
+  /** Badge colors for named hosts; core gives every host one color (#918). */
+  readonly machineColors?: Readonly<Record<string, string>>;
+}
+
+/** `snapshot` returns the same object until the defaults change, then notifies every listener. */
+export interface DisplayDefaultsSource {
+  subscribe(listener: () => void): () => void;
+  snapshot(): DisplayDefaults;
+}
+
 export interface UiExtension {
   readonly id: string;
   /** Enabled machines include those without rows in the current session list. */
@@ -129,12 +145,8 @@ export interface UiExtension {
   readonly onSessionList?: (ext?: Readonly<Record<string, unknown>>) => void;
   readonly settingsPanels?: readonly SettingsPanelSlot[];
   readonly appProviders?: readonly ComponentType<{ readonly children?: ReactNode; readonly permissions: ReadonlySet<string> }>[];
-  /** Display names for workspace slugs; core shows the slug itself (#895). */
-  readonly workspaceLabels?: Readonly<Record<string, string>>;
-  /** Default badge colors for named hosts; core gives every host one color (#918). */
-  readonly machineColorDefaults?: Readonly<Record<string, string>>;
-  /** Default host order for the Machines list and Session filter, until the device saves its own; core keeps server order. */
-  readonly machineOrderDefaults?: readonly string[];
+  /** Live workspace names, host order and host colors; at most one extension supplies them (#1315). */
+  readonly displayDefaults?: DisplayDefaultsSource;
   /** Extra session card copy formats; core offers only its own action (#918). */
   readonly copyFormats?: readonly CopyFormat[];
 }
@@ -153,12 +165,7 @@ export interface UiExtensionRegistry {
   readonly appProviders: readonly ComponentType<{ readonly children?: ReactNode; readonly permissions: ReadonlySet<string> }>[];
   /** Badge slots in registration order; `key` is `<extension id>:<slot id>`. */
   readonly sessionBadges: readonly (SessionBadgeSlot & { readonly key: string })[];
-  /** Workspace slug to display name, in registration order. */
-  readonly workspaceLabels: ReadonlyMap<string, string>;
-  /** Host to default badge color, lowercase `#rrggbb`. */
-  readonly machineColorDefaults: Readonly<Record<string, string>>;
-  /** Default host order across extensions, in registration order. */
-  readonly machineOrderDefaults: readonly string[];
+  readonly displayDefaults?: DisplayDefaultsSource;
   /** Copy formats in registration order. */
   readonly copyFormats: readonly CopyFormat[];
 }
@@ -169,9 +176,6 @@ export function createUiExtensionRegistry(extensions: readonly UiExtension[]): U
   const diagnosticProbes: { readonly name: string; readonly route: string }[] = [];
   const sessionActions: (SessionActionSlot & { key: string })[] = [];
   const sessionBadges: (SessionBadgeSlot & { readonly key: string })[] = [];
-  const workspaceLabels = new Map<string, string>();
-  const machineColorDefaults = createMachineColorMap();
-  const machineOrderDefaults: string[] = [];
   const copyIds = new Set(CORE_COPY_IDS);
   const copyFormats: CopyFormat[] = [];
   const settingsPanels: (SettingsPanelSlot & { key: string })[] = [];
@@ -181,6 +185,7 @@ export function createUiExtensionRegistry(extensions: readonly UiExtension[]): U
   let sessionAttention: UiExtension["sessionAttention"];
   let sessionRole: UiExtension["sessionRole"];
   let onSessionList: UiExtension["onSessionList"];
+  let displayDefaults: DisplayDefaultsSource | undefined;
   for (const extension of extensions) {
     if (!EXTENSION_ID.test(extension.id)) throw new Error(`invalid UI extension id "${extension.id}"`);
     if (ids.has(extension.id)) throw new Error(`duplicate UI extension id "${extension.id}"`);
@@ -201,6 +206,10 @@ export function createUiExtensionRegistry(extensions: readonly UiExtension[]): U
     if (extension.onSessionList) {
       if (onSessionList) throw new Error("multiple session list observers");
       onSessionList = extension.onSessionList;
+    }
+    if (extension.displayDefaults) {
+      if (displayDefaults) throw new Error("multiple display default sources");
+      displayDefaults = extension.displayDefaults;
     }
     if (extension.sessionOrdering) {
       if (sessionOrdering) throw new Error("multiple session ordering policies");
@@ -223,23 +232,6 @@ export function createUiExtensionRegistry(extensions: readonly UiExtension[]): U
       badgeKeys.add(key);
       sessionBadges.push(Object.freeze({ id: slot.id, key, render: slot.render.bind(slot) }));
     }
-    for (const [slug, label] of Object.entries(extension.workspaceLabels ?? {})) {
-      if (normalizeSessionWorkspace(slug) !== slug) throw new Error(`invalid workspace slug "${slug}"`);
-      if (workspaceLabels.has(slug)) throw new Error(`duplicate workspace label "${slug}"`);
-      if (typeof label !== "string" || !label.trim()) throw new Error(`empty workspace label "${slug}"`);
-      workspaceLabels.set(slug, label);
-    }
-    for (const [machine, color] of Object.entries(extension.machineColorDefaults ?? {})) {
-      const normalized = normalizeMachineColor(color);
-      if (!normalized) throw new Error(`invalid machine colour default "${machine}"`);
-      if (Object.hasOwn(machineColorDefaults, machine)) throw new Error(`duplicate machine colour default "${machine}"`);
-      machineColorDefaults[machine] = normalized;
-    }
-    for (const machine of extension.machineOrderDefaults ?? []) {
-      if (typeof machine !== "string" || !machine.trim() || machine !== machine.trim()) throw new Error(`invalid machine order default "${machine}"`);
-      if (machineOrderDefaults.includes(machine)) throw new Error(`duplicate machine order default "${machine}"`);
-      machineOrderDefaults.push(machine);
-    }
     for (const format of extension.copyFormats ?? []) {
       if (!EXTENSION_ID.test(format.id)) throw new Error(`invalid copy format id "${format.id}"`);
       if (copyIds.has(format.id)) throw new Error(`duplicate copy format "${format.id}"`);
@@ -249,15 +241,47 @@ export function createUiExtensionRegistry(extensions: readonly UiExtension[]): U
     }
   }
   return Object.freeze({ diagnosticProbes: Object.freeze(diagnosticProbes), usageProviders, sessionActions: Object.freeze(sessionActions), sessionRole, sessionAttention, onSessionList, sessionOrdering, settingsPanels: Object.freeze(settingsPanels), appProviders: Object.freeze(appProviders), extensions: Object.freeze([...extensions]), sessionBadges: Object.freeze(sessionBadges),
-    workspaceLabels: workspaceLabels as ReadonlyMap<string, string>, machineColorDefaults: Object.freeze(machineColorDefaults), machineOrderDefaults: Object.freeze(machineOrderDefaults),
-    copyFormats: Object.freeze(copyFormats) });
+    displayDefaults, copyFormats: Object.freeze(copyFormats) });
 }
+
+export interface ResolvedDisplayDefaults {
+  readonly workspaceLabels: ReadonlyMap<string, string>;
+  /** Lowercase `#rrggbb` by host. */
+  readonly machineColorDefaults: MachineColorMap;
+  readonly machineOrderDefaults: readonly string[];
+}
+
+// The values arrive while the app runs, so a bad entry is dropped instead of thrown.
+function resolveDisplayDefaults({ workspaceLabels, machineOrder, machineColors }: DisplayDefaults): ResolvedDisplayDefaults {
+  const labels = Object.entries(workspaceLabels ?? {})
+    .filter(([slug, label]) => normalizeSessionWorkspace(slug) === slug && typeof label === "string" && label.trim());
+  const colors = createMachineColorMap();
+  for (const [machine, color] of Object.entries(machineColors ?? {})) {
+    const normalized = normalizeMachineColor(color);
+    if (normalized) colors[machine] = normalized;
+  }
+  return { workspaceLabels: new Map(labels), machineColorDefaults: colors, machineOrderDefaults: machineOrder ?? [] };
+}
+
+const EMPTY_DISPLAY_DEFAULTS: DisplayDefaults = Object.freeze({});
+const NO_DISPLAY_DEFAULTS: DisplayDefaultsSource = { subscribe: () => () => {}, snapshot: () => EMPTY_DISPLAY_DEFAULTS };
+const DisplayDefaultsContext = createContext(resolveDisplayDefaults(EMPTY_DISPLAY_DEFAULTS));
 
 const EMPTY_REGISTRY = createUiExtensionRegistry([]);
 const UiExtensionsContext = createContext<UiExtensionRegistry>(EMPTY_REGISTRY);
 
 export function UiExtensionsProvider({ registry, children }: { readonly registry: UiExtensionRegistry; readonly children?: ReactNode }) {
-  return <UiExtensionsContext.Provider value={registry}>{children}</UiExtensionsContext.Provider>;
+  const { subscribe, snapshot } = registry.displayDefaults ?? NO_DISPLAY_DEFAULTS;
+  const current = useSyncExternalStore(subscribe, snapshot, snapshot);
+  const defaults = useMemo(() => resolveDisplayDefaults(current), [current]);
+  return <UiExtensionsContext.Provider value={registry}>
+    <DisplayDefaultsContext.Provider value={defaults}>{children}</DisplayDefaultsContext.Provider>
+  </UiExtensionsContext.Provider>;
+}
+
+/** The current display defaults; components re-render when their source changes. */
+export function useDisplayDefaults(): ResolvedDisplayDefaults {
+  return useContext(DisplayDefaultsContext);
 }
 
 export function useUiExtensions(): UiExtensionRegistry {

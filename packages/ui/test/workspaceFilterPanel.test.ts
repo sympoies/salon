@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { Window } from "happy-dom";
 import { act, createElement } from "react";
 import { CLEAR_SESSION_FILTERS, filterRecords, type SessionFilters } from "../src/sessionFilters.ts";
+import { fixedDisplayDefaults } from "./support/displayDefaults.ts";
 import { createUiSsrHarness } from "./support/ssr.ts";
 
 for (const mobile of [false, true]) for (const mode of ["default", "saved all", "legacy hide-all"] as const) test(`#987 Workspace panel uses inclusive selection (${mobile ? "phone" : "desktop"}, ${mode})`, async () => {
@@ -20,7 +21,7 @@ for (const mobile of [false, true]) for (const mode of ["default", "saved all", 
     const { SessionFiltersBar } = await harness.loadModule<typeof import("../src/SessionFiltersBar.tsx")>("/src/SessionFiltersBar.tsx");
     // Workspace names come from a distribution's UI extension (#895); these are neutral.
     const { createUiExtensionRegistry, UiExtensionsProvider } = await harness.loadModule<typeof import("../src/extensions.tsx")>("/src/extensions.tsx");
-    const registry = createUiExtensionRegistry([{ id: "teams", workspaceLabels: { lead: "Lead", "team-b": "Team B", "team-a": "Team A" } }]);
+    const registry = createUiExtensionRegistry([{ id: "teams", displayDefaults: fixedDisplayDefaults({ workspaceLabels: { lead: "Lead", "team-b": "Team B", "team-a": "Team A" } }) }]);
     const legacy = mode === "legacy hide-all";
     const allWorkspaces = ["team-b", "team-a", "future-team", null];
     let filters: SessionFilters = { ...CLEAR_SESSION_FILTERS, workspaces: mode === "saved all" ? allWorkspaces : null,

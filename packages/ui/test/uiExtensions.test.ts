@@ -3,7 +3,9 @@ import { readFileSync } from "node:fs";
 import { after, test } from "node:test";
 import { createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { fixedDisplayDefaults } from "./support/displayDefaults.ts";
 import { makeSession, makeSessionSlotProps } from "./support/fixtures.ts";
+import type { DisplayDefaultsSource } from "../src/extensions.tsx";
 import type { Session } from "../src/types.ts";
 import { uiSource } from "./support/source.ts";
 import { createUiSsrHarness } from "./support/ssr.ts";
@@ -47,48 +49,24 @@ test("the registry rejects duplicate or malformed extension and slot ids", async
   assert.ok(Object.isFrozen(registry) && Object.isFrozen(registry.sessionBadges));
 });
 
-test("workspace labels come from extensions; core keeps none and rejects collisions (#895)", async () => {
-  const { createUiExtensionRegistry } = await extensions();
-  assert.equal(createUiExtensionRegistry([]).workspaceLabels.size, 0, "core registers no workspace labels");
-  const registry = createUiExtensionRegistry([
-    { id: "teams", workspaceLabels: { "team-a": "Team A", "team-b": "Team B" } },
-    { id: "more", workspaceLabels: { lead: "Lead" } },
-  ]);
-  assert.deepEqual([...registry.workspaceLabels], [["team-a", "Team A"], ["team-b", "Team B"], ["lead", "Lead"]]);
-  assert.ok(Object.isFrozen(registry));
-  assert.throws(() => createUiExtensionRegistry([{ id: "one", workspaceLabels: { lead: "A" } }, { id: "two", workspaceLabels: { lead: "B" } }]),
-    /duplicate workspace label "lead"/);
-  assert.throws(() => createUiExtensionRegistry([{ id: "bad", workspaceLabels: { "Not A Slug": "X" } }]), /invalid workspace slug "Not A Slug"/);
-  assert.throws(() => createUiExtensionRegistry([{ id: "empty", workspaceLabels: { lead: " " } }]), /empty workspace label "lead"/);
-});
-
-test("machine colour defaults come from extensions; core keeps none and rejects bad entries (#918)", async () => {
-  const { createUiExtensionRegistry } = await extensions();
-  assert.equal(Object.keys(createUiExtensionRegistry([]).machineColorDefaults).length, 0, "core registers no host colours");
-  const registry = createUiExtensionRegistry([
-    { id: "hosts", machineColorDefaults: { "host-a": "#FFF68F" } },
-    { id: "more", machineColorDefaults: { "host-b": "#ef5350" } },
-  ]);
-  assert.deepEqual({ ...registry.machineColorDefaults }, { "host-a": "#fff68f", "host-b": "#ef5350" });
-  assert.ok(Object.isFrozen(registry.machineColorDefaults));
-  assert.throws(() => createUiExtensionRegistry([{ id: "one", machineColorDefaults: { "host-a": "#000000" } }, { id: "two", machineColorDefaults: { "host-a": "#ffffff" } }]),
-    /duplicate machine colour default "host-a"/);
-  assert.throws(() => createUiExtensionRegistry([{ id: "bad", machineColorDefaults: { "host-a": "red" } }]), /invalid machine colour default "host-a"/);
-});
-
-test("machine order defaults come from extensions; core keeps none and rejects bad entries", async () => {
-  const { createUiExtensionRegistry } = await extensions();
-  assert.deepEqual(createUiExtensionRegistry([]).machineOrderDefaults, [], "core registers no host order");
-  const registry = createUiExtensionRegistry([
-    { id: "hosts", machineOrderDefaults: ["host-b", "host-a"] },
-    { id: "more", machineOrderDefaults: ["host-c"] },
-  ]);
-  assert.deepEqual(registry.machineOrderDefaults, ["host-b", "host-a", "host-c"]);
-  assert.ok(Object.isFrozen(registry.machineOrderDefaults));
-  assert.throws(() => createUiExtensionRegistry([{ id: "one", machineOrderDefaults: ["host-a", "host-a"] }]), /duplicate machine order default "host-a"/);
-  assert.throws(() => createUiExtensionRegistry([{ id: "one", machineOrderDefaults: ["host-a"] }, { id: "two", machineOrderDefaults: ["host-a"] }]), /duplicate machine order default "host-a"/);
-  assert.throws(() => createUiExtensionRegistry([{ id: "bad", machineOrderDefaults: [""] }]), /invalid machine order default ""/);
-  assert.throws(() => createUiExtensionRegistry([{ id: "bad", machineOrderDefaults: [7 as unknown as string] }]), /invalid machine order default "7"/);
+test("display defaults come from one extension source; core has none and drops invalid entries (#1315)", async () => {
+  const { UiExtensionsProvider, createUiExtensionRegistry, useDisplayDefaults } = await extensions();
+  const read = (displayDefaults?: DisplayDefaultsSource) => {
+    let seen: ReturnType<typeof useDisplayDefaults> | undefined;
+    const Probe = () => { seen = useDisplayDefaults(); return null; };
+    const registry = createUiExtensionRegistry([{ id: "display", displayDefaults }]);
+    renderToStaticMarkup(createElement(UiExtensionsProvider, { registry }, createElement(Probe)));
+    return { labels: [...seen!.workspaceLabels], colors: { ...seen!.machineColorDefaults }, order: seen!.machineOrderDefaults };
+  };
+  assert.deepEqual(read(), { labels: [], colors: {}, order: [] });
+  assert.deepEqual(read(fixedDisplayDefaults({
+    workspaceLabels: { "team-b": "Team B", "Not A Slug": "X", lead: " ", "team-a": "Team A" },
+    machineColors: { "host-a": "#FFF68F", "host-b": "red" },
+    machineOrder: ["host-b", "host-a"],
+  })), { labels: [["team-b", "Team B"], ["team-a", "Team A"]], colors: { "host-a": "#fff68f" }, order: ["host-b", "host-a"] });
+  const source = fixedDisplayDefaults({});
+  assert.throws(() => createUiExtensionRegistry([{ id: "one", displayDefaults: source }, { id: "two", displayDefaults: source }]),
+    /multiple display default sources/);
 });
 
 test("copy formats come from extensions; core keeps none and rejects bad entries (#918)", async () => {
@@ -129,7 +107,7 @@ test("session cards take machine accent defaults from extensions; an override st
   const { UiExtensionsProvider, createUiExtensionRegistry } = await extensions();
   const { SessionSlot } = await ssr.loadModule<SlotModule>("/src/SessionSlot.tsx");
   const session = makeSession({ machine: "host-a" });
-  const registry = createUiExtensionRegistry([{ id: "hosts", machineColorDefaults: { "host-a": "#ef5350" } }]);
+  const registry = createUiExtensionRegistry([{ id: "hosts", displayDefaults: fixedDisplayDefaults({ machineColors: { "host-a": "#ef5350" } }) }]);
   const render = (props: ReturnType<typeof makeSessionSlotProps>) => renderToStaticMarkup(createElement(UiExtensionsProvider, { registry }, createElement(SessionSlot, props)));
   const html = render(makeSessionSlotProps({ session, options: [session] }));
   assert.match(html, /style="[^"]*--machine-accent:#ef5350/);

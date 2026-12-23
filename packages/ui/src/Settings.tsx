@@ -35,7 +35,7 @@ import {
   resolveMachineColor,
   type MachineColorMap,
 } from "./machineColors.ts";
-import { useUiExtensions } from "./extensions.tsx";
+import { useDisplayDefaults } from "./extensions.tsx";
 import type { TerminalRenderMode } from "./terminalRenderMode.ts";
 import type { CardPreview } from "./cardPreview.ts";
 import { parseAndroidLayout, type AndroidLayout } from "./androidLayout.ts";
@@ -142,7 +142,7 @@ export function Settings({
   onSignedOut,
   openSection,
 }: SettingsProps) {
-  const { machineColorDefaults } = useUiExtensions();
+  const { machineColorDefaults } = useDisplayDefaults();
   const [category, setCategory] = useState(() => {
     if (openSection === "account-hosts") return "System";
     const saved = localStorageGetItem(categoryKey);

@@ -1,7 +1,7 @@
 import type { CSSProperties } from "react";
 import { compactRepoBadgeLines } from "./format.ts";
 import { machineColorRgb, resolveMachineColor, type MachineColorMap } from "./machineColors.ts";
-import { useUiExtensions } from "./extensions.tsx";
+import { useDisplayDefaults } from "./extensions.tsx";
 
 function machineAccentStyle(machine: string | undefined, machineColors: MachineColorMap, defaults: MachineColorMap): CSSProperties | undefined {
   if (!machine) {
@@ -27,7 +27,7 @@ export function RepoBadge({
   readonly singleLine?: boolean;
 }) {
   const lines = singleLine ? [label.trim() || "unknown"] : compactRepoBadgeLines(label);
-  const { machineColorDefaults } = useUiExtensions();
+  const { machineColorDefaults } = useDisplayDefaults();
   return (
     <span
       className={`repo-badge ${lines.length > 1 ? "split" : ""}`}
