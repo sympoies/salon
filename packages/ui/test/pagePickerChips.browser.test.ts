@@ -48,10 +48,13 @@ test("fourteen picker pages keep one line of chips and count overflow on resize"
     assert.ok(m.fits && m.height < 14 * 90, `${width}px: one compact chip line per card`);
     assert.match(m.label, /Session 6 with a long title/);
     assert.match(m.description, /Session 6 with a long title · workspace/);
-    // The #1027 menu chips are wide enough for a readable repo badge, so a page fits fewer per
-    // line and the "+N" count appears wherever the full page does not fit, at every width.
-    assert.ok(m.visible > 0 && m.visible <= 6, `${width}px: the page shows at least one chip and at most all six`);
-    assert.equal(m.more, m.visible < 6 ? `+${6 - m.visible}` : "");
+    // The #1027 menu chips are wide enough for a readable repo badge, so a page fits four per line
+    // at desktop width and one per line at phone widths; "+N" counts the rest. Pinning the exact
+    // counts keeps a chip-width or capacity regression from passing unnoticed.
+    const expected = { 1440: { visible: 4, more: "+2" }, 360: { visible: 1, more: "+5" }, 320: { visible: 1, more: "+5" } }[width];
+    assert.ok(expected, `${width}px has an expected capacity`);
+    assert.equal(m.visible, expected.visible, `${width}px: the page shows exactly ${expected.visible} of the six chips`);
+    assert.equal(m.more, expected.more, `${width}px: the "+N" count lists the other sessions`);
   }
 
   // #1094: hovering a chip or the "+N" count shows the shared tooltip, and no native title remains.
@@ -124,9 +127,12 @@ test("picker chips keep one line and count overflow with session badges at deskt
     assert.ok(m.fits && m.height < 14 * 90, `${width}px: one compact chip line per card with badges`);
     assert.ok(m.badgesShown, `${width}px: every visible chip shows the session badge`);
     assert.ok(m.badgeBeforeTitle, `${width}px: the role and repo badges sit inline right before the title`);
-    // The #1027 menu chips are wide enough for a readable repo badge, so a page fits fewer per
-    // line and the "+N" count appears wherever the full page does not fit, at every width.
-    assert.ok(m.visible > 0 && m.visible <= 6, `${width}px: the page shows at least one chip and at most all six`);
-    assert.equal(m.more, m.visible < 6 ? `+${6 - m.visible}` : "");
+    // The #1027 menu chips are wide enough for a readable repo badge, so a page fits four per line
+    // at desktop width and one per line at phone widths; "+N" counts the rest. Pinning the exact
+    // counts keeps a chip-width or capacity regression from passing unnoticed.
+    const expected = { 1440: { visible: 4, more: "+2" }, 360: { visible: 1, more: "+5" }, 320: { visible: 1, more: "+5" } }[width];
+    assert.ok(expected, `${width}px has an expected capacity`);
+    assert.equal(m.visible, expected.visible, `${width}px: the page shows exactly ${expected.visible} of the six chips`);
+    assert.equal(m.more, expected.more, `${width}px: the "+N" count lists the other sessions`);
   }
 });

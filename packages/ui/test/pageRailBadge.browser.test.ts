@@ -7,6 +7,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import react from "@vitejs/plugin-react";
 import { build } from "vite";
 import { launchPage, type Page } from "./support/browserPage.ts";
+import { hasHeadlessChrome } from "./support/browserLayout.ts";
 
 // #1061: the real SessionPageIndex, rendered by React in Chrome, because the repo badge
 // visibility is decided from the laid-out row and cannot be checked on static markup.
@@ -218,6 +219,76 @@ test("the page menu shows the repo badge with title priority, a correct +N count
   }
   assert.ok(phone.menuOverflow <= 0 && phone.pageOverflow <= 0,
     `phone: nothing overflows horizontally (menu ${phone.menuOverflow}px, page ${phone.pageOverflow}px)`);
+});
+
+// #1027: the installed client registers its own role badge — an icon with flex: none that is not a
+// .session-role-chip — so the menu badge floors and shrink rules never apply to it. The menu still
+// keeps four readable repo characters and a title with room beside the fixed icon at desktop width.
+test("the page menu keeps a readable repo badge beside a registered icon role badge", { timeout: 30_000 }, async t => {
+  if (!hasHeadlessChrome()) { t.skip("headless Chrome unavailable"); return; }
+  const entry = `
+    import React from "react";
+    import { createRoot } from "react-dom/client";
+    import { SessionPageIndex } from "/src/SessionPageIndex.tsx";
+    import { UiExtensionsProvider, createUiExtensionRegistry } from "/src/extensions.tsx";
+    import "/src/styles.css";
+    const registry = createUiExtensionRegistry([{ id: "fixture-client", sessionBadges: [{ id: "role-icon", render() {
+      return React.createElement("span", { className: "fixture-role-icon", "aria-hidden": "true" }, "◆");
+    } }] }]);
+    const longTitle = "A very long session title that keeps going well past any sensible menu width";
+    const rows = [{ title: longTitle, repo: "a-very-long-repository-name", role: "domain-coordinator" },
+      ...Array.from({ length: 7 }, (_, i) => ({ title: "Session " + (i + 2), repo: "widget", role: "coordinator" }))];
+    const sessions = rows.map((row, i) => ({ key: "fixture:" + i, agent: i % 2 ? "claude" : "codex", label: row.title, repo: row.repo,
+      session: { id: "fixture:" + i, machine: "fixture-host", agent: i % 2 ? "claude" : "codex", title: row.title, role: row.role } }));
+    createRoot(document.querySelector("main")).render(React.createElement(UiExtensionsProvider, { registry },
+      React.createElement(SessionPageIndex,
+        { pages: [{ page: 1, sessions }], currentPage: 1, variant: "menu", machineColors: {}, onSelect() {} })));
+  `;
+  const bundle = await build({ root: fileURLToPath(new URL("..", import.meta.url)), configFile: false, logLevel: "silent",
+    resolve: { conditions: ["source"] }, define: { "process.env.NODE_ENV": JSON.stringify("production") },
+    plugins: [react(), { name: "menu-icon-badge", resolveId(id) { if (id.endsWith("menu-icon-badge")) return "\0menu-icon-badge"; },
+      load(id) { if (id === "\0menu-icon-badge") return entry; } }],
+    build: { write: false, lib: { entry: "menu-icon-badge", name: "MenuIconBadge", formats: ["iife"] } } });
+  const output = Array.isArray(bundle) ? bundle[0] : bundle;
+  assert.ok(output && "output" in output);
+  const code = output.output.filter(item => item.type === "chunk").map(item => item.code).join("\n");
+  const css = output.output.filter(item => item.type === "asset" && item.fileName.endsWith(".css")).map(item => String(item.source)).join("\n");
+  const page = await launchPage();
+  t.after(() => page.close());
+  const html = `<!doctype html><meta charset="utf-8"><style>${css}
+    .fixture-role-icon { flex: none; display: inline-flex; align-items: center; justify-content: center; inline-size: 20px; block-size: 20px; }</style>
+    <main class="session-list-page-menu"></main><script>${code}</script>`;
+  await page.evaluate(`document.open();document.write(${JSON.stringify(html)});document.close();`);
+  await page.setViewport(1280, 900, 1);
+  const m = await page.evaluate<{ iconWidth: number; repoShown: boolean; repoReadable: number; titleWidth: number; titleInside: boolean; menuOverflow: number; pageOverflow: number }>(`
+    new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+      const menu = document.querySelector('main'), chip = menu.querySelector('.session-page-index-session');
+      const icon = chip.querySelector('.fixture-role-icon');
+      const repo = chip.querySelector('.repo-badge'), line = repo.querySelector('.repo-badge-line');
+      const title = chip.querySelector('.session-page-index-title');
+      const ctx = document.createElement('canvas').getContext('2d');
+      const text = line.textContent || '', style = getComputedStyle(line);
+      ctx.font = style.font || (style.fontWeight + ' ' + style.fontSize + ' ' + style.fontFamily);
+      let readable = text.length;
+      if (line.scrollWidth > line.clientWidth + 0.5) {
+        const room = line.clientWidth - ctx.measureText('\\u2026').width;
+        readable = 0;
+        for (let k = 1; k <= text.length; k++) { if (ctx.measureText(text.slice(0, k)).width <= room) readable = k; else break; }
+      }
+      const shown = repo.getClientRects().length > 0 && repo.getBoundingClientRect().width > 0;
+      const titleBox = title.getBoundingClientRect(), chipBox = chip.getBoundingClientRect();
+      resolve({ iconWidth: icon ? icon.getBoundingClientRect().width : 0, repoShown: shown, repoReadable: shown ? readable : 0,
+        titleWidth: titleBox.width, titleInside: titleBox.right <= chipBox.right + 1,
+        menuOverflow: menu.scrollWidth - menu.clientWidth, pageOverflow: document.documentElement.scrollWidth - innerWidth });
+    })))`);
+  assert.equal(m.iconWidth, 20, "the registered icon role badge keeps its fixed 20px (flex: none)");
+  assert.ok(m.repoShown, "the repo badge shows beside the icon role badge");
+  assert.ok(m.repoReadable >= 4,
+    `the repo badge keeps at least four readable characters of "a-very-long-repository-name" (readable ${m.repoReadable})`);
+  assert.ok(m.titleInside && m.titleWidth >= 48,
+    `the title keeps at least 48px beside the fixed icon role badge (${m.titleWidth}px)`);
+  assert.ok(m.menuOverflow <= 0 && m.pageOverflow <= 0,
+    `nothing overflows horizontally (menu ${m.menuOverflow}px, page ${m.pageOverflow}px)`);
 });
 
 test("the rail badge decision is the same on every row at one rail width", { timeout: 60_000 }, async t => {

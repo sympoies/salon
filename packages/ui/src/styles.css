@@ -4230,7 +4230,7 @@ textarea {
 .session-page-index-chips .session-page-index-session :is(.session-role-chip, .repo-badge) { flex-shrink: 50; }
 @media (min-width: 420px) {
   .session-page-index-chips .session-page-index-session { min-width: 14rem; }
-  .session-page-index-chips .session-page-index-session .session-role-chip { min-width: 2.5rem; }
+  .session-page-index-chips .session-page-index-session .session-role-chip { min-width: 2rem; }
   .session-page-index-chips .session-page-index-session .repo-badge { min-width: 3.5rem; }
 }
 @media (max-width: 419px) {
