@@ -1,6 +1,6 @@
 import { normalizePromptObservation, normalizePromptRequestBinding, type PromptRequestBinding } from "@agent-console/shared/prompt-receipt";
 import { normalizeConversationImages, normalizeConversationFiles } from "@agent-console/shared/conversation-images";
-import { normalizeHistoryRowClass, normalizeHistoryCompaction, normalizeHistoryShellCommand, normalizeHistoryToolParts, normalizeHistoryTextParts, normalizeMailboxEvent, parseSessionNotice } from "@agent-console/shared";
+import { normalizeHistoryRowClass, normalizeHistoryCompaction, normalizeHistoryShellCommand, normalizeHistoryToolParts, normalizeHistoryTextParts, normalizeMailboxEvent, parseSessionNotice, type HistoryTextPart, type HistoryToolPart } from "@agent-console/shared";
 import type { ServerResponse } from "node:http";
 import { sendJson } from "./http.ts";
 import type { DaemonResult } from "./upstream.ts";
@@ -139,6 +139,15 @@ function projectHistoryTextParts(value: unknown) {
   }) : []);
 }
 
+/**
+ * nils-cli gives an Antigravity step that only calls tools the text `Tool call: <names>`, for readers
+ * without typed parts. The text repeats the tool rows when they show every named call.
+ */
+function repeatsToolCalls(text: string, toolParts: readonly HistoryToolPart[], textParts: readonly HistoryTextPart[]): boolean {
+  const names = toolParts.flatMap(part => part.kind === "tool_call" ? [part.name] : []);
+  return names.length > 0 && !textParts.length && text === `Tool call: ${names.join(", ")}`;
+}
+
 function projectHistoryMessage(value: unknown, resolveIntent?: (binding: PromptRequestBinding) => string | undefined, includeOwner = false): Record<string, unknown> | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const raw = value as Record<string, unknown>;
@@ -161,7 +170,7 @@ function projectHistoryMessage(value: unknown, resolveIntent?: (binding: PromptR
   if (rowClass === "shell_command" && !shellCommand) return null;
   if (!id || !role || text === undefined || (!text && !images.length && !toolParts.length && rowClass !== "compaction" && !shellCommand)) return null;
   if (role === "notice" && (images.length || (!rowClass && !parseSessionNotice(text)))) return null;
-  const projected: Record<string, unknown> = { id, role, text, ...(rowClass ? { row_class: rowClass } : {}), ...(shellCommand ? { shell_command: shellCommand } : {}), ...(compaction ? { compaction } : {}), ...(images.length ? { images } : {}), ...(files.length ? { files } : {}), ...(toolParts.length ? { tool_parts: toolParts } : {}), ...(textParts.length ? { text_parts: textParts } : {}) };
+  const projected: Record<string, unknown> = { id, role, text: repeatsToolCalls(text, toolParts, textParts) ? "" : text, ...(rowClass ? { row_class: rowClass } : {}), ...(shellCommand ? { shell_command: shellCommand } : {}), ...(compaction ? { compaction } : {}), ...(images.length ? { images } : {}), ...(files.length ? { files } : {}), ...(toolParts.length ? { tool_parts: toolParts } : {}), ...(textParts.length ? { text_parts: textParts } : {}) };
   const binding = role === "user" && !rowClass ? normalizePromptRequestBinding(raw.prompt_request) : undefined;
   if (binding) {
     // Never trust a producer-supplied local intent ID. Only the scoped durable
