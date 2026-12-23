@@ -5,7 +5,7 @@ import { CLEAR_SESSION_FILTERS, sessionWorkspaceOptions, workspaceLabel, session
 import { sessionListHarnessLabel } from "./sessionListNavigation.ts";
 import { useAndroidBackEntry } from "./useAndroidBackEntry.ts";
 import { useDismissOnOutside } from "./useDismissOnOutside.ts";
-import { useUiExtensions, type SessionAttentionCoverage } from "./extensions.tsx";
+import { useDisplayDefaults, type SessionAttentionCoverage } from "./extensions.tsx";
 import { CloseIcon, SelectChevronIcon } from "./icons.tsx";
 import { SessionStatusCountButtons, sessionStatusCountValues } from "./SessionStatusCountButtons.tsx";
 import type { OfflineCountMachine } from "./headerCountAvailability.ts";
@@ -77,7 +77,7 @@ export function SessionFiltersBar({ records, countRecords, attentionCoverage, of
   const appliedFiltersRef = useRef<SessionFilters | null>(null);
   const draftBaseRef = useRef(filters);
   const snapshot = countRecords ?? records ?? EMPTY_RECORDS;
-  const { workspaceLabels } = useUiExtensions();
+  const { workspaceLabels } = useDisplayDefaults();
   const nameWorkspace = (workspace: string | null) => workspaceLabel(workspace, workspaceLabels);
   const workspaceChoices = sessionWorkspaceOptions(snapshot, [
     ...(filters.workspaces ?? []), ...(filters.excludedWorkspaces ?? []),

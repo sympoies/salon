@@ -5,6 +5,7 @@ import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { createUiSsrHarness, renderComponent } from "./support/ssr.ts";
 import { assertNoElement } from "./support/domAssert.ts";
+import { fixedDisplayDefaults } from "./support/displayDefaults.ts";
 import { CLEAR_SESSION_FILTERS, type SessionFilters } from "../src/sessionFilters.ts";
 import type { SessionListNavigatorProps } from "../src/SessionListNavigator.tsx";
 const ssr = createUiSsrHarness();
@@ -573,7 +574,7 @@ for (const mobile of [false, true]) {
    harnesses:[{id:"codex",label:"Codex"},{id:"claude",label:"Claude"}],onChange(){assert.fail("draft changes must wait for Apply");}};
   // Workspace names come from a distribution's UI extension (#895); these are neutral.
   const { createUiExtensionRegistry, UiExtensionsProvider } = await ssr.loadModule<typeof import("../src/extensions.tsx")>("/src/extensions.tsx");
-  const registry = createUiExtensionRegistry([{ id: "teams", workspaceLabels: { lead: "Lead", "team-b": "Team B", "team-a": "Team A" } }]);
+  const registry = createUiExtensionRegistry([{ id: "teams", displayDefaults: fixedDisplayDefaults({ workspaceLabels: { lead: "Lead", "team-b": "Team B", "team-a": "Team A" } }) }]);
   const view = (next: SessionListNavigatorProps) => createElement(UiExtensionsProvider, { registry }, createElement(Navigator, next));
   await act(async()=>{dom.root.render(view(props));});
   const labels = () => [...dom.container.querySelectorAll(".session-filter-choice")].map(el=>el.textContent?.trim());

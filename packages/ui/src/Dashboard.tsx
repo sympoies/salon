@@ -3,7 +3,7 @@ import { sharedOutboxClient, useSharedOutboxSync } from "./sharedOutboxClient.ts
 import { readRepairTranscript } from "./repairTranscript.ts";
 import { IconButton } from "./IconButton.tsx";
 import { loadWorkspacePreferences, saveWorkspacePreferences } from "./workspacePreferences.ts";
-import { useUiExtensions, type SessionBadgeNavigation } from "./extensions.tsx";
+import { useDisplayDefaults, useUiExtensions, type SessionBadgeNavigation } from "./extensions.tsx";
 import { createPortal } from "react-dom";
 import { CLEAR_SESSION_FILTERS, filterRecords, hasActiveSessionFilters, sessionRoleOptions, sessionWorkspaceOptions, type SessionFilters } from "./sessionFilters.ts";
 import { useSessionOrdering } from "./extensions.tsx";
@@ -624,7 +624,8 @@ export function Dashboard({
   const [machineFilter, setMachineFilter] = useState<string>(ALL);
   const machineFilterRef = useRef(machineFilter);
   machineFilterRef.current = machineFilter;
-  const { workspaceLabels, sessionRole: createSessionRole, sessionAttention, onSessionList } = useUiExtensions();
+  const { workspaceLabels } = useDisplayDefaults();
+  const { sessionRole: createSessionRole, sessionAttention, onSessionList } = useUiExtensions();
   const workspaceLabelsRef = useRef(workspaceLabels);
   workspaceLabelsRef.current = workspaceLabels;
   const workspacePreferencesLoadedRef = useRef(false);

@@ -426,7 +426,7 @@ test("Settings manage page exposes machine color overrides", () => {
   assert.match(settingsSource, /const \[draftMachineColors, setDraftMachineColors\] = useState<Record<string, string>>\(\(\) => createMachineColorMap\(\)\);/);
   assert.match(settingsSource, /useEffect\(\(\) => \{[\s\S]*?const next = createMachineColorMap\(\);[\s\S]*?next\[machine\] = resolveMachineColor\(machine, machineColors, machineColorDefaults\);/);
   assert.match(settingsSource, /resolveMachineColor\(machine, machineColors, machineColorDefaults\)/);
-  assert.match(settingsSource, /const \{ machineColorDefaults \} = useUiExtensions\(\);/);
+  assert.match(settingsSource, /const \{ machineColorDefaults \} = useDisplayDefaults\(\);/);
   assert.match(settingsSource, /type="color"/);
   assert.match(settingsSource, /className="settings-color-input"/);
   assert.match(settingsSource, /const color = machineColorOverride\(draftMachineColors, machine\) \?\? resolveMachineColor\(machine, machineColors, machineColorDefaults\);/);

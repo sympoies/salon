@@ -118,6 +118,42 @@ when there are no confirmed matches. Open the count notice to see which machines
 If the policy throws, coverage is unknown for all enabled machines.
 If a resolver throws, only its machine gets that warning. Other rows still render.
 
+### Display defaults
+
+One UI extension can supply `displayDefaults`, a live source of workspace names, host order
+and host colors. Use it for values the page learns after sign-in.
+
+```ts
+let current: DisplayDefaults = {};
+const listeners = new Set<() => void>();
+
+const names: UiExtension = {
+  id: "display-names",
+  displayDefaults: {
+    subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); },
+    snapshot: () => current,
+  },
+};
+
+function update(next: DisplayDefaults) {
+  current = next;
+  for (const listener of listeners) listener();
+}
+```
+
+Return the same object from `snapshot` until the values change. The UI updates in place.
+
+| Field | Effect | Without it |
+| --- | --- | --- |
+| `workspaceLabels` | Names the Workspace filter's slugs and sets their order | The slug, in list order |
+| `machineOrder` | Orders the Machines list and the Session filter | Server order |
+| `machineColors` | Colors host badges, as `#rrggbb` | One core color |
+
+- A label never adds a workspace option. An order or color never adds a host.
+- A host order or color the user saved on the device wins over these values.
+- A malformed slug, an empty label or an invalid color is ignored. Other entries still apply.
+- A second extension with `displayDefaults` fails registry creation.
+
 ## Edge extensions
 
 ### Usage provider selection

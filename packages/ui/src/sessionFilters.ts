@@ -97,8 +97,8 @@ export function sessionFacetCount(records: readonly FilterRecord[], filters: Ses
   return filterRecords(records, { ...selected, repo: selected.repo.trim() }, roleOf).length;
 }
 
-// Workspace names are distribution data: a UI extension registers them
-// (extensions.tsx workspaceLabels), and core shows the slug (#895).
+// Workspace names are distribution data: a UI extension supplies them
+// (extensions.tsx displayDefaults), and core shows the slug (#895).
 const NO_WORKSPACE_LABELS: ReadonlyMap<string, string> = new Map();
 export function workspaceLabel(workspace: string | null, labels: ReadonlyMap<string, string> = NO_WORKSPACE_LABELS): string {
   return workspace === null ? "Unassigned" : labels.get(workspace) ?? workspace;

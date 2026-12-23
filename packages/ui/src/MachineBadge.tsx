@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import { useUiExtensions } from "./extensions.tsx";
+import { useDisplayDefaults } from "./extensions.tsx";
 import { machineColorRgb, resolveMachineColor, type MachineColorMap } from "./machineColors.ts";
 
 interface MachineBadgeProps {
@@ -11,7 +11,7 @@ interface MachineBadgeProps {
 // the machine's accent colour instead of a provider glyph. Always aria-hidden —
 // every surface that shows it already names the machine in text.
 export function MachineBadge({ machine, machineColors }: MachineBadgeProps) {
-  const color = resolveMachineColor(machine, machineColors, useUiExtensions().machineColorDefaults);
+  const color = resolveMachineColor(machine, machineColors, useDisplayDefaults().machineColorDefaults);
   return (
     <span
       className="machine-badge"

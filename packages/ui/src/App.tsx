@@ -40,7 +40,7 @@ import { conversationImageCache } from "./conversationImageCache.ts";
 import { flushDebugEvents, hydrateDebugEventsFromStorage, recordDebugEvent } from "./debugLog.ts";
 import { ANDROID_STARTUP_RECOVERY_DEADLINE_MS, runStartupAuthCheck } from "./startupDeadline.ts";
 import type { AgentConsolePrincipal } from "@agent-console/shared/api";
-import { useUiExtensions } from "./extensions.tsx";
+import { useDisplayDefaults } from "./extensions.tsx";
 
 type View = { kind: "shell" } | { kind: "dashboard" } | { kind: "debug" } | { kind: "usage"; anchor?: { element: HTMLElement; center: number; bottom: number } } | { kind: "settings"; section?: SettingsSection };
 
@@ -148,15 +148,15 @@ export default function App() {
     return () => window.removeEventListener("keydown", handle, true);
   }, [authed, closeOverlay, openShell, shellOpen]);
 
-  // Host color defaults come from the distribution's extensions (#918).
-  const { machineColorDefaults, machineOrderDefaults } = useUiExtensions();
+  // Host order and color defaults come from the distribution and may arrive after sign-in (#1315).
+  const { machineColorDefaults, machineOrderDefaults } = useDisplayDefaults();
   const [machineOrder, setMachineOrder] = useState<readonly string[]>(() => loadMachineOrder());
   // Settings and the Session filter share one host order: saved, else the distribution's, else the server's.
   const machines = useMemo(
     () => orderMachines(serverMachines, machineOrder, machineOrderDefaults),
     [serverMachines, machineOrder, machineOrderDefaults],
   );
-  const [machineColors, setMachineColors] = useState<MachineColorMap>(() => loadMachineColors(undefined, machineColorDefaults));
+  const [machineColors, setMachineColors] = useState<MachineColorMap>(() => loadMachineColors());
   const [defaultAutoResume, setDefaultAutoResume] = useState(() => loadDefaultAutoResume());
   const [attentionAlerts, setAttentionAlerts] = useState(() => loadAttentionAlerts());
   const [phoneSessionOpen, setPhoneSessionOpen] = useState<SessionListDisplay>(() => loadPhoneSessionOpen());
@@ -172,17 +172,17 @@ export default function App() {
   const updateMachineColor = useCallback((name: string, color: string) => {
     setMachineColors((prev) => {
       const next = setMachineColor(prev, name, color, machineColorDefaults);
-      saveMachineColors(next, undefined, machineColorDefaults);
+      saveMachineColors(next);
       return next;
     });
   }, [machineColorDefaults]);
   const resetMachineColorOverride = useCallback((name: string) => {
     setMachineColors((prev) => {
-      const next = resetMachineColor(prev, name, machineColorDefaults);
-      saveMachineColors(next, undefined, machineColorDefaults);
+      const next = resetMachineColor(prev, name);
+      saveMachineColors(next);
       return next;
     });
-  }, [machineColorDefaults]);
+  }, []);
   const updateMachineOrder = useCallback((order: readonly string[]) => {
     saveMachineOrder(order);
     setMachineOrder(order);
@@ -287,7 +287,7 @@ export default function App() {
       setSignedOutReason(undefined);
       conversationImageCache.reloadVisible();
       removeOldHostList();
-      setMachineColors(loadMachineColors(undefined, machineColorDefaults));
+      setMachineColors(loadMachineColors());
       setMachineOrder(loadMachineOrder());
       setDefaultAutoResume(loadDefaultAutoResume());
       setAttentionAlerts(loadAttentionAlerts());

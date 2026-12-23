@@ -2,7 +2,9 @@
 //
 // Hosts get the default color unless a distribution's UI extensions name one
 // (#918). User overrides live in localStorage and are validated before
-// reaching CSS custom properties.
+// reaching CSS custom properties. The defaults may arrive after the overrides
+// load, so a stored override is kept even when it equals the current default
+// (#1315).
 
 import { resolveLocalStorage, safeGetItem, safeRemoveItem, safeSetItem, type StorageLike } from "./storage.ts";
 
@@ -63,19 +65,18 @@ export function machineColorRgb(color: string): string {
   return `${r}, ${g}, ${b}`;
 }
 
-function normalizeOverrides(overrides: MachineColorMap, defaults: MachineColorMap): Record<string, string> {
+function normalizeOverrides(overrides: MachineColorMap): Record<string, string> {
   const out = createMachineColorMap();
   for (const [machine, color] of Object.entries(overrides)) {
     const normalized = normalizeMachineColor(color);
-    if (!normalized || normalized === defaultMachineColor(machine, defaults)) {
-      continue;
+    if (normalized) {
+      out[machine] = normalized;
     }
-    out[machine] = normalized;
   }
   return out;
 }
 
-export function loadMachineColors(storage?: MachineColorStorage, defaults: MachineColorMap = NO_DEFAULTS): Record<string, string> {
+export function loadMachineColors(storage?: MachineColorStorage): Record<string, string> {
   const s = resolveLocalStorage(storage);
   try {
     const raw = safeGetItem(s, MACHINE_COLOR_STORAGE_KEY);
@@ -86,19 +87,19 @@ export function loadMachineColors(storage?: MachineColorStorage, defaults: Machi
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
       return {};
     }
-    return normalizeOverrides(parsed as Record<string, string>, defaults);
+    return normalizeOverrides(parsed as Record<string, string>);
   } catch {
     return {};
   }
 }
 
-export function saveMachineColors(overrides: MachineColorMap, storage?: MachineColorStorage, defaults: MachineColorMap = NO_DEFAULTS): void {
+export function saveMachineColors(overrides: MachineColorMap, storage?: MachineColorStorage): void {
   const s = resolveLocalStorage(storage);
   if (!s) {
     return;
   }
   try {
-    const normalized = normalizeOverrides(overrides, defaults);
+    const normalized = normalizeOverrides(overrides);
     if (Object.keys(normalized).length === 0) {
       if (s.removeItem) {
         safeRemoveItem(s, MACHINE_COLOR_STORAGE_KEY);
@@ -116,18 +117,18 @@ export function saveMachineColors(overrides: MachineColorMap, storage?: MachineC
 export function setMachineColor(overrides: MachineColorMap, machine: string, color: string, defaults: MachineColorMap = NO_DEFAULTS): Record<string, string> {
   const normalized = normalizeMachineColor(color);
   if (!machine || !normalized) {
-    return normalizeOverrides(overrides, defaults);
+    return normalizeOverrides(overrides);
   }
   if (normalized === defaultMachineColor(machine, defaults)) {
-    return resetMachineColor(overrides, machine, defaults);
+    return resetMachineColor(overrides, machine);
   }
-  const next = normalizeOverrides(overrides, defaults);
+  const next = normalizeOverrides(overrides);
   next[machine] = normalized;
   return next;
 }
 
-export function resetMachineColor(overrides: MachineColorMap, machine: string, defaults: MachineColorMap = NO_DEFAULTS): Record<string, string> {
-  const next = normalizeOverrides(overrides, defaults);
+export function resetMachineColor(overrides: MachineColorMap, machine: string): Record<string, string> {
+  const next = normalizeOverrides(overrides);
   delete next[machine];
   return next;
 }

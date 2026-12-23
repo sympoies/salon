@@ -58,9 +58,9 @@ test("machine color overrides keep only valid CSS hex values", () => {
     mesa: "#addb67",
     summit: "#abcdef",
   });
-  // A stored colour equal to a default is not an override.
-  storage.setItem(MACHINE_COLOR_STORAGE_KEY, JSON.stringify({ mesa: "#ef5350", summit: "#abcdef" }));
-  assert.deepEqual(plainColors(loadMachineColors(storage, DEFAULTS)), { summit: "#abcdef" });
+  // Defaults may arrive later, so a stored core colour stays an override (#1315).
+  storage.setItem(MACHINE_COLOR_STORAGE_KEY, JSON.stringify({ mesa: DEFAULT_MACHINE_COLOR }));
+  assert.deepEqual(plainColors(loadMachineColors(storage)), { mesa: DEFAULT_MACHINE_COLOR });
 
   storage.setItem(MACHINE_COLOR_STORAGE_KEY, JSON.stringify(["not", "object"]));
   assert.deepEqual(plainColors(loadMachineColors(storage)), {});
@@ -74,17 +74,17 @@ test("machine color updates persist overrides and reset back to the extension de
   const customized = setMachineColor({}, "mesa", "#addb67", DEFAULTS);
   assert.deepEqual(plainColors(customized), { mesa: "#addb67" });
 
-  saveMachineColors(customized, storage, DEFAULTS);
+  saveMachineColors(customized, storage);
   assert.equal(storage.getItem(MACHINE_COLOR_STORAGE_KEY), JSON.stringify({ mesa: "#addb67" }));
 
   const defaulted = setMachineColor(customized, "mesa", "#ef5350", DEFAULTS);
   assert.deepEqual(plainColors(defaulted), {});
-  saveMachineColors(defaulted, storage, DEFAULTS);
+  saveMachineColors(defaulted, storage);
   assert.equal(storage.getItem(MACHINE_COLOR_STORAGE_KEY), null);
   // Without that default the same colour is a real override.
   assert.deepEqual(plainColors(setMachineColor({}, "mesa", "#ef5350")), { mesa: "#ef5350" });
 
-  assert.deepEqual(plainColors(resetMachineColor({ mesa: "#addb67", summit: "#b7dbff" }, "mesa", DEFAULTS)), { summit: "#b7dbff" });
+  assert.deepEqual(plainColors(resetMachineColor({ mesa: "#addb67", summit: "#b7dbff" }, "mesa")), { summit: "#b7dbff" });
 });
 
 test("machine color maps preserve prototype-like machine names", () => {
