@@ -9,13 +9,13 @@ import {
   type BoardRecord,
   type BoardRetention,
 } from "./record.ts";
-import type { BoardStore } from "./store.ts";
+import type { BoardFailure, BoardStore } from "./store.ts";
 
 // Board ingestion: polls every configured machine's `GET /board/v1` and
 // `GET /board/closed/v1` with its operator bearer and folds them into
 // board.sqlite. Board rows are peer data and may carry titles and paths, so
 // nothing here writes to the browser debug ring or the process logger: a failed
-// attempt only marks the machine unavailable.
+// attempt only marks the machine unavailable and stores its failure class.
 
 const REQUEST_TIMEOUT_MS = 10_000;
 const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
@@ -24,22 +24,41 @@ const POLL_INTERVAL_MS = 30_000;
 const POLL_JITTER_MS = 5_000;
 const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
 
-class IngestFailure extends Error {}
-const fail = (): never => { throw new IngestFailure("board ingestion failed"); };
+class IngestFailure extends Error {
+  readonly failure: BoardFailure;
+  constructor(failure: BoardFailure) {
+    super("board ingestion failed");
+    this.failure = failure;
+  }
+}
+const fail = (failure: BoardFailure = { class: "invalid-body" }): never => { throw new IngestFailure(failure); };
+const failStatus = (status: number): never => fail({ class: "http-status", status });
+
+function parseJson(text: string): unknown {
+  try { return JSON.parse(text) as unknown; } catch { return fail(); }
+}
 
 // Bounded transport matching the coordination relay: a hard deadline covering
-// the body, a response size cap, and no redirects, so a daemon cannot bounce
-// the operator bearer to an unconfigured destination.
+// the body, a response size cap, and no redirects followed, so a daemon cannot
+// bounce the operator bearer to an unconfigured destination. Only a 200, or a
+// 410 that may name an expired cursor, has its body read. For any other answer,
+// and for a 410 whose body is unusable, the status is the failure.
 async function getJson(machine: MachineConfig, path: string): Promise<{ status: number; body: unknown }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  let status: number | undefined;
   try {
     const response = await fetch(`${machine.url}${path}`, {
       method: "GET",
-      redirect: "error",
+      redirect: "manual",
       signal: controller.signal,
       headers: { authorization: `Bearer ${machine.token}`, accept: "application/json" },
     });
+    status = response.status;
+    if (status !== 200 && status !== 410) {
+      await response.body?.cancel();
+      return failStatus(status);
+    }
     const reader = response.body?.getReader();
     const chunks: Uint8Array[] = [];
     let length = 0;
@@ -49,11 +68,15 @@ async function getJson(machine: MachineConfig, path: string): Promise<{ status: 
       length += chunk.value.byteLength;
       if (length > MAX_RESPONSE_BYTES) {
         await reader.cancel();
-        return fail();
+        return fail({ class: "response-too-large" });
       }
       chunks.push(chunk.value);
     }
-    return { status: response.status, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown };
+    return { status, body: parseJson(Buffer.concat(chunks).toString("utf8")) };
+  } catch (error) {
+    if (status !== undefined && status !== 200) return failStatus(status);
+    if (error instanceof IngestFailure) throw error;
+    return fail({ class: controller.signal.aborted ? "timeout" : "connection" });
   } finally {
     clearTimeout(timer);
   }
@@ -99,7 +122,7 @@ async function readClosed(machine: MachineConfig, since: string | null): Promise
   if (since !== null && result.status === 410 && object(object(result.body)?.error)?.code === "board-cursor-expired") {
     return { expired: true };
   }
-  if (result.status !== 200) return fail();
+  if (result.status !== 200) return failStatus(result.status);
   const closed = payload(result.body, "board_closed", BOARD_CLOSED_SCHEMA, machine.name);
   if (!Array.isArray(closed.entries)) return fail();
   const entries = (closed.entries as unknown[]).map((entry) => object(entry)?.record);
@@ -109,7 +132,7 @@ async function readClosed(machine: MachineConfig, since: string | null): Promise
 
 async function readSnapshot(machine: MachineConfig): Promise<{ records: BoardRecord[]; complete: boolean }> {
   const result = await getJson(machine, "/board/v1");
-  if (result.status !== 200) return fail();
+  if (result.status !== 200) return failStatus(result.status);
   const board = payload(result.body, "board", BOARD_SNAPSHOT_SCHEMA, machine.name);
   const skipped = board.skipped_count;
   if (!Array.isArray(board.records) || !Number.isSafeInteger(skipped) || (skipped as number) < 0) return fail();
@@ -154,14 +177,14 @@ export class BoardAggregator {
       if (closed.expired) {
         this.#store.clearCursor(machine.name);
         closed = await readClosed(machine, null);
-        if (closed.expired) return fail();
+        if (closed.expired) return failStatus(410);
       }
       this.#store.applyClosed(machine.name, closed.records, closed.next);
       const snapshot = await readSnapshot(machine);
       this.#store.applySnapshot(machine.name, snapshot.records, snapshot.complete, this.#now());
-    } catch {
+    } catch (error) {
       try {
-        this.#store.recordFailure(machine.name);
+        this.#store.recordFailure(machine.name, error instanceof IngestFailure ? error.failure : null, this.#now());
       } catch {
         // The store itself is unavailable; the next attempt retries.
       }

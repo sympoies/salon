@@ -216,6 +216,7 @@ A root filter matches a granted session by machine and session ID:
 - It is scoped to the listed owners and machines.
 - It has no interactive viewer decorations.
 - Each granted machine appears with `available` and `last_seen_at`.
+- A machine whose last read failed also has [`failure`](operator-runbooks.md#find-out-why-a-machine-is-unavailable).
 - An unavailable machine indicates a partial view.
 - Inactive machines are excluded.
 

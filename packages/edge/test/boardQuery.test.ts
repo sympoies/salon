@@ -754,6 +754,25 @@ test("service board requires a distinct grant and preserves federated freshness"
 });
 
 
+test("every board route shows a failure reason only for machines the reader can already see", async () => {
+  const f = await fixture({
+    serviceGrant: true, serviceMachines: ["host-a"],
+    seed: (store) => {
+      store.recordFailure("host-a", { class: "http-status", status: 401 }, NOW - HOUR);
+      store.recordFailure("host-b", { class: "timeout" }, NOW - 2 * HOUR);
+    },
+  });
+  try {
+    const hostA = { machine: "host-a", available: false, last_seen_at: iso(NOW - 10_000), failure: { class: "http-status", status: 401, since: iso(NOW - HOUR) } };
+    const hostB = { machine: "host-b", available: false, last_seen_at: iso(NOW - 2 * DAY), failure: { class: "timeout", since: iso(NOW - 2 * HOUR) } };
+    assert.deepEqual((await uiBoard(f.base)).body.data.board.machines, [hostA, hostB]);
+    assert.deepEqual((await uiBoard(f.base, "", "browser-dana")).body.data.board.machines, [hostB]);
+    assert.deepEqual((await relayBoard(f.base)).body.machines, [hostA, hostB]);
+    const service = await fetch(`${f.base}/api/coordination/board/service/v1?source_service_id=reader&source_service_generation=1`, { headers: { authorization: "Bearer host-a-relay-token" } });
+    assert.deepEqual((await service.json() as { machines: unknown }).machines, [hostA]);
+  } finally { await f.cleanup(); }
+});
+
 test("service board completeness does not count the root principal as an excluded owner", async () => {
   // The root reader sits outside every grant but is never an excluded owner:
   // completeness covers configured non-root owners only, and neither the root
