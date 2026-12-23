@@ -274,6 +274,9 @@ export function cardActivityPresentation(
   if (activity.kind === "stopped" || activity.kind === "resumable") {
     return {state: "stopped", group, description: activity.kind === "resumable" ? "Session stopped; resume available" : "Session stopped", timerStartedAt: session.updated_at};
   }
+  if (group === "attention" && evidence.attentionReason) return {
+    state: "blocked", group, description: evidence.attentionReason, timerStartedAt: activity.timerStartedAt,
+  };
   const state = activity.kind === "completed" ? "completed"
     : activity.kind === "working" ? "working" : "waiting";
   return {state, group, description: activity.ariaText ?? activity.primaryText, timerStartedAt: activity.timerStartedAt};

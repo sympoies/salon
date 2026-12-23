@@ -40,6 +40,7 @@ import { PhoneConversationPane } from "./PhoneConversationPane.tsx";
 import type { SessionListDisplay } from "./sessionListDisplay.ts";
 import type { MachineColorMap } from "./machineColors.ts";
 import { RepoBadge } from "./RepoBadge.tsx";
+import { DASHBOARD_ATTENTION_REASON } from "./types.ts";
 import { SessionActivityPopover } from "./SessionActivityPopover.tsx";
 import { SessionActions, SessionBadges, useUiExtensions, type SessionBadgeNavigation } from "./extensions.tsx";
 import { groupNavigableSessionKeys } from "./sessionNavigator.ts";
@@ -978,7 +979,7 @@ export function SessionSlot({
         {focused ? connectionStatusNotice : null}
       </div>
 
-
+      {s?.[DASHBOARD_ATTENTION_REASON] && <span className="session-attention-reason">{s[DASHBOARD_ATTENTION_REASON]}</span>}
       {/* Mounted only while quarantined, so a click answer never outlives the incident it answered. */}
       {s && isAuthQuarantined(s) ? <AuthQuarantineNotice session={s} onReverify={onReverify} /> : null}
       {s && contentVisible ? (

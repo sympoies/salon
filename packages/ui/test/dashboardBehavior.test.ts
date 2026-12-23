@@ -7901,3 +7901,77 @@ test("#1307 an empty list whose hosts are all disabled says so and links to Acco
   await render(["host-b", "host-a"]);
   assert.match(empty(), /No sessions/);
 });
+
+test("focused counts and card reasons follow coverage and replacement snapshots", async () => {
+  const mounted = installDom();
+  cleanupStack.push(mounted.cleanup);
+  const ssr = createUiSsrHarness([dashboardApiMockPlugin(), asyncPollMockPlugin(), terminalPaneMockPlugin()]);
+  cleanupStack.push(ssr.close);
+  const session = makeSession({ id: "review", title: "Review", turn_state: { phase: "waiting" } as Session["turn_state"] });
+  let ext: Record<string, unknown> = { flagged: true };
+  globalThis.__agentConsoleDashboardBehaviorApiMock = {
+    listSessions: async () => ({ ok: true, sessions: [session], machines: [{ name: "summit", ok: true }], ext }),
+  };
+  const Dashboard = await extendedDashboard(ssr, {
+    sessionAttention: (_: readonly Session[], data?: Record<string, unknown>) => {
+      if (data?.failed) throw new Error("private check failed");
+      return data?.flagged ? { reasonFor: () => "Review requested" } : undefined;
+    },
+  });
+  await act(async () => {
+    mounted.root.render(createElement(Dashboard, { active: true, machines: ["summit"], enabledMachines: ["summit"],
+      machineColors: {}, onDebug() {}, onUsage() {}, onSettings() {} }));
+    await flushPromises();
+  });
+  await openFirstSession(mounted, "Open Review");
+  const count = () => mounted.container.querySelector('.slot-focus-strip [data-status-group="attention"]')?.getAttribute("aria-label");
+  assert.equal(count(), "Needs attention: 1 session");
+  assert.equal(mounted.container.querySelector(".session-attention-reason")?.textContent, "Review requested");
+  const poll = async () => act(async () => { await globalThis.__agentConsoleDashboardPollTask?.(); await flushPromises(); });
+  ext = { failed: true };
+  await poll();
+  assert.equal(count(), "Needs attention: – sessions (partial counts)");
+  assert.match(mounted.container.textContent ?? "", /summit: coverage unknown/);
+  assert.doesNotMatch(mounted.container.textContent ?? "", /private check failed|Review requested/);
+  ext = {};
+  await poll();
+  assert.equal(count(), "Needs attention: 0 sessions");
+  assertNoElement(mounted.container, ".header-counts-notice");
+});
+
+test("attention coverage excludes account-disabled hosts on display and repair", async () => {
+  const mounted = installDom();
+  cleanupStack.push(mounted.cleanup);
+  const ssr = createUiSsrHarness([dashboardApiMockPlugin(), asyncPollMockPlugin(), terminalPaneMockPlugin()]);
+  cleanupStack.push(ssr.close);
+  const machines = ["summit", "mesa"];
+  let active = false;
+  globalThis.__agentConsoleDashboardBehaviorApiMock = {
+    listSessions: async () => ({ ok: true, sessions: [makeSession({ machine: "summit" })],
+      machines: [{ name: "summit", ok: true }, { name: "mesa", ok: false, active }] }),
+  };
+  const inputs: string[][] = [];
+  const Dashboard = await extendedDashboard(ssr, {
+    sessionAttention: (_: readonly Session[], _ext: unknown, names: readonly string[]) => {
+      inputs.push([...names]);
+      return { coverageByMachine: new Map([["mesa", "unknown"]]) };
+    },
+  });
+  await act(async () => {
+    mounted.root.render(createElement(Dashboard, { active: true, machines, enabledMachines: machines,
+      machineColors: {}, onDebug() {}, onUsage() {}, onSettings() {} }));
+    await flushPromises();
+  });
+  const count = () => mounted.container.querySelector('[data-status-group="attention"]')?.getAttribute("aria-label");
+  assert.equal(count(), "Needs attention: 0 sessions");
+  assertNoElement(mounted.container, ".header-counts-notice");
+  assert.deepEqual(inputs.at(-1), ["summit"]);
+  inputs.length = 0;
+  await openRepairConfirmation(mounted);
+  assert.ok(inputs.length > 0);
+  for (const names of inputs) assert.deepEqual(names, ["summit"]);
+  active = true;
+  await act(async () => { await globalThis.__agentConsoleDashboardPollTask?.(); await flushPromises(); });
+  assert.deepEqual(inputs.at(-1), machines);
+  assert.match(mounted.container.textContent ?? "", /mesa: coverage unknown/);
+});

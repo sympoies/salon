@@ -3,6 +3,7 @@ import { SessionModelBadge } from "./SessionModelBadge.tsx";
 import { useAutoHideScrollbar } from "./autoHideScrollbar.ts";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { AgentBadge } from "./AgentBadge.tsx";
+import { DASHBOARD_ATTENTION_REASON } from "./types.ts";
 import { SessionActivityPopover } from "./SessionActivityPopover.tsx";
 import { SessionBadges, type SessionBadgeNavigation } from "./extensions.tsx";
 import type { CardPreview } from "./cardPreview.ts";
@@ -198,6 +199,7 @@ export function MobileSessionList({
                   </span>
                 </div>
               </div>
+              {session[DASHBOARD_ATTENTION_REASON] && <span className="session-attention-reason">{session[DASHBOARD_ATTENTION_REASON]}</span>}
               {/* Reserve the same preview space even when no prompt is available. */}
               <button type="button" className="control-row mobile-session-card-prompt-open mobile-session-card-open-action"
                 aria-label={`Open ${sessionLabel(session)}`} aria-describedby={promptPreview ? promptId : undefined}

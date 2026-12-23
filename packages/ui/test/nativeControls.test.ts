@@ -63,7 +63,6 @@ test("native form controls use the shared theme or an explicitly styled trigger"
 const composedTitleHints = [
   'ConversationComposer.tsx button {sending ? "Sending…" : "Send reply"}', // Button state.
   'DebugPanel.tsx button "Filter to this session"', // Named session-filter action.
-  'HeaderCountsNotice.tsx IconButton "Partial counts: tap for offline hosts"', // Offline host details.
   'HeaderUsage.tsx span {windowTitle(w)}', // Usage page.
   'HeaderUsage.tsx span {`${w.label} resets in ${formatResetCountdown(w.resets_at, now)}`}',
   'HistoryPanel.tsx span {session.cwd}', // The selected session shows the full path.

@@ -7820,6 +7820,15 @@ button.session-activity-trigger:hover,
 .card-state-waiting { color: var(--status-waiting); }
 .card-state-attention { color: var(--warn); }
 .card-state-completed { color: var(--status-waiting); }
+.session-attention-reason {
+  flex: none;
+  padding: var(--space-2xs) var(--space-md);
+  color: var(--status-blocked);
+  font-size: var(--text-sm);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .card-state-blocked { color: var(--status-blocked); }
 .card-state-unknown { color: var(--status-unknown); }
 @keyframes activity-pulse { 50% { opacity: .4; } }

@@ -89,6 +89,35 @@ Behavior:
 - Errors fall back to the default presentation.
 - Extensions are consulted in registration order until one returns a result.
 
+### Session attention
+
+One UI extension can supply a pure `sessionAttention(sessions, ext, machines)` policy.
+It receives the current sessions, the list's extension data and all enabled machine names.
+Return a `SessionAttention` object or return nothing to keep the usual counts.
+
+```ts
+const checks: UiExtension = {
+  id: "review-checks",
+  sessionAttention: () => ({
+    reasonFor: session => needsReview(session) ? "Review requested" : null,
+    coverageByMachine: new Map([["example", "incomplete"]]),
+  }),
+};
+```
+
+`reasonFor` returns plain text for a confirmed problem. A running idle or waiting session
+moves to Needs attention. An existing attention session keeps its own explanation and counts
+once. Other groups stay unchanged. Blank reasons have no effect.
+
+Use `coverageByMachine` to report gaps, even for machines with no sessions.
+`incomplete` means some checks were unavailable. `unknown` means the extension cannot
+establish coverage. Omit machines with no gap. Supply only confirmed reasons.
+For selected machines with gaps, the header shows the confirmed count or a dash
+when there are no confirmed matches. Open the count notice to see which machines are affected.
+
+If the policy throws, coverage is unknown for all enabled machines.
+If a resolver throws, only its machine gets that warning. Other rows still render.
+
 ## Edge extensions
 
 ### Usage provider selection
