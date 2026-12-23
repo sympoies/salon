@@ -126,6 +126,36 @@ with open(os.environ["CALLS"], "a") as output:
             self.assertIn("Invalid UI_TEST_CONCURRENCY", result.stderr)
             self.assertFalse(any("--test-name-pattern=^$" in call for call in calls))
 
+    def test_both_entrypoints_set_the_same_explicit_heap_limit(self):
+        repo = Path(__file__).resolve().parents[2]
+        package = json.loads((repo / "packages/ui/package.json").read_text())
+        with tempfile.TemporaryDirectory(prefix="salon-ui-heap-", dir="/tmp") as directory:
+            root = Path(directory)
+            (root / "scripts").mkdir()
+            shutil.copyfile(repo / "scripts/test-ui.sh", root / "scripts/test-ui.sh")
+            ui = root / "packages/ui"
+            (ui / "test").mkdir(parents=True)
+            for name in ["domAssertSafety.test.ts", "worker.test.ts"]:
+                (ui / "test" / name).touch()
+            (root / "bin").mkdir()
+            node = root / "bin/node"
+            node.write_text('''#!/usr/bin/env python3
+import os
+with open(os.environ["CALLS"], "a") as output:
+    print(os.environ.get("NODE_OPTIONS", ""), file=output)
+''')
+            node.chmod(0o755)
+            env = dict(os.environ, PATH=f"{root / 'bin'}:{os.environ['PATH']}", CALLS=str(root / "calls"))
+            env.pop("NODE_OPTIONS", None)
+            for command in [["bash", str(root / "scripts/test-ui.sh"), "all"], ["sh", "-c", package["scripts"]["test"]]]:
+                with self.subTest(command=command[0]):
+                    (root / "calls").write_text("")
+                    result = subprocess.run(command, cwd=ui, env=env, capture_output=True, text=True, timeout=60)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    tests_call = (root / "calls").read_text().splitlines()[-1].split()
+                    self.assertIn("--conditions=source", tests_call)
+                    self.assertIn("--max-old-space-size=4096", tests_call)
+
     def test_node_shards_cover_each_partition_once(self):
         with tempfile.TemporaryDirectory(prefix="salon-ui-shards-", dir="/tmp") as directory, \
                 tempfile.TemporaryDirectory(prefix="salon-node-scope-", dir="/tmp") as scope_directory:

@@ -23,6 +23,7 @@ export interface UiSsrHarnessOptions {
 
 interface UiSsrServer {
   ssrLoadModule(path: string): Promise<unknown>;
+  readonly moduleGraph?: { invalidateAll(): void };
   close(): Promise<void>;
 }
 
@@ -135,6 +136,9 @@ export function createUiSsrHarness(options: readonly Plugin[] | UiSsrHarnessOpti
         try {
           composedModules.clear();
           await activeServer?.close();
+          // Vite 8's native plugin callbacks keep a closed server reachable. Drop
+          // its evaluated modules, or each harness stays in memory until exit.
+          activeServer?.moduleGraph?.invalidateAll();
         } finally {
           await removeCache();
         }

@@ -1,6 +1,8 @@
 import { strict as assert } from "node:assert";
 import { access, mkdir, writeFile } from "node:fs/promises";
 import { test } from "node:test";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import type { InlineConfig } from "vite";
 import { createUiSsrHarness } from "./support/ssr.ts";
 
@@ -164,4 +166,21 @@ test("UI SSR harness waits for an in-flight module load before closing its serve
 
   assert.deepEqual(events, ["create:start", "create:done", "load", "close"]);
   await assert.rejects(access(cacheDir), { code: "ENOENT" });
+});
+
+test("a closed UI SSR harness releases the modules it evaluated", async () => {
+  setFlagsFromString("--expose-gc");
+  const gc = runInNewContext("gc") as () => void;
+  const ssr = createUiSsrHarness();
+  const loadExport = async () => {
+    const { sessionKey } = await ssr.loadModule<typeof import("../src/layout.ts")>("/src/layout.ts");
+    return new WeakRef(sessionKey);
+  };
+  const evaluated = await loadExport();
+  await ssr.close();
+  for (let attempt = 0; attempt < 20 && evaluated.deref() !== undefined; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    gc();
+  }
+  assert.equal(evaluated.deref() === undefined, true, "an evaluated module is still reachable after close");
 });
