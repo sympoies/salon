@@ -925,10 +925,10 @@ export async function listMachinePreferences(): Promise<MachinePreferencesResult
   return { ok: true, machines: machines as MachinePreference[] };
 }
 
-export async function updateMachinePreference(name: string, enabled: boolean, reason: string, initializeOnly = false): Promise<ApiResult> {
+export async function updateMachinePreference(name: string, enabled: boolean, reason: string): Promise<ApiResult> {
   return resultOf(await req(`/api/machine-preferences/${encodeURIComponent(name)}`, {
     method: "PUT", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ enabled, reason, ...(initializeOnly ? { initialize_only: true } : {}) }),
+    body: JSON.stringify({ enabled, reason }),
   }));
 }
 

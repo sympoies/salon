@@ -28,8 +28,6 @@ export interface SessionFiltersBarProps {
   readonly statusCountsTarget?: HTMLElement | null;
   readonly mobile: boolean;
   readonly notice?: string;
-  readonly migrationNotice?: boolean;
-  readonly onDismissMigration?: () => void;
   readonly open?: boolean;
   readonly onOpenChange?: (open: boolean) => void;
   readonly children?: import("react").ReactNode;
@@ -66,7 +64,7 @@ function rebaseDraft(draft: SessionFilters, previous: SessionFilters, next: Sess
 }
 export function SessionFiltersBar({ records, countRecords, offlineCountMachines = [], countsAvailable = records !== undefined,
   filters, onChange, machines, roles, harnesses, roleOf, resultCount,
-  statusCounts = { working: 0, waiting: 0, attention: 0, unknown: 0, stopped: 0 }, compactHeader = false, mobile, notice, migrationNotice, onDismissMigration, open: controlledOpen,
+  statusCounts = { working: 0, waiting: 0, attention: 0, unknown: 0, stopped: 0 }, compactHeader = false, mobile, notice, open: controlledOpen,
   onOpenChange, children, statusNotice, noticeInField = false, statusCountsTarget }: SessionFiltersBarProps) {
   const [internalOpen, setInternalOpen] = useState(false);
   const open = controlledOpen ?? internalOpen;
@@ -167,7 +165,7 @@ export function SessionFiltersBar({ records, countRecords, offlineCountMachines 
   const hostCoverage = filters.hosts === null
     ? `All ${hostLabel(machines.length)} shown`
     : `${hostLabel(filters.hosts.length)} of ${hostLabel(machines.length)} shown`;
-  const noticeCue = [notice?.trim(), migrationNotice ? "Host filter notice available" : null].filter(Boolean).join(". ");
+  const noticeCue = notice?.trim() ?? "";
   const toggleStatus = (group: SessionStatusGroup) => {
     const statusGroup = filters.statusGroup === group ? null : group;
     applyImmediate({ ...filters, statusGroup }, { statusGroup });
@@ -197,8 +195,6 @@ export function SessionFiltersBar({ records, countRecords, offlineCountMachines 
     {restrictedHosts > 0 ? <div className="session-list-hidden-hosts" role="status"><span>{restrictedHosts} {restrictedHosts === 1 ? "host" : "hosts"} excluded by your filter</span>
       <button className="btn ghost" type="button" onClick={() => applyImmediate({ ...filters, hosts: null }, { hosts: null })}>Show all hosts</button></div> : null}
     {notice ? <p className="session-filter-notice" role="status">{notice}</p> : null}
-    {migrationNotice ? <div className="session-filter-notice" role="status"><span>All permitted hosts are now shown; choose Hosts in Filters to narrow them.</span>
-      <button className="btn ghost" type="button" onClick={onDismissMigration}>Dismiss host notice</button></div> : null}
   </>;
   const statusCountsElement = <SessionStatusCountButtons offlineCountMachines={offlineCountMachines}
     activeGroup={filters.statusGroup} onToggle={toggleStatus}

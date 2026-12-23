@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { createServer, type ServerResponse } from "node:http";
-import { chmodSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -55,7 +55,6 @@ async function fixture(run: (f: {
       { id: "fixture-other", token: "fixture-other-token", machines: ["fixture-host"], permissions: [] },
     ], machines: [{ name: "fixture-host", url: daemonBase, token: "fixture-daemon-token", ...(active === undefined ? {} : { active }) }],
   }));
-  chmodSync(db, 0o600); // This fixture owns the private owner-local administration file.
   const { base } = await listenOnLoopback(edge);
   const controls: AbortController[] = [];
   const pumps: Promise<void>[] = [];

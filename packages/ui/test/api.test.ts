@@ -55,7 +55,7 @@ import { clearDebugEvents, debugEvents } from "../src/debugLog.ts";
 import { startPerformanceCapture, stopPerformanceCapture } from "../src/performanceSummary.ts";
 import { jsonResponse, restoreFetch, setFetchMock } from "./fetchHelper.ts";
 
-test("host preference client projects safe account values and sends explicit reason and initial-only intent", async () => {
+test("host preference client projects safe account values and sends an explicit reason", async () => {
   const row = { name: "fixture-host", enabled: false, active: false, last_change: { actor: "principal:fixture", reason: "Maintenance", at: "2026-10-13T00:00:00Z", revision: 1 } };
   setFetchMock(async () => jsonResponse({ ok: true, data: { machines: [{ ...row, token: "not-projected" }] } }));
   assert.deepEqual(await listMachinePreferences(), { ok: true, machines: [row] });
@@ -67,8 +67,8 @@ test("host preference client projects safe account values and sends explicit rea
     writes.push(JSON.parse(String(init?.body))); return jsonResponse({ ok: true });
   });
   assert.equal((await updateMachinePreference("fixture-host", false, "Maintenance")).ok, true);
-  assert.equal((await updateMachinePreference("fixture-host", true, "Device migration", true)).ok, true);
-  assert.deepEqual(writes, [{ enabled: false, reason: "Maintenance" }, { enabled: true, reason: "Device migration", initialize_only: true }]);
+  assert.equal((await updateMachinePreference("fixture-host", true, "Maintenance completed")).ok, true);
+  assert.deepEqual(writes, [{ enabled: false, reason: "Maintenance" }, { enabled: true, reason: "Maintenance completed" }]);
 });
 
 afterEach(() => {

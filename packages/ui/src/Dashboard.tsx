@@ -101,6 +101,7 @@ import { accountRecoveryPolicy, sessionAccountChoices, sessionAccountProvider } 
 import { accountMachineKeys, useAccountInventories } from "./useAccountInventories.ts";
 import { SessionSlot } from "./SessionSlot.tsx";
 import type { CardPreview } from "./cardPreview.ts";
+import type { SettingsSection } from "./Settings.tsx";
 import type { AndroidLayout } from "./androidLayout.ts";
 import type { SessionListDisplay } from "./sessionListDisplay.ts";
 import type { SessionTileDisplays } from "./sessionTileDisplay.ts";
@@ -541,8 +542,6 @@ export interface DashboardProps {
   // Principal-permitted machines, owned by App; the host filter stays local to
   // the dashboard and narrows polling without changing available actions.
   readonly enabledMachines: readonly string[];
-  readonly hostMigrationNotice?: boolean;
-  readonly onDismissHostMigration?: () => void;
   readonly defaultCreateMachine?: string;
   readonly machineColors: MachineColorMap;
   readonly defaultAutoResume: boolean;
@@ -566,7 +565,7 @@ export interface DashboardProps {
   };
   readonly onDebug: () => void;
   readonly onUsage: (anchor?: HTMLElement) => void;
-  readonly onSettings: () => void;
+  readonly onSettings: (section?: SettingsSection) => void;
   readonly onShell?: () => void;
 }
 
@@ -580,8 +579,6 @@ export function Dashboard({
   active,
   machines,
   enabledMachines: permittedMachines,
-  hostMigrationNotice = false,
-  onDismissHostMigration,
   defaultCreateMachine,
   machineColors,
   defaultAutoResume,
@@ -644,6 +641,7 @@ export function Dashboard({
     setHeaderCounts({ observations: new Map(), includedMachines: new Set(), offlineMachines: [], available: false });
   }, []);
   const [sessionsLoaded, setSessionsLoaded] = useState(false);
+  const [allHostsDisabled, setAllHostsDisabled] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { notice: statusNotice, dismiss: dismissStatusNotice } = useStatusNotice(error, undefined, { loaded: sessionsLoaded, machines });
   const [showCreate, setShowCreate] = useState(false);
@@ -916,6 +914,7 @@ export function Dashboard({
       for (const machine of res.machines) if (permitted.has(machine.name)) retained.set(machine.name, machine);
       machineMetadataRef.current = retained;
       const machines = [...retained.values()];
+      setAllHostsDisabled(permitted.size > 0 && [...permitted].every(name => retained.get(name)?.active === false));
       // A host whose poll failed keeps its last known history capability; a
       // retired host (active: false) loses it. Dropping it on every failure
       // would swap the phone Conversation for the terminal until the next poll,
@@ -2976,8 +2975,6 @@ export function Dashboard({
               harnesses={overviewHarnesses}
               roleOf={roleOf}
               statusNotice={connectionNotice && !nativeNoticeTarget ? statusNoticeElement : null}
-              migrationNotice={hostMigrationNotice}
-              onDismissMigration={onDismissHostMigration}
               resultCount={overviewFilteredSessions.length}
               statusCounts={overviewStatusCounts}
               open={mobileOverviewNavOpen}
@@ -3161,7 +3158,12 @@ export function Dashboard({
         </section>
       ))}
 
-      {focusedKey === null && overviewFilteredSessions.length === 0 && hasActiveSessionFilters(sessionFilters) ? (
+      {visible.length === 0 && allHostsDisabled ? (
+        <div className="empty session-list-empty">
+          <p>All hosts are disabled, so no sessions are shown. Enable a host in Settings, Account hosts.</p>
+          <button className="btn" type="button" onClick={() => onSettings("account-hosts")}>Open Account hosts</button>
+        </div>
+      ) : focusedKey === null && overviewFilteredSessions.length === 0 && hasActiveSessionFilters(sessionFilters) ? (
         <div className="empty session-list-empty">
           <p>No matching sessions</p>
           <button className="btn" type="button" onClick={resetSessionListFilters}>Clear all</button>

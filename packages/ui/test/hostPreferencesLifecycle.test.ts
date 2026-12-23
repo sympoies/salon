@@ -5,8 +5,6 @@ import { act, createElement, type ComponentType } from "react";
 import { createRoot } from "react-dom/client";
 import { createUiSsrHarness } from "./support/ssr.ts";
 
-const legacyKey = "ac.enabledMachines.optIn";
-const markerKey = "ac.machinePreferences.migrationSeen";
 const snapshot = (enabled = true) => ({ ok: true, machines: [
   { name: "fixture-host", enabled, active: enabled, last_change: null },
 ] });
@@ -46,21 +44,14 @@ async function fixture(api: FixtureApi) {
   const storage = await harness.loadModule<typeof import("../src/storage.ts")>("/src/storage.ts");
   storage.setPrincipalStorageNamespace(null);
   const { HostPreferencesSettings } = await harness.loadModule<{
-    HostPreferencesSettings: ComponentType<{ machines: readonly string[]; onMigrationDone?: () => void }>;
+    HostPreferencesSettings: ComponentType<{ machines: readonly string[] }>;
   }>("/src/HostPreferencesSettings.tsx");
   const container = window.document.createElement("div");
   window.document.body.append(container);
   const root = createRoot(container);
   return { window, container, storage,
-    async mount(machines: readonly string[], onMigrationDone?: () => void) {
-      await act(async () => root.render(createElement(HostPreferencesSettings, { machines, onMigrationDone })));
-    },
-    async unmount() { await act(async () => root.render(null)); },
-    async clickImport() {
-      const button = [...container.querySelectorAll("button")]
-        .find(row => row.textContent === "Import device preference");
-      assert.equal(Boolean(button), true, "the legacy choice is available after an authoritative snapshot");
-      await act(async () => button?.click());
+    async mount(machines: readonly string[]) {
+      await act(async () => root.render(createElement(HostPreferencesSettings, { machines })));
     },
     async close() {
       await act(async () => root.unmount());
@@ -72,22 +63,6 @@ async function fixture(api: FixtureApi) {
     },
   };
 }
-
-for (const succeeds of [true, false]) test(`legacy import uses granted preferences when discovery is empty (${succeeds ? "success" : "failure"})`, async () => {
-  const writes: unknown[][] = [];
-  const mounted = await fixture({ list: async () => snapshot(), write: async (...args) => {
-    writes.push(args); return { ok: succeeds };
-  } });
-  try {
-    mounted.window.localStorage.setItem(legacyKey, '["fixture-host"]');
-    await mounted.mount([]);
-    await mounted.clickImport();
-    assert.equal(writes.length, 1, "discovery failure cannot silently acknowledge an unwritten import");
-    assert.equal(writes[0]?.[0], "fixture-host");
-    assert.equal(writes[0]?.[1], true);
-    assert.equal(mounted.window.localStorage.getItem(legacyKey), succeeds ? null : '["fixture-host"]');
-  } finally { await mounted.close(); }
-});
 
 test("successful slow polling progresses without overlapping refresh generations", async () => {
   const requests: Array<ReturnType<typeof deferred<unknown>>> = [];
@@ -126,57 +101,11 @@ test("successful slow polling progresses without overlapping refresh generations
   }
 });
 
-for (const unmount of [true, false]) test(`migration completion preserves another principal after ${unmount ? "unmount" : "namespace change"}`, async () => {
-  const pending = deferred<unknown>();
-  let completed = 0;
-  const mounted = await fixture({ list: async () => snapshot(), write: () => pending.promise });
-  const aKey = `agent-console.principal.fixture-a.${legacyKey}`;
-  const bKey = `agent-console.principal.fixture-b.${legacyKey}`;
-  const bMarker = `agent-console.principal.fixture-b.${markerKey}`;
-  try {
-    mounted.storage.setPrincipalStorageNamespace("fixture-a");
-    mounted.window.localStorage.setItem(aKey, '["fixture-host"]');
-    mounted.window.localStorage.setItem(bKey, '["fixture-other"]');
-    await mounted.mount(["fixture-host"], () => { completed++; });
-    await mounted.clickImport();
-    if (unmount) await mounted.unmount();
-    mounted.storage.setPrincipalStorageNamespace("fixture-b");
-    await act(async () => pending.resolve({ ok: true }));
-    assert.equal(mounted.window.localStorage.getItem(bKey), '["fixture-other"]');
-    assert.equal(mounted.window.localStorage.getItem(bMarker), null);
-    assert.equal(mounted.window.localStorage.getItem(aKey), '["fixture-host"]', "stale completion retains initiating intent for retry");
-    assert.equal(completed, 0, "stale completion cannot dismiss a new account's migration notice");
-  } finally {
-    await act(async () => pending.resolve({ ok: true }));
-    await mounted.close();
-  }
-});
-
-test("migration completion acknowledges its initiating account while still mounted", async () => {
-  const pending = deferred<unknown>();
-  let completed = 0;
-  const mounted = await fixture({ list: async () => snapshot(), write: () => pending.promise });
-  const key = `agent-console.principal.fixture-a.${legacyKey}`;
-  try {
-    mounted.storage.setPrincipalStorageNamespace("fixture-a");
-    mounted.window.localStorage.setItem(key, '["fixture-host"]');
-    await mounted.mount(["fixture-host"], () => { completed++; });
-    await mounted.clickImport();
-    await act(async () => pending.resolve({ ok: true }));
-    assert.equal(mounted.window.localStorage.getItem(key), null);
-    assert.equal(completed, 1);
-  } finally {
-    await act(async () => pending.resolve({ ok: true }));
-    await mounted.close();
-  }
-});
-
 // #1003: a refused change says why, instead of only "Try again".
 test("#1003 a refused host preference change names the cause", async () => {
   const mounted = await fixture({ list: async () => snapshot(), write: async () => ({ ok: false, error: "cross-origin request refused" }) });
   try {
     mounted.storage.setPrincipalStorageNamespace("principal-a");
-    mounted.window.localStorage.setItem(markerKey, "1");
     await mounted.mount(["fixture-host"]);
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
     const toggle = mounted.container.querySelector<HTMLButtonElement>('button[aria-label="Disable fixture-host"]');
@@ -200,7 +129,6 @@ test("#1002 Account hosts does not render a host's audit receipt", async () => {
     { name: "fixture-host", enabled: false, active: false, last_change: change },
   ] }), write: async () => ({ ok: true }) });
   try {
-    mounted.window.localStorage.setItem(markerKey, "1");
     await mounted.mount(["fixture-host"]);
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
     assert.ok(mounted.container.querySelector('button[aria-label="Enable fixture-host"]'), "the host switch still renders");

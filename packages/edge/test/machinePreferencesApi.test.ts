@@ -3,12 +3,14 @@ import { test } from "node:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { createEdgeServer } from "../src/server.ts";
 import { makeEdgeConfig, listenOnLoopback, loginCookie } from "./support.ts";
 
-async function withPreferences(run: (base: string) => Promise<void>) {
+async function withPreferences(run: (base: string, dbPath: string) => Promise<void>) {
   const dir = mkdtempSync(join(tmpdir(), "agent-console-machine-prefs-"));
-  const server = createEdgeServer(makeEdgeConfig({ multiUser: true, openAccess: false, accessDbPath: join(dir, "state.sqlite"),
+  const dbPath = join(dir, "state.sqlite");
+  const server = createEdgeServer(makeEdgeConfig({ multiUser: true, openAccess: false, accessDbPath: dbPath,
     principals: [
       { id: "fixture-owner", token: "owner-fixture-token", machines: ["fixture-a"], permissions: [] },
       { id: "fixture-other", token: "other-fixture-token", machines: ["fixture-b"], permissions: [] },
@@ -17,7 +19,7 @@ async function withPreferences(run: (base: string) => Promise<void>) {
       { name: "fixture-b", url: "http://127.0.0.1:9", token: "daemon-fixture-b" },
     ] }));
   const { base } = await listenOnLoopback(server);
-  try { await run(base); }
+  try { await run(base, dbPath); }
   finally { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); rmSync(dir, { recursive: true, force: true }); }
 }
 
@@ -27,13 +29,33 @@ test("initialization-only API seeds an absent value and rejects overwriting an e
   await withPreferences(async base => {
     const put = (body: unknown) => fetch(`${base}/api/machine-preferences/fixture-a`, { method: "PUT",
       headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify(body) });
-    assert.equal((await put({ enabled: false, reason: "Device migration", initialize_only: true })).status, 200);
+    assert.equal((await put({ enabled: true, reason: "Device migration", initialize_only: true })).status, 200);
     assert.equal((await put({ enabled: true, reason: "Stale device migration", initialize_only: true })).status, 409);
     assert.equal((await put({ enabled: true, reason: "Invalid option", initialize_only: false })).status, 400);
     const current = await fetch(`${base}/api/machine-preferences`, { headers: auth });
     const row = (await current.json()).data.machines[0];
-    assert.equal(row.enabled, false); assert.equal(row.last_change.revision, 1);
-    assert.equal((await put({ enabled: true, reason: "Explicit manual restoration" })).status, 200);
+    assert.equal(row.enabled, true); assert.equal(row.last_change.revision, 1);
+    assert.equal((await put({ enabled: false, reason: "Explicit manual change" })).status, 200);
+  });
+});
+
+// Installed apps carry their own UI, so the edge must refuse the old import itself.
+test("#1307 the old device host import cannot disable a host and writes no preference or audit row", async () => {
+  await withPreferences(async (base, dbPath) => {
+    const response = await fetch(`${base}/api/machine-preferences/fixture-a`, { method: "PUT",
+      headers: { ...auth, origin: "http://tauri.localhost", "content-type": "application/json" },
+      // The exact body the old Settings import sends for a host missing from the device list.
+      body: `{"enabled":false,"reason":"Imported this device's previous host preference","initialize_only":true}` });
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { ok: false, error: { message: "initialize_only cannot disable a host" } });
+    const db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      for (const table of ["machine_preferences", "machine_preference_audit"]) {
+        assert.equal(db.prepare(`SELECT count(*) AS n FROM ${table}`).get()!.n, 0, table);
+      }
+    } finally { db.close(); }
+    const current = await fetch(`${base}/api/machine-preferences`, { headers: auth });
+    assert.deepEqual((await current.json()).data.machines, [{ name: "fixture-a", enabled: true, active: true, last_change: null }]);
   });
 });
 test("authenticated machine preferences expose only the caller's granted hosts", async () => {
