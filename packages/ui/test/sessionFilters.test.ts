@@ -70,6 +70,16 @@ test("facet options replace their dimension and respect all other selected dimen
   assert.equal(sessionFilters.sessionFacetCount(facetRows, filters, { roles: ["reviewer"] }), 0);
   assert.equal(sessionFilters.sessionFacetCount(facetRows, { ...filters, harnesses: ["codex"] }, { roles: ["reviewer"] }), 1);
 });
+test("the repository filter falls back to the last folder of the working directory", () => {
+  const row = (session_id: string, cwd: string) =>
+    ({ machine: "host-a", session_id, created_at: "2030-01-01T00:00:00Z", provider: "codex", repo_name: null, cwd });
+  const long = Array.from({ length: 200 }, (_, index) => row(`long-${index}`, `${"/".repeat(4_095)}x`));
+  const rows = [row("plain", "/work/console"), row("trailing", "/work/console//"), row("other", "/work/console/docs"), ...long];
+  const started = performance.now();
+  assert.deepEqual(filterRecords(rows, { ...CLEAR_SESSION_FILTERS, repo: "console" }).map(item => item.session_id), ["plain", "trailing"]);
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 1_000, `filtering took ${Math.round(elapsed)} ms`);
+});
 test("two selected harnesses show the sessions of both and count like Hosts", () => {
   const both = { ...CLEAR_SESSION_FILTERS, harnesses: ["codex", "claude"] };
   assert.deepEqual(filterRecords(facetRows, both).map(row => row.session_id), ["review", "plain", "worker"]);

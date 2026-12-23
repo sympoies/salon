@@ -189,6 +189,22 @@ test("credential filtering keeps ambiguous bare declarations closed while preser
   }
 });
 
+test("a long run of encoded whitespace in a URL fragment does not stall title parsing", () => {
+  const line = `Review https://example.test/#${"%20".repeat(2_000)} now`;
+  const started = performance.now();
+  assert.equal(safeTitleLine(line), "Review now");
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 1_000, `title parsing took ${Math.round(elapsed)} ms`);
+});
+
+test("a long whitespace run after a skill name does not stall title parsing", () => {
+  const prompt = `$review${" ".repeat(60_000)}first\rsecond`;
+  const started = performance.now();
+  assert.equal(promptTitleSuffix(prompt), "$review first second");
+  const elapsed = performance.now() - started;
+  assert.ok(elapsed < 1_000, `title parsing took ${Math.round(elapsed)} ms`);
+});
+
 test("composeTitle preserves the shared base/suffix length contract", () => {
   assert.equal(composeTitle("agent-console", "Fix title flow"), "agent-console - Fix title flow");
   assert.equal(composeTitle(null, "Fix title flow"), "Fix title flow");
