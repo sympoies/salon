@@ -188,7 +188,7 @@ test("Dashboard fills visible slots from deterministic session order", () => {
   assert.match(source, /sortByDefaultSessionOrder/);
   assert.match(
     source,
-    /const visible = useMemo\(\(\) => \{[\s\S]{0,300}?return sortByDefaultSessionOrder\(filtered, machines\);[\s\S]{0,80}?\}, \[machines, sessions, machineFilter, focusedKey\]\);/,
+    /const visible = useMemo\(\(\) => \{[\s\S]{0,300}?return sortByDefaultSessionOrder\(filtered, machines\);[\s\S]{0,80}?\}, \[machines, displaySessions, machineFilter, focusedKey\]\);/,
   );
   assert.match(source, /const next = reconcileSlots\(prev, visible, slotCount\);/);
 });
