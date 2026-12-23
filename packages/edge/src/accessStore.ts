@@ -369,10 +369,19 @@ export class AccessStore {
   }
 
   claimSession(input: SessionOwnershipInput): void {
-    const existing = this.#db.prepare(
-      "SELECT principal_id FROM session_ownership WHERE machine = ? AND session_id = ?",
-    ).get(input.machine, input.sessionId) as unknown as OwnerRow | undefined;
-    if (existing && existing.principal_id !== input.principalId) throw ownerConflict("session");
+    const existing = this.sessionGrant(input.machine, input.sessionId);
+    if (existing && existing.principalId !== input.principalId) throw ownerConflict("session");
+    this.#db.exec("SAVEPOINT session_claim");
+    try {
+      if (existing && input.providerSessionId && input.providerSessionId !== existing.providerSessionId) {
+        this.#endReplacedHistory(input.machine, input.sessionId);
+      }
+      this.#writeSessionClaim(input);
+      this.#db.exec("RELEASE session_claim");
+    } catch (error) { this.#db.exec("ROLLBACK TO session_claim; RELEASE session_claim"); throw error; }
+  }
+
+  #writeSessionClaim(input: SessionOwnershipInput): void {
     this.#db.prepare(`
       INSERT INTO session_ownership
         (machine, session_id, incarnation, principal_id, provider, provider_session_id, runtime_started_at,
@@ -420,19 +429,31 @@ export class AccessStore {
 
   revokeSession(principalId: string, machine: string, sessionId: string, incarnation: string, checkOnly = false): boolean {
     if (!principalId || !machine || !sessionId || !incarnation) return false;
-    if (checkOnly) this.#db.exec("SAVEPOINT ownership_revoke_check");
+    this.#db.exec("BEGIN IMMEDIATE");
     try {
-      const result = this.#db.prepare(`
-        DELETE FROM session_ownership
-        WHERE principal_id = ? AND machine = ? AND session_id = ? AND incarnation = ?
-      `).run(principalId, machine, sessionId, incarnation);
-      return result.changes === 1;
-    } finally {
-      if (checkOnly) {
-        this.#db.exec("ROLLBACK TO ownership_revoke_check");
-        this.#db.exec("RELEASE ownership_revoke_check");
+      const matches = this.ownsSession(principalId, machine, sessionId, incarnation);
+      if (matches && !checkOnly) {
+        this.#endReplacedHistory(machine, sessionId);
+        this.#db.prepare("DELETE FROM session_ownership WHERE machine = ? AND session_id = ?").run(machine, sessionId);
       }
-    }
+      this.#db.exec("COMMIT");
+      return matches;
+    } catch (error) { this.#db.exec("ROLLBACK"); throw error; }
+  }
+
+  /**
+   * Ends the history opt-in of every older session on the conversation this session is about to leave.
+   * `historyReadGrants` sees that this session replaced them only while its row names that conversation,
+   * so call this in the same transaction, before the row moves or goes.
+   */
+  #endReplacedHistory(machine: string, sessionId: string): void {
+    this.#db.prepare(`
+      UPDATE read_grant SET history = 0 WHERE history = 1 AND machine = ? AND session_id IN (
+        SELECT older.session_id FROM session_ownership older
+        JOIN session_ownership leaving ON leaving.machine = older.machine AND leaving.provider = older.provider
+          AND leaving.provider_session_id = older.provider_session_id AND older.rowid < leaving.rowid
+        WHERE leaving.machine = ? AND leaving.session_id = ?)
+    `).run(machine, machine, sessionId);
   }
 
   /**
@@ -816,22 +837,14 @@ export class AccessStore {
     if (!nextIncarnation || !nextConversation) return false;
     this.#db.exec("SAVEPOINT service_continuity_advance");
     try {
+      if (nextConversation !== previousConversation) this.#endReplacedHistory(machine, sessionId);
       const result = this.#db.prepare(`
         UPDATE session_ownership SET incarnation = ?, provider_session_id = ?, updated_at = CURRENT_TIMESTAMP
         WHERE machine = ? AND session_id = ? AND principal_id = ? AND incarnation = ? AND provider_session_id = ?
       `).run(nextIncarnation, nextConversation, machine, sessionId, principalId, previousIncarnation, previousConversation);
-      if (result.changes === 1) {
-        this.#db.prepare(`UPDATE service_start_confirmation SET incarnation = ?
-          WHERE machine = ? AND session_id = ? AND principal_id = ? AND incarnation = ?`).run(nextIncarnation, machine, sessionId, principalId, previousIncarnation);
-        // This session replaced any older one on the conversation it leaves. `historyReadGrants` sees that
-        // only while both name it, so end those history opt-ins before the evidence is gone.
-        if (nextConversation !== previousConversation) this.#db.prepare(`
-          UPDATE read_grant SET history = 0 WHERE history = 1 AND machine = ? AND session_id IN (
-            SELECT older.session_id FROM session_ownership older
-            JOIN session_ownership moved ON moved.machine = older.machine AND moved.provider = older.provider
-            WHERE moved.machine = ? AND moved.session_id = ? AND older.provider_session_id = ? AND older.rowid < moved.rowid)
-        `).run(machine, machine, sessionId, previousConversation);
-      }
+      if (result.changes === 1) this.#db.prepare(`UPDATE service_start_confirmation SET incarnation = ?
+        WHERE machine = ? AND session_id = ? AND principal_id = ? AND incarnation = ?`).run(nextIncarnation, machine, sessionId, principalId, previousIncarnation);
+      else this.#db.exec("ROLLBACK TO service_continuity_advance");
       this.#db.exec("RELEASE service_continuity_advance");
       return result.changes === 1;
     } catch (error) { this.#db.exec("ROLLBACK TO service_continuity_advance; RELEASE service_continuity_advance"); throw error; }
@@ -965,6 +978,7 @@ export class AccessStore {
         machine, provider, nextProviderSessionId, principalId,
         machine, provider, nextProviderSessionId, principalId,
       )) throw new Error("provider is already owned by another principal");
+      if (nextProviderSessionId !== previousProviderSessionId) this.#endReplacedHistory(machine, sessionId);
       this.#db.prepare(`
         UPDATE session_ownership
         SET incarnation = ?, provider_session_id = ?, runtime_started_at = ?, updated_at = CURRENT_TIMESTAMP

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
+import { claimSessionOwner, importOwner, revokeSessionOwner } from "../scripts/import-owner.ts";
 import { runTestCredential } from "../scripts/test-credential.ts";
 import { AccessStore } from "../src/accessStore.ts";
 import { loadConfig } from "../src/config.ts";
@@ -402,6 +403,37 @@ for (const restartedAs of [undefined, "replacement-restarted"]) {
     // The owner can still opt in again.
     f.allow();
     assert.equal(await status(), 200);
+  });
+}
+
+const maintenance: Array<[string, (f: Awaited<ReturnType<typeof fixture>>, checkOnly: boolean) => Promise<unknown>]> = [
+  ["repaired to its next conversation", (f, checkOnly) => importOwner(f.config, "owner", { machine: "fixture", sessionId: "replacement",
+    expectedOldIncarnation: "replacement-inc", expectedCurrentIncarnation: "replacement-restarted",
+    expectedCurrentProviderSessionId: "thread-granted-cleared-1", checkOnly })],
+  ["claimed again on its next conversation", (f, checkOnly) => claimSessionOwner(f.config, "owner", { machine: "fixture",
+    sessionId: "replacement", expectedIncarnation: "replacement-restarted", checkOnly })],
+  ["revoked", (f, checkOnly) => revokeSessionOwner(f.config, "owner", { machine: "fixture", sessionId: "replacement",
+    expectedIncarnation: "replacement-inc", checkOnly })],
+];
+for (const [name, run] of maintenance) {
+  test(`a replacement session ${name} does not give the earlier reader its history back`, async t => {
+    const f = await fixture(t);
+    f.allow();
+    await f.list();
+    const status = async () => (await f.call("/api/history/sessions/fixture/history-granted/messages")).status;
+    const history = () => f.access.managedGrants(READER).map(grant => grant.history);
+    assert.equal(await status(), 200);
+    f.claim("owner", "replacement", "thread-granted");
+    assert.equal(await status(), 404);
+    f.sessions.push({ id: "replacement", agent: "claude", status: "running", ...clearedSession({
+      provider: "claude", incarnation: "replacement-inc", first: "thread-granted", clears: 1, restartedAs: "replacement-restarted" }) });
+    const before = f.access.sessionGrant("fixture", "replacement");
+    await run(f, true);
+    assert.deepEqual(f.access.sessionGrant("fixture", "replacement"), before);
+    assert.deepEqual(history(), [true], "a check changes nothing");
+    await run(f, false);
+    assert.notDeepEqual(f.access.sessionGrant("fixture", "replacement"), before);
+    assert.equal(await status(), 404);
   });
 }
 

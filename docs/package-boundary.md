@@ -610,8 +610,9 @@ The reader can use three routes:
 | `GET /api/resources/events` with `conversations` | The same text again whenever it changes. |
 
 The text follows the granted session when a clear starts a new conversation. If a newer session
-continues the granted conversation, the reader loses the text. Once that session clears, history
-stays off until the owner runs `grant --history` again.
+continues the granted conversation, the reader loses the text. Once that session clears, or a
+maintainer repairs, re-claims or revokes it, history stays off until the owner runs
+`grant --history` again.
 
 List the conversation once before reading it. The list records the entry for the
 session's owner, never for the reader.
