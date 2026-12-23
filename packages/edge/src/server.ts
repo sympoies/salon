@@ -15,7 +15,7 @@ import {forwardPromptReceipt} from "./promptReceipts.ts";
 import { SHARED_OUTBOX_MAX_ITEMS, SHARED_OUTBOX_MAX_TEXT_BYTES, normalizeOutboxAdmission, normalizeOutboxTransfer, normalizeQueueOutboxAction, normalizeRefusedOutboxAction, normalizeSubmittedOutboxAction } from "@agent-console/shared/shared-outbox";
 import { OutboxError, OutboxStore, type ExtensionOutboxGrant, type OutboxTarget } from "./outboxStore.ts";
 import { DeliveredSendRefusal } from "./outboxTestRefusal.ts";
-import { outboxCredentialGeneration, SharedOutboxDispatcher } from "./sharedOutbox.ts";
+import { outboxCredentialGeneration, outboxReceipt, SharedOutboxDispatcher } from "./sharedOutbox.ts";
 import { TestCredentialStore, testCredentialHash } from "./testCredentials.ts";
 import { normalizeEmergencyShell } from "@agent-console/shared/shell";
 import { SharedActivityStreams } from "./sharedActivity.ts";
@@ -1468,11 +1468,6 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             void outboxDispatcher?.tick();
             sendJson(res, 200, { ok: true, data: { retired: true } }); return;
           }
-          if (method === "PUT") {
-            outboxStore.confirmDelivered(target, blockerId, Number(body!.base_revision), ownsSession);
-            void outboxDispatcher?.tick();
-            sendJson(res, 200, { ok: true, data: { delivered: true } }); return;
-          }
           outboxStore.releaseBlocker(target, blockerId, Number(body!.base_revision), canReleaseForeign);
           void outboxDispatcher?.tick();
           sendJson(res, 200, { ok: true, data: { released: true } });
@@ -2747,7 +2742,9 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         return;
       }
 
+      case "prompt-settle":
       case "prompt-receipt": {
+        if (method === "POST" && !csrfExempt(req)) return forbidCrossOrigin(res);
         const sessionId=routeParam(route,"id"), promptRequestId=routeParam(route,"requestId");
         const incarnation=url.searchParams.get("expected_session_incarnation");
         if(!isPromptRequestId(promptRequestId)||!isPromptIncarnation(incarnation)
@@ -2756,6 +2753,39 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           sendJson(res,400,{ok:false,error:{message:"Invalid queued prompt receipt identity."}});return;
         }
         await withMachine(res,routeParam(route,"machine"),async machine=>{
+          if (route.id === "prompt-settle") {
+            if (!outboxStore) throw new OutboxError("outbox-durability-unavailable", 503);
+            if (req.headers["x-console-expected-principal"] !== _principal.id) throw new OutboxError("outbox-principal-changed", 409);
+            const target = { principalId: _principal.id, machine: machine.name, sessionId, incarnation };
+            const attempt = outboxStore.uncertain(target).find(entry =>
+              entry.item.request_id === promptRequestId && entry.item.state === "unknown");
+            const grant = attempt && outboxStore.extensionGrantFor(target, attempt.item.id);
+            const authorize = () => {
+              assertRequestAuthorized();
+              const access = outboxAccess(target, "dispatch");
+              if (!access || (grant && !extensionGrantActive(target, grant, access.principal))
+                || (attempt && attempt.credentialGeneration !== outboxCredentialGeneration(access.principal, access.machine))
+                || (attempt?.deviceId && !deviceCredentials.activeDevice(attempt.deviceId, target.principalId)))
+                throw new OutboxError("outbox-authorization-changed", 403);
+            };
+            authorize();
+            if (!attempt) throw new OutboxError("outbox-not-unknown", 409);
+            const result = await daemonFetch(machine,
+              `/sessions/${encodeURIComponent(sessionId)}/prompt/v2/${encodeURIComponent(promptRequestId)}/settle?expected_session_incarnation=${encodeURIComponent(incarnation)}`,
+              { method: "POST", debug: daemonDebug(requestId) });
+            authorize();
+            if (result.status === 404) throw new OutboxError("outbox-settle-unsupported", 404);
+            const code = (result.body as { error?: { code?: unknown } } | undefined)?.error?.code;
+            if (result.status === 409 && code === "session-incarnation-conflict") throw new OutboxError(code, 409);
+            const receipt = outboxReceipt(result, attempt, false);
+            if (!receipt) throw new OutboxError("outbox-settle-unconfirmed", 502);
+            outboxStore.settle(attempt, receipt);
+            if (receipt.outcome === "unknown" && result.status === 409 && code === "composer-not-empty") {
+              sendJson(res, 409, { ok: false, error: { code, details: { receipt } } }); return;
+            }
+            forwardPromptReceipt(res, result, receipt);
+            return;
+          }
           forwardPromptReceipt(res,await daemonFetch(machine,`/sessions/${encodeURIComponent(sessionId)}/prompt/v2/receipts/${encodeURIComponent(promptRequestId)}?expected_session_incarnation=${encodeURIComponent(incarnation)}`,{debug:daemonDebug(requestId)}),{session_id:sessionId,session_incarnation:incarnation,request_id:promptRequestId},true);
         });
         return;

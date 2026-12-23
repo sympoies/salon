@@ -210,7 +210,7 @@ test("a send-only credential is refused on ungranted sessions and on every other
     ["GET", `${session}/glance`], ["GET", `${session}/buffer`], ["POST", `${session}/attach-ticket`], ["POST", `${session}/send`],
     ["GET", `${session}/outbox?expected_session_incarnation=granted-inc`], ["PATCH", `${session}/outbox`],
     ["GET", `${session}/outbox-blockers?expected_session_incarnation=granted-inc`],
-    ["POST", `${session}/outbox-blockers/fixture`], ["PUT", `${session}/outbox-blockers/fixture`],
+    ["POST", `${session}/outbox-blockers/fixture`], ["POST", `${session}/prompt/v2/${intent(3)}/settle?expected_session_incarnation=granted-inc`],
     ["DELETE", `${session}/outbox-blockers/fixture`], ["POST", `${session}/outbox-transfer`],
     ["PATCH", `${session}/outbox/${intent(3)}`], ["GET", `${session}/prompt/v2/receipts/${intent(3)}`],
     ["POST", `${session}/prompt/v2`], ["POST", `${session}/prompt`], ["POST", `${session}/resume`],

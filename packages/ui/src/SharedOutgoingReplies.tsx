@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CLAUDE_COMPACTION_IN_PROGRESS, OUTBOX_COMPACTION_RETRY_EXHAUSTED,
-  isSlashCommandReply, type SharedOutboxItem, type SharedOutboxState } from "@agent-console/shared/shared-outbox";
+  deliveryState, isSlashCommandReply, type SharedOutboxItem } from "@agent-console/shared/shared-outbox";
 import { AUTH_QUARANTINED_CODE } from "./authQuarantine.ts";
 import { listHistoryMessages } from "./api.ts";
 import { provenByReceiptOnly, TRANSCRIPT_CLOCK_SKEW_MS } from "./conversationOutbox.ts";
@@ -12,22 +12,24 @@ import { appendToReplyDraft, type ConversationReplyDrafts } from "./Conversation
 
 function refusalReason(item: SharedOutboxItem): string {
   switch (item.error_code ?? item.receipt?.code) {
+    case "prompt-not-delivered":
+      return "The session did not receive this reply.";
     case "outbox-transfer-overtaken":
       return "This reply may have been overtaken while this browser was offline. Choose Send or Discard.";
     case OUTBOX_COMPACTION_RETRY_EXHAUSTED:
       return "Claude was still compacting when Salon last tried. Use Resend to try again.";
     case "composer-not-empty":
-      return "Terminal has a draft. Clear it in the terminal, then Retry.";
+      return "Terminal has a draft. Clear it in the terminal, then resend.";
     case "composer-unobservable":
       return item.receipt?.observation === "region-not-single-row"
-        ? "Terminal has a multi-line draft. Send or clear it in the terminal, then Retry."
+        ? "Terminal has a multi-line draft. Send or clear it in the terminal, then resend."
         : "Can't read the agent's input box. Check the terminal.";
     case "agent-blocked":
       return "The agent is waiting for permission or an answer.";
     case "busy":
-      return "Slash commands need an idle session. Retry when the agent is idle.";
+      return "Slash commands need an idle session. Resend when the agent is idle.";
     case AUTH_QUARANTINED_CODE:
-      return "Session is under authentication quarantine. Re-verify the account, then Retry.";
+      return "Session is under authentication quarantine. Re-verify the account, then resend.";
     case "outbox-authorization-changed":
       return "Your access to send this reply changed.";
     case "outbox-provider-changed":
@@ -35,9 +37,9 @@ function refusalReason(item: SharedOutboxItem): string {
     case "structured-prompt-unavailable":
       return STRUCTURED_PROMPT_UNAVAILABLE_MESSAGE;
     case "outbox-reply-blocked":
-      return "This reply expired while an earlier reply had unconfirmed delivery. Once the queue continues, use Retry to send this reply.";
+      return "This reply expired while an earlier reply had unconfirmed delivery. Once the queue continues, use Resend to send this reply.";
     case "outbox-reply-stale":
-      return "This reply waited too long to be sent automatically. Retry to send it now.";
+      return "This reply waited too long to be sent automatically.";
     case "structured-prompt-unsupported":
       return "This session cannot receive queued replies.";
     case "outbox-shell-unavailable":
@@ -70,7 +72,25 @@ function refusalReason(item: SharedOutboxItem): string {
   }
 }
 
-/** Local echoes are immutable once sent. Provider receipts stay internal. */
+function DeliveryCheck({ check }: { readonly check: () => Promise<string> }) {
+  const [result, setResult] = useState("");
+  const checking = result === "checking";
+  const unsupported = result === "outbox-settle-unsupported";
+  const replaced = result === "session-incarnation-conflict";
+  const message = unsupported ? "This session cannot check delivery. Review the conversation or ask the operator to update the runtime."
+    : replaced ? "This session restarted. Check the earlier conversation for your reply."
+    : result === "composer-not-empty" ? "Another draft is open. Check again after it clears."
+    : result === "structured-prompt-outcome-unknown" ? "Check again after the session has been idle for 30 seconds."
+    : result && !checking ? "Could not confirm delivery. Check again later." : null;
+  return <>
+    {!unsupported && !replaced ? <button type="button" className="btn ghost" disabled={checking} onClick={async () => {
+      setResult("checking");
+      try { setResult(await check()); } catch { setResult("failed"); }
+    }}>{checking ? "Checking…" : "Check"}</button> : null}
+    {message ? <p role="status" className="history-outgoing-note">{message}</p> : null}
+  </>;
+}
+
 /** One search for a consumed reply reads at most this many older pages, however often the conversation's cursor moves. */
 export const OLDER_PROOF_PAGES = 10;
 /** A failed older read is retried after a growing pause, this many times. */
@@ -101,10 +121,6 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
     const held = new Set(loaded.map(message => message.id));
     return paged.messages.length ? [...paged.messages.filter(message => !held.has(message.id)), ...loaded] : loaded;
   }, [loaded, paged.messages]);
-  const deliveryLabel = {
-    queued: "Queued", sending: "Sending", submitted: "Sent", refused: "Refused",
-    unknown: "Delivery unconfirmed", command_dispatched: null, cancelled: null,
-  } satisfies Record<SharedOutboxState, string | null>;
   const client = useSharedOutbox(session);
   const rows = client.targets(session);
   const queueTarget = usesSharedOutbox(session) ? sharedOutboxTarget(session) : undefined;
@@ -160,18 +176,6 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
       void client.confirmSubmitted(session, row.target, messages).catch(() => {});
     }
   }, [client, rows, messages, session.session_incarnation]);
-  // The transcript already shows the user's own reply: the server records it as delivered, with no banner or press (#951).
-  // One attempt per identity; a failed attempt leaves the button for the user.
-  const resolved = useRef(new Set<string>());
-  useEffect(() => {
-    if (!queueTarget) return;
-    for (const attempt of retirements) {
-      if (!attempt.own || !attempt.intent_id || resolved.current.has(attempt.id)) continue;
-      if (!visibleRows.some(row => row.current && Object.hasOwn(row.proven, attempt.intent_id!))) continue;
-      resolved.current.add(attempt.id);
-      void client.confirmDelivered(session, queueTarget, attempt);
-    }
-  });
   let count = 0;
   let newestRefused = false;
   for (const { admissions, items, missing } of visibleRows) {
@@ -194,18 +198,14 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
       viewport.removeEventListener("scroll", onScroll);
     };
   }, [count, newestRefused]);
-  if (!usesSharedOutbox(session) || (count === 0 && blockers.length === 0 && retirements.length === 0 && !blockerError && retainedEdits.length === 0 && rows.every(row => !client.error(row.target)))) return null;
+  if (!usesSharedOutbox(session) || (count === 0 && blockers.length === 0 && !blockerError && retainedEdits.length === 0 && rows.every(row => !client.error(row.target)))) return null;
   return <section ref={section} className="history-outgoing history-shared-outgoing" aria-label="Shared replies">
     {blockerError ? <p role="status" className="history-outgoing-note">Queue status is unavailable. Reconnect to check it.</p> : null}
-    {queueTarget ? blockers.filter(blocker => blocker.kind === "hold" || !retirements.some(attempt => attempt.id === blocker.id)).map(blocker => <div key={blocker.id} className="history-outgoing-body queue-blocker">
+    {queueTarget ? blockers.map(blocker => <div key={blocker.id} className="history-outgoing-body queue-blocker">
       <p role="alert" className="history-outgoing-note">{blocker.kind === "hold"
         ? `An edit hold has paused the queue since ${new Date(blocker.since).toLocaleString()}.`
         : `${blocker.own ? "Your earlier reply" : "An earlier reply"} has unconfirmed delivery, recorded ${new Date(blocker.since).toLocaleString()}. It may already have arrived.`}</p>
       {blocker.can_release ? <button type="button" className="btn ghost" onClick={() => void client.releaseBlocker(session, queueTarget, blocker)}>{blocker.kind === "hold" ? "Release hold" : "Continue queue"}</button> : null}
-    </div>) : null}
-    {queueTarget ? retirements.map(attempt => <div key={attempt.id} className="history-outgoing-body queue-blocker">
-      <p role="alert" className="history-outgoing-note">{attempt.own ? "Your earlier reply" : "An earlier reply"} from {new Date(attempt.since).toLocaleString()} may already have arrived. Mark as sent to continue the queue and remove its saved text; nothing is resent.</p>
-      <button type="button" className="btn ghost" onClick={() => void client.retireAttempt(session, queueTarget, attempt)}>Mark as sent</button>
     </div>) : null}
     {retainedEdits.map(draft => <div key={draft.id} className="history-outgoing-body">
       <p role="alert" className="history-outgoing-note">An earlier edit was not confirmed. Its text is preserved below.</p>
@@ -217,7 +217,7 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
       {row.admissions.map(item => <article key={item.id} className="history-message is-user history-outgoing-reply" data-status="uploading">
         <div className="history-outgoing-body">
           <OutgoingBubble text={item.text} uploadSessionId={session.id} attachments={row.attachments?.[item.id]} />
-          {row.current ? <p role="status" className="history-outgoing-status">Uploading</p> : null}
+          {row.current ? <p role="status" className="history-outgoing-status">Sending…</p> : null}
         </div>
       </article>)}
       {row.missing?.map(item => <article key={`missing:${item.id}`} className="history-message is-user history-outgoing-reply" data-status="refused">
@@ -233,19 +233,23 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
         // A held reply shows its pause note rather than a sending label.
         const waitingForCompaction = row.current && (item.state === "queued" || item.state === "sending")
           && item.error_code === CLAUDE_COMPACTION_IN_PROGRESS;
-        const compactionRetryExhausted = item.state === "refused" && item.error_code === OUTBOX_COMPACTION_RETRY_EXHAUSTED;
+        const state = deliveryState[item.state];
         const label = waitingForCompaction ? "Waiting for Claude to finish compacting"
-          : compactionRetryExhausted ? "Not delivered"
-          : item.state === "unknown" ? "Delivery unconfirmed"
-          : item.state === "queued" && (item.edit_hold || !row.current) ? null : deliveryLabel[item.state];
+          : state === "unknown" ? "Unknown"
+          : state === "sending" && row.current && !item.edit_hold ? "Sending…" : null;
+        const attempt = retirements.find(value => value.own && value.intent_id === item.id);
         return <article key={item.id} className="history-message is-user history-outgoing-reply" data-status={item.state}>
           <div className="history-outgoing-body">
             {!client.isDismissed(row, item) && !Object.hasOwn(row.proven, item.id) ? <OutgoingBubble uploadSessionId={session.id} text={item.text} attachments={row.attachments?.[item.id]} onDismiss={client.canDismiss(row, item) ? () => { void client.dismiss(row.target, item.id).catch(() => {}); } : undefined} /> : null}
             {label ? <p role="status" className="history-outgoing-status">{label}</p> : null}
             {item.state === "unknown" && provenByReceiptOnly(session, item.text)
               ? <p role="alert" className="history-outgoing-note">The command may have run. Salon will not run it again.</p> : null}
+            {item.state === "unknown" && queueTarget ? <div className="history-outgoing-actions">
+              {row.current && item.request_id ? <DeliveryCheck key={item.request_id} check={() => client.checkDelivery(row.target, item.request_id!)} /> : null}
+              {attempt ? <button type="button" className="btn ghost" onClick={() => void client.retireAttempt(session, queueTarget, attempt)}>Discard</button> : null}
+            </div> : null}
             {item.state === "refused" ? <>
-              <p role="alert" className="history-outgoing-note">{refusalReason(item)}</p>
+              <p role="alert" className="history-outgoing-note">Not delivered: {refusalReason(item)}</p>
               <div className="history-outgoing-actions">
                 <button type="button" className="btn ghost" onClick={() => void client.actOnRefused(session, row.target, item, "discard_refused")}>Discard</button>
                 {row.current && replyDrafts && ["structured-prompt-unsupported", "outbox-shell-unavailable", "invalid-shell-command"].includes(item.error_code ?? item.receipt?.code ?? "")
@@ -253,8 +257,8 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
                     appendToReplyDraft(replyDrafts, session, item.text);
                     void client.actOnRefused(session, row.target, item, "discard_refused");
                   }}>Edit</button> : null}
-                {row.current
-                  ? <button type="button" className="btn ghost" onClick={() => void client.actOnRefused(session, row.target, item, "retry_refused")}>{item.error_code === "outbox-transfer-overtaken" ? "Send" : compactionRetryExhausted ? "Resend" : "Retry"}</button> : null}
+                {row.current && (!item.request_id || item.receipt?.outcome === "refused")
+                  ? <button type="button" className="btn ghost" onClick={() => void client.actOnRefused(session, row.target, item, "retry_refused")}>{item.error_code === "outbox-transfer-overtaken" ? "Send" : "Resend"}</button> : null}
               </div>
             </> : null}
             {item.edit_hold ? <p role="alert" className="history-outgoing-note">This reply is paused for editing and has not been sent.</p> : null}

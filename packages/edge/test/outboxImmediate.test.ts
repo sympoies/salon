@@ -713,15 +713,13 @@ test("another sender's unconfirmed attempt keeps its retire guard", async t => {
   assert.deepEqual(f.store.queueBlockers(target), []);
 });
 
-test("confirming delivery keeps the reply as submitted, releases the queue and sends nothing again", async t => {
+test("a submitted receipt keeps the reply as submitted, releases the queue and sends nothing again", async t => {
   const f = await fixture(t);
-  const viewer = { ...target, principalId: "viewer" };
   f.store.transfer(target, [{ id: "uncertain", text: "Earlier reply", request_id: crypto.randomUUID() }], f.generation);
   f.admit("fresh", "Fresh reply");
-  const [entry] = f.store.queueRetirements(target, false);
-  assert.throws(() => f.store.confirmDelivered(viewer, entry!.id, entry!.revision, false), /outbox-intent-not-found/);
-  assert.equal(f.item("uncertain").state, "unknown", "another sender's attempt keeps its guard");
-  f.store.confirmDelivered(target, entry!.id, entry!.revision, false);
+  const attempt = f.store.uncertain(target)[0]!;
+  f.store.settle(attempt, { request_id: attempt.item.request_id, session_id: target.sessionId,
+    session_incarnation: target.incarnation, outcome: "submitted", code: null, delivery_proof: "transcript_match" });
   assert.equal(f.item("uncertain").state, "submitted");
   assert.equal(f.item("uncertain").text, "Earlier reply", "the reply stays in history for the transcript to match");
   assert.deepEqual(f.store.queueBlockers(target), []);
@@ -744,7 +742,9 @@ test("an attempt the edge already released after two minutes can still be confir
   assert.deepEqual(f.store.queueBlockers(target), [], "the queue has moved on");
   const [entry] = f.store.queueRetirements(target, false);
   assert.equal(entry?.intent_id, "uncertain", "the released attempt still holds its saved text");
-  f.store.confirmDelivered(target, entry!.id, entry!.revision, false);
+  const attempt = f.store.uncertain(target)[0]!;
+  f.store.settle(attempt, { request_id: attempt.item.request_id, session_id: target.sessionId,
+    session_incarnation: target.incarnation, outcome: "submitted", code: null, delivery_proof: "transcript_match" });
   assert.equal(f.item("uncertain").state, "submitted");
   assert.deepEqual(f.store.queueRetirements(target, true), []);
   assert.equal(f.daemon.posts.length, 1, "nothing is resent");

@@ -1,7 +1,7 @@
 # Refused-after-delivery send acceptance recipe
 
 This recipe checks that a send the provider delivered, but that the edge reports as refused,
-ends as one delivered bubble with no Retry or Discard row.
+ends as one delivered bubble with no Resend or Discard row.
 
 ## Test setting
 
@@ -19,7 +19,7 @@ ends as one delivered bubble with no Retry or Discard row.
 ## Requirements
 
 - A disposable session on a machine whose provider reports `prompt_request` on History
-  user rows. Without it the row never reconciles and keeps its Retry action.
+  user rows. Without it the row never reconciles and keeps its Resend action.
 - The test principal's installed client, and edge restart access.
 
 ## Steps
@@ -34,8 +34,8 @@ ends as one delivered bubble with no Retry or Discard row.
    message that names the variable.
 2. **Send.** Send one reply to the disposable session from the installed client.
 3. **Expect.** The reply may briefly show as refused. Once History shows the user turn,
-   exactly one delivered bubble remains, with no Retry or Discard row, and the provider
-   received the text once. Do not press Retry: it would send the text a second time.
+   exactly one delivered bubble remains, with no Resend or Discard row, and the provider
+   received the text once. Do not press Resend: it would send the text a second time.
 4. **Disable.** Unset the variable, restart the edge and delete the disposable session.
 
 ## Notes

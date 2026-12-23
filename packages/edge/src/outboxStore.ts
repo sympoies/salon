@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { isShellReply, isSlashCommandReply, CLAUDE_COMPACTION_IN_PROGRESS, OUTBOX_COMPACTION_RETRY_EXHAUSTED, SHARED_OUTBOX_MAX_ITEMS,
+import { deliveryState, isShellReply, CLAUDE_COMPACTION_IN_PROGRESS, OUTBOX_COMPACTION_RETRY_EXHAUSTED, SHARED_OUTBOX_MAX_ITEMS,
   validOutboxText, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot } from "@agent-console/shared/shared-outbox";
 import type { EdgeOutboxInputKey, EdgeOutboxSource } from "./extensions.ts";
 import { normalizePromptReceipt, type PromptReceipt } from "@agent-console/shared/prompt-receipt";
@@ -458,7 +458,11 @@ export class OutboxStore {
       const row = this.#target(target);
       const rows = this.#db.prepare("SELECT * FROM outbox_items WHERE scope=? ORDER BY queue_position,sequence")
         .all(key(target)) as unknown as ItemRow[];
-      return { revision: this.#queueRevision(target), items: rows.map(item), compose_holds: row ? JSON.parse(row.holds) as string[] : [] };
+      const items = rows.map(row => {
+        const value = item(row);
+        return { ...value, delivery_state: deliveryState[value.state] };
+      });
+      return { revision: this.#queueRevision(target), items, compose_holds: row ? JSON.parse(row.holds) as string[] : [] };
     });
   }
   #editable(target: OutboxTarget, id: string, revision: number): SharedOutboxItem {
@@ -729,6 +733,23 @@ export class OutboxStore {
       }
       if (!credentialGeneration) throw new OutboxError("outbox-authorization-changed", 403);
       if (this.#lifecycleBlocked(target)) throw new OutboxError("outbox-lifecycle-pending", 409);
+      const predecessor = current.receipt?.request_id ?? current.request_id;
+      if (predecessor || action.resend_of) {
+        if (current.receipt?.outcome !== "refused" || action.resend_of !== predecessor
+          || this.intentForRequest(target, current.receipt.request_id) !== id)
+          throw new OutboxError("outbox-not-refused", 409);
+        // Consume the refusal and admit its successor in the same transaction.
+        // The daemon accepts a fresh keyed prompt. Salon owns the link between intents.
+        this.#write(target, { ...current, state: "cancelled" });
+        const next = this.#admit(target, randomUUID(), current.text, credentialGeneration, deviceId).item;
+        // Preserve the original input lookup and carry the same dispatch grant to the new intent.
+        this.#db.prepare(`INSERT INTO outbox_extension_inputs
+          (principal_id,extension_id,channel,input_id,scope,intent_id,admission_hash,admission)
+          SELECT principal_id,extension_id,channel,?,scope,?,admission_hash,admission
+          FROM outbox_extension_inputs WHERE scope=? AND intent_id=?`).run(next.id, next.id, key(target), id);
+        return this.#write(target, { ...next, resend_of: predecessor });
+      }
+      // A local refusal before claim has no daemon request to supersede.
       this.#db.prepare("UPDATE outbox_items SET credential_generation=?,device_id=?,queue_eligible=1,compaction_retry_until=0,retried_at=? WHERE scope=? AND id=?")
         .run(credentialGeneration, deviceId, Date.now(), key(target), id);
       // Prior attempt receipts remain in outbox_attempts. Claim allocates a new
@@ -843,22 +864,6 @@ export class OutboxStore {
     if (!blocker || foreign(blocker.target)) throw new OutboxError("outbox-intent-not-found", 404);
     this.#acknowledgeUnknown(blocker.target, blocker.item.id, revision, target.principalId);
     return this.#retirable(target, blockerId)[0]!;
-  }
-  /** The transcript shows the reply arrived: keep it as a submitted reply and release the queue. Nothing is resent. */
-  confirmDelivered(target: OutboxTarget, blockerId: string, revision: number, ownsSession: boolean): void {
-    this.#transaction(() => {
-      const attempt = this.#releaseAttempt(target, blockerId, revision, ownsSession);
-      const current = this.get(attempt.target, attempt.intentId)!;
-      const stored = this.#db.prepare("SELECT idle_without_boundary FROM outbox_attempts WHERE request_id=?")
-        .get(attempt.requestId) as { idle_without_boundary: number };
-      // The transcript shows a shell command before it runs, so only its receipt proves anything.
-      // Throwing also rolls back the release above.
-      if (shellAttempt(stored.idle_without_boundary === 1, current.text)) throw new OutboxError("outbox-shell-unconfirmable", 409);
-      const receipt: PromptReceipt = { request_id: attempt.requestId, session_id: attempt.target.sessionId,
-        session_incarnation: attempt.target.incarnation, outcome: "submitted", code: null };
-      this.#db.prepare("UPDATE outbox_attempts SET receipt=? WHERE request_id=?").run(JSON.stringify(receipt), attempt.requestId);
-      this.#write(attempt.target, { ...current, state: "submitted", receipt, error_code: null }, 0, 0);
-    });
   }
   /** Continue the queue and remove the attempt's saved text in one transaction. Nothing is resent. */
   retireAttempt(target: OutboxTarget, blockerId: string, revision: number, ownsSession: boolean): void {
@@ -1006,17 +1011,12 @@ export class OutboxStore {
         .get(identity.request_id) as { obsolete: number; idle_without_boundary: number } | undefined;
       const idleWithoutBoundary = storedAttempt?.idle_without_boundary === 1;
       const shell = shellAttempt(idleWithoutBoundary, current.text);
-      // An unconfirmed agy send may already be in the transcript. Only positive
-      // delivery evidence can resolve it, even after a restart or queue release.
-      // A shell attempt is never in doubt that way: its refusal proves that no command started.
-      if (idleWithoutBoundary && current.state === "unknown" && !(shell
-        ? reported?.outcome === "command_dispatched" || reported?.outcome === "refused"
-        : reported?.outcome === "submitted")) return;
-      // A slash command never reaches the transcript, so a daemon-reported unknown
-      // can never be confirmed. A lost reply (no receipt) stays unknown (#952).
-      const receipt: PromptReceipt = !idleWithoutBoundary && reported?.outcome === "unknown" && isSlashCommandReply(current.text)
-        ? { ...identity, outcome: "command_dispatched", code: null }
-        : reported ?? { ...identity, outcome: "unknown", code: "structured-prompt-outcome-unknown" };
+      // Only a shell outcome resolves a shell attempt; its refusal proves that no command started.
+      // For any other agy reply, a busy response after an unconfirmed native write cannot disprove that write.
+      if (idleWithoutBoundary && current.state === "unknown" && (shell
+        ? reported?.outcome !== "command_dispatched" && reported?.outcome !== "refused"
+        : reported?.code === "busy")) return;
+      const receipt: PromptReceipt = reported ?? { ...identity, outcome: "unknown", code: "structured-prompt-outcome-unknown" };
       if ((current.state === "unknown" || (current.state === "sending" && receipt.outcome === "pending"))
         && JSON.stringify(current.receipt) === JSON.stringify(receipt)) return;
       this.#db.prepare("UPDATE outbox_attempts SET receipt=? WHERE request_id=?").run(JSON.stringify(receipt), identity.request_id);
@@ -1024,7 +1024,7 @@ export class OutboxStore {
         .run(Date.now(), identity.request_id);
       const acknowledged = this.#db.prepare("SELECT 1 FROM outbox_queue_acknowledgements WHERE request_id=?").get(identity.request_id);
       const historical = attempt.idleBoundary === null && !attempt.observedIdleOnly && !idleWithoutBoundary;
-      const lookupOnly = historical || Boolean(acknowledged) || storedAttempt?.obsolete === 1;
+      const lookupOnly = current.state === "unknown" || historical || Boolean(acknowledged) || storedAttempt?.obsolete === 1;
       // The agy bridge can still refuse before writing after the initial idle check.
       const bridgeBusy = idleWithoutBoundary && current.state === "sending" && receipt.code === "send-session-not-idle";
       // A refused shell command runs again only after an explicit Retry.

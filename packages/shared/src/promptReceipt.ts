@@ -1,9 +1,12 @@
+const deliveryProofs = ["native_ack", "bridge_ack", "hook_turn", "queue_sighting", "transcript_match"] as const;
+
 /**
  * Public keyed prompt delivery receipt from agent-session prompt/v2.
  * `command_dispatched` means an owner slash command opened its own UI; it is
  * terminal and is not model input.
  */
 export interface PromptReceipt {
+  readonly delivery_proof?: typeof deliveryProofs[number];
   readonly request_id: string;
   readonly session_id: string;
   readonly session_incarnation: string;
@@ -33,12 +36,14 @@ export function normalizePromptReceipt(value: unknown, expected: PromptReceiptId
     || raw.session_id !== expected.session_id || raw.session_incarnation !== expected.session_incarnation
     || !isPromptIncarnation(raw.session_incarnation)) return null;
   if (raw.outcome === "submitted" || raw.outcome === "command_dispatched" || raw.outcome === "pending" ? raw.code !== null
-    : raw.outcome === "unknown" ? raw.code !== "structured-prompt-outcome-unknown"
+    : raw.outcome === "unknown" ? raw.code !== "structured-prompt-outcome-unknown" && raw.code !== "composer-not-empty"
     : raw.outcome === "refused" ? typeof raw.code !== "string" || !/^[a-z][a-z0-9-]{0,127}$/.test(raw.code)
     : true) return null;
   const observation = raw.outcome === "refused" ? normalizePromptObservation(raw.observation) : undefined;
   const deliveryKind = raw.outcome === "submitted" && raw.delivery_kind === "idle_boundary" ? "idle_boundary" : undefined;
-  return { ...(observation ? { observation } : {}), ...(deliveryKind ? { delivery_kind: deliveryKind } : {}), request_id: raw.request_id, session_id: expected.session_id, session_incarnation: raw.session_incarnation,
+  const proof = raw.outcome === "submitted" && deliveryProofs.find(value => value === raw.delivery_proof);
+  return { ...(proof ? { delivery_proof: proof } : {}), ...(observation ? { observation } : {}),
+    ...(deliveryKind ? { delivery_kind: deliveryKind } : {}), request_id: raw.request_id, session_id: expected.session_id, session_incarnation: raw.session_incarnation,
     outcome: raw.outcome as PromptReceipt["outcome"], code: raw.code as string | null };
 }
 

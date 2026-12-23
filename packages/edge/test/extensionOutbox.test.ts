@@ -177,6 +177,7 @@ test("extension admission uses one durable record, returns 200 on replay and rej
   assert.deepEqual(first.target, input.target);
   assert.equal(first.inputId, input.inputId);
   assert.equal(first.state, "queued");
+  assert.equal(first.deliveryState, "sending");
   await expectError(await f.call("PUT", primaryToken, { ...input, text: "Changed" }), 409, "input-id-conflict");
   await expectError(await f.call("PUT", primaryToken, { ...input, source: { ...input.source, label: "Changed" } }), 409, "input-id-conflict");
   await expectError(await f.call("PUT", primaryToken, {
@@ -193,6 +194,7 @@ test("extension admission uses one durable record, returns 200 on replay and rej
     if (record.state === "submitted") {
       assert.equal(record.outboxIntentId, first.outboxIntentId);
       assert.equal(record.receipt.outcome, "submitted");
+      assert.equal(record.deliveryState, "delivered");
       break;
     }
     assert.ok(Date.now() < deadline, "the durable record must expose the delivery receipt");
@@ -491,4 +493,25 @@ test("editing an extension reply retains its source prefix", () => {
     const edited = store.editQueueItem(target, admitted.id, held.revision, "hold-a", `${input.source.prefix}Revised reply`);
     assert.equal(edited.text, `${input.source.prefix}Revised reply`);
   } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("a linked resend preserves the original extension input and the successor's dispatch grant", t => {
+  const directory = mkdtempSync(join(tmpdir(), "extension-outbox-resend-"));
+  const store = new OutboxStore(join(directory, "state.sqlite"));
+  t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const target = { principalId: "primary", machine: input.target.machine, sessionId: input.target.sessionId,
+    incarnation: input.target.sessionIncarnation };
+  const identity = { ...key, principalId: target.principalId, extensionId: "fixture" };
+  const grant = { routeKey: "fixture:inputs", permission: "debug", scopeRequired: true };
+  store.admitExtensionInput(identity, { target, source: input.source, grant }, input.text, "generation", null);
+  const attempt = store.claim(store.candidate(target)!, null, undefined, true)!;
+  store.settle(attempt, { request_id: attempt.item.request_id, session_id: target.sessionId,
+    session_incarnation: target.incarnation, outcome: "refused", code: "prompt-not-delivered" });
+  const refused = store.get(target, attempt.item.id)!;
+  const next = store.actOnRefused(target, refused.id, { operation: "retry_refused", base_revision: refused.revision,
+    expected_session_incarnation: target.incarnation, resend_of: refused.request_id! }, "generation");
+  assert.equal(store.extensionInput(identity)?.item.id, refused.id);
+  assert.equal(store.candidate(target)?.item.id, next.id);
+  assert.deepEqual(store.candidate(target)?.extensionGrant, grant);
+  assert.equal(next.text, input.source.prefix + input.text);
 });

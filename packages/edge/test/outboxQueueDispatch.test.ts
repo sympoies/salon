@@ -50,7 +50,7 @@ test("retrying an earlier refusal cannot pass a later unknown", () => {
       session_incarnation: target.incarnation, outcome: "refused", code: "composer-not-empty" });
     store.transfer(foreign, [{ id: "later", text: "Later", request_id: "later-request" }], "generation");
     const earlier = store.get(target, "earlier")!;
-    store.actOnRefused(target, earlier.id, { operation: "retry_refused", base_revision: earlier.revision,
+    store.actOnRefused(target, earlier.id, { operation: "retry_refused", resend_of: earlier.request_id!, base_revision: earlier.revision,
       expected_session_incarnation: target.incarnation }, "generation");
     assert.equal(store.candidate(target), undefined);
   } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
@@ -865,8 +865,7 @@ test("cross-principal blockers expose no reply content and restrict audited rele
     assert.equal((await retire("viewer-a", blocking[0]!, blocking[0]!.revision + 1)).status, 409);
     const confirm = (actor: string, entry: typeof blocking[number]) => call(actor, `/outbox-blockers/${entry.id}`, "PUT",
       { expected_session_incarnation: target.incarnation, base_revision: entry.revision });
-    assert.equal((await confirm("viewer-b", blocking[0]!)).status, 404, "confirming delivery has the retirement guard");
-    assert.equal((await confirm("root", blocking[0]!)).status, 404);
+    assert.equal((await confirm("viewer-a", blocking[0]!)).status, 405, "the sender cannot manufacture a submitted receipt");
     assert.ok((await list("viewer-a")).some(blocker => blocker.id === own[0]!.id), "rejected retirements release nothing");
     assert.equal((await release("viewer-a", own[0]!)).status, 200);
     const ownerView = await list("owner"); assert.ok(ownerView.every(item => !item.own && item.can_release));

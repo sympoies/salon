@@ -156,12 +156,10 @@ The **Show tool calls** and **Thinking blocks** choices are both saved on this d
 
 | Reply status | Meaning |
 | --- | --- |
-| **Uploading** | Saved on this device. |
-| **Queued** | Accepted by the server. |
-| **Sending** | An attempt is in progress. |
-| **Sent** | Delivery is confirmed. |
-
-A refused reply stays visible with its available recovery actions.
+| **Sending…** | Salon saved the reply and is waiting to send it or hear back. |
+| **Not delivered** | Read the reason. Use **Resend** to try again or **Discard** to remove the saved reply. |
+| **Unknown** | The reply may have arrived. Use **Check** to find out. |
+| No badge | The session accepted the reply. Its transcript turn replaces the bubble. |
 
 ### How the queue sends
 
@@ -171,7 +169,7 @@ A refused reply stays visible with its available recovery actions.
   The first prompt goes out as soon as the new session has started.
   You cannot attach files.
 - The server holds replies while the session waits at a permission prompt.
-- Replies normally expire after 5 minutes and wait for your **Retry**.
+- Replies normally expire after 5 minutes and wait for you to press **Resend**.
   Each time the server sees Antigravity still starting up or working, it refreshes the 5-minute window.
   A reply held at a permission prompt gets 15 minutes.
 
@@ -191,21 +189,18 @@ The command and its output appear as one **Shell command** block.
 - If Salon cannot confirm the result, the command may have run. Salon will not run it again.
   A command block without output does not show that the command ran.
 
-### Delivery unconfirmed
+### Check an unknown reply
 
-**Delivery unconfirmed** means a reply may already have arrived:
+Press **Check** to ask the session about the original attempt. Your text stays in the conversation.
+If the result is still **Unknown**, check again after the session has been idle for at least 30 seconds.
+If another draft is open, wait for it to clear.
 
-- Check the conversation before sending the same text again. Salon never retries an unconfirmed reply automatically.
-- Later replies wait up to 2 minutes. Then the server continues the queue
-  without resending the attempt.
-- When the transcript shows the reply, Salon marks it delivered and the notice disappears.
-- The sender or session owner can press **Mark as sent** once after checking the session.
-  This continues the queue and removes the attempt's saved text and pending share.
-  Nothing is resent.
-- Only the sender or the session owner can mark an attempt.
-- A pending receipt must be at least 30 seconds old before the queue can continue.
-- Salon keeps the request identity for receipt lookup.
-- Delivered replies lose their saved text when they leave the bounded queue history.
+Salon never resends an unknown reply. Older runtimes may lack this check.
+If **Check** disappears, review the conversation or ask the operator to update the runtime.
+
+Later replies wait up to 2 minutes. **Continue queue** lets them proceed sooner.
+It leaves the original reply and its status alone. **Discard** removes the saved reply.
+Neither action recalls a message that already arrived.
 
 ### Other actions
 

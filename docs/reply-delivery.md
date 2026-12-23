@@ -127,11 +127,11 @@ Busy terminal draft or blocked agent:
 - A `composer-not-empty` or `agent-blocked` refusal delivered nothing.
 - The edge tries again after a delay.
 - The delay doubles from 2 seconds up to 60 seconds.
-- Other definite refusals expose Retry and Discard.
+- Other definite refusals expose Resend and Discard.
 
 ## Stale limits
 
-- The normal deadline is 5 minutes after admission or the last explicit Retry.
+- The normal deadline is 5 minutes after admission or the last explicit resend.
 - For Antigravity each observation of `working`, or of `starting` before its startup is ready,
   refreshes that window for the session.
   A long turn can finish without losing queued replies. The edge forgets these observations on restart.
@@ -143,20 +143,26 @@ Busy terminal draft or blocked agent:
 - A backlog from an outage or upgrade is therefore not delivered on its own.
 - A reply held for editing does not expire while held.
 
-## Unconfirmed delivery
+## Check and resend
 
-- **Delivery unconfirmed** means the text may already have arrived.
-  This includes Antigravity's `send-native-unconfirmed` diagnostic.
-- The edge checks the original receipt and never resends the reply automatically under any key.
-- An unconfirmed attempt first pauses later items in the queue.
-- After 2 minutes, a dispatch check releases that pause.
-- The release does not retry or resolve the original attempt.
-- A sender can release the pause sooner with **Continue queue**.
-- **Mark as sent** retires the earlier attempt and removes its saved text.
-- Mark as sent never resends.
-- When the transcript shows the reply arrived, the client confirms delivery automatically.
-  This does not apply to Antigravity shell replies.
-- See the [SDK changelog](sdk-changelog.md) for release history.
+The outbox keeps the text and maps the keyed receipt to a delivery state.
+A submitted receipt includes any available `delivery_proof`. A queued Claude submission counts as delivered.
+Incoming mail, elapsed time and a similar transcript entry cannot turn an unknown attempt into a refusal.
+
+**Check** calls `POST /api/sessions/:machine/:id/prompt/v2/:requestId/settle` with
+`expected_session_incarnation` in the query. The edge checks the principal and write access.
+The daemon checks the original launch and claim. It may finish an owned paste but never pastes the text again.
+Another draft leaves the receipt unknown. Proof of non-delivery requires at least 30 seconds of continuous idle.
+If the daemon returns 404, Salon hides **Check** and keeps the text.
+
+**Resend** uses the revision-checked `retry_refused` outbox action.
+For an attempted reply, `resend_of` must identify the refused request, including a `prompt-not-delivered` result.
+The edge consumes the refusal and admits a new intent in one transaction.
+The dispatcher assigns a new request ID. No unkeyed send follows a failed check or resend.
+A reply refused before its first claim has no request ID and can return to the queue directly.
+
+An unknown attempt pauses later items for up to 2 minutes. **Continue queue** releases the pause.
+Only **Discard** removes the saved unknown reply. Neither action establishes delivery.
 
 ## Restart behavior
 
@@ -165,7 +171,7 @@ Busy terminal draft or blocked agent:
 | Waiting, unclaimed | Reload in queue order, revalidate ownership and incarnation, then send within the age limit. |
 | Claimed or sending, with or without a known POST | Mark uncertain and GET the original receipt. Never dispatch that claim again. |
 | Submitted or command-dispatched | Keep terminal evidence. Never resend. |
-| Definite refusal | Keep the refusal. Only the automatic draft and compaction retries, or an explicit Retry, make a new attempt. |
+| Definite refusal | Keep the refusal. Only the automatic draft and compaction retries, or an explicit resend, make a new attempt. |
 | Cancelled or pruned terminal row | A retained tombstone or attempt record answers late admissions without recreating input. |
 
 - Attempt identities and cancellation fences outlive visible-row pruning.
@@ -180,17 +186,13 @@ Shown by [SharedOutgoingReplies](../packages/ui/src/SharedOutgoingReplies.tsx):
 
 | Label or action | Meaning |
 | --- | --- |
-| Uploading | The local admission has not reached the server yet. |
-| Queued | The server accepted the reply and it waits to be sent. |
-| Sending | The edge claimed the reply for dispatch. |
-| Sent | The daemon confirmed submission. |
-| Refused | A definite refusal. A reason and Retry or Discard follow. |
-| Delivery unconfirmed | The attempt outcome is unknown. |
+| Sending… | The reply is waiting or in flight. |
 | Waiting for Claude to finish compacting | The edge retries while Claude compacts. |
-| Not delivered | Compaction retries ran out. **Resend** makes a new attempt. |
+| No badge | The session accepted the reply. Its transcript turn replaces the bubble. |
+| Not delivered | A reason and recovery actions follow. |
+| Unknown | Check the original attempt. Resend is unavailable. |
 | Release hold | Releases an edit hold that pauses the queue. |
 | Continue queue | Releases the pause behind an unconfirmed attempt. |
-| Mark as sent | Retires an unconfirmed attempt. Nothing is resent. |
 
-[prompt]: https://github.com/sympoies/nils-cli/blob/8783300d30d4d339495a675ad9f1b03a29da1065/crates/agent-session/docs/specs/serve-prompt-v1.md
+[prompt]: https://github.com/sympoies/nils-cli/blob/53b32b00532cd595cd67552cdab989fb4fca85b7/crates/agent-session/docs/specs/serve-prompt-v1.md
 [lifecycle]: outbox-lifecycle-recovery.md

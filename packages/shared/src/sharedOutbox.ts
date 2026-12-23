@@ -12,7 +12,14 @@ export const isShellReply = (text: string): boolean => text.trimStart().startsWi
 
 /** Server admission is distinct from the daemon's provider submission receipt. */
 export type SharedOutboxState = "queued" | "sending" | "submitted" | "command_dispatched" | "refused" | "unknown" | "cancelled";
+export const deliveryState = {
+  queued: "sending", sending: "sending", submitted: "delivered", command_dispatched: "delivered",
+  refused: "not delivered", unknown: "unknown", cancelled: null,
+} as const satisfies Record<SharedOutboxState, string | null>;
+
 export interface SharedOutboxItem {
+  readonly delivery_state?: typeof deliveryState[SharedOutboxState];
+  readonly resend_of?: string;
   readonly id: string;
   readonly text: string;
   readonly session_incarnation: string;
@@ -73,17 +80,19 @@ export function normalizeOutboxAdmission(value: unknown): OutboxAdmission | null
 
 /** Only definitely refused replies can be discarded or explicitly retried. */
 export interface RefusedOutboxAction {
+  readonly resend_of?: string;
   readonly operation: "discard_refused" | "retry_refused";
   readonly expected_session_incarnation: string;
   readonly base_revision: number;
 }
 export function normalizeRefusedOutboxAction(value: unknown): RefusedOutboxAction | null {
   const raw = record(value);
-  return raw && only(raw, ["operation", "expected_session_incarnation", "base_revision"])
+  return raw && only(raw, ["operation", "expected_session_incarnation", "base_revision", "resend_of"])
+    && (raw.resend_of === undefined || (raw.operation === "retry_refused" && isPromptRequestId(raw.resend_of)))
     && (raw.operation === "discard_refused" || raw.operation === "retry_refused")
     && isPromptIncarnation(raw.expected_session_incarnation)
     && Number.isSafeInteger(raw.base_revision) && Number(raw.base_revision) > 0
-    ? { operation: raw.operation, expected_session_incarnation: raw.expected_session_incarnation, base_revision: Number(raw.base_revision) } : null;
+    ? { ...(raw.resend_of ? { resend_of: raw.resend_of } : {}), operation: raw.operation, expected_session_incarnation: raw.expected_session_incarnation, base_revision: Number(raw.base_revision) } : null;
 }
 
 /** The owner retires a submitted reply whose delivery was never proven. */

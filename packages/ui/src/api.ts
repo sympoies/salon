@@ -2273,6 +2273,7 @@ function sharedItem(value: unknown, target: SharedOutboxTarget, intent?: string)
     || raw.session_incarnation !== target.incarnation || !sharedRevision(raw.revision)
     || !sharedRevision(raw.created_at) || !sharedRevision(raw.updated_at)
     || !["queued", "sending", "submitted", "command_dispatched", "refused", "unknown", "cancelled"].includes(String(raw.state))
+    || (raw.resend_of !== undefined && !isPromptRequestId(raw.resend_of))
     || (raw.request_id !== null && !isPromptRequestId(raw.request_id))
     || (raw.edit_hold !== null && !isPromptRequestId(raw.edit_hold))
     || (raw.error_code !== null && (typeof raw.error_code !== "string" || !/^[a-z][a-z0-9-]{0,127}$/.test(raw.error_code)))) return null;
@@ -2280,21 +2281,25 @@ function sharedItem(value: unknown, target: SharedOutboxTarget, intent?: string)
   const receipt = receiptRaw ? normalizePromptReceipt(receiptRaw, { request_id: String(raw.request_id ?? receiptRaw.request_id),
     session_id: target.id, session_incarnation: target.incarnation }) : null;
   if (raw.receipt !== null && !receipt) return null;
-  if ((raw.state === "submitted" || raw.state === "command_dispatched" || raw.state === "unknown") && (receipt?.outcome !== raw.state || !raw.request_id)) return null;
+  if ((raw.state === "submitted" || raw.state === "command_dispatched") && (receipt?.outcome !== raw.state || !raw.request_id)) return null;
+  if (raw.state === "unknown" && (!raw.request_id || (receipt && receipt.outcome !== "unknown"))) return null;
   if (raw.state === "sending" && !raw.request_id) return null;
   return { id: raw.id, text: raw.text, session_incarnation: target.incarnation,
+    ...(isPromptRequestId(raw.resend_of) ? { resend_of: raw.resend_of } : {}),
     state: raw.state as SharedOutboxItem["state"], revision: raw.revision, created_at: raw.created_at, updated_at: raw.updated_at,
     request_id: raw.request_id as string | null, receipt, edit_hold: raw.edit_hold as string | null, error_code: raw.error_code as string | null };
 }
 async function sharedOutboxRequest(target: SharedOutboxTarget, method: "GET" | "PUT" | "PATCH" | "POST" | "DELETE", intent?: string, body?: unknown,
-  resource: "outbox" | "blockers" = "outbox"): Promise<Record<string, unknown>> {
+  resource: "outbox" | "blockers" | "settle" = "outbox"): Promise<Record<string, unknown>> {
   const generation = nativeConnectionConfigGeneration();
   // Capture before native transport loading or any other await. A shared cookie
   // can change in another tab without changing this tab's storage namespace.
   const principal = getPrincipalStorageNamespace();
   if (!principal) throw new SharedOutboxRequestError(409, "outbox-principal-changed");
   const base = resource === "blockers" ? `${sharedOutboxPath(target)}-blockers` : method === "POST" ? `${sharedOutboxPath(target)}-transfer` : sharedOutboxPath(target, intent);
-  const path = (resource === "blockers" && intent ? `${base}/${encodeURIComponent(intent)}` : base) + (method === "GET" ? `?expected_session_incarnation=${encodeURIComponent(target.incarnation)}` : "");
+  const path = resource === "settle"
+    ? `/api/sessions/${encodeURIComponent(target.machine)}/${encodeURIComponent(target.id)}/prompt/v2/${encodeURIComponent(intent!)}/settle?expected_session_incarnation=${encodeURIComponent(target.incarnation)}`
+    : (resource === "blockers" && intent ? `${base}/${encodeURIComponent(intent)}` : base) + (method === "GET" ? `?expected_session_incarnation=${encodeURIComponent(target.incarnation)}` : "");
   const result = await withRequestDeadline(signal => req(path, { method, signal,
     headers: { "x-console-expected-principal": principal, ...(body === undefined ? {} : { "content-type": "application/json" }) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }) }), 10_000);
@@ -2303,6 +2308,8 @@ async function sharedOutboxRequest(target: SharedOutboxTarget, method: "GET" | "
   const envelope = sharedObject(result.body);
   if (result.status < 200 || result.status >= 300 || envelope?.ok !== true) {
     const code = sharedObject(envelope?.error)?.code;
+    if (resource === "settle" && (code === "session-incarnation-conflict" || code === "composer-not-empty"
+      || code === "structured-prompt-outcome-unknown" || code === "prompt-not-delivered")) throw new SharedOutboxRequestError(result.status, code);
     throw new SharedOutboxRequestError(result.status, typeof code === "string" && /^outbox-[a-z-]+$/.test(code) ? code : "outbox-request-failed");
   }
   const data = sharedObject(envelope.data);
@@ -2340,7 +2347,8 @@ function scopedItem(value: unknown, target: SharedOutboxTarget, id: string, text
     session_id: target.id, session_incarnation: target.incarnation }) : null;
   if (raw.receipt !== null && !receipt) return null;
   const state = raw.state as SharedOutboxItem["state"];
-  if ((state === "submitted" || state === "command_dispatched" || state === "unknown") && (receipt?.outcome !== state || !raw.requestId)) return null;
+  if ((state === "submitted" || state === "command_dispatched") && (receipt?.outcome !== state || !raw.requestId)) return null;
+  if (state === "unknown" && (!raw.requestId || (receipt && receipt.outcome !== "unknown"))) return null;
   if (state === "sending" && !raw.requestId) return null;
   return { id: raw.outboxIntentId as string, text, session_incarnation: target.incarnation,
     state, revision: raw.revision, created_at: raw.createdAt, updated_at: raw.updatedAt,
@@ -2378,11 +2386,12 @@ export async function admitSharedOutbox(target: SharedOutboxTarget, id: string, 
 
 export async function actOnRefusedSharedOutbox(target: SharedOutboxTarget, item: SharedOutboxItem,
   operation: RefusedOutboxAction["operation"]): Promise<SharedOutboxItem> {
+  const predecessor = operation === "retry_refused" ? item.receipt?.request_id : undefined;
   const raw = await sharedOutboxRequest(target, "PATCH", item.id, {
-    operation, base_revision: item.revision, expected_session_incarnation: target.incarnation,
+    operation, base_revision: item.revision, expected_session_incarnation: target.incarnation, resend_of: predecessor,
   });
-  const result = sharedItem(raw.item, target, item.id);
-  if (!result) throw new SharedOutboxRequestError(0, "outbox-response-unconfirmed");
+  const result = sharedItem(raw.item, target, predecessor ? undefined : item.id);
+  if (!result || (predecessor && (result.id === item.id || result.resend_of !== predecessor || result.text !== item.text))) throw new SharedOutboxRequestError(0, "outbox-response-unconfirmed");
   return result;
 }
 
@@ -2436,10 +2445,8 @@ export async function releaseQueueBlocker(target: SharedOutboxTarget, blocker: S
     { expected_session_incarnation: target.incarnation, base_revision: blocker.revision }, "blockers");
   if (raw.released !== true) throw new SharedOutboxRequestError(0, "outbox-response-unconfirmed");
 }
-export async function confirmQueueDelivery(target: SharedOutboxTarget, attempt: SharedQueueRetirement): Promise<void> {
-  const raw = await sharedOutboxRequest(target, "PUT", attempt.id,
-    { expected_session_incarnation: target.incarnation, base_revision: attempt.revision }, "blockers");
-  if (raw.delivered !== true) throw new SharedOutboxRequestError(0, "outbox-response-unconfirmed");
+export async function settleSharedReply(target: SharedOutboxTarget, requestId: string): Promise<void> {
+  await sharedOutboxRequest(target, "POST", requestId, undefined, "settle");
 }
 export async function retireQueueAttempt(target: SharedOutboxTarget, attempt: SharedQueueRetirement): Promise<void> {
   const raw = await sharedOutboxRequest(target, "DELETE", attempt.id,

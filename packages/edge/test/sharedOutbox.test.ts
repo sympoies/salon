@@ -80,7 +80,7 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
   t.mock.timers.enable({ apis: ["Date"], now: 1_900_000_000_000 });
   const directory = mkdtempSync(join(tmpdir(), "console-shared-delivery-"));
   const statePath = join(directory, "state.sqlite");
-  const state = { incarnation, sessionPresent: true, sessionsAvailable: true, duplicateSessions: false, provider: "codex", phase: "working", startup: undefined as "starting" | "ready" | undefined, revision: 1, mode: "refused", boundary: crypto.randomUUID(), posts: [] as Record<string, unknown>[], deleteCalls: 0,
+  const state = { incarnation, settles: [] as string[], settleCode: "composer-not-empty", proof: "", sessionPresent: true, sessionsAvailable: true, duplicateSessions: false, provider: "codex", phase: "working", startup: undefined as "starting" | "ready" | undefined, revision: 1, mode: "refused", boundary: crypto.randomUUID(), posts: [] as Record<string, unknown>[], deleteCalls: 0,
     lookups: [] as string[], receipts: new Map<string, unknown>(), submitted: 0, lookup: "normal", observation: undefined as string | undefined, lookupWait: undefined as Promise<void> | undefined, postWait: undefined as Promise<void> | undefined };
   const compactionKeys = new Set<string>();
   const daemon = createServer(async (req, res) => {
@@ -102,6 +102,28 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
           ...(state.phase === "working" ? { current_turn: { started_at: new Date(Date.now() - 10_000).toISOString() } } : {}),
           source: { kind: "provider_hook", provider: state.provider, confidence: "authoritative" } } },
     ] : [] } }));
+    const settle = req.url?.match(/^\/sessions\/session-a\/prompt\/v2\/([^/]+)\/settle\?expected_session_incarnation=incarnation-a$/);
+    if (req.method === "POST" && settle) {
+      const id = settle[1]!;
+      state.settles.push(id);
+      const code = state.settleCode;
+      if (code === "not-found" || code === "session-incarnation-conflict") {
+        res.writeHead(code === "not-found" ? 404 : 409);
+        return void res.end(JSON.stringify({ ok: false, error: { code } }));
+      }
+      if (code === "submitted") {
+        const receipt = { request_id: id, session_id: "session-a", session_incarnation: incarnation,
+          outcome: "submitted", code: null, delivery_proof: "transcript_match" };
+        state.receipts.set(id, receipt);
+        return void res.end(JSON.stringify({ ok: true, data: { receipt, submitted: true, session_incarnation: incarnation } }));
+      }
+      const receipt = code === "prompt-not-delivered"
+        ? { request_id: id, session_id: "session-a", session_incarnation: incarnation, outcome: "refused", code }
+        : { ...state.receipts.get(id) as object, code };
+      state.receipts.set(id, receipt);
+      res.writeHead(409);
+      return void res.end(JSON.stringify({ ok: false, error: { code, details: { receipt } } }));
+    }
     if (req.method === "POST" && req.url === "/sessions/session-a/prompt/v2") {
       let text = ""; for await (const chunk of req) text += String(chunk);
       const body = JSON.parse(text) as Record<string, unknown>; state.posts.push(body); state.boundary = crypto.randomUUID();
@@ -116,7 +138,8 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
         ? (state.observation ? "composer-unobservable" : "structured-prompt-unsupported") : null;
       const receipt = { request_id: body.request_id, session_id: "session-a", session_incarnation: body.expected_session_incarnation,
         outcome: code ? "refused" : state.mode.startsWith("command") ? "command_dispatched" : "submitted",
-        code, ...(!code && !state.mode.startsWith("command") ? { delivery_kind: "idle_boundary" } : {}),
+        code, ...(state.proof ? { delivery_proof: state.proof } : {}),
+        ...(!code && !state.mode.startsWith("command") ? { delivery_kind: "idle_boundary" } : {}),
         ...(state.observation ? { observation: state.observation } : {}) };
       if (state.mode === "unknown-receipt" || state.mode === "send-native-unconfirmed") {
         if (state.mode === "send-native-unconfirmed") state.submitted++;
@@ -139,7 +162,7 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
       if (state.mode === "lost" || state.mode === "command-lost") return void req.socket.destroy();
       if (state.mode === "command") return void res.end(JSON.stringify({ ok: true, data: { receipt, submitted: false, command_dispatched: true, session_incarnation: state.incarnation } }));
       if (state.mode === "malformed") return void res.end(JSON.stringify({ ok: true, data: { receipt } }));
-      return void res.end(JSON.stringify({ ok: true, data: { receipt, submitted: true, session_incarnation: state.incarnation } }));
+      return void res.end(JSON.stringify({ ok: true, data: { receipt, submitted: true, queued: state.proof === "queue_sighting", session_incarnation: state.incarnation } }));
     }
     if (req.url?.startsWith("/sessions/session-a/prompt/v2/receipts/")) {
       const id = req.url.split("/receipts/")[1]!.split("?")[0]!; state.lookups.push(id);
@@ -185,6 +208,10 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
   };
   t.after(async () => { await stop(edge); await stop(daemon); rmSync(directory, { recursive: true, force: true }); });
   return { state, request, admit, list, until, config, statePath,
+    check: (id: string, launch = incarnation, auth = cookie, origin = base, principal = multiUser ? "alice" : "legacy") =>
+      fetch(`${base}/api/sessions/fixture/session-a/prompt/v2/${id}/settle?expected_session_incarnation=${launch}`, {
+        method: "POST", headers: { cookie: auth, origin, "x-console-expected-principal": principal },
+      }),
     async otherReader() {
       const auth = await loginCookie(base, multiUser ? "alice-secret" : "client-secret");
       return async () => {
@@ -406,9 +433,9 @@ test("compaction reply expires as definitely refused when retried and still wait
   assert.equal(f.state.submitted, 0);
 
   f.state.mode = "submitted";
-  const action = { operation: "retry_refused", base_revision: exhausted.revision, expected_session_incarnation: incarnation };
+  const action = { operation: "retry_refused", resend_of: exhausted.receipt!.request_id, base_revision: exhausted.revision, expected_session_incarnation: incarnation };
   assert.equal((await f.request("/intent-a", "PATCH", action)).status, 200);
-  await f.until(async () => (await f.list()).items[0]?.state === "submitted");
+  await f.until(async () => (await f.list()).items[1]?.state === "submitted");
   assert.equal(f.state.posts.length, 3);
   assert.equal(f.state.submitted, 1);
 });
@@ -507,14 +534,12 @@ test("lost or malformed acknowledgement reconciles the original key without a se
   });
 });
 
-test("a slash command the daemon cannot confirm settles as dispatched; any other reply stays unknown (#952)", async t => {
-  for (const [text, expected] of [["/status", "command_dispatched"], ["/compact keep focus", "command_dispatched"],
-    ["!ls", "unknown"], ["status", "unknown"]] as const) await t.test(text, async t => {
+test("an unknown receipt stays unknown even for a slash command", async t => {
+  for (const text of ["/status", "/compact keep focus", "!ls", "status"]) await t.test(text, async t => {
     const f = await fixture(t); f.state.mode = "unknown-receipt";
     await f.admit("intent-a", text); f.advance();
-    await f.until(async () => (await f.list()).items[0]?.state === expected);
-    const done = (await f.list()).items[0]!;
-    if (expected === "command_dispatched") { assert.equal(done.receipt?.outcome, "command_dispatched"); assert.equal(done.error_code, null); }
+    await f.until(async () => (await f.list()).items[0]?.state === "unknown");
+    assert.equal((await f.list()).items[0]!.text, text);
     assert.equal(f.state.posts.length, 1);
   });
 });
@@ -701,18 +726,18 @@ test("retry of a refused reply is incarnation fenced, revision fenced, and uses 
   await f.admit();
   await f.until(async () => (await f.list()).items[0]?.state === "refused");
   const refused = (await f.list()).items[0]!;
-  const action = { operation: "retry_refused", base_revision: refused.revision, expected_session_incarnation: incarnation };
+  const action = { operation: "retry_refused", resend_of: refused.receipt!.request_id, base_revision: refused.revision, expected_session_incarnation: incarnation };
   assert.equal((await f.request("/intent-a", "PATCH", { ...action, expected_session_incarnation: "stale-incarnation" })).status, 409);
   assert.equal(f.state.posts.length, 1);
   f.state.mode = "submitted";
   assert.equal((await f.request("/intent-a", "PATCH", action)).status, 200);
   assert.equal((await f.request("/intent-a", "PATCH", action)).status, 409, "double click or lost-ack replay cannot schedule another attempt");
-  await f.until(async () => (await f.list()).items[0]?.state === "submitted");
+  await f.until(async () => (await f.list()).items[1]?.state === "submitted");
   assert.equal(f.state.posts.length, 2);
   assert.notEqual(f.state.posts[0]?.request_id, f.state.posts[1]?.request_id);
   assert.equal(f.state.posts[1]?.text, refused.text);
-  const submitted = (await f.list()).items[0]!;
-  assert.equal((await f.request("/intent-a", "PATCH", { ...action, operation: "discard_refused", base_revision: submitted.revision })).status, 409,
+  const submitted = (await f.list()).items[1]!;
+  assert.equal((await f.request(`/${submitted.id}`, "PATCH", { expected_session_incarnation: incarnation, operation: "discard_refused", base_revision: submitted.revision })).status, 409,
     "discard must never hide an input that may have been sent");
 });
 
@@ -834,7 +859,7 @@ for (const change of ["replaced", "removed"] as const) test(`#333 ${change} targ
   try {
     const replay = store.admit(scope, cancelled.id, cancelled.text, "credentials");
     assert.equal(replay.created, false);
-    assert.deepEqual(replay.item, cancelled, "the same ID cannot recreate a cancelled intention");
+    assert.deepEqual({ ...replay.item, delivery_state: null }, cancelled, "the same ID cannot recreate a cancelled intention");
   } finally { store.close(); }
   const db = new DatabaseSync(f.statePath);
   try { assert.equal((db.prepare("SELECT obsolete FROM outbox_attempts WHERE request_id='old-request'").get() as { obsolete: number }).obsolete, change === "replaced" ? 1 : 0); }
@@ -857,7 +882,7 @@ for (const multiUser of [false, true]) test(`#333 sweeps stored obsolete rows wi
     }
     store.transfer(scope, [{ id: "unknown", text: "Earlier unknown reply", request_id: "historical-request" }], generation);
     store.admit(scope, "held", "Earlier held reply", generation);
-    preserved = store.snapshot(scope).items.filter(item => item.state === "submitted" || item.state === "command_dispatched");
+    preserved = store.queueSnapshot(scope).items.filter(item => item.state === "submitted" || item.state === "command_dispatched");
     store.close();
     // Represent a stored intention held by the retired editor: no candidate.
     const db = new DatabaseSync(f.statePath);
@@ -975,13 +1000,14 @@ test("#339 archive and resume admit a new refused reply with revision-valid acti
     await f.restart();
     const item = (await f.list()).items[0]!;
     assert.equal(item.state, "refused"); assert.equal(item.error_code, "structured-prompt-unsupported");
-    const patch = (operation: string, revision: number) => f.request("/api/sessions/fixture/shared-reply/outbox/current", {
-      method: "PATCH", body: JSON.stringify({ operation, base_revision: revision, expected_session_incarnation: "inc-2" }),
+    const patch = (operation: string, row: typeof item) => f.request(`/api/sessions/fixture/shared-reply/outbox/${row.id}`, {
+      method: "PATCH", body: JSON.stringify({ operation, base_revision: row.revision, expected_session_incarnation: "inc-2",
+        ...(operation === "retry_refused" ? { resend_of: row.request_id } : {}) }),
     });
-    assert.equal((await patch("retry_refused", item.revision)).status, 200);
-    await f.until(async () => (await f.list()).items[0]?.state === "refused");
-    assert.equal((await patch("discard_refused", (await f.list()).items[0]!.revision)).status, 200);
-    assert.equal((await f.list()).items[0]?.state, "cancelled");
+    assert.equal((await patch("retry_refused", item)).status, 200);
+    await f.until(async () => (await f.list()).items[1]?.state === "refused");
+    assert.equal((await patch("discard_refused", (await f.list()).items[1]!)).status, 200);
+    assert.equal((await f.list()).items[1]?.state, "cancelled");
     assert.equal(f.posts(), 3, "reload never resends a refusal; only explicit Retry sends again");
   } finally { await f.close(); }
 });
@@ -1092,8 +1118,8 @@ for (const code of ["prompt-attempt-abandoned", "prompt-attempts-saturated"]) te
   await f.until(async () => (await f.list()).items[0]?.state === "refused");
   const item = (await f.list()).items[0]!; assert.equal(item.error_code, code);
   f.state.mode = "submitted";
-  assert.equal((await f.request("/intent-a", "PATCH", { operation: "retry_refused", base_revision: item.revision, expected_session_incarnation: incarnation })).status, 200);
-  await f.until(async () => (await f.list()).items[0]?.state === "submitted");
+  assert.equal((await f.request("/intent-a", "PATCH", { operation: "retry_refused", resend_of: item.receipt!.request_id, base_revision: item.revision, expected_session_incarnation: incarnation })).status, 200);
+  await f.until(async () => (await f.list()).items[1]?.state === "submitted");
   assert.notEqual(f.state.posts[0]?.request_id, f.state.posts[1]?.request_id);
 });
 
@@ -1114,4 +1140,118 @@ for (const failure of ["missing", "unavailable"]) test(`a confirmed pending rece
   f.state.receipts.set(key, { request_id: key, session_id: "session-a", session_incarnation: incarnation, outcome: "submitted", code: null, delivery_kind: "idle_boundary" });
   f.advance(); await f.until(async () => (await f.list()).items[0]?.state === "submitted");
   assert.ok(f.state.lookups.every(id => id === key));
+});
+
+test("conversation delivery maps each receipt and keeps submitted proof and text", async t => {
+  for (const [mode, outcome, visible, proof] of [
+    ["pending-post", "pending", "sending"], ["unknown-receipt", "unknown", "unknown"],
+    ["refused", "refused", "not delivered"], ["command", "command_dispatched", "delivered"],
+    ...["native_ack", "bridge_ack", "queue_sighting", "hook_turn", "transcript_match", ""].map(proof =>
+      ["submitted", "submitted", "delivered", proof]),
+  ] as const) await t.test(proof || mode!, async t => {
+    const f = await fixture(t);
+    f.state.mode = mode!;
+    f.state.proof = proof ?? "";
+    await f.admit();
+    await f.until(async () => (await f.list()).items[0]?.receipt?.outcome === outcome);
+    const item = (await f.list()).items[0]!;
+    assert.equal(item.text, admission.text);
+    assert.equal(item.delivery_state, visible);
+    assert.equal(item.receipt?.delivery_proof, proof || undefined);
+  });
+});
+
+test("conversation delivery fences settle and never replays to another launch", async t => {
+  const f = await fixture(t, true);
+  f.state.mode = "unknown-receipt";
+  await f.admit();
+  await f.until(async () => (await f.list()).items[0]?.state === "unknown");
+  const id = (await f.list()).items[0]!.request_id!;
+  assert.equal((await f.check(id, incarnation, "")).status, 401);
+  assert.equal((await f.check(id, incarnation, undefined, "https://foreign.invalid")).status, 403);
+  assert.equal((await f.check(id, incarnation, undefined, undefined, "bob")).status, 409);
+  assert.equal((await f.check(id, incarnation, await f.otherCookie(), undefined, "bob")).status, 404, "the session is hidden from a non-owner");
+  assert.equal((await f.check(id, "other-launch")).status, 403, "the grant is scoped to the original launch");
+  assert.equal((await f.check("other-request")).status, 409);
+  assert.deepEqual(f.state.settles, []);
+  f.state.settleCode = "session-incarnation-conflict";
+  const conflict = await f.check(id);
+  assert.equal(conflict.status, 409);
+  assert.equal((await conflict.json()).error.code, "session-incarnation-conflict");
+  assert.deepEqual(f.state.settles, [id]);
+  assert.equal(f.state.posts.length, 1);
+  assert.equal((await f.list()).items[0]?.state, "unknown");
+});
+
+test("conversation delivery accepts transcript proof from Check without another send", async t => {
+  const f = await fixture(t);
+  f.state.mode = "unknown-receipt";
+  f.state.settleCode = "submitted";
+  await f.admit();
+  await f.until(async () => (await f.list()).items[0]?.state === "unknown");
+  const item = (await f.list()).items[0]!;
+  const response = await f.check(item.request_id!);
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).data.receipt.delivery_proof, "transcript_match");
+  await f.restart();
+  const delivered = (await f.list()).items[0]!;
+  assert.equal(delivered.delivery_state, "delivered");
+  assert.equal(delivered.text, item.text);
+  assert.equal(delivered.receipt?.delivery_proof, "transcript_match");
+  assert.equal(f.state.posts.length, 1);
+});
+
+test("conversation delivery 404 keeps unknown text with no resend", async t => {
+  const f = await fixture(t);
+  f.state.mode = "unknown-receipt";
+  f.state.settleCode = "not-found";
+  await f.admit();
+  await f.until(async () => (await f.list()).items[0]?.state === "unknown");
+  const item = (await f.list()).items[0]!;
+  const response = await f.check(item.request_id!);
+  assert.equal(response.status, 404);
+  assert.equal((await response.json()).error.code, "outbox-settle-unsupported");
+  assert.deepEqual((await f.list()).items[0], item);
+  assert.equal((await f.request("/intent-a", "PATCH", { operation: "retry_refused", base_revision: item.revision,
+    resend_of: item.request_id, expected_session_incarnation: incarnation })).status, 409);
+  assert.equal(f.state.posts.length, 1);
+});
+
+test("conversation delivery only permits one linked resend after a repeated check proves refusal", async t => {
+  const f = await fixture(t);
+  f.state.mode = "unknown-receipt";
+  f.state.provider = "agy"; f.state.phase = "idle";
+  await f.admit();
+  await f.until(async () => (await f.list()).items[0]?.state === "unknown");
+  const original = (await f.list()).items[0]!;
+  const id = original.request_id!;
+  const resend = (item: SharedOutboxItem, predecessor = id) => f.request(`/${item.id}`, "PATCH", {
+    operation: "retry_refused", resend_of: predecessor, base_revision: item.revision, expected_session_incarnation: incarnation,
+  });
+  assert.equal((await resend(original)).status, 409);
+  const first = await f.check(id);
+  assert.equal(first.status, 409);
+  assert.equal((await first.json()).error.code, "composer-not-empty");
+  assert.equal((await f.list()).items[0]?.state, "unknown");
+  f.advance(30_000);
+  f.state.settleCode = "prompt-not-delivered";
+  assert.equal((await f.check(id)).status, 409);
+  assert.deepEqual(f.state.settles, [id, id]);
+  const refused = (await f.list()).items[0]!;
+  assert.equal(refused.state, "refused");
+  assert.equal(refused.text, original.text);
+  assert.equal((await resend(refused, "other-request")).status, 409);
+  assert.equal((await f.request("/intent-a", "PATCH", { operation: "retry_refused",
+    base_revision: refused.revision, expected_session_incarnation: incarnation })).status, 409);
+  f.state.mode = "submitted";
+  assert.equal((await resend(refused)).status, 200);
+  assert.equal((await resend(refused)).status, 409);
+  await f.until(async () => (await f.list()).items.some(item => item.state === "submitted"));
+  const sent = (await f.list()).items.find(item => item.state === "submitted")!;
+  assert.notEqual(sent.id, original.id);
+  assert.equal(sent.resend_of, id);
+  assert.equal(sent.text, original.text);
+  assert.ok(sent.request_id && sent.request_id !== id);
+  assert.equal((await resend(sent, sent.request_id)).status, 409);
+  assert.deepEqual(f.state.posts.map(post => post.request_id), [id, sent.request_id]);
 });

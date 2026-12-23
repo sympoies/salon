@@ -16,7 +16,7 @@ const { Window } = uiRequire("happy-dom");
 const { act, createElement } = uiRequire("react");
 const { createRoot } = uiRequire("react-dom/client");
 
-test("the agy composer delivers one keyed reply and shows unconfirmed delivery without retry", async t => {
+test("the agy composer delivers one keyed reply and shows Unknown with Check and no Resend", async t => {
   const directory = mkdtempSync(join(tmpdir(), "agy-outbox-"));
   const session = makeSession({ machine: "fixture", id: "session-a", agent: "agy", terminal_input: "read_only",
     session_incarnation: "inc-a", turn_state: { schema_version: "agent-session.turn-state.v1", phase: "idle",
@@ -97,13 +97,15 @@ test("the agy composer delivers one keyed reply and shows unconfirmed delivery w
   assert.equal(posts[0]?.expected_session_incarnation, "inc-a");
   assert.equal(posts[0]?.require_idle, true);
   await act(async () => { window.dispatchEvent(new window.Event("online")); });
-  for (let n = 0; n < 20 && !container.textContent.includes("Delivery unconfirmed"); n++) {
+  for (let n = 0; n < 20 && !container.textContent.includes("Unknown"); n++) {
     await act(async () => { await client.sync(target); });
   }
   await act(async () => { await client.sync(target); });
   assert.equal(editor.value, "");
-  assert.match(container.textContent, /Delivery unconfirmed/);
-  assert.ok(![...container.querySelectorAll("button")].some(button => button.textContent === "Retry"));
+  assert.match(container.textContent, /Unknown/);
+  assert.ok(container.textContent.includes(text));
+  const actions = [...container.querySelectorAll("button")].map(button => button.textContent);
+  assert.ok(actions.includes("Check") && !actions.includes("Resend"));
   assert.equal(posts.length, 1);
   assert.deepEqual(transcript, [text]);
 });

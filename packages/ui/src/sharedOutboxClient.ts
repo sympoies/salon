@@ -2,7 +2,7 @@ import { AGY_SHELL_CAPABILITY, isOutboxProvider } from "@agent-console/shared/ap
 import { extractUploadedFiles, imageUploadPaths, uploadedFilePaths, type OutgoingAttachment } from "./attachmentPaths.ts";
 import { useEffect, useSyncExternalStore } from "react";
 import { isShellReply, normalizeShellReply, SHARED_OUTBOX_MAX_TEXT_BYTES, validOutboxText, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot, type SharedQueueBlocker, type SharedQueueRetirement, type SharedQueueStatus } from "@agent-console/shared/shared-outbox";
-import { confirmQueueDelivery, readQueueStatus, releaseQueueBlocker, retireQueueAttempt, retireSubmittedSharedOutbox, transferSharedOutbox, actOnRefusedSharedOutbox, admitSharedOutbox, readSharedOutbox, SharedOutboxRequestError, type SharedOutboxTarget } from "./api.ts";
+import { settleSharedReply, readQueueStatus, releaseQueueBlocker, retireQueueAttempt, retireSubmittedSharedOutbox, transferSharedOutbox, actOnRefusedSharedOutbox, admitSharedOutbox, readSharedOutbox, SharedOutboxRequestError, type SharedOutboxTarget } from "./api.ts";
 import { apiBase, nativeConnectionConfigGeneration, nativePrincipalIsActive } from "./runtime.ts";
 import { getPrincipalStorageNamespace } from "./storage.ts";
 import { provenByReceiptOnly, TRANSCRIPT_CLOCK_SKEW_MS, transcriptProof } from "./conversationOutbox.ts";
@@ -85,8 +85,23 @@ function ownership(row: SharedClientTarget) {
     ? row.snapshot.items.filter(item => !localIntentIds.includes(item.id)).map(item => item.id) : []);
   return { localIntentIds, unattributedIntentIds };
 }
+/** A scoped admission or a linked resend gets its own server intent. */
+function associateIntent(row: SharedClientTarget, previous: string, next: string): SharedClientTarget {
+  if (previous === next) return row;
+  return { ...row,
+    localIntentIds: [...new Set([...(row.localIntentIds ?? []), next])],
+    attachments: Object.fromEntries(Object.entries(row.attachments ?? {}).map(([id, files]) => [id === previous ? next : id, files])),
+    attachmentNames: Object.fromEntries(Object.entries(row.attachmentNames ?? {})
+      .map(([path, value]) => [path, value.intentId === previous ? { ...value, intentId: next } : value])) };
+}
 /** Replace the cached snapshot. `newer` also retires local records of rows it no longer holds. */
 function adopt(row: SharedClientTarget, snapshot: SharedOutboxSnapshot, newer: boolean): SharedClientTarget {
+  // Recover ownership even if the response to Resend was lost.
+  for (const successor of snapshot.items) {
+    if (!successor.resend_of || row.localIntentIds?.includes(successor.id)) continue;
+    const previous = row.snapshot.items.find(item => item.receipt?.request_id === successor.resend_of);
+    if (previous && row.localIntentIds?.includes(previous.id)) row = associateIntent(row, previous.id, successor.id);
+  }
   const missing = row.missing?.filter(item => !snapshot.items.some(other => other.id === item.id));
   const kept = (id: string) => row.admissions.some(item => item.id === id) || Boolean(missing?.some(item => item.id === id));
   return { ...row, snapshot, missing,
@@ -234,13 +249,8 @@ export class SharedOutboxClient {
     });
     return dismissed;
   }
-  /**
-   * Replies the transcript shows delivered, one user turn per row (#181). A
-   * submitted reply claims its turn first, so a genuine refusal of the same text
-   * sent twice keeps its Retry. Without an authoritative association, a refused
-   * or uncertain row also needs a turn within REPLY_PROOF_WINDOW_MS of its first attempt.
-   * Classified commands and notice envelopes only take over echoes with a submitted receipt.
-   */
+  /** Only a delivered reply may hand its echo to an unbound transcript turn.
+   * Incoming mail can contain the same text as an outstanding user reply. */
   submittedProof(session: ReplySession, row: SharedClientTarget, messages: readonly HistoryMessage[], ambiguous?: Set<string>): Readonly<Record<string, string>> {
     const settled = row.submittedProofs ?? {};
     const outgoing = this.outgoingItems(row).filter(item => !Object.hasOwn(settled, item.id) && !provenByReceiptOnly(session, item.text));
@@ -282,25 +292,17 @@ export class SharedOutboxClient {
         && (item.state === "submitted" || at <= item.created_at + REPLY_PROOF_WINDOW_MS));
       if (!candidates.length) return true;
       if (candidates.length > 1) for (const candidate of candidates) ambiguous?.add(candidate.id);
-      if (candidates.length === 1 && !usedTurns.has(message.id)) {
+      if (candidates.length === 1 && candidates[0]!.state === "submitted" && !usedTurns.has(message.id)) {
         matches.set(candidates[0]!.id, message.id);
         usedTurns.add(message.id);
       }
       // Keep the positional matcher from claiming a turn that is ambiguous.
       return false;
     });
-    const unmatched = outgoing.filter(item => !matches.has(item.id));
-    const echo = (item: SharedOutboxItem) => ({ id: item.id, text: item.text, incarnation: item.session_incarnation,
-      requestId: item.request_id ?? item.id, state: item.state === "submitted" ? "delivered" as const : "unknown" as const, attemptedAt: item.created_at });
-    for (const [id, proof] of transcriptProof(unmatched.filter(item => item.state === "submitted").map(echo), unbound,
-      [...Object.values(settled), ...matches.values()])) matches.set(id, proof);
-    // A turn may join several attempts; cover it using all eligible pieces at
-    // once, while retaining the individual time bound for uncertain outcomes.
-    const remaining = ["submitted", "unknown", "refused"].flatMap(state =>
-      unmatched.filter(item => !matches.has(item.id) && item.state === state));
-    for (const [id, proof] of transcriptProof(remaining.map(item => ({ ...echo(item),
-      proofBefore: item.state === "submitted" ? undefined : item.created_at + REPLY_PROOF_WINDOW_MS })), unbound,
-      [...Object.values(settled), ...matches.values()])) matches.set(id, proof);
+    const submitted = outgoing.filter(item => item.state === "submitted" && !matches.has(item.id));
+    for (const [id, proof] of transcriptProof(submitted.map(item => ({ id: item.id, text: item.text,
+      incarnation: item.session_incarnation, requestId: item.request_id!, state: "delivered" as const, attemptedAt: item.created_at })),
+      unbound, [...Object.values(settled), ...matches.values()])) matches.set(id, proof);
     return matches.size ? { ...settled, ...Object.fromEntries(matches) } : settled;
   }
   /** Use the same live and persisted matches as the outgoing bubbles. */
@@ -456,7 +458,9 @@ export class SharedOutboxClient {
       }
       // Server revision CAS arbitrates concurrent viewers and repeated clicks.
       // Never persist/replay a mutation whose acknowledgement may be lost.
-      await actOnRefusedSharedOutbox(target, item, operation); this.requireActive();
+      const result = await actOnRefusedSharedOutbox(target, item, operation); this.requireActive();
+      if (result.id !== item.id) await this.update(target, row => associateIntent(row, item.id, result.id));
+      await this.working.get(key)?.catch(() => {});
       await this.sync(target);
     } catch (error) {
       if (this.active()) { this.errors.set(key, errorText(error)); this.changed(); }
@@ -543,22 +547,18 @@ export class SharedOutboxClient {
       if (this.active()) { this.errors.set(key, errorText(error)); this.changed(); }
     }
   }
-  /** The transcript shows the reply arrived: the server keeps it as submitted and continues the queue. */
-  async confirmDelivered(session: Session, target: SharedOutboxTarget, attempt: SharedQueueRetirement): Promise<void> {
-    const key = this.key(target);
+  async checkDelivery(target: SharedOutboxTarget, requestId: string): Promise<string> {
+    this.requireActive();
+    let code = "";
     try {
-      this.requireActive();
-      if (target.machine !== session.machine || target.id !== session.id || target.incarnation !== session.session_incarnation)
-        throw new SharedOutboxRequestError(409, "outbox-session-changed");
-      await confirmQueueDelivery(target, attempt); this.requireActive();
-      this.queueStatuses.set(key, { blockers: this.blockers(target).filter(item => item.id !== attempt.id), retirements: this.retirements(target).filter(item => item.id !== attempt.id) });
-      this.changed();
-      // A read already in flight began before the change; read again once it ends.
-      await this.working.get(key)?.catch(() => {});
-      await this.sync(target);
-    } catch {
-      // Automatic and silent: a lost race or an outage leaves the banner and its button for the user.
+      await settleSharedReply(target, requestId);
+    } catch (error) {
+      code = error instanceof SharedOutboxRequestError ? error.code : "outbox-request-failed";
     }
+    // A refusal is an HTTP error too. Only the refreshed outbox can authorize Resend.
+    await this.working.get(this.key(target))?.catch(() => {});
+    await this.sync(target);
+    return code;
   }
   async retireAttempt(session: Session, target: SharedOutboxTarget, attempt: SharedQueueRetirement): Promise<void> {
     const key = this.key(target);
@@ -645,15 +645,7 @@ export class SharedOutboxClient {
       }
       this.requireActive();
       await this.update(target, current => {
-        // A scoped admission returns the server's intent ID, which displaces the journal's local
-        // ID. Carry the ownership and attachment metadata across so the pane still recognizes and
-        // displays its own reply; a core admission echoes the same ID and needs no remapping.
-        const owned = item.id === admission.id ? current : { ...current,
-          localIntentIds: [...new Set([...(current.localIntentIds ?? []), item.id])],
-          attachments: Object.fromEntries(Object.entries(current.attachments ?? {})
-            .map(([id, files]) => [id === admission.id ? item.id : id, files])),
-          attachmentNames: Object.fromEntries(Object.entries(current.attachmentNames ?? {})
-            .map(([path, value]) => [path, value.intentId === admission.id ? { ...value, intentId: item.id } : value])) };
+        const owned = associateIntent(current, admission.id, item.id);
         return { ...owned,
           admissions: owned.admissions.filter(value => value.id !== admission.id),
           snapshot: { ...owned.snapshot, items: [...owned.snapshot.items.filter(value => value.id !== item.id), item] } };
