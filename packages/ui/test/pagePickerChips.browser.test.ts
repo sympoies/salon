@@ -48,13 +48,10 @@ test("fourteen picker pages keep one line of chips and count overflow on resize"
     assert.ok(m.fits && m.height < 14 * 90, `${width}px: one compact chip line per card`);
     assert.match(m.label, /Session 6 with a long title/);
     assert.match(m.description, /Session 6 with a long title · workspace/);
-    if (width <= 360) {
-      assert.ok(m.visible > 0 && m.visible < 6);
-      assert.equal(m.more, `+${6 - m.visible}`);
-    } else {
-      assert.equal(m.visible, 6);
-      assert.equal(m.more, "");
-    }
+    // The #1027 menu chips are wide enough for a readable repo badge, so a page fits fewer per
+    // line and the "+N" count appears wherever the full page does not fit, at every width.
+    assert.ok(m.visible > 0 && m.visible <= 6, `${width}px: the page shows at least one chip and at most all six`);
+    assert.equal(m.more, m.visible < 6 ? `+${6 - m.visible}` : "");
   }
 
   // #1094: hovering a chip or the "+N" count shows the shared tooltip, and no native title remains.
@@ -127,12 +124,9 @@ test("picker chips keep one line and count overflow with session badges at deskt
     assert.ok(m.fits && m.height < 14 * 90, `${width}px: one compact chip line per card with badges`);
     assert.ok(m.badgesShown, `${width}px: every visible chip shows the session badge`);
     assert.ok(m.badgeBeforeTitle, `${width}px: the role and repo badges sit inline right before the title`);
-    if (width <= 360) {
-      assert.ok(m.visible > 0 && m.visible < 6);
-      assert.equal(m.more, `+${6 - m.visible}`);
-    } else {
-      assert.equal(m.visible, 6);
-      assert.equal(m.more, "");
-    }
+    // The #1027 menu chips are wide enough for a readable repo badge, so a page fits fewer per
+    // line and the "+N" count appears wherever the full page does not fit, at every width.
+    assert.ok(m.visible > 0 && m.visible <= 6, `${width}px: the page shows at least one chip and at most all six`);
+    assert.equal(m.more, m.visible < 6 ? `+${6 - m.visible}` : "");
   }
 });

@@ -120,7 +120,8 @@ test("the page menu is as wide as its widest page group and separates neighbouri
   const render = await open(t);
   const row = (n: number): Row => ({ title: `Session ${n}`, repo: "widget" });
   const measure = `(() => { const menu = document.querySelector('.session-list-page-menu'), chips = [...menu.querySelectorAll('.session-page-index-session')];
-    const last = chips.at(-1).getBoundingClientRect(), box = menu.getBoundingClientRect();
+    const strip = chips.at(-1).parentElement;
+    const last = (strip.lastElementChild ?? chips.at(-1)).getBoundingClientRect(), box = menu.getBoundingClientRect();
     return { menu: box.width, trailing: box.right - last.right,
       first: getComputedStyle(chips[0]).borderLeftWidth, second: chips[1] ? getComputedStyle(chips[1]).borderLeftWidth : null,
       secondColor: chips[1] ? getComputedStyle(chips[1]).borderLeftColor : null }; })()`;
@@ -135,8 +136,8 @@ test("the page menu is as wide as its widest page group and separates neighbouri
 });
 
 // #1027: the picker menu shows the repo badge like the rail. The long repo name truncates before
-// the title, the +N count stays correct with the wider chips, and phone widths keep one readable
-// line per chip without horizontal overflow.
+// the title, the +N count stays correct with the wider chips, and phone widths — too narrow for a
+// readable badge beside the count chip — hide it whole without horizontal overflow.
 test("the page menu shows the repo badge with title priority, a correct +N count and no phone overflow", { timeout: 30_000 }, async t => {
   const render = await open(t);
   const longTitle = "A very long session title that keeps going well past any sensible menu width";
@@ -151,26 +152,40 @@ test("the page menu shows the repo badge with title priority, a correct +N count
     const identify = el => selectors.find(selector => el.matches(selector));
     const chips = [...menu.querySelectorAll('.session-page-index-session')];
     const more = menu.querySelector('.session-page-index-more');
+    const measureCtx = document.createElement('canvas').getContext('2d');
+    // Count the label characters a reader can still make out before the ellipsis takes over.
+    const readable = line => {
+      const text = line.textContent || '';
+      const style = getComputedStyle(line);
+      measureCtx.font = style.font || (style.fontWeight + ' ' + style.fontSize + ' ' + style.fontFamily);
+      if (line.scrollWidth <= line.clientWidth + 0.5) return text.length;
+      const room = line.clientWidth - measureCtx.measureText('\\u2026').width;
+      let count = 0;
+      for (let k = 1; k <= text.length; k++) { if (measureCtx.measureText(text.slice(0, k)).width <= room) count = k; else break; }
+      return count;
+    };
     return {
       rows: chips.map(chip => {
         const box = chip.getBoundingClientRect();
         const title = chip.querySelector('.session-page-index-title');
         const repo = chip.querySelector('.repo-badge'), repoLine = repo.querySelector('.repo-badge-line');
         const titleBox = title.getBoundingClientRect();
+        const repoShown = repo.getClientRects().length > 0 && repo.getBoundingClientRect().width > 0;
         return {
           order: [...chip.children].map(identify).filter(Boolean),
           oneLine: [...chip.children].every(child => !child.getClientRects().length
             || (child.getBoundingClientRect().top >= box.top - 1 && child.getBoundingClientRect().bottom <= box.bottom + 1)) && box.height <= 34,
           titleWidth: titleBox.width, titleInside: titleBox.right <= box.right + 1,
-          repoShown: repo.getClientRects().length > 0 && repo.getBoundingClientRect().width > 0,
+          repoShown,
           repoTruncated: repoLine.scrollWidth > repoLine.clientWidth,
+          repoReadable: repoShown ? readable(repoLine) : 0,
         };
       }),
       visible: chips.length, more: more ? Number(more.textContent.replace("+", "")) : 0,
       menuOverflow: menu.scrollWidth - menu.clientWidth, pageOverflow: document.documentElement.scrollWidth - innerWidth,
     };
   })()`;
-  interface MeasuredRow { readonly order: string[]; readonly oneLine: boolean; readonly titleWidth: number; readonly titleInside: boolean; readonly repoShown: boolean; readonly repoTruncated: boolean }
+  interface MeasuredRow { readonly order: string[]; readonly oneLine: boolean; readonly titleWidth: number; readonly titleInside: boolean; readonly repoShown: boolean; readonly repoTruncated: boolean; readonly repoReadable: number }
   interface Measured { readonly rows: MeasuredRow[]; readonly visible: number; readonly more: number; readonly menuOverflow: number; readonly pageOverflow: number }
   const ORDER = [".session-activity-fixed", ".agent-badge", ".session-role-chip", ".repo-badge", ".session-page-index-title"];
   // Desktop: eight sessions overflow the menu into +N, and every visible chip keeps the badge order on one line.
@@ -181,7 +196,10 @@ test("the page menu shows the repo badge with title priority, a correct +N count
     assert.deepEqual(row.order, ORDER, `desktop row ${i}: harness, role, repo, title in DOM order`);
     assert.ok(row.oneLine, `desktop row ${i}: the chip stays on one line`);
     assert.ok(row.repoShown, `desktop row ${i}: the repo badge shows`);
-    assert.ok(row.titleInside && row.titleWidth >= 16, `desktop row ${i}: the title stays visible (${row.titleWidth}px)`);
+    assert.ok(row.titleInside && row.titleWidth >= 32, `desktop row ${i}: the title keeps its 2rem minimum (${row.titleWidth}px)`);
+    const label = rows[i].repo;
+    assert.ok(row.repoReadable >= Math.min(4, label.length),
+      `desktop row ${i}: the repo badge keeps at least four characters of "${label}" (readable ${row.repoReadable})`);
   }
   assert.ok(desktop.rows[0].repoTruncated, "desktop: the long repo name truncates before the title gives way");
   assert.ok(desktop.menuOverflow <= 0 && desktop.pageOverflow <= 0,
@@ -193,7 +211,10 @@ test("the page menu shows the repo badge with title priority, a correct +N count
   assert.equal(phone.visible + phone.more, rows.length, "phone: every session is a chip or inside the +N count");
   for (const [i, row] of phone.rows.entries()) {
     assert.ok(row.oneLine, `phone row ${i}: the chip stays on one line`);
-    assert.ok(row.titleInside && row.titleWidth >= 16, `phone row ${i}: the title stays readable (${row.titleWidth}px)`);
+    assert.ok(row.titleInside && row.titleWidth >= 32, `phone row ${i}: the title keeps its 2rem minimum (${row.titleWidth}px)`);
+    const label = rows[i].repo;
+    assert.ok(!row.repoShown || row.repoReadable >= Math.min(4, label.length),
+      `phone row ${i}: the repo badge hides whole or keeps four characters of "${label}" (shown ${row.repoShown}, readable ${row.repoReadable})`);
   }
   assert.ok(phone.menuOverflow <= 0 && phone.pageOverflow <= 0,
     `phone: nothing overflows horizontally (menu ${phone.menuOverflow}px, page ${phone.pageOverflow}px)`);
