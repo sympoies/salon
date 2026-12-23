@@ -107,8 +107,8 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
       const id = settle[1]!;
       state.settles.push(id);
       const code = state.settleCode;
-      if (code === "not-found" || code === "session-incarnation-conflict") {
-        res.writeHead(code === "not-found" ? 404 : 409);
+      if (code === "not-found" || code === "prompt-receipt-not-found" || code === "session-incarnation-conflict") {
+        res.writeHead(code === "session-incarnation-conflict" ? 409 : 404);
         return void res.end(JSON.stringify({ ok: false, error: { code } }));
       }
       if (code === "submitted") {
@@ -151,6 +151,9 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
         if (compacting) compactionKeys.add(requestId);
         state.receipts.set(requestId, receipt);
         res.writeHead(code === "prompt-attempts-saturated" ? 429 : 409); return void res.end(JSON.stringify({ ok: false, error: { code, details: { receipt } } }));
+      }
+      if (state.mode === "unsupported-key") {
+        res.writeHead(400); return void res.end(JSON.stringify({ ok: false, error: { code: "invalid-json-body" } }));
       }
       if (state.mode === "conflict") {
         res.writeHead(409); return void res.end(JSON.stringify({ ok: false, error: { code: "request-id-conflict" } }));
@@ -580,6 +583,9 @@ test("request-ID conflict is retained without looking up another payload's recei
   const f = await fixture(t); f.state.mode = "conflict"; await f.admit(); f.advance();
   await f.until(async () => (await f.list()).items[0]?.state === "refused");
   await f.restart(); f.advance(); await f.list();
+  const item = (await f.list()).items[0]!;
+  assert.equal((await f.request("/intent-a", "PATCH", { expected_session_incarnation: incarnation,
+    operation: "retry_refused", base_revision: item.revision, resend_of: item.request_id })).status, 409);
   assert.equal(f.state.posts.length, 1); assert.equal(f.state.lookups.length, 0);
 });
 
@@ -1254,4 +1260,73 @@ test("conversation delivery only permits one linked resend after a repeated chec
   assert.ok(sent.request_id && sent.request_id !== id);
   assert.equal((await resend(sent, sent.request_id)).status, 409);
   assert.deepEqual(f.state.posts.map(post => post.request_id), [id, sent.request_id]);
+});
+
+test("a missing receipt on Check leaves the claim unknown without disabling settlement", async t => {
+  const f = await fixture(t); f.state.mode = "unknown-receipt";
+  await f.admit();
+  await f.until(async () => (await f.list()).items[0]?.state === "unknown");
+  const item = (await f.list()).items[0]!;
+  f.state.settleCode = "prompt-receipt-not-found";
+  const result = await f.check(item.request_id!);
+  assert.equal(result.status, 404);
+  assert.equal((await result.json()).error.code, "prompt-receipt-not-found");
+  assert.deepEqual((await f.list()).items[0], item);
+  assert.equal(f.state.posts.length, 1);
+});
+
+test("an explicit Check reaches the daemon for a pre-queue claim without resuming automatic lookup", async t => {
+  const f = await fixture(t); f.state.mode = "unknown-receipt";
+  await f.admit();
+  await f.until(async () => (await f.list()).items[0]?.state === "unknown");
+  const original = (await f.list()).items[0]!;
+  await f.restart(() => {
+    const db = new DatabaseSync(f.statePath);
+    try { db.exec("DROP TABLE outbox_queue_acknowledgements"); } finally { db.close(); }
+  });
+  const lookups = f.state.lookups.length;
+  f.advance();
+  f.state.settleCode = "submitted";
+  const result = await f.check(original.request_id!);
+  assert.equal(f.state.lookups.length, lookups);
+  assert.deepEqual(f.state.settles, [original.request_id]);
+  assert.equal(result.status, 200);
+  assert.equal((await f.list()).items[0]?.state, "submitted");
+  assert.equal(f.state.posts.length, 1);
+});
+
+test("an unknown slash command stays unknown after Check and cannot be resent", async t => {
+  const f = await fixture(t); f.state.mode = "unknown-receipt"; f.state.provider = "claude";
+  f.state.settleCode = "structured-prompt-outcome-unknown";
+  await f.admit("intent-a", "/compact");
+  await f.until(async () => (await f.list()).items[0]?.state === "unknown");
+  const id = (await f.list()).items[0]!.request_id!;
+  const result = await f.check(id);
+  assert.equal((await result.json()).error.details.receipt.outcome, "unknown");
+  assert.deepEqual(f.state.settles, [id]);
+  const item = (await f.list()).items[0]!;
+  assert.equal(item.state, "unknown");
+  assert.equal(item.text, "/compact");
+  assert.equal((await f.request("/intent-a", "PATCH", { operation: "retry_refused", base_revision: item.revision,
+    resend_of: id, expected_session_incarnation: incarnation })).status, 409);
+  assert.deepEqual(f.state.posts.map(post => post.request_id), [id]);
+});
+
+test("a keyed prompt rejection before dispatch allows only a linked keyed resend", async t => {
+  const f = await fixture(t); f.state.mode = "unsupported-key";
+  await f.admit();
+  await f.until(async () => (await f.list()).items[0]?.state === "refused");
+  await f.restart();
+  const item = (await f.list()).items[0]!;
+  assert.equal(item.error_code, "keyed-prompt-unsupported");
+  assert.ok(item.request_id);
+  const action = { operation: "retry_refused", base_revision: item.revision, expected_session_incarnation: incarnation };
+  assert.equal((await f.request("/intent-a", "PATCH", action)).status, 409);
+  f.state.mode = "submitted";
+  assert.equal((await f.request("/intent-a", "PATCH", { ...action, resend_of: item.request_id })).status, 200);
+  await f.until(async () => (await f.list()).items[1]?.state === "submitted");
+  const next = (await f.list()).items[1]!;
+  assert.equal(next.resend_of, item.request_id);
+  assert.ok(next.request_id && next.request_id !== item.request_id);
+  assert.deepEqual(f.state.posts.map(post => post.request_id), [item.request_id, next.request_id]);
 });

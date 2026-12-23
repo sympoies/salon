@@ -2757,8 +2757,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             if (!outboxStore) throw new OutboxError("outbox-durability-unavailable", 503);
             if (req.headers["x-console-expected-principal"] !== _principal.id) throw new OutboxError("outbox-principal-changed", 409);
             const target = { principalId: _principal.id, machine: machine.name, sessionId, incarnation };
-            const attempt = outboxStore.uncertain(target).find(entry =>
-              entry.item.request_id === promptRequestId && entry.item.state === "unknown");
+            const attempt = outboxStore.unknownAttempt(target, promptRequestId);
             const grant = attempt && outboxStore.extensionGrantFor(target, attempt.item.id);
             const authorize = () => {
               assertRequestAuthorized();
@@ -2774,8 +2773,8 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
               `/sessions/${encodeURIComponent(sessionId)}/prompt/v2/${encodeURIComponent(promptRequestId)}/settle?expected_session_incarnation=${encodeURIComponent(incarnation)}`,
               { method: "POST", debug: daemonDebug(requestId) });
             authorize();
-            if (result.status === 404) throw new OutboxError("outbox-settle-unsupported", 404);
             const code = (result.body as { error?: { code?: unknown } } | undefined)?.error?.code;
+            if (result.status === 404) throw new OutboxError(code === "prompt-receipt-not-found" ? code : "outbox-settle-unsupported", 404);
             if (result.status === 409 && code === "session-incarnation-conflict") throw new OutboxError(code, 409);
             const receipt = outboxReceipt(result, attempt, false);
             if (!receipt) throw new OutboxError("outbox-settle-unconfirmed", 502);

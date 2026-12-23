@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { CLAUDE_COMPACTION_IN_PROGRESS, OUTBOX_COMPACTION_RETRY_EXHAUSTED,
-  deliveryState, isSlashCommandReply, type SharedOutboxItem } from "@agent-console/shared/shared-outbox";
+  deliveryState, isSlashCommandReply, resendPredecessor, type SharedOutboxItem } from "@agent-console/shared/shared-outbox";
 import { AUTH_QUARANTINED_CODE } from "./authQuarantine.ts";
 import { listHistoryMessages } from "./api.ts";
 import { provenByReceiptOnly, TRANSCRIPT_CLOCK_SKEW_MS } from "./conversationOutbox.ts";
@@ -79,6 +79,7 @@ function DeliveryCheck({ check }: { readonly check: () => Promise<string> }) {
   const replaced = result === "session-incarnation-conflict";
   const message = unsupported ? "This session cannot check delivery. Review the conversation or ask the operator to update the runtime."
     : replaced ? "This session restarted. Check the earlier conversation for your reply."
+    : result === "prompt-receipt-not-found" ? "No receipt is available for this reply. Check again later."
     : result === "composer-not-empty" ? "Another draft is open. Check again after it clears."
     : result === "structured-prompt-outcome-unknown" ? "Check again after the session has been idle for 30 seconds."
     : result && !checking ? "Could not confirm delivery. Check again later." : null;
@@ -257,7 +258,7 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
                     appendToReplyDraft(replyDrafts, session, item.text);
                     void client.actOnRefused(session, row.target, item, "discard_refused");
                   }}>Edit</button> : null}
-                {row.current && (!item.request_id || item.receipt?.outcome === "refused")
+                {row.current && (!item.request_id || resendPredecessor(item))
                   ? <button type="button" className="btn ghost" onClick={() => void client.actOnRefused(session, row.target, item, "retry_refused")}>{item.error_code === "outbox-transfer-overtaken" ? "Send" : "Resend"}</button> : null}
               </div>
             </> : null}

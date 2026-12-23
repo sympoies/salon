@@ -33,6 +33,13 @@ export interface SharedOutboxItem {
   /** Edge admission/identity failures are not fabricated daemon receipts. */
   readonly error_code: string | null;
 }
+/** A rejected keyed body never reached dispatch, even though it has no daemon receipt. */
+export function resendPredecessor(item: SharedOutboxItem): string | undefined {
+  if (item.state !== "refused" || item.error_code === "request-id-conflict") return undefined;
+  if (item.receipt?.outcome === "refused") return item.receipt.request_id;
+  return !item.receipt && item.error_code === "keyed-prompt-unsupported" ? item.request_id ?? undefined : undefined;
+}
+
 export interface SharedOutboxSnapshot {
   readonly revision: number;
   readonly items: readonly SharedOutboxItem[];

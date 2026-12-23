@@ -71,7 +71,7 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
         })) };
       }
       return Response.json({ ok: false, error: { code: checkCode } },
-        { status: checkCode === "outbox-settle-unsupported" ? 404 : checkCode === "structured-prompt-outcome-unknown" ? 500 : 409 });
+        { status: checkCode === "outbox-settle-unsupported" || checkCode === "prompt-receipt-not-found" ? 404 : checkCode === "structured-prompt-outcome-unknown" ? 500 : 409 });
     }
     if (url.pathname.includes("/outbox-blockers")) {
       const blockerId = (id: string) => createHash("sha256").update(id).digest("hex");
@@ -3111,5 +3111,36 @@ test("the agy journal rejects restored attachments and shell commands before adm
     await assert.rejects(h.client.enqueue(agy, "  ! echo hello"), /cannot run shell commands/i);
     assert.equal(h.client.state(h.target).admissions.length, 0);
     assert.deepEqual(h.admissions, []);
+  } finally { await h.close(); }
+});
+
+test("a missing receipt on Check keeps the action and saved text with accurate guidance", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const item = sharedItem("first", "Still saved", "unknown", Date.now());
+    await h.ownServer({ revision: 3, compose_holds: [], items: [item] });
+    await h.client.sync(h.target); await h.showReplies();
+    h.checkCode("prompt-receipt-not-found");
+    await act(async () => button(h, "Check")!.click()); await h.settle();
+    assert.match(h.container.textContent!, /Still saved.*Unknown.*No receipt/);
+    assert.ok(button(h, "Check") && !button(h, "Resend"));
+  } finally { await h.close(); }
+});
+
+for (const code of ["keyed-prompt-unsupported", "request-id-conflict"]) test(`keyed refusal controls for ${code}`, async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const item = { ...sharedItem("original", "Still saved", "refused", Date.now()),
+      request_id: "prior-request", receipt: null, error_code: code };
+    await h.ownServer({ revision: 3, compose_holds: [], items: [item] });
+    await h.client.sync(h.target); await h.showReplies();
+    assert.ok(button(h, "Discard"));
+    if (code === "request-id-conflict") {
+      assert.ok(!button(h, "Resend"));
+    } else {
+      assert.ok(button(h, "Resend"));
+      await act(async () => button(h, "Resend")!.click()); await h.settle();
+      assert.equal(h.snapshot().items[0]?.resend_of, item.request_id);
+    }
   } finally { await h.close(); }
 });

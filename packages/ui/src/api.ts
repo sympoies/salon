@@ -2,7 +2,7 @@ import { normalizeSavedDraft, normalizeSavedDraftInventory, type SavedDraft } fr
 import { normalizeConversationImages, normalizeConversationFiles, sanitizeAttachmentName } from "@agent-console/shared/conversation-images";
 import { normalizeHistoryRowClass, normalizeHistoryCompaction, normalizeHistoryShellCommand, normalizeHistoryToolParts, normalizeHistoryTextParts, normalizeMailboxEvent, parseSessionNotice } from "@agent-console/shared";
 import { getPrincipalStorageNamespace } from "./storage.ts";
-import { validStoredOutboxText, SHARED_OUTBOX_MAX_HOLDS, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot, type SharedQueueBlocker, type SharedQueueRetirement, type SharedQueueStatus } from "@agent-console/shared/shared-outbox";
+import { resendPredecessor, validStoredOutboxText, SHARED_OUTBOX_MAX_HOLDS, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot, type SharedQueueBlocker, type SharedQueueRetirement, type SharedQueueStatus } from "@agent-console/shared/shared-outbox";
 import { isPromptRequestId, normalizePromptReceipt, normalizePromptRequestBinding, type PromptReceipt } from "@agent-console/shared/prompt-receipt";
 import { notePromptDelivery, STRUCTURED_PROMPT_UNAVAILABLE_MESSAGE } from "./promptDelivery.ts";
 import { normalizeSessionModelSettings } from "@agent-console/shared/session-model";
@@ -2308,7 +2308,7 @@ async function sharedOutboxRequest(target: SharedOutboxTarget, method: "GET" | "
   const envelope = sharedObject(result.body);
   if (result.status < 200 || result.status >= 300 || envelope?.ok !== true) {
     const code = sharedObject(envelope?.error)?.code;
-    if (resource === "settle" && (code === "session-incarnation-conflict" || code === "composer-not-empty"
+    if (resource === "settle" && (code === "prompt-receipt-not-found" || code === "session-incarnation-conflict" || code === "composer-not-empty"
       || code === "structured-prompt-outcome-unknown" || code === "prompt-not-delivered")) throw new SharedOutboxRequestError(result.status, code);
     throw new SharedOutboxRequestError(result.status, typeof code === "string" && /^outbox-[a-z-]+$/.test(code) ? code : "outbox-request-failed");
   }
@@ -2386,7 +2386,7 @@ export async function admitSharedOutbox(target: SharedOutboxTarget, id: string, 
 
 export async function actOnRefusedSharedOutbox(target: SharedOutboxTarget, item: SharedOutboxItem,
   operation: RefusedOutboxAction["operation"]): Promise<SharedOutboxItem> {
-  const predecessor = operation === "retry_refused" ? item.receipt?.request_id : undefined;
+  const predecessor = operation === "retry_refused" ? resendPredecessor(item) : undefined;
   const raw = await sharedOutboxRequest(target, "PATCH", item.id, {
     operation, base_revision: item.revision, expected_session_incarnation: target.incarnation, resend_of: predecessor,
   });

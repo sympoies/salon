@@ -510,8 +510,22 @@ test("a linked resend preserves the original extension input and the successor's
   const refused = store.get(target, attempt.item.id)!;
   const next = store.actOnRefused(target, refused.id, { operation: "retry_refused", base_revision: refused.revision,
     expected_session_incarnation: target.incarnation, resend_of: refused.request_id! }, "generation");
-  assert.equal(store.extensionInput(identity)?.item.id, refused.id);
   assert.equal(store.candidate(target)?.item.id, next.id);
   assert.deepEqual(store.candidate(target)?.extensionGrant, grant);
   assert.equal(next.text, input.source.prefix + input.text);
+  const successor = store.claim(store.candidate(target)!, null, undefined, true)!;
+  store.settle(successor, { request_id: successor.item.request_id, session_id: target.sessionId,
+    session_incarnation: target.incarnation, outcome: "submitted", code: null });
+  const read = store.extensionInput(identity)!;
+  assert.equal(read.item.state, "submitted");
+  assert.equal(read.item.id, next.id);
+  assert.equal(read.item.request_id, successor.item.request_id);
+  const replay = store.admitExtensionInput(identity, { target, source: input.source, grant }, input.text, "generation", null);
+  assert.equal(replay.created, false);
+  assert.deepEqual(replay.entry, read);
+  const delivery = (outboxIntentId: string) => store.extensionInputForDelivery(identity.principalId, identity.extensionId, { outboxIntentId });
+  assert.deepEqual(delivery(refused.id), read);
+  assert.deepEqual(delivery(next.id), read);
+  assert.equal(store.extensionInputForDelivery("other", identity.extensionId, { outboxIntentId: refused.id }), undefined);
+  assert.equal(store.extensionInputForDelivery(identity.principalId, identity.extensionId, { receiptRequestId: refused.request_id! }), undefined);
 });

@@ -161,6 +161,10 @@ The **Show tool calls** and **Thinking blocks** choices are both saved on this d
 | **Unknown** | The reply may have arrived. Use **Check** to find out. |
 | No badge | The session accepted the reply. Its transcript turn replaces the bubble. |
 
+If the runtime rejected the request before sending it, update the runtime before pressing **Resend**.
+If a request ID conflicts with another reply, Salon cannot prove what arrived.
+Only **Discard** is available in that case. Check the conversation before discarding the saved text.
+
 ### How the queue sends
 
 - Claude and Codex receive queued replies in order, even mid-turn.
@@ -194,6 +198,7 @@ The command and its output appear as one **Shell command** block.
 Press **Check** to ask the session about the original attempt. Your text stays in the conversation.
 If the result is still **Unknown**, check again after the session has been idle for at least 30 seconds.
 If another draft is open, wait for it to clear.
+If no receipt is available, the reply stays **Unknown**. You can check again later.
 
 Salon never resends an unknown reply. Older runtimes may lack this check.
 If **Check** disappears, review the conversation or ask the operator to update the runtime.

@@ -1,7 +1,7 @@
 import { AGY_SHELL_CAPABILITY, isOutboxProvider } from "@agent-console/shared/api";
 import { extractUploadedFiles, imageUploadPaths, uploadedFilePaths, type OutgoingAttachment } from "./attachmentPaths.ts";
 import { useEffect, useSyncExternalStore } from "react";
-import { isShellReply, normalizeShellReply, SHARED_OUTBOX_MAX_TEXT_BYTES, validOutboxText, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot, type SharedQueueBlocker, type SharedQueueRetirement, type SharedQueueStatus } from "@agent-console/shared/shared-outbox";
+import { isShellReply, normalizeShellReply, resendPredecessor, SHARED_OUTBOX_MAX_TEXT_BYTES, validOutboxText, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot, type SharedQueueBlocker, type SharedQueueRetirement, type SharedQueueStatus } from "@agent-console/shared/shared-outbox";
 import { settleSharedReply, readQueueStatus, releaseQueueBlocker, retireQueueAttempt, retireSubmittedSharedOutbox, transferSharedOutbox, actOnRefusedSharedOutbox, admitSharedOutbox, readSharedOutbox, SharedOutboxRequestError, type SharedOutboxTarget } from "./api.ts";
 import { apiBase, nativeConnectionConfigGeneration, nativePrincipalIsActive } from "./runtime.ts";
 import { getPrincipalStorageNamespace } from "./storage.ts";
@@ -99,7 +99,7 @@ function adopt(row: SharedClientTarget, snapshot: SharedOutboxSnapshot, newer: b
   // Recover ownership even if the response to Resend was lost.
   for (const successor of snapshot.items) {
     if (!successor.resend_of || row.localIntentIds?.includes(successor.id)) continue;
-    const previous = row.snapshot.items.find(item => item.receipt?.request_id === successor.resend_of);
+    const previous = row.snapshot.items.find(item => resendPredecessor(item) === successor.resend_of);
     if (previous && row.localIntentIds?.includes(previous.id)) row = associateIntent(row, previous.id, successor.id);
   }
   const missing = row.missing?.filter(item => !snapshot.items.some(other => other.id === item.id));

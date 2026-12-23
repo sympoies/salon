@@ -31,7 +31,7 @@ interface Variant {
 
 /** `onBehalf` stores the input as an owner-bound record admitted by the bridge principal. */
 async function fixture(t: TestContext, provider: "codex" | "claude" = "codex", historyOwner = principalId,
-  onBehalf?: Variant) {
+  onBehalf?: Variant, resend = false) {
   const directory = mkdtempSync(join(tmpdir(), "extension-conversation-"));
   const path = join(directory, "state.sqlite");
   const ownership = new AccessStore(path);
@@ -48,6 +48,14 @@ async function fixture(t: TestContext, provider: "codex" | "claude" = "codex", h
         : { routeKey: "fixture:inputs", permission: "debug" } },
     "Example question", "fixture-generation", null,
   );
+  if (resend) {
+    const original = store.claim(store.candidate(entry.target)!, crypto.randomUUID())!;
+    store.settle(original, { request_id: original.item.request_id, session_id: target.sessionId,
+      session_incarnation: target.sessionIncarnation, outcome: "refused", code: "prompt-not-delivered" });
+    const refused = store.get(entry.target, entry.item.id)!;
+    store.actOnRefused(entry.target, refused.id, { operation: "retry_refused", base_revision: refused.revision,
+      expected_session_incarnation: target.sessionIncarnation, resend_of: refused.request_id! }, "fixture-generation");
+  }
   const attempt = store.claim(store.candidate(entry.target)!, crypto.randomUUID())!;
   const receipt = { request_id: attempt.item.request_id!, session_id: target.sessionId,
     session_incarnation: target.sessionIncarnation };
@@ -335,4 +343,13 @@ test("on-behalf reply attribution respects bound and pre-receipt user rows", asy
   // User text before the receipt cannot affect attribution of the later reply.
   onBehalf.setMessages({ ...other, id: `${historyId}-100` }, onBehalf.input, assistant(300, "First reply"));
   assert.equal((await (await onBehalf.callRead()).json()).status, "found");
+});
+
+test("firstReplyAfter follows the original extension intent to the submitted resend after restart", async t => {
+  const f = await fixture(t, "codex", principalId, {}, true);
+  f.setMessages(f.input, assistant(300, "Reply to the resend"));
+  const byIntent = await (await f.callRead()).json();
+  assert.equal(byIntent.status, "found");
+  assert.equal(byIntent.reply.text, "Reply to the resend");
+  assert.deepEqual(await (await f.callRead({ target, receiptRequestId: f.receipt.request_id })).json(), byIntent);
 });

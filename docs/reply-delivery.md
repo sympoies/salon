@@ -153,11 +153,17 @@ Incoming mail, elapsed time and a similar transcript entry cannot turn an unknow
 `expected_session_incarnation` in the query. The edge checks the principal and write access.
 The daemon checks the original launch and claim. It may finish an owned paste but never pastes the text again.
 Another draft leaves the receipt unknown. Proof of non-delivery requires at least 30 seconds of continuous idle.
-If the daemon returns 404, Salon hides **Check** and keeps the text.
+
+A 404 with `prompt-receipt-not-found` keeps **Check** available. Other 404 responses hide **Check**.
+Both keep the text and the unknown state. A user can check a migrated claim even after automatic lookup stops.
 
 **Resend** uses the revision-checked `retry_refused` outbox action.
 For an attempted reply, `resend_of` must identify the refused request, including a `prompt-not-delivered` result.
+A runtime that rejects the keyed body before dispatch provides proof through `keyed-prompt-unsupported`.
+A request ID conflict provides no such proof and permits only **Discard**.
+
 The edge consumes the refusal and admits a new intent in one transaction.
+The extension input key and prior intent IDs follow the successor. Each receipt ID still identifies one request.
 The dispatcher assigns a new request ID. No unkeyed send follows a failed check or resend.
 A reply refused before its first claim has no request ID and can return to the queue directly.
 

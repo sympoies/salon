@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { deliveryState, isShellReply, CLAUDE_COMPACTION_IN_PROGRESS, OUTBOX_COMPACTION_RETRY_EXHAUSTED, SHARED_OUTBOX_MAX_ITEMS,
+import { deliveryState, isShellReply, resendPredecessor, CLAUDE_COMPACTION_IN_PROGRESS, OUTBOX_COMPACTION_RETRY_EXHAUSTED, SHARED_OUTBOX_MAX_ITEMS,
   validOutboxText, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot } from "@agent-console/shared/shared-outbox";
 import type { EdgeOutboxInputKey, EdgeOutboxSource } from "./extensions.ts";
 import { normalizePromptReceipt, type PromptReceipt } from "@agent-console/shared/prompt-receipt";
@@ -169,6 +169,11 @@ export class OutboxStore {
         ) STRICT;
         CREATE INDEX IF NOT EXISTS outbox_extension_inputs_intent
           ON outbox_extension_inputs(principal_id,extension_id,intent_id);
+        CREATE TABLE IF NOT EXISTS outbox_extension_resends (
+          principal_id TEXT NOT NULL, extension_id TEXT NOT NULL, prior_id TEXT NOT NULL,
+          channel TEXT NOT NULL, input_id TEXT NOT NULL,
+          PRIMARY KEY(principal_id,extension_id,prior_id)
+        ) STRICT;
         CREATE TABLE IF NOT EXISTS outbox_stop_operations (
           operation_id TEXT PRIMARY KEY, principal_id TEXT NOT NULL, machine TEXT NOT NULL,
           session_id TEXT NOT NULL, incarnation TEXT NOT NULL, state TEXT NOT NULL
@@ -553,12 +558,18 @@ export class OutboxStore {
   /** Resolve only the admission owned by this principal and extension. */
   extensionInputForDelivery(principalId: string, extensionId: string,
     selector: { outboxIntentId: string } | { receiptRequestId: string }): ExtensionOutboxEntry | undefined {
-    return "outboxIntentId" in selector
-      ? this.#extensionInput("principal_id=? AND extension_id=? AND extension.intent_id=?",
-        principalId, extensionId, selector.outboxIntentId)
-      : this.#extensionInput(`principal_id=? AND extension_id=? AND (extension.scope,extension.intent_id)=
+    if ("receiptRequestId" in selector) {
+      return this.#extensionInput(`principal_id=? AND extension_id=? AND (extension.scope,extension.intent_id)=
         (SELECT scope,intent_id FROM outbox_attempts WHERE request_id=?)`,
         principalId, extensionId, selector.receiptRequestId);
+    }
+    const current = this.#extensionInput("principal_id=? AND extension_id=? AND extension.intent_id=?",
+      principalId, extensionId, selector.outboxIntentId);
+    if (current) return current;
+    const prior = this.#db.prepare(`SELECT channel,input_id FROM outbox_extension_resends
+      WHERE principal_id=? AND extension_id=? AND prior_id=?`)
+      .get(principalId, extensionId, selector.outboxIntentId) as { channel: string; input_id: string } | undefined;
+    return prior && this.extensionInput({ principalId, extensionId, channel: prior.channel, inputId: prior.input_id });
   }
 
   /**
@@ -733,20 +744,22 @@ export class OutboxStore {
       }
       if (!credentialGeneration) throw new OutboxError("outbox-authorization-changed", 403);
       if (this.#lifecycleBlocked(target)) throw new OutboxError("outbox-lifecycle-pending", 409);
-      const predecessor = current.receipt?.request_id ?? current.request_id;
-      if (predecessor || action.resend_of) {
-        if (current.receipt?.outcome !== "refused" || action.resend_of !== predecessor
-          || this.intentForRequest(target, current.receipt.request_id) !== id)
+      const predecessor = resendPredecessor(current);
+      if (current.request_id || current.receipt || action.resend_of) {
+        if (!predecessor || action.resend_of !== predecessor || this.intentForRequest(target, predecessor) !== id)
           throw new OutboxError("outbox-not-refused", 409);
         // Consume the refusal and admit its successor in the same transaction.
         // The daemon accepts a fresh keyed prompt. Salon owns the link between intents.
         this.#write(target, { ...current, state: "cancelled" });
         const next = this.#admit(target, randomUUID(), current.text, credentialGeneration, deviceId).item;
-        // Preserve the original input lookup and carry the same dispatch grant to the new intent.
-        this.#db.prepare(`INSERT INTO outbox_extension_inputs
-          (principal_id,extension_id,channel,input_id,scope,intent_id,admission_hash,admission)
-          SELECT principal_id,extension_id,channel,?,scope,?,admission_hash,admission
-          FROM outbox_extension_inputs WHERE scope=? AND intent_id=?`).run(next.id, next.id, key(target), id);
+        // The input key and grant follow the latest intent. Previously returned intent IDs
+        // still identify that input, while a receipt lookup remains specific to one request.
+        this.#db.prepare(`INSERT INTO outbox_extension_resends
+          (principal_id,extension_id,prior_id,channel,input_id)
+          SELECT principal_id,extension_id,intent_id,channel,input_id FROM outbox_extension_inputs
+          WHERE scope=? AND intent_id=?`).run(key(target), id);
+        this.#db.prepare("UPDATE outbox_extension_inputs SET intent_id=?,retired_item=NULL WHERE scope=? AND intent_id=?")
+          .run(next.id, key(target), id);
         return this.#write(target, { ...next, resend_of: predecessor });
       }
       // A local refusal before claim has no daemon request to supersede.
@@ -1099,20 +1112,32 @@ export class OutboxStore {
       }
     });
   }
+  /** A user can check a migrated claim even when automatic lookup has stopped. */
+  unknownAttempt(target: OutboxTarget, requestId: string): OutboxAttempt | undefined {
+    const id = this.intentForRequest(target, requestId);
+    const row = id && this.#row(target, id);
+    if (!row) return undefined;
+    const value = item(row);
+    if (value.state !== "unknown" || value.request_id !== requestId) return undefined;
+    return this.#lookupAttempt(target, row, value, true);
+  }
   uncertain(target: OutboxTarget, now = Date.now()): OutboxAttempt[] {
-    return this.#rows(target).filter(row => row.next_attempt_at <= now && ["sending", "unknown"].includes(item(row).state))
-      .flatMap(row => {
-        const value = item(row);
-        const attempt = this.#db.prepare(`SELECT attempts.idle_boundary,attempts.observed_idle_only,attempts.idle_without_boundary,acknowledged.reason
-          FROM outbox_attempts AS attempts LEFT JOIN outbox_queue_acknowledgements AS acknowledged USING(request_id)
-          WHERE attempts.request_id=?`)
-          .get(value.request_id) as {
-            idle_boundary: string | null; observed_idle_only: number; idle_without_boundary: number; reason: string | null } | undefined;
-        if (attempt?.reason === "pre-queue-upgrade") return [];
-        return [{ target, item: value, credentialGeneration: row.credential_generation, deviceId: row.device_id,
-          idleBoundary: attempt?.idle_boundary ?? null, observedIdleOnly: attempt?.observed_idle_only === 1,
-          shell: shellAttempt(attempt?.idle_without_boundary === 1, value.text) }];
-      });
+    return this.#rows(target).flatMap(row => {
+      const value = item(row);
+      if (row.next_attempt_at > now || (value.state !== "sending" && value.state !== "unknown")) return [];
+      return this.#lookupAttempt(target, row, value, false) ?? [];
+    });
+  }
+  #lookupAttempt(target: OutboxTarget, row: ItemRow, value: SharedOutboxItem, explicit: boolean): OutboxAttempt | undefined {
+    const attempt = this.#db.prepare(`SELECT attempts.idle_boundary,attempts.observed_idle_only,attempts.idle_without_boundary,acknowledged.reason
+      FROM outbox_attempts AS attempts LEFT JOIN outbox_queue_acknowledgements AS acknowledged USING(request_id)
+      WHERE attempts.request_id=?`)
+      .get(value.request_id) as {
+        idle_boundary: string | null; observed_idle_only: number; idle_without_boundary: number; reason: string | null } | undefined;
+    if (!explicit && attempt?.reason === "pre-queue-upgrade") return undefined;
+    return { target, item: value, credentialGeneration: row.credential_generation, deviceId: row.device_id,
+      idleBoundary: attempt?.idle_boundary ?? null, observedIdleOnly: attempt?.observed_idle_only === 1,
+      shell: shellAttempt(attempt?.idle_without_boundary === 1, value.text) };
   }
   held(target: OutboxTarget): OutboxAttempt[] {
     return this.#rows(target).filter(row => item(row).state === "queued" && item(row).edit_hold !== null).map(row => {
