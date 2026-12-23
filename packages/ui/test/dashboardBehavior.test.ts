@@ -7895,6 +7895,7 @@ test("#1307 an empty list whose hosts are all disabled says so and links to Acco
   await setVisibleHosts(mounted, ["host-a"]);
   assert.match(empty(), /All hosts are disabled/);
   // One enabled host is enough for the ordinary empty state.
+  await openSessionFilters(mounted);
   await act(async () => { findTextButton(mounted.container, "Clear all").click(); await flushPromises(); });
   active.set("host-b", true);
   await render(["host-b", "host-a"]);
