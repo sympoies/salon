@@ -37,7 +37,7 @@ Open **Settings → Display → Session rows**.
 - Uncheck an item to hide it from the page rail and page menu.
 - Drag the handles or use the arrow buttons to change the order.
 - The title always stays visible, at the end.
-- Only the rail shows the repo badge, and only when it fits.
+- The rail and the menu show the repo badge. When room is tight, the badges give way to the title first.
 
 ### Top bar usage
 

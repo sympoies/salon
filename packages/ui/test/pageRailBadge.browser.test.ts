@@ -134,6 +134,71 @@ test("the page menu is as wide as its widest page group and separates neighbouri
   assert.notEqual(few.secondColor, "rgba(0, 0, 0, 0)", "the divider is visible");
 });
 
+// #1027: the picker menu shows the repo badge like the rail. The long repo name truncates before
+// the title, the +N count stays correct with the wider chips, and phone widths keep one readable
+// line per chip without horizontal overflow.
+test("the page menu shows the repo badge with title priority, a correct +N count and no phone overflow", { timeout: 30_000 }, async t => {
+  const render = await open(t);
+  const longTitle = "A very long session title that keeps going well past any sensible menu width";
+  const rows: Row[] = [
+    { title: longTitle, repo: "a-very-long-repository-name", role: "domain-coordinator" },
+    ...Array.from({ length: 7 }, (_, i) => ({ title: `Session ${i + 2}`, repo: "widget", role: "coordinator" })),
+  ];
+  const page = await render("menu", 0, rows);
+  const measure = `(() => {
+    const menu = document.querySelector('.session-list-page-menu');
+    const selectors = ['.session-activity-fixed', '.agent-badge', '.session-role-chip', '.repo-badge', '.session-page-index-title'];
+    const identify = el => selectors.find(selector => el.matches(selector));
+    const chips = [...menu.querySelectorAll('.session-page-index-session')];
+    const more = menu.querySelector('.session-page-index-more');
+    return {
+      rows: chips.map(chip => {
+        const box = chip.getBoundingClientRect();
+        const title = chip.querySelector('.session-page-index-title');
+        const repo = chip.querySelector('.repo-badge'), repoLine = repo.querySelector('.repo-badge-line');
+        const titleBox = title.getBoundingClientRect();
+        return {
+          order: [...chip.children].map(identify).filter(Boolean),
+          oneLine: [...chip.children].every(child => !child.getClientRects().length
+            || (child.getBoundingClientRect().top >= box.top - 1 && child.getBoundingClientRect().bottom <= box.bottom + 1)) && box.height <= 34,
+          titleWidth: titleBox.width, titleInside: titleBox.right <= box.right + 1,
+          repoShown: repo.getClientRects().length > 0 && repo.getBoundingClientRect().width > 0,
+          repoTruncated: repoLine.scrollWidth > repoLine.clientWidth,
+        };
+      }),
+      visible: chips.length, more: more ? Number(more.textContent.replace("+", "")) : 0,
+      menuOverflow: menu.scrollWidth - menu.clientWidth, pageOverflow: document.documentElement.scrollWidth - innerWidth,
+    };
+  })()`;
+  interface MeasuredRow { readonly order: string[]; readonly oneLine: boolean; readonly titleWidth: number; readonly titleInside: boolean; readonly repoShown: boolean; readonly repoTruncated: boolean }
+  interface Measured { readonly rows: MeasuredRow[]; readonly visible: number; readonly more: number; readonly menuOverflow: number; readonly pageOverflow: number }
+  const ORDER = [".session-activity-fixed", ".agent-badge", ".session-role-chip", ".repo-badge", ".session-page-index-title"];
+  // Desktop: eight sessions overflow the menu into +N, and every visible chip keeps the badge order on one line.
+  const desktop = await page.evaluate<Measured>(measure);
+  assert.equal(desktop.visible + desktop.more, rows.length, "desktop: every session is a chip or inside the +N count");
+  assert.ok(desktop.more > 0, `desktop: eight sessions overflow the menu into +N (visible ${desktop.visible})`);
+  for (const [i, row] of desktop.rows.entries()) {
+    assert.deepEqual(row.order, ORDER, `desktop row ${i}: harness, role, repo, title in DOM order`);
+    assert.ok(row.oneLine, `desktop row ${i}: the chip stays on one line`);
+    assert.ok(row.repoShown, `desktop row ${i}: the repo badge shows`);
+    assert.ok(row.titleInside && row.titleWidth >= 16, `desktop row ${i}: the title stays visible (${row.titleWidth}px)`);
+  }
+  assert.ok(desktop.rows[0].repoTruncated, "desktop: the long repo name truncates before the title gives way");
+  assert.ok(desktop.menuOverflow <= 0 && desktop.pageOverflow <= 0,
+    `desktop: nothing overflows horizontally (menu ${desktop.menuOverflow}px, page ${desktop.pageOverflow}px)`);
+  // Phone: the menu narrows to the viewport, keeps one readable line per chip and never scrolls sideways.
+  await page.setViewport(390, 800, 1);
+  await page.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+  const phone = await page.evaluate<Measured>(measure);
+  assert.equal(phone.visible + phone.more, rows.length, "phone: every session is a chip or inside the +N count");
+  for (const [i, row] of phone.rows.entries()) {
+    assert.ok(row.oneLine, `phone row ${i}: the chip stays on one line`);
+    assert.ok(row.titleInside && row.titleWidth >= 16, `phone row ${i}: the title stays readable (${row.titleWidth}px)`);
+  }
+  assert.ok(phone.menuOverflow <= 0 && phone.pageOverflow <= 0,
+    `phone: nothing overflows horizontally (menu ${phone.menuOverflow}px, page ${phone.pageOverflow}px)`);
+});
+
 test("the rail badge decision is the same on every row at one rail width", { timeout: 60_000 }, async t => {
   const render = await open(t);
   // #1085: rows whose titles differ in length, over the same and different repos, must not split the badge decision.

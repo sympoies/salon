@@ -120,13 +120,13 @@ test("picker chips keep one line and count overflow with session badges at deskt
         resolve({cards: menu.childElementCount, height: menu.scrollHeight, visible: chips.length,
           fits: menu.scrollWidth <= menu.clientWidth && chips.every(chip => chip.offsetTop === chips[0].offsetTop),
           badgesShown: chips.every(chip => { const badge = badgeOf(chip); return !!badge && badge.getBoundingClientRect().width > 0; }),
-          badgeBeforeTitle: chips.every(chip => badgeOf(chip)?.nextElementSibling?.classList.contains('session-page-index-title')),
+          badgeBeforeTitle: chips.every(chip => { const badge = badgeOf(chip), repo = chip.querySelector('.repo-badge'), title = chip.querySelector('.session-page-index-title'); return !!badge && !!repo && !!title && badge.nextElementSibling === repo && repo.nextElementSibling === title; }),
           more: card.querySelector('.session-page-index-more')?.textContent ?? ''});
       })))`);
     assert.equal(m.cards, 14);
     assert.ok(m.fits && m.height < 14 * 90, `${width}px: one compact chip line per card with badges`);
     assert.ok(m.badgesShown, `${width}px: every visible chip shows the session badge`);
-    assert.ok(m.badgeBeforeTitle, `${width}px: the badge sits between the harness icon and the title`);
+    assert.ok(m.badgeBeforeTitle, `${width}px: the role and repo badges sit inline right before the title`);
     if (width <= 360) {
       assert.ok(m.visible > 0 && m.visible < 6);
       assert.equal(m.more, `+${6 - m.visible}`);

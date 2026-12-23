@@ -130,8 +130,9 @@ export function PageIndexElement({ id, entry, machineColors, activity }: {
 }
 
 /** One session row. The hover text is the shared tooltip; the row's button already carries the full text as its description.
- * Both variants show the session badges on the shared "page-index" surface (#1098); the repo badge stays
- * rail-only so the picker menu keeps its compact chips. */
+ * Both variants show the session badges on the shared "page-index" surface (#1098) and the repo badge the
+ * setting orders (#1027); only the rail decides badge fit from its fixed width, the menu widths follow its
+ * chips, so a menu badge yields space by truncating instead of hiding. */
 function PageIndexRow({ entry, elements, machineColors, activity }: {
   readonly entry: SessionPageEntry;
   readonly elements: readonly RowElement[];
@@ -156,11 +157,7 @@ function PageIndexMore({ entries }: { readonly entries: readonly SessionPageEntr
 export function SessionPageIndex({ pages, currentPage, variant, machineColors, activity, onSelect }: SessionPageIndexProps) {
   const menu = variant === "menu";
   const row = useSessionRow();
-  const elements = useMemo(() => row.order.filter(id => {
-    if (id === "title") return true;
-    if (menu && id === "repo") return false;
-    return !row.hidden.includes(id);
-  }), [menu, row]);
+  const elements = useMemo(() => row.order.filter(id => id === "title" || !row.hidden.includes(id)), [row]);
   const strip = useRef<HTMLSpanElement>(null);
   const [capacity, setCapacity] = useState<ReturnType<typeof pageChipCapacity> | null>(null);
   useIsomorphicLayoutEffect(() => {

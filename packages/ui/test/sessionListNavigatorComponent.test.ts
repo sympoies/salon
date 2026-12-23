@@ -164,7 +164,7 @@ const badgeEntry=(agent:string,title:string,extra:{role?:string;repo?:string}={}
  return {key:`host-a:${agent}:${title}`,agent,label:title,repo:extra.repo??"unknown",session};
 };
 
-test("page index chips keep role and repo in the tooltip and rail rows show them inline with no nested controls or empty gaps",async()=>{
+test("page index rows show role and repo inline in the menu and the rail with no nested controls or empty gaps",async()=>{
  const { SessionPageIndex } = await ssr.loadModule<typeof import("../src/SessionPageIndex.tsx")>("/src/SessionPageIndex.tsx");
  const pages=[{page:1,sessions:[badgeEntry("codex","Coordinator task",{role:"coordinator",repo:"widget-app"}),badgeEntry("claude","Plain task")]}];
  for(const variant of ["menu","rail"] as const){
@@ -180,16 +180,8 @@ test("page index chips keep role and repo in the tooltip and rail rows show them
    assert.equal(roled.getAttribute("data-tooltip"),"Coordinator task · coordinator · widget-app");
    assert.equal(roled.hasAttribute("title"),false,"the row uses the shared tooltip, not the native title");
    assert.equal(roled.closest(".session-page-index-group")?.querySelector(".session-page-index-hit")?.getAttribute("aria-description"),"Coordinator task · coordinator · widget-app, Plain task · unknown");
-   // #1098: the menu shows the same session badges as the rail; only the rail-only repo badge stays out.
-   assert.equal(roled.children.length,4,`${variant}: a session with a role renders activity, harness, role chip and title`);
-   assert.ok(roled.children[1]?.classList.contains("agent-badge"));
-   assert.ok(roled.children[2]?.classList.contains("session-role-chip"),`${variant}: the fallback role chip follows the harness icon in the menu`);
-   assert.equal(roled.children[2]?.textContent,"coordinator",`${variant}: the fallback role chip names the role`);
-   assert.equal(roled.children[3]?.textContent,"Coordinator task",`${variant}: the title follows the role chip`);
-   assert.equal(plain.children.length,3,`${variant}: a role-less menu row has no empty badge slot`);
-   assert.ok(plain.children[2]?.classList.contains("session-page-index-title"),`${variant}: the role-less menu row ends with the title`);
-   continue;
   }
+  // #1027: both variants show harness, role, repo, then title; the menu no longer drops the repo badge.
   assert.ok(roled.children[1]?.classList.contains("agent-badge"),`${variant}: the harness icon follows activity`);
   assert.ok(roled.children[2]?.classList.contains("session-role-chip"),`${variant}: the role follows the harness icon`);
   assert.equal(roled.children[2]?.textContent,"coordinator",`${variant}: the fallback role chip names the role`);
@@ -222,8 +214,8 @@ test("the rail and menu follow the saved session row order and omit unchecked el
       dom.root.render(createElement(SessionPageIndex, { pages, currentPage: 1, variant, machineColors: {}, onSelect() {} }));
     });
     const row = dom.container.querySelector(".session-page-index-session")!;
-    const expected = variant === "rail" ? [".session-role-chip", ".repo-badge"] : [".session-role-chip"];
-    expected.push(".session-activity-fixed", ".session-page-index-title");
+    // #1027: the menu follows the saved order like the rail; Repo unhidden means the badge shows in both.
+    const expected = [".session-role-chip", ".repo-badge", ".session-activity-fixed", ".session-page-index-title"];
     assert.equal(row.children.length, expected.length, variant);
     expected.forEach((selector, index) => assert.ok(row.children[index]?.matches(selector), variant + " " + selector));
     assertNoElement(row, ".agent-badge", variant + " omits the unchecked agent");
@@ -256,9 +248,10 @@ test("session row settings, rail and menu rows render a registered badge in its 
   assert.ok(contexts.length>0,`${variant}: the row asks the registered badge to render`);
   assert.ok(contexts.every(context=>context.surface==="page-index"),`${variant}: the badge sees the page-index surface`);
   assert.ok(contexts.every(context=>context.onLineage===undefined),`${variant}: the badge receives no lineage navigation`);
-  // The badge follows the harness icon; the title follows it in the menu, the rail-only repo badge in the rail.
+  // #1027: the badge follows the harness icon; the repo badge follows it in both variants and the title comes last.
   assert.ok(row!.children[2]?.classList.contains("fixture-role"),`${variant}: the badge follows the harness icon`);
-  assert.ok(row!.children[3]?.classList.contains(variant==="menu"?"session-page-index-title":"repo-badge"),`${variant}: the ${variant==="menu"?"title":"repo badge"} follows the badge`);
+  assert.ok(row!.children[3]?.classList.contains("repo-badge"),`${variant}: the repo badge follows the registered badge`);
+  assert.ok(row!.children[4]?.classList.contains("session-page-index-title"),`${variant}: the title follows the repo badge`);
  }
 });
 
