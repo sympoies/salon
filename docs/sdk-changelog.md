@@ -6,6 +6,32 @@ Changes in each Salon core SDK release, newest first.
 - To build or consume the packages, see [package consumption](package-consumption.md).
 - Entries are historical records. They describe each release as shipped.
 
+## SDK 0.1.172
+
+An old device host list can no longer disable every host for an account, and an
+owner keeps a session after many clears.
+
+- Settings no longer imports a host list saved by an older version on the device,
+  and sign-in removes that list (issue #1307).
+- `PUT /api/machine-preferences/:machine` answers 400 to `initialize_only: true`
+  with `enabled: false`. Setting a host to enabled this way and normal changes
+  work as before. Stored preferences do not change, so an account whose hosts are
+  already disabled enables them in Settings.
+- When every permitted host is disabled, the session list says so and links to
+  Settings, Account hosts.
+- The edge creates its state database with mode 0600. At startup it removes group
+  and other access from an existing database and its `-wal` and `-shm` files. A
+  process that runs as another user can no longer read them.
+- An ownership grant now follows each clear when the owner's session list or a
+  relay request reads the session (issue #1303). Before, a restart after more
+  than 16 clears refused the owner. More than 16 clears without such a read still
+  need `import-owner --repair-session`. If that is refused because the earlier
+  conversation is not owned by the principal, use `--claim-session`.
+- A read grant with `--history` follows the session to its new conversation after
+  a clear. When a newer session continues a conversation and then leaves it, the
+  edge turns `--history` off for the older session. The owner runs
+  `grant --history` again to restore that text.
+
 ## SDK 0.1.171
 
 A browser can stay signed in for 30 days after token sign-in, and uploaded files
