@@ -191,9 +191,10 @@ account switch of a running session, and a cross-machine resume move.
 
 ### Managed session access
 
-An edge extension may implement `managedSessionAccess(ctx)` to let a managed `tester-`
-principal read a session without a stored grant. Use it when the distribution already knows
-which live sessions a reader should follow, for example after a session is replaced.
+An edge extension may implement `managedSessionAccess(ctx)` to let a managed principal use a
+session without a stored grant. A `tester-` principal can read it, and a `sender-` principal can
+send input to it. Use the hook when the distribution already knows which live sessions such a
+client should reach, for example after a session is replaced.
 
 `ctx` holds `principalId`, `access` and the exact live session as `target`.
 
@@ -208,15 +209,16 @@ const directory: EdgeExtension = {
 };
 ```
 
-**`send` is not consulted yet.** The type names the access kinds `read` and `send`, but core
-only asks for `read` today. A send-only principal still needs a stored grant.
+`access` is `read` for a managed reader and `send` for a send-only principal. One answer never
+covers the other kind.
 
 Answering:
 
 - Only a strict `true` allows. A missing hook, `false`, any other value, a Promise or a throw refuses.
 - The hook is synchronous. Decide from data the extension already holds, without I/O.
-- One request can call the hook once for each eligible session row. Do not read the source
-  again on every call. Refresh the data elsewhere and look the answer up.
+- One request can call the hook once for each eligible session row, and queued input asks again
+  every few seconds. Do not read the source again on every call. Refresh the data elsewhere and
+  look the answer up.
 - Compare all four `target` fields. A reused session ID with another incarnation or creation
   time is a different session.
 - Core asks again on every request and stores no answer. Access ends with the next request
@@ -225,15 +227,33 @@ Answering:
 
 Core asks only when all of these hold:
 
-- No stored grant already allows the read.
-- The machine is active and listed in the reader's `machines`.
+- No stored grant already allows the access.
+- The machine is active and listed in the managed principal's `machines`.
 - The session's current owner is a configured ordinary principal, not root or a managed one,
   and may use that machine.
 - The daemon lists the session with an incarnation and a creation time.
 
-Ordinary principals, root and cross-owner viewers never reach the hook. An allowed session
-appears in `GET /api/sessions`, and its glance, buffer and saved draft routes open. The hook
-never opens history, the board, input, control or terminal access. Ownership does not change.
+Ordinary principals, root and cross-owner viewers never reach the hook. Ownership does not change.
+
+| Access | What an allowed session opens |
+| --- | --- |
+| `read` | Its row in `GET /api/sessions`, and its glance, buffer and saved draft routes |
+| `send` | The three session routes in [Send-only principals](#send-only-principals) |
+
+Neither kind opens history, the board, control or terminal access.
+
+#### Queued input
+
+Core asks again after it reads the live session and directly before it delivers a queued message.
+
+- **A refusal is final.** The message ends as `refused` with `outbox-authorization-changed`. This
+  also happens when the hook fails briefly, so the client must submit a new message.
+- A message that is already being delivered cannot be recalled.
+- If the result of a delivery is uncertain, core reads the receipt only while access remains.
+  Until then the message stays `unknown` and is not sent again. After access returns, the result
+  can take about five minutes to appear.
+- An uncertain message stays `unknown` if its session is gone or replaced, because core can no
+  longer ask about it.
 
 ### Extension outbox
 
@@ -811,15 +831,16 @@ Sign-in with the token returns 401, so it never receives a cookie.
 
 Send grants:
 
-- The session routes also need a send grant for that machine and session.
+- The session routes also need a send grant for that machine and session, or an extension that
+  allows it through [Managed session access](#managed-session-access).
 - The owner tool records the session's current owner with the grant.
 - The grant does not change ownership.
 - A request is refused with 403 when:
-  - the grant is missing
-  - the session now has another owner
+  - the grant is missing and no extension allows the session
+  - the session now has another owner and no extension allows it
   - that owner is root, a managed principal or no longer configured
-- Queued input is checked against the same grant again before delivery.
-- Removing a grant therefore stops input that is still waiting.
+- Queued input is checked again before delivery.
+- Removing a grant therefore stops input that is still waiting, unless an extension allows it.
 
 Run the owner tool on the edge host against the edge state database:
 

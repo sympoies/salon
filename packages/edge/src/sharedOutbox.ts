@@ -48,6 +48,8 @@ async function queueSessions(machine: MachineConfig): Promise<Array<Record<strin
   if (new Set(sessions.map(session => session.id)).size !== sessions.length) return null;
   return sessions;
 }
+const observedCreatedAt = (session: Record<string, unknown> | undefined): string | undefined =>
+  typeof session?.created_at === "string" ? session.created_at : undefined;
 /** A reply that could not be sent for this long goes out only after an explicit Retry. */
 const SEND_MAX_WAIT_MS = 5 * 60_000;
 /** The same limit for a reply that has waited behind a permission prompt. */
@@ -64,8 +66,13 @@ const SHELL_PENDING_LOOKUP_MAX_DELAY_ROUNDS = 8;
 interface DispatchAccess { readonly machine: MachineConfig; readonly principal: PrincipalConfig }
 export interface OutboxDispatchOptions {
   readonly store: OutboxStore;
-  /** Check machine access for observation and exact ownership for dispatch, including after I/O. */
-  readonly access: (target: OutboxTarget, purpose: "observe" | "dispatch") => DispatchAccess | null;
+  /**
+   * Check machine access for observation and exact ownership for dispatch, including after I/O.
+   * `observedCreatedAt` is the creation time of the live row that carries the target's incarnation.
+   */
+  readonly access: (target: OutboxTarget, purpose: "observe" | "dispatch", observedCreatedAt?: string) => DispatchAccess | null;
+  /** Whether dispatch access depends on that live row, so a receipt lookup must read it first. */
+  readonly accessNeedsObservation?: (target: OutboxTarget) => boolean;
   /**
    * Whether this principal may run a shell in the session. Stricter than `access`: only root or the
    * exact owner of the incarnation. Without this check every shell reply is refused.
@@ -201,7 +208,8 @@ export class SharedOutboxDispatcher {
         if (!session) { store.cancelUnconfirmed(target); continue; }
         if (typeof session.session_incarnation !== "string" || !session.session_incarnation) continue;
         if (session.session_incarnation !== target.incarnation) { store.cancelUnconfirmed(target, true); continue; }
-        const current = access(target, "dispatch");
+        const createdAt = observedCreatedAt(session);
+        const current = access(target, "dispatch", createdAt);
         if (!current || outboxCredentialGeneration(current.principal, current.machine) !== generation
           || !this.#credentialActive(candidate) || !this.#extensionGrantActive(candidate, current.principal)) {
           store.refuse(candidate, "outbox-authorization-changed"); continue;
@@ -240,7 +248,7 @@ export class SharedOutboxDispatcher {
           if (active !== true) { store.refuse(candidate, "outbox-authorization-changed"); continue; }
           // The scope await is an asynchronous boundary: re-verify the static dispatch fences
           // before the durable claim, exactly as every other await in this loop does.
-          const rechecked = access(target, "dispatch");
+          const rechecked = access(target, "dispatch", createdAt);
           if (!rechecked || outboxCredentialGeneration(rechecked.principal, rechecked.machine) !== generation
             || !this.#credentialActive(candidate) || !this.#extensionGrantActive(candidate, rechecked.principal)) {
             store.refuse(candidate, "outbox-authorization-changed"); continue;
@@ -259,7 +267,7 @@ export class SharedOutboxDispatcher {
               body: shell ? { text: shellText, ...identity } : { text: attempt.item.text, ...identity, require_idle: requireIdle },
             });
           if (this.#stopped) return;
-          const after = access(target, "dispatch");
+          const after = access(target, "dispatch", createdAt);
           if (!after || outboxCredentialGeneration(after.principal, after.machine) !== generation
             || !this.#credentialActive(attempt) || !this.#extensionGrantActive(attempt, after.principal)) {
             store.settle(attempt, null); continue;
@@ -341,17 +349,32 @@ export class SharedOutboxDispatcher {
       // Fresh claims go first, so old unanswerable ones cannot delay them.
       pending.sort((left, right) => left.tries - right.tries);
       let remaining = LOOKUPS_PER_PASS;
+      const observations = new Map<string, Array<Record<string, unknown>> | null>();
       for (const { attempt, tries } of pending) {
         if (this.#stopped || remaining === 0) return;
         const { target } = attempt;
-        const allowed = access(target, "dispatch");
+        const maxDelay = attempt.shell && attempt.item.receipt?.outcome === "pending"
+          ? SHELL_PENDING_LOOKUP_MAX_DELAY_ROUNDS : LOOKUP_MAX_DELAY_ROUNDS;
+        const backOff = () => this.#lookups.set(attempt.item.request_id!, { tries: tries + 1, due: this.#round + Math.min(2 ** tries, maxDelay) });
+        let createdAt: string | undefined;
+        if (this.#options.accessNeedsObservation?.(target)) {
+          const observer = access(target, "observe");
+          if (!observer) continue;
+          // Back off here too, so an item whose access ended does not read the session list every round.
+          backOff();
+          if (!observations.has(target.machine)) {
+            observations.set(target.machine, await queueSessions(observer.machine).catch(() => null));
+            if (this.#stopped) return;
+          }
+          createdAt = observedCreatedAt(observations.get(target.machine)?.find(session => session.id === target.sessionId
+            && session.session_incarnation === target.incarnation));
+        }
+        const allowed = access(target, "dispatch", createdAt);
         if (!allowed) continue;
         const generation = outboxCredentialGeneration(allowed.principal, allowed.machine);
         if (attempt.credentialGeneration !== generation || !this.#credentialActive(attempt)) { store.settle(attempt, null); continue; }
         remaining--;
-        const maxDelay = attempt.shell && attempt.item.receipt?.outcome === "pending"
-          ? SHELL_PENDING_LOOKUP_MAX_DELAY_ROUNDS : LOOKUP_MAX_DELAY_ROUNDS;
-        this.#lookups.set(attempt.item.request_id!, { tries: tries + 1, due: this.#round + Math.min(2 ** tries, maxDelay) });
+        backOff();
         let receipt: PromptReceipt | null = null;
         try {
           const result = await daemonFetch(allowed.machine,
@@ -359,7 +382,7 @@ export class SharedOutboxDispatcher {
           receipt = outboxReceipt(result, attempt, true);
         } catch { /* Missing/unavailable claims stay unknown, never replay. */ }
         if (this.#stopped) return;
-        const current = access(target, "dispatch");
+        const current = access(target, "dispatch", createdAt);
         if (current && outboxCredentialGeneration(current.principal, current.machine) === generation && this.#credentialActive(attempt)) {
           store.settle(attempt, receipt, true);
         }

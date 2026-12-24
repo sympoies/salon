@@ -512,15 +512,21 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     const owner = managedAccessOwner(principal, machine, accessStore?.managedGrantOwner(principal.id, machine, sessionId));
     return owner && accessStore?.ownsSession(owner.id, machine, sessionId, incarnation) ? owner : undefined;
   };
-  const principalMayUseSession = (principal: PrincipalConfig, machine: string, sessionId: string, incarnation?: string) => {
-    if (isSendOnlyPrincipal(principal)) return sendGrantOwner(principal, machine, sessionId, incarnation) !== undefined;
+  // `observedCreatedAt` comes from the live daemon row whose incarnation the caller compared. Without
+  // it only a stored grant can allow a sender, because the extension hook needs the exact identity.
+  const principalMayUseSession = (principal: PrincipalConfig, machine: string, sessionId: string, incarnation?: string, observedCreatedAt?: string) => {
+    if (isSendOnlyPrincipal(principal)) {
+      return sendGrantOwner(principal, machine, sessionId, incarnation) !== undefined
+        || (incarnation !== undefined && accessStore?.sessionGrant(machine, sessionId)?.incarnation === incarnation
+          && extensionAllowsSession(principal, "send", { machine, id: sessionId, session_incarnation: incarnation, created_at: observedCreatedAt }));
+    }
     const owner = actingOwnerOf(principal, machine, sessionId);
     return owner !== undefined && Boolean(accessStore?.ownsSession(owner, machine, sessionId, incarnation));
   };
   // Machine access permits a read-only observation after an ownership change.
   // Dispatch and admission still require ownership of the exact incarnation, or for a
-  // send-only principal a current send grant on it. Managed testers never send.
-  const outboxAccess = (target: OutboxTarget, purpose: "observe" | "dispatch") => {
+  // send-only principal a current send grant or extension answer for it. Managed testers never send.
+  const outboxAccess = (target: OutboxTarget, purpose: "observe" | "dispatch", observedCreatedAt?: string) => {
     const principal = config.openAccess ? (target.principalId === openPrincipal.id ? openPrincipal : undefined)
       : config.multiUser ? principalById(target.principalId)
       : target.principalId === legacyPrincipal.id ? legacyPrincipal : undefined;
@@ -529,8 +535,14 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       || !principalCanAccessMachine(principal, target.machine)
       || machinePreferences?.disabled(principal.id).has(target.machine)
       || (purpose === "dispatch" && config.multiUser && !isRootPrincipal(principal)
-        && !principalMayUseSession(principal, target.machine, target.sessionId, target.incarnation))) return null;
+        && !principalMayUseSession(principal, target.machine, target.sessionId, target.incarnation, observedCreatedAt))) return null;
     return { principal, machine };
+  };
+  // Whether only the extension hook could allow this sender, so its receipt lookup needs the live row.
+  const outboxAccessNeedsObservation = (target: OutboxTarget): boolean => {
+    const principal = principalById(target.principalId);
+    return principal !== undefined && extensionEligibleOwner(principal, "send", target.machine, target.sessionId) !== undefined
+      && sendGrantOwner(principal, target.machine, target.sessionId, target.incarnation) === undefined;
   };
   // A shell reply needs more than dispatch access: a send grant or a cross-owner view never runs commands.
   const outboxShellAllowed = (target: OutboxTarget, principal: PrincipalConfig): boolean =>
@@ -588,7 +600,8 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     }
   };
   const outboxDispatcher = outboxStore ? new SharedOutboxDispatcher({
-    store: outboxStore, access: outboxAccess, shellAllowed: outboxShellAllowed, intervalMs: options.outboxPollIntervalMs,
+    store: outboxStore, access: outboxAccess, accessNeedsObservation: outboxAccessNeedsObservation,
+    shellAllowed: outboxShellAllowed, intervalMs: options.outboxPollIntervalMs,
     deviceActive: (id, principal) => deviceCredentials.activeDevice(id, principal),
     extensionGrantActive,
     extensionScopeActive: (target, grant, principal) => submissionScopeActive(target, grant, principal.id),
@@ -701,17 +714,17 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     return { ...metadata, ...view };
   };
 
-  // Whether the extension hook may be asked about this session at all.
-  const extensionMayAllow = (principal: PrincipalConfig, access: EdgeManagedSessionAccessKind, machine: string, sessionId: string): boolean =>
+  // The session's current owner when the extension hook may be asked about it at all.
+  const extensionEligibleOwner = (principal: PrincipalConfig, access: EdgeManagedSessionAccessKind, machine: string, sessionId: string): PrincipalConfig | undefined =>
     extensions.checksManagedSessionAccess && principal.managedCredential === true && isSendOnlyPrincipal(principal) === (access === "send")
-      && managedAccessOwner(principal, machine, accessStore?.sessionGrant(machine, sessionId)?.principalId) !== undefined;
+      ? managedAccessOwner(principal, machine, accessStore?.sessionGrant(machine, sessionId)?.principalId) : undefined;
   // The only caller of the hook. The identity comes from one observed daemon row, never from the
   // ownership table or the request, so without a complete row the answer is no.
   const extensionAllowsSession = (principal: PrincipalConfig, access: EdgeManagedSessionAccessKind, session: Record<string, unknown> | undefined): boolean => {
     const { machine, id: sessionId, session_incarnation: sessionIncarnation, created_at: sessionCreatedAt } = session ?? {};
     if (typeof machine !== "string" || typeof sessionId !== "string" || typeof sessionIncarnation !== "string" || !sessionIncarnation
       || typeof sessionCreatedAt !== "string" || !sessionCreatedAt) return false;
-    return extensionMayAllow(principal, access, machine, sessionId)
+    return extensionEligibleOwner(principal, access, machine, sessionId) !== undefined
       && extensions.managedSessionAccess({ principalId: principal.id, access, target: { machine, sessionId, sessionIncarnation, sessionCreatedAt } });
   };
 
@@ -1408,9 +1421,12 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       const sessionId = routeParam(route, "id");
       if (isSendOnlyPrincipal(_principal)) {
         // An ungranted session answers 403: the grant, not the session's existence, is missing.
-        // The live check runs as the grant's owner, so the sender gains no listing of its own.
-        const owner = sendGrantOwner(_principal, machine, sessionId);
-        if (!owner || !await ownsCurrentSession(owner, machine, sessionId, requestId)) {
+        // The live check runs as the session's owner, so the sender gains no listing of its own.
+        // Without a stored grant, the extension hook decides about the exact row that check found.
+        const granted = sendGrantOwner(_principal, machine, sessionId);
+        const owner = granted ?? extensionEligibleOwner(_principal, "send", machine, sessionId);
+        const session = owner && (await currentOwnedSessions(owner, machine, requestId)).find(row => row.id === sessionId);
+        if (!session || !(granted || extensionAllowsSession(_principal, "send", session))) {
           sendJson(res, 403, { ok: false, error: { message: "forbidden" } });
           return;
         }
@@ -1529,6 +1545,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             if (!value) throw new OutboxError("outbox-intent-not-found", 404);
             sendJson(res, 200, { ok: true, data: intent ? { item: value } : value }); return;
           }
+          let observedCreatedAt: string | undefined;
           if (admission || transfer || action?.operation === "retry_refused") {
             const fence = outboxStore.lifecycle(machine.name, sessionId);
             const observed = await aggregateSessions([machine]);
@@ -1540,7 +1557,8 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             if (!isOutboxProvider(provider)) {
               throw new OutboxError("outbox-provider-unsupported", 409);
             }
-            if (!outboxAccess(target, "dispatch")) throw new OutboxError("outbox-authorization-changed", 403);
+            observedCreatedAt = asString(session.created_at) ?? undefined;
+            if (!outboxAccess(target, "dispatch", observedCreatedAt)) throw new OutboxError("outbox-authorization-changed", 403);
             if (fence && session.status === "running") outboxStore.releaseObsoleteLifecycle(fence, incarnation);
           }
           if (transfer) {
@@ -1612,7 +1630,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           }
           if (admission && intent) {
             assertRequestAuthorized();
-            const allowed = outboxAccess(target, "dispatch");
+            const allowed = outboxAccess(target, "dispatch", observedCreatedAt);
             if (!allowed) throw new OutboxError("outbox-authorization-changed", 403);
             const result = outboxStore.admit(target, intent, admission.text, outboxCredentialGeneration(allowed.principal, allowed.machine),
               devicePrincipals.get(_principal)?.id ?? null);
@@ -3405,7 +3423,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             const incarnation = asString(target?.session_incarnation);
             const authorizedTarget = incarnation && (isRootPrincipal(_principal)
               ? incarnation === rootSessionIncarnation
-              : principalMayUseSession(_principal, machineName, sessionId, incarnation));
+              : principalMayUseSession(_principal, machineName, sessionId, incarnation, asString(target?.created_at) ?? undefined));
             if (!authorizedTarget) {
               closeIncompleteUpload();
               sendJson(res, 404, { ok: false, error: { message: "session not found" } });
@@ -3694,7 +3712,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     // The extension hook needs the live row, so a reader it may allow passes on to the list below, which decides.
     if (!isRootPrincipal(principal) && !accessStore?.ownsSession(principal.id, machineName, sessionId)
       && !accessFor(principal)?.(machineName, sessionId)
-      && !(accessFor === readAccessFor && extensionMayAllow(principal, "read", machineName, sessionId))) return false;
+      && !(accessFor === readAccessFor && extensionEligibleOwner(principal, "read", machineName, sessionId))) return false;
     const sessions = await currentOwnedSessions(principal, machineName, requestId, isRootPrincipal(principal), accessFor);
     return sessions.some(session => session.id === sessionId);
   }
