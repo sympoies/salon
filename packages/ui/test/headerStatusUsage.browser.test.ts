@@ -25,7 +25,7 @@ for (const theme of ["dark", "paper"]) for (const [width, height, coarse] of cas
         const percents=[...usage.querySelectorAll('.hu-pct')].filter(e=>visible(e)&&visible(e.closest('.hu-provider')));
         const clipped=controls.filter(e=>{const r=e.getBoundingClientRect();return r.left<0||r.right>innerWidth+1||e.scrollWidth>e.clientWidth+1;}).map(e=>e.className);
         for(const p of percents){const r=p.getBoundingClientRect();if(r.left<u.left||r.right>u.right+1)clipped.push('percentage');}
-        const result={counts:[...header.querySelectorAll('.session-status-count')].map(b=>({text:[...b.querySelectorAll('span[aria-hidden="true"]')].filter(visible).map(e=>e.textContent).join(' ').trim(),name:b.getAttribute('aria-label'),title:b.title,group:b.dataset.statusGroup})),
+        const result={counts:[...header.querySelectorAll('.session-status-count')].map(b=>({text:[...b.querySelectorAll('span[aria-hidden="true"]')].filter(visible).map(e=>e.textContent).join(' ').trim(),name:b.getAttribute('aria-label'),tooltip:b.dataset.tooltip,group:b.dataset.statusGroup})),
           windows:percents.map(e=>e.closest('.hu-win').dataset.windowKey+':'+e.textContent),
           providers:[...usage.querySelectorAll('.hu-provider')].filter(visible).length,
           badges:[...usage.querySelectorAll('.hu-provider > .agent-badge')].filter(visible).length,
@@ -37,7 +37,7 @@ for (const theme of ["dark", "paper"]) for (const [width, height, coarse] of cas
         const c = m.counts[i]!;
         assert.match(c.text, /^\d+$/, `number-only visible count: ${JSON.stringify(c)}`);
         assert.match(c.name, new RegExp(`^${label}: \\d+ sessions$`));
-        assert.equal(c.title, c.name);
+        assert.equal(c.tooltip, c.name);
       }
       assert.equal(m.badges, m.providers, "each visible entry identifies its provider");
       if (width < 760) assert.deepEqual(m.windows, ["weekly:60%"], "the tight header shows the weekly window");

@@ -59,7 +59,7 @@ test("Dashboard mounts the overflow menu to the left of + New in one group", () 
   assert.doesNotMatch(dashboardSource, /import \{ GearIcon \}/);
   assert.match(dashboardSource, /<HeaderMenu[\s\S]*?onSettings=\{onSettings\}[\s\S]*?\/>\s*<IconButton[^>]*className="btn dashboard-new-session"/);
   assert.match(dashboardSource, /<HeaderMenu[\s\S]*?open=\{headerMenuOpen\}[\s\S]*?onOpenChange=\{setHeaderMenuOpen\}/);
-  assert.match(dashboardSource, /aria-label="New session"\s*title="New session"\s*onClick=\{\(\) => setShowCreate\(true\)\}/);
+  assert.match(dashboardSource, /aria-label="New session"\s*tooltip="New session"\s*onClick=\{\(\) => setShowCreate\(true\)\}/);
   assert.doesNotMatch(dashboardSource, /dash-create-label/);
 
 });

@@ -5,7 +5,7 @@ import { computeTooltipPosition } from "./useAnchoredFloating.ts";
 export const TOOLTIP_SHOW_DELAY_MS = 400;
 
 export interface TooltipTriggerProps {
-  readonly onPointerEnter?: (event: PointerEvent<HTMLElement>) => void;
+  readonly onPointerOver?: (event: PointerEvent<HTMLElement>) => void;
   readonly onPointerLeave?: (event: PointerEvent<HTMLElement>) => void;
   readonly onPointerDown?: (event: PointerEvent<HTMLElement>) => void;
   readonly onFocus?: (event: FocusEvent<HTMLElement>) => void;
@@ -89,6 +89,9 @@ export function useTooltip(
     if (hideCurrent === hide) hideCurrent = null;
   }, []);
   useEffect(() => hide, [hide]);
+  // The pointer is on this trigger and not on a nested one; a dismissed tooltip stays away until it leaves.
+  const hovered = useRef(false);
+  useEffect(() => { if (!text) { hovered.current = false; hide(); } }, [text, hide]);
   trackInputMode();
   const show = (element: HTMLElement) => {
     // An open popup (aria-expanded, or the menu of an open <details>) owns the space under its trigger.
@@ -102,15 +105,20 @@ export function useTooltip(
   const triggerProps: TooltipTriggerProps = {
     "data-tooltip": text,
     "aria-describedby": describedBy || undefined,
-    onPointerEnter: (event) => {
+    onPointerOver: (event) => {
       if (event.pointerType !== "mouse") return;
       const element = event.currentTarget;
+      // Like a native title, the nearest trigger under the pointer wins.
+      const nearest = (event.target as Element).closest("[data-tooltip]") === element;
+      if (nearest === hovered.current) return;
+      hovered.current = nearest;
+      if (!nearest) { hide(); return; }
       if (timer.current !== null) clearTimeout(timer.current);
       timer.current = setTimeout(() => { timer.current = null; show(element); }, TOOLTIP_SHOW_DELAY_MS);
     },
-    onPointerLeave: hide,
+    onPointerLeave: () => { hovered.current = false; hide(); },
     onPointerDown: hide,
-    onFocus: (event) => { if (keyboardMode) show(event.currentTarget); },
+    onFocus: (event) => { if (keyboardMode && event.target === event.currentTarget) show(event.currentTarget); },
     onBlur: hide,
   };
   const tooltip = anchor ? createPortal(<TooltipBubble anchor={anchor} text={text} id={id} onHide={hide} />, document.body) : null;

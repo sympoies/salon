@@ -78,7 +78,7 @@ export function SessionAccountQuota({
   return (
     <span className="session-quota" role="img" aria-label={label} title={label}>
       {presentation.kind === "windows" ? (
-        compactUsageWindows(display).map((window) => <UsageWindowChip window={window} now={effectiveNow} key={window.key} />)
+        compactUsageWindows(display).map((window) => <UsageWindowChip window={window} now={effectiveNow} ownTooltips={false} key={window.key} />)
       ) : (
         <span className={`hu-state ${presentation.warn ? "warn" : ""}`}>{presentation.compactStatus}</span>
       )}

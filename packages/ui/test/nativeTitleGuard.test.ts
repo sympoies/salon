@@ -5,33 +5,8 @@ import { fileURLToPath } from "node:url";
 
 interface Allowed { readonly file: string; readonly tag: string; readonly reason: string; readonly count?: number /* occurrences of this tag in the file; defaults to 1 */ }
 
-const PENDING = "pending #1073 PR 2";
-// Every JSX `title=` in packages/ui/src must be listed. Converted controls use `tooltip=` instead.
+// Every JSX `title=` in packages/ui/src must be listed. Everything else uses `tooltip=` or `useTooltip`.
 const ALLOWED: readonly Allowed[] = [
-  { file: "AgentBadge.tsx", tag: "span", reason: PENDING },
-  { file: "BrandTitle.tsx", tag: "IconButton", reason: PENDING },
-  { file: "ConversationComposer.tsx", tag: "button", count: 4, reason: PENDING },
-  { file: "ConversationImages.tsx", tag: "span", reason: PENDING },
-  { file: "ConversationImages.tsx", tag: "IconButton", count: 7, reason: PENDING },
-  { file: "Dashboard.tsx", tag: "IconButton", reason: PENDING },
-  { file: "DebugPanel.tsx", tag: "button", reason: PENDING },
-  { file: "HeaderCountsNotice.tsx", tag: "IconButton", reason: PENDING },
-  { file: "HeaderMenu.tsx", tag: "IconButton", reason: PENDING },
-  { file: "HeaderUsage.tsx", tag: "span", count: 2, reason: PENDING },
-  { file: "HeaderUsage.tsx", tag: "button", reason: PENDING },
-  { file: "HistoryPanel.tsx", tag: "span", count: 2, reason: PENDING },
-  { file: "LayoutPicker.tsx", tag: "IconButton", count: 3, reason: PENDING },
-  { file: "MessageMarkdown.tsx", tag: "button", reason: PENDING },
-  { file: "MessageMarkdown.tsx", tag: "span", reason: PENDING },
-  { file: "OutgoingBubble.tsx", tag: "div", reason: PENDING },
-  { file: "ProviderCommandBar.tsx", tag: "button", reason: PENDING },
-  { file: "RepoBadge.tsx", tag: "span", reason: PENDING },
-  { file: "SessionFiltersBar.tsx", tag: "button", reason: PENDING },
-  { file: "SessionFiltersBar.tsx", tag: "span", count: 2, reason: PENDING },
-  { file: "SessionStatusCountButtons.tsx", tag: "button", reason: PENDING },
-  { file: "SessionTitleMenu.tsx", tag: "span", reason: PENDING },
-  { file: "StatusNotice.tsx", tag: "span", reason: PENDING },
-  { file: "TerminalPane.tsx", tag: "button", count: 2, reason: PENDING },
   { file: "MessageMarkdown.tsx", tag: "a", reason: "author-supplied markdown link title, not UI chrome" },
   { file: "MobileSessionList.tsx", tag: "SessionWorkRefs", reason: "component data prop that never reaches the DOM" },
   { file: "SessionSlot.tsx", tag: "SessionWorkRefs", reason: "component data prop that never reaches the DOM" },

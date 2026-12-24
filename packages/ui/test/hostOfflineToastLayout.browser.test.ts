@@ -58,7 +58,7 @@ test("phone host notices overlay the count row without shifting filters, pager o
             inRow:!!r&&p.top>=r.top&&p.bottom<=r.bottom,atEnd:!!r&&Math.abs(p.right-r.right)<=1,
             countsVisible:!!counts?.getBoundingClientRect().width,
             dismissClickable:hit===dismiss||dismiss.contains(hit),fullA11y:cs.display!=='none'&&cs.visibility!=='hidden',
-            title:pill.querySelector('.connection-notice-message').title,
+            title:pill.querySelector('.connection-notice-message').dataset.tooltip,
             dotDisplay:getComputedStyle(pill.parentElement.querySelector('.connection-notice-dot')).display,
             widened:widthShown>widthHidden};
         `, false, 900);

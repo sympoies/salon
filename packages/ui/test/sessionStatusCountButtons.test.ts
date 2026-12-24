@@ -32,7 +32,7 @@ for (const mode of ["list", "header"] as const) {
             assert.ok(button, `${group} chip exists`);
             const name = `${SESSION_STATUS_LABELS[group]}: ${count} ${count === 1 ? "session" : "sessions"}${partial ? " (partial counts)" : ""}`;
             assert.equal(button.getAttribute("aria-label"), name, "desktop name stays unchanged");
-            assert.equal(button.getAttribute("title"), name, "tooltip stays unchanged");
+            assert.equal(button.getAttribute("data-tooltip"), name, "tooltip stays unchanged");
             assert.equal(button.getAttribute("aria-pressed"), String(group === "unknown"), "toggle state stays unchanged");
             const hiddenNames = button.querySelectorAll("span.sr-only");
             assert.equal(hiddenNames.length, 1, "exactly one visually hidden full-name span");

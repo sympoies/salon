@@ -23,6 +23,7 @@ import { CalendarIcon, ClockIcon } from "./icons.tsx";
 import { useSharedClock } from "./useSharedClock.ts";
 import { HeaderUsagePreferenceContext, useHeaderUsagePreference } from "./headerUsagePreference.ts";
 import { useAccountDefaults } from "./accountDefaults.tsx";
+import { Tooltipped } from "./Tooltipped.tsx";
 
 // Usage changes slowly (codex updates per turn, claude only after a run), so poll
 // unhurriedly — this mirrors the full Usage panel's cadence.
@@ -133,18 +134,20 @@ function headerResetWidth(window: UsageWindow, updatedAt: number | null): string
  * percentage and time to reset. The top-bar chip and the focused session
  * header's account quota share it so both read the same.
  */
-export function UsageWindowChip({ window: w, now, resetWidth, keptWhenNarrow }: {
+export function UsageWindowChip({ window: w, now, resetWidth, keptWhenNarrow, ownTooltips = true }: {
   readonly window: UsageWindow;
   readonly now: number;
   readonly resetWidth?: string;
   /** The one window of its account that the narrow top bar steps keep. */
   readonly keptWhenNarrow?: boolean;
+  /** False inside an element whose own title already covers the window, so two tooltips never show at once. */
+  readonly ownTooltips?: boolean;
 }) {
   const remaining = remainingUsagePercent(w.used_percent);
   return (
     <span className="hu-win" data-window-key={w.key} data-kept-when-narrow={keptWhenNarrow || undefined}
       style={resetWidth === undefined ? undefined : { "--hu-reset-width": resetWidth } as CSSProperties}>
-      <span className="hu-win-label" title={windowTitle(w)}>
+      <Tooltipped as="span" className="hu-win-label" tooltip={ownTooltips ? windowTitle(w) : null}>
         {w.key === "5h" ? (
           <ClockIcon />
         ) : w.key === "weekly" ? (
@@ -152,7 +155,7 @@ export function UsageWindowChip({ window: w, now, resetWidth, keptWhenNarrow }: 
         ) : (
           shortWindowLabel(w)
         )}
-      </span>
+      </Tooltipped>
       <span className="hu-meter">
         <span
           className={`hu-meter-fill ${usageMeterLevel(remaining)}`}
@@ -160,9 +163,9 @@ export function UsageWindowChip({ window: w, now, resetWidth, keptWhenNarrow }: 
         />
       </span>
       <span className="hu-pct">{remaining === null ? "—" : `${remaining}%`}</span>
-      <span className="hu-reset" title={`${w.label} resets in ${formatResetCountdown(w.resets_at, now)}`}>
+      <Tooltipped as="span" className="hu-reset" tooltip={ownTooltips ? `${w.label} resets in ${formatResetCountdown(w.resets_at, now)}` : null}>
         {formatResetCountdown(w.resets_at, now)}
-      </span>
+      </Tooltipped>
     </span>
   );
 }
@@ -192,7 +195,7 @@ export function HeaderUsageReadout({
   const accessibleLabel = headerUsageAccessibleLabel(shown, now);
 
   return (
-    <button type="button" className="header-usage" onClick={(event) => onOpen(event.currentTarget)} title={accessibleLabel} aria-label={accessibleLabel}>
+    <Tooltipped as="button" type="button" className="header-usage" onClick={(event) => onOpen(event.currentTarget)} tooltip={accessibleLabel} aria-label={accessibleLabel}>
       <span className="hu-compact" aria-hidden="true">Usage</span>
       {shown.map((p) => {
         const presentation = providerUsagePresentation(p, now);
@@ -213,6 +216,6 @@ export function HeaderUsageReadout({
           </span>
         );
       })}
-    </button>
+    </Tooltipped>
   );
 }

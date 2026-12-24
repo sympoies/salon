@@ -121,8 +121,7 @@ test("the themed tooltip shows on real hover inside the viewport without moving 
     await frame();
     assert.equal(await page.evaluate<number>("document.querySelectorAll('[role=\"tooltip\"]').length"), 0, "Escape hides it");
 
-    // Recorded for the follow-up: browsers may not deliver pointer events to a disabled button.
-    const disabled = await hoverShows("#off");
-    t.diagnostic(`disabled button tooltip on hover (${theme}): ${disabled ? "shown" : "not shown"}`);
+    // A blocked provider command shows its reason this way, on a disabled button.
+    assert.equal((await hoverShows("#off"))?.text, "Disabled action", "a disabled button still shows its tooltip");
   }
 });

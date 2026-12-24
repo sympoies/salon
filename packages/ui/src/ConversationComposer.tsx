@@ -25,6 +25,7 @@ import { useConfirmation } from "./useConfirmation.tsx";
 import { ProviderCommandBar } from "./ProviderCommandBar.tsx";
 import { conversationCommandBlock, providerCommands, type ProviderCommand } from "./providerCommands.ts";
 import type { HistoryMessage, Session } from "./types.ts";
+import { Tooltipped } from "./Tooltipped.tsx";
 
 // A working session queues replies; the message list shows Working (#942).
 const BUSY_REPLY_HINT = "busy";
@@ -461,12 +462,12 @@ function EditableConversationComposer({ session, machineReachable, replyDrafts, 
         onCommand={(command) => void sendCommand(command)} /> : null}
       <div className="conversation-composer-row">
         {agy ? null : <>
-          <button type="button" className="conversation-attach" aria-label="Attach files" title="Attach files"
+          <Tooltipped as="button" type="button" className="conversation-attach" aria-label="Attach files" tooltip="Attach files"
             disabled={attachBlocked}
-            onClick={() => fileInputRef.current?.click()}><ConversationAttachIcon /></button>
-          {onToggleCommandBar ? <button type="button" className="conversation-commands" aria-label="Provider commands" title="Provider commands"
+            onClick={() => fileInputRef.current?.click()}><ConversationAttachIcon /></Tooltipped>
+          {onToggleCommandBar ? <Tooltipped as="button" type="button" className="conversation-commands" aria-label="Provider commands" tooltip="Provider commands"
             aria-pressed={commandBarOpen} disabled={providerCommands(session.agent).length === 0}
-            onClick={onToggleCommandBar}><ConversationCommandsIcon /></button> : null}
+            onClick={onToggleCommandBar}><ConversationCommandsIcon /></Tooltipped> : null}
           <input ref={fileInputRef} type="file" multiple className="conversation-file-input" tabIndex={-1} aria-hidden="true"
             onChange={(event) => {
               const files = [...(event.currentTarget.files ?? [])];
@@ -483,16 +484,16 @@ function EditableConversationComposer({ session, machineReachable, replyDrafts, 
             event.preventDefault();
             void send();
           }} />
-        <button type="button" className="conversation-voice" aria-label="Voice" title="Voice"
+        <Tooltipped as="button" type="button" className="conversation-voice" aria-label="Voice" tooltip="Voice"
           disabled={restarted || !session.session_incarnation}
           onClick={() => {
             if (!draft && !readDraft().attachments?.length) updateReply({ incarnation: session.session_incarnation });
             setVoiceToken((token) => token + 1);
-          }}><ConversationMicIcon /></button>
-        {draft.trim() || reply.attachments?.length || sending ? <button type="button" className="conversation-send" aria-label="Send reply" title={sending ? "Sending…" : "Send reply"}
+          }}><ConversationMicIcon /></Tooltipped>
+        {draft.trim() || reply.attachments?.length || sending ? <Tooltipped as="button" type="button" className="conversation-send" aria-label="Send reply" tooltip={sending ? "Sending…" : "Send reply"}
           aria-busy={sending} disabled={!canSend} onClick={() => void send()}>
           <ConversationSendIcon />
-        </button> : null}
+        </Tooltipped> : null}
       </div>
       {status ? <p className={error ? "history-error" : "conversation-hint"} role={error ? "alert" : "status"}>{status}</p> : null}
       <div className="conversation-composer-actions">

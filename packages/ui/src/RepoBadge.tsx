@@ -2,6 +2,7 @@ import type { CSSProperties } from "react";
 import { compactRepoBadgeLines } from "./format.ts";
 import { machineColorRgb, resolveMachineColor, type MachineColorMap } from "./machineColors.ts";
 import { useDisplayDefaults } from "./extensions.tsx";
+import { Tooltipped } from "./Tooltipped.tsx";
 
 function machineAccentStyle(machine: string | undefined, machineColors: MachineColorMap, defaults: MachineColorMap): CSSProperties | undefined {
   if (!machine) {
@@ -20,19 +21,22 @@ export function RepoBadge({
   machine,
   machineColors,
   singleLine = false,
+  ownTooltip = true,
 }: {
   readonly label: string;
   readonly machine?: string;
   readonly machineColors: MachineColorMap;
   readonly singleLine?: boolean;
+  /** False inside a trigger whose tooltip already names the repo. */
+  readonly ownTooltip?: boolean;
 }) {
   const lines = singleLine ? [label.trim() || "unknown"] : compactRepoBadgeLines(label);
   const { machineColorDefaults } = useDisplayDefaults();
   return (
-    <span
+    <Tooltipped as="span"
       className={`repo-badge ${lines.length > 1 ? "split" : ""}`}
       style={machineAccentStyle(machine, machineColors, machineColorDefaults)}
-      title={label}
+      tooltip={ownTooltip ? label : null}
       aria-label={label}
     >
       {lines.map((line, index) => (
@@ -40,6 +44,6 @@ export function RepoBadge({
           {line}
         </span>
       ))}
-    </span>
+    </Tooltipped>
   );
 }

@@ -1,4 +1,5 @@
 import { useId } from "react";
+import { Tooltipped } from "./Tooltipped.tsx";
 
 interface AgentBadgeProps {
   readonly agent: string;
@@ -85,13 +86,13 @@ export function AgentBadge({ agent, decorative = false }: AgentBadgeProps) {
   }
 
   return (
-    <span
+    <Tooltipped as="span"
       className={`agent-badge ${badgeClass}`}
       role="img"
       aria-label={label}
-      title={label}
+      tooltip={label}
     >
       <AgentIcon agent={agent} />
-    </span>
+    </Tooltipped>
   );
 }

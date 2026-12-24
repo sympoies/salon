@@ -10,6 +10,7 @@ import { openExternalTerminalUrl, validateTerminalUrl } from "./terminalLinks.ts
 import { isMacTauri } from "./runtime.ts";
 import { writeTerminalClipboardText } from "./terminalClipboard.ts";
 import { IconButton } from "./IconButton.tsx";
+import { Tooltipped } from "./Tooltipped.tsx";
 import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, DownloadIcon, FitImageIcon, ZoomInIcon, ZoomOutIcon } from "./icons.tsx";
 import { imageUploadPaths } from "./attachmentPaths.ts";
 import { useSentAttachmentName } from "./sharedOutboxClient.ts";
@@ -49,7 +50,7 @@ function ImageContent({data,fail,onLoad,retry,sourceName,sourceUrl}: { readonly 
     : data.reason === "remote-url-not-fetched" ? `External image, not loaded${data.sourceOrigin ? ` · ${data.sourceOrigin}` : ""}${data.remoteReason ? ` · ${remoteReasonText(data.remoteReason)}` : ""}`
     : data.reason === "unsupported-type" ? "Unsupported image type" : data.reason === "too-large" ? "Image is too large" : "Image unavailable";
   return <div className="conversation-external-image"><span role="status">{label}</span>
-    {sourceUrl ? <><span>{new URL(sourceUrl).origin}</span><span className="conversation-image-source" title={sourceUrl} aria-label={sourceUrl}>{sourceUrl}</span>
+    {sourceUrl ? <><span>{new URL(sourceUrl).origin}</span><Tooltipped as="span" className="conversation-image-source" tooltip={sourceUrl} aria-label={sourceUrl}>{sourceUrl}</Tooltipped>
       <a href={sourceUrl} target="_blank" rel="noopener noreferrer" onPointerDown={event => event.stopPropagation()} onPointerUp={event => event.stopPropagation()}
         onClick={event => { event.preventDefault(); event.stopPropagation(); void openExternalTerminalUrl(sourceUrl); }}>Open in browser</a></> : null}
     {data.state === "error" && retry ? <RetryImage retry={retry} /> : null}</div>;
@@ -236,11 +237,11 @@ function ImageViewer({machine,history,images,initial,onClose,sourceNames,sourceU
     }}>
     <div className="conversation-image-toolbar">
       <span aria-live="polite">{index + 1} / {images.length}</span>
-      <IconButton className="btn" aria-label="Zoom out" title="Zoom out" disabled={scale <= 1} onClick={() => setScale(value => clampZoom(value / 1.5))}><ZoomOutIcon /></IconButton>
-      <IconButton className="btn" aria-label="Fit image" title="Fit image" onClick={fit}><FitImageIcon /></IconButton>
-      <IconButton className="btn" aria-label="Zoom in" title="Zoom in" disabled={scale >= 6} onClick={() => setScale(value => clampZoom(value * 1.5))}><ZoomInIcon /></IconButton>
-      <IconButton className="btn" aria-label="Download image" title="Download image" disabled={data.state !== "ready" || saving} aria-busy={saving} onClick={() => void download()}><DownloadIcon /></IconButton>
-      <IconButton className="btn" aria-label="Close image viewer" title="Close image viewer" onClick={onClose}><CloseIcon /></IconButton>
+      <IconButton className="btn" aria-label="Zoom out" tooltip="Zoom out" disabled={scale <= 1} onClick={() => setScale(value => clampZoom(value / 1.5))}><ZoomOutIcon /></IconButton>
+      <IconButton className="btn" aria-label="Fit image" tooltip="Fit image" onClick={fit}><FitImageIcon /></IconButton>
+      <IconButton className="btn" aria-label="Zoom in" tooltip="Zoom in" disabled={scale >= 6} onClick={() => setScale(value => clampZoom(value * 1.5))}><ZoomInIcon /></IconButton>
+      <IconButton className="btn" aria-label="Download image" tooltip="Download image" disabled={data.state !== "ready" || saving} aria-busy={saving} onClick={() => void download()}><DownloadIcon /></IconButton>
+      <IconButton className="btn" aria-label="Close image viewer" tooltip="Close image viewer" onClick={onClose}><CloseIcon /></IconButton>
     </div>
     {saveError ? <div className="conversation-image-save-error" role="status">Image could not be saved</div> : null}
     <div ref={stage} className="conversation-image-stage" onContextMenu={event => event.preventDefault()} onPointerDown={down} onPointerMove={drag} onPointerUp={event => up(event)} onPointerCancel={event => up(event,true)}
@@ -252,8 +253,8 @@ function ImageViewer({machine,history,images,initial,onClose,sourceNames,sourceU
       </div>
     </div>
     {images.length > 1 ? <div className="conversation-image-navigation">
-      <IconButton className="btn" aria-label="Previous image" title="Previous image" disabled={index === 0} onClick={() => move(-1)}><ChevronLeftIcon /></IconButton>
-      <IconButton className="btn" aria-label="Next image" title="Next image" disabled={index === images.length - 1} onClick={() => move(1)}><ChevronRightIcon /></IconButton>
+      <IconButton className="btn" aria-label="Previous image" tooltip="Previous image" disabled={index === 0} onClick={() => move(-1)}><ChevronLeftIcon /></IconButton>
+      <IconButton className="btn" aria-label="Next image" tooltip="Next image" disabled={index === images.length - 1} onClick={() => move(1)}><ChevronRightIcon /></IconButton>
     </div> : null}
   </Modal>,document.body);
 }

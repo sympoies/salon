@@ -191,6 +191,65 @@ test("at most one tooltip is visible and an expanded trigger never shows one", a
   });
 });
 
+/** A bubble with its own tooltip around a control with another one, like an attachment chip in a sent reply. */
+function nested({ mod, icon }: { mod: Mod; icon: IconMod }) {
+  function Outer() {
+    const t = mod.useTooltip("Reply actions", { describe: true });
+    return createElement("div", null, createElement("div", { id: "outer", tabIndex: 0, ...t.triggerProps },
+      createElement("span", { id: "text" }, "Reply"),
+      createElement(icon.IconButton, { id: "inner", "aria-label": "Copy path notes.txt", tooltip: "Copy path" })), t.tooltip as never);
+  }
+  return createElement(Outer);
+}
+
+test("hovering nested triggers shows only the nearest one and returns to the outer one", async () => {
+  await withDom(async (ctx) => {
+    const { window, container, mount } = ctx;
+    await mount(nested(ctx));
+    const over = (selector: string) => act(async () => {
+      container.querySelector(selector)!.dispatchEvent(mouse(window, "pointerover") as never); await wait(450);
+    });
+    const shown = () => [...tip(window)].map((element) => element.textContent);
+    await over("#text");
+    assert.deepEqual(shown(), ["Reply actions"]);
+    await act(async () => container.querySelector("#inner")!.dispatchEvent(mouse(window, "pointerover") as never));
+    assert.deepEqual(shown(), [], "the outer tooltip hides as soon as the inner control is entered");
+    await act(async () => { await wait(450); });
+    assert.deepEqual(shown(), ["Copy path"]);
+    await act(async () => container.querySelector("#inner")!.dispatchEvent(new window.PointerEvent("pointerout",
+      { bubbles: true, pointerType: "mouse", relatedTarget: window.document.querySelector("#text") }) as never));
+    await over("#text");
+    assert.deepEqual(shown(), ["Reply actions"], "back on the outer text, its tooltip returns");
+  });
+});
+
+test("keyboard focus on an inner control shows its own tooltip, not the outer one", async () => {
+  await withDom(async (ctx) => {
+    const { window, container, mount } = ctx;
+    await mount(nested(ctx));
+    window.document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+    await act(async () => container.querySelector("#inner")!.dispatchEvent(new window.FocusEvent("focusin", { bubbles: true }) as never));
+    assert.deepEqual([...tip(window)].map((element) => element.textContent), ["Copy path"]);
+  });
+});
+
+test("a tooltip whose text goes away does not come back without a new hover", async () => {
+  await withDom(async (ctx) => {
+    const { window, container, mount, icon } = ctx;
+    const render = (tooltip?: string) => mount(createElement(icon.IconButton, { id: "r", "aria-label": "Stop", tooltip }));
+    await render("The session is busy");
+    const r = () => container.querySelector<HTMLElement>("#r")!;
+    await act(async () => { r().dispatchEvent(mouse(window, "pointerover")); await wait(450); });
+    assert.equal(tip(window).length, 1);
+    await render();
+    await act(async () => r().dispatchEvent(mouse(window, "pointerout")));
+    await render("The session is busy");
+    assert.equal(tip(window).length, 0, "the pointer already left");
+    await act(async () => { r().dispatchEvent(mouse(window, "pointerover")); await wait(450); });
+    assert.equal(tip(window).length, 1, "a new hover still works");
+  });
+});
+
 test("unmounting during the pending delay leaves nothing behind", async () => {
   await withDom(async (ctx) => {
     const { window, container, mount } = ctx;

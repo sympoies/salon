@@ -10,6 +10,7 @@ import { CloseIcon, SelectChevronIcon } from "./icons.tsx";
 import { SessionStatusCountButtons, sessionStatusCountValues } from "./SessionStatusCountButtons.tsx";
 import type { OfflineCountMachine } from "./headerCountAvailability.ts";
 import { SESSION_STATUS_LABELS, type SessionStatusCounts, type SessionStatusGroup } from "./sessionStatusGroups.ts";
+import { Tooltipped } from "./Tooltipped.tsx";
 
 export interface SessionFiltersBarProps {
   readonly filters: SessionFilters;
@@ -189,8 +190,8 @@ export function SessionFiltersBar({ records, countRecords, attentionCoverage, of
   };
   const filterDetails = <>
     <div className={`session-filter-chips${open ? " are-expanded" : ""}`} aria-label="Active session filters">
-      {chips.map(chip => <button key={chip.key} type="button" className="control-chip btn session-filter-chip" aria-label={`Remove ${chip.label}`} title={chip.label}
-        onClick={() => applyImmediate({ ...filters, ...chip.reset }, chip.reset)}><span className="session-filter-chip-label">{open ? chip.label : chip.compact}</span><span aria-hidden="true"> ×</span></button>)}
+      {chips.map(chip => <Tooltipped as="button" key={chip.key} type="button" className="control-chip btn session-filter-chip" aria-label={`Remove ${chip.label}`} tooltip={chip.label}
+        onClick={() => applyImmediate({ ...filters, ...chip.reset }, chip.reset)}><span className="session-filter-chip-label">{open ? chip.label : chip.compact}</span><span aria-hidden="true"> ×</span></Tooltipped>)}
       {chips.length > 0 ? <button className="btn ghost" type="button" onClick={() => applyImmediate(CLEAR_SESSION_FILTERS)}>Clear all</button> : null}
     </div>
     {restrictedHosts > 0 ? <div className="session-list-hidden-hosts" role="status"><span>{restrictedHosts} {restrictedHosts === 1 ? "host" : "hosts"} excluded by your filter</span>
@@ -258,10 +259,10 @@ export function SessionFiltersBar({ records, countRecords, attentionCoverage, of
                 <span className={chips.length === 0 ? "session-filter-placeholder" : "sr-only"}>Filter sessions</span>
               </button>
               <span className="session-filter-search-chips" aria-label="Active session filters">
-                {chips.map(chip => <span key={chip.key} className="control-chip control-chip--dense btn session-filter-chip"
-                  data-filter-chip={chip.key} title={chip.label}><span className="session-filter-chip-label">{chip.compact}</span>
+                {chips.map(chip => <Tooltipped as="span" key={chip.key} className="control-chip control-chip--dense btn session-filter-chip"
+                  data-filter-chip={chip.key} tooltip={chip.label}><span className="session-filter-chip-label">{chip.compact}</span>
                   <button type="button" className="session-filter-chip-remove" aria-label={`Remove ${chip.label}`}
-                    onClick={event => { event.stopPropagation(); applyImmediate({ ...filters, ...chip.reset }, chip.reset); }}>×</button></span>)}
+                    onClick={event => { event.stopPropagation(); applyImmediate({ ...filters, ...chip.reset }, chip.reset); }}>×</button></Tooltipped>)}
               </span>
               {noticeCue ? <span className="session-filter-notice-indicator" aria-hidden="true">!</span> : null}
               {fieldNotice ? <div className="session-filter-field-notice" onClick={event => event.stopPropagation()}>{statusNotice}</div> : null}
@@ -275,7 +276,7 @@ export function SessionFiltersBar({ records, countRecords, attentionCoverage, of
           aria-haspopup="dialog" aria-expanded={open} aria-controls={panelId} onClick={() => setOpen(!open)}>
           <svg className="session-filters-trigger-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18l-7 8v5l-4 2v-7z" /></svg>
           <strong className="session-filters-trigger-label">Filters</strong>
-          <span className="session-filters-trigger-summary">{summaryEntries.map(entry => <span key={entry.label} className="session-filters-trigger-part" title={entry.label}>{entry.compact}</span>)}</span>
+          <span className="session-filters-trigger-summary">{summaryEntries.map(entry => <Tooltipped as="span" key={entry.label} className="session-filters-trigger-part" tooltip={entry.label}>{entry.compact}</Tooltipped>)}</span>
           {noticeCue ? <span className="session-filter-notice-indicator" aria-hidden="true">!</span> : null}
           <SelectChevronIcon className="session-filters-trigger-chevron" />
         </button>{statusCountsElement}</div>}

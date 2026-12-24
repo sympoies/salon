@@ -144,7 +144,7 @@ export function RepoBadgeLink({
       onClick={open}
       onKeyDown={keyOpen}
     >
-      <RepoBadge label={label} machine={session.machine} machineColors={machineColors} singleLine={singleLine} />
+      <RepoBadge label={label} machine={session.machine} machineColors={machineColors} singleLine={singleLine} ownTooltip={false} />
     </span>
     {repoTip.tooltip}
     </>

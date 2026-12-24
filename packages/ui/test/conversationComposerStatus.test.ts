@@ -372,7 +372,7 @@ test("Codex's key-press command is disabled with a reason and sends nothing", as
   try {
     await h.render("idle", { agent: "codex", provider_resume: { provider: "codex", session_id: "fixture-thread" } }, true);
     const answer = h.commands().at(-1)!;
-    assert.equal(answer.textContent, "Answer Q"); assert.equal(answer.disabled, true); assert.match(answer.title, /terminal/i);
+    assert.equal(answer.textContent, "Answer Q"); assert.equal(answer.disabled, true); assert.match(answer.dataset.tooltip!, /terminal/i);
     await act(async () => { answer.click(); await Promise.resolve(); });
     assert.equal(h.calls(), 0);
   } finally { await h.close(); }
@@ -382,6 +382,6 @@ test("a command cannot be sent while the session is unavailable", async () => {
   const h = await mount();
   try {
     await h.render("idle", { status: "stopped" }, true);
-    assert.ok(h.commands().every(button => button.disabled && button.title));
+    assert.ok(h.commands().every(button => button.disabled && button.dataset.tooltip));
   } finally { await h.close(); }
 });

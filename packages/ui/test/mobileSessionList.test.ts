@@ -457,7 +457,10 @@ test("mobile card headers keep one repo line and two consistent toolbar rows at 
       const repo = card.querySelector<HTMLElement>(".repo-badge");
       assert.ok(repo);
       assert.equal(repo.querySelectorAll(".repo-badge-line").length, 1, `${viewportWidth}px repo chip must stay on one line`);
-      assert.equal(repo.getAttribute("title"), repo.getAttribute("aria-label"));
+      const repoLabel = repo.getAttribute("aria-label")!;
+      const link = repo.closest<HTMLElement>(".repo-badge-link");
+      assert.equal((link ?? repo).dataset.tooltip, link ? `Open ${repoLabel} repository` : repoLabel, "the tooltip carries the full repo name");
+      if (link) assert.equal(repo.dataset.tooltip, undefined, "the badge adds no second tooltip inside its link");
       assert.equal(card.querySelectorAll(".mobile-session-card-status > *").length >= 1, true);
     }
 

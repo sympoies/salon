@@ -25,7 +25,7 @@ for (const width of [761, 1500]) test(`the actual Dashboard header occupies one 
       (${updateHeaderCompaction.toString()})(header);
       const controls=[...header.querySelectorAll('.session-status-count,.session-filter-search-open,.session-list-page-label,.dashboard-new-session,.header-menu-trigger')].filter(visible);
       const centers=controls.map(e=>{const r=e.getBoundingClientRect();return r.top+r.height/2});
-      const result={plusWidth:header.querySelector(".dashboard-new-session svg").getBoundingClientRect().width,rows:Math.max(...centers)-Math.min(...centers),counts:[...header.querySelectorAll('.session-status-count')].filter(visible).length,newTitle:header.querySelector('.dashboard-new-session').title,overflow:document.documentElement.scrollWidth-innerWidth};
+      const result={plusWidth:header.querySelector(".dashboard-new-session svg").getBoundingClientRect().width,rows:Math.max(...centers)-Math.min(...centers),counts:[...header.querySelectorAll('.session-status-count')].filter(visible).length,newTitle:header.querySelector('.dashboard-new-session').dataset.tooltip,overflow:document.documentElement.scrollWidth-innerWidth};
     `);
     assert.equal(m.counts, 4);
     assert.ok(m.rows <= 1, `counts, paging, filters and New share one row: ${JSON.stringify(m)}`);

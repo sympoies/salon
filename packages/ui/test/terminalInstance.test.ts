@@ -2447,7 +2447,7 @@ test("TerminalPane context menu offers Copy link only when opened on a URL", asy
   });
   const copyLink = buttonNamed(mounted.container, "Copy link");
   assert.ok(copyLink, "Copy link button was rendered");
-  assert.match(copyLink.title, /https:\/\/example\.test\/menu-link/);
+  assert.match(copyLink.dataset.tooltip!, /https:\/\/example\.test\/menu-link/);
   await act(async () => {
     copyLink.click();
     await flushAsync();
@@ -2502,7 +2502,7 @@ test("TerminalPane Copy link prefers the disclosed OSC 8 target over visible tex
     await flushAsync();
   });
   const copyLink = buttonNamed(mounted.container, "Copy link");
-  assert.match(copyLink.title, /channel=stable&format=json/);
+  assert.match(copyLink.dataset.tooltip!, /channel=stable&format=json/);
   // The probe dismisses its hover popup only where pointer click-to-open is
   // disabled. Here the popup is the desktop click's own disclosure, so it must
   // survive the menu.
@@ -2526,7 +2526,7 @@ test("TerminalPane Copy link prefers the disclosed OSC 8 target over visible tex
     await flushAsync();
   });
   const fallbackCopyLink = buttonNamed(mounted.container, "Copy link");
-  assert.match(fallbackCopyLink.title, /chann(?!el)/);
+  assert.match(fallbackCopyLink.dataset.tooltip!, /chann(?!el)/);
 });
 
 test("TerminalPane long-press probe discloses the OSC 8 target without a prior hover", async () => {
@@ -2556,7 +2556,7 @@ test("TerminalPane long-press probe discloses the OSC 8 target without a prior h
     await flushAsync();
   });
   const copyLink = buttonNamed(mounted.container, "Copy link");
-  assert.match(copyLink.title, /channel=stable&format=json/);
+  assert.match(copyLink.dataset.tooltip!, /channel=stable&format=json/);
   await act(async () => {
     copyLink.click();
     await flushAsync();
@@ -2677,7 +2677,7 @@ test("TerminalPane menu probe resolves in an any-motion TUI without forwarding m
   });
 
   assert.match(mounted.container.innerHTML, /terminal-touch-menu/);
-  assert.match(buttonNamed(mounted.container, "Copy link").title, /probe-target/);
+  assert.match(buttonNamed(mounted.container, "Copy link").dataset.tooltip!, /probe-target/);
   assert.equal(linkifierMoves, 2, "the probe reaches xterm's linkifier on the screen element");
   assert.equal(forwardedMoves, 0, "mode-1003 panes must not receive probe mousemoves");
   assert.equal(

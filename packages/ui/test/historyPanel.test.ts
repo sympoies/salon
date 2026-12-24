@@ -30,7 +30,7 @@ test("HistoryPanel exposes metadata-only discovery, transcript browsing, and res
   assert.match(source, /history-harness-badge/);
   assert.match(source, /history-project-badge/);
   assert.match(source, /history-project-path/);
-  assert.match(source, /title=\{session\.cwd\}/);
+  assert.match(source, /tooltip=\{session\.cwd\}/);
   assert.match(source, /Untitled session/);
   assert.match(conversation, /Load older/);
   assert.match(conversation, /Jump to latest/);

@@ -77,7 +77,7 @@ export function HeaderMenu({
         aria-expanded={open}
         aria-controls={menuId}
         aria-label="More"
-        title="More"
+        tooltip="More"
         onClick={(e) => {
           // Take over the native <details> toggle so the Dashboard owns the
           // open state while the menu hooks handle dismissal and focus.

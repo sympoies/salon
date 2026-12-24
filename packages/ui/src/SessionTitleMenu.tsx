@@ -17,6 +17,7 @@ import type { DashboardSession, Session } from "./types.ts";
 import { READ_ONLY_LABEL, isReadOnlySession } from "./readOnlySession.ts";
 import { useDismissOnOutside } from "./useDismissOnOutside.ts";
 import { useMenuFocus } from "./useMenuFocus.ts";
+import { Tooltipped } from "./Tooltipped.tsx";
 
 /**
  * One session row of a session dropdown: [position] [repo badge] title …
@@ -149,7 +150,7 @@ export function SessionTitleMenu({ session, options, machineColors, accounts, ac
               plain label stays the fallback when nothing is linkable. */}
           <span className={mobile ? "mobile-session-card-title" : "slot-title-label"}>{workRefTitleNodes(session.title, session.work) ?? sessionLabel(session)}</span>
           {session.unowned && <span className="unowned-badge">Unowned</span>}
-          {savedDraftLabel ? <span className="saved-draft-marker" title={savedDraftLabel}>{savedDraftLabel}</span> : null}
+          {savedDraftLabel ? <Tooltipped as="span" className="saved-draft-marker" tooltip={savedDraftLabel}>{savedDraftLabel}</Tooltipped> : null}
         </span>
       </summary>
       {titleTip.tooltip}
