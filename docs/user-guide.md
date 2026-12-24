@@ -159,11 +159,27 @@ A refused reply stays visible with its available recovery actions.
 - Antigravity queues text replies until the session is ready for input.
   This includes dictation and the first prompt when you create a session.
   The first prompt goes out as soon as the new session has started.
-  You cannot attach files or start a reply with `!`.
+  You cannot attach files.
 - The server holds replies while the session waits at a permission prompt.
 - Replies normally expire after 5 minutes and wait for your **Retry**.
   Each time the server sees Antigravity still starting up or working, it refreshes the 5-minute window.
   A reply held at a permission prompt gets 15 minutes.
+
+### Shell commands in Antigravity
+
+Start a reply with `!` to run a shell command in an Antigravity session, for example `! ls`.
+The command and its output appear as one **Shell command** block.
+
+- The session's machine must support it. Otherwise Salon refuses the reply and keeps your draft.
+- Only the session's owner or root can run one.
+- It does not work in dictation outside the conversation or in the first prompt of a new session.
+- The command waits for the current turn to finish. It never becomes a prompt.
+- It runs in `/bin/sh` with a minimal environment, so your shell profile and aliases do not apply.
+- It stops after 30 seconds.
+- It starts in the session's working directory, but that is not a sandbox.
+  The command can reach every file that the session's account can.
+- If Salon cannot confirm the result, the command may have run. Salon will not run it again.
+  A command block without output does not show that the command ran.
 
 ### Delivery unconfirmed
 

@@ -90,6 +90,18 @@ test("a command still waiting for output and an output whose command is on an ol
   assert.equal(Boolean(blocks(twice)[0]!.querySelector(".shell-command-stderr")), false);
 });
 
+test("output separated from its command joins it only when one command is waiting", async () => {
+  const assistant: HistoryMessage = { id: "turn", role: "assistant", text: "Still working" };
+  const one = await mount([shellCase("input"), assistant, shellCase("output-stderr-only")]);
+  assert.equal(blocks(one).length, 1);
+  assert.equal(text(one, ".shell-command-input"), "ls -la");
+  assert.equal(text(blocks(one)[0]!, ".shell-command-stderr"), "boom\n");
+  assert.equal([...one.querySelectorAll("article")][0], blocks(one)[0], "the block stays where the command was entered");
+  const two = await mount([shellCase("input"), shellCase("input-multiline"), assistant, shellCase("output-stderr-only")]);
+  assert.deepEqual(blocks(two).map(block => [text(block, ".shell-command-input"), text(block, ".shell-command-stderr")]),
+    [["ls -la", undefined], ["echo a\necho b", undefined], [undefined, "boom\n"]], "an ambiguous output stands alone");
+});
+
 test("a reply that merely contains shell tags stays an ordinary message", async () => {
   const lookalike = fixture.shell_commands.find((entry: { name: string }) => entry.name === "malformed-input-leading-prose");
   assert.equal(lookalike.outcome, "plain_row");
