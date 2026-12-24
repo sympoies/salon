@@ -93,7 +93,8 @@ type ShellOutput = Extract<HistoryMessage["shell_command"], { readonly phase: "o
  * The output shown in each command's block, by row index. An output joins the command
  * directly before it. One that comes later, after the running turn, joins its command
  * only when no other command is waiting; otherwise it stands alone. Rows carry no link
- * between the two, so a join also rules out every older command for later outputs.
+ * between the two, so after a join with several commands waiting, all of them still count
+ * as waiting: any of them may be the one whose output is still to come.
  */
 function pairShellRows(messages: readonly HistoryMessage[]) {
   const outputs = new Map<number, ShellOutput>(), joined = new Set<number>();
@@ -103,7 +104,7 @@ function pairShellRows(messages: readonly HistoryMessage[]) {
     if (shell?.phase !== "output") return;
     const command = waiting.at(-1) === index - 1 || waiting.length === 1 ? waiting.at(-1) : undefined;
     if (command === undefined) return;
-    waiting = [];
+    if (waiting.length === 1) waiting = [];
     outputs.set(command, shell);
     joined.add(index);
   });

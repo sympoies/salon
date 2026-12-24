@@ -110,6 +110,15 @@ test("a later output does not join an older command once another output joined t
   [["ls -la", undefined], ["echo a\necho b", "boom\n"], [undefined, "done\n"]], "the later output stands alone");
 });
 
+test("an output owed to an overlapped command does not join a third command", async () => {
+  const turn = (id: string): HistoryMessage => ({ id, role: "assistant", text: "Still working" });
+  const container = await mount([shellCase("input"), turn("first"), shellCase("input-multiline"), shellCase("output-stderr-only"),
+    shellCase("input"), turn("second"), shellCase("output-stdout-only-with-empty-stderr")]);
+  assert.deepEqual(blocks(container).map(block => [text(block, ".shell-command-input"),
+    text(block, ".shell-command-stdout") ?? text(block, ".shell-command-stderr")]),
+  [["ls -la", undefined], ["echo a\necho b", "boom\n"], ["ls -la", undefined], [undefined, "done\n"]], "the last output stands alone");
+});
+
 test("a reply that merely contains shell tags stays an ordinary message", async () => {
   const lookalike = fixture.shell_commands.find((entry: { name: string }) => entry.name === "malformed-input-leading-prose");
   assert.equal(lookalike.outcome, "plain_row");
