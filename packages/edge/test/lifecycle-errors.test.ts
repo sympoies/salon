@@ -175,6 +175,15 @@ test("create forwards only the validated capacity-refusal proof", () => {
   }
 });
 
+test("create keeps a valid unknown session count in the capacity-refusal proof", () => {
+  const proof = { max_active_sessions: 2, active_sessions: 2, retryable: true, recovery: { safe_to_retry: true } };
+  const details = (unknown_sessions: unknown) =>
+    (forwardCreateError("session-capacity-exceeded", { ...proof, unknown_sessions }).body as { error: { details?: unknown } }).error.details;
+  for (const count of [0, 1]) assert.deepEqual(details(count), { ...proof, unknown_sessions: count });
+  // An older daemon omits the count. The rest of the proof still stands.
+  for (const count of [undefined, null, "1", -1, 0.5, Number.NaN, Number.POSITIVE_INFINITY]) assert.deepEqual(details(count), proof);
+});
+
 test("create drops malformed capacity-refusal proofs", () => {
   const valid = { max_active_sessions: 2, active_sessions: 2, retryable: true, recovery: { safe_to_retry: true } };
   for (const details of [

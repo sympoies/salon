@@ -949,6 +949,7 @@ export function forwardCreateDaemon(res: ServerResponse, requestBody: unknown, r
         reason?: unknown;
         max_active_sessions?: unknown;
         active_sessions?: unknown;
+        unknown_sessions?: unknown;
         retryable?: unknown;
         recovery?: { safe_to_retry?: unknown };
       };
@@ -968,6 +969,9 @@ export function forwardCreateDaemon(res: ServerResponse, requestBody: unknown, r
       ? {
           max_active_sessions: details.max_active_sessions,
           active_sessions: details.active_sessions,
+          ...(Number.isSafeInteger(details.unknown_sessions) && (details.unknown_sessions as number) >= 0
+            ? { unknown_sessions: details.unknown_sessions }
+            : {}),
           retryable: true,
           recovery: { safe_to_retry: true },
         }
