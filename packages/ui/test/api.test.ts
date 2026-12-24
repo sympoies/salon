@@ -3582,6 +3582,13 @@ test("history messages keep frozen shell command rows, including empty-text outp
   assert.deepEqual(await listHistoryMessages("fixture", "history"), { ok: true, messages: rows });
 });
 
+test("history messages bound text by characters, so an emoji does not drop a cut message", async () => {
+  const atLimit = `😀${"x".repeat(64 * 1024 - 2)}…`;
+  const rows = ["user", "assistant"].map(role => ({ id: role, role, text: atLimit }));
+  setFetchMock(async () => jsonResponse({ ok: true, data: { messages: [...rows, { id: "over", role: "user", text: `${atLimit}x` }] } }));
+  assert.deepEqual(await listHistoryMessages("fixture", "history"), { ok: true, messages: rows });
+});
+
 test("saved draft reads preserve UTF-8 text including a leading BOM and trailing spaces", async () => {
   setFetchMock(async () => new Response(new TextEncoder().encode("\ufeff雪  "), { status: 200 }));
   assert.equal(await fetchSavedDraftText("fixture", "session-1", "draft-1"), "\ufeff雪  ");
