@@ -833,7 +833,7 @@ function normalizeHistoryMessage(value: unknown): HistoryMessage | undefined {
   const id = boundedString(raw.id, 160);
   const role = raw.role === "user" || raw.role === "assistant" || raw.role === "goal" || raw.role === "notice" ? raw.role : undefined;
   const rowClass = normalizeHistoryRowClass(raw.row_class);
-  const text = typeof raw.text === "string" && (rowClass === "compaction" || rowClass === "shell_command" ? [...raw.text].length : raw.text.length) <= 64 * 1024 ? raw.text : undefined;
+  const text = typeof raw.text === "string" && [...raw.text].length <= 64 * 1024 ? raw.text : undefined;
   const images = normalizeConversationImages(raw.images);
   const files = role === "user" ? normalizeConversationFiles(raw.files) : [];
   const toolParts = role === "assistant" ? normalizeHistoryToolParts(raw.tool_parts) : [];

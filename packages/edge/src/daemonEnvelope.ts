@@ -154,7 +154,7 @@ function projectHistoryMessage(value: unknown, resolveIntent?: (binding: PromptR
   const id = boundedHistoryString(raw.id, 160);
   let role = raw.role === "user" || raw.role === "assistant" || raw.role === "goal" || raw.role === "notice" ? raw.role : undefined;
   const rowClass = normalizeHistoryRowClass(raw.row_class);
-  const text = typeof raw.text === "string" && (rowClass === "compaction" || rowClass === "shell_command" ? [...raw.text].length : raw.text.length) <= 64 * 1024 ? raw.text : undefined;
+  const text = typeof raw.text === "string" && [...raw.text].length <= 64 * 1024 ? raw.text : undefined;
   const images = normalizeConversationImages(raw.images);
   const files = role === "user" ? normalizeConversationFiles(raw.parts) : [];
   // Claude 2.1 parts=v1 retains plain tool results in textless user envelopes.
@@ -215,7 +215,7 @@ const MAX_PATH = 4096;
  * `/attachments/`, so the last line is then cut at the first slash that such a path can start at.
  */
 function withoutUploadPaths(text: string): string {
-  const shortened = text.length === 64 * 1024 && text.endsWith("…");
+  const shortened = text.endsWith("…") && [...text].length === 64 * 1024;
   return text.replace(QUOTED_UPLOAD, "").split("\n").map((line, index, lines) => {
     const slash = UPLOAD_DIRECTORY.test(line) ? line.indexOf("/")
       : shortened && index === lines.length - 1 ? line.indexOf("/", line.length - MAX_PATH) : -1;
@@ -282,7 +282,7 @@ function projectHistoryTextMessage(value: unknown): Record<string, unknown> | nu
     if (typed !== text) text = typed.trim();
   } else if (row.role === "assistant") {
     text = plainTextParts(raw.parts).join("\n");
-    if (text.length > 64 * 1024) return null;
+    if ([...text].length > 64 * 1024) return null;
   } else return null;
   if (!text.trim()) return null;
   return { id: row.id, role: row.role, text, ...(row.timestamp ? { timestamp: row.timestamp } : {}) };

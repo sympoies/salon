@@ -335,7 +335,7 @@ test("an upload path never reaches the reader, whatever stands around it", async
 });
 
 // The daemon keeps 65,535 characters of a longer text and adds "…" (agent-session 1.47).
-const cutAfter = (end: string, start = "") => `${start}${"x".repeat(64 * 1024 - 2 - start.length - end.length)}\n${end}…`;
+const cutAfter = (end: string, start = "") => `${start}${"x".repeat(64 * 1024 - 2 - [...start].length - end.length)}\n${end}…`;
 const CUT_DIRECTORY = "/HIDDEN state/sessions/HIDDEN-id/attachments/";
 const CUT_PATHS = ["/", "/HIDDEN", "/HIDDEN state", "/HIDDEN state/sess", "/HIDDEN state/sessions/", "/HIDDEN state/sessions/HIDDEN-id",
   "/HIDDEN state/sessions/HIDDEN-id/attach", CUT_DIRECTORY.slice(0, -1), CUT_DIRECTORY, `${CUT_DIRECTORY}HIDDEN na`];
@@ -346,6 +346,8 @@ test("an upload path cut by the daemon's text limit does not show its directory"
   await f.list();
   const cases: [id: string, sent: string, shown: string][] = [
     ...CUT_PATHS.map((path, n): [string, string, string] => [`quoted-${n}`, cutAfter(`Read '${path}`), "Read '"]),
+    // The daemon counts an emoji as one character.
+    ["emoji", cutAfter("Read '/HIDDEN state/sess", "😀"), "Read '"],
     ["bare", cutAfter("Read /HIDDEN state/sess"), "Read"],
     ["image-source", cutAfter("Look [Image: source: /HIDDEN state/sess"), "Look"],
     // A cut text keeps what cannot belong to the cut path.
@@ -358,6 +360,15 @@ test("an upload path cut by the daemon's text limit does not show its directory"
   f.conversations.set("history-granted", cases.map(([id, sent]) => ({ id, role: "user", text: sent })));
   assert.deepEqual((await f.messages()).messages.map(row => [row.id, (row.text as string).split("\n").at(-1)]),
     cases.map(([id, , shown]) => [id, shown]));
+});
+
+test("a cut assistant reply with an emoji reaches the reader", async t => {
+  const f = await fixture(t);
+  f.allow();
+  await f.list();
+  const cut = cutAfter("Last line", "😀");
+  f.conversations.set("history-granted", [text("reply", "assistant", cut), { ...text("over", "assistant", `${cut}x`), text: "Short" }]);
+  assert.deepEqual((await f.messages()).messages.map(row => [row.id, row.text]), [["reply", cut]]);
 });
 
 test("the event stream does not show the directory of a cut upload path", async t => {

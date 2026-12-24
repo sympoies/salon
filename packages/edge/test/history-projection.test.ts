@@ -267,6 +267,14 @@ test("history projection bounds shell command fields by Unicode scalars", () => 
   ] }), { messages: [] });
 });
 
+test("history projection bounds message text by characters, so an emoji does not drop a cut message", () => {
+  // The daemon keeps 65,535 characters of a longer text and adds "…" (agent-session 1.47).
+  const cut = `😀${"x".repeat(64 * 1024 - 2)}…`;
+  const rows = (text: string) => ["user", "assistant"].map(role => ({ id: role, role, text }));
+  assert.deepEqual(projectHistoryMessagesDaemonData({ messages: rows(cut) }), { messages: rows(cut) });
+  assert.deepEqual(projectHistoryMessagesDaemonData({ messages: rows(`${cut}x`) }), { messages: [] });
+});
+
 test("history projection keeps the allow-listed summary presentation on assistant text parts", () => {
   // Reasoning arrives as text parts with presentation "summary"; other presentation
   // values and non-text parts stay dropped. Text parts ride assistant rows only.
