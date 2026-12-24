@@ -31,14 +31,14 @@ test("AgentBadge renders provider icons with accessible labels", async () => {
   assert.match(codex, /class="agent-badge codex"/);
   assert.match(codex, /role="img"/);
   assert.match(codex, /aria-label="Codex"/);
-  assert.match(codex, /title="Codex"/);
+  assert.match(codex, /data-tooltip="Codex"/);
   assert.match(codex, /class="agent-badge-icon openai-mark"/);
   assert.doesNotMatch(codex, /agent-badge-fallback/);
 
   const claude = renderAgentBadge(AgentBadge, "claude");
   assert.match(claude, /class="agent-badge claude"/);
   assert.match(claude, /aria-label="Claude"/);
-  assert.match(claude, /title="Claude"/);
+  assert.match(claude, /data-tooltip="Claude"/);
   assert.match(claude, /class="agent-badge-icon claude-mark"/);
   assert.doesNotMatch(claude, /agent-badge-fallback/);
 
@@ -50,13 +50,13 @@ test("AgentBadge renders fallback labels for non-icon providers", async () => {
   const unknown = renderAgentBadge(AgentBadge, "other provider!");
   assert.match(unknown, /class="agent-badge unknown"/);
   assert.match(unknown, /aria-label="Unknown agent"/);
-  assert.match(unknown, /title="Unknown agent"/);
+  assert.match(unknown, /data-tooltip="Unknown agent"/);
   assert.match(unknown, /class="agent-badge-fallback" aria-hidden="true">O<\/span>/);
 
   const blank = renderAgentBadge(AgentBadge, "");
   assert.match(blank, /class="agent-badge unknown"/);
   assert.match(blank, /aria-label="Unknown agent"/);
-  assert.match(blank, /title="Unknown agent"/);
+  assert.match(blank, /data-tooltip="Unknown agent"/);
   assert.match(blank, /class="agent-badge-fallback" aria-hidden="true">\?<\/span>/);
 });
 

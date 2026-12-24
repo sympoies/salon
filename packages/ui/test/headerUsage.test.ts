@@ -514,7 +514,7 @@ test("HeaderUsage renders 5h/weekly as gray clock/calendar glyphs", () => {
   assert.match(componentSource, /w\.key === "5h" \? \(\s*<ClockIcon \/>/);
   assert.match(componentSource, /w\.key === "weekly" \? \(\s*<CalendarIcon \/>/);
   // Full name stays in the tooltip; short text remains the fallback for other keys.
-  assert.match(componentSource, /title=\{windowTitle\(w\)\}/);
+  assert.match(componentSource, /tooltip=\{ownTooltips \? windowTitle\(w\) : null\}/);
   assert.match(componentSource, /shortWindowLabel\(w\)/);
   assert.match(css, /\.hu-win-label \{\s*color: var\(--muted\);/);
   assert.match(css, /\.hu-win-label \.win-icon \{/);
@@ -1377,6 +1377,9 @@ test("the 5-hour setting is on by default and survives a reload, a reorder and h
     await render(1);
     assert.equal(setting().checked, true, "a preference saved without the setting loads as on");
     assert.deepEqual(keys(".header-usage"), ["5h", "weekly", "5h", "weekly"]);
+    const chipTips = (scope: string) => [...container.querySelectorAll<HTMLElement>(`${scope} .hu-win-label`)].map(el => el.dataset.tooltip);
+    assert.deepEqual(chipTips(".header-usage"), ["5h window", "Weekly window", "5h window", "Weekly window"]);
+    assert.deepEqual(chipTips(".session-quota"), [undefined, undefined], "the quota's own title already covers its windows");
     await click(setting());
     const assertOff = (stripKeys: string[], when: string) => {
       assert.equal(setting().checked, false, `the setting stays off ${when}`);

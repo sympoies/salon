@@ -53,6 +53,7 @@ import { backgroundReconnectOffsetMs, type TerminalTransportController } from ".
 import { useTerminalClipboard } from "./useTerminalClipboard.ts";
 import { SpeechComposer } from "./SpeechComposer.tsx";
 import { AUTH_QUARANTINED_CODE, AUTH_QUARANTINE_TERMINAL_TEXT } from "./authQuarantine.ts";
+import { Tooltipped } from "./Tooltipped.tsx";
 
 export type { TerminalConnectionStatus };
 type UploadStatus = TerminalUploadStatus;
@@ -742,9 +743,9 @@ export function TerminalPane({
             Copy as one line
           </button>
           {visibleTouchMenu.linkUrl ? (
-            <button className="control-menu" type="button" title={`Copy ${visibleTouchMenu.linkUrl}`} onClick={handleTouchMenuCopyLink}>
+            <Tooltipped as="button" className="control-menu" type="button" tooltip={`Copy ${visibleTouchMenu.linkUrl}`} onClick={handleTouchMenuCopyLink}>
               Copy link
-            </button>
+            </Tooltipped>
           ) : null}
           {visibleTouchMenu.links.length > 0 ? (
             <button className="control-menu"
@@ -792,9 +793,9 @@ export function TerminalPane({
                     output chooses both the target and the label beside it, and
                     can register targets it never painted. Confirm through the
                     same helper every other coarse-pointer path uses. */}
-                <button className="control-menu"
+                <Tooltipped as="button" className="control-menu"
                   type="button"
-                  title={entry.url}
+                  tooltip={entry.url} describe={false}
                   onClick={async () => {
                     setTerminalLinkPicker(null);
                     if (await confirmLinkOpen(entry.url)) {
@@ -804,7 +805,7 @@ export function TerminalPane({
                 >
                   {entry.label ? <span className="terminal-link-picker-label">{entry.label}</span> : null}
                   <span className="terminal-link-picker-url">{entry.url}</span>
-                </button>
+                </Tooltipped>
               </li>
             ))}
           </ul>

@@ -61,26 +61,9 @@ test("native form controls use the shared theme or an explicitly styled trigger"
 // These audited titles get their equivalent from a composed label or a nearby
 // detail surface. An exact entry keeps another title in the same file checked.
 const composedTitleHints = [
-  'ConversationComposer.tsx button {sending ? "Sending…" : "Send reply"}', // Button state.
-  'DebugPanel.tsx button "Filter to this session"', // Named session-filter action.
-  'HeaderUsage.tsx span {windowTitle(w)}', // Usage page.
-  'HeaderUsage.tsx span {`${w.label} resets in ${formatResetCountdown(w.resets_at, now)}`}',
-  'HistoryPanel.tsx span {session.cwd}', // The selected session shows the full path.
-  'HistoryPanel.tsx span {session.cwd}',
-  'LayoutPicker.tsx IconButton "Auto layout — grid follows the session count"', // Auto option description.
-  'LayoutPicker.tsx IconButton "Choose layout"', // Name includes the current layout.
   'MessageMarkdown.tsx a {title}', // Optional author-supplied link metadata.
-  'MessageMarkdown.tsx button "Copy path"', // Name includes the attachment.
-  'OutgoingBubble.tsx div "Reply actions: right-click, long-press or press Enter"', // Visible reply action button.
   'SessionAccountBadge.tsx span {view.statusLabel}', // Account popover on the session.
   'SessionActivityPopover.tsx button {statusDescription}', // Name includes the status.
-  'SessionFiltersBar.tsx button {chip.label}', // Full names in the filter panel.
-  'SessionFiltersBar.tsx span {chip.label}', // Search bar chip; the full list is the remove button's name.
-  'SessionFiltersBar.tsx span {entry.label}',
-  'SessionTitleMenu.tsx span {savedDraftLabel}', // Visible draft text.
-  'StatusNotice.tsx span {notice.message}', // Clipped messages expose the full text through the disclosure.
-  'TerminalPane.tsx button {`Copy ${visibleTouchMenu.linkUrl}`}', // URL in the Links picker.
-  'TerminalPane.tsx button {entry.url}',
 ];
 
 test("native title hints have a visible or accessible equivalent", () => {

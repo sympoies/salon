@@ -31,19 +31,19 @@ export function LayoutPicker({ auto, mode, displayedMode, onToggleAuto, onSelect
   const select = (value: LayoutMode) => { onSelect(value); close(); triggerRef.current?.focus(); };
   return <div className="layout-picker" role="group" aria-label="Terminal layout">
     <IconButton preset="standard" type="button" className={`layout-seg-btn is-auto ${auto ? "is-active" : ""}`}
-      aria-pressed={auto} aria-label="Auto layout" aria-description="Grid follows the session count" title="Auto layout — grid follows the session count" onClick={onToggleAuto}>
+      aria-pressed={auto} aria-label="Auto layout" aria-description="Grid follows the session count" tooltip="Auto layout — grid follows the session count" onClick={onToggleAuto}>
       <AutoLayoutIcon />
     </IconButton>
     <div className="layout-seg layout-picker-inline">
       {LAYOUT_MODES.map(value => <IconButton preset="standard" key={value} type="button"
         className={`layout-seg-btn ${!auto && mode === value ? "is-active" : ""} ${auto ? "is-dimmed" : ""} ${auto && displayedMode === value ? "is-auto-current" : ""}`}
-        aria-pressed={!auto && mode === value} aria-label={label(value)} title={label(value)} onClick={() => onSelect(value)}>
+        aria-pressed={!auto && mode === value} aria-label={label(value)} tooltip={label(value)} onClick={() => onSelect(value)}>
         <LayoutModeIcon mode={value} />
       </IconButton>)}
     </div>
     {/* The shared header button style, like More and New (#981). */}
     <IconButton ref={triggerRef} preset="standard" type="button" className="btn layout-picker-trigger"
-      aria-label={`Choose layout, currently ${auto ? "Auto, " : ""}${label(auto ? displayedMode : mode)}`} title="Choose layout"
+      aria-label={`Choose layout, currently ${auto ? "Auto, " : ""}${label(auto ? displayedMode : mode)}`} tooltip="Choose layout"
       aria-haspopup="menu" aria-expanded={open} aria-controls={id} onClick={() => setOpen(value => !value)}>
       <LayoutModeIcon mode={auto ? displayedMode : mode} /><SelectChevronIcon />
     </IconButton>

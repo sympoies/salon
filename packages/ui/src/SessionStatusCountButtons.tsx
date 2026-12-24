@@ -4,6 +4,7 @@ import { HeaderCountsNotice } from "./HeaderCountsNotice.tsx";
 import type { OfflineCountMachine } from "./headerCountAvailability.ts";
 import { sessionFacetCount, type SessionRoleResolver, type FilterRecord, type SessionFilters } from "./sessionFilters.ts";
 import { SESSION_STATUS_GROUPS, SESSION_STATUS_LABELS, type SessionStatusGroup } from "./sessionStatusGroups.ts";
+import { Tooltipped } from "./Tooltipped.tsx";
 
 export type SessionStatusCountValues = Readonly<Record<SessionStatusGroup, number | "–">>;
 
@@ -37,13 +38,13 @@ export function SessionStatusCountButtons({ counts, activeGroup, offlineCountMac
       // its filter is on, so the usual header keeps its four counts (#873).
       if (group === "unknown" && !(typeof count === "number" && count > 0) && activeGroup !== group) return null;
       const iconState = group === "attention" ? "blocked" : group === "stopped" ? "stopped" : group;
-      return <button key={group} type="button" className={`control-counter session-status-count card-state-${iconState} ${group === "stopped" ? "is-stopped" : ""}`}
-        data-status-group={group} title={accessibleName}
+      return <Tooltipped as="button" key={group} type="button" className={`control-counter session-status-count card-state-${iconState} ${group === "stopped" ? "is-stopped" : ""}`}
+        data-status-group={group} tooltip={accessibleName}
         aria-label={accessibleName}
         aria-pressed={activeGroup === group} onClick={() => onToggle(group)}>
         <CardStatusIcon state={iconState} dot /><span aria-hidden="true">{count}</span>
         <span className="sr-only">{accessibleName}</span>
-      </button>;
+      </Tooltipped>;
     })}<HeaderCountsNotice machines={offlineCountMachines} gaps={gaps} />
   </div>;
 }

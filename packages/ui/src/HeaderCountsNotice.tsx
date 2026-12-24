@@ -23,7 +23,7 @@ export function HeaderCountsNotice({ machines, gaps }: {
       key.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`), typeof value === "number" ? `${value}px` : String(value));
   }} onKeyDown={event => { if (event.key === "Escape") { event.currentTarget.open = false; triggerRef.current?.focus(); } }}>
     <IconButton ref={triggerRef} as="summary" preset="standard" aria-label="Partial session counts"
-      aria-description={hint} title={hint}>!</IconButton>
+      aria-description={hint} tooltip={hint}>!</IconButton>
     <div ref={panelRef} className="header-counts-detail" role="status">
       <strong>Partial counts</strong>
       {gaps.length > 0 && <>

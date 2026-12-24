@@ -943,7 +943,7 @@ test("TerminalPane offers Copy link when the toolbar opens on a detected URL", (
   assert.match(source, /setTerminalTouchMenu\(null\);\s*(?:\/\/[^\n]*\n\s*)*setTerminalLinkPicker\(null\);/);
   assert.match(source, /target\.closest\("\.terminal-link-picker"\)/);
   assert.match(source, /\{visibleTouchMenu\.linkUrl \? \(/);
-  assert.match(source, />\s*Copy link\s*<\/button>/);
+  assert.match(source, />\s*Copy link\s*<\/Tooltipped>/);
   assert.match(useTerminalClipboardSource, /const handleTouchMenuCopyLink = \(\) => \{/);
   assert.match(useTerminalClipboardSource, /const url = visibleTouchMenu\?\.linkUrl;/);
   assert.match(useTerminalClipboardSource, /statusController\.succeed\(attempt, "Copied link"\)/);

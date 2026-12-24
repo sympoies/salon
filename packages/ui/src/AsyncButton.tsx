@@ -68,7 +68,7 @@ export function AsyncButton({
     <button
       {...rest}
       {...triggerProps}
-      onPointerEnter={composeHandlers(rest.onPointerEnter, triggerProps.onPointerEnter)}
+      onPointerOver={composeHandlers(rest.onPointerOver, triggerProps.onPointerOver)}
       onPointerLeave={composeHandlers(rest.onPointerLeave, triggerProps.onPointerLeave)}
       onPointerDown={composeHandlers(rest.onPointerDown, triggerProps.onPointerDown)}
       onFocus={composeHandlers(rest.onFocus, triggerProps.onFocus)}

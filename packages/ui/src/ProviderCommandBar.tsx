@@ -1,5 +1,6 @@
 import { preventKeyBarMouseFocus } from "./terminalViewport.ts";
 import type { ProviderCommand } from "./providerCommands.ts";
+import { Tooltipped } from "./Tooltipped.tsx";
 
 /** The row of provider commands, shared by the terminal and conversation views. */
 export function ProviderCommandBar({ commands, onCommand, blockedReason }: {
@@ -14,12 +15,12 @@ export function ProviderCommandBar({ commands, onCommand, blockedReason }: {
       {commands.map((command) => {
         const reason = blockedReason?.(command) ?? null;
         return (
-          <button key={command.id} type="button" className="control-key key command-key"
+          <Tooltipped as="button" key={command.id} type="button" className="control-key key command-key"
             aria-label={command.kind === "sequence" ? command.ariaLabel : undefined}
-            disabled={reason !== null} title={reason ?? undefined} aria-description={reason ?? undefined}
+            disabled={reason !== null} tooltip={reason} describe={false} aria-description={reason ?? undefined}
             onMouseDown={preventKeyBarMouseFocus} onClick={() => onCommand(command)}>
             {command.label}
-          </button>
+          </Tooltipped>
         );
       })}
     </nav>

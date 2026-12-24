@@ -124,7 +124,7 @@ export function PageIndexElement({ id, entry, machineColors, activity }: {
       activityDeliveryState={activity?.activityDeliveryByMachine.get(entry.session.machine) ?? "polling"} />;
     case "agent": return <AgentBadge agent={entry.agent} decorative />;
     case "role": return <SessionBadges item={entry.session} surface="page-index" />;
-    case "repo": return <RepoBadge label={entry.repo} machine={entry.session.machine} machineColors={machineColors} singleLine />;
+    case "repo": return <RepoBadge label={entry.repo} machine={entry.session.machine} machineColors={machineColors} singleLine ownTooltip={false} />;
     case "title": return <span className="session-page-index-title">{entry.label}</span>;
   }
 }

@@ -59,7 +59,7 @@ test("saved drafts show, read and restore with confirmation without sending", as
       let initialCalls, layout;
       const mountedObserver=new MutationObserver(()=>{
         const saved=button("Saved drafts");
-        if(saved){mountedObserver.disconnect();initialCalls=[...window.calls];const row=document.querySelector('.conversation-composer-row').getBoundingClientRect();const rect=saved.getBoundingClientRect();const marker=document.querySelector('.saved-draft-marker');const mr=marker.getBoundingClientRect();const slot=marker.closest('.slot-title-menu').getBoundingClientRect();layout={gap:row.top-rect.bottom,markerRight:mr.right,slotRight:slot.right,markerTitle:marker.title,markerText:marker.textContent,clipped:marker.scrollWidth>marker.clientWidth,ellipsis:getComputedStyle(marker).textOverflow};saved.click();}
+        if(saved){mountedObserver.disconnect();initialCalls=[...window.calls];const row=document.querySelector('.conversation-composer-row').getBoundingClientRect();const rect=saved.getBoundingClientRect();const marker=document.querySelector('.saved-draft-marker');const mr=marker.getBoundingClientRect();const slot=marker.closest('.slot-title-menu').getBoundingClientRect();layout={gap:row.top-rect.bottom,markerRight:mr.right,slotRight:slot.right,markerTitle:marker.dataset.tooltip,markerText:marker.textContent,clipped:marker.scrollWidth>marker.clientWidth,ellipsis:getComputedStyle(marker).textOverflow};saved.click();}
       });
       mountedObserver.observe(document.querySelector("#root"),{childList:true,subtree:true});
       await wait("mount saved-draft controls",()=>initialCalls&&document.querySelector(".saved-draft-marker"));

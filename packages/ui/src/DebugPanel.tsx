@@ -36,6 +36,7 @@ import {
   stopPerformanceCapture,
   type PerformanceScenario,
 } from "./performanceSummary.ts";
+import { Tooltipped } from "./Tooltipped.tsx";
 
 export interface DebugPanelProps {
   readonly onExit: () => void;
@@ -341,13 +342,13 @@ export function DebugPanel({ onExit }: DebugPanelProps) {
                   {event.request_id ? <span>{event.request_id}</span> : null}
                   {event.machine ? <span>{event.machine}</span> : null}
                   {sessionKey ? (
-                    <button
+                    <Tooltipped as="button"
                       className="control-reference debug-session-link"
                       onClick={() => setFilter({ ...filter, session: sessionKey })}
-                      title="Filter to this session"
+                      tooltip="Filter to this session"
                     >
                       {event.session_id}
-                    </button>
+                    </Tooltipped>
                   ) : null}
                   {detail ? <span className="debug-detail">{detail}</span> : null}
                   {event.error ? <span className="debug-error">{event.error}</span> : null}

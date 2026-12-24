@@ -5,6 +5,7 @@ import Markdown, { type MarkdownToJSX } from "markdown-to-jsx/react";
 import { historyFilePaths, linkUploadedFiles, separateFileUploads, type UploadedFile } from "./attachmentPaths.ts";
 import { writeTerminalClipboardText } from "./terminalClipboard.ts";
 import { openExternalTerminalUrl, validateTerminalUrl } from "./terminalLinks.ts";
+import { Tooltipped } from "./Tooltipped.tsx";
 
 /**
  * Only http(s) targets become links, and they open through the same gate as
@@ -60,14 +61,14 @@ export function AttachmentChip({ file }: { readonly file: UploadedFile }) {
   const copy = () => {
     void writeTerminalClipboardText(file.path).then(() => setCopied(true), () => {});
   };
-  return <button type="button" className="attachment-chip" title="Copy path" aria-label={`Copy path ${file.label}`} onClick={copy}>{copied ? "Copied" : file.label}</button>;
+  return <Tooltipped as="button" type="button" className="attachment-chip" tooltip="Copy path" aria-label={`Copy path ${file.label}`} onClick={copy}>{copied ? "Copied" : file.label}</Tooltipped>;
 }
 
 // Unsupported sources remain explicit and never fetch an external image.
 function MessageImage({src}: {readonly src?: string}) {
   const url = src ? validateTerminalUrl(src) : null;
   return <span className="conversation-external-image"><span>Image unavailable</span>{url ? <>
-    <span>{new URL(url).origin}</span><span className="conversation-image-source" title={url} aria-label={url}>{url}</span>
+    <span>{new URL(url).origin}</span><Tooltipped as="span" className="conversation-image-source" tooltip={url} aria-label={url}>{url}</Tooltipped>
     <MessageLink href={url}>Open in browser</MessageLink></> : null}</span>;
 }
 function HiddenMessageImage() { return null; }

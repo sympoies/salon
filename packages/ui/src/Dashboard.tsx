@@ -3057,7 +3057,7 @@ export function Dashboard({
             />
             <IconButton preset="standard" type="button" className="btn dashboard-new-session"
               aria-label="New session"
-              title="New session"
+              tooltip="New session"
               onClick={() => setShowCreate(true)}
               disabled={creating
                 || unknownCreateOutcomePending

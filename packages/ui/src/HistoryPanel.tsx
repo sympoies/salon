@@ -23,6 +23,7 @@ import { useAndroidBackEntry } from "./useAndroidBackEntry.ts";
 import { compactPromptPreview } from "./voicePrompt.ts";
 import { createAsyncPoller, type AsyncPollTick } from "./useAsyncPoll.ts";
 import { AppSelect } from "./AppSelect.tsx";
+import { Tooltipped } from "./Tooltipped.tsx";
 
 const HISTORY_PAGE_SIZE = 50;
 const HISTORY_CATALOG_REFRESH_MS = 30_000;
@@ -79,15 +80,15 @@ function SessionContext({ session, marker }: { readonly session: HistorySession;
           <AgentBadge agent={session.provider} decorative />
           {agentProviderLabel(session.provider)}
         </span>
-        <span className="history-context-badge history-project-badge" title={session.cwd}>
+        <Tooltipped as="span" className="history-context-badge history-project-badge" tooltip={session.cwd}>
           {projectLabel(session)}
-        </span>
+        </Tooltipped>
         <SessionBadges item={marker} surface="history" />
         {session.archived_at ? (
           <span className="history-context-badge history-archive-badge">Archived</span>
         ) : null}
       </span>
-      <span className="history-project-path" title={session.cwd}>{session.cwd}</span>
+      <Tooltipped as="span" className="history-project-path" tooltip={session.cwd}>{session.cwd}</Tooltipped>
     </span>
   );
 }

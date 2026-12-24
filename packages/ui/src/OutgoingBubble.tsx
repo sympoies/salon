@@ -7,6 +7,7 @@ import { AttachmentChip, MessageMarkdown } from "./MessageMarkdown.tsx";
 import { linkUploadedFiles, outgoingReplyCopyText, separateFileUploads, type OutgoingAttachment } from "./attachmentPaths.ts";
 import { useDismissOnOutside } from "./useDismissOnOutside.ts";
 import { useMenuFocus } from "./useMenuFocus.ts";
+import { composeHandlers, useTooltip } from "./useTooltip.tsx";
 
 /** How long a touch must hold a reply before its menu opens (#110). */
 const LONG_PRESS_MS = 500;
@@ -40,6 +41,7 @@ export function OutgoingBubble({ text, onDismiss, uploadSessionId, attachments =
   const bubble = useRef<HTMLDivElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const press = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number } | undefined>(undefined);
+  const tip = useTooltip("Reply actions: right-click, long-press or press Enter", { describe: true });
   const canDismiss = Boolean(onDismiss);
   const [at, setAt] = useState<{ readonly x: number; readonly y: number }>();
   const [feedback, setFeedback] = useState<{ readonly outcome: keyof typeof copyFeedback }>();
@@ -100,23 +102,24 @@ export function OutgoingBubble({ text, onDismiss, uploadSessionId, attachments =
   };
   return <>
     <div ref={bubble} className="history-bubble history-outgoing-bubble" tabIndex={0} aria-haspopup="menu" aria-expanded={Boolean(at)}
-      title="Reply actions: right-click, long-press or press Enter"
+      {...tip.triggerProps}
       onContextMenu={(event: MouseEvent) => { event.preventDefault(); cancelPress(); setAt({ x: event.clientX, y: event.clientY }); }}
       onKeyDown={openFromKey}
-      onPointerDown={(event: PointerEvent) => {
+      onPointerDown={composeHandlers(tip.triggerProps.onPointerDown, (event: PointerEvent<HTMLElement>) => {
         if (event.pointerType === "mouse") return;
         const { clientX: x, clientY: y } = event;
         cancelPress();
         const timer = setTimeout(() => { press.current = undefined; setAt({ x, y }); }, LONG_PRESS_MS);
         press.current = { timer, x, y };
-      }}
+      })}
       onPointerMove={event => {
         const start = press.current;
         if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > LONG_PRESS_MOVEMENT_PX) cancelPress();
       }}
-      onPointerUp={cancelPress} onPointerCancel={cancelPress} onPointerLeave={cancelPress}>
+      onPointerUp={cancelPress} onPointerCancel={cancelPress} onPointerLeave={composeHandlers(cancelPress, tip.triggerProps.onPointerLeave)}>
       {content}
     </div>
+    {tip.tooltip}
     {feedback ? <p role={feedback.outcome === "copied" ? "status" : "alert"}
       className={feedback.outcome === "copied" ? "history-outgoing-copy-status" : "history-outgoing-note"}>
       {copyFeedback[feedback.outcome]}

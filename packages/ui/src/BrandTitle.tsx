@@ -24,7 +24,7 @@ export function BrandTitle({
       type="button"
       aria-busy={markBusy ? "true" : undefined}
       aria-label={markTitle ?? "Check and repair sessions"}
-      title={markTitle ?? "Check and repair sessions"}
+      tooltip={markTitle ?? "Check and repair sessions"}
       disabled={markDisabled || markBusy}
       onClick={onMarkClick}
     >

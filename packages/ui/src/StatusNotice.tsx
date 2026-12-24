@@ -3,6 +3,7 @@ import { usePreviewPinnedPopover } from "./SessionActivityPopover.tsx";
 import { CloseIcon, SelectChevronIcon } from "./icons.tsx";
 import { IconButton } from "./IconButton.tsx";
 import type { StatusNotice as StatusNoticeState } from "./statusNoticeModel.ts";
+import { Tooltipped } from "./Tooltipped.tsx";
 
 export function StatusNotice({ notice, onDismiss, surface = "dashboard", inline = false }: {
   readonly notice: StatusNoticeState;
@@ -56,7 +57,7 @@ export function StatusNotice({ notice, onDismiss, surface = "dashboard", inline 
       <span className={`connection-notice is-${notice.kind}${notice.tone ? ` is-tone-${notice.tone}` : ""}`} role={polite ? "status" : "alert"} aria-live={polite ? "polite" : "assertive"} aria-atomic="true">
         <span className="connection-notice-icon" aria-hidden="true">{ok ? "✓" : notice.kind === "transient" ? "·" : "!"}</span>
         {expandable ? (
-          <span ref={messageRef} className="connection-notice-message" title={notice.message}>
+          <Tooltipped as="span" ref={messageRef} className="connection-notice-message" tooltip={open ? null : notice.message}>
             {clipped ? <button className="connection-notice-trigger" type="button" {...detailControl}>
               <span className="connection-notice-message-full" aria-hidden="true">{notice.message}</span>
               <span className="connection-notice-message-compact" aria-hidden="true">{compactLabel}</span>
@@ -65,7 +66,7 @@ export function StatusNotice({ notice, onDismiss, surface = "dashboard", inline 
               <span className="connection-notice-message-full">{notice.message}</span>
               <span className="connection-notice-message-compact" aria-hidden="true">{compactLabel}</span>
             </>}
-          </span>
+          </Tooltipped>
         ) : <span className="connection-notice-message">{notice.message}</span>}
         {unreachable ? <><span className="connection-notice-retrying">Reconnecting</span><span className="connection-notice-spinner" aria-hidden="true" /></> : null}
         <IconButton preset="compact" className="connection-notice-dismiss" type="button" aria-label="Dismiss status notice" onClick={onDismiss}><CloseIcon /></IconButton>

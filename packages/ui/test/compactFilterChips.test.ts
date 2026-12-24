@@ -52,7 +52,7 @@ for (const compactHeader of [false, true]) test(`session filter chips are compac
       assert.ok(chip);
       assert.equal(labelOf(chip), compact);
       assert.equal(remove.getAttribute("aria-label"), `Remove ${full}`);
-      assert.equal(chip.getAttribute("title"), full, "the tooltip carries the full list");
+      assert.equal(chip.getAttribute("data-tooltip"), full, "the tooltip carries the full list");
     } finally { await mounted.close(); }
   }
 });
