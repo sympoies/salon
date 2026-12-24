@@ -532,6 +532,16 @@ test("ProviderCard shows the reported plan, and an unavailable plan badge when n
   assert.match(missing, /<span class="badge usage-plan-unknown">Plan unavailable<\/span>/);
 });
 
+// #1355: agy-cli reports no plan, so a missing Antigravity plan is not a failed lookup.
+test("ProviderCard omits the unavailable plan badge only for Antigravity", async () => {
+  const missing = await cardHtml({ provider: "agy", label: "Agy", plan: null, windows: [win()] });
+  assert.doesNotMatch(missing, /Plan unavailable/);
+  const reported = await cardHtml({ provider: "agy", label: "Agy", plan: "pro", windows: [win()] });
+  assert.match(reported, /<span class="badge">pro<\/span>/);
+  const claude = await cardHtml({ provider: "claude", label: "Claude", plan: null, windows: [win()] });
+  assert.match(claude, /<span class="badge usage-plan-unknown">Plan unavailable<\/span>/);
+});
+
 test("ProviderCard discloses the identity only after opening the account alias", async () => {
   const ProviderCard = await loadProviderCard();
   const mounted = installDom();

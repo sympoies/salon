@@ -700,8 +700,10 @@ export function ProviderCard({
         </div>
         <div className="usage-provider-badges">
           {isDefault ? <span className="badge usage-default-badge">Default</span> : null}
+          {/* agy-cli reports no plan, so a missing one is not a failed lookup. */}
           {p.plan ? <span className="badge">{p.plan}</span>
-            : <span className="badge usage-plan-unknown">Plan unavailable</span>}
+            : p.provider === "agy" ? null
+              : <span className="badge usage-plan-unknown">Plan unavailable</span>}
         </div>
       </div>
       {hostAlert ? (
