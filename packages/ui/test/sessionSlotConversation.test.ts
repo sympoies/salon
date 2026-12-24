@@ -294,6 +294,17 @@ test("a stopped session without a terminal view offers Recover, or says why it c
     /Recovery unavailable: the launch profile is no longer ready\./);
 });
 
+for (const [stop, session, reason, actions] of [
+  ["a failed start", { resumable: true, startup: { schema_version: "agent-session.startup.v1", state: "failed", stage: "tmux", started_at: "2026-08-01T02:00:00Z",
+    failure_code: "terminal-runtime-create-failed", message: "The terminal runtime could not be created.", occurred_at: "2026-08-01T02:00:04Z", retry_safe: true } },
+  /The terminal runtime could not be created\./, ["Copy diagnostics"]],
+  ["a blocked resume", { resumable: false, resume_blocked_reason: "agent-profile-unavailable" }, /Recovery unavailable: the launch profile is no longer ready\./, []],
+] as const) test(`a read-only viewer sees the reason for ${stop} on a tile without a terminal view, and no resume action`, async () => {
+  const html = await renderConversation(noTerminal({ agent: "claude", status: "stopped", read_only: true, ...session }), {});
+  assert.match(html, reason);
+  assert.deepEqual([...html.matchAll(/>(Retry|Recover|Review recovery|Copy diagnostics)</g)].map(match => match[1]), actions);
+});
+
 test("a session without a terminal view hides the title menu button when no item is left", async () => {
   const trigger = /<summary[^>]*aria-label="Session menu for /;
   const noItems = await renderConversation(noTerminal({ read_only: true }), {}, { slotAssignmentEnabled: false });

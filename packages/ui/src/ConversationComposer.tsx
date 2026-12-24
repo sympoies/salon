@@ -272,8 +272,8 @@ function EditableConversationComposer({ session, machineReachable, replyDrafts, 
   const terminalView = hasTerminalView(session);
   const hint = restarted ? "This session restarted. Discard this draft before replying to the new session."
     : !machineReachable || session.status !== "running" ? terminalView ? "This session is unavailable. Return to the terminal to check it." : "This session is unavailable."
-    : !session.session_incarnation ? (agy ? "This session cannot confirm a safe reply target." : "This session cannot confirm a safe reply target. Use the terminal.")
-    : !isOutboxProvider(provider) ? "Replies are unavailable for this provider. Use the terminal."
+    : !session.session_incarnation ? (terminalView ? "This session cannot confirm a safe reply target. Use the terminal." : "This session cannot confirm a safe reply target.")
+    : !isOutboxProvider(provider) ? terminalView ? "Replies are unavailable for this provider. Use the terminal." : "Replies are unavailable for this provider."
     : !agy && (state?.phase === "working" || state?.phase === "starting") ? BUSY_REPLY_HINT
     : "";
   // A stopped session the Dashboard can resume offers Recover here instead of

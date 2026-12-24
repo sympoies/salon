@@ -913,8 +913,9 @@ export function SessionSlot({
     </p>
   ) : null;
   // A conversation offers Recover itself; what else a stopped session reports has
-  // no terminal area to show it without a terminal view.
-  const conversationState = s && !hasTerminalView(s) && !readOnly && s.status !== "running"
+  // no terminal area to show it without a terminal view. A read-only viewer sees the
+  // reason too; stateDetails leaves out the actions that only the owner may take.
+  const conversationState = s && !hasTerminalView(s) && s.status !== "running"
     && (startupFailure || (!resumeAvailable && s.resume_blocked_reason))
     ? <div className="slot-conversation-state">{stateDetails}</div> : null;
   return (

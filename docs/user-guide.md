@@ -102,7 +102,8 @@ Session cards show a preview line:
 - Their session menu has no **Terminal** or **Conversation** item, and the provider icon is not a
   switch.
 - If the machine offers no conversation history, Salon says so. You can still send messages.
-- If the session failed to start, the reason and the available actions show above the conversation.
+- If the session failed to start or cannot be resumed, the reason shows above the conversation.
+  The owner also sees the available recovery actions. A read-only viewer does not.
 
 ## Quote a reply
 

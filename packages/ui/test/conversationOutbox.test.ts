@@ -543,6 +543,19 @@ test("Possibly stuck names no terminal for a session without a terminal view",as
   }finally{await h.close();clock.restore();}
 });
 
+for(const [name,overrides] of [["without a safe reply target",{session_incarnation:undefined}],["whose provider takes no replies",{agent:"other",provider_resume:undefined}]] as const){
+  test(`a session ${name} points to the terminal only when it has a terminal view`,async()=>{
+    const h=await mount();try{
+      const status=()=>h.container.querySelector(".conversation-composer")?.textContent??"";
+      await h.render("idle",1,overrides as unknown as Partial<Session>);
+      assert.match(status(),/(safe reply target|for this provider)\. Use the terminal\./);
+      await h.render("idle",1,{...overrides,terminal_input:"read_only"} as unknown as Partial<Session>);
+      assert.match(status(),/safe reply target\.|for this provider\./);
+      assert.doesNotMatch(status(),/terminal/i);
+    }finally{await h.close();}
+  });
+}
+
 for(const timestampKind of ["missing","older"] as const){
   test(`#921 review F1 a newly observed message with ${timestampKind} timestamp clears silence after hydration`,async()=>{
     const clock=graceClock();const h=await mount();try{
