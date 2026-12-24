@@ -32,6 +32,14 @@ export function MailboxEventRow({ event, body, time, resolveSenderTitle }: { rea
   const preview = useMemo(() => mailboxPreview(body), [body]);
   const label = `Mailbox ${title ? `${title}, ` : ""}${id}, ${sender.machine}, ${event.category}, ${state}${preview ? `, ${preview}` : ""}`;
   const hoverRef = useRef<HTMLSpanElement>(null);
+  // Open the preview above the row when it would cross the conversation pane's bottom edge and there is more room above.
+  const placeVertically = () => {
+    const hover = hoverRef.current, pane = hover?.closest(".history-messages")?.getBoundingClientRect();
+    if (!hover?.parentElement || !pane) return;
+    hover.classList.remove("is-above");
+    const row = hover.parentElement.getBoundingClientRect();
+    hover.classList.toggle("is-above", hover.getBoundingClientRect().bottom > pane.bottom && row.top - pane.top > pane.bottom - row.bottom);
+  };
   // Open the hover preview under the pointer: its left edge at the pointer, or its right edge when the row has no room
   // on the right; when the preview is wide enough that neither side fits, centered on the pointer and clamped inside the row.
   const placeHover = (pointer: PointerEvent<HTMLElement>) => {
@@ -40,10 +48,11 @@ export function MailboxEventRow({ event, body, time, resolveSenderTitle }: { rea
     const row = pointer.currentTarget.getBoundingClientRect(), x = pointer.clientX - row.left, width = hover.offsetWidth;
     const left = x + width <= row.width ? x : x - width >= 0 ? x - width : Math.min(Math.max(0, x - width / 2), row.width - width);
     pointer.currentTarget.style.setProperty("--hover-x", `${left}px`);
+    placeVertically();
   };
   return <div className="session-notice mailbox-event">
-    <details className="mailbox-event-disclosure" open={loadMailboxRowsExpanded()}>
-      <summary aria-label={label} onPointerEnter={placeHover} onPointerLeave={pointer => pointer.currentTarget.style.removeProperty("--hover-x")}>
+    <details className="mailbox-event-disclosure" open={loadMailboxRowsExpanded()} onToggle={placeVertically}>
+      <summary aria-label={label} onFocus={placeVertically} onPointerEnter={placeHover} onPointerLeave={pointer => pointer.currentTarget.style.removeProperty("--hover-x")}>
         <span className="session-notice-label">Mailbox</span>
         <span className="mailbox-event-from">{shown}</span>
         {preview ? <span className="mailbox-event-preview" aria-hidden="true">{preview}</span> : null}

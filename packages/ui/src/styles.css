@@ -595,7 +595,8 @@
 /* A themed preview replaces the native title tooltip. It floats below the
    collapsed row inside the row's width, never takes pointer input and never
    shifts layout; touch pointers and an expanded row never show it. A pointer
-   hover places it at --hover-x; keyboard focus keeps the row's left edge. */
+   hover places it at --hover-x; keyboard focus keeps the row's left edge.
+   A row near the pane's bottom opens it above instead. */
 .mailbox-event > .mailbox-event-disclosure > summary { position: relative; }
 
 .mailbox-event-hover {
@@ -623,6 +624,12 @@
   white-space: normal;
   overflow-wrap: anywhere;
   pointer-events: none;
+}
+
+.mailbox-event-hover.is-above {
+  top: auto;
+  bottom: 100%;
+  margin: 0 0 var(--space-xs);
 }
 
 .mailbox-event-hover-head { color: var(--conversation-meta); }
