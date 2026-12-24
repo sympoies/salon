@@ -1040,7 +1040,7 @@ export class OutboxStore {
       const lookupOnly = current.state === "unknown" || historical || Boolean(acknowledged) || storedAttempt?.obsolete === 1;
       // The agy bridge can still refuse before writing after the initial idle check.
       const bridgeBusy = idleWithoutBoundary && current.state === "sending" && receipt.code === "send-session-not-idle";
-      // A refused shell command runs again only after an explicit Retry.
+      // A refused shell command runs again only after an explicit Resend.
       if (!shell && receipt.outcome === "refused" && (bridgeBusy || receipt.code === "busy" || receipt.code === "stale-idle-ready-boundary")) {
         this.#write(attempt.target, { ...current, state: lookupOnly ? "refused" : "queued", request_id: lookupOnly ? current.request_id : null,
           receipt, error_code: receipt.code }, lookupOnly ? 0 : Date.now() + COMPACTION_RETRY_DELAY_MS);

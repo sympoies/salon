@@ -60,7 +60,7 @@ function refusalReason(item: SharedOutboxItem): string {
     case "agy-shell-spawn-failed":
       return "The shell could not start, so the command did not run.";
     case "prompt-attempts-saturated":
-      return "Too many replies are waiting in this session. Retry later.";
+      return "Too many replies are waiting in this session. Resend later.";
     case "prompt-attempt-abandoned":
       return "The wait was interrupted before this reply was sent.";
     case "keyed-prompt-unsupported":
@@ -81,7 +81,7 @@ function DeliveryCheck({ check }: { readonly check: () => Promise<string> }) {
     : replaced ? "This session restarted. Check the earlier conversation for your reply."
     : result === "prompt-receipt-not-found" ? "No receipt is available for this reply. Check again later."
     : result === "composer-not-empty" ? "Another draft is open. Check again after it clears."
-    : result === "structured-prompt-outcome-unknown" ? "Check again after the session has been idle for 30 seconds."
+    : result === "structured-prompt-outcome-unknown" ? "Salon could not confirm delivery. Look at the session before you send this again. You can use Check again."
     : result && !checking ? "Could not confirm delivery. Check again later." : null;
   return <>
     {!unsupported && !replaced ? <button type="button" className="btn ghost" disabled={checking} onClick={async () => {

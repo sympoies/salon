@@ -196,7 +196,8 @@ The command and its output appear as one **Shell command** block.
 ### Check an unknown reply
 
 Press **Check** to ask the session about the original attempt. Your text stays in the conversation.
-If the result is still **Unknown**, check again after the session has been idle for at least 30 seconds.
+If the result is still **Unknown**, look at the session before you send the text again.
+You can use **Check** again, but some replies stay **Unknown**. One example is a long draft that Claude wraps.
 If another draft is open, wait for it to clear.
 If no receipt is available, the reply stays **Unknown**. You can check again later.
 

@@ -80,7 +80,7 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
   t.mock.timers.enable({ apis: ["Date"], now: 1_900_000_000_000 });
   const directory = mkdtempSync(join(tmpdir(), "console-shared-delivery-"));
   const statePath = join(directory, "state.sqlite");
-  const state = { incarnation, settles: [] as string[], settleCode: "composer-not-empty", proof: "", sessionPresent: true, sessionsAvailable: true, duplicateSessions: false, provider: "codex", phase: "working", startup: undefined as "starting" | "ready" | undefined, revision: 1, mode: "refused", boundary: crypto.randomUUID(), posts: [] as Record<string, unknown>[], deleteCalls: 0,
+  const state = { incarnation, settles: [] as string[], settleCode: "composer-not-empty", proof: "", sessionPresent: true, sessionsAvailable: true, duplicateSessions: false, provider: "codex", phase: "working", startup: undefined as "starting" | "ready" | undefined, revision: 1, mode: "refused", boundary: crypto.randomUUID(), posts: [] as Record<string, unknown>[], shellPosts: [] as Record<string, unknown>[], deleteCalls: 0,
     lookups: [] as string[], receipts: new Map<string, unknown>(), submitted: 0, lookup: "normal", observation: undefined as string | undefined, lookupWait: undefined as Promise<void> | undefined, postWait: undefined as Promise<void> | undefined };
   const compactionKeys = new Set<string>();
   const daemon = createServer(async (req, res) => {
@@ -96,7 +96,8 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
         provider_resume: { provider: state.provider, session_id: "provider-a" },
         ...(state.startup ? { startup: { schema_version: "agent-session.startup.v1", state: state.startup,
           stage: "provider_client", started_at: new Date(Date.now() - 10_000).toISOString() } } : {}),
-        capabilities: ["agent-session.reply-delivery.idle-boundary.v1"], idle_ready_boundary: { token: state.boundary, generation: "1" },
+        capabilities: ["agent-session.reply-delivery.idle-boundary.v1", ...(state.provider === "agy" ? ["agy_shell_v1"] : [])],
+        idle_ready_boundary: { token: state.boundary, generation: "1" },
         turn_state: { schema_version: "agent-session.turn-state.v1", phase: state.phase, revision: state.revision,
           phase_changed_at: new Date(Date.now() - 10_000).toISOString(),
           ...(state.phase === "working" ? { current_turn: { started_at: new Date(Date.now() - 10_000).toISOString() } } : {}),
@@ -107,6 +108,8 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
       const id = settle[1]!;
       state.settles.push(id);
       const code = state.settleCode;
+      // agent-session v1.47.16 has no settle route: its router answers with an empty body.
+      if (code === "no-route") { res.writeHead(404); return void res.end(); }
       if (code === "not-found" || code === "prompt-receipt-not-found" || code === "session-incarnation-conflict") {
         res.writeHead(code === "session-incarnation-conflict" ? 409 : 404);
         return void res.end(JSON.stringify({ ok: false, error: { code } }));
@@ -117,12 +120,26 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
         state.receipts.set(id, receipt);
         return void res.end(JSON.stringify({ ok: true, data: { receipt, submitted: true, session_incarnation: incarnation } }));
       }
+      if (code === "command_dispatched") {
+        const receipt = { request_id: id, session_id: "session-a", session_incarnation: incarnation, outcome: code, code: null };
+        state.receipts.set(id, receipt);
+        return void res.end(JSON.stringify({ ok: true, data: { receipt, submitted: false, command_dispatched: true, session_incarnation: incarnation } }));
+      }
       const receipt = code === "prompt-not-delivered"
         ? { request_id: id, session_id: "session-a", session_incarnation: incarnation, outcome: "refused", code }
         : { ...state.receipts.get(id) as object, code };
       state.receipts.set(id, receipt);
       res.writeHead(409);
       return void res.end(JSON.stringify({ ok: false, error: { code, details: { receipt } } }));
+    }
+    if (req.method === "POST" && req.url === "/sessions/session-a/shell/v1") {
+      let text = ""; for await (const chunk of req) text += String(chunk);
+      const body = JSON.parse(text) as Record<string, unknown>; state.shellPosts.push(body);
+      const receipt = { request_id: body.request_id, session_id: "session-a", session_incarnation: body.expected_session_incarnation,
+        outcome: "unknown", code: "structured-prompt-outcome-unknown" };
+      state.receipts.set(String(body.request_id), receipt);
+      res.writeHead(500);
+      return void res.end(JSON.stringify({ ok: false, error: { code: receipt.code, details: { receipt } } }));
     }
     if (req.method === "POST" && req.url === "/sessions/session-a/prompt/v2") {
       let text = ""; for await (const chunk of req) text += String(chunk);
@@ -1207,10 +1224,10 @@ test("conversation delivery accepts transcript proof from Check without another 
   assert.equal(f.state.posts.length, 1);
 });
 
-test("conversation delivery 404 keeps unknown text with no resend", async t => {
+for (const missing of ["no-route", "not-found"]) test(`conversation delivery 404 (${missing}) keeps unknown text with no resend or repeated check`, async t => {
   const f = await fixture(t);
   f.state.mode = "unknown-receipt";
-  f.state.settleCode = "not-found";
+  f.state.settleCode = missing;
   await f.admit();
   await f.until(async () => (await f.list()).items[0]?.state === "unknown");
   const item = (await f.list()).items[0]!;
@@ -1220,6 +1237,12 @@ test("conversation delivery 404 keeps unknown text with no resend", async t => {
   assert.deepEqual((await f.list()).items[0], item);
   assert.equal((await f.request("/intent-a", "PATCH", { operation: "retry_refused", base_revision: item.revision,
     resend_of: item.request_id, expected_session_incarnation: incarnation })).status, 409);
+  // The edge keeps reading the original receipt, but only a user press reaches the settle route.
+  await f.restart();
+  const lookups = f.state.lookups.length;
+  await f.until(() => f.state.lookups.length > lookups);
+  assert.deepEqual(f.state.settles, [item.request_id]);
+  assert.equal((await f.list()).items[0]!.state, "unknown");
   assert.equal(f.state.posts.length, 1);
 });
 
@@ -1310,6 +1333,29 @@ test("an unknown slash command stays unknown after Check and cannot be resent", 
   assert.equal((await f.request("/intent-a", "PATCH", { operation: "retry_refused", base_revision: item.revision,
     resend_of: id, expected_session_incarnation: incarnation })).status, 409);
   assert.deepEqual(f.state.posts.map(post => post.request_id), [id]);
+});
+
+test("Check resolves an unknown agy shell reply only by its shell outcome and never runs it again", async t => {
+  const f = await fixture(t); f.state.provider = "agy"; f.state.phase = "idle";
+  await f.admit("intent-a", "! echo hello");
+  await f.until(async () => (await f.list()).items[0]?.state === "unknown");
+  const unknown = (await f.list()).items[0]!;
+  const id = unknown.request_id!;
+  assert.equal(unknown.delivery_state, "unknown");
+  for (const [code, status] of [["structured-prompt-outcome-unknown", 500], ["submitted", 502]] as const) {
+    f.state.settleCode = code;
+    assert.equal((await f.check(id)).status, status, code);
+    assert.deepEqual((await f.list()).items[0], unknown, `${code} settles nothing`);
+  }
+  assert.equal((await f.request("/intent-a", "PATCH", { operation: "retry_refused", base_revision: unknown.revision,
+    resend_of: id, expected_session_incarnation: incarnation })).status, 409);
+  f.state.settleCode = "command_dispatched";
+  assert.equal((await f.check(id)).status, 200);
+  const settled = (await f.list()).items[0]!;
+  assert.deepEqual([settled.state, settled.delivery_state, settled.text], ["command_dispatched", "delivered", "! echo hello"]);
+  assert.deepEqual(f.state.settles, [id, id, id]);
+  assert.deepEqual(f.state.shellPosts, [{ text: "! echo hello", expected_session_incarnation: incarnation, request_id: id }]);
+  assert.deepEqual(f.state.posts, []);
 });
 
 test("a keyed prompt rejection before dispatch allows only a linked keyed resend", async t => {

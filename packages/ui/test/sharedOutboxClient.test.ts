@@ -1526,7 +1526,7 @@ for (const [state, code, reason] of [
     const reply = h.container.querySelector(".history-outgoing-reply")!;
     assert.match(reply.textContent ?? "", /! echo hello/);
     assert.match(reply.textContent ?? "", reason);
-    assert.equal([...reply.querySelectorAll("button")].some(button => button.textContent === "Retry"), state === "refused");
+    assert.deepEqual([...reply.querySelectorAll("button")].map(button => button.textContent), state === "refused" ? ["Discard", "Resend"] : ["Check", "Discard"]);
     assert.deepEqual(h.client.state(h.target).submittedProofs ?? {}, {});
     assert.deepEqual(h.historyReads, [], "no older page can prove the reply");
     assert.ok(h.requests.every(method => method === "GET"), "delivery is not confirmed from the transcript");
@@ -1857,8 +1857,9 @@ for (const provider of ["claude", "codex", "agy"] as const) test(`${provider} ke
     assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Unknown");
     assert.ok(!button(h, "Resend"));
     await act(async () => button(h, "Check")!.click()); await h.settle();
-    assert.match(h.container.textContent!, /idle for 30 seconds/);
-    assert.ok(!button(h, "Resend"));
+    assert.match(h.container.textContent!, /Salon could not confirm delivery\. Look at the session before you send this again\. You can use Check again\./);
+    assert.doesNotMatch(h.container.textContent!, /30 seconds/, "an unknown outcome can stay unknown however long the session is idle");
+    assert.ok(button(h, "Check") && !button(h, "Resend"));
     h.checkCode("prompt-not-delivered");
     await act(async () => button(h, "Check")!.click()); await h.settle();
     assert.deepEqual(h.checks, Array(2).fill(`/api/sessions/fixture/shared-reply/prompt/v2/${id}/settle?expected_session_incarnation=inc-1`));

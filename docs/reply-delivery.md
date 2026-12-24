@@ -104,8 +104,9 @@ The [dispatcher](../packages/edge/src/sharedOutbox.ts) runs on the edge.
 - The command runs in `/bin/sh` with a cleared environment and `PATH=/usr/bin:/bin`.
 - The daemon stops it after 30 seconds. The working directory is not a sandbox.
 - `command_dispatched` means the command ran, whatever its exit code.
-- A refusal means it did not run. Only an explicit Retry makes a new attempt.
+- A refusal means it did not run. Only an explicit **Resend** makes a new attempt.
 - An unconfirmed command may have run. The edge only looks up the original receipt.
+  **Check** reads the result the daemon stored for it and never runs the command again.
 - The transcript shows a command before it runs, so a transcript row never confirms delivery.
 - The command and its output are separate transcript rows. The conversation joins them in one block
   when they are adjacent, or when no other command is waiting for output.
@@ -151,8 +152,13 @@ Incoming mail, elapsed time and a similar transcript entry cannot turn an unknow
 
 **Check** calls `POST /api/sessions/:machine/:id/prompt/v2/:requestId/settle` with
 `expected_session_incarnation` in the query. The edge checks the principal and write access.
-The daemon checks the original launch and claim. It may finish an owned paste but never pastes the text again.
+The daemon checks the original launch and claim and never pastes the text again.
+It presses Enter at most once, and only when the visible draft reads exactly as the prompt.
 Another draft leaves the receipt unknown. Proof of non-delivery requires at least 30 seconds of continuous idle.
+
+An unknown result can stay unknown. Examples are a draft that Claude drew over several rows and
+a slash command that ran without a turn. The conversation asks the user to look at the session before
+sending the text again. If a check times out, the daemon still finishes it and a later check reads the result.
 
 A 404 with `prompt-receipt-not-found` keeps **Check** available. Other 404 responses hide **Check**.
 Both keep the text and the unknown state. A user can check a migrated claim even after automatic lookup stops.
@@ -200,5 +206,5 @@ Shown by [SharedOutgoingReplies](../packages/ui/src/SharedOutgoingReplies.tsx):
 | Release hold | Releases an edit hold that pauses the queue. |
 | Continue queue | Releases the pause behind an unconfirmed attempt. |
 
-[prompt]: https://github.com/sympoies/nils-cli/blob/53b32b00532cd595cd67552cdab989fb4fca85b7/crates/agent-session/docs/specs/serve-prompt-v1.md
+[prompt]: https://github.com/sympoies/nils-cli/blob/afe628975aec397c39f9b8024763e384736a8d52/crates/agent-session/docs/specs/serve-prompt-v1.md
 [lifecycle]: outbox-lifecycle-recovery.md
