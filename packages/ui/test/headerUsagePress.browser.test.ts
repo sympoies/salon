@@ -70,8 +70,9 @@ test("pressing the in-flow quota bar preserves its hit target and opens anchored
     while (Date.now() < deadline) {
       try {
         [port, wsPath] = readFileSync(activePortFile, "utf8").trim().split("\n");
-        break;
-      } catch { await new Promise(resolve => setTimeout(resolve, 50)); }
+        if (port && wsPath) break;
+      } catch { /* Chrome has not created the file yet. */ }
+      await new Promise(resolve => setTimeout(resolve, 50));
     }
     assert.ok(port && wsPath, "Chrome exposes its local DevTools endpoint");
     const targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json() as Array<{ type: string; webSocketDebuggerUrl: string }>;
