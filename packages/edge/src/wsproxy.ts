@@ -186,9 +186,16 @@ export function proxyUpgrade(
       upstream.off("data", onData);
       const headEnd = sep + 4;
       const responseHead = buf.subarray(0, headEnd).toString("latin1");
+      if (!/^HTTP\/1\.1 101/i.test(responseHead)) {
+        // Refused: report the status and end the connection, so later requests
+        // on it do not reach this daemon.
+        const status = responseHead.slice(0, responseHead.indexOf("\r\n"));
+        clientSocket.end(`${status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`, teardown);
+        return;
+      }
       const rewritten = echoProto ? injectResponseSubprotocol(responseHead, echoProto) : responseHead;
       clientSocket.write(Buffer.from(rewritten, "latin1"));
-      if (/^HTTP\/1\.1 101/i.test(responseHead)) options.onEstablished?.(clientSocket);
+      options.onEstablished?.(clientSocket);
       const rest = buf.subarray(headEnd);
       if (rest.length > 0) {
         clientSocket.write(rest);
