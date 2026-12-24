@@ -139,7 +139,7 @@ test("two clients reconcile delivered replies across history windows, reconnect 
 });
 
 import { archiveResumeOutbox } from "../../packages/edge/test/support/archiveResumeOutbox.ts";
-test("#339 mounted archive/resume refusal keeps Discard and Retry through reload", async t => {
+test("#339 mounted archive/resume refusal keeps Discard and Resend through reload", async t => {
   const edge = await archiveResumeOutbox();
   t.after(() => edge.close());
   const session = makeSession({ machine: "fixture", id: "shared-reply", agent: "codex", session_incarnation: "inc-1",
@@ -173,7 +173,7 @@ test("#339 mounted archive/resume refusal keeps Discard and Retry through reload
     await act(async () => { await client.enqueue(session, "Earlier refused reply"); await client.sync(module.sharedOutboxTarget(session)); });
     await edge.until(async () => (await edge.list("inc-1")).items[0]?.state === "refused");
     await refresh();
-    assert.ok(actions().includes("Discard") && actions().includes("Retry"), "never-resumed refusal has both actions");
+    assert.ok(actions().includes("Discard") && actions().includes("Resend"), "never-resumed refusal has both actions");
     await edge.archiveAndResume();
     await act(async () => { await client.enqueue(replacement, "Current refused reply"); });
     await refresh(replacement);
@@ -182,21 +182,27 @@ test("#339 mounted archive/resume refusal keeps Discard and Retry through reload
     await edge.until(async () => (await edge.list("inc-1")).items[0]?.state === "cancelled");
     await act(async () => window.dispatchEvent(new window.Event("focus"))); await settle();
     await refresh(replacement);
-    assert.ok(actions().includes("Discard") && actions().includes("Retry"));
+    assert.ok(actions().includes("Discard") && actions().includes("Resend"));
     assert.match(container.textContent ?? "", /This session cannot receive queued replies/);
     assert.doesNotMatch(container.textContent ?? "", /Earlier refused reply/);
     assert.equal(edge.posts(), 2);
     await act(async () => root.unmount()); client.close(); await ssr.close(); await edge.restart();
     root = createRoot(container); ssr = createUiSsrHarness(); await load();
     await refresh(replacement);
-    assert.ok(actions().includes("Discard") && actions().includes("Retry"), "reload restores both actions");
+    assert.ok(actions().includes("Discard") && actions().includes("Resend"), "reload restores both actions");
     assert.doesNotMatch(container.textContent ?? "", /The reply changed on the server|Earlier refused reply/);
     const click = async (label: string) => {
       const button = [...container.querySelectorAll("button")].find(button => button.textContent === label);
       assert.ok(button); await act(async () => button.click()); await settle();
     };
-    await click("Retry");
-    await edge.until(async () => (await edge.list()).items[0]?.state === "refused" && edge.posts() === 3);
+    const original = (await edge.list()).items[0]!;
+    await click("Resend");
+    await edge.until(async () => (await edge.list()).items[1]?.state === "refused" && edge.posts() === 3);
+    const [previous, next] = (await edge.list()).items;
+    assert.equal(previous!.state, "cancelled");
+    assert.equal(next!.resend_of, original.request_id);
+    assert.notEqual(next!.request_id, original.request_id);
+    assert.equal(next!.text, original.text);
     await refresh(replacement);
     await click("Discard"); await refresh(replacement);
     assert.equal(container.querySelectorAll(".history-outgoing-reply").length, 0);

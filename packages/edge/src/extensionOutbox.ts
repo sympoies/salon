@@ -1,5 +1,5 @@
 import { isPromptIncarnation, isPromptRequestId } from "@agent-console/shared/prompt-receipt";
-import { SHARED_OUTBOX_MAX_TEXT_BYTES, validOutboxText, type SharedOutboxItem } from "@agent-console/shared/shared-outbox";
+import { deliveryState, SHARED_OUTBOX_MAX_TEXT_BYTES, validOutboxText, type SharedOutboxItem } from "@agent-console/shared/shared-outbox";
 import type { MachineConfig } from "./config.ts";
 import type {
   EdgeOutbox, EdgeOutboxError, EdgeOutboxInput, EdgeOutboxInputKey, EdgeOutboxRecord, EdgeOutboxResult,
@@ -39,7 +39,7 @@ function record(inputId: string, admission: ExtensionOutboxInput, item: Omit<Sha
   const { machine, sessionId, incarnation } = admission.target;
   return {
     inputId, target: { machine, sessionId, sessionIncarnation: incarnation }, source: admission.source,
-    outboxIntentId: item.id, state: item.state, revision: item.revision, createdAt: item.created_at,
+    outboxIntentId: item.id, state: item.state, deliveryState: deliveryState[item.state], revision: item.revision, createdAt: item.created_at,
     updatedAt: item.updated_at, requestId: item.request_id, receipt: item.receipt, errorCode: item.error_code,
   };
 }

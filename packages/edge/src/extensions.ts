@@ -6,7 +6,7 @@
 // checks, and can never shadow a core route.
 import type { BoardView } from "./board/query.ts";
 import type { PromptReceipt } from "@agent-console/shared/prompt-receipt";
-import type { SharedOutboxState } from "@agent-console/shared/shared-outbox";
+import type { deliveryState, SharedOutboxState } from "@agent-console/shared/shared-outbox";
 import type { AccountProvider, UsageProvider, ProviderUsage } from "@agent-console/shared/api";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { AGENT_CONSOLE_PERMISSIONS } from "@agent-console/shared/api";
@@ -48,6 +48,7 @@ export interface EdgeOutboxRecord {
   readonly source: EdgeOutboxSource;
   readonly outboxIntentId: string;
   readonly state: SharedOutboxState;
+  readonly deliveryState: typeof deliveryState[SharedOutboxState];
   readonly revision: number;
   readonly createdAt: number;
   readonly updatedAt: number;

@@ -179,8 +179,14 @@ test("queue metadata migration preserves receipt evidence and is idempotent", ()
   try {
     assert.equal(store.candidate(target)?.item.id, "queued", "migrated uncertainty leaves eligible work dispatchable");
     const items = store.queueSnapshot(target).items;
-    assert.deepEqual(items.filter(item => item.id !== "sending"), values.filter(value => value.id !== "sending"));
-    assert.equal(items.find(item => item.id === "sending")?.state, "unknown");
+    assert.deepEqual(items.map(item => item.delivery_state),
+      ["sending", "sending", "unknown", "unknown", "delivered", "delivered", "not delivered", null]);
+    assert.deepEqual(items.filter(item => item.id !== "sending").map(({ delivery_state, ...item }) => item),
+      values.filter(value => value.id !== "sending"));
+    const interrupted = items.find(item => item.id === "sending")!;
+    assert.equal(interrupted.state, "unknown");
+    assert.equal(interrupted.receipt, null);
+    assert.equal(interrupted.text, values.find(value => value.id === "sending")!.text);
     assert.equal(store.intentForRequest(target, "request-3"), "unknown");
     const migrated = new DatabaseSync(path);
     const columns = (migrated.prepare("PRAGMA table_info(outbox_items)").all() as { name: string }[]).map(column => column.name);

@@ -3437,7 +3437,7 @@ export function Dashboard({
           <p>Repository: {pendingRepair.repository}</p>
           <p>Resume {pendingRepair.plan.resume.length} stopped {pendingRepair.plan.resume.length === 1 ? "session" : "sessions"} and reconnect {pendingRepair.plan.reconnectKeys.length} running {pendingRepair.plan.reconnectKeys.length === 1 ? "terminal" : "terminals"}.</p>
           {pendingRepair.plan.sentReplyCount > 0 ? (
-            <p>Clear {pendingRepair.plan.sentReplyCount} pending {pendingRepair.plan.sentReplyCount === 1 ? "reply" : "replies"} stuck at Sent.</p>
+            <p>Clear {pendingRepair.plan.sentReplyCount} pending {pendingRepair.plan.sentReplyCount === 1 ? "reply" : "replies"} with no matching message in the conversation.</p>
           ) : null}
           {pendingRepair.plan.uncheckedReplySessions > 0 ? (
             <p>Could not check pending replies for {pendingRepair.plan.uncheckedReplySessions} {pendingRepair.plan.uncheckedReplySessions === 1 ? "session" : "sessions"}.</p>

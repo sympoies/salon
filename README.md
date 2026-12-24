@@ -183,8 +183,9 @@ The [user guide](docs/user-guide.md) has the full reference for each feature.
 
 ### Track outgoing replies and attachments
 
-- Outgoing replies show **Uploading**, **Queued**, **Sending** and **Sent**.
-- **Delivery unconfirmed** means a reply may already have arrived. Salon does not send it again.
+- **Sending…** stays on a pending reply until the session reports an outcome.
+- For **Unknown**, use **Check**. If you see **Not delivered**, you can **Resend** the saved text.
+- Delivered replies have no badge. The transcript replaces the bubble when the turn appears.
 - Attachments show names, previews or file cards. External images are not loaded.
 - Details: [user guide](docs/user-guide.md#track-outgoing-replies-and-attachments).
 

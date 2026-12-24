@@ -48,11 +48,12 @@ const fixture = `
   const shellSession = { ...session, id: "shell", capabilities: ["agy_shell_v1"],
     provider_resume: { provider: "agy", session_id: shellHistory.provider_session_id } };
   window.shellRows = [];
-  window.runShellReply = rows => {
+  window.runShellReply = (rows, outcome = "command_dispatched") => {
     const box = outboxes.shell, item = box.items.at(-1), request_id = "request-" + box.items.length;
     box.revision++;
-    Object.assign(item, { state: "command_dispatched", revision: item.revision + 1, updated_at: Date.now(), request_id,
-      receipt: { request_id, session_id: "shell", session_incarnation: "runtime-1", outcome: "command_dispatched", code: null } });
+    Object.assign(item, { state: outcome, revision: item.revision + 1, updated_at: Date.now(), request_id,
+      receipt: { request_id, session_id: "shell", session_incarnation: "runtime-1", outcome,
+        code: outcome === "unknown" ? "structured-prompt-outcome-unknown" : null } });
     window.shellRows = [...window.shellRows, ...rows.map(row => ({ timestamp: new Date().toISOString(), ...row }))];
   };
   window.fixtureRequests = [];
@@ -81,6 +82,11 @@ const fixture = `
       ] },
     });
     if (path === "/api/history/sessions/fixture/shell-history/messages") return json({ ok: true, data: { messages: window.shellRows } });
+    if (path.endsWith("/settle")) {
+      window.shellChecks = [...window.shellChecks ?? [], path];
+      window.runShellReply(window.shellCheckRows);
+      return json({ ok: true, data: { submitted: false, command_dispatched: true } });
+    }
     if (init?.method === "POST" || init?.method === "PUT") {
       window.fixtureRequests.push({ path, body: JSON.parse(init.body) });
     }
@@ -259,13 +265,14 @@ test("agy conversation and the advertised read-only pane use the normal session 
 });
 
 test("an agy session that can run shell commands shows each shell reply as one command block", async t => {
-  const { page, wait, writeReply } = await openFixture(t);
+  const { page, wait, textOf, writeReply } = await openFixture(t);
   const blocks = () => page.evaluate(`[...document.querySelectorAll('article[aria-label="Shell command"]')].map(
     block => [block.querySelector(".shell-command-input")?.textContent, block.querySelector(".shell-command-stdout")?.textContent])`);
   const send = async () => {
     await writeReply("!echo hello");
     await page.pressEnter();
     await wait(`document.querySelector('[aria-label="Reply to session"]').value === "" && document.querySelector('.history-outgoing-reply[data-status="queued"]')`);
+    assert.equal(await textOf(".history-outgoing-status"), "Sending…");
   };
   const input = { role: "user", text: "echo hello", row_class: "shell_command", shell_command: { phase: "input", command: "echo hello" } };
   const output = { role: "user", text: "", row_class: "shell_command", shell_command: { phase: "output", stdout: "hello\n", stderr: "", truncated: false } };
@@ -283,6 +290,19 @@ test("an agy session that can run shell commands shows each shell reply as one c
   await run([{ ...input, id: "input-2" }, { id: "turn", role: "assistant", text: "The turn finished." }, { ...output, id: "output-2" }]);
   await wait(`!document.querySelector(".history-outgoing-reply") && document.querySelectorAll(".shell-command-stdout").length === 2`);
   assert.deepEqual(await blocks(), [["echo hello", "hello\n"], ["echo hello", "hello\n"]]);
+
+  // The command row is written before the command runs, so it proves nothing about an unconfirmed reply.
+  await send();
+  await page.evaluate(`window.shellCheckRows = ${JSON.stringify([{ ...output, id: "output-3" }])}`);
+  await page.evaluate(`window.runShellReply(${JSON.stringify([{ ...input, id: "input-3" }])}, "unknown")`);
+  await wait(`document.querySelector('.history-outgoing-reply[data-status="unknown"]') && document.querySelectorAll(".shell-command-input").length === 3`);
+  assert.match(await textOf(".history-outgoing-reply"), /! echo hello.*Unknown.*The command may have run/);
+  const actions = () => page.evaluate<string[]>('[...document.querySelectorAll(".history-outgoing-reply button")].map(button => button.textContent)');
+  assert.ok((await actions()).includes("Check") && !(await actions()).includes("Resend"));
+  await page.evaluate('[...document.querySelectorAll(".history-outgoing-reply button")].find(button => button.textContent === "Check").click()');
+  await wait(`!document.querySelector(".history-outgoing-reply") && document.querySelectorAll(".shell-command-stdout").length === 3`);
+  assert.deepEqual(await blocks(), Array(3).fill(["echo hello", "hello\n"]));
+  assert.deepEqual(await page.evaluate("window.shellChecks"), ["/api/sessions/fixture/shell/prompt/v2/request-3/settle"]);
   assert.deepEqual((await page.evaluate<{ body: { text: string } }[]>("window.fixtureRequests")).map(request => request.body.text),
-    ["! echo hello", "! echo hello"], "each reply is sent once, in the form the daemon accepts");
+    Array(3).fill("! echo hello"), "each reply is sent once, in the form the daemon accepts");
 });

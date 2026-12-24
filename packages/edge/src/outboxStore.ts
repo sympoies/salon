@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { isShellReply, isSlashCommandReply, CLAUDE_COMPACTION_IN_PROGRESS, OUTBOX_COMPACTION_RETRY_EXHAUSTED, SHARED_OUTBOX_MAX_ITEMS,
+import { deliveryState, isShellReply, resendPredecessor, CLAUDE_COMPACTION_IN_PROGRESS, OUTBOX_COMPACTION_RETRY_EXHAUSTED, SHARED_OUTBOX_MAX_ITEMS,
   validOutboxText, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot } from "@agent-console/shared/shared-outbox";
 import type { EdgeOutboxInputKey, EdgeOutboxSource } from "./extensions.ts";
 import { normalizePromptReceipt, type PromptReceipt } from "@agent-console/shared/prompt-receipt";
@@ -169,6 +169,11 @@ export class OutboxStore {
         ) STRICT;
         CREATE INDEX IF NOT EXISTS outbox_extension_inputs_intent
           ON outbox_extension_inputs(principal_id,extension_id,intent_id);
+        CREATE TABLE IF NOT EXISTS outbox_extension_resends (
+          principal_id TEXT NOT NULL, extension_id TEXT NOT NULL, prior_id TEXT NOT NULL,
+          channel TEXT NOT NULL, input_id TEXT NOT NULL,
+          PRIMARY KEY(principal_id,extension_id,prior_id)
+        ) STRICT;
         CREATE TABLE IF NOT EXISTS outbox_stop_operations (
           operation_id TEXT PRIMARY KEY, principal_id TEXT NOT NULL, machine TEXT NOT NULL,
           session_id TEXT NOT NULL, incarnation TEXT NOT NULL, state TEXT NOT NULL
@@ -458,7 +463,11 @@ export class OutboxStore {
       const row = this.#target(target);
       const rows = this.#db.prepare("SELECT * FROM outbox_items WHERE scope=? ORDER BY queue_position,sequence")
         .all(key(target)) as unknown as ItemRow[];
-      return { revision: this.#queueRevision(target), items: rows.map(item), compose_holds: row ? JSON.parse(row.holds) as string[] : [] };
+      const items = rows.map(row => {
+        const value = item(row);
+        return { ...value, delivery_state: deliveryState[value.state] };
+      });
+      return { revision: this.#queueRevision(target), items, compose_holds: row ? JSON.parse(row.holds) as string[] : [] };
     });
   }
   #editable(target: OutboxTarget, id: string, revision: number): SharedOutboxItem {
@@ -549,12 +558,18 @@ export class OutboxStore {
   /** Resolve only the admission owned by this principal and extension. */
   extensionInputForDelivery(principalId: string, extensionId: string,
     selector: { outboxIntentId: string } | { receiptRequestId: string }): ExtensionOutboxEntry | undefined {
-    return "outboxIntentId" in selector
-      ? this.#extensionInput("principal_id=? AND extension_id=? AND extension.intent_id=?",
-        principalId, extensionId, selector.outboxIntentId)
-      : this.#extensionInput(`principal_id=? AND extension_id=? AND (extension.scope,extension.intent_id)=
+    if ("receiptRequestId" in selector) {
+      return this.#extensionInput(`principal_id=? AND extension_id=? AND (extension.scope,extension.intent_id)=
         (SELECT scope,intent_id FROM outbox_attempts WHERE request_id=?)`,
         principalId, extensionId, selector.receiptRequestId);
+    }
+    const current = this.#extensionInput("principal_id=? AND extension_id=? AND extension.intent_id=?",
+      principalId, extensionId, selector.outboxIntentId);
+    if (current) return current;
+    const prior = this.#db.prepare(`SELECT channel,input_id FROM outbox_extension_resends
+      WHERE principal_id=? AND extension_id=? AND prior_id=?`)
+      .get(principalId, extensionId, selector.outboxIntentId) as { channel: string; input_id: string } | undefined;
+    return prior && this.extensionInput({ principalId, extensionId, channel: prior.channel, inputId: prior.input_id });
   }
 
   /**
@@ -729,6 +744,25 @@ export class OutboxStore {
       }
       if (!credentialGeneration) throw new OutboxError("outbox-authorization-changed", 403);
       if (this.#lifecycleBlocked(target)) throw new OutboxError("outbox-lifecycle-pending", 409);
+      const predecessor = resendPredecessor(current);
+      if (current.request_id || current.receipt || action.resend_of) {
+        if (!predecessor || action.resend_of !== predecessor || this.intentForRequest(target, predecessor) !== id)
+          throw new OutboxError("outbox-not-refused", 409);
+        // Consume the refusal and admit its successor in the same transaction.
+        // The daemon accepts a fresh keyed prompt. Salon owns the link between intents.
+        this.#write(target, { ...current, state: "cancelled" });
+        const next = this.#admit(target, randomUUID(), current.text, credentialGeneration, deviceId).item;
+        // The input key and grant follow the latest intent. Previously returned intent IDs
+        // still identify that input, while a receipt lookup remains specific to one request.
+        this.#db.prepare(`INSERT INTO outbox_extension_resends
+          (principal_id,extension_id,prior_id,channel,input_id)
+          SELECT principal_id,extension_id,intent_id,channel,input_id FROM outbox_extension_inputs
+          WHERE scope=? AND intent_id=?`).run(key(target), id);
+        this.#db.prepare("UPDATE outbox_extension_inputs SET intent_id=?,retired_item=NULL WHERE scope=? AND intent_id=?")
+          .run(next.id, key(target), id);
+        return this.#write(target, { ...next, resend_of: predecessor });
+      }
+      // A local refusal before claim has no daemon request to supersede.
       this.#db.prepare("UPDATE outbox_items SET credential_generation=?,device_id=?,queue_eligible=1,compaction_retry_until=0,retried_at=? WHERE scope=? AND id=?")
         .run(credentialGeneration, deviceId, Date.now(), key(target), id);
       // Prior attempt receipts remain in outbox_attempts. Claim allocates a new
@@ -843,22 +877,6 @@ export class OutboxStore {
     if (!blocker || foreign(blocker.target)) throw new OutboxError("outbox-intent-not-found", 404);
     this.#acknowledgeUnknown(blocker.target, blocker.item.id, revision, target.principalId);
     return this.#retirable(target, blockerId)[0]!;
-  }
-  /** The transcript shows the reply arrived: keep it as a submitted reply and release the queue. Nothing is resent. */
-  confirmDelivered(target: OutboxTarget, blockerId: string, revision: number, ownsSession: boolean): void {
-    this.#transaction(() => {
-      const attempt = this.#releaseAttempt(target, blockerId, revision, ownsSession);
-      const current = this.get(attempt.target, attempt.intentId)!;
-      const stored = this.#db.prepare("SELECT idle_without_boundary FROM outbox_attempts WHERE request_id=?")
-        .get(attempt.requestId) as { idle_without_boundary: number };
-      // The transcript shows a shell command before it runs, so only its receipt proves anything.
-      // Throwing also rolls back the release above.
-      if (shellAttempt(stored.idle_without_boundary === 1, current.text)) throw new OutboxError("outbox-shell-unconfirmable", 409);
-      const receipt: PromptReceipt = { request_id: attempt.requestId, session_id: attempt.target.sessionId,
-        session_incarnation: attempt.target.incarnation, outcome: "submitted", code: null };
-      this.#db.prepare("UPDATE outbox_attempts SET receipt=? WHERE request_id=?").run(JSON.stringify(receipt), attempt.requestId);
-      this.#write(attempt.target, { ...current, state: "submitted", receipt, error_code: null }, 0, 0);
-    });
   }
   /** Continue the queue and remove the attempt's saved text in one transaction. Nothing is resent. */
   retireAttempt(target: OutboxTarget, blockerId: string, revision: number, ownsSession: boolean): void {
@@ -1006,17 +1024,12 @@ export class OutboxStore {
         .get(identity.request_id) as { obsolete: number; idle_without_boundary: number } | undefined;
       const idleWithoutBoundary = storedAttempt?.idle_without_boundary === 1;
       const shell = shellAttempt(idleWithoutBoundary, current.text);
-      // An unconfirmed agy send may already be in the transcript. Only positive
-      // delivery evidence can resolve it, even after a restart or queue release.
-      // A shell attempt is never in doubt that way: its refusal proves that no command started.
-      if (idleWithoutBoundary && current.state === "unknown" && !(shell
-        ? reported?.outcome === "command_dispatched" || reported?.outcome === "refused"
-        : reported?.outcome === "submitted")) return;
-      // A slash command never reaches the transcript, so a daemon-reported unknown
-      // can never be confirmed. A lost reply (no receipt) stays unknown (#952).
-      const receipt: PromptReceipt = !idleWithoutBoundary && reported?.outcome === "unknown" && isSlashCommandReply(current.text)
-        ? { ...identity, outcome: "command_dispatched", code: null }
-        : reported ?? { ...identity, outcome: "unknown", code: "structured-prompt-outcome-unknown" };
+      // Only a shell outcome resolves a shell attempt; its refusal proves that no command started.
+      // For any other agy reply, a busy response after an unconfirmed native write cannot disprove that write.
+      if (idleWithoutBoundary && current.state === "unknown" && (shell
+        ? reported?.outcome !== "command_dispatched" && reported?.outcome !== "refused"
+        : reported?.code === "busy")) return;
+      const receipt: PromptReceipt = reported ?? { ...identity, outcome: "unknown", code: "structured-prompt-outcome-unknown" };
       if ((current.state === "unknown" || (current.state === "sending" && receipt.outcome === "pending"))
         && JSON.stringify(current.receipt) === JSON.stringify(receipt)) return;
       this.#db.prepare("UPDATE outbox_attempts SET receipt=? WHERE request_id=?").run(JSON.stringify(receipt), identity.request_id);
@@ -1024,10 +1037,10 @@ export class OutboxStore {
         .run(Date.now(), identity.request_id);
       const acknowledged = this.#db.prepare("SELECT 1 FROM outbox_queue_acknowledgements WHERE request_id=?").get(identity.request_id);
       const historical = attempt.idleBoundary === null && !attempt.observedIdleOnly && !idleWithoutBoundary;
-      const lookupOnly = historical || Boolean(acknowledged) || storedAttempt?.obsolete === 1;
+      const lookupOnly = current.state === "unknown" || historical || Boolean(acknowledged) || storedAttempt?.obsolete === 1;
       // The agy bridge can still refuse before writing after the initial idle check.
       const bridgeBusy = idleWithoutBoundary && current.state === "sending" && receipt.code === "send-session-not-idle";
-      // A refused shell command runs again only after an explicit Retry.
+      // A refused shell command runs again only after an explicit Resend.
       if (!shell && receipt.outcome === "refused" && (bridgeBusy || receipt.code === "busy" || receipt.code === "stale-idle-ready-boundary")) {
         this.#write(attempt.target, { ...current, state: lookupOnly ? "refused" : "queued", request_id: lookupOnly ? current.request_id : null,
           receipt, error_code: receipt.code }, lookupOnly ? 0 : Date.now() + COMPACTION_RETRY_DELAY_MS);
@@ -1099,20 +1112,32 @@ export class OutboxStore {
       }
     });
   }
+  /** A user can check a migrated claim even when automatic lookup has stopped. */
+  unknownAttempt(target: OutboxTarget, requestId: string): OutboxAttempt | undefined {
+    const id = this.intentForRequest(target, requestId);
+    const row = id && this.#row(target, id);
+    if (!row) return undefined;
+    const value = item(row);
+    if (value.state !== "unknown" || value.request_id !== requestId) return undefined;
+    return this.#lookupAttempt(target, row, value, true);
+  }
   uncertain(target: OutboxTarget, now = Date.now()): OutboxAttempt[] {
-    return this.#rows(target).filter(row => row.next_attempt_at <= now && ["sending", "unknown"].includes(item(row).state))
-      .flatMap(row => {
-        const value = item(row);
-        const attempt = this.#db.prepare(`SELECT attempts.idle_boundary,attempts.observed_idle_only,attempts.idle_without_boundary,acknowledged.reason
-          FROM outbox_attempts AS attempts LEFT JOIN outbox_queue_acknowledgements AS acknowledged USING(request_id)
-          WHERE attempts.request_id=?`)
-          .get(value.request_id) as {
-            idle_boundary: string | null; observed_idle_only: number; idle_without_boundary: number; reason: string | null } | undefined;
-        if (attempt?.reason === "pre-queue-upgrade") return [];
-        return [{ target, item: value, credentialGeneration: row.credential_generation, deviceId: row.device_id,
-          idleBoundary: attempt?.idle_boundary ?? null, observedIdleOnly: attempt?.observed_idle_only === 1,
-          shell: shellAttempt(attempt?.idle_without_boundary === 1, value.text) }];
-      });
+    return this.#rows(target).flatMap(row => {
+      const value = item(row);
+      if (row.next_attempt_at > now || (value.state !== "sending" && value.state !== "unknown")) return [];
+      return this.#lookupAttempt(target, row, value, false) ?? [];
+    });
+  }
+  #lookupAttempt(target: OutboxTarget, row: ItemRow, value: SharedOutboxItem, explicit: boolean): OutboxAttempt | undefined {
+    const attempt = this.#db.prepare(`SELECT attempts.idle_boundary,attempts.observed_idle_only,attempts.idle_without_boundary,acknowledged.reason
+      FROM outbox_attempts AS attempts LEFT JOIN outbox_queue_acknowledgements AS acknowledged USING(request_id)
+      WHERE attempts.request_id=?`)
+      .get(value.request_id) as {
+        idle_boundary: string | null; observed_idle_only: number; idle_without_boundary: number; reason: string | null } | undefined;
+    if (!explicit && attempt?.reason === "pre-queue-upgrade") return undefined;
+    return { target, item: value, credentialGeneration: row.credential_generation, deviceId: row.device_id,
+      idleBoundary: attempt?.idle_boundary ?? null, observedIdleOnly: attempt?.observed_idle_only === 1,
+      shell: shellAttempt(attempt?.idle_without_boundary === 1, value.text) };
   }
   held(target: OutboxTarget): OutboxAttempt[] {
     return this.#rows(target).filter(row => item(row).state === "queued" && item(row).edit_hold !== null).map(row => {

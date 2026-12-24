@@ -89,7 +89,7 @@ async function fixture(t: TestContext, provider: "claude" | "codex" = "claude") 
     restart() { close(); current = open(); },
     retry(id: string) {
       const item = current.store.get(target, id)!;
-      current.store.actOnRefused(target, id, { operation: "retry_refused", base_revision: item.revision,
+      return current.store.actOnRefused(target, id, { operation: "retry_refused", resend_of: item.request_id!, base_revision: item.revision,
         expected_session_incarnation: target.incarnation }, generation);
     },
   };
@@ -126,10 +126,10 @@ test("an explicit retry of an ungated refusal sends once in the same idle period
   f.admit("first", multiline);
   await f.rounds();
   f.daemon.refusal = null;
-  f.retry("first");
+  const next = f.retry("first");
   await f.rounds();
   assert.deepEqual(f.daemon.delivered, [multiline]);
-  assert.equal(f.state("first"), "submitted");
+  assert.equal(f.state(next.id), "submitted");
 });
 
 test("a refusal that left the boundary unspent can be retried in the same idle period", async t => {
@@ -151,14 +151,14 @@ test("refused, retried on a new boundary and refused again stays terminal and is
   f.admit("first", multiline);
   await f.rounds();
   f.daemon.finishTurn();
-  f.retry("first");
+  const next = f.retry("first");
   await f.rounds();
   assert.equal(f.daemon.posts.length, 2);
   f.daemon.refusal = null;
   f.daemon.finishTurn();
   f.restart();
   await f.rounds();
-  assert.equal(f.state("first"), "refused");
-  assert.equal(f.store.get(target, "first")!.error_code, "send-text-multiline");
+  assert.equal(f.state(next.id), "refused");
+  assert.equal(f.store.get(target, next.id)!.error_code, "send-text-multiline");
   assert.equal(f.daemon.posts.length, 2);
 });

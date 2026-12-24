@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import type { MachineConfig, PrincipalConfig } from "../src/config.ts";
-import { type OutboxError, OutboxStore } from "../src/outboxStore.ts";
+import { OutboxStore } from "../src/outboxStore.ts";
 import { outboxCredentialGeneration, SharedOutboxDispatcher, type OutboxDispatchOptions } from "../src/sharedOutbox.ts";
 import { listenOnLoopback } from "./support.ts";
 
@@ -437,7 +437,7 @@ test("a prompt receipt cannot confirm an agy shell reply", async t => {
 });
 
 for (const code of ["agy-shell-wait-timeout", "send-session-not-idle"]) {
-  test(`an agy shell reply refused with ${code} runs again only after Retry, with a new request ID`, async t => {
+  test(`an agy shell reply refused with ${code} runs again only after Resend, with a new request ID`, async t => {
     let now = Date.now();
     t.mock.method(Date, "now", () => now);
     const f = await fixture(t, "agy");
@@ -447,18 +447,20 @@ for (const code of ["agy-shell-wait-timeout", "send-session-not-idle"]) {
     for (let n = 0; n < 3; n++) { await round(f); now += 60_000; }
     assert.equal(f.daemon.posts.length, 1);
     assert.deepEqual([f.item("first").state, f.item("first").error_code, f.item("first").text], ["refused", code, "! echo hello"]);
-    const retry = () => f.store.actOnRefused(target, "first", { operation: "retry_refused",
-      expected_session_incarnation: target.incarnation, base_revision: f.item("first").revision }, f.generation);
+    const resend = (id: string, resend_of?: string) => f.store.actOnRefused(target, id, { operation: "retry_refused", resend_of,
+      expected_session_incarnation: target.incarnation, base_revision: f.item(id).revision }, f.generation).id;
     f.daemon.shell = "command_dispatched";
     f.daemon.capabilities.pop();
-    retry();
+    const next = resend("first", f.item("first").request_id!);
+    assert.notEqual(next, "first");
     await round(f);
-    assert.deepEqual([f.item("first").state, f.item("first").error_code], ["refused", "outbox-shell-unavailable"]);
-    assert.equal(f.daemon.posts.length, 1, "a retry without the capability reaches neither route");
+    assert.deepEqual([f.item(next).state, f.item(next).error_code], ["refused", "outbox-shell-unavailable"]);
+    assert.equal(f.daemon.posts.length, 1, "a resend without the capability reaches neither route");
     f.daemon.capabilities.push(SHELL);
-    retry();
+    // Refused before a claim, so there is no request to supersede.
+    assert.equal(resend(next), next);
     await round(f);
-    assert.equal(f.item("first").state, "command_dispatched");
+    assert.equal(f.item(next).state, "command_dispatched");
     assert.deepEqual(f.daemon.paths, [SHELL_PATH, SHELL_PATH]);
     assert.notEqual(f.daemon.posts[0]!.request_id, f.daemon.posts[1]!.request_id);
   });
@@ -485,10 +487,10 @@ for (const [reason, options, prepare] of [
   });
 }
 
-// The input row is in the transcript before the command runs, so seeing it proves nothing.
+// Releasing the queue does not settle an unconfirmed command; only its own receipt does.
 for (const released of [false, true]) {
   for (const [outcome, code] of [["command_dispatched", null], ["refused", "agy-shell-wait-timeout"]] as const) {
-    test(`an unconfirmed agy shell reply ${released ? "released from the queue " : ""}cannot be confirmed as delivered and still settles as ${outcome}`, async t => {
+    test(`an unconfirmed agy shell reply ${released ? "released from the queue " : ""}stays unknown until its receipt settles as ${outcome}`, async t => {
       const f = await fixture(t, "agy");
       f.daemon.capabilities.push(SHELL);
       f.daemon.shell = "lost";
@@ -498,13 +500,8 @@ for (const released of [false, true]) {
         const [blocker] = f.store.queueBlockers(target);
         f.store.releaseBlocker(target, blocker!.id, blocker!.item.revision, false);
       }
-      const before = f.store.snapshot(target);
-      const [entry] = f.store.queueRetirements(target, true);
-      let refusal: unknown;
-      try { f.store.confirmDelivered(target, entry!.id, entry!.revision, true); } catch (error) { refusal = error; }
-      assert.deepEqual(f.store.snapshot(target), before, "a rejected confirmation changes nothing");
+      await round(f);
       assert.equal(f.item("first").state, "unknown");
-      assert.deepEqual([(refusal as OutboxError).code, (refusal as OutboxError).status], ["outbox-shell-unconfirmable", 409]);
       assert.equal(f.store.queueBlockers(target).length, released ? 0 : 1);
       f.daemon.lookup = { outcome, code };
       for (let n = 0; n < 40 && f.item("first").state !== outcome; n++) await round(f);
@@ -514,15 +511,16 @@ for (const released of [false, true]) {
   }
 }
 
-test("an unconfirmed ordinary agy reply can still be confirmed as delivered", async t => {
+test("an unconfirmed ordinary agy reply still settles as submitted from its receipt", async t => {
   const f = await fixture(t, "agy");
   f.daemon.refusal = "structured-prompt-outcome-unknown";
   f.admit("first", "Only line");
   await round(f);
   assert.equal(f.item("first").state, "unknown");
-  const [entry] = f.store.queueRetirements(target, true);
-  f.store.confirmDelivered(target, entry!.id, entry!.revision, true);
+  f.daemon.lookup = { outcome: "submitted", code: null };
+  for (let n = 0; n < 40 && f.item("first").state !== "submitted"; n++) await round(f);
   assert.equal(f.item("first").state, "submitted");
+  assert.equal(f.daemon.posts.length, 1);
 });
 
 test("an offered idle boundary is not used", async t => {
@@ -713,15 +711,13 @@ test("another sender's unconfirmed attempt keeps its retire guard", async t => {
   assert.deepEqual(f.store.queueBlockers(target), []);
 });
 
-test("confirming delivery keeps the reply as submitted, releases the queue and sends nothing again", async t => {
+test("a submitted receipt keeps the reply as submitted, releases the queue and sends nothing again", async t => {
   const f = await fixture(t);
-  const viewer = { ...target, principalId: "viewer" };
   f.store.transfer(target, [{ id: "uncertain", text: "Earlier reply", request_id: crypto.randomUUID() }], f.generation);
   f.admit("fresh", "Fresh reply");
-  const [entry] = f.store.queueRetirements(target, false);
-  assert.throws(() => f.store.confirmDelivered(viewer, entry!.id, entry!.revision, false), /outbox-intent-not-found/);
-  assert.equal(f.item("uncertain").state, "unknown", "another sender's attempt keeps its guard");
-  f.store.confirmDelivered(target, entry!.id, entry!.revision, false);
+  const attempt = f.store.uncertain(target)[0]!;
+  f.store.settle(attempt, { request_id: attempt.item.request_id, session_id: target.sessionId,
+    session_incarnation: target.incarnation, outcome: "submitted", code: null, delivery_proof: "transcript_match" });
   assert.equal(f.item("uncertain").state, "submitted");
   assert.equal(f.item("uncertain").text, "Earlier reply", "the reply stays in history for the transcript to match");
   assert.deepEqual(f.store.queueBlockers(target), []);
@@ -744,7 +740,9 @@ test("an attempt the edge already released after two minutes can still be confir
   assert.deepEqual(f.store.queueBlockers(target), [], "the queue has moved on");
   const [entry] = f.store.queueRetirements(target, false);
   assert.equal(entry?.intent_id, "uncertain", "the released attempt still holds its saved text");
-  f.store.confirmDelivered(target, entry!.id, entry!.revision, false);
+  const attempt = f.store.uncertain(target)[0]!;
+  f.store.settle(attempt, { request_id: attempt.item.request_id, session_id: target.sessionId,
+    session_incarnation: target.incarnation, outcome: "submitted", code: null, delivery_proof: "transcript_match" });
   assert.equal(f.item("uncertain").state, "submitted");
   assert.deepEqual(f.store.queueRetirements(target, true), []);
   assert.equal(f.daemon.posts.length, 1, "nothing is resent");

@@ -184,7 +184,7 @@ test("the newest refused reply stays above the composer while following the conv
         assert.deepEqual(result.ordinary, { advanced: true, bottom: true }, "ordinary replies still follow the bottom");
         assert.ok(result.grown.composer < result.refused.composer, "multiline draft expands the composer");
         for (const [stage, measured] of [["refusal", result.refused], ["composer growth", result.grown]] as const) {
-          assert.deepEqual(measured.buttons.map(button => button.label).sort(), ["Discard", "Retry"]);
+          assert.deepEqual(measured.buttons.map(button => button.label).sort(), ["Discard", "Resend"]);
           assert.ok(measured.rowTop >= measured.viewportTop, `${stage}: the top of the refused row is visible`);
           assert.ok(measured.buttons.every(button => button.bottom <= measured.composer && button.hit),
             `${stage}: both actions are above the composer and hit-testable: ${JSON.stringify(measured)}`);

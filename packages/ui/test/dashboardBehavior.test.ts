@@ -7879,7 +7879,7 @@ test("non-macOS editable shortcut leaves the event and slot menus untouched", as
   assert.equal(menuOpen, true);
 });
 
-test("#994 Dashboard repair shows the Sent replies it will clear and reports failed and unchecked clears", async () => {
+test("#994 Dashboard repair shows the pending replies it will clear and reports failed and unchecked clears", async () => {
   const mounted = installDom();
   cleanupStack.push(mounted.cleanup);
   const ssr = createUiSsrHarness([dashboardApiMockPlugin(), terminalPaneMockPlugin()]);
@@ -7914,7 +7914,7 @@ test("#994 Dashboard repair shows the Sent replies it will clear and reports fai
   await openRepairConfirmation(mounted);
   const confirmation = mounted.container.querySelector<HTMLElement>('[role="dialog"][aria-labelledby="repair-session-title"]');
   assert.ok(confirmation);
-  assert.match(confirmation.textContent ?? "", /Clear 2 pending replies stuck at Sent\./);
+  assert.match(confirmation.textContent ?? "", /Clear 2 pending replies with no matching message in the conversation\./);
   assert.match(confirmation.textContent ?? "", /Could not check pending replies for 1 session\./);
   assert.deepEqual(cleared, [], "opening the dialog clears nothing");
   await confirmSessionRepair(mounted);

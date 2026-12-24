@@ -187,7 +187,7 @@ test("a reply consumed before the newest history page is retired, and an unread 
         assert.equal(measured.reads, 1, "one older page proves or rules out the reply");
         if (consumed) assert.equal(measured.bubble, null, "the consumed reply leaves no queued bubble");
         else {
-          assert.equal(measured.status, "Sent");
+          assert.equal(measured.status, null);
           assert.match(measured.bubble ?? "", /Sample reply not yet read/);
         }
         if (evidence) writeFileSync(join(evidence, `queued-${consumed ? "consumed" : "unread"}-${view}-${width}.png`), await page.screenshot());

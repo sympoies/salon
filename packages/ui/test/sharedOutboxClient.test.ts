@@ -32,6 +32,8 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
   let scopedMode: "normal" | "refused" | "malformed" | "submitted-no-receipt" | "receipt-mismatch" = "normal";
   let mode: "normal" | "lost-put" | "malformed-put" | "lost-patch" | "lost-transfer" | "blocker-unavailable" | "pruned" | "denied-patch" = "normal";
   const patches: unknown[] = [];
+  const checks: string[] = [];
+  let checkCode = "structured-prompt-outcome-unknown";
   const blockerReleases: unknown[] = [];
   let foreignBlockers: { id: string; kind: "hold" | "unconfirmed"; since: number; revision: number; own: boolean; can_release: boolean }[] = [];
   const requests: string[] = [];
@@ -60,6 +62,17 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
       } } });
     }
     const body = init?.body ? JSON.parse(String(init.body)) : {};
+    if (method === "POST" && url.pathname.endsWith("/settle")) {
+      checks.push(url.pathname + url.search);
+      if (checkCode === "prompt-not-delivered") {
+        snapshot = { ...snapshot, revision: snapshot.revision + 1, items: snapshot.items.map(item => ({
+          ...item, revision: item.revision + 1, state: "refused", error_code: checkCode,
+          receipt: { ...item.receipt!, outcome: "refused", code: checkCode },
+        })) };
+      }
+      return Response.json({ ok: false, error: { code: checkCode } },
+        { status: checkCode === "outbox-settle-unsupported" || checkCode === "prompt-receipt-not-found" ? 404 : checkCode === "structured-prompt-outcome-unknown" ? 500 : 409 });
+    }
     if (url.pathname.includes("/outbox-blockers")) {
       const blockerId = (id: string) => createHash("sha256").update(id).digest("hex");
       if (method === "GET" && mode === "blocker-unavailable") return Response.json({ ok: false, error: { code: "outbox-target-unavailable" } }, { status: 503 });
@@ -75,17 +88,11 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
       }
       const item = snapshot.items.find(candidate => blockerId(candidate.id) === id);
       if (!item || body.base_revision !== item.revision) return Response.json({ ok: false, error: { code: "outbox-revision-conflict" } }, { status: 409 });
-      if (method === "PUT") {
-        snapshot = { ...snapshot, revision: snapshot.revision + 1, items: snapshot.items.map(candidate => candidate.id === item.id
-          ? { ...candidate, state: "submitted" as const, revision: candidate.revision + 1, error_code: null,
-            receipt: { request_id: candidate.request_id!, session_id: session.id, session_incarnation: candidate.session_incarnation, outcome: "submitted" as const, code: null } } : candidate) };
-        return Response.json({ ok: true, data: { delivered: true } });
-      }
       if (method === "DELETE") {
         snapshot = { ...snapshot, revision: snapshot.revision + 1, items: snapshot.items.filter(candidate => candidate.id !== item.id) };
         return Response.json({ ok: true, data: { retired: true } });
       }
-      // One press retires the attempt and releases the queue; the browser has no separate release for its own reply.
+      if (method === "POST") return Response.json({ ok: true, data: { released: true } });
       return Response.json({ ok: false, error: { code: "outbox-invalid-request" } }, { status: 400 });
     }
     if (url.pathname.startsWith("/api/history/sessions/")) {
@@ -157,7 +164,7 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
         if (body.operation === "retire_submitted" && item.state !== "submitted") return Response.json({ ok: false, error: { code: "outbox-not-submitted" } }, { status: 409 });
         const changed: SharedOutboxItem = { ...item, revision: item.revision + 1,
           ...(body.operation === "discard_refused" || body.operation === "cancel" || body.operation === "retire_submitted" ? { state: "cancelled" as const } : {}),
-          ...(body.operation === "retry_refused" ? { state: "queued" as const, receipt: null, request_id: null } : {}),
+          ...(body.operation === "retry_refused" ? { ...(body.resend_of && { resend_of: body.resend_of, id: crypto.randomUUID() }), state: "queued" as const, receipt: null, request_id: null } : {}),
           ...(body.operation === "begin_edit" ? { edit_hold: body.hold_id } : {}),
           ...(body.operation === "release_edit" || body.operation === "save_edit" ? { edit_hold: null } : {}),
           ...(body.operation === "save_edit" ? { text: body.text } : {}) };
@@ -199,7 +206,7 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
   const module = await ssr.loadModule<typeof import("../src/sharedOutboxClient.ts")>("/src/sharedOutboxClient.ts");
   const client = module.sharedOutboxClient(), target = module.sharedOutboxTarget(session);
   client.observe([activeSession]);
-  return { historyPages, historyReads, admissions, scopedAdmissions, scopedMode(value: typeof scopedMode) { scopedMode = value; }, patches, blockerReleases, requests, blockers(value: typeof foreignBlockers) { foreignBlockers = value; }, principalHeaders, remotePrincipal(value: string) { remotePrincipal = value; }, ssr, container, editor, snapshot: () => snapshot, settle, client, target, module,
+  return { checks, checkCode(code: string) { checkCode = code; }, historyPages, historyReads, admissions, scopedAdmissions, scopedMode(value: typeof scopedMode) { scopedMode = value; }, patches, blockerReleases, requests, blockers(value: typeof foreignBlockers) { foreignBlockers = value; }, principalHeaders, remotePrincipal(value: string) { remotePrincipal = value; }, ssr, container, editor, snapshot: () => snapshot, settle, client, target, module,
     failRead() { nextRead = async () => { throw new TypeError("Synthetic read failure"); }; },
     /** Only the next read returns this; later reads see the server again. */
     readOnce(value: SharedOutboxSnapshot) { nextRead = async () => Response.json({ ok: true, data: value }); },
@@ -548,7 +555,7 @@ test("cached replies a restored server lacks become discardable local rows after
     await h.showReplies();
     assert.deepEqual(rowText(h.container).map(text => /Not on the server; it may have been sent/.test(text)), [true, true]);
     const buttons = [...h.container.querySelectorAll(".history-outgoing-reply button")].map(button => button.textContent);
-    assert.deepEqual(buttons.filter(label => label === "Retry" || label === "Edit"), []);
+    assert.deepEqual(buttons.filter(label => label === "Resend" || label === "Edit"), []);
     for (let left = 2; left > 0; left--) {
       const discard = [...h.container.querySelectorAll("button")].find(button => button.textContent === "Discard")!;
       await act(async () => discard.click()); await h.settle();
@@ -574,7 +581,7 @@ test("a new reply after the server revision moved back shows its real server sta
     await h.client.sync(h.target); await h.client.sync(h.target);
     await h.showReplies();
     const rows = rowText(h.container);
-    assert.ok(rows.some(text => text.includes("fresh reply") && text.includes("Refused")), rows.join(" | "));
+    assert.ok(rows.some(text => text.includes("fresh reply") && text.includes("Not delivered")), rows.join(" | "));
     assert.equal(h.admissions.length, 1);
   } finally { await h.close(); }
 });
@@ -611,7 +618,7 @@ test("a reply the recovering read missed is shown again when the server has it",
     await h.showReplies();
     const rows = rowText(h.container);
     assert.equal(rows.length, 1, rows.join(" | "));
-    assert.ok(rows[0]!.includes("Refused") && rows[0]!.includes("Retry"), rows[0]);
+    assert.ok(rows[0]!.includes("Not delivered") && rows[0]!.includes("Resend"), rows[0]);
   } finally { await h.close(); }
 });
 
@@ -644,7 +651,7 @@ test("lower reads separated by a current read do not count as consecutive", asyn
   } finally { await h.close(); }
 });
 
-test("an admitted reply shows Queued without editing controls", async () => {
+test("an admitted reply shows Sending… without editing controls", async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
     await h.client.enqueue(session, "immutable sent message");
@@ -655,8 +662,8 @@ test("an admitted reply shows Queued without editing controls", async () => {
     await act(async () => bubble.click()); await h.settle();
     assertNoElement(h.container, "textarea", "sent messages have no post-send editor");
     assert.equal(replyMenuItems().length, 0, "a normal tap leaves the menu closed");
-    assert.equal(h.container.querySelector('[role="status"]')?.textContent, "Queued");
-    assertNoElement(h.container, "button", "an admitted reply has no Retry");
+    assert.equal(h.container.querySelector('[role="status"]')?.textContent, "Sending…");
+    assertNoElement(h.container, "button", "an admitted reply has no Resend");
     assert.equal(h.patches.length, 0);
   } finally { await h.close(); }
 });
@@ -719,8 +726,8 @@ test("offline new intent survives local restart and uploads its original ID exac
     assert.equal(h.client.state(h.target).admissions[0]?.attempted, false);
     assert.equal(h.admissions.length, 0);
     await h.showReplies();
-    assert.equal(h.container.querySelector('[role="status"]')?.textContent, "Uploading");
-    assertNoElement(h.container, "button", "a journaled reply has no Retry");
+    assert.equal(h.container.querySelector('[role="status"]')?.textContent, "Sending…");
+    assertNoElement(h.container, "button", "a journaled reply has no Resend");
     const restored = new h.module.SharedOutboxClient(h.client.namespace, factory); clients.push(restored); await restored.ready;
     assert.equal(restored.state(h.target).admissions[0]?.id, id);
     h.online(true);
@@ -794,7 +801,7 @@ test("enqueue during an in-flight refresh is retained and admitted without waiti
   } finally { gate.release(); await h.close(); }
 });
 
-test("a claimed reply still shows Sending and offers no Retry", async () => {
+test("a claimed reply still shows Sending and offers no Resend", async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
     await h.ownServer({ revision: 2, compose_holds: [], items: [{
@@ -803,25 +810,26 @@ test("a claimed reply still shows Sending and offers no Retry", async () => {
     }] });
     await h.client.sync(h.target);
     await h.showReplies();
-    assert.equal(h.container.querySelector('[role="status"]')?.textContent, "Sending");
-    assertNoElement(h.container, "button", "a claimed reply has no Retry");
+    assert.equal(h.container.querySelector('[role="status"]')?.textContent, "Sending…");
+    assertNoElement(h.container, "button", "a claimed reply has no Resend");
   } finally { await h.close(); }
 });
 
-test("an unknown server delivery remains visible with no retry or provider replay", async () => {
+for (const hasReceipt of [true, false]) test(`an unknown server delivery ${hasReceipt ? "with" : "without"} a receipt keeps the text and can be checked without replay`, async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
     const id = crypto.randomUUID(), requestId = crypto.randomUUID();
     await h.ownServer({ revision: 4, compose_holds: [], items: [{
       id, text: "uncertain server delivery", state: "unknown", revision: 4, session_incarnation: "inc-1",
       created_at: 1, updated_at: 2, request_id: requestId, edit_hold: null, error_code: "structured-prompt-outcome-unknown",
-      receipt: { request_id: requestId, session_id: session.id, session_incarnation: "inc-1", outcome: "unknown", code: "structured-prompt-outcome-unknown" },
+      receipt: hasReceipt ? { request_id: requestId, session_id: session.id, session_incarnation: "inc-1", outcome: "unknown", code: "structured-prompt-outcome-unknown" } : null,
     }] });
     await h.client.sync(h.target); await h.showReplies();
     assert.ok(h.container.textContent?.includes("uncertain server delivery"));
-    assert.equal(h.container.querySelector('[role="status"]')?.textContent, "Delivery unconfirmed");
+    assert.equal(h.container.querySelector('[role="status"]')?.textContent, "Unknown");
     assertNoElement(h.container, '[role="menuitem"]');
-    assert.ok(![...h.container.querySelectorAll("button")].some(button => button.textContent === "Retry"));
+    assert.ok(button(h, "Check"));
+    assert.ok(![...h.container.querySelectorAll("button")].some(button => button.textContent === "Resend"));
     await act(async () => { await h.client.sync(h.target); await h.client.sync(h.target); });
     assert.deepEqual(h.requests.filter(method => method !== "GET"), []);
     assert.equal(h.client.state(h.target).snapshot.items[0]?.request_id, requestId);
@@ -887,7 +895,8 @@ test("composer notice markers stay in one user bubble live and after reload", as
       timestamp: new Date(item.created_at + 1).toISOString() };
     const automatic: HistoryMessage = { ...echo, id: "automatic", role: "notice" };
     await h.showReplies(session, [automatic]);
-    assert.match(h.container.textContent ?? "", /Sent/);
+    assert.match(h.container.textContent ?? "", /Synthetic task/);
+    assertNoElement(h.container, ".history-outgoing-status");
     const messages = [automatic, echo];
     for (const phase of ["live", "reload"]) {
       if (phase === "reload") {
@@ -976,8 +985,8 @@ for (const provider of ["codex", "claude"] as const) test(`a submitted ${provide
     await h.showReplies(active);
     assert.equal(h.client.state(h.target).snapshot.items[0]?.state, "submitted");
     assert.ok(h.container.textContent?.includes("already in the transcript"), "the server receipt must not erase the only visible copy before history arrives");
-    assert.equal(h.container.querySelector('[role="status"]')?.textContent, "Sent");
-    assert.ok(![...h.container.querySelectorAll("button")].some(button => button.textContent === "Retry"));
+    assert.equal(h.container.querySelector('[role="status"]')?.textContent, undefined);
+    assert.ok(![...h.container.querySelectorAll("button")].some(button => button.textContent === "Resend"));
     await h.showReplies(active, [
       { id: "first-user-turn", role: "user", text: "already in the transcript", timestamp: new Date(3).toISOString() },
     ]);
@@ -1180,9 +1189,8 @@ for (const [code, expected] of [
     await h.showReplies();
     const refused = h.container.querySelector('[data-status="refused"]');
     assert.ok(refused);
-    assert.equal(refused.querySelector('[role="status"]')?.textContent, "Refused");
-    assert.equal(refused.querySelector('[role="alert"]')?.textContent, expected);
-    assert.ok(refused.textContent?.includes("Discard") && refused.textContent.includes("Retry"));
+    assert.equal(refused.querySelector('[role="alert"]')?.textContent, `Not delivered: ${expected}`);
+    assert.ok(refused.textContent?.includes("Discard") && refused.textContent.includes("Resend"));
   } finally { await h.close(); }
 });
 
@@ -1201,7 +1209,7 @@ test("a shared composer draft refusal explains safe recovery without automatic r
     await h.showReplies();
     const refused = h.container.querySelector('[data-status="refused"]');
     assert.ok(refused);
-    assert.equal(refused.querySelector('[role="alert"]')?.textContent, "Terminal has a draft. Clear it in the terminal, then Retry.");
+    assert.equal(refused.querySelector('[role="alert"]')?.textContent, "Not delivered: Terminal has a draft. Clear it in the terminal, then resend.");
     assert.match(refused.textContent ?? "", /preserved reply/);
     await act(async () => h.client.sync(h.target));
     assert.equal(h.admissions.length, 0, "a refusal never automatically resubmits the text");
@@ -1210,11 +1218,11 @@ test("a shared composer draft refusal explains safe recovery without automatic r
 });
 
 for (const [code, expected] of [
-  ["busy", "Slash commands need an idle session. Retry when the agent is idle."],
-  ["auth-quarantined", "Session is under authentication quarantine. Re-verify the account, then Retry."],
+  ["busy", "Slash commands need an idle session. Resend when the agent is idle."],
+  ["auth-quarantined", "Session is under authentication quarantine. Re-verify the account, then resend."],
   ["outbox-authorization-changed", "Your access to send this reply changed."],
   ["some-other-refusal", "The reply could not be sent."],
-] as const) test(`a shared reply refused as ${code} shows its own text and keeps Retry and Discard`, async () => {
+] as const) test(`a shared reply refused as ${code} shows its own text and keeps Resend and Discard`, async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
     const item: SharedOutboxItem = { id: `refused-${code}`, text: "/status", state: "refused", revision: 2,
@@ -1224,9 +1232,9 @@ for (const [code, expected] of [
     await h.showReplies();
     const refused = h.container.querySelector('[data-status="refused"]');
     assert.ok(refused);
-    assert.equal(refused.querySelector('[role="alert"]')?.textContent, expected);
+    assert.equal(refused.querySelector('[role="alert"]')?.textContent, `Not delivered: ${expected}`);
     const labels = [...refused.querySelectorAll("button")].map(node => node.textContent);
-    assert.ok(labels.includes("Retry") && labels.includes("Discard"));
+    assert.ok(labels.includes("Resend") && labels.includes("Discard"));
   } finally { await h.close(); }
 });
 
@@ -1248,19 +1256,20 @@ for (const state of ["queued", "sending", "refused"] as const) test(`compaction 
     await h.client.sync(h.target);
     await h.showReplies();
     const reply = h.container.querySelector(`[data-status="${state}"]`)!;
-    assert.equal(reply.querySelector('[role="status"]')?.textContent, exhausted ? "Not delivered" : "Waiting for Claude to finish compacting");
+    if (exhausted) assert.match(reply.querySelector('[role="alert"]')!.textContent!, /^Not delivered: Claude was still compacting/);
+    else assert.equal(reply.querySelector('[role="status"]')?.textContent, "Waiting for Claude to finish compacting");
     const actions = [...reply.querySelectorAll("button")];
     assert.deepEqual(actions.map(button => button.textContent), exhausted ? ["Discard", "Resend"] : []);
     if (exhausted) {
       await act(async () => actions[1]!.click());
       await h.settle();
-      assert.deepEqual(h.patches, [{ operation: "retry_refused", base_revision: item.revision, expected_session_incarnation: "inc-1" }]);
-      assert.equal(h.admissions.length, 0, "Resend reuses the existing outbox key");
+      assert.deepEqual(h.patches, [{ operation: "retry_refused", resend_of: requestId, base_revision: item.revision, expected_session_incarnation: "inc-1" }]);
+      assert.equal(h.admissions.length, 0, "the edge creates the linked intent");
     }
   } finally { await h.close(); }
 });
 
-for (const current of [true, false]) test(`refused shared reply offers global Discard and ${current ? "Retry" : "no Retry for a prior incarnation"}`, async () => {
+for (const current of [true, false]) test(`refused shared reply offers global Discard and ${current ? "Resend" : "no Resend for a prior incarnation"}`, async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
     const item: SharedOutboxItem = { id: "refused-action", text: "unsent reply", state: "refused", revision: 2,
@@ -1270,9 +1279,9 @@ for (const current of [true, false]) test(`refused shared reply offers global Di
     await h.showReplies(current ? session : { ...session, session_incarnation: "inc-2" });
     const button = (label: string) => [...h.container.querySelectorAll<HTMLButtonElement>("button")].find(node => node.textContent === label);
     assert.ok(button("Discard"), "a refused reply can be discarded without sending it");
-    assert.equal(Boolean(button("Retry")), current);
+    assert.equal(Boolean(button("Resend")), current);
     if (current) {
-      await act(async () => button("Retry")!.click()); await h.settle();
+      await act(async () => button("Resend")!.click()); await h.settle();
       assert.equal(h.snapshot().items[0]?.state, "queued");
       assert.equal(h.admissions.length, 0, "retry mutates the existing refused intent rather than duplicating it");
       await h.ownServer({ revision: 4, items: [{ ...item, revision: 4 }], compose_holds: [] });
@@ -1517,7 +1526,7 @@ for (const [state, code, reason] of [
     const reply = h.container.querySelector(".history-outgoing-reply")!;
     assert.match(reply.textContent ?? "", /! echo hello/);
     assert.match(reply.textContent ?? "", reason);
-    assert.equal([...reply.querySelectorAll("button")].some(button => button.textContent === "Retry"), state === "refused");
+    assert.deepEqual([...reply.querySelectorAll("button")].map(button => button.textContent), state === "refused" ? ["Discard", "Resend"] : ["Check", "Discard"]);
     assert.deepEqual(h.client.state(h.target).submittedProofs ?? {}, {});
     assert.deepEqual(h.historyReads, [], "no older page can prove the reply");
     assert.ok(h.requests.every(method => method === "GET"), "delivery is not confirmed from the transcript");
@@ -1563,7 +1572,7 @@ test("#990 shell-escape proof keeps the timing bounds of other replies", async (
     await h.showReplies(shellClaude, [shellInput("before", "ls", at - 60_000), shellInput("after-window", "pwd", at + 3_000_000)]);
     assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 2, "a command before the attempt or after the window proves nothing");
     await h.showReplies(shellClaude, [shellInput("before", "ls", at - 60_000), shellInput("within-window", "pwd", at + 60_000)]);
-    assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 1, "a command within the window proves the uncertain reply");
+    assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 2, "a shell row cannot override a refusal");
   } finally { await h.close(); }
 });
 
@@ -1571,7 +1580,7 @@ test("#990 shell-escape proof keeps the timing bounds of other replies", async (
 // attachment, stamped by the provider host; it can precede the edge's admission
 // time for the same reply.
 
-test("#181 a refused row whose text reached the transcript leaves no unsent bubble or Retry", async () => {
+test("a matching unbound turn does not override a refusal", async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
     const id = crypto.randomUUID(), createdAt = Date.now(), sent = "reply delivered mid-turn";
@@ -1580,15 +1589,15 @@ test("#181 a refused row whose text reached the transcript leaves no unsent bubb
     await h.client.sync(h.target);
     const buttons = () => [...h.container.querySelectorAll("button")].map(button => button.textContent);
     await h.showReplies(session, []);
-    assert.ok(buttons().includes("Retry"), "a genuine refusal keeps its Retry until history shows the text");
+    assert.ok(buttons().includes("Resend"), "a genuine refusal allows resend");
     await h.showReplies(session, [{ id: "other-turn", role: "user", text: "a different reply", timestamp: new Date(createdAt + 1000).toISOString() }]);
-    assert.ok(buttons().includes("Retry"), "unrelated history proves nothing");
+    assert.ok(buttons().includes("Resend"), "unrelated history proves nothing");
     const turn: HistoryMessage = { id: "delivered-turn", role: "user", text: sent, timestamp: new Date(createdAt + 1000).toISOString() };
     await h.showReplies(session, [turn]);
-    assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 0, "the delivered turn replaces the unsent bubble");
+    assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 1, "an unbound turn cannot disprove refusal");
     assert.ok(!h.container.textContent?.includes("This message was not sent."));
     await h.showReplies(session, []);
-    assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 0, "the proof outlives a reloaded history page");
+    assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 1, "the refusal survives a history reload");
     assert.ok(h.requests.every(method => method === "GET"), "nothing is sent again");
   } finally { await h.close(); }
 });
@@ -1599,15 +1608,15 @@ test("coalesced attempts reconcile durably while a separate refusal remains", as
   try {
     const at = Date.now(), first = crypto.randomUUID(), second = crypto.randomUUID(), refusal = crypto.randomUUID();
     await h.ownServer({ revision: 3, compose_holds: [], items: [
-      sharedItem(first, "first reply", "unknown", at),
-      sharedItem(second, "second reply", "refused", at + 100),
+      sharedItem(first, "first reply", "submitted", at),
+      sharedItem(second, "second reply", "submitted", at + 100),
       sharedItem(refusal, "first reply", "refused", at + 200),
     ] });
     await h.client.sync(h.target);
     const turn: HistoryMessage = { id: "joined-turn", role: "user", text: "first reply second reply", timestamp: new Date(at + 1000).toISOString() };
     await h.showReplies(session, [turn]);
     assert.equal(h.container.querySelectorAll('.history-outgoing-reply .history-bubble').length, 1, "only the genuine refusal retains a bubble");
-    assert.ok(h.container.textContent?.includes("Refused"));
+    assert.ok(h.container.textContent?.includes("Not delivered"));
     assert.equal(h.admissions.length, 0, "reconciliation sends no new reply");
     await h.close();
     h = await fixture(factory, false);
@@ -1615,7 +1624,7 @@ test("coalesced attempts reconcile durably while a separate refusal remains", as
     await h.client.ready;
     await h.showReplies(session, []);
     assert.equal(h.container.querySelectorAll('.history-outgoing-reply .history-bubble').length, 1, "the transcript handover survives remount");
-    assert.ok(h.container.textContent?.includes("Refused"));
+    assert.ok(h.container.textContent?.includes("Not delivered"));
     assert.equal(h.admissions.length, 0, "remount sends no new reply");
   } finally { await h.close(); }
 });
@@ -1634,7 +1643,7 @@ test("a coalesced turn cannot use an attempt outside its proof window", async ()
   } finally { await h.close(); }
 });
 
-test("#181 the same text sent twice keeps Retry on the genuine refusal until a second turn exists", async () => {
+test("#181 the same text sent twice keeps Resend on the refusal even with two matching turns", async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
     const delivered = crypto.randomUUID(), refused = crypto.randomUUID(), createdAt = Date.now(), sent = "same reply text";
@@ -1647,9 +1656,9 @@ test("#181 the same text sent twice keeps Retry on the genuine refusal until a s
     await h.showReplies(session, [first]);
     assert.equal(h.container.querySelectorAll('.history-outgoing-reply[data-status="refused"]').length, 1, "one turn proves one row");
     assert.equal(h.container.querySelectorAll('.history-outgoing-reply[data-status="submitted"]').length, 0, "the delivered row owns that turn");
-    assert.ok([...h.container.querySelectorAll("button")].some(button => button.textContent === "Retry"));
+    assert.ok([...h.container.querySelectorAll("button")].some(button => button.textContent === "Resend"));
     await h.showReplies(session, [first, { id: "second-turn", role: "user", text: sent, timestamp: new Date(createdAt + 1000).toISOString() }]);
-    assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 0, "a second turn is the second delivery");
+    assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 1, "a second turn cannot override the receipt");
   } finally { await h.close(); }
 });
 
@@ -1660,7 +1669,7 @@ test("#181 a turn outside the attempt window does not prove a refused row", asyn
     await h.ownServer({ revision: 3, compose_holds: [], items: [{ ...sharedItem(id, sent, "refused", createdAt), error_code: "composer-unobservable" }] });
     await h.client.sync(h.target);
     await h.showReplies(session, [{ id: "later-turn", role: "user", text: sent, timestamp: new Date(createdAt + 3_000_000).toISOString() }]);
-    assert.ok([...h.container.querySelectorAll("button")].some(button => button.textContent === "Retry"));
+    assert.ok([...h.container.querySelectorAll("button")].some(button => button.textContent === "Resend"));
   } finally { await h.close(); }
 });
 
@@ -1706,26 +1715,26 @@ test("#181 a failed-turn resend saved while inactive stays pending before any re
   } finally { IDBObjectStore.prototype.put = put; storage.setPrincipalStorageNamespace("alice"); await h.close(); }
 });
 
-test("#181 a late unknown reply whose turn is in the transcript is reconciled without a resend", async () => {
+test("an unbound matching turn cannot settle an unknown reply", async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
     const id = crypto.randomUUID(), createdAt = Date.now(), sent = "reply whose acknowledgement timed out";
     await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, sent, "unknown", createdAt)] });
     await h.client.sync(h.target);
     await h.showReplies(session, [{ id: "late-turn", role: "user", text: sent, timestamp: new Date(createdAt + 1000).toISOString() }]);
-    assert.equal(h.container.querySelectorAll(".history-outgoing-reply .history-bubble").length, 0, "history confirms the uncertain reply");
+    assert.equal(h.container.querySelectorAll(".history-outgoing-reply .history-bubble").length, 1, "an uncertain reply retains its text");
     assert.equal(h.admissions.length, 0, "nothing is sent again");
-    assert.deepEqual(h.requests.filter(method => method !== "GET"), ["PUT"], "the server only records delivery");
+    assert.deepEqual(h.requests.filter(method => method !== "GET"), [], "the client cannot manufacture confirmation");
   } finally { await h.close(); }
 });
 
-// #782: an unknown receipt resolves from the synced transcript and the session phase.
+// Idle time and similar history alone cannot prove non-delivery.
 const idleSession = { ...session, turn_state: { ...session.turn_state!, phase: "idle", revision: 2,
   phase_changed_at: new Date().toISOString() } as typeof session.turn_state };
 const button = (h: { container: HTMLElement }, label: string) =>
   [...h.container.querySelectorAll("button")].find(node => node.textContent === label);
 
-test("unknown delivery offers one plain action and sends nothing until it is pressed", async () => {
+test("unknown delivery separates checking, discarding and queue release", async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
     const id = crypto.randomUUID();
@@ -1733,8 +1742,8 @@ test("unknown delivery offers one plain action and sends nothing until it is pre
     await h.client.sync(h.target); await h.showReplies(session, []);
     const notes = [...h.container.querySelectorAll(".history-outgoing-note")].map(node => node.textContent ?? "");
     assert.equal(notes.length, 1, "one sentence explains the state and the action");
-    assert.match(notes[0]!, /may already have arrived.*Mark as sent.*nothing is resent/i);
-    assert.deepEqual([...h.container.querySelectorAll("button")].map(node => node.textContent), ["Mark as sent"]);
+    assert.match(notes[0]!, /may already have arrived/i);
+    assert.deepEqual([...h.container.querySelectorAll("button")].map(node => node.textContent), ["Continue queue", "Check", "Discard"]);
     assert.deepEqual(h.requests.filter(method => method !== "GET"), []);
   } finally { await h.close(); }
 });
@@ -1749,25 +1758,25 @@ test("#782 a reply is not called Not delivered the moment the session goes idle"
     const id = crypto.randomUUID(), createdAt = Date.now() - 60_000, sent = "delivered mid-turn, transcript not refreshed yet";
     await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, sent, "unknown", createdAt)] });
     await h.client.sync(h.target); await h.showReplies(idleSession, []);
-    assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Delivery unconfirmed");
+    assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Unknown");
     assert.ok(!h.container.textContent?.includes("Not delivered"), "idle alone is not proof of non-delivery");
     // The refreshed transcript has the turn: it never turns into Not delivered.
     const restore = advanceClock(AFTER_GRACE_MS);
     try {
       await h.showReplies(idleSession, [{ id: "turn", role: "user", text: sent, timestamp: new Date(createdAt + 1000).toISOString() }]);
     } finally { restore(); }
-    assert.equal(h.container.querySelectorAll(".history-outgoing-reply .history-bubble").length, 0);
+    assert.equal(h.container.querySelectorAll(".history-outgoing-reply .history-bubble").length, 1);
     assert.ok(!h.container.textContent?.includes("Not delivered"));
   } finally { await h.close(); }
 });
 
-test("one press of Mark as sent clears the blocker and the attempt without another admission", async () => {
+test("explicit Discard clears the blocker and the attempt without another admission", async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
     const id = crypto.randomUUID();
     await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, "unconfirmed reply", "unknown", Date.now() - 60_000)] });
     await h.client.sync(h.target); await h.showReplies(idleSession, []);
-    await act(async () => { button(h, "Mark as sent")!.click(); }); await h.settle();
+    await act(async () => { button(h, "Discard")!.click(); }); await h.settle();
     assert.equal(h.admissions.length, 0);
     assert.deepEqual(h.requests.filter(method => method !== "GET"), ["DELETE"]);
     assert.equal(h.container.querySelectorAll(".queue-blocker").length, 0, "no second banner follows");
@@ -1794,27 +1803,80 @@ test("a later turn and elapsed time do not prove non-delivery", async () => {
     const later = { ...session, turn_state: { ...session.turn_state!, last_turn: { completed_at: new Date().toISOString(), outcome: "completed" } } as typeof session.turn_state };
     const restore = advanceClock(AFTER_GRACE_MS);
     try { await h.showReplies(later, []); } finally { restore(); }
-    assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Delivery unconfirmed");
+    assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Unknown");
     assert.ok(!button(h, "Resend")); assert.equal(h.admissions.length, 0);
   } finally { await h.close(); }
 });
 
-test("#951 an unknown reply the transcript shows is marked sent on its own, with no banner and no resend", async () => {
+test("a lost resend response recovers the linked echo from the snapshot without replaying the action", async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
-    const id = crypto.randomUUID(), createdAt = Date.now() - 5000, sent = "arrived after all";
-    await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, sent, "unknown", createdAt)] });
-    await h.client.sync(h.target); await h.showReplies(idleSession, []);
-    assert.ok(button(h, "Mark as sent"), "nothing proves delivery yet");
-    assert.deepEqual(h.requests.filter(method => method !== "GET"), []);
-    await h.showReplies(idleSession, [{ id: "turn", role: "user", text: sent, timestamp: new Date(createdAt + 1000).toISOString() }]);
-    await h.settle();
-    assert.deepEqual(h.requests.filter(method => method !== "GET"), ["PUT"], "one automatic resolve");
-    assert.equal(h.snapshot().items[0]?.state, "submitted", "the reply is kept as delivered, not deleted");
-    assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 0);
-    assert.equal(h.container.querySelectorAll(".queue-blocker").length, 0);
-    assert.ok(!button(h, "Mark as sent") && !button(h, "Resend"));
-    assert.equal(h.admissions.length, 0);
+    const refused = sharedItem("original", "Keep this reply", "refused", Date.now());
+    await h.ownServer({ revision: 3, compose_holds: [], items: [refused] });
+    await h.client.sync(h.target); await h.showReplies();
+    h.mode("lost-patch");
+    await act(async () => button(h, "Resend")!.click()); await h.settle();
+    assert.match(h.container.textContent!, /Keep this reply/);
+    h.mode("normal");
+    await act(async () => h.client.sync(h.target)); await h.showReplies();
+    const next = h.snapshot().items[0]!;
+    assert.equal(next.resend_of, refused.request_id);
+    assert.equal(h.container.querySelector(".history-outgoing-text")?.textContent, refused.text);
+    assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Sending…");
+    assert.deepEqual(h.requests.filter(method => method !== "GET"), ["PATCH"]);
+  } finally { await h.close(); }
+});
+
+test("an older daemon hides Check and keeps the text and recovery guidance", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const item = sharedItem("first", "Still saved", "unknown", Date.now());
+    await h.ownServer({ revision: 3, compose_holds: [], items: [item] });
+    await h.client.sync(h.target); await h.showReplies();
+    h.checkCode("outbox-settle-unsupported");
+    await act(async () => button(h, "Check")!.click()); await h.settle();
+    assert.match(h.container.textContent!, /Still saved.*Unknown.*Review the conversation/);
+    assert.ok(!button(h, "Check") && !button(h, "Resend"));
+    assert.deepEqual(h.requests.filter(method => method !== "GET"), ["POST"]);
+  } finally { await h.close(); }
+});
+
+for (const provider of ["claude", "codex", "agy"] as const) test(`${provider} keeps a colliding reply through Check and a linked resend until transcript handoff`, async () => {
+  const shown = { ...session, agent: provider, provider_resume: { provider, session_id: "fixture-thread" } };
+  const h = await fixture(new IDBFactory(), false, shown);
+  try {
+    const text = "Review the plan\nInclude the timeline";
+    const id = await h.client.enqueue(shown, text);
+    const mail: HistoryMessage = { id: "incoming", role: "user", row_class: "notice", text, timestamp: new Date().toISOString() };
+    await h.showReplies(shown, [mail]);
+    assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Sending…");
+    const item = sharedItem(id, text, "unknown", Date.now());
+    h.server({ revision: 3, compose_holds: [], items: [item] });
+    await act(async () => h.client.sync(h.target)); await h.showReplies(shown, [mail]);
+    assert.equal(h.container.querySelector(".history-outgoing-text")?.textContent, text);
+    assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Unknown");
+    assert.ok(!button(h, "Resend"));
+    await act(async () => button(h, "Check")!.click()); await h.settle();
+    assert.match(h.container.textContent!, /Salon could not confirm delivery\. Look at the session before you send this again\. You can use Check again\./);
+    assert.doesNotMatch(h.container.textContent!, /30 seconds/, "an unknown outcome can stay unknown however long the session is idle");
+    assert.ok(button(h, "Check") && !button(h, "Resend"));
+    h.checkCode("prompt-not-delivered");
+    await act(async () => button(h, "Check")!.click()); await h.settle();
+    assert.deepEqual(h.checks, Array(2).fill(`/api/sessions/fixture/shared-reply/prompt/v2/${id}/settle?expected_session_incarnation=inc-1`));
+    assert.match(h.container.textContent!, /Not delivered: The session did not receive/);
+    assert.equal(h.container.querySelector(".history-outgoing-text")?.textContent, text);
+    await act(async () => button(h, "Resend")!.click()); await h.settle();
+    const next = h.snapshot().items[0]!;
+    assert.notEqual(next.id, id);
+    assert.equal(next.resend_of, id);
+    assert.equal(h.container.querySelector(".history-outgoing-text")?.textContent, text);
+    assert.equal(h.admissions.length, 1);
+    h.server({ revision: 6, compose_holds: [], items: [sharedItem(next.id, text, "submitted", item.created_at)] });
+    await act(async () => h.client.sync(h.target)); await h.showReplies(shown, [mail]);
+    assert.equal(h.container.querySelector(".history-outgoing-text")?.textContent, text);
+    assertNoElement(h.container, ".history-outgoing-status, button");
+    await h.showReplies(shown, [mail, { id: "turn", role: "user", text, timestamp: new Date().toISOString() }]);
+    assertNoElement(h.container, ".history-outgoing-reply");
   } finally { await h.close(); }
 });
 
@@ -2040,7 +2102,7 @@ test("shared multi-row composer refusal names recovery", async () => {
         outcome: "refused", code: "composer-unobservable", observation: "region-not-single-row" },
     }] });
     await h.client.sync(h.target); await h.showReplies();
-    assert.equal(h.container.querySelector('[role="alert"]')?.textContent, "Terminal has a multi-line draft. Send or clear it in the terminal, then Retry.");
+    assert.equal(h.container.querySelector('[role="alert"]')?.textContent, "Not delivered: Terminal has a multi-line draft. Send or clear it in the terminal, then resend.");
   } finally { await h.close(); }
 });
 
@@ -2094,7 +2156,7 @@ for (const mismatch of ["request_id", "session_id", "session_incarnation", "outb
 
 // Guard, not a red test: pins that a refused row is reconciled only through the authoritative
 // prompt_request binding, so a test-injected refusal after real delivery never offers Retry or Discard.
-test("a refused reply bound by prompt_request shows one delivered bubble with no Retry or Discard", async () => {
+test("a refused reply bound by prompt_request shows one delivered bubble with no Resend or Discard", async () => {
   const factory = new IDBFactory(); let h = await fixture(factory, false);
   try {
     const id = crypto.randomUUID(), requestId = crypto.randomUUID();
@@ -2104,18 +2166,18 @@ test("a refused reply bound by prompt_request shows one delivered bubble with no
     await h.ownServer({ revision: 3, compose_holds: [], items: [item] }); await h.client.sync(h.target);
     await h.showReplies(session, []);
     const labels = () => [...h.container.querySelectorAll("button")].map(button => button.textContent);
-    assert.ok(labels().includes("Retry") && labels().includes("Discard"), "before History catches up the refusal is actionable");
+    assert.ok(labels().includes("Resend") && labels().includes("Discard"), "before History catches up the refusal is actionable");
     // The turn is far outside the proof window: only the authoritative binding can prove delivery.
     const turn = { id: "delivered-turn", role: "user" as const, text: "Provider projected text", timestamp: new Date(60 * 60_000).toISOString(),
       prompt_request: { request_id: requestId, session_id: session.id, session_incarnation: "inc-1", outbox_intent_id: id } };
     await h.showReplies(session, [turn]);
     assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 0);
-    assert.ok(!labels().includes("Retry") && !labels().includes("Discard"));
+    assert.ok(!labels().includes("Resend") && !labels().includes("Discard"));
     assert.equal(h.patches.length, 0, "no refused action reached the server");
     assert.equal(h.admissions.length, 0, "nothing was submitted again");
     await h.close(); h = await fixture(factory, false); h.online(false); await h.client.ready; await h.showReplies(session, []);
     assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 0, "the proof survives remount");
-    assert.ok(!labels().includes("Retry") && !labels().includes("Discard"));
+    assert.ok(!labels().includes("Resend") && !labels().includes("Discard"));
   } finally { await h.close(); }
 });
 
@@ -2219,7 +2281,7 @@ test("#785 a reply no older page holds keeps its queued label and stops reading"
     await h.client.sync(h.target);
     h.historyPages.set("c1", { messages: [{ id: "earlier", role: "assistant", text: "Working", timestamp: new Date(createdAt - 20_000).toISOString() }], older_cursor: "c2" });
     await h.showReplies(claudeSession, window785(createdAt), { ...older785, cursor: "c1" }); await settleReads785(h);
-    assert.equal(h.container.querySelector('[role="status"]')?.textContent, "Sent");
+    assert.equal(h.container.querySelector('[role="status"]')?.textContent, undefined);
     assert.deepEqual(h.historyReads, ["c1"], "paging stops once a page reaches before the reply");
   } finally { await h.close(); }
 });
@@ -2237,7 +2299,7 @@ test("#785 a consumed reply with an unknown receipt is never Not delivered", asy
       await h.showReplies(idle, window785(createdAt), { ...older785, cursor: "c1" }); await settleReads785(h);
       await h.showReplies(idle, window785(createdAt), { ...older785, cursor: "c1" }); await settleReads785(h);
     } finally { restore(); }
-    assert.equal(h.container.querySelectorAll(".history-outgoing-reply .history-bubble").length, 0);
+    assert.equal(h.container.querySelectorAll(".history-outgoing-reply .history-bubble").length, 1);
     assert.ok(!h.container.textContent?.includes("Not delivered"));
   } finally { await h.close(); }
 });
@@ -2267,7 +2329,7 @@ test("#785 an unknown reply stays on Checking delivery without Resend while the 
     try {
       await h.showReplies(idle785(createdAt), window785(createdAt), { ...older785, cursor: "missing" }); await settleReads785(h);
     } finally { restore(); }
-    assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Delivery unconfirmed");
+    assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Unknown");
     assert.ok(!h.container.textContent?.includes("Not delivered"));
     assert.ok(!buttonLabels785(h).includes("Resend"), "no Resend while the search is incomplete");
     assert.equal(h.admissions.length, 0);
@@ -2281,7 +2343,7 @@ test("an older history search cannot authorize an unknown resend", async () => {
     await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, "unconfirmed reply", "unknown", createdAt)] });
     await h.client.sync(h.target); h.historyPages.set("c1", { messages: [earlier785(createdAt)] });
     await h.showReplies(idle785(createdAt), window785(createdAt), { ...older785, cursor: "c1" }); await settleReads785(h);
-    assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Delivery unconfirmed");
+    assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Unknown");
     assert.ok(!button(h, "Resend")); assert.equal(h.admissions.length, 0);
   } finally { await h.close(); }
 });
@@ -2422,6 +2484,15 @@ for (const [receipt, order] of [["submitted", "reversed"], ["unknown", "reversed
       await h.showReplies(claude, [turn]);
       const echoCount = () => h.container.querySelectorAll(".history-outgoing-reply .history-bubble").length;
       const caption = () => h.container.querySelector(".history-image-label")?.textContent;
+      if (receipt === "unknown") {
+        assert.equal(echoCount(), 1, "an attachment match alone cannot settle the attempt");
+        const current = h.snapshot();
+        h.server({ ...current, revision: current.revision + 1, items: current.items.map(item => ({
+          ...item, state: "submitted", receipt: { ...item.receipt!, outcome: "submitted", code: null, delivery_proof: "transcript_match" },
+        })) });
+        await act(async () => h.client.sync(h.target));
+        await h.showReplies(claude, [turn]);
+      }
       const deliveredEcho = echoCount();
       await h.showConversation([turn], historyId);
       const deliveredCaption = caption();
@@ -2450,19 +2521,19 @@ test("#807 a busy attachment reply waits without Resend", async () => {
     const path = stored("busy.png"), id = crypto.randomUUID();
     await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, `'${path}'`, "unknown", Date.now() - 5000)] });
     await h.client.sync(h.target); await h.showReplies(session, []);
-    assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Delivery unconfirmed");
+    assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Unknown");
     assert.ok(!button(h, "Resend"), "a busy turn may still deliver the attachment");
   } finally { await h.close(); }
 });
 
-for (const turnState of [undefined, null] as const) test(`#807 an attachment with ${turnState} turn state retains Resend`, async () => {
+for (const turnState of [undefined, null] as const) test(`#807 an attachment with ${turnState} turn state keeps Check`, async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
     const path = stored("unknown-state.png"), id = crypto.randomUUID();
     await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, `'${path}'`, "unknown", Date.now() - 5000)] });
     await h.client.sync(h.target); await h.showReplies({ ...session, turn_state: turnState }, []);
-    assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Delivery unconfirmed");
-    assert.ok(button(h, "Mark as sent")); assert.ok(!button(h, "Resend"));
+    assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Unknown");
+    assert.ok(button(h, "Check")); assert.ok(!button(h, "Resend"));
   } finally { await h.close(); }
 });
 
@@ -2472,7 +2543,7 @@ test("an unproven attachment stays unknown after a later turn", async () => {
     const path = stored("waiting.png"), id = crypto.randomUUID(), createdAt = Date.now() - 60_000;
     await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, `'${path}'`, "unknown", createdAt)] });
     await h.client.sync(h.target); await h.showReplies(idleSession, []);
-    assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Delivery unconfirmed");
+    assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Unknown");
     assert.ok(!button(h, "Resend")); assert.equal(h.admissions.length, 0);
   } finally { await h.close(); }
 });
@@ -2706,14 +2777,14 @@ test("manual refresh retires server-submitted local echoes without changing unco
   } finally { await h.close(); }
 });
 
-test("hiding an unknown echo keeps the mark-as-sent action available", async () => {
+test("hiding an unknown echo keeps the delivery check available", async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
     const id = crypto.randomUUID();
     await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, "unconfirmed reply", "unknown", Date.now() - 5000)] });
     await h.client.sync(h.target); await h.client.dismiss(h.target, id); await h.showReplies(session, []);
     assert.ok(!h.container.textContent?.includes("unconfirmed reply"));
-    assert.ok(button(h, "Mark as sent")); assert.ok(!button(h, "Resend"));
+    assert.ok(button(h, "Check")); assert.ok(!button(h, "Resend"));
     assert.deepEqual(h.requests.filter(method => method !== "GET"), []);
   } finally { await h.close(); }
 });
@@ -2775,18 +2846,18 @@ test("an authorized owner can identify and release an edit hold", async () => {
   } finally { await h.close(); }
 });
 
-test("Mark as sent resolves a reply in one request and shows no second banner", async () => {
+test("Continue queue keeps the unconfirmed reply and its Check action", async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
     const id = "retirable-reply";
     await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, "Earlier reply", "unknown", Date.now())] });
     await h.client.sync(h.target); await h.showReplies(session, []);
     assert.equal(h.container.querySelectorAll(".queue-blocker").length, 1, "one banner for one attempt");
-    assert.ok(!button(h, "Continue queue") && !button(h, "Retire attempt"));
-    await act(async () => { button(h, "Mark as sent")!.click(); await h.settle(); });
-    assert.equal(h.container.querySelectorAll(".queue-blocker").length, 0);
-    assert.doesNotMatch(h.container.textContent ?? "", /Earlier reply/);
-    assert.deepEqual(h.requests.filter(method => method !== "GET"), ["DELETE"]);
+    assert.ok(button(h, "Continue queue") && !button(h, "Retire attempt"));
+    await act(async () => { button(h, "Continue queue")!.click(); await h.settle(); });
+    assert.ok(button(h, "Check"));
+    assert.match(h.container.textContent ?? "", /Earlier reply/);
+    assert.deepEqual(h.requests.filter(method => method !== "GET"), ["POST"]);
     assert.equal(h.admissions.length, 0);
   } finally { await h.close(); }
 });
@@ -3041,5 +3112,36 @@ test("the agy journal rejects restored attachments and shell commands before adm
     await assert.rejects(h.client.enqueue(agy, "  ! echo hello"), /cannot run shell commands/i);
     assert.equal(h.client.state(h.target).admissions.length, 0);
     assert.deepEqual(h.admissions, []);
+  } finally { await h.close(); }
+});
+
+test("a missing receipt on Check keeps the action and saved text with accurate guidance", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const item = sharedItem("first", "Still saved", "unknown", Date.now());
+    await h.ownServer({ revision: 3, compose_holds: [], items: [item] });
+    await h.client.sync(h.target); await h.showReplies();
+    h.checkCode("prompt-receipt-not-found");
+    await act(async () => button(h, "Check")!.click()); await h.settle();
+    assert.match(h.container.textContent!, /Still saved.*Unknown.*No receipt/);
+    assert.ok(button(h, "Check") && !button(h, "Resend"));
+  } finally { await h.close(); }
+});
+
+for (const code of ["keyed-prompt-unsupported", "request-id-conflict"]) test(`keyed refusal controls for ${code}`, async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const item = { ...sharedItem("original", "Still saved", "refused", Date.now()),
+      request_id: "prior-request", receipt: null, error_code: code };
+    await h.ownServer({ revision: 3, compose_holds: [], items: [item] });
+    await h.client.sync(h.target); await h.showReplies();
+    assert.ok(button(h, "Discard"));
+    if (code === "request-id-conflict") {
+      assert.ok(!button(h, "Resend"));
+    } else {
+      assert.ok(button(h, "Resend"));
+      await act(async () => button(h, "Resend")!.click()); await h.settle();
+      assert.equal(h.snapshot().items[0]?.resend_of, item.request_id);
+    }
   } finally { await h.close(); }
 });
