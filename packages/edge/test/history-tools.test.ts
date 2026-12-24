@@ -138,3 +138,27 @@ test("user-envelope inference preserves human text, files, images and associatio
   assert.equal(projected.messages[1]?.images?.length, 1);
   assert.equal(projected.messages[1]?.tool_parts, undefined);
 });
+
+test("an Antigravity tool step drops the runtime's name summary only when tool rows show every named call", () => {
+  const call = (id: string, name = "run_command") => ({ kind: "tool_call", id, call_id: id, name,
+    input_summary: JSON.stringify({ CommandLine: "echo sample" }), status: "completed" });
+  const result = { kind: "tool_result", id: "a-result", call_id: "a", summary: "sample", is_error: false };
+  const projected = projectHistoryMessagesDaemonData({ messages: [
+    { id: "prompt", role: "user", text: "Run the sample command." },
+    { id: "one", role: "assistant", text: "Tool call: run_command", parts: [call("a"), result] },
+    { id: "two", role: "assistant", text: "Tool call: read_file, run_command", parts: [call("b", "read_file"), call("c")] },
+    { id: "mixed", role: "assistant", text: "Running it now.", parts: [{ kind: "text", id: "t", text: "Running it now." }, call("d")] },
+    { id: "quoted", role: "assistant", text: "Tool call: run_command", parts: [{ kind: "text", id: "q", text: "Tool call: run_command" }, call("e")] },
+    { id: "untyped", role: "assistant", text: "Tool call: run_command" },
+    { id: "partial", role: "assistant", text: "Tool call: read_file, run_command", parts: [call("f", "read_file")] },
+  ] }) as { messages: Array<Record<string, any>> };
+  assert.deepEqual(projected.messages.map(message => [message.id, message.text, message.tool_parts?.length ?? 0]), [
+    ["prompt", "Run the sample command.", 0],
+    ["one", "", 2],
+    ["two", "", 2],
+    ["mixed", "Running it now.", 1],
+    ["quoted", "Tool call: run_command", 1],
+    ["untyped", "Tool call: run_command", 0],
+    ["partial", "Tool call: read_file, run_command", 1],
+  ]);
+});
