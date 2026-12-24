@@ -10,6 +10,14 @@ declare global {
   var __nativePairingFetch: ((url: string, init: RequestInit & { maxRedirections?: number }) => Promise<Response>) | undefined;
 }
 
+async function waitFor(condition: () => boolean, description: string) {
+  const deadline = Date.now() + 10_000;
+  while (!condition()) {
+    if (Date.now() > deadline) assert.fail(`Timed out waiting for ${description}`);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+  }
+}
+
 for (const interruption of ["none", "connection", "cancel", "storage-failure"]) test(`native pairing requires local consent and preserves connection identity (${interruption})`, async () => {
   const window = new Window({ url: "http://tauri.localhost" });
   const globals = { window, document: window.document, navigator: window.navigator, localStorage: window.localStorage,
@@ -27,6 +35,7 @@ for (const interruption of ["none", "connection", "cancel", "storage-failure"]) 
   let installed = 0;
   let release!: () => void;
   let entered!: () => void;
+  let exchangeHandled = false;
   const pending = new Promise<void>(resolve => { release = resolve; });
   const exchangeStarted = new Promise<void>(resolve => { entered = resolve; });
   const credential = `salon_device_${"X".repeat(43)}`;
@@ -37,7 +46,10 @@ for (const interruption of ["none", "connection", "cancel", "storage-failure"]) 
     if (url.endsWith("/claim")) return Response.json({ ok: true, data: { id: "pairing-fixture", principal: "example-principal",
       challenge: body.challenge, origin: "https://console.example.test", delivery: "native", verification: "ABCDEFGH", expires_at: Date.now() + 300_000 } });
     entered(); await pending;
-    return Response.json({ ok: true, data: { id: "device-fixture", principal: "example-principal", credential, expires_at: Date.now() + 86_400_000 } });
+    const issued = { ok: true, data: { id: "device-fixture", principal: "example-principal", credential, expires_at: Date.now() + 86_400_000 } };
+    // The body resolves in microtasks, so the recipient has installed or dropped the credential before this macrotask runs.
+    setImmediate(() => { exchangeHandled = true; });
+    return Object.assign(Response.json(issued), { json: async () => issued });
   };
   try {
     const runtime = await harness.loadModule<typeof import("../src/runtime.ts")>("/src/runtime.ts");
@@ -60,7 +72,9 @@ for (const interruption of ["none", "connection", "cancel", "storage-failure"]) 
     assert.ok(server, "native recipient exposes a server URL without requiring the main token");
     server.value = "https://console.example.test";
     container.querySelector<HTMLInputElement>('[aria-label="Pairing code"]')!.value = "ABCD-EFGH-JKLM-NPQR-STUV";
-    await act(async () => { container.querySelector("form")!.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })); await new Promise(resolve => setTimeout(resolve, 30)); });
+    await act(async () => { container.querySelector("form")!.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true })); });
+    const button = (label: RegExp) => Array.from(container.querySelectorAll("button")).find(b => label.test(b.textContent ?? ""));
+    await waitFor(() => Boolean(button(/Sign in as example-principal/)), "the consent screen");
     assert.match(container.textContent ?? "", /example-principal/);
     assert.equal(calls.length, 1, "claim must not automatically exchange or install credentials");
     assert.equal(runtime.loadServerUrl(), "https://previous.example.test");
@@ -69,13 +83,16 @@ for (const interruption of ["none", "connection", "cancel", "storage-failure"]) 
     await act(async () => { consent!.click(); await exchangeStarted; });
     if (interruption === "connection") runtime.saveServerUrl("https://changed.example.test");
     if (interruption === "cancel") await act(async () => Array.from(container.querySelectorAll("button")).find(button => button.textContent === "Cancel")!.click());
-    await act(async () => { release(); await new Promise(resolve => setTimeout(resolve, 30)); });
+    await act(async () => release());
+    await waitFor(() => exchangeHandled, "the recipient to handle the exchange response");
     if (interruption === "storage-failure") {
+      await waitFor(() => Boolean(button(/retry saving/i)), "the retry button");
       assert.match(container.textContent ?? "", /device was added but not stored/i);
       const retry = Array.from(container.querySelectorAll("button")).find(button => /retry saving/i.test(button.textContent ?? ""));
       assert.ok(retry, "the issued credential can be saved again without a new exchange");
       failStorage = false;
-      await act(async () => { retry.click(); await new Promise(resolve => setTimeout(resolve, 30)); });
+      await act(async () => retry.click());
+      await waitFor(() => container.querySelector('[data-testid="console-sign-in"]') !== null, "the connect screen");
       assert.equal(calls.length, 2, "retry must not exchange again");
     }
     assert.equal(installed, interruption === "none" || interruption === "storage-failure" ? 1 : 0);
