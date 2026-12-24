@@ -76,8 +76,11 @@ export function measureHeaderMarkup<T>(markup: string, width: number, script: st
 
 let measurementPage: Promise<Page> | undefined;
 export async function closeHeaderMeasurementPage(): Promise<void> {
-  if (measurementPage) await (await measurementPage).close();
+  const launch = measurementPage;
   measurementPage = undefined;
+  // The measurement already reported a failed launch; throwing it again would skip the caller's cleanup.
+  const page = await launch?.catch(() => undefined);
+  await page?.close();
 }
 
 /** Wait for the header measurement rather than relying on Chrome's virtual-time dump. */

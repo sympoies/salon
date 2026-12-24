@@ -1,12 +1,13 @@
 import { strict as assert } from "node:assert";
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { build } from "vite";
 import react from "@vitejs/plugin-react";
 import { hasHeadlessChrome } from "./support/browserLayout.ts";
+import { stopBrowser } from "./support/browserProfile.ts";
 
 test("light-dismiss requires a backdrop press and release and respects busy state", async (t) => {
   if (!hasHeadlessChrome()) { t.skip("headless Chrome unavailable"); return; }
@@ -31,7 +32,7 @@ test("light-dismiss requires a backdrop press and release and respects busy stat
   assert.ok(output && "output" in output);
   const code = output.output.filter(item => item.type === "chunk").map(item => item.code).join("\n");
   const temp = mkdtempSync(join(tmpdir(), "salon-modal-"));
-  const browser = spawn(process.env.CHROME_BIN ?? "google-chrome", ["--headless", "--disable-gpu", "--no-sandbox", "--remote-debugging-port=0", `--user-data-dir=${temp}`, "about:blank"], { stdio: ["ignore", "ignore", "pipe"] });
+  const browser = spawn(process.env.CHROME_BIN ?? "google-chrome", ["--headless", "--disable-gpu", "--no-sandbox", "--remote-debugging-port=0", `--user-data-dir=${temp}`, "about:blank"], { stdio: ["ignore", "ignore", "pipe"], detached: process.platform !== "win32" });
   let socket: WebSocket | undefined;
   try {
     const endpoint = await new Promise<string>((resolve, reject) => {
@@ -110,7 +111,6 @@ test("light-dismiss requires a backdrop press and release and respects busy stat
     }
   } finally {
     socket?.close();
-    const exited = new Promise<void>(resolve => browser.once("exit",()=>resolve()));
-    browser.kill(); await exited; rmSync(temp,{recursive:true,force:true});
+    await stopBrowser(browser, temp, true);
   }
 });
