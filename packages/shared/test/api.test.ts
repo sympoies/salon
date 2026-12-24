@@ -181,9 +181,9 @@ test("shared profile projection is bounded, deduplicated, and public-safe", () =
   assert.equal(profiles.at(-1)?.id, "codex-12");
 });
 
-test("shared profile projection drops old-daemon dsh and unknown launch profiles", () => {
+test("shared profile projection drops old-daemon retired-agent and unknown launch profiles", () => {
   assert.deepEqual(normalizeAgentLaunchProfiles([
-    { id: "retired", label: "Retired", agent: "dsh", history_resume_supported: true },
+    { id: "retired", label: "Retired", agent: "retired-agent", history_resume_supported: true },
     { id: "unknown", label: "Unknown", agent: "unknown-provider" },
     { id: "custom-codex", label: "Custom Codex", agent: "codex", provider_resume_import_supported: true },
     { id: "custom-claude", label: "Custom Claude", agent: "claude", history_resume_supported: true },

@@ -160,14 +160,14 @@ test("SessionSlot explains every blocked profile recovery reason without offerin
   }
 });
 
-test("SessionSlot renders an old-daemon dsh session with the generic unknown badge", async () => {
+test("SessionSlot renders an old-daemon retired-agent session with the generic unknown badge", async () => {
   const SessionSlot = await loadSessionSlot();
-  const html = renderSlot(SessionSlot, makeSession({ agent: "dsh" }));
+  const html = renderSlot(SessionSlot, makeSession({ agent: "retired-agent" }));
   assert.match(html, /agent-badge unknown/);
-  assert.match(html, /agent-badge-fallback[^>]*>D<\/span>/);
+  assert.match(html, /agent-badge-fallback[^>]*>R<\/span>/);
   const { AgentBadge } = await ssr.loadModule<{ AgentBadge: ComponentType<{ agent: string }> }>("/src/AgentBadge.tsx");
-  assert.match(renderComponent(AgentBadge, { agent: "dsh" }), /aria-label="Unknown agent"/);
-  assert.doesNotMatch(html, /DSH|dsh-mark|agent-badge dsh/);
+  assert.match(renderComponent(AgentBadge, { agent: "retired-agent" }), /aria-label="Unknown agent"/);
+  assert.doesNotMatch(html, /agent-badge-icon|-mark\b|agent-badge (?!unknown")/);
   assert.match(renderSlot(SessionSlot, makeSession({ agent: "codex" })), /openai-mark/);
   assert.match(renderSlot(SessionSlot, makeSession({ agent: "claude" })), /claude-mark/);
 });
