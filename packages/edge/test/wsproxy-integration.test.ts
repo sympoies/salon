@@ -1,5 +1,6 @@
 import { strict as assert } from "node:assert";
 import { test, before, after } from "node:test";
+import { Agent, createServer, request } from "node:http";
 import net from "node:net";
 import { createEdgeServer } from "../src/server.ts";
 import { MachineHealth } from "../src/machineHealth.ts";
@@ -179,5 +180,45 @@ test("a stalled attach connect opens the server's attach breaker, so the next at
   } finally {
     stalledServer.close();
     stalled.close();
+  }
+});
+
+for (const status of [401, 502]) test(`an attach the daemon refuses with ${status} does not leave its connection open to the daemon`, async () => {
+  const daemonSaw: string[] = [];
+  const answer = "daemon answered";
+  const refusing = createServer((req, res) => {
+    daemonSaw.push(req.url ?? "");
+    res.writeHead(status, { "content-type": "text/plain", "content-length": answer.length });
+    res.end(answer);
+  });
+  const { port: refusingPort } = await listenOnLoopback(refusing);
+  const edge = createEdgeServer(makeEdgeConfig({
+    clientToken: "client-secret",
+    machines: [{ name: "wsm", url: `http://127.0.0.1:${refusingPort}`, token: "machine-secret" }],
+    uiDir: "/tmp",
+    openAccess: false,
+  }));
+  const { base, port } = await listenOnLoopback(edge);
+  const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+  const get = (path: string, headers: Record<string, string>) => new Promise<{ status?: number }>((resolve, reject) => {
+    const req = request({ host: "127.0.0.1", port, path, headers, agent, timeout: 2000 }, (res) => {
+      res.resume().once("end", () => resolve({ status: res.statusCode })).once("error", reject);
+    });
+    req.once("timeout", () => req.destroy(new Error("no response"))).once("error", reject).end();
+  });
+  try {
+    const cookie = await loginCookie(base);
+    const refused = await get("/api/sessions/wsm/x/attach", {
+      cookie, connection: "Upgrade", upgrade: "websocket",
+      "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==", "sec-websocket-version": "13",
+    });
+    assert.equal(refused.status, status, "the client still learns the daemon's status");
+    const next = await get("/healthz", { cookie });
+    assert.deepEqual(daemonSaw.filter((path) => path === "/healthz"), [], "the next request must not reach the daemon");
+    assert.equal(next.status, 200);
+  } finally {
+    agent.destroy();
+    edge.close();
+    refusing.close();
   }
 });
