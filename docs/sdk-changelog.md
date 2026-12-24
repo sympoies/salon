@@ -6,6 +6,16 @@ Changes in each Salon core SDK release, newest first.
 - To build or consume the packages, see [package consumption](package-consumption.md).
 - Entries are historical records. They describe each release as shipped.
 
+## SDK 0.1.173
+
+The edge ends the connection when a daemon refuses an attach.
+
+- Before, the connection stayed open to the daemon, and later requests on it could
+  reach that daemon instead of the edge.
+- The client still gets the daemon's status. An accepted attach works as before.
+- This release is SDK 0.1.172 with only this fix. Other changes merged after
+  0.1.172 are not included.
+
 ## SDK 0.1.172
 
 An old device host list can no longer disable every host for an account, and an
