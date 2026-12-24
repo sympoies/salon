@@ -249,3 +249,55 @@ test("#921 the phone pane and the mobile conversation panel pass their terminal 
   assert.match(uiSource("PhoneConversationPane.tsx"), /<ConversationComposer[^>]*onTerminal=\{onTerminal\}/);
   assert.match(uiSource("LiveConversationPanel.tsx"), /<ConversationComposer[^>]*onTerminal=\{onTerminal\}/);
 });
+
+// A session whose host reports `terminal_input: "read_only"` has no terminal view (#1372).
+const noTerminal = (overrides: Partial<Session> = {}) => makeSession({ agent: "agy", terminal_input: "read_only", ...overrides });
+const conversationSurfaces = [["tile", {}], ["phone", { focused: true, viewport: { mobile: true } }]] as const;
+
+async function renderConversation(session: Session, surface: (typeof conversationSurfaces)[number][1], overrides: Record<string, unknown> = {}) {
+  const SessionSlot = await loadSessionSlot();
+  const props = makeSessionSlotProps({ session, options: [session], openSlotMenuKey: "slot-0",
+    onConversation: () => {}, onTerminal: () => {}, ...surface, ...overrides });
+  return renderComponent(SessionSlot, { ...props, view: { ...props.view, phoneConversation: true, sessionListDisplay: "conversation" as const } });
+}
+
+for (const [name, surface] of conversationSurfaces) {
+  test(`a ${name} without a terminal view has a plain provider icon and no display item in its menu`, async () => {
+    const html = await renderConversation(noTerminal(), surface);
+    assert.deepEqual(displayItems(html), []);
+    assert.match(html, /Rename title/, "the other menu items stay");
+    assert.doesNotMatch(html, /agent-retitle-button|Switch to (terminal|conversation)/);
+    assert.match(html, /<span[^>]*agent-badge agy[^>]*role="img"[^>]*aria-label="Antigravity"/);
+    assert.match(html, /aria-label="Kill /);
+    assert.match(html, /<textarea[^>]*aria-label="Reply to session"/);
+  });
+
+  test(`a failed start shows its details and actions above a ${name} conversation without a terminal view`, async () => {
+    const startup = { schema_version: "agent-session.startup.v1", state: "failed", stage: "tmux", started_at: "2026-08-01T02:00:00Z",
+      failure_code: "terminal-runtime-create-failed", message: "The terminal runtime could not be created.", occurred_at: "2026-08-01T02:00:04Z", retry_safe: true } as const;
+    const failed = { status: "stopped", resumable: true, startup } as const;
+    const html = await renderConversation(noTerminal(failed), surface);
+    assert.match(html, /<p class="startup-failure-message">The terminal runtime could not be created\.<\/p>/);
+    assert.match(html, />Copy diagnostics</);
+    assert.match(html, />Review recovery</);
+    assert.match(html, /conversation-composer/);
+    assert.doesNotMatch(html, /Return to the terminal/);
+    // Salon resumes Claude and Codex sessions, so the same panel offers them Retry.
+    assert.match(await renderConversation(noTerminal({ ...failed, agent: "claude" }), surface), />Retry</);
+    assert.doesNotMatch(await renderConversation(makeSession(failed), surface), /startup-failure-panel/, "other conversations are unchanged");
+  });
+}
+
+test("a stopped session without a terminal view offers Recover, or says why it cannot", async () => {
+  assert.match(await renderConversation(noTerminal({ agent: "claude", status: "stopped", resumable: true }), {}), /This session stopped\.[\s\S]*>Recover</);
+  assert.match(await renderConversation(noTerminal({ agent: "claude", status: "stopped", resumable: false, resume_blocked_reason: "agent-profile-unavailable" }), {}),
+    /Recovery unavailable: the launch profile is no longer ready\./);
+});
+
+test("a session without a terminal view hides the title menu button when no item is left", async () => {
+  const trigger = /<summary[^>]*aria-label="Session menu for /;
+  const noItems = await renderConversation(noTerminal({ read_only: true }), {}, { slotAssignmentEnabled: false });
+  assert.doesNotMatch(noItems, trigger);
+  assert.match(noItems, /Test session/, "the title stays");
+  assert.match(await renderConversation(noTerminal(), {}, { slotAssignmentEnabled: false }), trigger, "Rename is still an item");
+});

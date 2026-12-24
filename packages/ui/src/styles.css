@@ -5207,6 +5207,16 @@ button.session-activity-trigger:hover,
   padding: var(--space-md);
   background: var(--bg);
 }
+/* Above a conversation that has no terminal area to show a failed start in. */
+.slot-conversation-state {
+  flex: none;
+  max-height: 50%;
+  display: grid;
+  justify-items: center;
+  padding: var(--space-md);
+  overflow: auto;
+  background: var(--bg);
+}
 .startup-failure-panel {
   display: grid;
   width: min(100%, 34rem);
@@ -8359,6 +8369,8 @@ button.session-activity-trigger:hover,
   line-height: 1;
 }
 .control-icon:disabled { cursor: default; }
+/* The provider icon of a session with one view: the switch button's footprint, without the button. */
+.control-icon.agent-identity { display: inline-flex; align-items: center; justify-content: center; cursor: inherit; }
 .btn:not(.control-icon):not(.control-chip) {
   min-height: var(--control-action-height);
   padding: var(--control-action-pad-block) var(--control-action-pad-inline);

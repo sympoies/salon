@@ -15,6 +15,7 @@ import { sessionAccountView } from "./sessionAccounts.ts";
 import type { MachineColorMap } from "./machineColors.ts";
 import type { DashboardSession, Session } from "./types.ts";
 import { READ_ONLY_LABEL, isReadOnlySession } from "./readOnlySession.ts";
+import { hasTerminalView } from "./sessionTerminalView.ts";
 import { useDismissOnOutside } from "./useDismissOnOutside.ts";
 import { useMenuFocus } from "./useMenuFocus.ts";
 import { Tooltipped } from "./Tooltipped.tsx";
@@ -126,6 +127,20 @@ export function SessionTitleMenu({ session, options, machineColors, accounts, ac
   const readOnly = isReadOnlySession(session);
   const accountView = readOnly ? undefined : sessionAccountView(session, accounts);
   const savedDraftLabel = session.stale_draft ? `Saved draft · ${new Date(session.stale_draft.saved_at).toLocaleString()}` : null;
+  const terminalView = hasTerminalView(session);
+  const title = (
+    <span className="slot-title-text">
+      {/* A work reference carried by the title links to its issue; the
+          plain label stays the fallback when nothing is linkable. */}
+      <span className={mobile ? "mobile-session-card-title" : "slot-title-label"}>{workRefTitleNodes(session.title, session.work) ?? sessionLabel(session)}</span>
+      {session.unowned && <span className="unowned-badge">Unowned</span>}
+      {savedDraftLabel ? <Tooltipped as="span" className="saved-draft-marker" tooltip={savedDraftLabel}>{savedDraftLabel}</Tooltipped> : null}
+    </span>
+  );
+  // With no display to switch to, a menu this viewer may not use otherwise is empty.
+  if (!terminalView && readOnly && !selectionEnabled && !(session.unowned && onClaim)) {
+    return <div className="slot-title-menu">{title}</div>;
+  }
   return (
     <details
       className="slot-title-menu"
@@ -145,13 +160,7 @@ export function SessionTitleMenu({ session, options, machineColors, accounts, ac
           onOpenChange(!open);
         }}
       >
-        <span className="slot-title-text">
-          {/* A work reference carried by the title links to its issue; the
-              plain label stays the fallback when nothing is linkable. */}
-          <span className={mobile ? "mobile-session-card-title" : "slot-title-label"}>{workRefTitleNodes(session.title, session.work) ?? sessionLabel(session)}</span>
-          {session.unowned && <span className="unowned-badge">Unowned</span>}
-          {savedDraftLabel ? <Tooltipped as="span" className="saved-draft-marker" tooltip={savedDraftLabel}>{savedDraftLabel}</Tooltipped> : null}
-        </span>
+        {title}
       </summary>
       {titleTip.tooltip}
       <div ref={menuRef} className="slot-title-dropdown" role="menu" onKeyDown={menuFocus.onKeyDown}>
@@ -179,7 +188,7 @@ export function SessionTitleMenu({ session, options, machineColors, accounts, ac
           </button>
         )}
         {([["conversation", "Conversation", onConversation], ["terminal", "Terminal", onTerminal]] as const).map(([display, label, choose]) => (
-          choose && !(readOnly && display === "terminal") ? (
+          choose && terminalView && !(readOnly && display === "terminal") ? (
             <button
               key={display}
               className="control-menu slot-menu-item"

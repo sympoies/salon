@@ -33,13 +33,15 @@ function hasTextSelection(): boolean {
  * The session header stays the focused slot's own, so only history, composer
  * and the horizontal session swipe live here.
  */
-export function PhoneConversationPane({ session, machineReachable, active = true, replyDrafts, recovery, onTerminal, swipeEnabled, onSwipe, onBusyChange, refreshRef, commandBarOpen = false, onToggleCommandBar }: {
+export function PhoneConversationPane({ session, machineReachable, historyUnavailable = false, active = true, replyDrafts, recovery, onTerminal, swipeEnabled, onSwipe, onBusyChange, refreshRef, commandBarOpen = false, onToggleCommandBar }: {
   readonly session: Session;
   /** The Dashboard's resume of this session, for a stopped one (#921). */
   readonly recovery?: ConversationRecovery;
   /** The switch to this session's terminal, for a turn that may be stuck (#921). */
   readonly onTerminal?: () => void;
   readonly machineReachable: boolean;
+  /** The machine offers no conversation history to read here. */
+  readonly historyUnavailable?: boolean;
   readonly active?: boolean;
   /** The provider command bar is open. */
   readonly commandBarOpen?: boolean;
@@ -69,7 +71,7 @@ export function PhoneConversationPane({ session, machineReachable, active = true
   }, [busy, onBusyChange]);
   useEffect(() => () => onBusyChange?.(false), [onBusyChange]);
   const { conversation, providerSessionId, error, resolving } = useLiveConversation(session, {
-    machineReachable, paused: !active || voiceOpen,
+    machineReachable, paused: !active || voiceOpen || historyUnavailable,
   });
   const { session: historySession, latestMessagePaging, open: openConversation } = conversation;
   const [proofGeneration, setProofGeneration] = useState(0);
@@ -104,7 +106,10 @@ export function PhoneConversationPane({ session, machineReachable, active = true
       {error ? <div className="history-error" role="alert">{error}</div> : null}
       <section className="history-viewer phone-conversation-viewer" aria-label={`Conversation for ${sessionLabel(session)}`}
         {...swipeHandlers}>
-        {!providerSessionId ? (<>
+        {historyUnavailable ? (<>
+          <p className="history-empty">Conversation history is unavailable on this machine.</p>
+          {outgoing}
+        </>) : !providerSessionId ? (<>
           <p className="history-empty">
             This session has not reported a provider session ID yet. Its conversation appears here once the agent does.
           </p>

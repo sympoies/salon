@@ -14,6 +14,7 @@ import { ConversationComposer, appendToReplyDraft, focusReplyDraftTextarea, useR
 import { sessionKey } from "./layout.ts";
 import { buildQuoteReply, type ReplyQuote } from "./quoteReply.ts";
 import { isReadOnlySession } from "./readOnlySession.ts";
+import { hasTerminalView } from "./sessionTerminalView.ts";
 import type { Session } from "./types.ts";
 
 /**
@@ -148,7 +149,7 @@ export function LiveConversationPanel({ session, onClose, machineReachable = tru
             disabled={!historySession} onClick={() => void refreshNow()}>
             <RefreshIcon />
           </IconButton>
-          {onTerminal ? <button type="button" className="btn" aria-label="Switch to terminal"
+          {onTerminal && hasTerminalView(session) ? <button type="button" className="btn" aria-label="Switch to terminal"
             disabled={sending || voiceOpen} onClick={onTerminal}>Terminal</button> : null}
           {docked || showComposer ? null : (
             <IconButton type="button" className="btn icon-btn conversation-reply-toggle" aria-label="Reply" tooltip="Reply"

@@ -12,6 +12,7 @@ import { withTileDisplays } from "./support/tileDisplayHost.ts";
 declare global {
   var __createOpenHistory: boolean | undefined;
   var __createOpenCreated: boolean | undefined;
+  var __createOpenNoTerminal: boolean | undefined;
 }
 
 // A session created from the New dialog opens by the same phone open
@@ -35,7 +36,7 @@ const boundary: Plugin = {
     for (const name of ["listSessions", "createSession", "listHistorySessions", "listHistoryMessages", "usage", "fetchLayoutOrder", "listAccounts"])
       code = code.replace(`export async function ${name}(`, `export async function original${name}(`);
     return code + `
-      export const listSessions = async () => ({ok:true,sessions:globalThis.__createOpenCreated?[${JSON.stringify(existing)},${JSON.stringify(created)}]:[${JSON.stringify(existing)}],machines:[{name:"fixture",ok:true,capabilities:{history:globalThis.__createOpenHistory !== false}}]});
+      export const listSessions = async () => ({ok:true,sessions:globalThis.__createOpenCreated?[${JSON.stringify(existing)},{...${JSON.stringify(created)},...(globalThis.__createOpenNoTerminal?{terminal_input:"read_only"}:{})}]:[${JSON.stringify(existing)}],machines:[{name:"fixture",ok:true,capabilities:{history:globalThis.__createOpenHistory !== false}}]});
       export const createSession = async () => { globalThis.__createOpenCreated = true; return {ok:true,id:"new"}; };
       export const listHistorySessions = async () => ({ok:true,truncated:false,latestMessagePaging:true,sessions:[]});
       export const listHistoryMessages = async () => ({ok:true,messages:[{id:"m",role:"assistant",text:"Created conversation answer"}]});
@@ -58,7 +59,7 @@ async function harness(width: number, coarse: boolean) {
   const container = window.document.createElement("div"); window.document.body.append(container);
   const root = createRoot(container); const ssr = createUiSsrHarness([boundary]);
   return { window, container, root, ssr, async close() {
-    delete globalThis.__createOpenHistory; delete globalThis.__createOpenCreated;
+    delete globalThis.__createOpenHistory; delete globalThis.__createOpenCreated; delete globalThis.__createOpenNoTerminal;
     await act(async () => root.unmount()); await ssr.close(); Object.assign(globalThis, previous); await window.happyDOM.close();
   } };
 }
@@ -125,3 +126,19 @@ test("a touch-primary wide create with the conversation preference opens the cre
     assertNoElement(h.container, ".conversation-modal");
   } finally { await h.close(); }
 });
+
+for (const [surface, width, coarse, pane] of [
+  ["phone", 412, false, ".phone-conversation-pane"],
+  ["tablet", 1440, true, ".slot-conversation-pane"],
+  ["desktop", 1440, false, ".slot-conversation-pane"],
+] as const) {
+  test(`a ${surface} create of a session without a terminal view opens the conversation without machine history`, async () => {
+    globalThis.__createOpenNoTerminal = true;
+    const h = await create(width, "terminal", false, coarse);
+    try {
+      await waitFor(() => h.container.querySelector(`.terminal-slot.is-focused[data-slot-key="fixture/new"] ${pane}`) !== null
+        || h.container.querySelector(`[data-slot-key="fixture/new"] ${pane}`) !== null, "the created conversation opens");
+      assertNoElement(h.container, '[data-slot-key="fixture/new"] .terminal-pane');
+    } finally { await h.close(); }
+  });
+}

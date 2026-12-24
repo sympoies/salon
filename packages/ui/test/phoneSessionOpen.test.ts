@@ -8,11 +8,13 @@ import { createUiSsrHarness } from "./support/ssr.ts";
 import { assertNoElement } from "./support/domAssert.ts";
 import { makeSession } from "./support/fixtures.ts";
 import { READ_ONLY_HINT } from "../src/readOnlySession.ts";
+import type { Session } from "../src/types.ts";
 
 declare global {
   var __phoneHistoryAvailable: boolean | undefined;
   var __phoneHistoryMessageError: boolean | undefined;
   var __phoneReadOnly: boolean | undefined;
+  var __phoneSession: Partial<Session> | undefined;
 }
 
 const boundary: Plugin = {
@@ -30,8 +32,8 @@ const boundary: Plugin = {
       code = code.replace(`export async function ${name}(`, `export async function original${name}(`);
     return code + `
       const phoneSession = ${JSON.stringify(makeSession({id:"phone",machine:"fixture",title:"Phone work",provider_resume:{provider:"codex",session_id:"thread"}}))};
-      export const listSessions = async () => ({ok:true,sessions:[globalThis.__phoneReadOnly === true ? { ...phoneSession, read_only: true } : phoneSession],machines:[{name:"fixture",ok:true,capabilities:{history:globalThis.__phoneHistoryAvailable !== false}}]});
-      export const listHistorySessions = async () => ({ok:true,truncated:false,latestMessagePaging:true,sessions:[{id:"history",machine:"fixture",provider:"codex",provider_session_id:"thread",title:"Phone work",cwd:"/workspace",created_at:"2026-10-15T00:00:00Z",updated_at:"2026-10-15T00:00:00Z",resumable:true}]});
+      export const listSessions = async () => ({ok:true,sessions:[{ ...phoneSession, ...globalThis.__phoneSession, ...(globalThis.__phoneReadOnly === true ? { read_only: true } : {}) }],machines:[{name:"fixture",ok:true,capabilities:{history:globalThis.__phoneHistoryAvailable !== false}}]});
+      export const listHistorySessions = async () => ({ok:true,truncated:false,latestMessagePaging:true,sessions:[{id:"history",machine:"fixture",provider:globalThis.__phoneSession?.agent ?? "codex",provider_session_id:"thread",title:"Phone work",cwd:"/workspace",created_at:"2026-10-15T00:00:00Z",updated_at:"2026-10-15T00:00:00Z",resumable:true}]});
       export const listHistoryMessages = async () => {
         if (globalThis.__phoneHistoryMessageError) throw new Error("Temporary message fetch failure; retry available");
         return {ok:true,messages:[{id:"m",role:"assistant",text:"Shared conversation answer"}]};
@@ -199,5 +201,75 @@ for (const phase of ["initial read", "refresh"]) {
       delete globalThis.__phoneHistoryMessageError;
       await h.close();
     }
+  });
+}
+
+// A session whose host reports `terminal_input: "read_only"` has no terminal view (#1372).
+const NO_TERMINAL: Partial<Session> = { agent: "agy", terminal_input: "read_only", provider_resume: { provider: "agy", session_id: "thread" } };
+
+async function openNoTerminalSession(h: Awaited<ReturnType<typeof harness>>, phoneSessionOpen: "conversation" | "terminal", session: Partial<Session> = {}) {
+  globalThis.__phoneSession = { ...NO_TERMINAL, ...session };
+  const { Dashboard } = await h.ssr.loadModule<typeof import("../src/Dashboard.tsx")>("/src/Dashboard.tsx");
+  await act(async () => h.root.render(createElement(Dashboard, {
+    phoneSessionOpen, active: true, machines: ["fixture"], enabledMachines: ["fixture"], machineColors: {},
+    defaultAutoResume: false, terminalRenderMode: "realtime", terminalSelectedPaneRealtime: true,
+    onDebug() {}, onUsage() {}, onSettings() {},
+  })));
+  await waitFor(() => h.container.querySelector('[aria-label="Open Phone work"]') !== null);
+  await act(async () => h.container.querySelector<HTMLButtonElement>('[aria-label="Open Phone work"]')!.click());
+  await waitFor(() => h.container.querySelector(".terminal-slot.is-focused") !== null);
+}
+
+async function assertCanReply(h: Awaited<ReturnType<typeof harness>>) {
+  const reply = h.container.querySelector<HTMLTextAreaElement>('[aria-label="Reply to session"]');
+  assert.ok(reply);
+  const props = Object.keys(reply).find(key => key.startsWith("__reactProps$"))!;
+  await act(async () => (reply as unknown as Record<string, { onChange(event: { target: { value: string } }): void }>)[props]!.onChange({ target: { value: "Continue" } }));
+  assert.equal(h.container.querySelector<HTMLButtonElement>('[aria-label="Send reply"]')?.disabled, false, "a reply can be sent");
+}
+
+test("the owner of a session without a terminal view can reply and close while it waits for a permission", async () => {
+  const h = await harness();
+  try {
+    const at = "2026-10-15T00:00:00Z";
+    await openNoTerminalSession(h, "terminal", { turn_state: {
+      schema_version: "agent-session.turn-state.v1", phase: "needs_input", revision: 1, phase_changed_at: at,
+      source: { kind: "provider_hook", provider: "agy", confidence: "authoritative" },
+      current_turn: { started_at: at, attention: { kind: "approval", requested_at: at, pending_count: 1, certainty: "exact" } },
+    } as Session["turn_state"] });
+    assert.ok(h.container.querySelector(".phone-conversation-pane"));
+    await assertCanReply(h);
+    assert.ok(h.container.querySelector('[aria-label="Kill Phone work"]'));
+  } finally { delete globalThis.__phoneSession; await h.close(); }
+});
+
+test("a phone session without a terminal view opens the conversation under the Terminal preference and offers no terminal", async () => {
+  const h = await harness(412, { tauri: true });
+  try {
+    await openNoTerminalSession(h, "terminal");
+    assertNoElement(h.container, ".terminal-pane");
+    assert.ok(h.container.querySelector(".phone-conversation-pane"));
+    await waitFor(() => Boolean(h.container.textContent?.includes("Shared conversation answer")));
+    for (const name of ["Switch to terminal", "Switch to conversation"]) assertNoElement(h.container, `[aria-label="${name}"]`);
+    await pressConversationToggle(h);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)); });
+    assertNoElement(h.container, ".terminal-pane", "the shortcut has nothing to switch to");
+    assert.ok(h.container.querySelector(".phone-conversation-pane"));
+  } finally { delete globalThis.__phoneSession; await h.close(); }
+});
+
+for (const preference of ["conversation", "terminal"] as const) {
+  test(`without machine history a phone session without a terminal view stays on the conversation (${preference} preference)`, async () => {
+    const h = await harness();
+    try {
+      globalThis.__phoneHistoryAvailable = false;
+      await openNoTerminalSession(h, preference);
+      assertNoElement(h.container, ".terminal-pane");
+      const pane = h.container.querySelector(".phone-conversation-pane");
+      assert.ok(pane);
+      assert.match(pane.textContent ?? "", /Conversation history is unavailable/);
+      assert.doesNotMatch(h.container.textContent ?? "", /Opened terminal/);
+      await assertCanReply(h);
+    } finally { delete globalThis.__phoneHistoryAvailable; delete globalThis.__phoneSession; await h.close(); }
   });
 }

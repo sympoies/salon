@@ -183,6 +183,7 @@ import { useSlotDrag } from "./useSlotDrag.ts";
 import { CloseIcon, PlusIcon, StarIcon, TrashIcon } from "./icons.tsx";
 import { MachineFilter } from "./MachineFilter.tsx";
 import { isReadOnlySession, READ_ONLY_HINT } from "./readOnlySession.ts";
+import { hasTerminalView } from "./sessionTerminalView.ts";
 import { HeaderMenu } from "./HeaderMenu.tsx";
 import { HistoryPanel } from "./HistoryPanel.tsx";
 import { useConversationOutboxDelivery } from "./conversationOutbox.ts";
@@ -1068,9 +1069,9 @@ export function Dashboard({
   // A desktop tile shows its own choice, else the Settings default. A focused
   // tile without a choice stays a terminal, and the Android app's tiles are
   // conversation tiles whatever the preference.
-  // A read-only session has no terminal, so it is always a conversation.
+  // A read-only session, or one without a terminal view, is always a conversation.
   const tileDisplay = useCallback((session: Session, focused: boolean): SessionListDisplay => (
-    androidTileGrid || isReadOnlySession(session)
+    androidTileGrid || isReadOnlySession(session) || !hasTerminalView(session)
       ? "conversation"
       : sessionTileDisplays.get(sessionKey(session)) ?? (focused ? "terminal" : sessionListDisplay)
   ), [androidTileGrid, sessionListDisplay, sessionTileDisplays]);
@@ -1124,6 +1125,9 @@ export function Dashboard({
     else onSessionTileDisplayChange?.(key, "conversation");
     enterSession(key, session.machine);
   }, [androidTileGrid, enterSession, onSessionTileDisplayChange]);
+  // Without a terminal view the phone shows the conversation in every mode, even without history.
+  const focusedSession = focusedKey === null ? undefined : sessionsByKey.get(focusedKey);
+  const phoneConversationOnly = viewport.mobile && focusedSession !== undefined && !hasTerminalView(focusedSession);
   const [phoneConversationNotice, setPhoneConversationNotice] = useState<string>();
   const setSlotFocusedKey = useCallback<Dispatch<SetStateAction<string | null>>>((next) => {
     const key = typeof next === "function" ? next(focusedKey) : next;
@@ -1135,7 +1139,7 @@ export function Dashboard({
     setFocusedKeyFromUser(next);
   }, [focusedKey, historyMachineNames, openTileConversation, phoneSessionOpen, sessionsByKey, setFocusedKeyFromUser, viewport.mobile, viewport.touchPrimary]);
   // Hook notices have higher severity than the phone history fallback (info).
-  const visibleStatusNotice = statusNotice ?? resultNotice ?? (viewport.mobile && phoneConversationNotice
+  const visibleStatusNotice = statusNotice ?? resultNotice ?? (viewport.mobile && phoneConversationNotice && !phoneConversationOnly
     ? { kind: "info" as const, message: phoneConversationNotice } : null);
   const repositoryNotice = visibleStatusNotice?.kind === "repository-unavailable";
   const connectionNotice = visibleStatusNotice !== null && !repositoryNotice;
@@ -1152,10 +1156,10 @@ export function Dashboard({
   // A create keeps its own terminal navigation without the list's history notice.
   const openByPhonePreference = useCallback((session: Session, terminalFallback = true): boolean => {
     if (!(viewport.mobile || viewport.touchPrimary) || phoneSessionOpen !== "conversation") return false;
-    const hasHistory = historyMachineNames.has(session.machine);
-    if (!hasHistory && !terminalFallback) return false;
+    const showsConversation = historyMachineNames.has(session.machine) || !hasTerminalView(session);
+    if (!showsConversation && !terminalFallback) return false;
     setPhoneConversationNotice(undefined);
-    if (hasHistory) (viewport.mobile ? openConversation : openTileConversation)(session);
+    if (showsConversation) (viewport.mobile ? openConversation : openTileConversation)(session);
     else openPhoneTerminal(session, viewport.mobile);
     return true;
   }, [historyMachineNames, openConversation, openPhoneTerminal, openTileConversation, phoneSessionOpen, viewport.mobile, viewport.touchPrimary]);
@@ -1163,7 +1167,7 @@ export function Dashboard({
   openByPhonePreferenceRef.current = openByPhonePreference;
   // Sending or dictating a phone reply keeps its session on screen, as the
   // Conversation modal did while busy.
-  const phoneConversationLocked = viewport.mobile && phoneConversationMode && conversationBusy;
+  const phoneConversationLocked = viewport.mobile && (phoneConversationMode || phoneConversationOnly) && conversationBusy;
   phoneConversationLockedRef.current = phoneConversationLocked;
 
   const rememberTerminalStatus = useCallback((key: string, status: TerminalConnectionStatus) => {
@@ -2681,13 +2685,13 @@ export function Dashboard({
         showShortcutFeedback({ key: focusedKey, text: READ_ONLY_HINT });
         return;
       }
-      if (session) openPhoneTerminal(session);
+      if (session && hasTerminalView(session)) openPhoneTerminal(session);
       return;
     }
     const key = sessionShortcutTarget();
     const session = key ? sessionsByKey.get(key) : undefined;
     if (!key || !session) return;
-    if (isReadOnlySession(session)) return;
+    if (isReadOnlySession(session) || !hasTerminalView(session)) return;
     if (tileDisplay(session, key === focusedKey) === "conversation") chooseTileTerminal(session);
     else if (historyMachineNames.has(session.machine)) chooseTileConversation(session);
   }, [chooseTileConversation, chooseTileTerminal, focusedKey, historyMachineNames, openPhoneTerminal, phoneConversationMode, sessionShortcutTarget, sessionsByKey, showShortcutFeedback, tileDisplay, viewport.mobile]);
@@ -3095,7 +3099,7 @@ export function Dashboard({
             </div>
           </div>
         ) : null}
-        {viewport.mobile && focusedKey && sessionsByKey.has(focusedKey) && historyMachineNames.has(sessionsByKey.get(focusedKey)!.machine) ? (
+        {viewport.mobile && !phoneConversationOnly && focusedKey && sessionsByKey.has(focusedKey) && historyMachineNames.has(sessionsByKey.get(focusedKey)!.machine) ? (
           phoneConversationMode ? (
             // The edge refuses a terminal attach on a session the viewer only reads.
             isReadOnlySession(sessionsByKey.get(focusedKey)!) ? null : (
@@ -3303,8 +3307,9 @@ export function Dashboard({
                   sessionListDisplay: slotDisplay,
                   contentActive: visibleDocument,
                   contentVisible: !showHistory && !showCreate && (!focusedKey || focused),
-                  phoneConversation: Boolean(focused && viewport.mobile && phoneConversationMode && s
-                    && historyMachineNames.has(s.machine)),
+                  phoneConversation: Boolean(focused && viewport.mobile && s
+                    && (phoneConversationOnly || (phoneConversationMode && historyMachineNames.has(s.machine)))),
+                  historyUnavailable: Boolean(s && !hasTerminalView(s) && !historyMachineNames.has(s.machine)),
                   conversationReplyDrafts: conversationReplyDrafts.current,
                   connectionStatusNotice: focused && connectionNotice && !viewport.mobile && !nativeNoticeTarget ? statusNoticeElement : null,
                   focusCountStrip: focused ? focusedCountStrip : null,

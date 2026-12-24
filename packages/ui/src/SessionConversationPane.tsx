@@ -13,11 +13,13 @@ import type { Session } from "./types.ts";
 const ignoreBusyChange = () => {};
 
 /** Provider history and the same reply controls as the full conversation panel. */
-export function SessionConversationPane({ session, machineReachable, replyDrafts, recovery, active = true, commandBarOpen = false, onToggleCommandBar, refreshRef }: {
+export function SessionConversationPane({ session, machineReachable, historyUnavailable = false, replyDrafts, recovery, active = true, commandBarOpen = false, onToggleCommandBar, refreshRef }: {
   readonly session: Session;
   /** The Dashboard's resume of this session, for a stopped one (#921). */
   readonly recovery?: ConversationRecovery;
   readonly machineReachable: boolean;
+  /** The machine offers no conversation history to read here. */
+  readonly historyUnavailable?: boolean;
   readonly active?: boolean;
   /** The provider command bar is open. */
   readonly commandBarOpen?: boolean;
@@ -39,7 +41,7 @@ export function SessionConversationPane({ session, machineReachable, replyDrafts
   // A successful send clears the draft, so Quote hides while a send is pending.
   const draftSending = useReplyDraftSending(drafts, session);
   const { conversation, providerSessionId, error, resolving } = useLiveConversation(session, {
-    machineReachable, paused: !active || voiceOpen,
+    machineReachable, paused: !active || voiceOpen || historyUnavailable,
   });
   const { session: historySession, latestMessagePaging, open: openConversation } = conversation;
   useEffect(() => {
@@ -55,7 +57,10 @@ export function SessionConversationPane({ session, machineReachable, replyDrafts
     <section ref={rootRef} className="slot-conversation-pane history-viewer" aria-label={`Conversation for ${sessionLabel(session)}`}
       onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
       <div className="slot-conversation-history history-viewer">
-        {!providerSessionId ? (<>
+        {historyUnavailable ? (<>
+          <p className="history-empty">Conversation history is unavailable on this machine.</p>
+          {outgoing}
+        </>) : !providerSessionId ? (<>
           <p className="history-empty">This session has not reported a provider session ID yet. Its conversation appears here once the agent does.</p>
           {outgoing}
         </>) : error ? (<>

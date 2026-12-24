@@ -19,6 +19,7 @@ import { parseTurnStateV1 } from "./sessionActivity.ts";
 import { isSessionResumeAvailable, sessionLabel } from "./format.ts";
 import { sessionKey } from "./layout.ts";
 import { READ_ONLY_HINT, isReadOnlySession } from "./readOnlySession.ts";
+import { hasTerminalView } from "./sessionTerminalView.ts";
 import { SILENT_TURN_MS, silentTurnMinutes, stuckTurn } from "./stuckTurn.ts";
 import { isPhoneTier } from "./phoneTier.ts";
 import { useConfirmation } from "./useConfirmation.tsx";
@@ -268,8 +269,9 @@ function EditableConversationComposer({ session, machineReachable, replyDrafts, 
 
   const state = parseTurnStateV1(session.turn_state);
   const restarted = Boolean(draft || reply.attachments?.length) && draftIncarnation !== session.session_incarnation;
+  const terminalView = hasTerminalView(session);
   const hint = restarted ? "This session restarted. Discard this draft before replying to the new session."
-    : !machineReachable || session.status !== "running" ? "This session is unavailable. Return to the terminal to check it."
+    : !machineReachable || session.status !== "running" ? terminalView ? "This session is unavailable. Return to the terminal to check it." : "This session is unavailable."
     : !session.session_incarnation ? (agy ? "This session cannot confirm a safe reply target." : "This session cannot confirm a safe reply target. Use the terminal.")
     : !isOutboxProvider(provider) ? "Replies are unavailable for this provider. Use the terminal."
     : !agy && (state?.phase === "working" || state?.phase === "starting") ? BUSY_REPLY_HINT
@@ -445,8 +447,8 @@ function EditableConversationComposer({ session, machineReachable, replyDrafts, 
           onClick={() => recovery.onRecover()}>Recover</button>
       </div> : null}
       {silentMinutes !== null ? <div className="conversation-stuck" role="status">
-        <span className="conversation-stuck-text">{`Possibly stuck: no activity for ${silentMinutes} min.${onTerminal ? "" : " Check the terminal."}`}</span>
-        {onTerminal ? <button type="button" className="btn ghost" onClick={onTerminal}>Open terminal</button> : null}
+        <span className="conversation-stuck-text">{`Possibly stuck: no activity for ${silentMinutes} min.${onTerminal || !terminalView ? "" : " Check the terminal."}`}</span>
+        {onTerminal && terminalView ? <button type="button" className="btn ghost" onClick={onTerminal}>Open terminal</button> : null}
       </div> : null}
       {stuck ? <div className="conversation-stuck" role="status">
         <span className="conversation-stuck-text">{stuck.text}</span>

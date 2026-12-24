@@ -33,6 +33,7 @@ import { CloseIcon, AutoResumeIcon, OpenSessionIcon, RefreshIcon } from "./icons
 import { sessionKey, type SlotKey } from "./layout.ts";
 import { InlineTitleEditor } from "./InlineTitleEditor.tsx";
 import { isReadOnlySession, READ_ONLY_HINT } from "./readOnlySession.ts";
+import { hasTerminalView } from "./sessionTerminalView.ts";
 import { TerminalPane, type TerminalConnectionStatus } from "./TerminalPane.tsx";
 import type { ConversationReplyDrafts } from "./ConversationComposer.tsx";
 import { SessionConversationPane } from "./SessionConversationPane.tsx";
@@ -323,6 +324,8 @@ interface SessionSlotView {
   readonly contentActive?: boolean;
   /** A focused phone session shows its Conversation instead of the terminal. */
   readonly phoneConversation?: boolean;
+  /** A session without a terminal view stays on its conversation where the machine offers no history. */
+  readonly historyUnavailable?: boolean;
   readonly conversationReplyDrafts?: ConversationReplyDrafts;
   readonly connectionStatusNotice?: ReactNode;
   /** The focused session's status count strip on Web and phones (#938). */
@@ -453,6 +456,7 @@ export function SessionSlot({
     contentVisible = true,
     contentActive = true,
     phoneConversation = false,
+    historyUnavailable = false,
     conversationReplyDrafts,
     connectionStatusNotice,
     focusCountStrip,
@@ -624,7 +628,10 @@ export function SessionSlot({
   const viewSwitch = conversationView
     ? { label: "Switch to terminal", choose: (showPhoneConversation || !viewport.mobile) && !readOnly ? onTerminal : undefined }
     : { label: "Switch to conversation", choose: onConversation };
-  const agentRetitleButton = s ? (
+  // Without a terminal view there is nothing to switch to, so the icon only names the provider.
+  const agentRetitleButton = s && !hasTerminalView(s) ? (
+    <span className="control-icon control-icon--compact agent-identity"><AgentBadge agent={s.agent} /></span>
+  ) : s ? (
     <IconButton preset="compact"
       className="agent-retitle-button"
       type="button"
@@ -841,6 +848,75 @@ export function SessionSlot({
       onSelect={onFocusSession}
     />
   ) : null;
+  const stateDetails = !s ? null : startupFailure ? (
+    <section className="startup-failure-panel" aria-labelledby={`startup-failure-${s.machine}-${s.id}`}>
+      <h3 id={`startup-failure-${s.machine}-${s.id}`}>Session failed to start</h3>
+      <p className="startup-failure-message">{startupFailure.message}</p>
+      {runtimeFallbackNotice}
+      <p className="startup-failure-meta" data-startup-stage={startupFailure.stage}>
+        {startupStageLabel(startupFailure.stage)} · {" "}
+        <time dateTime={startupFailure.occurred_at}>{startupFailure.occurred_at}</time>
+      </p>
+      <p className="startup-failure-action-copy">
+        {startupFailureAction(startupFailure.failure_code)}
+      </p>
+      {startupCleanupCaveat(startupFailure.cleanup) ? (
+        <p className="startup-failure-cleanup" data-cleanup-state={startupFailure.cleanup?.state}>
+          {startupCleanupCaveat(startupFailure.cleanup)}
+        </p>
+      ) : null}
+      <SessionActions session={s} context={{ capabilities: extensionCapabilities, disabled: repairingSessions,
+        resumeAvailable, resume: () => onResume(s), reportError: message => reportExtensionError?.(message) }}>
+      {startupFailure.retry_safe && resumeAvailable ? (
+        <AsyncButton
+          className="btn primary startup-failure-action"
+          type="button"
+          pending={resumingKey === sessionKey(s)}
+          disabled={repairingSessions}
+          onClick={() => onResume(s)}
+        >
+          Retry
+        </AsyncButton>
+      ) : (
+        <button
+          className="btn startup-failure-action"
+          type="button"
+          onClick={() => void copyStartupDiagnostics(s)}
+        >
+          {copiedStartupDiagnostics ? "Diagnostics copied" : "Copy diagnostics"}
+        </button>
+      )}
+      </SessionActions>
+      {readOnly ? null : (
+        <button
+          className="btn ghost startup-failure-action"
+          type="button"
+          onClick={() => reviewSessionMaintenance(s, "resume")}
+        >
+          Review recovery
+        </button>
+      )}
+    </section>
+  ) : resumeAvailable ? (
+    <AsyncButton
+      className="btn primary"
+      type="button"
+      pending={resumingKey === sessionKey(s)}
+      disabled={repairingSessions}
+      onClick={() => onResume(s)}
+    >
+      Recover
+    </AsyncButton>
+  ) : s.resume_blocked_reason ? (
+    <p className="hint" role="status">
+      {resumeBlockedReasonLabel(s.resume_blocked_reason)}
+    </p>
+  ) : null;
+  // A conversation offers Recover itself; what else a stopped session reports has
+  // no terminal area to show it without a terminal view.
+  const conversationState = s && !hasTerminalView(s) && !readOnly && s.status !== "running"
+    && (startupFailure || (!resumeAvailable && s.resume_blocked_reason))
+    ? <div className="slot-conversation-state">{stateDetails}</div> : null;
   return (
     <li
       className={`terminal-slot ${focused ? "is-focused" : ""} ${gridFocusTarget ? "is-grid-focus" : ""} ${cmdFocusTarget ? "is-cmd-focus-target" : ""} ${
@@ -985,16 +1061,17 @@ export function SessionSlot({
       {s?.[DASHBOARD_ATTENTION_REASON] && <span className="session-attention-reason">{s[DASHBOARD_ATTENTION_REASON]}</span>}
       {/* Mounted only while quarantined, so a click answer never outlives the incident it answered. */}
       {s && isAuthQuarantined(s) ? <AuthQuarantineNotice session={s} onReverify={onReverify} /> : null}
+      {contentVisible && conversationView ? conversationState : null}
       {s && contentVisible ? (
         showPhoneConversation ? (
           <PhoneConversationPane key={`${sessionKey(s)}:${s.provider_resume?.session_id ?? ""}`}
-            session={s} machineReachable={machineReachable} active={contentActive} replyDrafts={conversationReplyDrafts} recovery={conversationRecovery}
+            session={s} machineReachable={machineReachable} historyUnavailable={historyUnavailable} active={contentActive} replyDrafts={conversationReplyDrafts} recovery={conversationRecovery}
             onTerminal={onTerminal ? () => onTerminal(s) : undefined} swipeEnabled={sessionCount > 1}
             onSwipe={(direction) => (direction === "previous" ? onFocusPrevious() : onFocusNext())}
             onBusyChange={onConversationBusyChange} refreshRef={conversationRefreshRef} commandBarOpen={commandBarOpen} onToggleCommandBar={toggleCommandBar} />
         ) : conversationTile ? (
           <SessionConversationPane key={`${sessionKey(s)}:${s.provider_resume?.session_id ?? ""}`}
-            session={s} machineReachable={machineReachable} active={contentActive} replyDrafts={conversationReplyDrafts}
+            session={s} machineReachable={machineReachable} historyUnavailable={historyUnavailable} active={contentActive} replyDrafts={conversationReplyDrafts}
             recovery={conversationRecovery} commandBarOpen={commandBarOpen} onToggleCommandBar={toggleCommandBar} refreshRef={conversationRefreshRef} />
         ) : s.status === "running" && !readOnly ? (
           <>
@@ -1048,70 +1125,7 @@ export function SessionSlot({
             <span className={`status ${statusLabel}`}>{statusLabel}</span>
             {readOnly ? <p className="hint slot-read-only" role="status">{READ_ONLY_HINT}</p> : null}
             {!startupFailure ? runtimeFallbackNotice : null}
-            {startupFailure ? (
-              <section className="startup-failure-panel" aria-labelledby={`startup-failure-${s.machine}-${s.id}`}>
-                <h3 id={`startup-failure-${s.machine}-${s.id}`}>Session failed to start</h3>
-                <p className="startup-failure-message">{startupFailure.message}</p>
-                {runtimeFallbackNotice}
-                <p className="startup-failure-meta" data-startup-stage={startupFailure.stage}>
-                  {startupStageLabel(startupFailure.stage)} · {" "}
-                  <time dateTime={startupFailure.occurred_at}>{startupFailure.occurred_at}</time>
-                </p>
-                <p className="startup-failure-action-copy">
-                  {startupFailureAction(startupFailure.failure_code)}
-                </p>
-                {startupCleanupCaveat(startupFailure.cleanup) ? (
-                  <p className="startup-failure-cleanup" data-cleanup-state={startupFailure.cleanup?.state}>
-                    {startupCleanupCaveat(startupFailure.cleanup)}
-                  </p>
-                ) : null}
-                <SessionActions session={s} context={{ capabilities: extensionCapabilities, disabled: repairingSessions,
-                  resumeAvailable, resume: () => onResume(s), reportError: message => reportExtensionError?.(message) }}>
-                {startupFailure.retry_safe && resumeAvailable ? (
-                  <AsyncButton
-                    className="btn primary startup-failure-action"
-                    type="button"
-                    pending={resumingKey === sessionKey(s)}
-                    disabled={repairingSessions}
-                    onClick={() => onResume(s)}
-                  >
-                    Retry
-                  </AsyncButton>
-                ) : (
-                  <button
-                    className="btn startup-failure-action"
-                    type="button"
-                    onClick={() => void copyStartupDiagnostics(s)}
-                  >
-                    {copiedStartupDiagnostics ? "Diagnostics copied" : "Copy diagnostics"}
-                  </button>
-                )}
-                </SessionActions>
-                {readOnly ? null : (
-                  <button
-                    className="btn ghost startup-failure-action"
-                    type="button"
-                    onClick={() => reviewSessionMaintenance(s, "resume")}
-                  >
-                    Review recovery
-                  </button>
-                )}
-              </section>
-            ) : resumeAvailable ? (
-              <AsyncButton
-                className="btn primary"
-                type="button"
-                pending={resumingKey === sessionKey(s)}
-                disabled={repairingSessions}
-                onClick={() => onResume(s)}
-              >
-                Recover
-              </AsyncButton>
-            ) : s.resume_blocked_reason ? (
-              <p className="hint" role="status">
-                {resumeBlockedReasonLabel(s.resume_blocked_reason)}
-              </p>
-            ) : null}
+            {stateDetails}
           </div>
         )
       ) : !s ? (
