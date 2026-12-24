@@ -1368,8 +1368,11 @@ async function eventLoopTurns(count = 50) {
   for (let turn = 0; turn < count; turn += 1) await new Promise(resolve => setImmediate(resolve));
 }
 
-async function createReachedDaemon(f: Awaited<ReturnType<typeof fixture>>) {
-  while (f.source.creates.length === 0) await eventLoopTurns(1);
+// The edge reads the caller's session list alongside the create, with its own one-second
+// limit. Let that read finish too, or moving the mocked clock ends it and drops `repo_name`.
+async function createHeldAfterListRead(f: Awaited<ReturnType<typeof fixture>>) {
+  while (f.source.creates.length === 0 || f.source.listCalls() === 0) await eventLoopTurns(1);
+  await eventLoopTurns();
 }
 
 // A Claude create without an account carries only the prompt budget.
@@ -1386,7 +1389,7 @@ test("a held prompt create against the mocked edge request deadline", async (t) 
       let answer = () => {};
       f.source.state.createHold = new Promise<void>((resolve) => { answer = resolve; });
       const pending = create(f.base, promptCreate);
-      await createReachedDaemon(f);
+      await createHeldAfterListRead(f);
       t.mock.timers.tick(31_000);
       await eventLoopTurns();
       answer();
@@ -1407,7 +1410,7 @@ test("a held prompt create against the mocked edge request deadline", async (t) 
       f.source.state.createHold = new Promise<void>(() => {});
       let settled = false;
       const pending = create(f.base, promptCreate).finally(() => { settled = true; });
-      await createReachedDaemon(f);
+      await createHeldAfterListRead(f);
       t.mock.timers.tick(PROMPT_CREATE_TIMEOUT_MS - 1);
       await eventLoopTurns();
       assert.equal(settled, false);

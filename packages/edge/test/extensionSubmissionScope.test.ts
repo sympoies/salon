@@ -27,6 +27,8 @@ interface DaemonState {
   posts: string[];
   lookups: string[];
   receipts: Map<string, unknown>;
+  /** Set by a test to hold receipt lookups, so an uncertain attempt stays `unknown`. */
+  lookupHold?: Promise<void>;
 }
 
 interface ScopeControl {
@@ -122,6 +124,7 @@ async function fixture(t: TestContext, options: { scoped?: boolean; ownerDispatc
     if (req.url?.startsWith(`/sessions/${target.sessionId}/prompt/v2/receipts/`)) {
       const id = req.url.split("/receipts/")[1]!.split("?")[0]!;
       state.lookups.push(id);
+      if (state.lookupHold) await state.lookupHold;
       const receipt = state.receipts.get(id);
       if (receipt) return res.end(JSON.stringify({ ok: true, data: { receipt } }));
       res.writeHead(404);
@@ -373,12 +376,16 @@ test("a refused scoped reply cannot be retried into a new submission while the s
 test("an uncertain scoped attempt reconciles against its original receipt without submitting again", async t => {
   const f = await fixture(t);
   f.state.mode = "lost";
+  // Reconciliation ends `unknown` within one round trip, so hold it until the test has seen it.
+  const lookup = deferred();
+  f.state.lookupHold = lookup.promise;
   f.startSession();
   assert.equal((await f.call("PUT", input)).status, 201);
   await f.until(async () => (await f.record())?.state === "unknown");
   assert.equal(f.state.posts.length, 1, "the attempt was dispatched once before the outcome was lost");
   // Lose the scope after the attempt is already uncertain; reconciliation must be unaffected.
   f.scope.active = false;
+  lookup.resolve();
   await f.until(async () => (await f.record())?.state === "submitted");
   const settled = (await f.record())!;
   assert.equal(settled.receipt?.outcome, "submitted");
