@@ -1,5 +1,4 @@
 import { strict as assert } from "node:assert";
-import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +6,7 @@ import { test } from "node:test";
 import { build } from "vite";
 import react from "@vitejs/plugin-react";
 import { hasHeadlessChrome } from "./support/browserLayout.ts";
+import { runHeadlessChrome } from "./support/browserProfile.ts";
 
 // Frozen nils-cli 7beccf32 shape, with a synthetic valid opaque selector.
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/history-image-descriptor-v1.json", import.meta.url), "utf8"));
@@ -74,11 +74,11 @@ test("image-block path menu copies the supplied path without overflowing the con
         window.addEventListener('message',event=>{if(event.source===frame.contentWindow&&event.data?.type==='image-path-result')document.querySelector('#result').textContent=event.data.json});
         frame.srcdoc=${JSON.stringify(frame).replaceAll("<", "\\u003c")}</script>`);
       if (evidence) mkdirSync(evidence,{recursive:true});
-      const browser = spawnSync(process.env.CHROME_BIN ?? "google-chrome",[
-        "--headless","--disable-gpu","--no-sandbox","--hide-scrollbars","--allow-file-access-from-files",
+      const browser = runHeadlessChrome([
+        "--hide-scrollbars","--allow-file-access-from-files",
         `--window-size=${Math.max(width,800)},920`,"--virtual-time-budget=5000",
         ...(evidence ? [`--screenshot=${join(evidence,`image-path-${width}.png`)}`] : []),"--dump-dom",`file://${file}`,
-      ],{encoding:"utf8",timeout:20000,maxBuffer:16*1024*1024});
+      ],{timeout:20000,maxBuffer:16*1024*1024});
       assert.equal(browser.status,0, browser.error?.message ?? browser.stderr);
       const json = browser.stdout.match(/<pre id="result"[^>]*>(.+?)<\/pre>/s)?.[1];
       assert.ok(json,"browser fixture publishes its result");

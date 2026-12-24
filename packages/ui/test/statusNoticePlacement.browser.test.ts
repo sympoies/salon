@@ -1,12 +1,12 @@
 import { noticeFixtureFontScript, phoneTierScript } from "./support/browserLayout.ts";
 import { strict as assert } from "node:assert";
-import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { before, test } from "node:test";
 import { build } from "vite";
 import { renderNoticeSurface } from "./support/noticeSurfaces.ts";
+import { runHeadlessChrome } from "./support/browserProfile.ts";
 
 let css: string;
 before(async () => {
@@ -105,9 +105,9 @@ function measure(markup: string, width: number, native: boolean, name: string) {
     const path = join(temp, "fixture.html");
     writeFileSync(path, `<!doctype html><meta charset="utf-8"><style>body{margin:0}iframe{display:block;border:0}</style><iframe width="${width}" height="800"></iframe><pre id="measurement" hidden></pre><script>document.querySelector('iframe').srcdoc=${JSON.stringify(frame).replaceAll("<", "\\u003c")}</script>`);
     if (evidence) mkdirSync(evidence, { recursive: true });
-    const browser = spawnSync(process.env.CHROME_BIN ?? "google-chrome", ["--headless", "--disable-gpu", "--no-sandbox", "--hide-scrollbars",
+    const browser = runHeadlessChrome(["--hide-scrollbars",
       `--window-size=${Math.max(width, 800)},850`, "--virtual-time-budget=3000", "--dump-dom",
-      ...(evidence ? [`--screenshot=${join(evidence, `${name}.png`)}`] : []), `file://${path}`], { encoding: "utf8", timeout: 15000, maxBuffer: 16 * 1024 * 1024 });
+      ...(evidence ? [`--screenshot=${join(evidence, `${name}.png`)}`] : []), `file://${path}`], { timeout: 15000, maxBuffer: 16 * 1024 * 1024 });
     assert.equal(browser.status, 0, browser.stderr);
     const json = browser.stdout.match(/<pre id="measurement"[^>]*>(.+?)<\/pre>/s)?.[1];
     assert.ok(json, "browser reports measurements");

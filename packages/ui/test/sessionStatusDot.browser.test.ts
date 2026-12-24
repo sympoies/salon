@@ -8,6 +8,7 @@ import type { ComponentType } from "react";
 import type { SessionActivityPopoverProps } from "../src/SessionActivityPopover.tsx";
 import { makeSession } from "./support/fixtures.ts";
 import { createUiSsrHarness, renderComponent } from "./support/ssr.ts";
+import { runHeadlessChrome } from "./support/browserProfile.ts";
 
 const ssr = createUiSsrHarness();
 after(async () => ssr.close());
@@ -40,7 +41,7 @@ test("real header shows a neutral unknown ring for expired provider evidence and
       });
       const output=document.createElement('pre');output.id='measurement';output.textContent=JSON.stringify(result);document.body.append(output);
     </script>`);
-    const run = spawnSync(chrome, ["--headless", "--disable-gpu", "--no-sandbox", "--window-size=1280,800", "--dump-dom", `file://${path}`], { encoding: "utf8", timeout: 15_000 });
+    const run = runHeadlessChrome(["--window-size=1280,800", "--dump-dom", `file://${path}`], { timeout: 15_000 });
     assert.equal(run.status, 0, `Chrome failed: ${run.stderr}`);
     const json = run.stdout.match(/<pre id="measurement">(.*?)<\/pre>/s)?.[1];
     assert.ok(json, "Chrome returns actual header measurements");

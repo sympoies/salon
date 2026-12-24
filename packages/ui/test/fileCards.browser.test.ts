@@ -1,7 +1,8 @@
 import { strict as assert } from "node:assert";
 import { execFile } from "node:child_process";
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -9,6 +10,7 @@ import { promisify } from "node:util";
 import { build } from "vite";
 import react from "@vitejs/plugin-react";
 import { hasHeadlessChrome } from "./support/browserLayout.ts";
+import { stopBrowser } from "./support/browserProfile.ts";
 
 test("non-image file cards retain names, extensions and stacking at phone and desktop widths", async t => {
   if (!hasHeadlessChrome()) { t.skip("headless Chrome unavailable"); return; }
@@ -75,12 +77,15 @@ test("non-image file cards retain names, extensions and stacking at phone and de
       html = `<!doctype html><meta charset="utf-8"><style>html,body{margin:0}iframe{border:0;display:block}</style><iframe width="${width}" height="1050"></iframe><pre id="result" hidden></pre><script>document.querySelector('iframe').srcdoc=${JSON.stringify(frame).replaceAll("<", "\\u003c")}</script>`;
       const evidence = process.env.AGENT_CONSOLE_UI_SCREENSHOT_DIR;
       if (evidence) mkdirSync(evidence, { recursive: true });
-      const browser = await promisify(execFile)(process.env.CHROME_BIN ?? "google-chrome", [
-        "--headless", "--disable-gpu", "--no-sandbox", "--hide-scrollbars",
+      // This process serves the page, so a blocking launch such as runHeadlessChrome cannot load it.
+      const profile = mkdtempSync(join(tmpdir(), "chrome-"));
+      const launch = promisify(execFile)(process.env.CHROME_BIN ?? "google-chrome", [
+        "--headless", "--disable-gpu", "--no-sandbox", "--hide-scrollbars", `--user-data-dir=${profile}`,
         `--window-size=${Math.max(width, 800)},1050`, "--virtual-time-budget=5000",
         ...(evidence ? [`--screenshot=${join(evidence, `file-cards-${width}.png`)}`] : []),
         "--dump-dom", `http://127.0.0.1:${address.port}/`,
       ], { encoding: "utf8", timeout: 20000, maxBuffer: 16 * 1024 * 1024 });
+      const browser = await launch.finally(() => stopBrowser(launch.child, profile));
       const json = browser.stdout.match(/<pre id="result"[^>]*>(.+?)<\/pre>/s)?.[1];
       assert.ok(json, "browser publishes the rendered fixture result");
       const result = JSON.parse(json.replaceAll("&quot;", '"').replaceAll("&amp;", "&").replaceAll("&lt;", "<").replaceAll("&gt;", ">"));

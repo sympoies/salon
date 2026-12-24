@@ -1,5 +1,4 @@
 import { strict as assert } from "node:assert";
-import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "vite";
 import react from "@vitejs/plugin-react";
 import { hasHeadlessChrome } from "./support/browserLayout.ts";
+import { runHeadlessChrome } from "./support/browserProfile.ts";
 
 test("outgoing attachments show original names and local raster previews at phone and desktop widths", async t => {
   if (!hasHeadlessChrome()) { t.skip("headless Chrome unavailable"); return; }
@@ -75,12 +75,12 @@ test("outgoing attachments show original names and local raster previews at phon
       writeFileSync(file, `<!doctype html><style>html,body{margin:0}iframe{border:0;display:block}</style><iframe width="${width}" height="1050"></iframe><pre id="result" hidden></pre><script>document.querySelector('iframe').srcdoc=${JSON.stringify(frame).replaceAll("<", "\\u003c")}</script>`);
       const evidence = process.env.AGENT_CONSOLE_UI_SCREENSHOT_DIR;
       if (evidence) mkdirSync(evidence, { recursive: true });
-      const browser = spawnSync(process.env.CHROME_BIN ?? "google-chrome", [
-        "--headless", "--disable-gpu", "--no-sandbox", "--hide-scrollbars", "--allow-file-access-from-files",
+      const browser = runHeadlessChrome([
+        "--hide-scrollbars", "--allow-file-access-from-files",
         `--window-size=${Math.max(width, 800)},1050`, "--virtual-time-budget=5000",
         ...(evidence ? [`--screenshot=${join(evidence, `outgoing-attachments-${width}.png`)}`] : []),
         "--dump-dom", `file://${file}`,
-      ], { encoding: "utf8", timeout: 20000, maxBuffer: 16 * 1024 * 1024 });
+      ], { timeout: 20000, maxBuffer: 16 * 1024 * 1024 });
       assert.equal(browser.status, 0, browser.error?.message ?? browser.stderr);
       const json = browser.stdout.match(/<pre id="result"[^>]*>(.+?)<\/pre>/s)?.[1];
       assert.ok(json, "browser publishes the rendered fixture result");

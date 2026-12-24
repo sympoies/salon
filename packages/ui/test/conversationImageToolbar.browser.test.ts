@@ -1,5 +1,4 @@
 import { strict as assert } from "node:assert";
-import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +6,7 @@ import { test } from "node:test";
 import { build } from "vite";
 import react from "@vitejs/plugin-react";
 import { hasHeadlessChrome } from "./support/browserLayout.ts";
+import { runHeadlessChrome } from "./support/browserProfile.ts";
 
 test("viewer clears title chrome and uses shared themed icon controls", async t => {
   if (!hasHeadlessChrome()) { t.skip("headless Chrome unavailable"); return; }
@@ -65,8 +65,8 @@ test("viewer clears title chrome and uses shared themed icon controls", async t 
         window.addEventListener('message',event=>{if(event.source===frame.contentWindow&&event.data?.type==='agent-console-fixture-result'&&typeof event.data.json==='string')result.textContent=event.data.json});
         frame.srcdoc=${JSON.stringify(frame).replaceAll("<","\\u003c")}</script>`);
       if(evidence)mkdirSync(evidence,{recursive:true});
-      const browser=spawnSync(process.env.CHROME_BIN??"google-chrome",["--headless","--disable-gpu","--no-sandbox","--hide-scrollbars","--allow-file-access-from-files",
-        `--window-size=${Math.max(width,800)},1000`,"--virtual-time-budget=5000",...(evidence?[`--screenshot=${join(evidence,`viewer-${width}-${theme}.png`)}`]:[]),"--dump-dom",`file://${file}`],{encoding:"utf8",timeout:20000});
+      const browser=runHeadlessChrome(["--hide-scrollbars","--allow-file-access-from-files",
+        `--window-size=${Math.max(width,800)},1000`,"--virtual-time-budget=5000",...(evidence?[`--screenshot=${join(evidence,`viewer-${width}-${theme}.png`)}`]:[]),"--dump-dom",`file://${file}`],{timeout:20000});
       assert.equal(browser.status,0,`Chrome did not finish the image toolbar fixture: ${browser.error?.message ?? browser.stderr}`);
       const json=browser.stdout.match(/<pre id="result"[^>]*>(.+?)<\/pre>/s)?.[1];assert.ok(json,"Chrome dumped the DOM before the image toolbar fixture published its result marker");
       const m=JSON.parse(json.replaceAll("&quot;",'"').replaceAll("&amp;","&").replaceAll("&lt;","<").replaceAll("&gt;",">"));

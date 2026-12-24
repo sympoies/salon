@@ -1,5 +1,4 @@
 import { strict as assert } from "node:assert";
-import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +6,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
 import react from "@vitejs/plugin-react";
+import { runHeadlessChrome } from "./support/browserProfile.ts";
 
 test("consecutive tool rows collapse and retain their state as live content grows", async t => {
   const built = await build({ root: fileURLToPath(new URL("..", import.meta.url)), configFile: false, logLevel: "silent", resolve: { conditions: ["source"] },
@@ -33,10 +33,10 @@ test("consecutive tool rows collapse and retain their state as live content grow
     const file=join(temp, `${width}-${theme}-${view}.html`);
     const frame = `<!doctype html><html data-theme="${theme}"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${css}html,body{margin:0}</style><div id="root"></div><script>window.publish=v=>parent.document.querySelector('#result').textContent=JSON.stringify(v);${code.replaceAll("</script", "<\\/script")}</script>`;
     writeFileSync(file, `<!doctype html><meta charset="utf-8"><style>html,body{margin:0}iframe{border:0;display:block}</style><iframe width="${width}" height="${height}"></iframe><pre id="result" hidden></pre><script>document.querySelector('iframe').srcdoc=${JSON.stringify(frame).replaceAll("<", "\\u003c")}</script>`);
-    const browser=spawnSync(process.env.CHROME_BIN ?? "google-chrome", ["--headless","--disable-gpu","--no-sandbox","--hide-scrollbars",`--window-size=${Math.max(width,800)},${height}`,"--virtual-time-budget=5000","--dump-dom",`file://${file}?${view}`],{encoding:"utf8",timeout:20000,maxBuffer:16*1024*1024});
+    const browser=runHeadlessChrome(["--hide-scrollbars",`--window-size=${Math.max(width,800)},${height}`,"--virtual-time-budget=5000","--dump-dom",`file://${file}?${view}`],{timeout:20000,maxBuffer:16*1024*1024});
     if (process.env.SALON_UI_EVIDENCE_DIR) {
       mkdirSync(process.env.SALON_UI_EVIDENCE_DIR, { recursive: true });
-      const shot=spawnSync(process.env.CHROME_BIN ?? "google-chrome", ["--headless","--disable-gpu","--no-sandbox","--hide-scrollbars",`--window-size=${Math.max(width,800)},${height}`,"--virtual-time-budget=1000",`--screenshot=${join(process.env.SALON_UI_EVIDENCE_DIR, `${width}-${theme}-${view}.png`)}`,`file://${file}?${view}&capture`],{encoding:"utf8",timeout:20000});
+      const shot=runHeadlessChrome(["--hide-scrollbars",`--window-size=${Math.max(width,800)},${height}`,"--virtual-time-budget=1000",`--screenshot=${join(process.env.SALON_UI_EVIDENCE_DIR, `${width}-${theme}-${view}.png`)}`,`file://${file}?${view}&capture`],{timeout:20000});
       assert.equal(shot.status,0,shot.stderr);
     }
     assert.equal(browser.status,0,browser.stderr); const json=browser.stdout.match(/<pre id="result"[^>]*>(.+?)<\/pre>/s)?.[1]; assert.ok(json); const result=JSON.parse(json.replaceAll("&quot;",'"').replaceAll("&amp;","&").replaceAll("&lt;","<").replaceAll("&gt;",">"));

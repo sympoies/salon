@@ -13,6 +13,7 @@ import { makeSession } from "./support/fixtures.ts";
 import { makeSessionSlotProps } from "./support/fixtures.ts";
 import { hasHeadlessChrome, measureUiMarkup, phoneTierScript } from "./support/browserLayout.ts";
 import { renderComponent } from "./support/ssr.ts";
+import { runHeadlessChrome } from "./support/browserProfile.ts";
 
 const chrome = process.env.CHROME_BIN ?? "google-chrome";
 const screenshotDirectory = process.env.AGENT_CONSOLE_UI_SCREENSHOT_DIR;
@@ -142,7 +143,7 @@ test("mobile session card layout stays aligned in headless Chrome at phone width
       const htmlPath = join(temp, `layout-${width}.html`);
       const html = `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>${css}</style>${phoneTierScript}<style>html,body{margin:0}body{font-family:system-ui,sans-serif}.capture{width:${width}px}.mobile-session-list{height:800px}</style><main class="capture">${body}</main><script>const result=[...document.querySelectorAll('.mobile-session-card')].map(card=>{const toolbar=card.querySelector('.mobile-session-card-toolbar');const meta=card.querySelector('.mobile-session-card-meta');const rowOne=card.querySelector('.mobile-session-card-row-one');const rowTwo=card.querySelector('.mobile-session-card-row-two');const title=card.querySelector('.mobile-session-card-title').getBoundingClientRect();const status=card.querySelector('.mobile-session-card-status');const repo=card.querySelector('.repo-badge');const repoLine=repo.querySelector('.repo-badge-line');const model=card.querySelector('.session-model-name');const marker=card.querySelector('.session-activity-marker').getBoundingClientRect();const dot=card.querySelector('.card-status-icon').getBoundingClientRect();const bounds=toolbar.getBoundingClientRect();const statusRect=status.getBoundingClientRect();return {toolbarWidth:bounds.width,toolbarRight:bounds.right,statusRight:statusRect.right,rowTwoChildrenCount:rowTwo.children.length,repoLines:repo.querySelectorAll('.repo-badge-line').length,repoHeight:repo.getBoundingClientRect().height,repoLineHeight:repoLine.getBoundingClientRect().height,repoWhiteSpace:getComputedStyle(repoLine).whiteSpace,repoOverflow:getComputedStyle(repoLine).textOverflow,repoTitle:repo.closest('[data-tooltip]')?.dataset.tooltip,modelWidth:model?.clientWidth,modelScrollWidth:model?.scrollWidth,modelOverflow:model?getComputedStyle(model).textOverflow:null,dotCenter:[(dot.left+dot.right)/2,(dot.top+dot.bottom)/2],ringCenter:[(marker.left+marker.right)/2,(marker.top+marker.bottom)/2],rowOneTop:rowOne.getBoundingClientRect().top,rowOneBottom:rowOne.getBoundingClientRect().bottom,metaTop:meta.getBoundingClientRect().top,titleTop:title.top,titleBottom:title.bottom,statusTop:statusRect.top,statusBottom:statusRect.bottom,rowTwoTop:rowTwo.getBoundingClientRect().top,rowTwoBottom:rowTwo.getBoundingClientRect().bottom,rowTwoRight:rowTwo.getBoundingClientRect().right}});document.body.dataset.layout=btoa(JSON.stringify({width:${width},cards:result}));</script>`;
       writeFileSync(htmlPath, html);
-      const result = spawnSync(chrome, ["--headless", "--disable-gpu", "--no-sandbox", "--hide-scrollbars", "--force-device-scale-factor=2.8", "--window-size=500,900", "--dump-dom", `file://${htmlPath}`], { encoding: "utf8", timeout: 15_000 });
+      const result = runHeadlessChrome(["--hide-scrollbars", "--force-device-scale-factor=2.8", "--window-size=500,900", "--dump-dom", `file://${htmlPath}`], { timeout: 15_000 });
       assert.equal(result.status, 0, `Chrome failed at ${width}px: ${result.stderr}`);
       const encoded = result.stdout.match(/data-layout="([^"]+)"/)?.[1];
       assert.ok(encoded, `Chrome did not return layout metrics at ${width}px`);
@@ -155,7 +156,7 @@ test("mobile session card layout stays aligned in headless Chrome at phone width
       if (screenshotDirectory) {
         mkdirSync(screenshotDirectory, { recursive: true });
         const screenshotPath = join(screenshotDirectory, `session-card-${width}.png`);
-        const screenshot = spawnSync(chrome, ["--headless", "--disable-gpu", "--no-sandbox", "--hide-scrollbars", `--window-size=${width},900`, `--screenshot=${screenshotPath}`, `file://${htmlPath}`], { encoding: "utf8", timeout: 15_000 });
+        const screenshot = runHeadlessChrome(["--hide-scrollbars", `--window-size=${width},900`, `--screenshot=${screenshotPath}`, `file://${htmlPath}`], { timeout: 15_000 });
         assert.equal(screenshot.status, 0, `Chrome screenshot failed at ${width}px: ${screenshot.stderr}`);
       }
       for (const [index, card] of metrics.cards.entries()) {
@@ -216,7 +217,7 @@ test("desktop session card keeps both metadata rows visible at narrow widths", a
       const htmlPath = join(temp, `desktop-card-${width}.html`);
       const html = `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>${css}</style>${phoneTierScript}<style>html,body{margin:0}body{font-family:system-ui,sans-serif}.capture{width:${width}px}.session-workspace{display:block;height:auto;overflow:visible}.terminal-slot{width:${width}px;min-width:0}</style><main class="capture"><ol class="session-workspace">${body}</ol></main><script>try {const card=document.querySelector('.terminal-slot').getBoundingClientRect();const one=document.querySelector('.slot-session-card-row-one').getBoundingClientRect();const two=document.querySelector('.slot-session-card-row-two').getBoundingClientRect();const status=document.querySelector('.session-activity-root').getBoundingClientRect();const accountRoot=document.querySelector('.account-usage-root');const popover=document.createElement('span');popover.className='account-usage-popover is-pinned';popover.setAttribute('role','dialog');popover.textContent='Account actions';accountRoot.append(popover);const popoverRect=popover.getBoundingClientRect();const activityRoot=document.querySelector('.session-activity-root');const activityPopover=document.createElement('span');activityPopover.className='session-activity-popover is-preview';activityPopover.textContent='Working for 1m';activityRoot.append(activityPopover);const activityRect=activityPopover.getBoundingClientRect();const children=[...document.querySelector('.slot-session-card-row-two').children].map(el=>{const r=el.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom}});const firstRowControls=[".repo-badge-link",".fixture-marker",".slot-title-menu",".session-command-copy-button",".slot-open",".slot-action.danger"].map(selector=>{const r=document.querySelector(selector)?.getBoundingClientRect();return {selector,left:r?.left??0,right:r?.right??0,top:r?.top??0,bottom:r?.bottom??0,width:r?.width??0}});const title=document.querySelector(".slot-title-label"),titleStyle=getComputedStyle(title);document.body.dataset.layout=btoa(JSON.stringify({firstRowControls,titleOverflow:titleStyle.textOverflow,titleRight:title.getBoundingClientRect().right,copyLeft:document.querySelector(".session-command-copy-button").getBoundingClientRect().left,oneBottom:one.bottom,cardLeft:card.left,cardRight:card.right,oneTop:one.top,twoTop:two.top,twoBottom:two.bottom,oneRight:one.right,statusRight:status.right,statusTop:status.top,statusBottom:status.bottom,popoverLeft:popoverRect.left,popoverRight:popoverRect.right,popoverTop:popoverRect.top,popoverBottom:popoverRect.bottom,activityPopoverLeft:activityRect.left,activityPopoverRight:activityRect.right,children}))}catch(error){document.body.dataset.layoutError=String(error)}</script>`;
       writeFileSync(htmlPath, html);
-      const result = spawnSync(chrome, ["--headless", "--disable-gpu", "--no-sandbox", "--hide-scrollbars", `--window-size=${Math.max(width, 1024)},700`, "--dump-dom", `file://${htmlPath}`], { encoding: "utf8", timeout: 15_000 });
+      const result = runHeadlessChrome(["--hide-scrollbars", `--window-size=${Math.max(width, 1024)},700`, "--dump-dom", `file://${htmlPath}`], { timeout: 15_000 });
       assert.equal(result.status, 0, `Chrome failed to render the ${width}px desktop card: ${result.stderr}`);
       const error = result.stdout.match(/data-layout-error="([^\"]+)"/)?.[1];
       assert.equal(error, undefined, `desktop measurement script completes: ${error}`);
@@ -242,7 +243,7 @@ test("desktop session card keeps both metadata rows visible at narrow widths", a
       if (screenshotDirectory && (width === 412 || width === 1200)) {
         mkdirSync(screenshotDirectory, { recursive: true });
         const screenshotPath = join(screenshotDirectory, `session-card-desktop-${width}.png`);
-        const screenshot = spawnSync(chrome, ["--headless", "--disable-gpu", "--no-sandbox", "--hide-scrollbars", `--window-size=${Math.max(width, 1024)},700`, `--screenshot=${screenshotPath}`, `file://${htmlPath}`], { encoding: "utf8", timeout: 15_000 });
+        const screenshot = runHeadlessChrome(["--hide-scrollbars", `--window-size=${Math.max(width, 1024)},700`, `--screenshot=${screenshotPath}`, `file://${htmlPath}`], { timeout: 15_000 });
         assert.equal(screenshot.status, 0, `Chrome desktop screenshot failed: ${screenshot.stderr}`);
       }
     }
@@ -298,7 +299,7 @@ test("phone focused header lays out identity and harness rows at 320, 360, 384 a
       const frameHtml = `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>${css}</style>${phoneTierScript}<style>html,body{margin:0}body{font-family:system-ui,sans-serif}.session-workspace{display:block;height:auto;overflow:visible}</style><main><ol class="session-workspace mobile is-focused">${body}</ol></main><script>${script}</script>`;
       const html = `<!doctype html><style>html,body{margin:0}</style><body><script>const frame=document.createElement('iframe');frame.style.cssText='display:block;border:0;width:${width}px;height:300px';frame.srcdoc=${JSON.stringify(frameHtml).replaceAll("<", "\\u003c")};document.body.append(frame);</script>`;
       writeFileSync(htmlPath, html);
-      const result = spawnSync(chrome, ["--headless", "--disable-gpu", "--no-sandbox", "--hide-scrollbars", `--window-size=${width},700`, "--virtual-time-budget=3000", "--dump-dom", `file://${htmlPath}`], { encoding: "utf8", timeout: 15_000 });
+      const result = runHeadlessChrome(["--hide-scrollbars", `--window-size=${width},700`, "--virtual-time-budget=3000", "--dump-dom", `file://${htmlPath}`], { timeout: 15_000 });
       assert.equal(result.status, 0, `Chrome failed: ${result.stderr}`);
       const encoded = result.stdout.match(/data-layout="([^"]+)"/)?.[1];
       assert.ok(encoded, "Chrome should return focused header metrics");
@@ -308,7 +309,7 @@ test("phone focused header lays out identity and harness rows at 320, 360, 384 a
       };
       if (screenshotDirectory) {
         mkdirSync(screenshotDirectory, { recursive: true });
-        const screenshot = spawnSync(chrome, ["--headless", "--disable-gpu", "--no-sandbox", "--hide-scrollbars", `--window-size=${width},300`, "--virtual-time-budget=3000", `--screenshot=${join(screenshotDirectory, `focused-header-${width}.png`)}`, `file://${htmlPath}`], { encoding: "utf8", timeout: 15_000 });
+        const screenshot = runHeadlessChrome(["--hide-scrollbars", `--window-size=${width},300`, "--virtual-time-budget=3000", `--screenshot=${join(screenshotDirectory, `focused-header-${width}.png`)}`, `file://${htmlPath}`], { timeout: 15_000 });
         assert.equal(screenshot.status, 0, `Chrome screenshot failed: ${screenshot.stderr}`);
       }
       assert.ok(metrics.one && metrics.two, "both header rows render");
