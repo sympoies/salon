@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { spawn } from "node:child_process";
+import childProcess, { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { Duplex } from "node:stream";
@@ -7,7 +7,7 @@ import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before, test } from "node:test";
+import { after, before, mock, test } from "node:test";
 import { stopBrowser } from "../../packages/ui/test/support/browserProfile.ts";
 import * as chrome from "../../packages/ui/test/support/browserPage.ts";
 
@@ -43,13 +43,21 @@ setTimeout(() => {}, 60_000);
 after(() => { rmSync(directory, { recursive: true, force: true }); });
 
 async function launchFailure(mode: "hang" | "exit", portWaitMs: number) {
-  const record = join(directory, `${mode}.json`);
-  rmSync(record, { force: true });
-  Object.assign(process.env, { CHROME_BIN: fake, FAKE_MODE: mode, FAKE_RECORD: record });
-  const started = Date.now();
-  const error = await chrome.launchPage({ portWaitMs }).then(() => undefined, (cause: unknown) => cause as Error);
-  const { pid, profile } = JSON.parse(readFileSync(record, "utf8")) as { pid: number; profile: string };
-  return { error, pid, profile, elapsed: Date.now() - started };
+  Object.assign(process.env, { CHROME_BIN: fake, FAKE_MODE: mode, FAKE_RECORD: join(directory, `${mode}.json`) });
+  // Read the process and its arguments from the spawn call: a slow stand-in can be stopped before it runs any code.
+  const spawned = mock.method(childProcess, "spawn");
+  syncBuiltinESMExports();
+  try {
+    const started = Date.now();
+    const error = await chrome.launchPage({ portWaitMs }).then(() => undefined, (cause: unknown) => cause as Error);
+    const elapsed = Date.now() - started;
+    const { arguments: [, args], result } = spawned.mock.calls[0]!;
+    const profile = args.find(argument => argument.startsWith("--user-data-dir="))!.slice("--user-data-dir=".length);
+    return { error, pid: result!.pid!, profile, args, elapsed };
+  } finally {
+    spawned.mock.restore();
+    syncBuiltinESMExports();
+  }
 }
 
 test("a launch that cannot reach the DevTools port reaps Chrome and removes its profile", async () => {
@@ -60,8 +68,7 @@ test("a launch that cannot reach the DevTools port reaps Chrome and removes its 
 });
 
 test("the launcher uses a noninteractive password store", async () => {
-  await launchFailure("hang", 400);
-  const { args } = JSON.parse(readFileSync(join(directory, "hang.json"), "utf8")) as { args: string[] };
+  const { args } = await launchFailure("hang", 400);
   assert.ok(args.includes("--password-store=basic"));
 });
 
@@ -154,8 +161,9 @@ test("a request made after the DevTools connection closed is rejected at once in
   const devtools = await startFakeDevTools();
   const record = join(directory, "devtools.json");
   Object.assign(process.env, { CHROME_BIN: fake, FAKE_MODE: "devtools", FAKE_RECORD: record, FAKE_PORT: String(devtools.port) });
-  const page = await chrome.launchPage({ portWaitMs: 3000 });
+  let page: chrome.Page | undefined;
   try {
+    page = await chrome.launchPage({ portWaitMs: 3000 });
     assert.equal(await page.evaluate("1"), undefined, "the stand-in answers while the connection is open");
     for (const socket of devtools.sockets) socket.destroy();
     // Let the client observe the close, as the capture's retry loop does between attempts.
@@ -171,7 +179,7 @@ test("a request made after the DevTools connection closed is rejected at once in
     ]);
     assert.match(navigation, /^rejected: .*closed/);
   } finally {
-    await page.close(); await devtools.close();
+    await page?.close(); await devtools.close();
   }
 });
 
@@ -212,11 +220,12 @@ for (const method of ["Page.navigate", "Runtime.evaluate", "Page.loadEventFired"
     const devtools = await startFakeDevTools(method);
     const record = join(directory, "stalled.json");
     Object.assign(process.env, { CHROME_BIN: fake, FAKE_MODE: "devtools", FAKE_RECORD: record, FAKE_PORT: String(devtools.port) });
-    const page = await chrome.launchPage({ portWaitMs: 3000, protocolWaitMs: 150 });
+    let page: chrome.Page | undefined;
     try {
+      page = await chrome.launchPage({ portWaitMs: 3000, protocolWaitMs: 150 });
       const operation = method === "Runtime.evaluate" ? page.evaluate("1") : page.navigate("http://example.test/");
       await assert.rejects(operation, /timed out/);
-    } finally { await page.close(); await devtools.close(); }
+    } finally { await page?.close(); await devtools.close(); }
   });
 }
 
