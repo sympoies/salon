@@ -10,6 +10,14 @@ const code = "ABCDEFGHJKLMNPQRSTUV";
 const link = `https://pairing.example.test:9443/#pair=${code}`;
 type Runtime = typeof import("../src/runtime.ts") & { importPairingLink(url: string): void };
 
+async function waitFor(condition: () => boolean, description: string) {
+  const deadline = Date.now() + 10_000;
+  while (!condition()) {
+    if (Date.now() > deadline) assert.fail(`Timed out waiting for ${description}`);
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+  }
+}
+
 async function fixture() {
   const window = new Window({ url: "http://tauri.localhost" });
   const globals = { window, document: window.document, navigator: window.navigator, localStorage: window.localStorage,
@@ -20,6 +28,7 @@ async function fixture() {
   const calls: { url: string; init: RequestInit & { maxRedirections?: number } }[] = [];
   let release!: () => void;
   let entered!: () => void;
+  let exchangeHandled = false;
   const pending = new Promise<void>(resolve => { release = resolve; });
   const exchanged = new Promise<void>(resolve => { entered = resolve; });
   const credential = `salon_device_${"X".repeat(43)}`;
@@ -30,7 +39,10 @@ async function fixture() {
     if (url.endsWith("/claim")) return Response.json({ data: { id: "pairing-fixture", principal: "example-principal",
       challenge: body.challenge, origin: new URL(url).origin, delivery: "native", verification: "ABCDEFGH", expires_at: Date.now() + 300_000 } });
     entered(); await pending;
-    return Response.json({ data: { id: "device-fixture", principal: "example-principal", credential, expires_at: Date.now() + 86_400_000 } });
+    const issued = { data: { id: "device-fixture", principal: "example-principal", credential, expires_at: Date.now() + 86_400_000 } };
+    // The body resolves in microtasks, so the recipient has installed or dropped the credential before this macrotask runs.
+    setImmediate(() => { exchangeHandled = true; });
+    return Object.assign(Response.json(issued), { json: async () => issued });
   };
   Object.assign(globalThis, { __pairingLinkFetch: transport });
   const boundary: Plugin = { name: "pairing-link-transport", enforce: "pre",
@@ -48,7 +60,7 @@ async function fixture() {
   const root = createRoot(container);
   const runtime = await harness.loadModule<Runtime>("/src/runtime.ts");
   runtime.saveServerUrl("https://previous.example.test"); runtime.saveToken("previous-synthetic-token");
-  return { window, harness, container, root, runtime, calls, credential, release, exchanged,
+  return { window, harness, container, root, runtime, calls, credential, release, exchanged, exchangeHandled: () => exchangeHandled,
     async close() {
       release(); await act(async () => root.unmount()); await harness.close();
       for (const [key, descriptor] of previous) descriptor ? Object.defineProperty(globalThis, key, descriptor) : Reflect.deleteProperty(globalThis, key);
@@ -103,19 +115,25 @@ for (const interruption of ["none", "cancel", "connection", "replacement"]) test
     f.runtime.importPairingLink(link);
     const { default: App } = await f.harness.loadModule<typeof import("../src/App.tsx")>("/src/App.tsx");
     await act(async () => f.root.render(createElement(StrictMode, null, createElement(App))));
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+    const button = (label: RegExp) => Array.from(f.container.querySelectorAll("button")).find(b => label.test(b.textContent ?? ""))!;
+    const consentShown = () => Boolean(button(/Sign in as example-principal/));
+    await waitFor(consentShown, "the consent screen");
     assert.match(f.container.textContent ?? "", /https:\/\/pairing\.example\.test:9443/);
     assert.match(f.container.textContent ?? "", /example-principal/);
     assert.equal(f.calls.length, 1, "claim cannot install or exchange without recipient consent");
     assert.equal(Boolean(f.container.querySelector('[aria-label="Pairing code"]')), false, "link import needs no code typing");
     assert.equal(f.runtime.loadToken(), "previous-synthetic-token");
     assert.equal(f.runtime.loadServerUrl(), "https://previous.example.test");
-    const button = (label: RegExp) => Array.from(f.container.querySelectorAll("button")).find(b => label.test(b.textContent ?? ""))!;
     await act(async () => { button(/Sign in as example-principal/).click(); await f.exchanged; });
     if (interruption === "cancel") await act(async () => button(/^Cancel$/).click());
     if (interruption === "connection") await act(async () => f.runtime.saveServerUrl("https://changed.example.test"));
-    if (interruption === "replacement") await act(async () => { f.runtime.importPairingLink(link.replace(code, "A".repeat(20))); await new Promise(resolve => setTimeout(resolve, 30)); });
-    await act(async () => { f.release(); await new Promise(resolve => setTimeout(resolve, 30)); });
+    if (interruption === "replacement") {
+      await act(async () => f.runtime.importPairingLink(link.replace(code, "A".repeat(20))));
+      await waitFor(consentShown, "the replacement consent screen");
+    }
+    await act(async () => f.release());
+    await waitFor(f.exchangeHandled, "the recipient to handle the exchange response");
+    if (interruption !== "replacement") await waitFor(() => f.container.querySelector('[data-testid="console-sign-in"]') !== null, "the connect screen");
     assert.equal(f.runtime.loadToken(), interruption === "none" ? f.credential : "previous-synthetic-token");
     assert.equal(f.runtime.loadServerUrl(), interruption === "none" ? "https://pairing.example.test:9443"
       : interruption === "connection" ? "https://changed.example.test" : "https://previous.example.test");
