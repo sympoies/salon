@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { isSlashCommandReply, CLAUDE_COMPACTION_IN_PROGRESS, OUTBOX_COMPACTION_RETRY_EXHAUSTED, SHARED_OUTBOX_MAX_ITEMS,
+import { isShellReply, isSlashCommandReply, CLAUDE_COMPACTION_IN_PROGRESS, OUTBOX_COMPACTION_RETRY_EXHAUSTED, SHARED_OUTBOX_MAX_ITEMS,
   validOutboxText, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot } from "@agent-console/shared/shared-outbox";
 import type { EdgeOutboxInputKey, EdgeOutboxSource } from "./extensions.ts";
 import { normalizePromptReceipt, type PromptReceipt } from "@agent-console/shared/prompt-receipt";
@@ -91,6 +91,8 @@ export interface OutboxAttempt {
   readonly idleBoundary: string | null;
   /** The daemon was not asked to gate this attempt; any boundary was only observed by the edge. */
   readonly observedIdleOnly: boolean;
+  /** Claimed for the agy shell route, so only a shell outcome can settle it. */
+  readonly shell: boolean;
 }
 interface ItemRow {
   sequence: number;
@@ -125,6 +127,8 @@ const COMPACTION_RETRY_WINDOW_MS = 170_000;
 const PENDING_RELEASE_GRACE_MS = 30_000;
 // Give an in-flight submit its full window and leave time for later replies to dispatch.
 const UNCONFIRMED_QUEUE_MAX_WAIT_MS = 2 * 60_000;
+/** Only agy attempts are gated without a boundary, and agy "!" text is only ever claimed for the shell route. */
+const shellAttempt = (idleWithoutBoundary: boolean, text: string) => idleWithoutBoundary && isShellReply(text);
 const item = (row: ItemRow): SharedOutboxItem => JSON.parse(row.intent_json) as SharedOutboxItem;
 export class OutboxError extends Error {
   readonly code: string;
@@ -927,7 +931,7 @@ export class OutboxStore {
     if (value.edit_hold !== null || this.#lifecycleBlocked(target) || this.#hasUnacknowledgedAttempt(target)) return undefined;
     const extension = this.#db.prepare("SELECT admission FROM outbox_extension_inputs WHERE scope=? AND intent_id=?")
       .get(row.scope, row.id) as { admission: string } | undefined;
-    return { target, item: value, credentialGeneration: row.credential_generation, deviceId: row.device_id, idleBoundary: null, observedIdleOnly: false,
+    return { target, item: value, credentialGeneration: row.credential_generation, deviceId: row.device_id, idleBoundary: null, observedIdleOnly: false, shell: false,
       ...(extension && { extensionGrant: (JSON.parse(extension.admission) as ExtensionOutboxInput).grant }) };
   }
   /** When this reply was admitted, or last explicitly retried. */
@@ -961,7 +965,8 @@ export class OutboxStore {
       const submitDeadlineAt = claimedAt + SHARED_PROMPT_SUBMIT_TIMEOUT_MS;
       const sending = this.#write(current.target, { ...current.item, state: "sending", request_id: requestId, receipt: null },
         submitDeadlineAt);
-      return { ...current, item: sending, idleBoundary: boundary, observedIdleOnly, submitDeadlineAt };
+      return { ...current, item: sending, idleBoundary: boundary, observedIdleOnly,
+        shell: shellAttempt(idleWithoutBoundary, current.item.text), submitDeadlineAt };
     });
   }
   settle(attempt: OutboxAttempt, value: unknown, retryCompaction = false): void {
@@ -995,9 +1000,13 @@ export class OutboxStore {
       const storedAttempt = this.#db.prepare("SELECT obsolete,idle_without_boundary FROM outbox_attempts WHERE request_id=?")
         .get(identity.request_id) as { obsolete: number; idle_without_boundary: number } | undefined;
       const idleWithoutBoundary = storedAttempt?.idle_without_boundary === 1;
+      const shell = shellAttempt(idleWithoutBoundary, current.text);
       // An unconfirmed agy send may already be in the transcript. Only positive
       // delivery evidence can resolve it, even after a restart or queue release.
-      if (idleWithoutBoundary && current.state === "unknown" && reported?.outcome !== "submitted") return;
+      // A shell attempt is never in doubt that way: its refusal proves that no command started.
+      if (idleWithoutBoundary && current.state === "unknown" && !(shell
+        ? reported?.outcome === "command_dispatched" || reported?.outcome === "refused"
+        : reported?.outcome === "submitted")) return;
       // A slash command never reaches the transcript, so a daemon-reported unknown
       // can never be confirmed. A lost reply (no receipt) stays unknown (#952).
       const receipt: PromptReceipt = !idleWithoutBoundary && reported?.outcome === "unknown" && isSlashCommandReply(current.text)
@@ -1013,7 +1022,8 @@ export class OutboxStore {
       const lookupOnly = historical || Boolean(acknowledged) || storedAttempt?.obsolete === 1;
       // The agy bridge can still refuse before writing after the initial idle check.
       const bridgeBusy = idleWithoutBoundary && current.state === "sending" && receipt.code === "send-session-not-idle";
-      if (receipt.outcome === "refused" && (bridgeBusy || receipt.code === "busy" || receipt.code === "stale-idle-ready-boundary")) {
+      // A refused shell command runs again only after an explicit Retry.
+      if (!shell && receipt.outcome === "refused" && (bridgeBusy || receipt.code === "busy" || receipt.code === "stale-idle-ready-boundary")) {
         this.#write(attempt.target, { ...current, state: lookupOnly ? "refused" : "queued", request_id: lookupOnly ? current.request_id : null,
           receipt, error_code: receipt.code }, lookupOnly ? 0 : Date.now() + COMPACTION_RETRY_DELAY_MS);
         return;
@@ -1088,20 +1098,22 @@ export class OutboxStore {
     return this.#rows(target).filter(row => row.next_attempt_at <= now && ["sending", "unknown"].includes(item(row).state))
       .flatMap(row => {
         const value = item(row);
-        const attempt = this.#db.prepare(`SELECT attempts.idle_boundary,attempts.observed_idle_only,acknowledged.reason
+        const attempt = this.#db.prepare(`SELECT attempts.idle_boundary,attempts.observed_idle_only,attempts.idle_without_boundary,acknowledged.reason
           FROM outbox_attempts AS attempts LEFT JOIN outbox_queue_acknowledgements AS acknowledged USING(request_id)
           WHERE attempts.request_id=?`)
-          .get(value.request_id) as { idle_boundary: string | null; observed_idle_only: number; reason: string | null } | undefined;
+          .get(value.request_id) as {
+            idle_boundary: string | null; observed_idle_only: number; idle_without_boundary: number; reason: string | null } | undefined;
         if (attempt?.reason === "pre-queue-upgrade") return [];
         return [{ target, item: value, credentialGeneration: row.credential_generation, deviceId: row.device_id,
-          idleBoundary: attempt?.idle_boundary ?? null, observedIdleOnly: attempt?.observed_idle_only === 1 }];
+          idleBoundary: attempt?.idle_boundary ?? null, observedIdleOnly: attempt?.observed_idle_only === 1,
+          shell: shellAttempt(attempt?.idle_without_boundary === 1, value.text) }];
       });
   }
   held(target: OutboxTarget): OutboxAttempt[] {
     return this.#rows(target).filter(row => item(row).state === "queued" && item(row).edit_hold !== null).map(row => {
       const extension = this.#db.prepare("SELECT admission FROM outbox_extension_inputs WHERE scope=? AND intent_id=?")
         .get(row.scope, row.id) as { admission: string } | undefined;
-      return { target, item: item(row), credentialGeneration: row.credential_generation, deviceId: row.device_id, idleBoundary: null, observedIdleOnly: false,
+      return { target, item: item(row), credentialGeneration: row.credential_generation, deviceId: row.device_id, idleBoundary: null, observedIdleOnly: false, shell: false,
         ...(extension && { extensionGrant: (JSON.parse(extension.admission) as ExtensionOutboxInput).grant }) };
     });
   }

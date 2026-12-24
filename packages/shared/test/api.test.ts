@@ -23,6 +23,13 @@ test("normalizeOrder reads the { order: [...] } envelope", () => {
   assert.deepEqual(normalizeOrder({ order: ["summit/a", "summit/b"] }), ["summit/a", "summit/b"]);
 });
 
+test("public session projection keeps only the known capabilities of the session itself", () => {
+  assert.deepEqual(projectPublicAgentSession({ id: "s", capabilities: ["private", "agy_shell_v1"] }), { id: "s", capabilities: ["agy_shell_v1"] });
+  for (const capabilities of [undefined, null, "agy_shell_v1", {}, [], ["private"], [["agy_shell_v1"]]]) {
+    assert.deepEqual(projectPublicAgentSession({ id: "s", capabilities }), { id: "s" });
+  }
+});
+
 test("public session projection preserves bounded launch_env literally without private fields", () => {
   const launch_env = {
     AGENT_RUNTIME_SUPPRESS_MEMORY: "1",

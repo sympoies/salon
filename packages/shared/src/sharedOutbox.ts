@@ -7,6 +7,9 @@ import { isPromptIncarnation, isPromptRequestId, type PromptReceipt } from "./pr
  */
 export const isSlashCommandReply = (text: string): boolean => text.startsWith("/");
 
+/** An owner reply that asks a session to run a shell command instead of starting a turn. */
+export const isShellReply = (text: string): boolean => text.trimStart().startsWith("!");
+
 /** Server admission is distinct from the daemon's provider submission receipt. */
 export type SharedOutboxState = "queued" | "sending" | "submitted" | "command_dispatched" | "refused" | "unknown" | "cancelled";
 export interface SharedOutboxItem {
@@ -47,6 +50,16 @@ export function validStoredOutboxText(value: unknown): value is string {
 }
 export function validOutboxText(value: unknown): value is string {
   return validStoredOutboxText(value) && new TextEncoder().encode(value).length <= SHARED_OUTBOX_MAX_TEXT_BYTES;
+}
+/**
+ * The one form agent-session v1.47.15 accepts on its agy shell route: "!", one space, the command.
+ * Null when there is no command to run or the result is not valid reply text.
+ */
+export function normalizeShellReply(text: string): string | null {
+  if (!isShellReply(text)) return null;
+  const command = text.trimStart().slice(1).replace(/^ /, "");
+  const reply = `! ${command}`;
+  return command.trim() && validOutboxText(reply) ? reply : null;
 }
 function only(value: Record<string, unknown>, keys: readonly string[]): boolean {
   return Object.keys(value).every(key => keys.includes(key));

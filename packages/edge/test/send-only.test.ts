@@ -33,6 +33,8 @@ async function fixture(t: TestContext) {
   let reader = "";
   credentials.issue("tester-reader", value => { reader = value; });
   const phases = new Map<string, string>();
+  /** Sessions the daemon lists as agy with its shell route. */
+  const agyShell = new Set<string>();
   const calls: string[] = [];
   const prompts: Array<{ sessionId: string; text: string }> = [];
   const daemon = createServer(async (req, res) => {
@@ -40,8 +42,8 @@ async function fixture(t: TestContext) {
     if (req.url === "/sessions") {
       res.end(JSON.stringify({ ok: true, data: { sessions: ["granted", "other", "moved", "tester-owned"].map(id => {
         const phase = phases.get(id) ?? "waiting";
-        return { id, agent: "codex", status: "running", session_incarnation: `${id}-inc`,
-          capabilities: ["agent-session.reply-delivery.idle-boundary.v1"],
+        return { id, agent: agyShell.has(id) ? "agy" : "codex", status: "running", session_incarnation: `${id}-inc`,
+          capabilities: ["agent-session.reply-delivery.idle-boundary.v1", ...(agyShell.has(id) ? ["agy_shell_v1"] : [])],
           turn_state: { schema_version: "agent-session.turn-state.v1", phase, revision: 1, phase_changed_at: "2030-01-01T00:00:00Z",
             source: { kind: "provider_hook", provider: "codex", confidence: "observed" },
             ...(phase === "needs_input" ? { current_turn: { started_at: "2030-01-01T00:00:00Z",
@@ -60,6 +62,14 @@ async function fixture(t: TestContext) {
       const receipt = { request_id: body.request_id, session_id: sessionId, session_incarnation: body.expected_session_incarnation,
         outcome: "submitted", code: null };
       res.end(JSON.stringify({ ok: true, data: { receipt, submitted: true, session_incarnation: body.expected_session_incarnation } }));
+      return;
+    }
+    if (req.url!.endsWith("/shell/v1")) {
+      const body = JSON.parse(raw) as { request_id: string; expected_session_incarnation: string };
+      const receipt = { request_id: body.request_id, session_id: sessionId, session_incarnation: body.expected_session_incarnation,
+        outcome: "command_dispatched", code: null };
+      res.end(JSON.stringify({ ok: true, data: { receipt, submitted: false, command_dispatched: true,
+        session_incarnation: body.expected_session_incarnation } }));
       return;
     }
     res.end(JSON.stringify({ ok: true, data: { attachment: { path: "/attachments/note.txt", bytes: raw.length } } }));
@@ -126,7 +136,7 @@ async function fixture(t: TestContext) {
     req.once("error", reject);
     req.end();
   });
-  return { base, path, token, reader, access, calls, prompts, phases, speechCalls, call, upload, queue, upgrade, owner };
+  return { base, path, token, reader, access, calls, prompts, phases, agyShell, speechCalls, call, upload, queue, upgrade, owner };
 }
 
 test("a send-only credential uploads and queues into a granted session while the owner keeps it", async t => {
@@ -149,6 +159,30 @@ test("a send-only credential uploads and queues into a granted session while the
   assert.equal(f.access.ownsSession("owner", "fixture", "granted", "granted-inc"), true, "sending never moves ownership");
   const listed = await f.call("/api/sessions", {}, "owner-fixture");
   assert.ok((await listed.json() as { data: { sessions: Array<{ id: string }> } }).data.sessions.some(s => s.id === "granted"));
+});
+
+test("a send-only credential cannot run an agy shell reply, while the exact owner can", async t => {
+  const f = await fixture(t);
+  f.agyShell.add("granted");
+  const put = (id: string, principal: string, bearer: string) => f.call(`/api/sessions/fixture/granted/outbox/${id}`, { method: "PUT",
+    headers: { "content-type": "application/json", "x-console-expected-principal": principal },
+    body: JSON.stringify({ text: "! echo hello", expected_session_incarnation: "granted-inc" }) }, bearer);
+  const settled = async (id: string, principal: string, bearer: string) => {
+    let item: { state: string; error_code: string | null } | undefined;
+    await until(async () => {
+      const read = await f.call(`/api/sessions/fixture/granted/outbox/${id}?expected_session_incarnation=granted-inc`,
+        { headers: { "x-console-expected-principal": principal } }, bearer);
+      item = (await read.json() as { data: { item: typeof item } }).data.item;
+      return !["queued", "sending"].includes(item!.state);
+    }, "the reply settles");
+    return [item!.state, item!.error_code];
+  };
+  assert.equal((await put(intent(7), SENDER, f.token)).status, 201);
+  assert.deepEqual(await settled(intent(7), SENDER, f.token), ["refused", "outbox-shell-unavailable"]);
+  assert.deepEqual(f.calls, [], "nothing reaches the daemon for the sender");
+  assert.equal((await put(intent(8), "owner", "owner-fixture")).status, 201);
+  assert.deepEqual(await settled(intent(8), "owner", "owner-fixture"), ["command_dispatched", null]);
+  assert.deepEqual(f.calls, ["POST /sessions/granted/shell/v1"]);
 });
 
 test("a send-only credential is refused on ungranted sessions and on every other route", async t => {

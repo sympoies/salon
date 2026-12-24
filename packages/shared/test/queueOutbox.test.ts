@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { normalizeOutboxAdmission, normalizeOutboxTransfer, normalizeQueueOutboxAction, normalizeRefusedOutboxAction,
-  normalizeSubmittedOutboxAction } from "../src/sharedOutbox.ts";
+  normalizeShellReply, normalizeSubmittedOutboxAction, SHARED_OUTBOX_MAX_TEXT_BYTES } from "../src/sharedOutbox.ts";
 
 const incarnation = "inc-a";
 test("queue mutations require the intended revision and bounded operation fields", () => {
@@ -40,4 +40,11 @@ test("retiring a submitted reply accepts only its exact revision-fenced shape", 
   assert.equal(normalizeSubmittedOutboxAction({ ...action, operation: "discard_refused" }), null);
   assert.equal(normalizeRefusedOutboxAction(action), null, "the refused-only actions stay distinct");
   assert.equal(normalizeQueueOutboxAction(action), null);
+});
+
+test("a shell reply has one form, and only when it has a command to run", () => {
+  for (const text of ["!echo hello", "! echo hello", "  !echo hello", "\n! echo hello"]) assert.equal(normalizeShellReply(text), "! echo hello");
+  assert.equal(normalizeShellReply("!  printf 'a\n b'\necho c\n"), "!  printf 'a\n b'\necho c\n", "the script itself is unchanged");
+  for (const text of ["!", "!  ", "!\n", "echo hello", "say !hi", "! bad\u0000text"]) assert.equal(normalizeShellReply(text), null, JSON.stringify(text));
+  assert.equal(normalizeShellReply(`!${"x".repeat(SHARED_OUTBOX_MAX_TEXT_BYTES - 1)}`), null, "the added space counts toward the limit");
 });

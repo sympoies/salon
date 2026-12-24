@@ -7,14 +7,15 @@ import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import type { MachineConfig, PrincipalConfig } from "../src/config.ts";
 import { OutboxStore } from "../src/outboxStore.ts";
-import { outboxCredentialGeneration, SharedOutboxDispatcher } from "../src/sharedOutbox.ts";
+import { outboxCredentialGeneration, SharedOutboxDispatcher, type OutboxDispatchOptions } from "../src/sharedOutbox.ts";
 import { listenOnLoopback } from "./support.ts";
 
 const target = { principalId: "owner", machine: "fixture", sessionId: "session-a", incarnation: "inc-a" };
 const other = { ...target, sessionId: "session-b" };
 const multiline = "First line\n\n  indented second line\nlast line";
 
-async function fixture(t: TestContext, provider: "claude" | "codex" | "agy" = "claude", seed?: (path: string, generation: string) => void) {
+async function fixture(t: TestContext, provider: "claude" | "codex" | "agy" = "claude", seed?: (path: string, generation: string) => void,
+  options: Partial<OutboxDispatchOptions> = {}) {
   const directory = mkdtempSync(join(tmpdir(), "outbox-immediate-"));
   const daemon = {
     phase: "waiting",
@@ -29,13 +30,20 @@ async function fixture(t: TestContext, provider: "claude" | "codex" | "agy" = "c
     /** A second session on the same machine, when set. */
     otherPhase: null as string | null,
     onPost: (_sessionId: string) => {},
+    capabilities: ["agent-session.reply-delivery.idle-boundary.v1"],
+    /** How the shell route answers: an outcome, a refusal code, or no answer at all. */
+    shell: "command_dispatched" as string,
+    paths: [] as string[],
+    lookups: [] as string[],
+    /** The receipt every lookup finds, when the daemon has one. */
+    lookup: null as { outcome: string; code: string | null } | null,
     posts: [] as Record<string, unknown>[],
     delivered: [] as string[],
   };
   const listed = (sessionId: string, phase: string) => {
     const busy = phase === "working" || phase === "needs_input";
     return { id: sessionId, status: daemon.status, agent: provider, session_incarnation: target.incarnation,
-      capabilities: ["agent-session.reply-delivery.idle-boundary.v1"],
+      capabilities: daemon.capabilities,
       ...(daemon.startup ? { startup: { schema_version: "agent-session.startup.v1", state: daemon.startup,
         stage: "provider_client", started_at: "2026-01-01T00:00:00Z" } } : {}),
       ...(daemon.boundary ? { idle_ready_boundary: { token: daemon.boundary, generation: "1" } } : {}),
@@ -52,12 +60,32 @@ async function fixture(t: TestContext, provider: "claude" | "codex" | "agy" = "c
       return void res.end(JSON.stringify({ ok: true, data: { sessions: [listed(target.sessionId, daemon.phase),
         ...(daemon.otherPhase ? [listed(other.sessionId, daemon.otherPhase)] : [])] } }));
     }
-    if (req.url?.includes("/receipts/")) { res.writeHead(404); return void res.end("{}"); }
+    if (req.url?.includes("/receipts/")) {
+      const requestId = req.url.split("/receipts/")[1]!.split("?")[0]!;
+      daemon.lookups.push(requestId);
+      if (!daemon.lookup) { res.writeHead(404); return void res.end("{}"); }
+      return void res.end(JSON.stringify({ ok: true, data: { receipt: { request_id: requestId, session_id: req.url.split("/")[2],
+        session_incarnation: target.incarnation, ...daemon.lookup } } }));
+    }
     let raw = ""; for await (const chunk of req) raw += String(chunk);
     const body = JSON.parse(raw) as { text: string; request_id: string; require_idle: boolean };
     const sessionId = req.url!.split("/")[2]!;
     daemon.posts.push(body);
+    daemon.paths.push(req.url!);
     daemon.onPost(sessionId);
+    if (req.url!.endsWith("/shell/v1")) {
+      const mode = daemon.shell;
+      if (mode === "hang") return;
+      if (mode === "lost") return void req.socket.destroy();
+      const identity = { request_id: body.request_id, session_id: sessionId, session_incarnation: target.incarnation };
+      const data = { session_incarnation: target.incarnation, submitted: false };
+      if (mode === "pending") { res.writeHead(202);
+        return void res.end(JSON.stringify({ ok: true, data: { ...data, pending: true, receipt: { ...identity, outcome: "pending", code: null } } })); }
+      if (mode === "command_dispatched") return void res.end(JSON.stringify({ ok: true,
+        data: { ...data, command_dispatched: true, receipt: { ...identity, outcome: mode, code: null } } }));
+      res.writeHead(409);
+      return void res.end(JSON.stringify({ ok: false, error: { code: mode, details: { receipt: { ...identity, outcome: "refused", code: mode } } } }));
+    }
     const code = daemon.refusal;
     if (code === "pending") {
       const receipt = { request_id: body.request_id, session_id: sessionId, session_incarnation: target.incarnation,
@@ -80,7 +108,7 @@ async function fixture(t: TestContext, provider: "claude" | "codex" | "agy" = "c
   const path = join(directory, "state.sqlite");
   seed?.(path, generation);
   const store = new OutboxStore(path);
-  const open = () => new SharedOutboxDispatcher({ store, access: () => ({ machine, principal }) });
+  const open = () => new SharedOutboxDispatcher({ store, access: () => ({ machine, principal }), shellAllowed: () => true, ...options });
   let dispatcher = open();
   t.after(async () => {
     dispatcher.stop(); store.close();
@@ -296,6 +324,166 @@ test("agy refuses a leading bang before dispatch, including after a queue edit",
   assert.equal(f.item("first").state, "refused");
   assert.deepEqual(f.daemon.posts, []);
 });
+
+const SHELL = "agy_shell_v1";
+const SHELL_PATH = `/sessions/${target.sessionId}/shell/v1`;
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+/** One dispatch round, with time for the receipt lookups it starts in the background. */
+async function round(f: Fixture) {
+  await f.dispatcher.tick();
+  await new Promise(resolve => setTimeout(resolve, 15));
+}
+
+for (const text of ["!echo hello", "  ! echo hello"]) {
+  test(`agy runs ${JSON.stringify(text)} once on the shell route of a capable idle session`, async t => {
+    const f = await fixture(t, "agy");
+    f.daemon.capabilities.push(SHELL);
+    f.admit("first", text);
+    await round(f);
+    await round(f);
+    assert.deepEqual(f.daemon.paths, [SHELL_PATH]);
+    assert.deepEqual(f.daemon.posts, [{ text: "! echo hello", expected_session_incarnation: target.incarnation,
+      request_id: f.item("first").request_id }]);
+    assert.equal(f.item("first").state, "command_dispatched");
+  });
+}
+
+test("an agy shell reply waits in the edge through a long turn, then runs once", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const f = await fixture(t, "agy");
+  f.daemon.capabilities.push(SHELL);
+  f.daemon.phase = "working";
+  f.admit("first", "! echo hello");
+  for (let n = 0; n < 4; n++) {
+    await f.dispatcher.tick();
+    assert.equal(f.item("first").state, "queued");
+    now += 4 * 60_000;
+  }
+  assert.deepEqual(f.daemon.paths, []);
+  f.daemon.phase = "idle";
+  await round(f);
+  await round(f);
+  assert.deepEqual(f.daemon.paths, [SHELL_PATH]);
+  assert.equal(f.item("first").state, "command_dispatched");
+});
+
+// Whatever interrupts the one request, only lookups with the same request ID follow it.
+for (const interruption of ["pending", "lost", "timeout", "restart"] as const) {
+  for (const [outcome, code] of [["command_dispatched", null], ["refused", "agy-shell-wait-timeout"]] as const) {
+    test(`an agy shell reply interrupted by ${interruption} is sent once and settles as ${outcome}`, async t => {
+      let now = Date.now();
+      t.mock.method(Date, "now", () => now);
+      const f = await fixture(t, "agy");
+      f.daemon.capabilities.push(SHELL);
+      f.daemon.shell = interruption === "timeout" || interruption === "restart" ? "hang" : interruption;
+      f.admit("first", "! echo hello");
+      if (interruption === "timeout") {
+        const claim = f.store.claim.bind(f.store);
+        // Most of the submit window has passed, so the open request times out at once.
+        t.mock.method(f.store, "claim", (...args: Parameters<typeof claim>) => {
+          const claimed = claim(...args);
+          now += 79_500;
+          return claimed;
+        });
+      }
+      if (interruption === "restart") {
+        const posted = new Promise<void>(resolve => { f.daemon.onPost = () => resolve(); });
+        await Promise.race([posted, f.dispatcher.tick()]);
+        f.restart();
+        now += 81_000;
+      } else await round(f);
+      assert.deepEqual(f.daemon.paths, [SHELL_PATH]);
+      assert.equal(f.item("first").state, interruption === "lost" || interruption === "timeout" ? "unknown" : "sending");
+      const requestId = f.item("first").request_id;
+      f.daemon.lookup = { outcome, code };
+      for (let n = 0; n < 40 && f.item("first").state !== outcome; n++) await round(f);
+      await round(f);
+      await round(f);
+      assert.deepEqual(f.daemon.paths, [SHELL_PATH], "exactly one shell request, and never a prompt");
+      assert.ok(f.daemon.lookups.length > 0 && f.daemon.lookups.every(id => id === requestId));
+      const { state, text, request_id, error_code } = f.item("first");
+      assert.deepEqual({ state, text, request_id, error_code },
+        { state: outcome, text: "! echo hello", request_id: requestId, error_code: code });
+    });
+  }
+}
+
+test("a long pending agy shell reply settles soon after its command ends", async t => {
+  const f = await fixture(t, "agy");
+  f.daemon.capabilities.push(SHELL);
+  f.daemon.shell = "pending";
+  f.daemon.lookup = { outcome: "pending", code: null };
+  f.admit("first", "! echo hello");
+  for (let n = 0; n < 40; n++) await round(f);
+  assert.equal(f.item("first").state, "sending");
+  f.daemon.lookup = { outcome: "command_dispatched", code: null };
+  let rounds = 0;
+  for (; rounds < 60 && f.item("first").state === "sending"; rounds++) await round(f);
+  assert.equal(f.item("first").state, "command_dispatched");
+  assert.ok(rounds <= 12, `took ${rounds} rounds`);
+  assert.equal(f.daemon.posts.length, 1);
+});
+
+test("a prompt receipt cannot confirm an agy shell reply", async t => {
+  const f = await fixture(t, "agy");
+  f.daemon.capabilities.push(SHELL);
+  f.daemon.shell = "lost";
+  f.daemon.lookup = { outcome: "submitted", code: null };
+  f.admit("first", "! echo hello");
+  for (let n = 0; n < 4; n++) await round(f);
+  assert.ok(f.daemon.lookups.length > 0);
+  assert.equal(f.item("first").state, "unknown");
+});
+
+for (const code of ["agy-shell-wait-timeout", "send-session-not-idle"]) {
+  test(`an agy shell reply refused with ${code} runs again only after Retry, with a new request ID`, async t => {
+    let now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    const f = await fixture(t, "agy");
+    f.daemon.capabilities.push(SHELL);
+    f.daemon.shell = code;
+    f.admit("first", "! echo hello");
+    for (let n = 0; n < 3; n++) { await round(f); now += 60_000; }
+    assert.equal(f.daemon.posts.length, 1);
+    assert.deepEqual([f.item("first").state, f.item("first").error_code, f.item("first").text], ["refused", code, "! echo hello"]);
+    const retry = () => f.store.actOnRefused(target, "first", { operation: "retry_refused",
+      expected_session_incarnation: target.incarnation, base_revision: f.item("first").revision }, f.generation);
+    f.daemon.shell = "command_dispatched";
+    f.daemon.capabilities.pop();
+    retry();
+    await round(f);
+    assert.deepEqual([f.item("first").state, f.item("first").error_code], ["refused", "outbox-shell-unavailable"]);
+    assert.equal(f.daemon.posts.length, 1, "a retry without the capability reaches neither route");
+    f.daemon.capabilities.push(SHELL);
+    retry();
+    await round(f);
+    assert.equal(f.item("first").state, "command_dispatched");
+    assert.deepEqual(f.daemon.paths, [SHELL_PATH, SHELL_PATH]);
+    assert.notEqual(f.daemon.posts[0]!.request_id, f.daemon.posts[1]!.request_id);
+  });
+}
+
+for (const [reason, options, prepare] of [
+  ["the owner check denies it", { shellAllowed: () => false }, f => { f.admit("first", "! echo hello"); }],
+  ["there is no owner check", { shellAllowed: undefined }, f => { f.admit("first", "! echo hello"); }],
+  ["the command is blank", {}, f => { f.admit("first", "!  "); }],
+  ["an extension admitted it", { extensionGrantActive: () => true }, f => {
+    f.store.admitExtensionInput({ principalId: target.principalId, extensionId: "fixture", channel: "fixture", inputId: "first" },
+      { target, source: { channel: "fixture", label: "Fixture", prefix: "! " }, grant: { routeKey: "fixture:inputs", permission: "debug" } },
+      "echo hello", f.generation, null);
+  }],
+] as [string, Partial<OutboxDispatchOptions>, (f: Fixture) => void][]) {
+  test(`agy refuses a shell reply before claiming it when ${reason}`, async t => {
+    const f = await fixture(t, "agy", undefined, options);
+    f.daemon.capabilities.push(SHELL);
+    prepare(f);
+    await round(f);
+    const [item] = f.store.snapshot(target).items;
+    assert.deepEqual([item!.state, item!.error_code, item!.request_id], ["refused", "outbox-shell-unavailable", null]);
+    assert.deepEqual(f.daemon.paths, []);
+  });
+}
 
 test("an offered idle boundary is not used", async t => {
   const f = await fixture(t);

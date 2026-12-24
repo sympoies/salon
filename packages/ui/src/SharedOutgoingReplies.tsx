@@ -40,6 +40,8 @@ function refusalReason(item: SharedOutboxItem): string {
       return "This reply waited too long to be sent automatically. Retry to send it now.";
     case "structured-prompt-unsupported":
       return "This session cannot receive queued replies.";
+    case "outbox-shell-unavailable":
+      return "This session cannot run a shell command from a reply.";
     case "keyed-prompt-unsupported":
       return "This session does not support reply delivery.";
     case "request-id-conflict":
@@ -225,7 +227,7 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
               <p role="alert" className="history-outgoing-note">{refusalReason(item)}</p>
               <div className="history-outgoing-actions">
                 <button type="button" className="btn ghost" onClick={() => void client.actOnRefused(session, row.target, item, "discard_refused")}>Discard</button>
-                {row.current && replyDrafts && (item.error_code ?? item.receipt?.code) === "structured-prompt-unsupported"
+                {row.current && replyDrafts && ["structured-prompt-unsupported", "outbox-shell-unavailable"].includes(item.error_code ?? item.receipt?.code ?? "")
                   ? <button type="button" className="btn ghost" onClick={() => {
                     appendToReplyDraft(replyDrafts, session, item.text);
                     void client.actOnRefused(session, row.target, item, "discard_refused");

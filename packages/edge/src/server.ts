@@ -528,6 +528,10 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         && !principalMayUseSession(principal, target.machine, target.sessionId, target.incarnation))) return null;
     return { principal, machine };
   };
+  // A shell reply needs more than dispatch access: a send grant or a cross-owner view never runs commands.
+  const outboxShellAllowed = (target: OutboxTarget, principal: PrincipalConfig): boolean =>
+    !config.multiUser || isRootPrincipal(principal)
+      || accessStore?.ownsSession(principal.id, target.machine, target.sessionId, target.incarnation) === true;
   // `principal` is the target principal. An on-behalf grant needs the route capability, the caller still
   // holding the route permission and machine access, and the owner exactly owning the incarnation (root owns nothing here).
   const extensionGrantActive = (target: OutboxTarget, grant: ExtensionOutboxGrant, principal: PrincipalConfig): boolean => {
@@ -580,7 +584,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     }
   };
   const outboxDispatcher = outboxStore ? new SharedOutboxDispatcher({
-    store: outboxStore, access: outboxAccess, intervalMs: options.outboxPollIntervalMs,
+    store: outboxStore, access: outboxAccess, shellAllowed: outboxShellAllowed, intervalMs: options.outboxPollIntervalMs,
     deviceActive: (id, principal) => deviceCredentials.activeDevice(id, principal),
     extensionGrantActive,
     extensionScopeActive: (target, grant, principal) => submissionScopeActive(target, grant, principal.id),

@@ -529,6 +529,15 @@ function normalizeResumeMoveLineage(value: unknown): Record<string, unknown> | u
     source_incarnation, source_generation, provider, provider_session_id };
 }
 
+/** The session runs owner shell replies through the daemon's agy shell route. */
+export const AGY_SHELL_CAPABILITY = "agy_shell_v1";
+const PUBLIC_SESSION_CAPABILITIES = [AGY_SHELL_CAPABILITY] as const;
+
+/** The known capabilities in a daemon session's own list; unknown entries are never made public. */
+export function sessionCapabilities(value: unknown): (typeof PUBLIC_SESSION_CAPABILITIES)[number][] {
+  return Array.isArray(value) ? PUBLIC_SESSION_CAPABILITIES.filter(capability => value.includes(capability)) : [];
+}
+
 /**
  * Explicit public projection for daemon session records. Unknown fields and
  * unknown nested members are dropped so schema drift cannot expose host-only
@@ -541,6 +550,8 @@ export function projectPublicAgentSession(value: unknown): Record<string, unknow
   if (Object.hasOwn(raw, "workspace")) out.workspace = normalizeSessionWorkspace(raw.workspace);
   const origin = normalizeSessionOrigin(raw.origin);
   if (origin) out.origin = origin;
+  const capabilities = sessionCapabilities(raw.capabilities);
+  if (capabilities.length) out.capabilities = capabilities;
   const launchEnv = normalizeSessionLaunchEnv(raw.launch_env);
   if (launchEnv !== undefined) out.launch_env = launchEnv;
 

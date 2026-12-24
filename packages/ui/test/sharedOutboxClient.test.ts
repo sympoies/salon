@@ -513,16 +513,17 @@ for (const recovery of ["online", "focus", "visibilitychange"] as const) test(`$
   } finally { await h.close(); }
 });
 
-test("a reply refused because the session cannot receive queued replies can be edited back into the composer", async () => {
+for (const [code, reason] of [["structured-prompt-unsupported", /cannot receive queued replies/],
+  ["outbox-shell-unavailable", /cannot run a shell command/]] as const) test(`a reply refused with ${code} can be edited back into the composer`, async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
     await h.ownServer({ revision: 2, compose_holds: [], items: [{ id: "unsupported", text: "First line\nsecond line", session_incarnation: "inc-1",
       state: "refused", revision: 2, created_at: Date.now(), updated_at: Date.now(), request_id: null, receipt: null, edit_hold: null,
-      error_code: "structured-prompt-unsupported" }] });
+      error_code: code }] });
     await h.client.sync(h.target);
     const drafts = new Map<string, { text: string }>();
     await h.showReplies(session, [], undefined, drafts);
-    assert.match([...h.container.querySelectorAll("[role=alert]")].map(node => node.textContent).join(" "), /cannot receive queued replies/);
+    assert.match([...h.container.querySelectorAll("[role=alert]")].map(node => node.textContent).join(" "), reason);
     const edit = [...h.container.querySelectorAll("button")].find(button => button.textContent === "Edit")!;
     assert.ok(edit, "the refusal offers Edit");
     await act(async () => edit.click()); await h.settle();
