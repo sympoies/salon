@@ -32,6 +32,7 @@ export function MailboxEventRow({ event, body, time, resolveSenderTitle }: { rea
   const preview = useMemo(() => mailboxPreview(body), [body]);
   const label = `Mailbox ${title ? `${title}, ` : ""}${id}, ${sender.machine}, ${event.category}, ${state}${preview ? `, ${preview}` : ""}`;
   const hoverRef = useRef<HTMLSpanElement>(null);
+  const pointerX = useRef<number | null>(null);
   // Open the preview above the row when it would cross the conversation pane's bottom edge and there is more room above.
   const placeVertically = () => {
     const hover = hoverRef.current, pane = hover?.closest(".history-messages")?.getBoundingClientRect();
@@ -42,17 +43,29 @@ export function MailboxEventRow({ event, body, time, resolveSenderTitle }: { rea
   };
   // Open the hover preview under the pointer: its left edge at the pointer, or its right edge when the row has no room
   // on the right; when the preview is wide enough that neither side fits, centered on the pointer and clamped inside the row.
-  const placeHover = (pointer: PointerEvent<HTMLElement>) => {
-    const hover = hoverRef.current;
-    if (pointer.pointerType === "touch" || !hover) return;
-    const row = pointer.currentTarget.getBoundingClientRect(), x = pointer.clientX - row.left, width = hover.offsetWidth;
-    const left = x + width <= row.width ? x : x - width >= 0 ? x - width : Math.min(Math.max(0, x - width / 2), row.width - width);
-    pointer.currentTarget.style.setProperty("--hover-x", `${left}px`);
+  // The preview has no width while the row is expanded, so collapsing the row places it again.
+  const placeHover = () => {
+    const hover = hoverRef.current, summary = hover?.parentElement;
+    if (!hover || !summary) return;
+    if (pointerX.current !== null) {
+      const row = summary.getBoundingClientRect(), x = pointerX.current - row.left, width = hover.offsetWidth;
+      const left = x + width <= row.width ? x : x - width >= 0 ? x - width : Math.min(Math.max(0, x - width / 2), row.width - width);
+      summary.style.setProperty("--hover-x", `${left}px`);
+    }
     placeVertically();
   };
+  const enter = (pointer: PointerEvent<HTMLElement>) => {
+    if (pointer.pointerType === "touch") return;
+    pointerX.current = pointer.clientX;
+    placeHover();
+  };
+  const leave = (pointer: PointerEvent<HTMLElement>) => {
+    pointerX.current = null;
+    pointer.currentTarget.style.removeProperty("--hover-x");
+  };
   return <div className="session-notice mailbox-event">
-    <details className="mailbox-event-disclosure" open={loadMailboxRowsExpanded()} onToggle={placeVertically}>
-      <summary aria-label={label} onFocus={placeVertically} onPointerEnter={placeHover} onPointerLeave={pointer => pointer.currentTarget.style.removeProperty("--hover-x")}>
+    <details className="mailbox-event-disclosure" open={loadMailboxRowsExpanded()} onToggle={placeHover}>
+      <summary aria-label={label} onFocus={placeVertically} onPointerEnter={enter} onPointerLeave={leave}>
         <span className="session-notice-label">Mailbox</span>
         <span className="mailbox-event-from">{shown}</span>
         {preview ? <span className="mailbox-event-preview" aria-hidden="true">{preview}</span> : null}
