@@ -699,6 +699,8 @@ What the edge leaves out:
   quotes, such as the one in Claude's `[Image: source: …]`, takes the rest of its line
   with it, because nothing shows where the file name ends. A path the assistant writes in
   its own answer stays.
+- The end of a prompt that the daemon shortened to 65,536 characters, from the first slash
+  in the last 4,096 characters of its last line. It can be the start of an upload path.
 - An assistant message without typed text parts. Its plain text can contain reasoning.
   With an unsupported transcript version, the reader therefore sees prompts but no
   replies.
