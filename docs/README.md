@@ -25,7 +25,7 @@ Index of the documentation under `docs/`, grouped by audience.
 ## Protocol implementers
 
 - [Companion API](companion-api.md): companion inbox and reply v1 for paired devices.
-- [Coordination resume relay](coordination-resume.md): resume, owned create, move, wake status, attested create and stop relays.
+- [Coordination resume relay](coordination-resume.md): resume, create, move, attested create, stop and wake status.
 - [Device sign-in protocol](device-sign-in.md): the pairing and device credential protocol.
 - [Service admission and console starts](service-console-starts.md): service messaging and console-owned starts.
 
