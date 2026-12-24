@@ -40,7 +40,7 @@ export function PhoneConversationPane({ session, machineReachable, historyUnavai
   /** The switch to this session's terminal, for a turn that may be stuck (#921). */
   readonly onTerminal?: () => void;
   readonly machineReachable: boolean;
-  /** The machine offers no conversation history, so only sending works here. */
+  /** The machine offers no conversation history to read here. */
   readonly historyUnavailable?: boolean;
   readonly active?: boolean;
   /** The provider command bar is open. */
@@ -107,7 +107,7 @@ export function PhoneConversationPane({ session, machineReachable, historyUnavai
       <section className="history-viewer phone-conversation-viewer" aria-label={`Conversation for ${sessionLabel(session)}`}
         {...swipeHandlers}>
         {historyUnavailable ? (<>
-          <p className="history-empty">Conversation history is unavailable on this machine. You can still send messages.</p>
+          <p className="history-empty">Conversation history is unavailable on this machine.</p>
           {outgoing}
         </>) : !providerSessionId ? (<>
           <p className="history-empty">

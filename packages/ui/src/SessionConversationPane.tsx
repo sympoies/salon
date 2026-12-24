@@ -18,7 +18,7 @@ export function SessionConversationPane({ session, machineReachable, historyUnav
   /** The Dashboard's resume of this session, for a stopped one (#921). */
   readonly recovery?: ConversationRecovery;
   readonly machineReachable: boolean;
-  /** The machine offers no conversation history, so only sending works here. */
+  /** The machine offers no conversation history to read here. */
   readonly historyUnavailable?: boolean;
   readonly active?: boolean;
   /** The provider command bar is open. */
@@ -58,7 +58,7 @@ export function SessionConversationPane({ session, machineReachable, historyUnav
       onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
       <div className="slot-conversation-history history-viewer">
         {historyUnavailable ? (<>
-          <p className="history-empty">Conversation history is unavailable on this machine. You can still send messages.</p>
+          <p className="history-empty">Conversation history is unavailable on this machine.</p>
           {outgoing}
         </>) : !providerSessionId ? (<>
           <p className="history-empty">This session has not reported a provider session ID yet. Its conversation appears here once the agent does.</p>
