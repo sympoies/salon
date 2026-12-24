@@ -7060,6 +7060,7 @@ function sharedReplyAdmissionMockPlugin(): Plugin {
 async function mountTileDisplayDashboard(options: {
   readonly width?: number;
   readonly readOnlyA?: boolean;
+  readonly sessionA?: Partial<Session>;
   readonly defaultDisplay?: "terminal" | "conversation";
   readonly stored?: ReadonlyMap<string, "terminal" | "conversation">;
   readonly submitSessionPrompt?: DashboardBehaviorApiMock["submitSessionPrompt"];
@@ -7070,7 +7071,7 @@ async function mountTileDisplayDashboard(options: {
   const ssr = createUiSsrHarness([dashboardApiMockPlugin(), terminalPaneMockPlugin(), sharedReplyAdmissionMockPlugin()]);
   cleanupStack.push(ssr.close);
   const live = [
-    makeSession({ id: "a", machine: "summit", title: "Live A", session_incarnation: "inc-a", provider_resume: { provider: "codex", session_id: "provider-a" }, ...(options.readOnlyA ? { read_only: true } : {}) }),
+    makeSession({ id: "a", machine: "summit", title: "Live A", session_incarnation: "inc-a", provider_resume: { provider: "codex", session_id: "provider-a" }, ...(options.readOnlyA ? { read_only: true } : {}), ...options.sessionA }),
     makeSession({ id: "b", machine: "summit", title: "Live B", session_incarnation: "inc-b", provider_resume: { provider: "codex", session_id: "provider-b" } }),
   ];
   globalThis.__agentConsoleDashboardBehaviorApiMock = {
@@ -7205,6 +7206,26 @@ test("an unsent conversation draft survives switching a tile to Terminal and bac
   await choose("Live A", "Conversation");
   await waitForCondition(() => isConversation("a") && (mounted.container.textContent ?? "").includes("report A"), "tile A conversation again");
   assert.equal(draftEditor("a").value, "draft for A");
+});
+
+test("a tile without a terminal view stays a conversation against the default, a saved Terminal choice and Cmd+Y", async () => {
+  const { mounted, select, isConversation, isTerminal, stored } = await mountTileDisplayDashboard({
+    // The rule reads the host's report, not the provider: tile A is the same Codex fixture as tile B.
+    sessionA: { terminal_input: "read_only" }, defaultDisplay: "terminal", stored: new Map([["summit/a", "terminal" as const]]),
+  });
+  await waitForCondition(() => isConversation("a") && isTerminal("b"), "tile A conversation beside tile B terminal");
+  assert.deepEqual(tileDisplayActions(mounted.container), [], "nothing to switch to");
+  await select("a");
+  await act(async () => { mounted.window.document.dispatchEvent(metaKey(mounted.window, "y")); await flushPromises(); });
+  assert.deepEqual([...stored()], [["summit/a", "terminal"]], "the shortcut makes no choice");
+
+  await act(async () => {
+    mounted.container.querySelector<HTMLButtonElement>('[aria-label="Open Live A"]')!.click();
+    await flushPromises();
+  });
+  await waitForCondition(() => mounted.container.querySelector('.terminal-slot.is-focused[data-slot-key="summit/a"]') !== null, "tile A focused");
+  assert.ok(isConversation("a"), "the focused session is a conversation too");
+  assert.equal(isTerminal("a"), false);
 });
 
 test("Cmd+Y toggles the selected tile in place without a panel", async () => {

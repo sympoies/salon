@@ -533,6 +533,16 @@ test("#921 Possibly stuck offers Open terminal through the view's switch",async(
   }finally{await h.close();clock.restore();}
 });
 
+test("Possibly stuck names no terminal for a session without a terminal view",async()=>{
+  const clock=graceClock();const h=await mount();try{
+    h.terminal(()=>{});
+    await h.render("working",1,{...workingSince(1,Date.now()),terminal_input:"read_only"});
+    await clock.advance(15*MINUTE,h.settle);
+    assert.match(stuckCard(h),/no activity for 15 min/);
+    assert.doesNotMatch(stuckCard(h),/terminal/i);
+  }finally{await h.close();clock.restore();}
+});
+
 for(const timestampKind of ["missing","older"] as const){
   test(`#921 review F1 a newly observed message with ${timestampKind} timestamp clears silence after hydration`,async()=>{
     const clock=graceClock();const h=await mount();try{

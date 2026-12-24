@@ -95,6 +95,15 @@ Session cards show a preview line:
 - Otherwise it uses the first available synthesis service.
 - It uses the service's default voice.
 
+## Sessions without a terminal
+
+- Some sessions, such as Antigravity sessions, have no terminal view. Salon always shows them as a
+  conversation, whatever your display settings are.
+- Their session menu has no **Terminal** or **Conversation** item, and the provider icon is not a
+  switch.
+- If the machine offers no conversation history, Salon says so. You can still send messages.
+- If the session failed to start, the reason and the available actions show above the conversation.
+
 ## Quote a reply
 
 - Select **Quote** under an assistant answer to append it to the reply composer as a Markdown
