@@ -99,9 +99,22 @@ async function startFixture(count: number, terminalTraffic = false, withOutbox =
     const accept = createHash("sha1").update(`${req.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
     sockets.add(socket);
-    socket.on("data", (frame: Buffer) => {
-      if ((frame[0]! & 0x0f) === 8) { clearInterval(timer); socket.end(Buffer.from([0x88, 0])); }
+    let received = Buffer.alloc(0);
+    socket.on("data", (chunk: Buffer) => {
+      received = Buffer.concat([received, chunk]);
+      // A close frame can share a chunk with the frame before it, so read every
+      // frame. Client frames are masked, and these stay below 64 KiB.
+      while (received.length >= 6) {
+        const length = received[1]! & 0x7f;
+        const end = length === 126 ? 8 + received.readUInt16BE(2) : 6 + length;
+        if (received.length < end) return;
+        if ((received[0]! & 0x0f) === 8) { clearInterval(timer); socket.end(Buffer.from([0x88, 0])); return; }
+        received = received.subarray(end);
+      }
     });
+    // A page hidden during the handshake drops the connection without a close
+    // frame, and an upgraded socket stays half open until this side ends too.
+    socket.once("end", () => { clearInterval(timer); socket.end(); });
     const id = req.url!.split("/")[2]!;
     const timer = id !== "session-0" && terminalTraffic ? setInterval(() => {
       add("terminal WebSocket", terminalFrame);
