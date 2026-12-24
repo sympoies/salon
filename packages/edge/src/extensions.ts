@@ -104,6 +104,16 @@ export interface EdgeSubmissionScopeContext {
   };
 }
 
+export type EdgeManagedSessionAccessKind = "read" | "send";
+
+/** One question about managed access: may this principal read, or send to, this exact live session now? */
+export interface EdgeManagedSessionAccessContext {
+  readonly principalId: string;
+  readonly access: EdgeManagedSessionAccessKind;
+  /** The exact live session, from one row of the daemon's session list. */
+  readonly target: EdgeConversationTarget;
+}
+
 export type EdgeFirstReplyQuery = { readonly target: EdgeConversationTarget } & (
   | { readonly outboxIntentId: string; readonly receiptRequestId?: never }
   | { readonly receiptRequestId: string; readonly outboxIntentId?: never }
@@ -231,6 +241,16 @@ export interface EdgeExtension {
    * the static grant checks alone, exactly as before.
    */
   submissionScope?(ctx: EdgeSubmissionScopeContext): boolean | Promise<boolean>;
+  /**
+   * Grants a managed principal access to one exact live session that no stored grant covers. Core asks
+   * only after its own machine, owner and principal checks pass. Only a strict `true` allows; a throw,
+   * a Promise or any other value refuses. Core currently asks for `read` only and never for `send`.
+   *
+   * The hook is synchronous. One list request may call it once per eligible session row, so answer
+   * from data already held and do not read the source again on every call. Core never stores an
+   * answer. At most one extension may implement the hook.
+   */
+  managedSessionAccess?(ctx: EdgeManagedSessionAccessContext): boolean;
 }
 
 export interface RegisteredEdgeRoute extends EdgeRoute {
@@ -257,6 +277,10 @@ export interface EdgeExtensionRegistry {
   checkSessionAccount(request: SessionAccountRequest): Promise<string | undefined>;
   /** Whether any extension implements `checkSessionAccount`. */
   readonly checksSessionAccount: boolean;
+  /** Whether an extension implements `managedSessionAccess`. */
+  readonly checksManagedSessionAccess: boolean;
+  /** The extension's answer, where anything but a strict `true` is a refusal. Never throws. */
+  managedSessionAccess(ctx: EdgeManagedSessionAccessContext): boolean;
 }
 
 const EXTENSION_ID = /^[a-z][a-z0-9-]*$/;
@@ -279,10 +303,16 @@ export function createEdgeExtensionRegistry(extensions: readonly EdgeExtension[]
   const ids = new Set<string>();
   const permissions: string[] = [];
   const routes: RegisteredEdgeRoute[] = [];
+  let accessExtension: EdgeExtension | undefined;
   for (const extension of extensions) {
     if (!EXTENSION_ID.test(extension.id)) throw new Error(`invalid edge extension id "${extension.id}"`);
     if (ids.has(extension.id)) throw new Error(`duplicate edge extension id "${extension.id}"`);
     ids.add(extension.id);
+    if (extension.managedSessionAccess !== undefined) {
+      if (typeof extension.managedSessionAccess !== "function") throw new Error(`${extension.id}: managedSessionAccess must be a function`);
+      if (accessExtension) throw new Error(`${extension.id}: managedSessionAccess is already implemented by ${accessExtension.id}`);
+      accessExtension = extension;
+    }
     for (const permission of extension.permissions ?? []) {
       if (!PERMISSION.test(permission)) throw new Error(`${extension.id}: invalid permission "${permission}"`);
       if (CORE_PERMISSIONS.has(permission)) throw new Error(`${extension.id}: permission "${permission}" is a core permission`);
@@ -344,6 +374,16 @@ export function createEdgeExtensionRegistry(extensions: readonly EdgeExtension[]
         } catch { return "account check unavailable"; }
       }
       return undefined;
+    },
+    checksManagedSessionAccess: accessExtension !== undefined,
+    managedSessionAccess(ctx: EdgeManagedSessionAccessContext): boolean {
+      try {
+        const answer: unknown = accessExtension?.managedSessionAccess?.(Object.freeze({ ...ctx, target: Object.freeze({ ...ctx.target }) }));
+        if (answer === true) return true;
+        // An async implementation is refused; its rejection must not reach the process.
+        Promise.resolve(answer).catch(() => {});
+      } catch { /* a failing hook refuses */ }
+      return false;
     },
     sessionCapabilities(ctx: EdgeCapabilityContext): Readonly<Record<string, unknown>> {
       const capabilities: Record<string, unknown> = {};
