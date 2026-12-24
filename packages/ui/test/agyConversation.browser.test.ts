@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import react from "@vitejs/plugin-react";
 import { build } from "vite";
 import { launchPage } from "./support/browserPage.ts";
@@ -20,7 +20,8 @@ const fixture = `
 
   import { setPrincipalStorageNamespace } from "/src/storage.ts";
   setPrincipalStorageNamespace("owner");
-  const items = [];
+  const outboxes = {};
+  const outbox = path => outboxes[path.split("/")[4]] ??= { revision: 0, items: [] };
   const put = IDBObjectStore.prototype.put;
   IDBObjectStore.prototype.put = function(value, ...args) {
     if (window.failStorage && value.admissions?.length) return this.transaction.abort();
@@ -42,6 +43,18 @@ const fixture = `
       current_turn: { started_at: now },
     },
   };
+  // Its rows arrive only through the periodic read: nothing else about the session changes.
+  const shellHistory = { ...history, id: "shell-history", provider_session_id: "conversation-2" };
+  const shellSession = { ...session, id: "shell", capabilities: ["agy_shell_v1"],
+    provider_resume: { provider: "agy", session_id: shellHistory.provider_session_id } };
+  window.shellRows = [];
+  window.runShellReply = rows => {
+    const box = outboxes.shell, item = box.items.at(-1), request_id = "request-" + box.items.length;
+    box.revision++;
+    Object.assign(item, { state: "command_dispatched", revision: item.revision + 1, updated_at: Date.now(), request_id,
+      receipt: { request_id, session_id: "shell", session_incarnation: "runtime-1", outcome: "command_dispatched", code: null } });
+    window.shellRows = [...window.shellRows, ...rows.map(row => ({ timestamp: new Date().toISOString(), ...row }))];
+  };
   window.fixtureRequests = [];
   window.fixtureFrames = [];
   const json = (data, status = 200) => new Response(JSON.stringify(data), { status });
@@ -50,7 +63,7 @@ const fixture = `
     if (path === "/api/sessions") return json({ ok: true, data: { sessions: [session] } });
     if (path === "/api/history/sessions") {
       const other = { ...history, provider: "codex", id: "other-history" };
-      return json({ ok: true, data: { sessions: [other, history], capabilities: { latest_message_paging: true } } });
+      return json({ ok: true, data: { sessions: [other, history, shellHistory], capabilities: { latest_message_paging: true } } });
     }
     if (path === "/api/history/sessions/fixture/agy-history/messages") return json({
       ok: true, data: { messages: [
@@ -67,17 +80,20 @@ const fixture = `
         { id: "wake-1", role: "notice", text: "<!-- agent-notice:v1 kind=mailbox.wake source=fixture -->\\n\\nMailbox: check the inbox." },
       ] },
     });
+    if (path === "/api/history/sessions/fixture/shell-history/messages") return json({ ok: true, data: { messages: window.shellRows } });
     if (init?.method === "POST" || init?.method === "PUT") {
       window.fixtureRequests.push({ path, body: JSON.parse(init.body) });
     }
     if (path.endsWith("/outbox-blockers")) return json({ ok: true, data: { blockers: [], retirements: [] } });
-    if (path.endsWith("/outbox")) return json({ ok: true, data: { items, revision: items.length, compose_holds: [] } });
+    if (path.endsWith("/outbox")) return json({ ok: true, data: { ...outbox(path), compose_holds: [] } });
     if (path.includes("/outbox/") && init?.method === "PUT") {
       const body = JSON.parse(init.body);
       const item = { id: path.split("/").at(-1), text: body.text, session_incarnation: body.expected_session_incarnation,
         state: "queued", revision: 1, created_at: Date.now(), updated_at: Date.now(),
         receipt: null, request_id: null, edit_hold: null, error_code: null };
-      items.push(item);
+      const box = outbox(path);
+      box.revision++;
+      box.items.push(item);
       return json({ ok: true, data: { item } }, 201);
     }
     return json({ ok: false }, 404);
@@ -104,6 +120,8 @@ const fixture = `
       <SessionModelBadge session={selected} />
       <SessionConversationPane session={{ ...selected, session_incarnation: incarnation }} machineReachable />
     </>);
+    window.showShell = phase => root.render(<SessionConversationPane machineReachable session={{ ...shellSession,
+      turn_state: { ...session.turn_state, phase, current_turn: phase === "working" ? { started_at: now } : null } }} />);
     window.showTerminal = mode => {
       const session = mode === "read" ? selected : { ...selected, terminal_input: undefined };
       root.render(<SessionSlot key={mode} {...makeSessionSlotProps({
@@ -114,7 +132,7 @@ const fixture = `
   }).catch(error => window.fixtureError = error.message);
 `;
 
-test("agy conversation and the advertised read-only pane use the normal session routes", async t => {
+async function openFixture(t: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "salon-agy-fixture-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const bundle = await build({
@@ -145,7 +163,7 @@ test("agy conversation and the advertised read-only pane use the normal session 
   await page.setViewport(1280, 800, 1);
   await page.navigate(pathToFileURL(file).href);
   const wait = (expression: string) => page.evaluate(`(async () => {
-    const deadline = performance.now() + 5000;
+    const deadline = performance.now() + 8_000;
     while (!(${expression})) {
       if (window.fixtureError) throw Error(window.fixtureError);
       if (performance.now() >= deadline) throw Error(${JSON.stringify(expression)});
@@ -153,7 +171,21 @@ test("agy conversation and the advertised read-only pane use the normal session 
     }
   })()`);
   const textOf = (selector: string) => page.evaluate<string>(`document.querySelector(${JSON.stringify(selector)}).textContent`);
+  const writeReply = async (reply: string) => {
+    await page.evaluate(`(() => {
+      const input = document.querySelector('[aria-label="Reply to session"]');
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input, ${JSON.stringify(reply)});
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.focus();
+    })()`);
+    await wait('document.querySelector(\'[aria-label="Send reply"]\')');
+  };
   await wait('document.querySelector(\'[data-history-message-id="wake-1"]\')');
+  return { page, wait, textOf, writeReply };
+}
+
+test("agy conversation and the advertised read-only pane use the normal session routes", async t => {
+  const { page, wait, textOf, writeReply } = await openFixture(t);
   assert.equal(await page.evaluate('!!document.querySelector(\'[role="img"][aria-label="Antigravity"]\')'), true);
   assert.match(await textOf('[data-history-message-id="prompt-1"]'), /Write a concise greeting/);
   assert.match(await textOf('[data-history-message-id="reply-1"]'), /Hello from the fixture/);
@@ -171,15 +203,6 @@ test("agy conversation and the advertised read-only pane use the normal session 
   assert.equal(await page.evaluate('!!document.querySelector(\'button[aria-label="Approve"],button[aria-label="Deny"]\')'), false);
 
   assert.equal(await page.evaluate('!!document.querySelector(\'[aria-label="Attach files"], .conversation-file-input\')'), false);
-  const writeReply = async (reply: string) => {
-    await page.evaluate(`(() => {
-      const input = document.querySelector('[aria-label="Reply to session"]');
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input, ${JSON.stringify(reply)});
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-      input.focus();
-    })()`);
-    await wait('document.querySelector(\'[aria-label="Send reply"]\')');
-  };
   await writeReply("! echo hello");
   await page.pressEnter();
   await wait('document.querySelector(".conversation-composer [role=alert]")');
@@ -233,4 +256,33 @@ test("agy conversation and the advertised read-only pane use the normal session 
   await page.pressEnter();
   await wait('window.fixtureFrames.some(({frame}) => frame.key === "enter")');
   assert.deepEqual(await page.evaluate("window.fixtureFrames.filter(({frame}) => frame.text || frame.key).map(({frame}) => frame)"), [{ key: "enter" }]);
+});
+
+test("an agy session that can run shell commands shows each shell reply as one command block", async t => {
+  const { page, wait, writeReply } = await openFixture(t);
+  const blocks = () => page.evaluate(`[...document.querySelectorAll('article[aria-label="Shell command"]')].map(
+    block => [block.querySelector(".shell-command-input")?.textContent, block.querySelector(".shell-command-stdout")?.textContent])`);
+  const send = async () => {
+    await writeReply("!echo hello");
+    await page.pressEnter();
+    await wait(`document.querySelector('[aria-label="Reply to session"]').value === "" && document.querySelector('.history-outgoing-reply[data-status="queued"]')`);
+  };
+  const input = { role: "user", text: "echo hello", row_class: "shell_command", shell_command: { phase: "input", command: "echo hello" } };
+  const output = { role: "user", text: "", row_class: "shell_command", shell_command: { phase: "output", stdout: "hello\n", stderr: "", truncated: false } };
+  const run = (rows: readonly object[]) => page.evaluate(`window.runShellReply(${JSON.stringify(rows)})`);
+
+  await page.evaluate('window.showShell("idle")');
+  await wait(`document.querySelector('[aria-label="Reply to session"]')`);
+  await send();
+  await run([{ ...input, id: "input-1" }, { ...output, id: "output-1" }]);
+  await wait(`!document.querySelector(".history-outgoing-reply") && document.querySelector(".shell-command-stdout")`);
+  assert.deepEqual(await blocks(), [["echo hello", "hello\n"]]);
+
+  await page.evaluate('window.showShell("working")');
+  await send();
+  await run([{ ...input, id: "input-2" }, { id: "turn", role: "assistant", text: "The turn finished." }, { ...output, id: "output-2" }]);
+  await wait(`!document.querySelector(".history-outgoing-reply") && document.querySelectorAll(".shell-command-stdout").length === 2`);
+  assert.deepEqual(await blocks(), [["echo hello", "hello\n"], ["echo hello", "hello\n"]]);
+  assert.deepEqual((await page.evaluate<{ body: { text: string } }[]>("window.fixtureRequests")).map(request => request.body.text),
+    ["! echo hello", "! echo hello"], "each reply is sent once, in the form the daemon accepts");
 });

@@ -3,7 +3,7 @@ import { CLAUDE_COMPACTION_IN_PROGRESS, OUTBOX_COMPACTION_RETRY_EXHAUSTED,
   isSlashCommandReply, type SharedOutboxItem, type SharedOutboxState } from "@agent-console/shared/shared-outbox";
 import { AUTH_QUARANTINED_CODE } from "./authQuarantine.ts";
 import { listHistoryMessages } from "./api.ts";
-import { TRANSCRIPT_CLOCK_SKEW_MS } from "./conversationOutbox.ts";
+import { provenByReceiptOnly, TRANSCRIPT_CLOCK_SKEW_MS } from "./conversationOutbox.ts";
 import { OutgoingBubble } from "./OutgoingBubble.tsx";
 import { STRUCTURED_PROMPT_UNAVAILABLE_MESSAGE } from "./promptDelivery.ts";
 import { sharedOutboxTarget, useSharedOutbox, usesSharedOutbox } from "./sharedOutboxClient.ts";
@@ -41,7 +41,26 @@ function refusalReason(item: SharedOutboxItem): string {
     case "structured-prompt-unsupported":
       return "This session cannot receive queued replies.";
     case "outbox-shell-unavailable":
+    case "agy-shell-unsupported":
       return "This session cannot run a shell command from a reply.";
+    case "invalid-shell-command":
+      return "This is not a valid shell command.";
+    case "agy-shell-input-blocked":
+      return "This session is not accepting input, so the command did not run.";
+    case "agy-shell-unavailable":
+      return "The session was not ready, so the command did not run.";
+    case "agy-shell-workspace-unavailable":
+      return "The session's working directory could not be checked, so the command did not run.";
+    case "agy-shell-history-unavailable":
+      return "The command could not be recorded in the conversation, so it did not run.";
+    case "agy-shell-wait-timeout":
+      return "The session stayed busy, so the command did not run.";
+    case "agy-shell-spawn-failed":
+      return "The shell could not start, so the command did not run.";
+    case "prompt-attempts-saturated":
+      return "Too many replies are waiting in this session. Retry later.";
+    case "prompt-attempt-abandoned":
+      return "The wait was interrupted before this reply was sent.";
     case "keyed-prompt-unsupported":
       return "This session does not support reply delivery.";
     case "request-id-conflict":
@@ -100,7 +119,7 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
   const visibleRows = rows.map(row => {
     const current = row.target.incarnation === session.session_incarnation;
     const ambiguous = new Set<string>();
-    const proven = current ? client.submittedProof(row, messages, ambiguous) : {};
+    const proven = current ? client.submittedProof(session, row, messages, ambiguous) : {};
     const unproven = row.admissions.filter(item => !Object.hasOwn(proven, item.id));
     // Hidden slash admissions still need the sync retry when their upload fails (#952).
     return { ...row, current, ambiguous, proven, unsent: unproven.length > 0, admissions: unproven.filter(item => !isSlashCommandReply(item.text)), items: client.outgoingItems(row).filter(item => item.state !== "cancelled" && item.state !== "command_dispatched"
@@ -113,7 +132,7 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
   // A reply no loaded page can prove needs history back to its admission time. Until that search
   // ends (a page reaches before the reply, or no older page remains), nothing is known about it.
   const pendingSince = visibleRows.reduce((oldest, row) => row.current
-    ? row.items.reduce((at, item) => ["submitted", "unknown", "refused"].includes(item.state) ? Math.min(at, item.created_at) : at, oldest) : oldest, Infinity);
+    ? row.items.reduce((at, item) => ["submitted", "unknown", "refused"].includes(item.state) && !provenByReceiptOnly(session, item.text) ? Math.min(at, item.created_at) : at, oldest) : oldest, Infinity);
   const earliestOf = (rows: readonly HistoryMessage[]) => rows.reduce((at, message) => Math.min(at, Date.parse(message.timestamp ?? "") || Infinity), Infinity);
   const searching = historyPending || (older !== undefined && paged.cursor !== undefined && pendingSince !== Infinity
     && earliestOf(messages) > pendingSince - TRANSCRIPT_CLOCK_SKEW_MS);
@@ -138,7 +157,7 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
   }, [canRead, conversationKey, paged.root, paged.cursor, paged.pages, paged.failures]);
   useEffect(() => {
     for (const row of rows) if (row.target.incarnation === session.session_incarnation && messages.length) {
-      void client.confirmSubmitted(row.target, messages).catch(() => {});
+      void client.confirmSubmitted(session, row.target, messages).catch(() => {});
     }
   }, [client, rows, messages, session.session_incarnation]);
   // The transcript already shows the user's own reply: the server records it as delivered, with no banner or press (#951).
@@ -223,11 +242,13 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
           <div className="history-outgoing-body">
             {!client.isDismissed(row, item) && !Object.hasOwn(row.proven, item.id) ? <OutgoingBubble uploadSessionId={session.id} text={item.text} attachments={row.attachments?.[item.id]} onDismiss={client.canDismiss(row, item) ? () => { void client.dismiss(row.target, item.id).catch(() => {}); } : undefined} /> : null}
             {label ? <p role="status" className="history-outgoing-status">{label}</p> : null}
+            {item.state === "unknown" && provenByReceiptOnly(session, item.text)
+              ? <p role="alert" className="history-outgoing-note">The command may have run. Salon will not run it again.</p> : null}
             {item.state === "refused" ? <>
               <p role="alert" className="history-outgoing-note">{refusalReason(item)}</p>
               <div className="history-outgoing-actions">
                 <button type="button" className="btn ghost" onClick={() => void client.actOnRefused(session, row.target, item, "discard_refused")}>Discard</button>
-                {row.current && replyDrafts && ["structured-prompt-unsupported", "outbox-shell-unavailable"].includes(item.error_code ?? item.receipt?.code ?? "")
+                {row.current && replyDrafts && ["structured-prompt-unsupported", "outbox-shell-unavailable", "invalid-shell-command"].includes(item.error_code ?? item.receipt?.code ?? "")
                   ? <button type="button" className="btn ghost" onClick={() => {
                     appendToReplyDraft(replyDrafts, session, item.text);
                     void client.actOnRefused(session, row.target, item, "discard_refused");

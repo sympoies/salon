@@ -1,11 +1,11 @@
-import { isOutboxProvider } from "@agent-console/shared/api";
+import { AGY_SHELL_CAPABILITY, isOutboxProvider } from "@agent-console/shared/api";
 import { extractUploadedFiles, imageUploadPaths, uploadedFilePaths, type OutgoingAttachment } from "./attachmentPaths.ts";
 import { useEffect, useSyncExternalStore } from "react";
-import { SHARED_OUTBOX_MAX_TEXT_BYTES, validOutboxText, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot, type SharedQueueBlocker, type SharedQueueRetirement, type SharedQueueStatus } from "@agent-console/shared/shared-outbox";
+import { isShellReply, normalizeShellReply, SHARED_OUTBOX_MAX_TEXT_BYTES, validOutboxText, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot, type SharedQueueBlocker, type SharedQueueRetirement, type SharedQueueStatus } from "@agent-console/shared/shared-outbox";
 import { confirmQueueDelivery, readQueueStatus, releaseQueueBlocker, retireQueueAttempt, retireSubmittedSharedOutbox, transferSharedOutbox, actOnRefusedSharedOutbox, admitSharedOutbox, readSharedOutbox, SharedOutboxRequestError, type SharedOutboxTarget } from "./api.ts";
 import { apiBase, nativeConnectionConfigGeneration, nativePrincipalIsActive } from "./runtime.ts";
 import { getPrincipalStorageNamespace } from "./storage.ts";
-import { TRANSCRIPT_CLOCK_SKEW_MS, transcriptProof } from "./conversationOutbox.ts";
+import { provenByReceiptOnly, TRANSCRIPT_CLOCK_SKEW_MS, transcriptProof } from "./conversationOutbox.ts";
 import type { HistoryMessage, Session } from "./types.ts";
 import { isReadOnlySession } from "./readOnlySession.ts";
 import { stripPasteWrappers } from "./pastedContent.ts";
@@ -118,16 +118,16 @@ function database(factory: IDBFactory | undefined): Promise<IDBDatabase> {
 export function sharedOutboxNamespace(): string {
   return JSON.stringify([apiBase() || (typeof window === "undefined" ? "" : window.location.origin), getPrincipalStorageNamespace()]);
 }
-type ReplySession = Pick<Session, "machine" | "id" | "agent" | "provider_resume" | "session_incarnation">;
+type ReplySession = Pick<Session, "machine" | "id" | "agent" | "provider_resume" | "session_incarnation" | "capabilities">;
 
 export function sharedOutboxTarget(session: ReplySession): SharedOutboxTarget {
   if (!session.session_incarnation) throw new Error("This session cannot confirm a safe reply target.");
   return { machine: session.machine, id: session.id, incarnation: session.session_incarnation };
 }
 export function usesSharedOutbox(session: ReplySession): boolean {
-  const provider = session.provider_resume?.provider ?? session.agent;
-  return isOutboxProvider(provider) && Boolean(session.session_incarnation);
+  return isOutboxProvider(replyProvider(session)) && Boolean(session.session_incarnation);
 }
+const replyProvider = (session: ReplySession) => session.provider_resume?.provider ?? session.agent;
 function errorText(error: unknown): string {
   if (error instanceof SharedOutboxRequestError) {
     if (error.code === "outbox-principal-changed") return "Account changed. Sign in to the original account to reconcile this reply.";
@@ -241,9 +241,9 @@ export class SharedOutboxClient {
    * or uncertain row also needs a turn within REPLY_PROOF_WINDOW_MS of its first attempt.
    * Classified commands and notice envelopes only take over echoes with a submitted receipt.
    */
-  submittedProof(row: SharedClientTarget, messages: readonly HistoryMessage[], ambiguous?: Set<string>): Readonly<Record<string, string>> {
+  submittedProof(session: ReplySession, row: SharedClientTarget, messages: readonly HistoryMessage[], ambiguous?: Set<string>): Readonly<Record<string, string>> {
     const settled = row.submittedProofs ?? {};
-    const outgoing = this.outgoingItems(row).filter(item => !Object.hasOwn(settled, item.id));
+    const outgoing = this.outgoingItems(row).filter(item => !Object.hasOwn(settled, item.id) && !provenByReceiptOnly(session, item.text));
     const matches = new Map<string, string>();
     for (const message of messages) {
       const binding = message.prompt_request;
@@ -308,17 +308,17 @@ export class SharedOutboxClient {
     const session = this.currentSessions?.find(candidate => candidate.machine === machine && candidate.id === id);
     if (!session?.session_incarnation) return new Set();
     const row = this.state(sharedOutboxTarget(session));
-    const proof = this.submittedProof(row, messages);
+    const proof = this.submittedProof(session, row, messages);
     return new Set(this.outgoingItems(row).flatMap(item =>
       item.state === "submitted" && proof[item.id] ? [proof[item.id]!] : []));
   }
-  async confirmSubmitted(target: SharedOutboxTarget, messages: readonly HistoryMessage[]): Promise<void> {
-    const row = this.state(target), proof = this.submittedProof(row, messages);
+  async confirmSubmitted(session: ReplySession, target: SharedOutboxTarget, messages: readonly HistoryMessage[]): Promise<void> {
+    const row = this.state(target), proof = this.submittedProof(session, row, messages);
     if (Object.keys(proof).length === Object.keys(row.submittedProofs ?? {}).length) return;
     // Merge under the journal transaction, so another pane/tab cannot undo a
     // handover or spend the same transcript part on two identical replies.
     await this.update(target, current => {
-      const submittedProofs = this.submittedProof(current, messages);
+      const submittedProofs = this.submittedProof(session, current, messages);
       return { ...current, submittedProofs,
         attachments: Object.fromEntries(Object.entries(current.attachments ?? {}).filter(([id]) => !Object.hasOwn(submittedProofs, id))) };
     });
@@ -407,9 +407,14 @@ export class SharedOutboxClient {
     if (/[\u0000-\u0009\u000b-\u001f\u007f]/.test(text)) throw new Error("The reply contains unsupported control characters. Your draft has been kept.");
     if (new TextEncoder().encode(text).length > SHARED_OUTBOX_MAX_TEXT_BYTES) throw new Error("The reply exceeds the 16 KiB limit. Your draft has been kept.");
     if (!usesSharedOutbox(session) || !validOutboxText(text)) throw new Error("This reply cannot be queued. Keep the draft and check the target and text.");
-    if ((session.provider_resume?.provider ?? session.agent) === "agy") {
+    if (replyProvider(session) === "agy") {
       if (attachments.length) throw new Error("Remove attachments before sending this reply.");
-      if (text.trimStart().startsWith("!")) throw new Error("Antigravity cannot run shell commands in this conversation. Your draft was kept.");
+      if (isShellReply(text)) {
+        if (!session.capabilities?.includes(AGY_SHELL_CAPABILITY)) throw new Error("Antigravity cannot run shell commands in this conversation. Your draft was kept.");
+        const shell = normalizeShellReply(text);
+        if (shell === null) throw new Error("This shell command is empty or too long. Your draft was kept.");
+        text = shell;
+      }
     }
     const target = sharedOutboxTarget(session), id = crypto.randomUUID();
     const paths = uploadedFilePaths(text, session.id);
@@ -478,7 +483,7 @@ export class SharedOutboxClient {
     const messages = await readTranscript(Math.min(...candidates.map(item => item.created_at)));
     if (!messages) return null;
     this.requireActive();
-    await this.confirmSubmitted(target, messages);
+    await this.confirmSubmitted(session, target, messages);
     const ids = new Set(candidates.map(item => item.id));
     return waiting(this.state(target)).filter(item => ids.has(item.id));
   }

@@ -514,7 +514,8 @@ for (const recovery of ["online", "focus", "visibilitychange"] as const) test(`$
 });
 
 for (const [code, reason] of [["structured-prompt-unsupported", /cannot receive queued replies/],
-  ["outbox-shell-unavailable", /cannot run a shell command/]] as const) test(`a reply refused with ${code} can be edited back into the composer`, async () => {
+  ["outbox-shell-unavailable", /cannot run a shell command/],
+  ["invalid-shell-command", /not a valid shell command/]] as const) test(`a reply refused with ${code} can be edited back into the composer`, async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
     await h.ownServer({ revision: 2, compose_holds: [], items: [{ id: "unsupported", text: "First line\nsecond line", session_incarnation: "inc-1",
@@ -1500,6 +1501,29 @@ test("#990 an idle shell-escape reply is delivered by its shell command row only
   } finally { await h.close(); }
 });
 
+// The daemon records an agy shell input row at admission, before the command runs (#991).
+const shellAgy = makeSession({ machine: session.machine, id: session.id, session_incarnation: session.session_incarnation, agent: "agy",
+  provider_resume: { provider: "agy", session_id: "fixture-thread" }, capabilities: ["agy_shell_v1"] });
+for (const [state, code, reason] of [
+  ["refused", "agy-shell-wait-timeout", /stayed busy, so the command did not run/],
+  ["unknown", "structured-prompt-outcome-unknown", /The command may have run\. Salon will not run it again\./],
+] as const) test(`an input row does not prove an Antigravity shell reply that is ${state}`, async () => {
+  const h = await fixture(new IDBFactory(), false, shellAgy);
+  try {
+    const id = crypto.randomUUID(), createdAt = Date.now() - 1000;
+    await h.ownServer({ revision: 3, compose_holds: [], items: [{ ...sharedItem(id, "! echo hello", state, createdAt), error_code: code }] });
+    await h.client.sync(h.target);
+    await h.showReplies(shellAgy, [shellInput("input", "echo hello", createdAt + 100)], { machine: session.machine, historyId: "agy-history", cursor: "older" });
+    const reply = h.container.querySelector(".history-outgoing-reply")!;
+    assert.match(reply.textContent ?? "", /! echo hello/);
+    assert.match(reply.textContent ?? "", reason);
+    assert.equal([...reply.querySelectorAll("button")].some(button => button.textContent === "Retry"), state === "refused");
+    assert.deepEqual(h.client.state(h.target).submittedProofs ?? {}, {});
+    assert.deepEqual(h.historyReads, [], "no older page can prove the reply");
+    assert.ok(h.requests.every(method => method === "GET"), "delivery is not confirmed from the transcript");
+  } finally { await h.close(); }
+});
+
 test("#990 a plain turn with the command text does not deliver a shell-escape reply", async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
@@ -2139,7 +2163,7 @@ test("#457 an identity-matched reply leaves an unbound text turn for the next id
       session_incarnation: "inc-1", created_at: 1, updated_at: 2, request_id: `request-${id}`, edit_hold: null, error_code: null,
       receipt: { request_id: `request-${id}`, session_id: session.id, session_incarnation: "inc-1", outcome: "submitted", code: null } }));
     await h.ownServer({ revision: 1, items, compose_holds: [] }); await h.client.sync(h.target);
-    const proof = h.client.submittedProof(h.client.state(h.target), [
+    const proof = h.client.submittedProof(session, h.client.state(h.target), [
       { id: "bound-turn", role: "user", text: "Provider projection", prompt_request: {
         request_id: "request-first", session_id: session.id, session_incarnation: "inc-1", outbox_intent_id: "first" } },
       { id: "unbound-turn", role: "user", text: "Identical input", timestamp: new Date(3).toISOString() },
@@ -2157,7 +2181,7 @@ for (const [label, changes] of [
   try {
     const row = { ...h.client.state(h.target), localIntentIds: ["local-intent"],
       admissions: [{ id: "local-intent", text: "Original input", created_at: 1, attempted: true }] };
-    const proof = h.client.submittedProof(row, [{ id: "ineligible-turn", role: "user", text: "Provider projection",
+    const proof = h.client.submittedProof(session, row, [{ id: "ineligible-turn", role: "user", text: "Provider projection",
       prompt_request: { request_id: "request-a", session_id: session.id, session_incarnation: "inc-1", outbox_intent_id: "local-intent" }, ...changes }]);
     assert.equal(proof["local-intent"], undefined, "only ordinary user turns can hand over an admission");
   } finally { await h.close(); }
@@ -2995,6 +3019,17 @@ test("#994 a clear refused because the account changed is reported as failed wit
     assert.deepEqual(await h.client.clearSubmittedReplies(session, [item]), { cleared: 0, failed: 1 });
     assert.deepEqual(h.requests.slice(before), ["PATCH"], "no read under another account");
     assert.equal(h.snapshot().items[0]!.state, "submitted");
+  } finally { await h.close(); }
+});
+
+test("the agy journal admits a shell command only for a session that can run it", async () => {
+  const h = await fixture(new IDBFactory(), false, shellAgy);
+  try {
+    await assert.rejects(h.client.enqueue(shellAgy, "!  "), /empty or too long/i);
+    await assert.rejects(h.client.enqueue({ ...shellAgy, capabilities: undefined }, "!echo hello"), /cannot run shell commands/i);
+    assert.equal(h.client.state(h.target).admissions.length, 0);
+    await h.client.enqueue(shellAgy, "!echo hello"); await h.settle();
+    assert.deepEqual(h.admissions.map(item => item.text), ["! echo hello"]);
   } finally { await h.close(); }
 });
 

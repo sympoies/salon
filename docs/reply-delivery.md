@@ -18,7 +18,9 @@ The unshipped steering proposal lives in [Reply steering](design/reply-steering.
 - Voice replies sent from the composer use the same path.
 - For Antigravity (`agy`), standalone dictation and the first prompt after creation also use the journal.
   Saving a prompt transfers it to the journal. Delivery still needs confirmation.
-- Antigravity accepts text only. Attachments and replies starting with `!` are refused.
+- Antigravity accepts text only. Attachments are refused.
+- A reply starting with `!` is admitted for Antigravity only when the session lists `agy_shell_v1`.
+  See [Antigravity shell replies](#antigravity-shell-replies).
 - Desktop Enter submits.
 - Shift+Enter inserts a newline.
 - On a phone, Enter inserts a newline.
@@ -93,6 +95,21 @@ The [dispatcher](../packages/edge/src/sharedOutbox.ts) runs on the edge.
 - A claim needs a `running` session with the exact incarnation.
 - Uncertain claims are recovered through receipt GETs, never by sending again.
 
+## Antigravity shell replies
+
+- The client stores the reply as `!`, one space and the command.
+- The edge checks the session's capability again before it claims the reply.
+- It also requires root or the exact session owner. Send access is not enough.
+- It sends the reply to the daemon's shell route, never to `prompt/v2`.
+- The command runs in `/bin/sh` with a cleared environment and `PATH=/usr/bin:/bin`.
+- The daemon stops it after 30 seconds. The working directory is not a sandbox.
+- `command_dispatched` means the command ran, whatever its exit code.
+- A refusal means it did not run. Only an explicit Retry makes a new attempt.
+- An unconfirmed command may have run. The edge only looks up the original receipt.
+- The transcript shows a command before it runs, so a transcript row never confirms delivery.
+- The command and its output are separate transcript rows. The conversation joins them in one block
+  when they are adjacent, or when no other command is waiting for output.
+
 ## What holds a reply back
 
 Permission prompt:
@@ -138,6 +155,7 @@ Busy terminal draft or blocked agent:
 - **Mark as sent** retires the earlier attempt and removes its saved text.
 - Mark as sent never resends.
 - When the transcript shows the reply arrived, the client confirms delivery automatically.
+  This does not apply to Antigravity shell replies.
 - See the [SDK changelog](sdk-changelog.md) for release history.
 
 ## Restart behavior

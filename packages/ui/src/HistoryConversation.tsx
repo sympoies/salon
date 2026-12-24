@@ -88,6 +88,27 @@ export function messageDayLabel(date: Date, now: Date = new Date()): string {
     : `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()}`;
 }
 
+type ShellOutput = Extract<HistoryMessage["shell_command"], { readonly phase: "output" }>;
+/**
+ * The output shown in each command's block, by row index. An output joins the command
+ * directly before it. One that comes later, after the running turn, joins its command
+ * only when no other command is waiting; otherwise it stands alone.
+ */
+function pairShellRows(messages: readonly HistoryMessage[]) {
+  const outputs = new Map<number, ShellOutput>(), joined = new Set<number>();
+  let waiting: number[] = [];
+  messages.forEach(({ shell_command: shell }, index) => {
+    if (shell?.phase === "input") waiting.push(index);
+    if (shell?.phase !== "output") return;
+    const command = waiting.at(-1) === index - 1 || waiting.length === 1 ? waiting.at(-1) : undefined;
+    if (command === undefined) return;
+    waiting = waiting.filter(other => other !== command);
+    outputs.set(command, shell);
+    joined.add(index);
+  });
+  return { outputs, joined };
+}
+
 /**
  * Per message: tool-result images leave the bubble; those re-reading a user
  * attachment already shown earlier in this history collapse to one line.
@@ -465,6 +486,7 @@ export function HistoryConversationView({
     return undefined;
   };
   const split = splitImages(rows.map(row => row.message));
+  const shellPairs = pairShellRows(rows.map(row => row.message));
   const showWorking = working && !browsingOlder && (latestMessagePaging || messageCursor === null);
   // Keep a reader who follows the latest messages at the bottom as the line appears.
   useLayoutEffect(() => {
@@ -478,10 +500,9 @@ export function HistoryConversationView({
   const renderRow = ({ message, tools }: typeof rows[number], index: number, suppressDay = false, suppressAvatar = false) => {
           const shell = message.row_class === "shell_command" ? message.shell_command : undefined;
           if (shell) {
-            // A command and the output row right after it are one block.
-            const prior = rows[index - 1]?.message, next = rows[index + 1]?.message;
-            if (shell.phase === "output" && prior?.shell_command?.phase === "input") return null;
-            const output = shell.phase === "output" ? shell : next?.shell_command?.phase === "output" ? next.shell_command : undefined;
+            const prior = rows[index - 1]?.message;
+            if (shellPairs.joined.has(index)) return null;
+            const output = shell.phase === "output" ? shell : shellPairs.outputs.get(index);
             const date = messageDate(message.timestamp), sentAt = messageTimeLabel(date);
             const newDay = Boolean(date && date.toDateString() !== messageDate(prior?.timestamp)?.toDateString());
             return <Fragment key={message.id}>

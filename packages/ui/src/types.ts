@@ -63,6 +63,8 @@ export interface Session {
   readonly managed_resume_command_available?: boolean;
   readonly repo_name?: string | null;
   readonly provider_resume?: ProviderResume | null;
+  /** What the daemon reports this running session can do. */
+  readonly capabilities?: readonly string[];
   readonly terminal?: "attachable";
   readonly terminal_input?: "read_only";
   readonly attach_command?: string | null;
