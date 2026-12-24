@@ -15,6 +15,7 @@ import type { BoardService } from "./board/service.ts";
 import type { BoardSessionRef } from "./board/record.ts";
 import type { OutboxStore } from "./outboxStore.ts";
 import { handleSuccessionStop, handleSuccessionStopGrant, isSuccessionStopGrantPath, isSuccessionStopPath } from "./successionStop.ts";
+import { projectWakeStatus, wakeUnavailable, type WakeStatus } from "./wakeStatus.ts";
 
 import {
   moveRefusal, parseResumeMoveRead, parseResumeMoveRequest, projectResumeMoveReply, reconcileResumeMove, resumeMoveBindingHeader,
@@ -966,6 +967,89 @@ async function attestedCreate(config: EdgeConfig, store: AccessStore, source: Ma
   } catch (error) { if (error instanceof RelayError) throw error; return attestedUnavailable(); }
 }
 
+// A permitted sender's destination daemon did not answer its session snapshot.
+class DestinationUnavailable extends RelayError {}
+
+// The one admission for reaching an exact recipient. A send and a wake-status
+// lookup share it, so both refuse with the same status, code and message.
+async function admitDelivery(config: EdgeConfig, store: AccessStore, source: MachineConfig, from: Identity | ServiceOrigin, to: Identity): Promise<{ destination: MachineConfig; ingress: CoordinationRelayConfig }> {
+  const sender = "service_id" in from
+    ? { admission: relayServiceAdmission(config, from) }
+    : await ownedRelaySender(config, store, from, source);
+  const destination = config.machines.find(m => m.name === to.machine);
+  const ingress = config.coordinationRelays?.find(r => r.machine === to.machine);
+  if (!destination || !ingress) return fail(403, "machine-forbidden", "destination machine is not permitted");
+
+  let recipientOwners: ReadonlySet<string>;
+  let recipientAllowed: (session: Record<string, unknown>) => boolean;
+  let sourceStillOwned = () => true;
+  if ("admission" in sender) {
+    recipientOwners = new Set(serviceRecipientOwners(config, sender.admission, to.machine));
+    recipientAllowed = () => recipientOwners.has(store.sessionGrant(to.machine, to.session_id)?.principalId ?? "");
+  } else {
+    const { from, state, principal } = sender;
+    const sourceSession = current(state, from);
+    recipientOwners = new Set([principal.id, ...rulesForSender(config, store, principal, from, sourceSession).map(r => r.to)]);
+    recipientAllowed = session => mayMessage(config, store, principal, from, sourceSession, to, session);
+    sourceStillOwned = () => principalFor(config, store, from).id === principal.id;
+  }
+  // Admit the sender before foreign incarnation diagnostics or destination
+  // I/O. An unknown target is eligible only on an allowed owner's machine.
+  const targetGrant = store.sessionGrant(to.machine, to.session_id);
+  if (targetGrant ? !recipientOwners.has(targetGrant.principalId)
+    : !config.principals.some(p => recipientOwners.has(p.id) && p.machines.includes(to.machine))) {
+    return fail(403, "principal-forbidden", "recipient is not permitted");
+  }
+  const destinationState = destination.name === source.name && "state" in sender ? sender.state
+    : await snapshot(destination).catch((error: RelayError) => { throw new DestinationUnavailable(error.status, error.code, error.message); });
+  // Reject a changed service target owner before inspecting its live identity.
+  const currentOwner = "admission" in sender ? store.sessionGrant(to.machine, to.session_id)?.principalId : undefined;
+  if (currentOwner && !recipientOwners.has(currentOwner)) return fail(403, "principal-forbidden", "recipient is not permitted");
+  const recipientPrincipal = principalFor(config, store, to, destinationState);
+  // Admit the recipient selector before exposing any foreign lifecycle
+  // diagnostics. An unselected repository stays hidden even when unavailable.
+  const candidate = destinationState.sessions.find(s => s.id === to.session_id) ?? {};
+  if (!recipientAllowed(candidate)) return fail(403, "principal-forbidden", "recipient is not permitted");
+  const recipientSession = current(destinationState, to);
+  // Ownership can change during asynchronous probes. Recheck immediately
+  // before submission; destination independently fences its live incarnation.
+  if (!sourceStillOwned() || grant(store, to) !== recipientPrincipal.id
+    || !recipientAllowed(recipientSession)) return fail(403, "principal-forbidden", "recipient is not permitted");
+  return { destination, ingress };
+}
+
+const WAKE_STATUS_TIMEOUT_MS = 3_000;
+async function handleWakeStatus(config: EdgeConfig, store: AccessStore, source: MachineConfig, req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const request = object(await readJsonBody(req, 8 * 1024).catch(() => null));
+  const from = identity(request?.from);
+  const to = identity(request?.to);
+  const messageId = request?.message_id;
+  if (!request || !exactKeys(request, ["message_id", "from", "to"]) || !from || !to
+    || typeof messageId !== "string" || !UUID.test(messageId)) return fail(400, "invalid-request", "invalid wake status request");
+  if (from.machine !== source.name) return fail(403, "origin-forbidden", "source machine does not match relay identity");
+  const reply = (wake: WakeStatus) => sendJson(res, 200, { message_id: messageId, from, to, wake });
+  let target: Awaited<ReturnType<typeof admitDelivery>>;
+  try { target = await admitDelivery(config, store, source, from, to); }
+  catch (error) {
+    if (error instanceof DestinationUnavailable) return reply(wakeUnavailable("wake-status-unavailable"));
+    throw error;
+  }
+  let result: { status: number; body: unknown };
+  try {
+    result = await requestJson(target.destination, "/coordination/messages/wake-status/v1", { message_id: messageId, from, to },
+      target.ingress.ingress_token, WAKE_STATUS_TIMEOUT_MS);
+  } catch { return reply(wakeUnavailable("wake-status-unavailable")); }
+  // The daemon answers 401, never 404, for an unknown message: 404 means it
+  // predates this route.
+  if (result.status === 404) return reply(wakeUnavailable("wake-status-unsupported"));
+  const body = object(result.body);
+  const echoedFrom = identity(body?.from);
+  const echoedTo = identity(body?.to);
+  const matches = result.status === 200 && body?.message_id === messageId
+    && echoedFrom && sameIdentity(echoedFrom, from) && echoedTo && sameIdentity(echoedTo, to);
+  return reply(matches ? projectWakeStatus(body?.wake) : wakeUnavailable("wake-status-unavailable"));
+}
+
 export function isCoordinationRoute(path: string): boolean { return path.startsWith("/api/coordination/"); }
 export async function handleCoordinationRelay(config: EdgeConfig, store: AccessStore | null, req: IncomingMessage, res: ServerResponse, url: URL, board: BoardService | null = null, createSession: OwnedSessionCreator | null = null, disabledMachines: (principal: PrincipalConfig) => ReadonlySet<string> = () => new Set(), decorateBoard: (principal: PrincipalConfig, view: import("./board/query.ts").BoardView) => import("./board/query.ts").BoardView = (_principal, view) => view, projectCreate?: (body: unknown) => Record<string, unknown> | null, outbox: OutboxStore | null = null, sweepHolds?: (machine: string, sessionId: string) => void, checkSessionAccount?: SessionAccountCheck): Promise<void> {
   try {
@@ -1227,6 +1311,7 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
       if (!await createSession(principal, machine, session, startMark, lineage, undefined, recoverable ? { ...caller, operationId } : undefined)) return fail(400, "invalid-request", "invalid session create request");
       return;
     }
+    if (req.method === "POST" && url.pathname === "/api/coordination/wake-status/v1") return await handleWakeStatus(config, store, source, req, res);
     if (req.method !== "POST" || url.pathname !== "/api/coordination/relay/v1") return fail(404, "route-not-found", "unknown coordination route");
     const payload = envelope(await readJsonBody(req, 128 * 1024).catch(() => null));
     if (!payload) return fail(400, "remote-message-invalid", "invalid remote message envelope");
@@ -1234,47 +1319,7 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
     if (payload.expires_at_epoch <= Math.floor(Date.now() / 1000)) return fail(410, "message-expired", "remote message expired");
     const from = payload.from;
     const to = payload.to;
-    const sender = "service_id" in from
-      ? { admission: relayServiceAdmission(config, from) }
-      : await ownedRelaySender(config, store, from, source);
-    const destination = config.machines.find(m => m.name === to.machine);
-    const ingress = config.coordinationRelays?.find(r => r.machine === to.machine);
-    if (!destination || !ingress) return fail(403, "machine-forbidden", "destination machine is not permitted");
-
-    let recipientOwners: ReadonlySet<string>;
-    let recipientAllowed: (session: Record<string, unknown>) => boolean;
-    let sourceStillOwned = () => true;
-    if ("admission" in sender) {
-      recipientOwners = new Set(serviceRecipientOwners(config, sender.admission, to.machine));
-      recipientAllowed = () => recipientOwners.has(store.sessionGrant(to.machine, to.session_id)?.principalId ?? "");
-    } else {
-      const { from, state, principal } = sender;
-      const sourceSession = current(state, from);
-      recipientOwners = new Set([principal.id, ...rulesForSender(config, store, principal, from, sourceSession).map(r => r.to)]);
-      recipientAllowed = session => mayMessage(config, store, principal, from, sourceSession, to, session);
-      sourceStillOwned = () => principalFor(config, store, from).id === principal.id;
-    }
-    // Admit the sender before foreign incarnation diagnostics or destination
-    // I/O. An unknown target is eligible only on an allowed owner's machine.
-    const targetGrant = store.sessionGrant(to.machine, to.session_id);
-    if (targetGrant ? !recipientOwners.has(targetGrant.principalId)
-      : !config.principals.some(p => recipientOwners.has(p.id) && p.machines.includes(to.machine))) {
-      return fail(403, "principal-forbidden", "recipient is not permitted");
-    }
-    const destinationState = destination.name === source.name && "state" in sender ? sender.state : await snapshot(destination);
-    // Reject a changed service target owner before inspecting its live identity.
-    const currentOwner = "admission" in sender ? store.sessionGrant(to.machine, to.session_id)?.principalId : undefined;
-    if (currentOwner && !recipientOwners.has(currentOwner)) return fail(403, "principal-forbidden", "recipient is not permitted");
-    const recipientPrincipal = principalFor(config, store, to, destinationState);
-    // Admit the recipient selector before exposing any foreign lifecycle
-    // diagnostics. An unselected repository stays hidden even when unavailable.
-    const candidate = destinationState.sessions.find(s => s.id === to.session_id) ?? {};
-    if (!recipientAllowed(candidate)) return fail(403, "principal-forbidden", "recipient is not permitted");
-    const recipientSession = current(destinationState, to);
-    // Ownership can change during asynchronous probes. Recheck immediately
-    // before submission; destination independently fences its live incarnation.
-    if (!sourceStillOwned() || grant(store, to) !== recipientPrincipal.id
-      || !recipientAllowed(recipientSession)) return fail(403, "principal-forbidden", "recipient is not permitted");
+    const { destination, ingress } = await admitDelivery(config, store, source, from, to);
     let result: { status: number; body: unknown };
     try { result = await requestJson(destination, "/coordination/messages/receive/v1", payload, ingress.ingress_token); }
     catch { return fail(502, "delivery-unknown", "remote delivery result is unknown"); }
