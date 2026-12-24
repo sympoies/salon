@@ -195,6 +195,8 @@ Core calls it before the daemon starts a session or changes its account:
 - A create or switch passes the selected account.
 - A stored session passes its bound account. A queued switch replaces it for Claude, and for Codex
   when the binding failed. Any other queued Codex switch is asked about as well, after the bound account.
+  The session list does not say who queued a Codex switch, so an automatic failover is asked about like
+  an explicit switch.
 - A relayed resume without an account passes the one the daemon resolves.
 - `null` means the machine's default account. A create without an account, a provider-history
   import and a stored session with no bound account pass it. The extension decides what the default is.

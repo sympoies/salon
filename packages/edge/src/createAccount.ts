@@ -59,6 +59,7 @@ export async function refusedStoredAccount(check: SessionAccountCheck, machine: 
   if (status === null || status?.failure_reason === "binding_invalid" || (next && !next.account)) return unavailable;
   // A queued Claude switch replaces the bound account at resume. Codex does that only for a failed binding;
   // otherwise it starts on the bound account and then switches. It never applies a failed switch.
+  // The listing does not say who queued a Codex switch, so an automatic failover is asked about like an explicit one.
   const queued = provider === "codex" && next?.state === "failed" ? undefined : next?.account;
   const accounts: Array<string | null> = queued === undefined ? [] : [queued];
   if (queued === undefined || (provider === "codex" && status?.state !== "failed")) {

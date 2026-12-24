@@ -203,6 +203,7 @@ const codex = (state: "bound" | "failed" | "unbound", selected?: string, next?: 
 
 test("a stored Codex session asks about every account its resume runs on", async () => {
   const queued = (account: string) => ({ account, revision: 2, state: "queued" });
+  const applying = (account: string) => ({ account, revision: 2, state: "applying" });
   const dead = { account: "gone", revision: 2, state: "failed", failure_reason: "apply_failed" };
   let seen: Array<string | null> = [];
   const f = await fixture([request => {
@@ -213,6 +214,8 @@ test("a stored Codex session asks about every account its resume runs on", async
     for (const [name, account, asked, status] of [
       ["a failed binding is replaced by the queued account", codex("failed", "ok", queued("gone")), ["gone"], 409],
       ["a failed binding does not block the queued account", codex("failed", "gone", queued("ok")), ["ok"], 200],
+      ["an interrupted switch does not retry the failed binding", codex("failed", "gone", applying("ok")), ["ok"], 200],
+      ["an interrupted switch is asked about over a failed binding", codex("failed", "ok", applying("gone")), ["gone"], 409],
       ["a failed binding with nothing queued is retried", codex("failed", "gone"), ["gone"], 409],
       ["a bound session starts on its account and then switches", codex("bound", "ok", queued("gone")), ["ok", "gone"], 409],
       ["a bound session is refused before its queued account", codex("bound", "gone", queued("ok")), ["gone"], 409],
