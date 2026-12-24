@@ -42,6 +42,15 @@ export function chromeBinary(): string {
   return process.env.CHROME_BIN || "google-chrome";
 }
 
+/** The port in Chrome's port file, or undefined while the file is missing or not completely written. */
+function readDevToolsPort(profile: string): number | undefined {
+  let content: string;
+  try { content = readFileSync(`${profile}/DevToolsActivePort`, "utf8"); }
+  catch { return undefined; }
+  const [port = "", browserPath] = content.split("\n");
+  return /^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535 && browserPath ? Number(port) : undefined;
+}
+
 export async function launchPage(options: LaunchOptions = {}): Promise<Page> {
   // Chrome's profile directory must have a short path: it holds a unix socket.
   // The child inherits TMPDIR, so the profile and the browser's own temp files
@@ -61,8 +70,8 @@ export async function launchPage(options: LaunchOptions = {}): Promise<Page> {
     for (let attempt = 0; attempt < attempts && port === undefined; attempt++) {
       if (spawnError) throw spawnError;
       if (hasBrowserExited(child)) throw new Error("Chrome exited before it exposed a DevTools port");
-      try { port = Number(readFileSync(`${profile}/DevToolsActivePort`, "utf8").split("\n")[0]); }
-      catch { await sleep(100); }
+      port = readDevToolsPort(profile);
+      if (port === undefined) await sleep(100);
     }
     if (port === undefined) throw new Error("Chrome did not expose a DevTools port");
     let target: { webSocketDebuggerUrl: string } | undefined;

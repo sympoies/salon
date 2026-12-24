@@ -25,19 +25,24 @@ before(() => {
   directory = mkdtempSync(join(tmpdir(), "readme-chrome-test-"));
   fake = join(directory, "fake-chrome.mjs");
   // FAKE_MODE=hang stays alive without ever exposing a DevTools port; exit leaves at once.
+  // late creates the port file empty and fills it in afterwards; incomplete never finishes it.
   writeFileSync(fake, `#!/usr/bin/env node
 import { writeFileSync } from "node:fs";
 const profile = process.argv.find(argument => argument.startsWith("--user-data-dir="))?.slice("--user-data-dir=".length) ?? "";
 writeFileSync(process.env.FAKE_RECORD, JSON.stringify({ pid: process.pid, profile, args: process.argv.slice(2) }));
 if (process.env.FAKE_MODE === "exit") process.exit(3);
-if (process.env.FAKE_MODE === "devtools") writeFileSync(profile + "/DevToolsActivePort", process.env.FAKE_PORT + "\\n/devtools/browser/fake\\n");
+const portFile = profile + "/DevToolsActivePort";
+const writePort = () => writeFileSync(portFile, process.env.FAKE_PORT + "\\n/devtools/browser/fake\\n");
+if (process.env.FAKE_MODE === "devtools") writePort();
+if (process.env.FAKE_MODE === "late") { writeFileSync(portFile, ""); setTimeout(writePort, 400); }
+if (process.env.FAKE_MODE === "incomplete") writeFileSync(portFile, process.env.FAKE_CONTENT);
 setTimeout(() => {}, 60_000);
 `);
   chmodSync(fake, 0o755);
 });
 after(() => { rmSync(directory, { recursive: true, force: true }); });
 
-async function launchFailure(mode: "hang" | "exit", portWaitMs: number) {
+async function launchFailure(mode: "hang" | "exit" | "incomplete", portWaitMs: number) {
   const record = join(directory, `${mode}.json`);
   rmSync(record, { force: true });
   Object.assign(process.env, { CHROME_BIN: fake, FAKE_MODE: mode, FAKE_RECORD: record });
@@ -169,6 +174,32 @@ test("a request made after the DevTools connection closed is rejected at once in
     await page.close(); await devtools.close();
   }
 });
+
+test("a DevTools port file that is still empty is read again until Chrome has written it", async () => {
+  const devtools = await startFakeDevTools();
+  const record = join(directory, "late.json");
+  Object.assign(process.env, { CHROME_BIN: fake, FAKE_MODE: "late", FAKE_RECORD: record, FAKE_PORT: String(devtools.port) });
+  let page: chrome.Page | undefined;
+  try {
+    const outcome = await chrome.launchPage({ portWaitMs: 3000 }).then(launched => { page = launched; return "connected"; }, (error: Error) => error.message);
+    assert.equal(outcome, "connected");
+    assert.equal(devtools.sockets.size, 1, "the page is connected to the port Chrome wrote");
+  } finally { await page?.close(); await devtools.close(); }
+});
+
+for (const missing of ["port", "browser path"] as const) {
+  test(`a DevTools port file that never gets its ${missing} fails within the port wait`, async () => {
+    const devtools = await startFakeDevTools();
+    process.env.FAKE_CONTENT = missing === "port" ? "" : `${devtools.port}\n`;
+    try {
+      const { error, pid, profile, elapsed } = await launchFailure("incomplete", 400);
+      assert.equal(error?.message, "Chrome did not expose a DevTools port");
+      assert.ok(elapsed < 2500, `ended with the port wait (${elapsed} ms)`);
+      assert.equal(alive(pid), false);
+      assert.equal(existsSync(profile), false);
+    } finally { await devtools.close(); }
+  });
+}
 
 for (const method of ["Page.navigate", "Runtime.evaluate", "Page.loadEventFired"]) {
   test(`a stalled ${method} fails within the protocol deadline`, async () => {
