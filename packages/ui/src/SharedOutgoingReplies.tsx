@@ -3,10 +3,10 @@ import { CLAUDE_COMPACTION_IN_PROGRESS, OUTBOX_COMPACTION_RETRY_EXHAUSTED,
   isSlashCommandReply, type SharedOutboxItem, type SharedOutboxState } from "@agent-console/shared/shared-outbox";
 import { AUTH_QUARANTINED_CODE } from "./authQuarantine.ts";
 import { listHistoryMessages } from "./api.ts";
-import { TRANSCRIPT_CLOCK_SKEW_MS } from "./conversationOutbox.ts";
+import { provenByReceiptOnly, TRANSCRIPT_CLOCK_SKEW_MS } from "./conversationOutbox.ts";
 import { OutgoingBubble } from "./OutgoingBubble.tsx";
 import { STRUCTURED_PROMPT_UNAVAILABLE_MESSAGE } from "./promptDelivery.ts";
-import { provenByReceiptOnly, sharedOutboxTarget, useSharedOutbox, usesSharedOutbox } from "./sharedOutboxClient.ts";
+import { sharedOutboxTarget, useSharedOutbox, usesSharedOutbox } from "./sharedOutboxClient.ts";
 import type { HistoryMessage, Session } from "./types.ts";
 import { appendToReplyDraft, type ConversationReplyDrafts } from "./ConversationComposer.tsx";
 

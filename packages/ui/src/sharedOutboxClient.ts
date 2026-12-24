@@ -5,7 +5,7 @@ import { isShellReply, normalizeShellReply, SHARED_OUTBOX_MAX_TEXT_BYTES, validO
 import { confirmQueueDelivery, readQueueStatus, releaseQueueBlocker, retireQueueAttempt, retireSubmittedSharedOutbox, transferSharedOutbox, actOnRefusedSharedOutbox, admitSharedOutbox, readSharedOutbox, SharedOutboxRequestError, type SharedOutboxTarget } from "./api.ts";
 import { apiBase, nativeConnectionConfigGeneration, nativePrincipalIsActive } from "./runtime.ts";
 import { getPrincipalStorageNamespace } from "./storage.ts";
-import { TRANSCRIPT_CLOCK_SKEW_MS, transcriptProof } from "./conversationOutbox.ts";
+import { provenByReceiptOnly, TRANSCRIPT_CLOCK_SKEW_MS, transcriptProof } from "./conversationOutbox.ts";
 import type { HistoryMessage, Session } from "./types.ts";
 import { isReadOnlySession } from "./readOnlySession.ts";
 import { stripPasteWrappers } from "./pastedContent.ts";
@@ -128,13 +128,6 @@ export function usesSharedOutbox(session: ReplySession): boolean {
   return isOutboxProvider(replyProvider(session)) && Boolean(session.session_incarnation);
 }
 const replyProvider = (session: ReplySession) => session.provider_resume?.provider ?? session.agent;
-/**
- * Only its receipt settles an Antigravity shell reply. The daemon writes the
- * transcript's command row before the command runs, and a refusal keeps that row.
- */
-export function provenByReceiptOnly(session: ReplySession, text: string): boolean {
-  return replyProvider(session) === "agy" && isShellReply(text);
-}
 function errorText(error: unknown): string {
   if (error instanceof SharedOutboxRequestError) {
     if (error.code === "outbox-principal-changed") return "Account changed. Sign in to the original account to reconcile this reply.";

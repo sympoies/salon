@@ -114,7 +114,7 @@ test("a reply consumed before the newest history page is retired, and an unread 
             refreshConversation: async () => {},
             targets: session => [{ key: "sample", target: { incarnation: session.session_incarnation }, admissions: [], items }],
             retainedEdits: () => [], blockerError: () => false, retirements: () => [], blockers: () => [], outgoingItems: row => row.items, isDismissed: () => false, error: () => undefined,
-            submittedProof: (row, messages) => Object.fromEntries(row.items.filter(item => messages.some(message => message.role === "user" && message.text === item.text)).map(item => [item.id, "turn"])),
+            submittedProof: (_session, row, messages) => Object.fromEntries(row.items.filter(item => messages.some(message => message.role === "user" && message.text === item.text)).map(item => [item.id, "turn"])),
             unknownOutcome: () => "checking", resend: async () => {}, confirmSubmitted: async () => {}, canDismiss: () => false,
           };
           export function useSentAttachmentName() { return () => undefined; }

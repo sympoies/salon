@@ -1,4 +1,5 @@
 import { parseSessionNotice } from "@agent-console/shared";
+import { isShellReply } from "@agent-console/shared/shared-outbox";
 import { normalizePromptReceipt, type PromptReceipt } from "@agent-console/shared/prompt-receipt";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { lookupSessionPromptReceipt } from "./api.ts";
@@ -67,6 +68,14 @@ const PROVEN_TURNS_KEPT = 200;
 const transcriptText = (text: string) => text.replace(/\s+/g, " ").trim();
 /** The command a "! cmd" reply asks Codex or Claude Code to run. */
 const shellEscapeCommand = (text: string) => text.startsWith("!") ? transcriptText(text.slice(1)) || undefined : undefined;
+
+/**
+ * Only its receipt settles an Antigravity shell reply. The daemon writes the
+ * transcript's command row before the command runs, and a refusal keeps that row.
+ */
+export function provenByReceiptOnly(session: Pick<Session, "agent" | "provider_resume">, text: string): boolean {
+  return (session.provider_resume?.provider ?? session.agent) === "agy" && isShellReply(text);
+}
 
 /** When a reply was attempted. Rows stored before #971 fall back to their queue time (#973). */
 const attemptTime = (item: QueuedReply) => item.attemptedAt ?? item.queuedAt ?? 0;
