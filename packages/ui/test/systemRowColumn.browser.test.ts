@@ -1,5 +1,4 @@
 import { strict as assert } from "node:assert";
-import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { build } from "vite";
 import react from "@vitejs/plugin-react";
 import { hasHeadlessChrome } from "./support/browserLayout.ts";
+import { runHeadlessChrome } from "./support/browserProfile.ts";
 
 const WIDTHS = [390, 1280] as const;
 const STATES = ["collapsed", "expanded"] as const;
@@ -83,11 +83,11 @@ test("system rows start in the bubble column", async t => {
       const file = join(temp, `${name}.html`);
       const frame = `<!doctype html><html data-theme="dark"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${css}html,body{margin:0}#root{padding:12px}.history-messages{height:auto;overflow:visible}</style><div id="root"></div><script>window.publish=value=>parent.document.querySelector('#result').textContent=JSON.stringify(value);window.onerror=error=>window.publish({error:String(error)});${code.replaceAll("</script", "<\\/script")}</script>`;
       writeFileSync(file, `<!doctype html><meta charset="utf-8"><style>html,body{margin:0}iframe{border:0;display:block}</style><iframe width="${width}" height="${height}"></iframe><pre id="result" hidden></pre><script>window.captureState=${JSON.stringify(state)};document.querySelector('iframe').srcdoc=${JSON.stringify(frame).replaceAll("<", "\\u003c")}</script>`);
-      const browser = spawnSync(process.env.CHROME_BIN ?? "google-chrome", [
-        "--headless", "--disable-gpu", "--no-sandbox", "--hide-scrollbars", "--allow-file-access-from-files",
+      const browser = runHeadlessChrome([
+        "--hide-scrollbars", "--allow-file-access-from-files",
         `--window-size=${Math.max(width, 800)},${height}`, "--virtual-time-budget=5000",
         ...(evidence ? [`--screenshot=${join(evidence, `${name}.png`)}`] : []), "--dump-dom", `file://${file}`,
-      ], { encoding: "utf8", timeout: 30000, maxBuffer: 16 * 1024 * 1024 });
+      ], { timeout: 30000, maxBuffer: 16 * 1024 * 1024 });
       assert.equal(browser.status, 0, browser.error?.message ?? browser.stderr);
       const json = browser.stdout.match(/<pre id="result"[^>]*>(.+?)<\/pre>/s)?.[1];
       assert.ok(json, "browser publishes layout measurements");

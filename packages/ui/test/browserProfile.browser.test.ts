@@ -1,11 +1,12 @@
 import { strict as assert } from "node:assert";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { test } from "node:test";
-import { stopBrowser } from "./support/browserProfile.ts";
+import { measureUiMarkup } from "./support/browserLayout.ts";
+import { runHeadlessChrome, stopBrowser } from "./support/browserProfile.ts";
 
 test("repeated browser launches leave no profile directories", async () => {
   const root = mkdtempSync(join(tmpdir(), "browser-profile-check-"));
@@ -21,4 +22,40 @@ test("repeated browser launches leave no profile directories", async () => {
     await sleep(500);
     assert.deepEqual(readdirSync(root), [], "no profile directories remain");
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+/** Run with an empty home and temp directory, and list the profile and cache directories left in them. */
+function leftovers(run: () => void): string[] {
+  const root = mkdtempSync(join(tmpdir(), "chrome-home-"));
+  // Chrome uses the cache directory only when its resolved profile path is inside the config directory.
+  const home = realpathSync(root);
+  const saved = { ...process.env };
+  try {
+    const temp = join(root, "tmp");
+    mkdirSync(temp);
+    Object.assign(process.env, { HOME: home, XDG_CONFIG_HOME: join(home, ".config"), XDG_CACHE_HOME: join(home, ".cache"), TMPDIR: temp });
+    run();
+    const profiles = readdirSync(temp).filter(entry => entry.startsWith("chrome-"));
+    return profiles.concat([".config", ".cache"].flatMap(name => {
+      const directory = join(root, name, "google-chrome-headless");
+      return existsSync(directory) ? readdirSync(directory).map(entry => `${name}/${entry}`) : [];
+    }));
+  } finally {
+    for (const name of ["HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "TMPDIR"]) {
+      if (saved[name] === undefined) delete process.env[name]; else process.env[name] = saved[name];
+    }
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+test("a layout measurement leaves no Chrome directory in the home directory", () => {
+  assert.deepEqual(leftovers(() => { measureUiMarkup("<p>fixture</p>", 390, "const result={}"); }), []);
+});
+
+test("a one-shot Chrome that times out leaves no Chrome directory", () => {
+  assert.deepEqual(leftovers(() => {
+    // A debugging port keeps Chrome running until the timeout stops it.
+    const result = runHeadlessChrome(["--remote-debugging-port=0", "about:blank"], { timeout: 2_000 });
+    assert.equal((result.error as NodeJS.ErrnoException | undefined)?.code, "ETIMEDOUT");
+  }), []);
 });

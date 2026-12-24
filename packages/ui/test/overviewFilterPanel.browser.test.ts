@@ -1,5 +1,4 @@
 import { strict as assert } from "node:assert";
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +6,7 @@ import { test } from "node:test";
 import { build } from "vite";
 import react from "@vitejs/plugin-react";
 import { hasHeadlessChrome } from "./support/browserLayout.ts";
+import { runHeadlessChrome } from "./support/browserProfile.ts";
 
 const ui = new URL("..", import.meta.url).pathname;
 
@@ -116,7 +116,7 @@ test("overview filters open on demand with expanded toggleable facets and staged
       const frame = `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>${css}</style><div id="root"></div><script>${code};${probe}</script>`;
       const path = join(temp, "fixture.html");
       writeFileSync(path, `<!doctype html><pre id="measurement"></pre><script>const frame=document.createElement('iframe');frame.style.cssText='border:0;width:${width}px;height:900px';frame.srcdoc=${JSON.stringify(frame).replaceAll("<", "\\u003c")};document.body.append(frame);</script>`);
-      const result = spawnSync(process.env.CHROME_BIN ?? "google-chrome", ["--headless", "--disable-gpu", "--no-sandbox", "--hide-scrollbars", "--window-size=1600,1100", "--virtual-time-budget=6000", "--dump-dom", `file://${path}`], { encoding: "utf8", timeout: 15000 });
+      const result = runHeadlessChrome(["--hide-scrollbars", "--window-size=1600,1100", "--virtual-time-budget=6000", "--dump-dom", `file://${path}`], { timeout: 15000 });
       assert.equal(result.status, 0, result.stderr);
       const raw = result.stdout.match(/<pre id="measurement">(.+?)<\/pre>/s)?.[1];
       assert.ok(raw, "mounted browser fixture finishes");

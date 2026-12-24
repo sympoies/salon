@@ -1,10 +1,10 @@
 import { strict as assert } from "node:assert";
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { renderNoticeSurface } from "./support/noticeSurfaces.ts";
+import { runHeadlessChrome } from "./support/browserProfile.ts";
 
 // Production Dashboard/TitleBar markup and CSS; only transport/terminal are synthetic.
 for (const [width, macTitleBar] of [[360, false], [412, false], [600, false], [601, false], [760, false], [800, true], [1280, true]] as const) {
@@ -34,9 +34,9 @@ for (const [width, macTitleBar] of [[360, false], [412, false], [600, false], [6
         const path = join(temp, "fixture.html");
         writeFileSync(path, `<!doctype html><style>body{margin:0}iframe{display:block;border:0}</style><iframe width="${width}" height="800"></iframe><pre id="measurement" hidden></pre><script>document.querySelector('iframe').srcdoc=${JSON.stringify(frame).replaceAll("<", "\\u003c")}</script>`);
         if (evidence) mkdirSync(evidence, { recursive: true });
-        const browser = spawnSync(process.env.CHROME_BIN ?? "google-chrome", ["--headless", "--disable-gpu", "--no-sandbox", "--hide-scrollbars",
+        const browser = runHeadlessChrome(["--hide-scrollbars",
           `--window-size=${Math.max(width, 800)},850`, "--virtual-time-budget=3000", "--dump-dom",
-          ...(evidence ? [`--screenshot=${join(evidence, `${name}.png`)}`] : []), `file://${path}`], { encoding: "utf8", timeout: 15000 });
+          ...(evidence ? [`--screenshot=${join(evidence, `${name}.png`)}`] : []), `file://${path}`], { timeout: 15000 });
         assert.equal(browser.status, 0, browser.stderr);
         const json = browser.stdout.match(/<pre id="measurement"[^>]*>(.+?)<\/pre>/s)?.[1];
         assert.ok(json, "browser reports row measurements");

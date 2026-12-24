@@ -1,5 +1,4 @@
 import { strict as assert } from "node:assert";
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +10,7 @@ import { hasHeadlessChrome, measureUiMarkup } from "./support/browserLayout.ts";
 import { renderComponent } from "./support/ssr.ts";
 import type { MobileSessionListProps } from "../src/MobileSessionList.tsx";
 import type { SessionSlotProps } from "../src/SessionSlot.tsx";
+import { runHeadlessChrome } from "./support/browserProfile.ts";
 
 const ssr = createBadgeSsrHarness([{ name: "mock-terminal", enforce: "pre", resolveId(source, importer) { return source.endsWith("TerminalPane.tsx") && importer?.includes("/src/") ? "\0terminal-mock" : null; }, load(id) { return id === "\0terminal-mock" ? `import React from "react"; export function TerminalPane() { return React.createElement("div"); }` : null; } }]);
 after(async () => ssr.close());
@@ -35,7 +35,7 @@ test("work references appear on phone and desktop cards without overflow", async
       try {
         const html = join(temp, "capture.html");
         writeFileSync(html, `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">${markup}`);
-        const capture = spawnSync(process.env.CHROME_BIN ?? "google-chrome", ["--headless", "--no-sandbox", "--disable-gpu", "--hide-scrollbars", `--window-size=${width},720`, `--screenshot=${join(directory, `work-refs-${width}.png`)}`, `file://${html}`], { encoding: "utf8", timeout: 15000 });
+        const capture = runHeadlessChrome(["--hide-scrollbars", `--window-size=${width},720`, `--screenshot=${join(directory, `work-refs-${width}.png`)}`, `file://${html}`], { timeout: 15000 });
         assert.equal(capture.status, 0, capture.stderr);
       } finally { rmSync(temp, { recursive: true, force: true }); }
     }

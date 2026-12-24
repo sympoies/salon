@@ -1,5 +1,4 @@
 import { strict as assert } from "node:assert";
-import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +6,7 @@ import { test } from "node:test";
 import { build } from "vite";
 import react from "@vitejs/plugin-react";
 import { hasHeadlessChrome } from "./support/browserLayout.ts";
+import { runHeadlessChrome } from "./support/browserProfile.ts";
 
 // A real conversation view, with a synthetic daemon refusal and no file access.
 test("image refusals and external links fit phone and desktop conversations",async t => {
@@ -55,9 +55,9 @@ test("image refusals and external links fit phone and desktop conversations",asy
       writeFileSync(file,`<!doctype html><style>body{margin:0}iframe{border:0;display:block}</style><pre id="result" style="display:none"></pre>
         <iframe width="${width}" height="800"></iframe><script>document.querySelector('iframe').srcdoc=${JSON.stringify(frame).replaceAll("<","\\u003c")}</script>`);
       if (evidence) mkdirSync(evidence,{recursive:true});
-      const browser = spawnSync(process.env.CHROME_BIN ?? "google-chrome",["--headless","--disable-gpu","--no-sandbox","--hide-scrollbars","--allow-file-access-from-files",
+      const browser = runHeadlessChrome(["--hide-scrollbars","--allow-file-access-from-files",
         `--window-size=${Math.max(800,width)},900`,"--virtual-time-budget=5000",...(evidence ? [`--screenshot=${join(evidence,`refusal-${external ? "remote" : "local"}-${width}.png`)}`] : []),"--dump-dom",`file://${file}`],
-      {encoding:"utf8",timeout:20000});
+      {timeout:20000});
       assert.equal(browser.status,0,browser.error?.message ?? browser.stderr);
       const json = browser.stdout.match(/<pre id="result"[^>]*>(.+?)<\/pre>/s)?.[1];
       assert.ok(json,"conversation publishes its loaded fallback");
@@ -81,8 +81,8 @@ test("image refusals and external links fit phone and desktop conversations",asy
       const file = join(temp,`case-${reason}-${source}-${width}.html`);
       writeFileSync(file,`<!doctype html><style>body{margin:0}iframe{border:0;display:block}</style><pre id="result" style="display:none"></pre>
         <iframe width="${width}" height="800"></iframe><script>document.querySelector('iframe').srcdoc=${JSON.stringify(frame).replaceAll("<","\\u003c")}</script>`);
-      const browser = spawnSync(process.env.CHROME_BIN ?? "google-chrome",["--headless","--disable-gpu","--no-sandbox","--hide-scrollbars","--allow-file-access-from-files",
-        `--window-size=${Math.max(800,width)},900`,"--virtual-time-budget=5000","--dump-dom",`file://${file}`],{encoding:"utf8",timeout:20000});
+      const browser = runHeadlessChrome(["--hide-scrollbars","--allow-file-access-from-files",
+        `--window-size=${Math.max(800,width)},900`,"--virtual-time-budget=5000","--dump-dom",`file://${file}`],{timeout:20000});
       assert.equal(browser.status,0,browser.error?.message ?? browser.stderr);
       const json = browser.stdout.match(/<pre id="result"[^>]*>(.+?)<\/pre>/s)?.[1];
       assert.ok(json,`${reason} publishes its fallback`);

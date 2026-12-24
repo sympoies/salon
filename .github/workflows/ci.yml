@@ -207,6 +207,19 @@ jobs:
           printf 'count=%s\n' "$count" >> "$GITHUB_OUTPUT"
           printf 'Browser temp entries before the suite: %s\n' "$count"
 
+      - name: Count headless Chrome home entries before the suite
+        if: matrix.suite == 'ui-browser'
+        id: chrome-home-before
+        run: |
+          set -euo pipefail
+          count=0
+          for base in "${XDG_CONFIG_HOME:-$HOME/.config}" "${XDG_CACHE_HOME:-$HOME/.cache}"; do
+            [[ -d "$base/google-chrome-headless" ]] || continue
+            count=$((count + $(find "$base/google-chrome-headless" -mindepth 1 -maxdepth 1 | wc -l)))
+          done
+          printf 'count=%s\n' "$count" >> "$GITHUB_OUTPUT"
+          printf 'Headless Chrome home entries before the suite: %s\n' "$count"
+
       - name: Run validation suite
         env:
           VALIDATION_SUITE: ${{ matrix.suite }}
@@ -233,6 +246,27 @@ jobs:
             exit 1
           fi
           printf 'Browser temp entries stayed at %s after the suite.\n' "$after"
+
+      - name: Assert the suite left no new headless Chrome home entries
+        if: always() && matrix.suite == 'ui-browser'
+        env:
+          BEFORE: ${{ steps.chrome-home-before.outputs.count }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$BEFORE" =~ ^[0-9]+$ ]]; then
+            printf 'The pre-suite headless Chrome home count is missing.\n' >&2
+            exit 1
+          fi
+          after=0
+          for base in "${XDG_CONFIG_HOME:-$HOME/.config}" "${XDG_CACHE_HOME:-$HOME/.cache}"; do
+            [[ -d "$base/google-chrome-headless" ]] || continue
+            after=$((after + $(find "$base/google-chrome-headless" -mindepth 1 -maxdepth 1 | wc -l)))
+          done
+          if [[ "$after" -gt "$BEFORE" ]]; then
+            printf 'Headless Chrome home entries grew from %s to %s during the suite. Start Chrome with --user-data-dir.\n' "$BEFORE" "$after" >&2
+            exit 1
+          fi
+          printf 'Headless Chrome home entries stayed at %s after the suite.\n' "$after"
 
   validate:
     name: Core package validation
