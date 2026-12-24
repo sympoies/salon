@@ -273,3 +273,31 @@ for (const preference of ["conversation", "terminal"] as const) {
     } finally { delete globalThis.__phoneHistoryAvailable; delete globalThis.__phoneSession; await h.close(); }
   });
 }
+
+const noTerminalStops = {
+  "a failed start": { session: { status: "stopped", resumable: true, startup: { schema_version: "agent-session.startup.v1", state: "failed", stage: "tmux",
+    started_at: "2026-08-01T02:00:00Z", failure_code: "terminal-runtime-create-failed", message: "The terminal runtime could not be created.",
+    occurred_at: "2026-08-01T02:00:04Z", retry_safe: true } }, reason: /The terminal runtime could not be created\./, ownerActions: ["Recover", "Retry", "Review recovery"], viewerActions: ["Copy diagnostics"] },
+  "a blocked resume": { session: { status: "stopped", resumable: false, resume_blocked_reason: "agent-profile-unavailable" },
+    reason: /Recovery unavailable: the launch profile is no longer ready\./, ownerActions: [], viewerActions: [] },
+} as const;
+for (const [stop, { session, reason, ownerActions, viewerActions }] of Object.entries(noTerminalStops)) {
+  for (const [situation, preference, history] of [["under the Terminal preference", "terminal", true], ["without machine history", "conversation", false]] as const) {
+    for (const viewer of ["a read-only viewer", "the owner"] as const) {
+      test(`${viewer} sees the reason for ${stop} on a phone ${situation}, without a terminal view`, async () => {
+        const h = await harness();
+        try {
+          globalThis.__phoneHistoryAvailable = history;
+          // Salon resumes Claude sessions, so only the viewer decides who gets the resume actions.
+          await openNoTerminalSession(h, preference, { agent: "claude", provider_resume: { provider: "claude", session_id: "thread" }, ...session,
+            ...(viewer === "a read-only viewer" ? { read_only: true } : {}) });
+          assert.ok(h.container.querySelector(".phone-conversation-pane"));
+          assert.match(h.container.textContent ?? "", reason);
+          const offered = [...h.container.querySelectorAll("button")].map(button => button.textContent ?? "")
+            .filter(label => ["Retry", "Recover", "Review recovery", "Copy diagnostics"].includes(label));
+          assert.deepEqual(offered, viewer === "the owner" ? ownerActions : viewerActions);
+        } finally { delete globalThis.__phoneHistoryAvailable; delete globalThis.__phoneSession; await h.close(); }
+      });
+    }
+  }
+}
