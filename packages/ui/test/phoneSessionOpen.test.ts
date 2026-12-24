@@ -220,6 +220,29 @@ async function openNoTerminalSession(h: Awaited<ReturnType<typeof harness>>, pho
   await waitFor(() => h.container.querySelector(".terminal-slot.is-focused") !== null);
 }
 
+async function assertCanReply(h: Awaited<ReturnType<typeof harness>>) {
+  const reply = h.container.querySelector<HTMLTextAreaElement>('[aria-label="Reply to session"]');
+  assert.ok(reply);
+  const props = Object.keys(reply).find(key => key.startsWith("__reactProps$"))!;
+  await act(async () => (reply as unknown as Record<string, { onChange(event: { target: { value: string } }): void }>)[props]!.onChange({ target: { value: "Continue" } }));
+  assert.equal(h.container.querySelector<HTMLButtonElement>('[aria-label="Send reply"]')?.disabled, false, "a reply can be sent");
+}
+
+test("the owner of a session without a terminal view can reply and close while it waits for a permission", async () => {
+  const h = await harness();
+  try {
+    const at = "2026-10-15T00:00:00Z";
+    await openNoTerminalSession(h, "terminal", { turn_state: {
+      schema_version: "agent-session.turn-state.v1", phase: "needs_input", revision: 1, phase_changed_at: at,
+      source: { kind: "provider_hook", provider: "agy", confidence: "authoritative" },
+      current_turn: { started_at: at, attention: { kind: "approval", requested_at: at, pending_count: 1, certainty: "exact" } },
+    } as Session["turn_state"] });
+    assert.ok(h.container.querySelector(".phone-conversation-pane"));
+    await assertCanReply(h);
+    assert.ok(h.container.querySelector('[aria-label="Kill Phone work"]'));
+  } finally { delete globalThis.__phoneSession; await h.close(); }
+});
+
 test("a phone session without a terminal view opens the conversation under the Terminal preference and offers no terminal", async () => {
   const h = await harness(412, { tauri: true });
   try {
@@ -246,10 +269,7 @@ for (const preference of ["conversation", "terminal"] as const) {
       assert.ok(pane);
       assert.match(pane.textContent ?? "", /Conversation history is unavailable/);
       assert.doesNotMatch(h.container.textContent ?? "", /Opened terminal/);
-      const reply = h.container.querySelector<HTMLTextAreaElement>('[aria-label="Reply to session"]')!;
-      const props = Object.keys(reply).find(key => key.startsWith("__reactProps$"))!;
-      await act(async () => (reply as unknown as Record<string, { onChange(event: { target: { value: string } }): void }>)[props]!.onChange({ target: { value: "Continue" } }));
-      assert.equal(h.container.querySelector<HTMLButtonElement>('[aria-label="Send reply"]')?.disabled, false, "a reply can still be sent");
+      await assertCanReply(h);
     } finally { delete globalThis.__phoneHistoryAvailable; delete globalThis.__phoneSession; await h.close(); }
   });
 }
