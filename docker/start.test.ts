@@ -11,7 +11,9 @@ import test, { type TestContext } from "node:test";
 import type { ChildProcess } from "node:child_process";
 import { parse } from "@decimalturn/toml-patch";
 
-async function fixture(t: TestContext, { earlyExit = false, refuseHookSetup = false } = {}) {
+// The daemon lifetime is a little longer than the 8 s test timeout, so it only
+// matters when the test run dies before its cleanup.
+async function fixture(t: TestContext, { earlyExit = false, refuseHookSetup = false, daemonLifetimeMs = 10_000 } = {}) {
   const root = await mkdtemp(join(tmpdir(), "salon-start-"));
   const children: ChildProcess[] = [];
   t.after(async () => {
@@ -21,6 +23,13 @@ async function fixture(t: TestContext, { earlyExit = false, refuseHookSetup = fa
         child.kill("SIGTERM");
         await exited;
       }
+    }
+    // Startup normally stops its daemon. Stop it here if startup could not.
+    try {
+      process.kill(JSON.parse(await readFile(join(root, "daemon.json"), "utf8")).pid, "SIGKILL");
+    } catch (error) {
+      // No daemon started, or it has already exited.
+      if (!["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code!)) throw error;
     }
     await rm(root, { recursive: true, force: true });
   });
@@ -45,7 +54,7 @@ process.stdin.on('end', () => {
   ${earlyExit ? "process.exit(7);" : "setTimeout(() => writeFileSync(root + '/ready', ''), 250);"}
 });
 process.on('SIGTERM', () => { writeFileSync(root + '/stopped', ''); process.exit(0); });
-setInterval(() => {}, 1000);
+setTimeout(() => process.exit(1), ${daemonLifetimeMs});
 `;
   await writeFile(join(bin, "agent-session"), daemon);
   await chmod(join(bin, "agent-session"), 0o755);
@@ -149,6 +158,16 @@ test("daemon startup failure terminates the container without starting edge", { 
   const [code] = await once(running.child, "exit");
   assert.notEqual(code, 0);
   await assert.rejects(readFile(join(f.root, "edge.json")), { code: "ENOENT" });
+});
+
+test("the fake daemon ends by itself when nothing is left to stop it", { timeout: 8000 }, async t => {
+  const f = await fixture(t, { daemonLifetimeMs: 2000 });
+  const running = f.start();
+  await waitFile(join(f.root, "daemon.json"), running);
+  // The daemon inherits the output pipes, so "close" waits for it as well as for startup.
+  const closed = once(running.child, "close").then(() => true);
+  running.child.kill("SIGKILL");
+  assert.equal(await Promise.race([closed, delay(4000, false)]), true, "fake daemon outlived its time limit");
 });
 
 test("initializes trust for only the default Codex workspace across restarts", { timeout: 8000 }, async t => {
