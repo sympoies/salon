@@ -102,18 +102,23 @@ async function fixture() {
   const live = new Map<string, string>();
   let replaceChildAfterSnapshot = false;
   const starts = new Map<string, string>();
+  /** Sessions the daemon lists as idle agy sessions with their shell route. */
+  const agyShell = new Set<string>();
   const daemonFor = (machine: string) => createServer(async (req, res) => {
     res.setHeader("content-type", "application/json");
     if (req.url === "/sessions") {
       const ids = machine === "host-a"
         ? [...ownedByA.filter(s => s[0] === "host-a").map(s => s[1]), "own", "foreign-child"] : ["resident"];
       res.end(JSON.stringify({ ok: true, data: { sessions: ids.map(id => ({
-        id, repo_name: "project", agent: "codex", status: "running",
+        id, repo_name: "project", agent: agyShell.has(id) ? "agy" : "codex", status: "running",
         session_incarnation: live.get(id) ?? (id === "stale" ? "stale-moved" : `${id}-inc`),
-        runtime_started_at: starts.get(id) ?? "2030-01-01T00:00:00Z", capabilities: ["agent-session.reply-delivery.idle-boundary.v1"],
+        runtime_started_at: starts.get(id) ?? "2030-01-01T00:00:00Z", capabilities: ["agent-session.reply-delivery.idle-boundary.v1",
+          ...(agyShell.has(id) ? ["agy_shell_v1"] : [])],
         idle_ready_boundary: { token: crypto.randomUUID(), generation: "1" },
+        ...(agyShell.has(id) ? { turn_state: { schema_version: "agent-session.turn-state.v1", phase: "waiting", revision: 1,
+          phase_changed_at: "2030-01-01T00:00:00Z", source: { kind: "provider_hook", provider: "agy", confidence: "observed" } } } : {}),
         // The viewer's own session reports no provider so its normal binding stays out of the snapshot.
-        ...(id === "own" ? {} : { provider_resume: { provider: "codex", session_id: `provider-${id}` } }),
+        ...(id === "own" || agyShell.has(id) ? {} : { provider_resume: { provider: "codex", session_id: `provider-${id}` } }),
       })) } }));
       if (machine === "host-a" && replaceChildAfterSnapshot) {
         replaceChildAfterSnapshot = false;
@@ -130,6 +135,12 @@ async function fixture() {
       return;
     }
     const sessionId = req.url?.split("?")[0]?.split("/")[2] ?? "";
+    if (req.url?.endsWith("/shell/v1")) {
+      const body = JSON.parse(text) as Row;
+      const receipt = { request_id: body.request_id, session_id: sessionId, session_incarnation: body.expected_session_incarnation, outcome: "command_dispatched", code: null };
+      res.end(JSON.stringify({ ok: true, data: { receipt, submitted: false, command_dispatched: true, session_incarnation: body.expected_session_incarnation } }));
+      return;
+    }
     const lifecycle = { id: sessionId, deleted: true, killed: true, cleanup_pending: false };
     if (req.method === "DELETE") { res.end(JSON.stringify({ ok: true, data: { deleted: lifecycle } })); return; }
     if (req.url?.endsWith("/archive")) {
@@ -186,6 +197,7 @@ async function fixture() {
       { id: "owner-a", token: "owner-a", machines: ["host-a", "host-b"], permissions: [] },
       { id: "viewer-b", token: "viewer-b", machines: ["host-a", "offline"], permissions: [] },
       { id: "other-c", token: "other-c", machines: ["host-a"], permissions: [] },
+      { id: "root", token: "root", machines: ["host-a"], permissions: [] },
     ],
     machines: [
       { name: "host-a", url: addresses[0]!.base, token: "a" }, { name: "host-b", url: addresses[1]!.base, token: "b" },
@@ -232,7 +244,7 @@ async function fixture() {
     await Promise.all(daemons.map(d => new Promise<void>(resolve => { d.closeAllConnections(); d.close(() => resolve()); })));
     rmSync(dir, { recursive: true, force: true });
   };
-  return { dir, call, listed, principalsByKey, calls, upgrades, upgrade, prompts, live, starts, cleanup,
+  return { dir, call, listed, principalsByKey, calls, upgrades, upgrade, prompts, live, starts, agyShell, cleanup,
     replaceChildAfterNextSnapshot: () => { replaceChildAfterSnapshot = true; },
   };
 }
@@ -302,6 +314,30 @@ test("attachment admission refuses a replacement incarnation outside the viewer 
     });
     assert.equal(response.status, 404);
     assert.equal(f.calls.some(call => call.startsWith("host-a POST /sessions/child/attachments")), false);
+  } finally { await f.cleanup(); }
+});
+
+test("only the exact owner or root runs an agy shell reply; a cross-owner viewer does not", async () => {
+  const f = await fixture();
+  try {
+    f.agyShell.add("resident");
+    const shellCalls = () => f.calls.filter(call => call === "host-a POST /sessions/resident/shell/v1").length;
+    for (const [index, principal, expected] of [
+      [1, "viewer-b", ["refused", "outbox-shell-unavailable"]], [2, "owner-a", ["command_dispatched", null]], [3, "root", ["command_dispatched", null]],
+    ] as const) {
+      const path = `/api/sessions/host-a/resident/outbox/3b9a6a3e-6a0a-4a2a-9d0b-6f9a2f6a6a1${index}`;
+      const admitted = await f.call(principal, path, { method: "PUT",
+        body: JSON.stringify({ text: "! echo hello", expected_session_incarnation: "resident-inc" }) });
+      assert.equal(admitted.status, 201, principal);
+      let item: { state: string; error_code: string | null } | undefined;
+      for (let n = 0; n < 200 && (!item || ["queued", "sending"].includes(item.state)); n++) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+        item = (await (await f.call(principal, `${path}?expected_session_incarnation=resident-inc`)).json()).data.item;
+      }
+      assert.deepEqual([item!.state, item!.error_code], expected, principal);
+      assert.equal(shellCalls(), index - 1, `${principal} shell requests so far`);
+    }
+    assert.deepEqual(f.prompts, []);
   } finally { await f.cleanup(); }
 });
 

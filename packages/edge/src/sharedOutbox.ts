@@ -1,8 +1,8 @@
 import { isActivityTurnWaitingPhase, normalizeActivityTurnState } from "@agent-console/shared/activity";
-import { isOutboxProvider, normalizeStartupStatus } from "@agent-console/shared/api";
+import { AGY_SHELL_CAPABILITY, isOutboxProvider, normalizeStartupStatus, sessionCapabilities } from "@agent-console/shared/api";
 import { createHash } from "node:crypto";
 import { normalizePromptReceipt, type PromptReceipt } from "@agent-console/shared/prompt-receipt";
-import { CLAUDE_COMPACTION_IN_PROGRESS, type SharedOutboxItem } from "@agent-console/shared/shared-outbox";
+import { CLAUDE_COMPACTION_IN_PROGRESS, isShellReply, normalizeShellReply, type SharedOutboxItem } from "@agent-console/shared/shared-outbox";
 import type { MachineConfig, PrincipalConfig } from "./config.ts";
 import { daemonFetch, type DaemonResult } from "./upstream.ts";
 import type { DeliveredSendRefusal } from "./outboxTestRefusal.ts";
@@ -24,6 +24,8 @@ export function outboxReceipt(result: DaemonResult, attempt: OutboxAttempt, look
   // Only a daemon-gated delivery reports how it was gated.
   if (!receipt || (receipt.outcome === "submitted" && attempt.idleBoundary !== null && !attempt.observedIdleOnly
     && receipt.delivery_kind !== "idle_boundary")) return null;
+  // A prompt outcome says nothing about a shell command.
+  if (attempt.shell && receipt.outcome === "submitted") return null;
   if (lookup) return success ? receipt : null;
   // agent-session v1.46.5 returns 202 for a same-key attempt still waiting.
   if (receipt.outcome === "pending") return result.status === 202 && success && body?.data?.pending === true ? receipt : null;
@@ -56,12 +58,19 @@ const SWEEP_EVERY_ROUNDS = 15;
 const SWEEP_TARGETS = 32;
 const LOOKUPS_PER_PASS = 16;
 const LOOKUP_MAX_DELAY_ROUNDS = 150;
+/** A command that waits for a turn can finish at any moment, so its result is looked up more often. */
+const SHELL_PENDING_LOOKUP_MAX_DELAY_ROUNDS = 8;
 
 interface DispatchAccess { readonly machine: MachineConfig; readonly principal: PrincipalConfig }
 export interface OutboxDispatchOptions {
   readonly store: OutboxStore;
   /** Check machine access for observation and exact ownership for dispatch, including after I/O. */
   readonly access: (target: OutboxTarget, purpose: "observe" | "dispatch") => DispatchAccess | null;
+  /**
+   * Whether this principal may run a shell in the session. Stricter than `access`: only root or the
+   * exact owner of the incarnation. Without this check every shell reply is refused.
+   */
+  readonly shellAllowed?: (target: OutboxTarget, principal: PrincipalConfig) => boolean;
   readonly intervalMs?: number;
   /** A public issuing-device identity is not an authorization credential. */
   readonly deviceActive?: (id: string, principal: string) => boolean;
@@ -202,9 +211,11 @@ export class SharedOutboxDispatcher {
         if (!isOutboxProvider(provider)) { store.refuse(candidate, "outbox-provider-changed"); continue; }
         if (session.status !== "running") continue;
         const requireIdle = provider === "agy";
-        if (requireIdle && candidate.item.text.trimStart().startsWith("!")) {
-          store.refuse(candidate, "structured-prompt-unsupported"); continue;
-        }
+        // agy "!" text goes to the daemon's shell route or nowhere: it is never sent as a prompt.
+        const shell = requireIdle && isShellReply(candidate.item.text);
+        const shellText = shell && !candidate.extensionGrant && sessionCapabilities(session.capabilities).includes(AGY_SHELL_CAPABILITY)
+          && this.#options.shellAllowed?.(target, current.principal) === true ? normalizeShellReply(candidate.item.text) : null;
+        if (shell && shellText === null) { store.refuse(candidate, "outbox-shell-unavailable"); continue; }
         const phase = normalizeActivityTurnState(session.turn_state)?.phase;
         if (phase === "needs_input") this.#notePrompt(target);
         if (this.#overdue(target, candidate.item)) { store.refuse(candidate, "outbox-reply-stale"); continue; }
@@ -241,11 +252,12 @@ export class SharedOutboxDispatcher {
         try {
           const timeoutMs = attempt.submitDeadlineAt - Date.now();
           if (timeoutMs <= 0) { store.settle(attempt, null); continue; }
-          const result = await daemonFetch(current.machine, `/sessions/${encodeURIComponent(target.sessionId)}/prompt/v2`, {
-            method: "POST", timeoutMs,
-            body: { text: attempt.item.text, expected_session_incarnation: target.incarnation,
-              request_id: attempt.item.request_id, require_idle: requireIdle },
-          });
+          const identity = { expected_session_incarnation: target.incarnation, request_id: attempt.item.request_id };
+          const result = await daemonFetch(current.machine,
+            `/sessions/${encodeURIComponent(target.sessionId)}/${shell ? "shell/v1" : "prompt/v2"}`, {
+              method: "POST", timeoutMs,
+              body: shell ? { text: shellText, ...identity } : { text: attempt.item.text, ...identity, require_idle: requireIdle },
+            });
           if (this.#stopped) return;
           const after = access(target, "dispatch");
           if (!after || outboxCredentialGeneration(after.principal, after.machine) !== generation
@@ -337,7 +349,9 @@ export class SharedOutboxDispatcher {
         const generation = outboxCredentialGeneration(allowed.principal, allowed.machine);
         if (attempt.credentialGeneration !== generation || !this.#credentialActive(attempt)) { store.settle(attempt, null); continue; }
         remaining--;
-        this.#lookups.set(attempt.item.request_id!, { tries: tries + 1, due: this.#round + Math.min(2 ** tries, LOOKUP_MAX_DELAY_ROUNDS) });
+        const maxDelay = attempt.shell && attempt.item.receipt?.outcome === "pending"
+          ? SHELL_PENDING_LOOKUP_MAX_DELAY_ROUNDS : LOOKUP_MAX_DELAY_ROUNDS;
+        this.#lookups.set(attempt.item.request_id!, { tries: tries + 1, due: this.#round + Math.min(2 ** tries, maxDelay) });
         let receipt: PromptReceipt | null = null;
         try {
           const result = await daemonFetch(allowed.machine,
