@@ -196,6 +196,7 @@ test("page index chips keep role and repo in the tooltip and rail rows show them
   const repo=roled.children[3];
   assert.ok(repo?.classList.contains("repo-badge"),`${variant}: the repo badge follows the role`);
   assert.equal(repo?.querySelectorAll(".repo-badge-line").length,1,`${variant}: the repo badge is one line`);
+  assert.equal(repo?.hasAttribute("data-tooltip"),false,`${variant}: the repo badge leaves hover to the row, whose tooltip has the full label`);
   assert.equal(repo?.textContent,"widget-app",`${variant}: the repo badge names the repository`);
   assert.ok(repo?.getAttribute("style")?.includes("--machine-accent"),`${variant}: the repo badge carries the machine accent`);
   assert.ok(roled.children[4]?.classList.contains("session-page-index-title"),`${variant}: the title follows the repo badge`);
