@@ -65,7 +65,7 @@ test("a collapsed mailbox row shows a themed, clamped preview on hover and focus
     for (const theme of ["dark", "paper"]) {
       for (const touch of [false, true]) {
         const file = join(temp, `${theme}-${touch}.html`);
-        // The lower row is far from the right edge; the first sits at the pane's right edge via a narrow container.
+        // Both rows fill a 640px pane with free space on its right: the first is collapsed, the second expanded.
         writeFileSync(file, `<!doctype html><html data-theme="${theme}"><meta charset="utf-8"><style>${css}html,body{margin:0;background:var(--surface-canvas)}#pane{width:640px;margin:40px 0 240px 20px}</style>
           <div id="pane">${row("closed", false)}${row("open", true)}</div>`);
         await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 600, deviceScaleFactor: 1, mobile: false });
@@ -268,5 +268,102 @@ test("in a row only slightly wider than the preview, the hover follows the point
     assert.ok(middle.box.left > middle.box.summaryLeft + 1, `not pinned to the row's left edge: ${JSON.stringify(middle)}`);
     assert.ok(middle.box.left <= middle.x && middle.box.right >= middle.x, `overlaps the pointer x: ${JSON.stringify(middle)}`);
     assert.ok(middle.box.left >= middle.box.paneLeft - 1 && middle.box.right <= middle.box.paneRight + 1, `stays inside the pane: ${JSON.stringify(middle)}`);
+  } finally { await page?.close(); rmSync(temp, { recursive: true, force: true }); }
+});
+
+test("in a scrolling pane, a row near the bottom opens the preview above itself and a row with room below opens it below", { skip: !hasHeadlessChrome(), timeout: 60000 }, async () => {
+  const temp = mkdtempSync(join(tmpdir(), "mailbox-hover-bottom-"));
+  let page: Awaited<ReturnType<typeof launch>> | undefined;
+  try {
+    // The preceding tests can set NODE_ENV=development; keep React's runtime mode aligned with the JSX mode Vite chooses.
+    const bundle = await build({
+      root: fileURLToPath(new URL("..", import.meta.url)), resolve: { conditions: ["source"] }, configFile: false, logLevel: "silent",
+      define: { "process.env.NODE_ENV": JSON.stringify(process.env.NODE_ENV ?? "production") },
+      plugins: [react(), {
+        name: "mailbox-hover-bottom-fixture",
+        resolveId(id) { if (id.endsWith("/mailbox-hover-bottom-fixture.tsx")) return "\0mailbox-hover-bottom-fixture.tsx"; },
+        load(id) {
+          if (id !== "\0mailbox-hover-bottom-fixture.tsx") return;
+          return `import React from 'react';
+            import { createRoot } from 'react-dom/client';
+            import { MailboxEventRow } from '/src/MailboxEventRow.tsx';
+            const row = <MailboxEventRow event={${JSON.stringify(event)}} body={${JSON.stringify(body)}} time={<time>12:34</time>} resolveSenderTitle={() => undefined} />;
+            createRoot(document.querySelector('#middle')).render(row);
+            createRoot(document.querySelector('#last')).render(row);`;
+        },
+      }],
+      build: { write: false, minify: false, target: "esnext", lib: { entry: "mailbox-hover-bottom-fixture.tsx", name: "Fixture", formats: ["iife"] } },
+    });
+    const output = Array.isArray(bundle) ? bundle[0] : bundle;
+    assert.ok(output && "output" in output);
+    const code = output.output.find(item => item.type === "chunk")?.code;
+    assert.ok(code);
+    const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
+    const file = join(temp, "bottom.html");
+    // The conversation pane scrolls and ends above other content, as it does above the composer.
+    writeFileSync(file, `<!doctype html><html data-theme="dark"><meta charset="utf-8"><style>${css}html,body{margin:0;background:var(--surface-canvas)}
+      #pane{box-sizing:border-box;width:800px;height:420px;margin:40px 0 0 20px}#pane>.filler{height:500px}</style>
+      <div id="pane" class="history-messages"><div class="filler"></div><article id="middle" class="history-message is-notice"></article>
+      <div class="filler"></div><article id="last" class="history-message is-notice"></article></div><script>${code.replaceAll("</script", "<\\/script")}</script>`);
+    page = await launch(temp);
+    await page.send("Emulation.setDeviceMetricsOverride", { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+    await page.send("Emulation.setEmulatedMedia", { features: [{ name: "hover", value: "hover" }, { name: "pointer", value: "fine" }] });
+    await page.navigate(`file://${file}`);
+    await page.evaluate<void>(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))`);
+    const measure = (row: string) => page!.evaluate<{ shown: boolean; top: number; bottom: number; left: number; summaryTop: number; summaryBottom: number; summaryLeft: number; paneTop: number; paneBottom: number }>(`(() => {
+      const summary = document.querySelector('#${row} summary'), hover = summary.querySelector('.mailbox-event-hover');
+      const s = summary.getBoundingClientRect(), h = hover.getBoundingClientRect(), p = document.querySelector('#pane').getBoundingClientRect();
+      return { shown: getComputedStyle(hover).display !== 'none', top: h.top, bottom: h.bottom, left: h.left, summaryTop: s.top, summaryBottom: s.bottom, summaryLeft: s.left, paneTop: p.top, paneBottom: p.bottom };
+    })()`);
+    // Move the pointer away and scroll so the row's top is `offset` pixels below the pane's top, or as far as the pane scrolls.
+    const scrollTo = async (row: string, offset: number) => {
+      await page!.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 5, y: 5 });
+      await page!.evaluate<void>(`(() => { const pane = document.querySelector('#pane'); pane.scrollTop += document.querySelector('#${row} summary').getBoundingClientRect().top - pane.getBoundingClientRect().top - ${offset}; })()`);
+      return measure(row);
+    };
+    const hoverAt = async (row: string, offset: number) => {
+      const rest = await scrollTo(row, offset);
+      await page!.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: rest.summaryLeft + 200, y: (rest.summaryTop + rest.summaryBottom) / 2 });
+      await new Promise(resolve => setTimeout(resolve, 100));
+      return measure(row);
+    };
+    const assertAbove = (box: Awaited<ReturnType<typeof measure>>, label: string) => {
+      assert.equal(box.shown, true, `${label}: shows the preview`);
+      assert.ok(box.bottom <= box.summaryTop, `${label}: opens above the row: ${JSON.stringify(box)}`);
+      assert.ok(box.top >= box.paneTop && box.bottom <= box.paneBottom, `${label}: stays inside the pane viewport: ${JSON.stringify(box)}`);
+    };
+    const assertBelow = (box: Awaited<ReturnType<typeof measure>>, label: string) => {
+      assert.equal(box.shown, true, `${label}: shows the preview`);
+      assert.ok(box.top >= box.summaryBottom, `${label}: opens below the row: ${JSON.stringify(box)}`);
+      assert.ok(box.top >= box.paneTop && box.bottom <= box.paneBottom, `${label}: stays inside the pane viewport: ${JSON.stringify(box)}`);
+    };
+
+    assertBelow(await hoverAt("middle", 60), "row with room below");
+    const last = await hoverAt("last", 0);
+    assertAbove(last, "last row");
+    // The side is chosen each time the preview opens, so one row follows its position in the pane.
+    assertAbove(await hoverAt("middle", 360), "same row scrolled to the bottom");
+    assertBelow(await hoverAt("middle", 60), "same row scrolled back up");
+
+    // Collapsing an expanded row shows the preview again without a new pointer entry.
+    await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 5, y: 5 });
+    await page.evaluate<void>(`document.querySelector('#last details').open = true`);
+    const expanded = await hoverAt("last", last.summaryTop - last.paneTop);
+    assert.equal(expanded.shown, false, "expanded row has no preview");
+    const click = { x: expanded.summaryLeft + 200, y: (expanded.summaryTop + expanded.summaryBottom) / 2, button: "left", clickCount: 1 };
+    await page.send("Input.dispatchMouseEvent", { type: "mousePressed", ...click, buttons: 1 });
+    await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...click, buttons: 0 });
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assertAbove(await measure("last"), "row collapsed under the pointer");
+
+    // Keyboard focus opens above too, and keeps the row's left placement. This row last opened its preview below.
+    await scrollTo("middle", 360);
+    await page.evaluate<void>(`document.activeElement.blur()`);
+    await page.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 });
+    await page.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Shift", code: "ShiftLeft", windowsVirtualKeyCode: 16 });
+    await page.evaluate<void>(`document.querySelector('#middle summary').focus({ preventScroll: true })`);
+    const focused = await measure("middle");
+    assertAbove(focused, "keyboard focus near the bottom");
+    assert.ok(Math.abs(focused.left - focused.summaryLeft) <= 1, `keyboard focus keeps the left placement: ${JSON.stringify(focused)}`);
   } finally { await page?.close(); rmSync(temp, { recursive: true, force: true }); }
 });
