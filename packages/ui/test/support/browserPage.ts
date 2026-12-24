@@ -74,13 +74,19 @@ export async function launchPage(options: LaunchOptions = {}): Promise<Page> {
       if (port === undefined) await sleep(100);
     }
     if (port === undefined) throw new Error("Chrome did not expose a DevTools port");
+    const listUrl = `http://127.0.0.1:${port}/json/list`;
     let target: { webSocketDebuggerUrl: string } | undefined;
     for (let attempt = 0; attempt < 50 && !target; attempt++) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), options.protocolWaitMs ?? 10_000);
       let list: { type: string; webSocketDebuggerUrl: string }[];
-      try { list = await (await fetch(`http://127.0.0.1:${port}/json/list`, { signal: controller.signal })).json() as typeof list; }
-      catch (error) { if (controller.signal.aborted) throw new Error("DevTools target discovery timed out"); throw error; }
+      try { list = await (await fetch(listUrl, { signal: controller.signal })).json() as typeof list; }
+      catch (error) {
+        if (controller.signal.aborted) throw new Error("DevTools target discovery timed out");
+        // fetch reports only "fetch failed"; the address and the reason are in its cause.
+        const { message, cause } = error as Error;
+        throw new Error(`DevTools target discovery failed at ${listUrl}: ${cause instanceof Error ? cause.message : message}`, { cause: error });
+      }
       finally { clearTimeout(timer); }
       target = list.find(entry => entry.type === "page");
       if (!target) await sleep(100);

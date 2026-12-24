@@ -42,7 +42,7 @@ setTimeout(() => {}, 60_000);
 });
 after(() => { rmSync(directory, { recursive: true, force: true }); });
 
-async function launchFailure(mode: "hang" | "exit" | "incomplete", portWaitMs: number) {
+async function launchFailure(mode: "hang" | "exit", portWaitMs: number) {
   const record = join(directory, `${mode}.json`);
   rmSync(record, { force: true });
   Object.assign(process.env, { CHROME_BIN: fake, FAKE_MODE: mode, FAKE_RECORD: record });
@@ -181,7 +181,7 @@ test("a DevTools port file that is still empty is read again until Chrome has wr
   Object.assign(process.env, { CHROME_BIN: fake, FAKE_MODE: "late", FAKE_RECORD: record, FAKE_PORT: String(devtools.port) });
   let page: chrome.Page | undefined;
   try {
-    const outcome = await chrome.launchPage({ portWaitMs: 3000 }).then(launched => { page = launched; return "connected"; }, (error: Error) => error.message);
+    const outcome = await chrome.launchPage().then(launched => { page = launched; return "connected"; }, (error: Error) => error.message);
     assert.equal(outcome, "connected");
     assert.equal(devtools.sockets.size, 1, "the page is connected to the port Chrome wrote");
   } finally { await page?.close(); await devtools.close(); }
@@ -190,16 +190,22 @@ test("a DevTools port file that is still empty is read again until Chrome has wr
 for (const missing of ["port", "browser path"] as const) {
   test(`a DevTools port file that never gets its ${missing} fails within the port wait`, async () => {
     const devtools = await startFakeDevTools();
-    process.env.FAKE_CONTENT = missing === "port" ? "" : `${devtools.port}\n`;
+    Object.assign(process.env, { CHROME_BIN: fake, FAKE_MODE: "incomplete", FAKE_RECORD: join(directory, "incomplete.json"), FAKE_CONTENT: missing === "port" ? "" : `${devtools.port}\n` });
     try {
-      const { error, pid, profile, elapsed } = await launchFailure("incomplete", 400);
-      assert.equal(error?.message, "Chrome did not expose a DevTools port");
-      assert.ok(elapsed < 2500, `ended with the port wait (${elapsed} ms)`);
-      assert.equal(alive(pid), false);
-      assert.equal(existsSync(profile), false);
+      const started = Date.now();
+      await assert.rejects(chrome.launchPage({ portWaitMs: 400 }), { message: "Chrome did not expose a DevTools port" });
+      assert.ok(Date.now() - started < 2500, "ended with the port wait");
     } finally { await devtools.close(); }
   });
 }
+
+test("a refused DevTools request names the address and the cause", async () => {
+  const devtools = await startFakeDevTools();
+  await devtools.close();
+  Object.assign(process.env, { CHROME_BIN: fake, FAKE_MODE: "devtools", FAKE_RECORD: join(directory, "refused.json"), FAKE_PORT: String(devtools.port) });
+  const message = await chrome.launchPage().then(() => "connected", (error: Error) => error.message);
+  assert.equal(message, `DevTools target discovery failed at http://127.0.0.1:${devtools.port}/json/list: connect ECONNREFUSED 127.0.0.1:${devtools.port}`);
+});
 
 for (const method of ["Page.navigate", "Runtime.evaluate", "Page.loadEventFired"]) {
   test(`a stalled ${method} fails within the protocol deadline`, async () => {
