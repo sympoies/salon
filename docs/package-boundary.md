@@ -193,7 +193,8 @@ Core calls it before the daemon starts a session or changes its account:
 `account` is the nickname the session starts on:
 
 - A create or switch passes the selected account.
-- A stored session passes its bound account. A queued Claude switch replaces it.
+- A stored session passes its bound account. A queued switch replaces it for Claude, and for Codex
+  when the binding failed. Any other queued Codex switch is asked about as well, after the bound account.
 - A relayed resume without an account passes the one the daemon resolves.
 - `null` means the machine's default account. A create without an account, a provider-history
   import and a stored session with no bound account pass it. The extension decides what the default is.
@@ -211,7 +212,8 @@ The result:
   before the first start only, so an exact retry still returns its stored outcome.
 - A relayed resume check also refuses with `409 resume-account-mismatch`, with the extension's reason
   as its message, because its callers accept only the resume codes.
-- A stored session is refused when its machine or its account binding cannot be read.
+- A stored session is refused when its machine, its account binding or its queued switch cannot be read,
+  or when the machine does not list that exact session id.
 - A session under a launch profile that owns the provider login does not ask about the default.
 - A History resume is not checked. It binds no account, and the edge does not know its provider.
 - An edge without the hook sends the same daemon requests as before.

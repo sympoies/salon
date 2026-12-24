@@ -175,12 +175,78 @@ test("resuming a stored session asks the check with the account the resume appli
       await f.post(path, body);
       assert.equal(f.resumes.length, 2, path);
       assert.deepEqual(seen.splice(0), ["gone", "gone", null, "ok", "ok"], path);
-      // A binding that cannot be read is not mistaken for the host default.
-      stored({ agent: "claude", claude_account: { ...claude("ok"), schema_version: "unknown" } });
-      assert.equal((await f.post(path, body)).status, 409, path);
-      assert.deepEqual([f.resumes.length, seen.length], [2, 0], path);
       f.resumes.length = 0;
     }
+  } finally { f.close(); }
+});
+
+test("a resume of a session the listing does not contain never reaches the daemon when a check exists", async () => {
+  const f = await fixture([async () => undefined]);
+  try {
+    // The daemon also accepts a unique id prefix, so an unlisted id can still name a stored session.
+    f.daemonState.sessions = [{ id: "s1-full", agent: "claude", session_incarnation: "launch-s1", claude_account: claude("ok") }];
+    for (const [path, body] of [["s1/resume", {}], ["s1/maintenance/actions", recover]] as const) {
+      const refused = await f.post(path, body);
+      assert.equal(refused.status, 409, path);
+      assert.deepEqual((await refused.json() as { error: unknown }).error, { code: "account-refused", message: "account check unavailable" });
+    }
+    assert.deepEqual(f.resumes, []);
+  } finally { f.close(); }
+});
+
+const codex = (state: "bound" | "failed" | "unbound", selected?: string, next?: Record<string, unknown>) => ({
+  schema_version: "agent-session.codex-account.v1", supported: true, state, revision: selected ? 1 : 0,
+  ...(selected ? { selected_account: selected } : {}),
+  ...(state === "bound" ? { applied_runtime_id: "launch-s1" } : {}),
+  ...(state === "failed" ? { failure_reason: selected ? "apply_failed" : "binding_invalid" } : {}),
+  ...(next ? { next } : {}) });
+
+test("a stored Codex session asks about every account its resume runs on", async () => {
+  const queued = (account: string) => ({ account, revision: 2, state: "queued" });
+  const dead = { account: "gone", revision: 2, state: "failed", failure_reason: "apply_failed" };
+  let seen: Array<string | null> = [];
+  const f = await fixture([request => {
+    seen.push(request.account);
+    return request.account === "gone" ? "account is not registered" : undefined;
+  }]);
+  try {
+    for (const [name, account, asked, status] of [
+      ["a failed binding is replaced by the queued account", codex("failed", "ok", queued("gone")), ["gone"], 409],
+      ["a failed binding does not block the queued account", codex("failed", "gone", queued("ok")), ["ok"], 200],
+      ["a failed binding with nothing queued is retried", codex("failed", "gone"), ["gone"], 409],
+      ["a bound session starts on its account and then switches", codex("bound", "ok", queued("gone")), ["ok", "gone"], 409],
+      ["a bound session is refused before its queued account", codex("bound", "gone", queued("ok")), ["gone"], 409],
+      ["an unbound session starts on the host default and then switches", codex("unbound", undefined, queued("ok")), [null, "ok"], 200],
+      ["a failed switch is never applied", codex("bound", "ok", dead), ["ok"], 200],
+    ] as const) {
+      seen = [];
+      f.resumes.length = 0;
+      f.daemonState.sessions = [{ id: "s1", agent: "codex", session_incarnation: "launch-s1", codex_account: account }];
+      assert.equal((await f.post("s1/resume", {})).status, status, name);
+      assert.deepEqual(seen, asked, name);
+      assert.equal(f.resumes.length, status === 200 ? 1 : 0, name);
+    }
+  } finally { f.close(); }
+});
+
+test("a stored account the daemon reports as unreadable is refused without asking about the host default", async () => {
+  const seen: unknown[] = [];
+  const f = await fixture([async request => { seen.push(request); return undefined; }]);
+  try {
+    const invalidNext = { revision: 0, state: "failed", failure_reason: "next_invalid" };
+    for (const [name, fields] of [
+      ["Claude binding", { agent: "claude", claude_account: { ...claude(), state: "failed", revision: 0, failure_reason: "binding_invalid" } }],
+      ["Codex binding", { agent: "codex", codex_account: codex("failed") }],
+      ["Claude queued switch", { agent: "claude", claude_account: { ...claude("ok"), state: "failed", failure_reason: "next_invalid", next: invalidNext } }],
+      ["Codex queued switch", { agent: "codex", codex_account: codex("bound", "ok", invalidNext) }],
+      ["unknown schema", { agent: "claude", claude_account: { ...claude("ok"), schema_version: "unknown" } }],
+    ] as const) {
+      f.daemonState.sessions = [{ id: "s1", session_incarnation: "launch-s1", ...fields }];
+      const refused = await f.post("s1/resume", {});
+      assert.equal(refused.status, 409, name);
+      assert.equal((await refused.json() as { error: { message: string } }).error.message, "account check unavailable", name);
+    }
+    assert.deepEqual([seen, f.resumes], [[], []]);
   } finally { f.close(); }
 });
 

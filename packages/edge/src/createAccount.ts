@@ -44,22 +44,32 @@ export async function refusedAccount(check: SessionAccountCheck | undefined, mac
   return check({ machine: machine.name, provider, account: null });
 }
 
-/** The extension refusal for the account a stored session resumes on. A session the machine does not list is left to the daemon. */
+/** The extension refusal for the accounts a stored session resumes on; `undefined` when each is allowed. */
 export async function refusedStoredAccount(check: SessionAccountCheck, machine: MachineConfig, sessionId: string): Promise<string | undefined> {
+  const unavailable = "account check unavailable";
   const snapshot = await aggregateSessions([machine]);
-  if (snapshot.machines[0]?.ok !== true) return "account check unavailable";
+  // The daemon also accepts an abbreviated id, so a session the listing does not contain cannot be checked.
   const session = snapshot.sessions.find(entry => entry.id === sessionId);
-  const provider = session?.agent;
-  if (!session || !isAccountProvider(provider)) return undefined;
+  if (snapshot.machines[0]?.ok !== true || !session) return unavailable;
+  const provider = session.agent;
+  if (!isAccountProvider(provider)) return undefined;
   // The listed projection is already normalized: absent means no binding, `null` means one that could not be read.
   const status = session[`${provider}_account`] as AccountStatusByProvider[typeof provider] | null | undefined;
-  if (status === null) return "account check unavailable";
-  // A resume applies a queued Claude switch in place of the bound account; Codex resumes on the bound one first.
-  const account = provider === "claude"
-    ? status?.next?.account ?? status?.selected_account
-    : status?.selected_account ?? status?.next?.account;
-  if (account === undefined && session.agent_profile !== undefined) return undefined;
-  return check({ machine: machine.name, provider, account: account ?? null });
+  const next = status?.next;
+  if (status === null || status?.failure_reason === "binding_invalid" || (next && !next.account)) return unavailable;
+  // A queued Claude switch replaces the bound account at resume. Codex does that only for a failed binding;
+  // otherwise it starts on the bound account and then switches. It never applies a failed switch.
+  const queued = provider === "codex" && next?.state === "failed" ? undefined : next?.account;
+  const accounts: Array<string | null> = queued === undefined ? [] : [queued];
+  if (queued === undefined || (provider === "codex" && status?.state !== "failed")) {
+    const bound = status?.selected_account;
+    if (bound !== undefined || session.agent_profile === undefined) accounts.unshift(bound ?? null);
+  }
+  for (const account of accounts) {
+    const refusal = await check({ machine: machine.name, provider, account });
+    if (refusal !== undefined) return refusal;
+  }
+  return undefined;
 }
 
 export function accountRefusal(reason: string) {
