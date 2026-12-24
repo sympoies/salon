@@ -102,6 +102,14 @@ test("output separated from its command joins it only when one command is waitin
     [["ls -la", undefined], ["echo a\necho b", undefined], [undefined, "boom\n"]], "an ambiguous output stands alone");
 });
 
+test("a later output does not join an older command once another output joined the newer one", async () => {
+  const container = await mount([shellCase("input"), { id: "turn", role: "assistant", text: "Still working" },
+    shellCase("input-multiline"), shellCase("output-stderr-only"), shellCase("output-stdout-only-with-empty-stderr")]);
+  assert.deepEqual(blocks(container).map(block => [text(block, ".shell-command-input"),
+    text(block, ".shell-command-stdout") ?? text(block, ".shell-command-stderr")]),
+  [["ls -la", undefined], ["echo a\necho b", "boom\n"], [undefined, "done\n"]], "the later output stands alone");
+});
+
 test("a reply that merely contains shell tags stays an ordinary message", async () => {
   const lookalike = fixture.shell_commands.find((entry: { name: string }) => entry.name === "malformed-input-leading-prose");
   assert.equal(lookalike.outcome, "plain_row");
