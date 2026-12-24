@@ -187,6 +187,19 @@ test("the hover preview opens under the pointer, flips and clamps inside the pan
     assert.ok(Math.abs(flipped.box.right - flipped.x) <= 1, `right edge at the pointer: ${JSON.stringify(flipped)}`);
     assert.ok(flipped.box.left >= flipped.box.paneLeft - 1, "flipped preview stays inside the pane");
 
+    // An expanded row hides its preview; collapsing it without moving the pointer flips the preview the same way.
+    await page.evaluate<void>(`document.querySelector('#wide details').open = true`);
+    const expanded = await hoverAt("wide", m => m.summaryRight - 30);
+    assert.equal(expanded.box.shown, false, "expanded row has no preview");
+    const click = { x: expanded.x, y: expanded.box.y, button: "left", clickCount: 1 };
+    await page.send("Input.dispatchMouseEvent", { type: "mousePressed", ...click, buttons: 1 });
+    await page.send("Input.dispatchMouseEvent", { type: "mouseReleased", ...click, buttons: 0 });
+    await new Promise(resolve => setTimeout(resolve, 100));
+    const collapsed = await measure("wide");
+    assert.equal(collapsed.shown, true, "collapsing under the pointer shows the preview");
+    assert.ok(collapsed.left >= collapsed.summaryLeft - 1 && collapsed.right <= collapsed.summaryRight + 1, `collapsed under the pointer: stays inside the row: ${JSON.stringify(collapsed)}`);
+    assert.ok(Math.abs(collapsed.right - expanded.x) <= 1, `collapsed under the pointer: right edge at the pointer: ${JSON.stringify(collapsed)}`);
+
     // With no room either way it clamps to the pane instead of overflowing.
     const clamped = await hoverAt("narrow", m => m.summaryLeft + (m.summaryRight - m.summaryLeft) / 2);
     assert.equal(clamped.box.shown, true);
