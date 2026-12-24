@@ -754,7 +754,8 @@ session's owner, never for the reader.
 Limits on what the reader can ask for:
 
 - `q` must equal the provider session ID of a granted session. Any other search gets a
-  400, because a search looks inside every conversation on the machine.
+  400 with `error.code` set to `history-search-not-granted`, because a search looks
+  inside every conversation on the machine. Clients should check the code, not the message.
 - `limit` can only lower the number of messages. `cursor` and `direction=older` get a 400.
 - The edge reads back at most three daemon pages (300 rows). If all of them are tool
   rows, the reader gets no messages.

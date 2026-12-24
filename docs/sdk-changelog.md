@@ -6,6 +6,13 @@ Changes in each Salon core SDK release, newest first.
 - To build or consume the packages, see [package consumption](package-consumption.md).
 - Entries are historical records. They describe each release as shipped.
 
+## Unreleased
+
+- When a reader with a `--history` grant searches for anything other than a granted
+  provider session ID, the 400 from `GET /api/history/sessions` now has the
+  `error.code` `history-search-not-granted`. The status and message do not change
+  (issue #1319). See [history access](package-boundary.md#history-access).
+
 ## SDK 0.1.174
 
 A conversation can check an uncertain reply and resend a refused one, sessions

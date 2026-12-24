@@ -2033,7 +2033,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           const textGrants = config.multiUser ? historyTextGrants(_principal, machine.name) : [];
           const textReader = textGrants.length > 0 && !principalHasGlobalRead(_principal) && !viewerAccessFor(_principal);
           if (textReader && q !== null && !textGrants.some(grant => grant.providerSessionId === q)) {
-            sendJson(res, 400, { ok: false, error: { message: "history search is limited to a granted provider session" } });
+            sendJson(res, 400, { ok: false, error: { code: "history-search-not-granted", message: "history search is limited to a granted provider session" } });
             return;
           }
           const suffix = qs.size > 0 ? `?${qs.toString()}` : "";
