@@ -13,13 +13,8 @@ export function shortWindowLabel(window: UsageWindow): string {
 // Full window name for the glyph's tooltip, since the compact widget shows an
 // icon (clock = 5h, calendar = weekly) rather than text.
 export function windowTitle(window: UsageWindow): string {
-  if (window.key === "weekly") {
-    return "Weekly window";
-  }
-  if (window.key === "5h") {
-    return "5h window";
-  }
-  return `${window.label} window`;
+  const name = window.key === "weekly" ? "Weekly" : window.key === "5h" ? "5h" : window.label;
+  return `${window.group_label ? `${window.group_label} ` : ""}${name} window`;
 }
 
 const COMPACT_USAGE_WINDOW_LIMIT = 2;
@@ -59,12 +54,39 @@ export function orderedUsageWindows(windows: readonly UsageWindow[]): readonly U
   return [...windows].sort((a, b) => rank(a) - rank(b));
 }
 
+export interface UsageWindowGroup {
+  readonly key: string;
+  // Null when the windows need no heading: they have no group, or the entry
+  // reports only one.
+  readonly label: string | null;
+  readonly windows: readonly UsageWindow[];
+}
+
+// The windows of one entry by quota group, in reader order. `reported` is the
+// entry before display filtering, so a group keeps its heading after the
+// windows of the other group expire.
+export function usageWindowGroups(
+  windows: readonly UsageWindow[],
+  reported: readonly UsageWindow[],
+): readonly UsageWindowGroup[] {
+  const headed = new Set(reported.map((window) => window.group)).size > 1;
+  return [...new Set(windows.map((window) => window.group))].map((group) => {
+    const members = windows.filter((window) => window.group === group);
+    return { key: group ?? "", label: headed ? members[0]?.group_label ?? null : null, windows: members };
+  });
+}
+
 // Header visuals and accessibility text must share this bounded selector: the
 // fixed window order first, then the bounded subset. The reader can add future
 // windows, but the one-second header render stays concise and cannot serialize
-// more state than the user sees.
+// more state than the user sees. An entry with quota groups shows its first
+// group only. A key that repeats there belongs to different groups, which
+// cannot be told apart, so only one window is shown.
 export function compactUsageWindows(provider: Pick<ProviderUsage, "windows">): readonly UsageWindow[] {
-  return orderedUsageWindows(provider.windows).slice(0, COMPACT_USAGE_WINDOW_LIMIT);
+  const group = provider.windows.find((window) => window.group !== undefined)?.group;
+  const windows = orderedUsageWindows(provider.windows.filter((window) => window.group === group));
+  const repeated = group !== undefined && new Set(windows.map((window) => window.key)).size < windows.length;
+  return windows.slice(0, repeated ? 1 : COMPACT_USAGE_WINDOW_LIMIT);
 }
 
 // The windows the top bar strip shows for one account. With the 5h window
@@ -435,6 +457,8 @@ export function providerUsageAccessibleSummary(provider: ProviderUsage, now: num
     : account
       ? `${providerName} account ${compactAccessibleFragment(account, COMPACT_ACCOUNT_LIMIT) || "Account"}`
       : providerName;
+  const windows = presentation.kind === "windows" ? compactUsageWindows(provider) : [];
+  const group = compactAccessibleFragment(windows[0]?.group_label ?? "", COMPACT_WINDOW_LABEL_LIMIT);
   const parts: string[] = [];
 
   if (presentation.retainedStatus) {
@@ -444,7 +468,7 @@ export function providerUsageAccessibleSummary(provider: ProviderUsage, now: num
     }
   }
   if (presentation.kind === "windows") {
-    parts.push(...compactUsageWindows(provider).map((window) => {
+    parts.push(...windows.map((window) => {
       const remaining = remainingUsagePercent(window.used_percent);
       const value = remaining === null ? "unknown" : `${remaining}% left`;
       const label = compactAccessibleFragment(window.label, COMPACT_WINDOW_LABEL_LIMIT) || "Window";
@@ -464,7 +488,7 @@ export function providerUsageAccessibleSummary(provider: ProviderUsage, now: num
     parts.push(`${presentation.freshness[0]?.toUpperCase() ?? ""}${presentation.freshness.slice(1)}`);
   }
   return compactAccessibleFragment(
-    `${identity}: ${parts.map(sentence).join(" ")}`,
+    `${identity}${group ? `, ${group} quota` : ""}: ${parts.map(sentence).join(" ")}`,
     COMPACT_PROVIDER_SUMMARY_LIMIT,
   );
 }
@@ -505,6 +529,7 @@ const PROVIDER_ORDER = new Map<string, number>([
 // The weekly window's reset timestamp in epoch seconds — the same value the
 // Weekly bar renders as "resets in …". Null when the provider reports no
 // weekly window or no known reset time; the 5h window never affects the order.
+// With quota groups, this is the first group that reports a weekly window.
 function weeklyResetAt(provider: ProviderUsage): number | null {
   const weekly = provider.windows.find((window) => window.key === "weekly");
   const resetsAt = weekly?.resets_at;

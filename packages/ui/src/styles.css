@@ -4723,6 +4723,15 @@ button.session-activity-trigger:hover,
   display: grid;
   gap: var(--space-md);
 }
+.account-usage-group {
+  display: grid;
+  gap: var(--space-sm);
+}
+.account-usage-group-label {
+  color: var(--fg-2);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-bold);
+}
 .account-usage-window {
   font-size: var(--text-xs);
 }
@@ -6800,6 +6809,21 @@ button.session-activity-trigger:hover,
   display: flex;
   flex-direction: column;
   gap: var(--space-md);
+}
+.usage-window-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+.usage-window-group + * {
+  padding-top: var(--space-md);
+  border-top: 1px solid var(--border-subtle);
+}
+.usage-window-group-label {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-bold);
+  color: var(--muted);
 }
 .usage-window {
   display: flex;

@@ -50,6 +50,8 @@ Open **Settings → Display → Top bar usage**.
   An account that reports only a 5-hour window still shows it.
   The Usage page and the focused session header do not change.
 - When the top bar is too narrow for both windows, each account keeps only its weekly window.
+- Some Antigravity accounts report separate limits for two model groups, Gemini and Claude and GPT.
+  The Usage page shows both. The strip shows the first group and names it in its tooltip.
 - The Usage page uses the same order for its harness filter and cards.
   Unchecked harnesses still appear there, after the checked ones.
 
