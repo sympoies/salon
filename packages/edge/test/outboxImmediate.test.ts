@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import type { MachineConfig, PrincipalConfig } from "../src/config.ts";
-import { OutboxStore } from "../src/outboxStore.ts";
+import { type OutboxError, OutboxStore } from "../src/outboxStore.ts";
 import { outboxCredentialGeneration, SharedOutboxDispatcher, type OutboxDispatchOptions } from "../src/sharedOutbox.ts";
 import { listenOnLoopback } from "./support.ts";
 
@@ -484,6 +484,46 @@ for (const [reason, options, prepare] of [
     assert.deepEqual(f.daemon.paths, []);
   });
 }
+
+// The input row is in the transcript before the command runs, so seeing it proves nothing.
+for (const released of [false, true]) {
+  for (const [outcome, code] of [["command_dispatched", null], ["refused", "agy-shell-wait-timeout"]] as const) {
+    test(`an unconfirmed agy shell reply ${released ? "released from the queue " : ""}cannot be confirmed as delivered and still settles as ${outcome}`, async t => {
+      const f = await fixture(t, "agy");
+      f.daemon.capabilities.push(SHELL);
+      f.daemon.shell = "lost";
+      f.admit("first", "! echo hello");
+      await round(f);
+      if (released) {
+        const [blocker] = f.store.queueBlockers(target);
+        f.store.releaseBlocker(target, blocker!.id, blocker!.item.revision, false);
+      }
+      const before = f.store.snapshot(target);
+      const [entry] = f.store.queueRetirements(target, true);
+      let refusal: unknown;
+      try { f.store.confirmDelivered(target, entry!.id, entry!.revision, true); } catch (error) { refusal = error; }
+      assert.deepEqual(f.store.snapshot(target), before, "a rejected confirmation changes nothing");
+      assert.equal(f.item("first").state, "unknown");
+      assert.deepEqual([(refusal as OutboxError).code, (refusal as OutboxError).status], ["outbox-shell-unconfirmable", 409]);
+      assert.equal(f.store.queueBlockers(target).length, released ? 0 : 1);
+      f.daemon.lookup = { outcome, code };
+      for (let n = 0; n < 40 && f.item("first").state !== outcome; n++) await round(f);
+      assert.deepEqual([f.item("first").state, f.item("first").error_code], [outcome, code]);
+      assert.equal(f.daemon.posts.length, 1);
+    });
+  }
+}
+
+test("an unconfirmed ordinary agy reply can still be confirmed as delivered", async t => {
+  const f = await fixture(t, "agy");
+  f.daemon.refusal = "structured-prompt-outcome-unknown";
+  f.admit("first", "Only line");
+  await round(f);
+  assert.equal(f.item("first").state, "unknown");
+  const [entry] = f.store.queueRetirements(target, true);
+  f.store.confirmDelivered(target, entry!.id, entry!.revision, true);
+  assert.equal(f.item("first").state, "submitted");
+});
 
 test("an offered idle boundary is not used", async t => {
   const f = await fixture(t);

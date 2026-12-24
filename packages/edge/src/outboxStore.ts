@@ -849,6 +849,11 @@ export class OutboxStore {
     this.#transaction(() => {
       const attempt = this.#releaseAttempt(target, blockerId, revision, ownsSession);
       const current = this.get(attempt.target, attempt.intentId)!;
+      const stored = this.#db.prepare("SELECT idle_without_boundary FROM outbox_attempts WHERE request_id=?")
+        .get(attempt.requestId) as { idle_without_boundary: number };
+      // The transcript shows a shell command before it runs, so only its receipt proves anything.
+      // Throwing also rolls back the release above.
+      if (shellAttempt(stored.idle_without_boundary === 1, current.text)) throw new OutboxError("outbox-shell-unconfirmable", 409);
       const receipt: PromptReceipt = { request_id: attempt.requestId, session_id: attempt.target.sessionId,
         session_incarnation: attempt.target.incarnation, outcome: "submitted", code: null };
       this.#db.prepare("UPDATE outbox_attempts SET receipt=? WHERE request_id=?").run(JSON.stringify(receipt), attempt.requestId);
