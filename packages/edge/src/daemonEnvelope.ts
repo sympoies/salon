@@ -205,13 +205,22 @@ const quotedUpload = (quote: string, char: string) => {
 const QUOTED_UPLOAD = new RegExp(`${quotedUpload("'", "(?:[^'/\\0]|'\\\\'')")}|${quotedUpload('"', '[^"/\\0]')}`, "gu");
 const UPLOAD_DIRECTORY = /\/sessions\/[^/\n]+\/attachments\//;
 
+// The longest host path (Linux PATH_MAX).
+const MAX_PATH = 4096;
+
 /**
  * `text` without upload paths. Nothing shows where a path without closing quotes ends, such as the one
- * in Claude's `[Image: source: …]`, so its line is cut at the first slash.
+ * in Claude's `[Image: source: …]`, so its line is cut at the first slash. The daemon (agent-session
+ * 1.47) shortens a longer text to 65,536 characters that end in "…". This can cut a path before its
+ * `/attachments/`, so the last line is then cut at the first slash that such a path can start at.
  */
 function withoutUploadPaths(text: string): string {
-  return text.replace(QUOTED_UPLOAD, "").split("\n").map(line => UPLOAD_DIRECTORY.test(line)
-    ? line.slice(0, line.indexOf("/")).replace(/\[Image: source: $/, "") : line).join("\n");
+  const shortened = text.length === 64 * 1024 && text.endsWith("…");
+  return text.replace(QUOTED_UPLOAD, "").split("\n").map((line, index, lines) => {
+    const slash = UPLOAD_DIRECTORY.test(line) ? line.indexOf("/")
+      : shortened && index === lines.length - 1 ? line.indexOf("/", line.length - MAX_PATH) : -1;
+    return slash < 0 ? line : line.slice(0, slash).replace(/\[Image: source: $/, "");
+  }).join("\n");
 }
 
 // Providers add context to a user message below a tag or a fixed heading, in its own block or joined to

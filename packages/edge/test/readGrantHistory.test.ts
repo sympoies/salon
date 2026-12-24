@@ -334,6 +334,46 @@ test("an upload path never reaches the reader, whatever stands around it", async
   assert.doesNotMatch(JSON.stringify(read) + stream.received(), /HIDDEN/);
 });
 
+// The daemon keeps 65,535 characters of a longer text and adds "…" (agent-session 1.47).
+const cutAfter = (end: string, start = "") => `${start}${"x".repeat(64 * 1024 - 2 - start.length - end.length)}\n${end}…`;
+const CUT_DIRECTORY = "/HIDDEN state/sessions/HIDDEN-id/attachments/";
+const CUT_PATHS = ["/", "/HIDDEN", "/HIDDEN state", "/HIDDEN state/sess", "/HIDDEN state/sessions/", "/HIDDEN state/sessions/HIDDEN-id",
+  "/HIDDEN state/sessions/HIDDEN-id/attach", CUT_DIRECTORY.slice(0, -1), CUT_DIRECTORY, `${CUT_DIRECTORY}HIDDEN na`];
+
+test("an upload path cut by the daemon's text limit does not show its directory", async t => {
+  const f = await fixture(t);
+  f.allow();
+  await f.list();
+  const cases: [id: string, sent: string, shown: string][] = [
+    ...CUT_PATHS.map((path, n): [string, string, string] => [`quoted-${n}`, cutAfter(`Read '${path}`), "Read '"]),
+    ["bare", cutAfter("Read /HIDDEN state/sess"), "Read"],
+    ["image-source", cutAfter("Look [Image: source: /HIDDEN state/sess"), "Look"],
+    // A cut text keeps what cannot belong to the cut path.
+    ["no-path", cutAfter("No path here"), "No path here…"],
+    ["far-from-cut", cutAfter(`src/a.ts ${"y".repeat(4096)}`), `src/a.ts ${"y".repeat(4096)}…`],
+    // These were not cut.
+    ["short", "Compare '/workspace/a…", "Compare '/workspace/a…"],
+    ["at-limit", cutAfter("Compare '/workspace/a").replace("…", "b"), "Compare '/workspace/ab"],
+  ];
+  f.conversations.set("history-granted", cases.map(([id, sent]) => ({ id, role: "user", text: sent })));
+  assert.deepEqual((await f.messages()).messages.map(row => [row.id, (row.text as string).split("\n").at(-1)]),
+    cases.map(([id, , shown]) => [id, shown]));
+});
+
+test("the event stream does not show the directory of a cut upload path", async t => {
+  const f = await fixture(t);
+  f.allow();
+  await f.list();
+  // A snapshot holds at most 60 KiB, so a text at the limit fits only after its complete uploads are removed.
+  const uploads = `'${CUT_DIRECTORY}${"n".repeat(200)}.pdf' `.repeat(250);
+  f.conversations.set("history-granted", [...CUT_PATHS.map((path, n) => ({ id: `cut-${n}`, role: "user", text: cutAfter(`Read '${path}`, uploads) })),
+    text("last", "assistant", "Last reply")]);
+  const stream = await f.follow();
+  await until(() => stream.received().includes("Last reply"), "the snapshot arrives");
+  assert.deepEqual([...stream.received().matchAll(/x\\n(Read [^"]*)"/g)].map(match => match[1]), CUT_PATHS.map(() => "Read '"));
+  assert.doesNotMatch(stream.received(), /HIDDEN/);
+});
+
 test("the text limit is fixed, applies after filtering and cannot be paged past", async t => {
   const f = await fixture(t);
   f.allow();
