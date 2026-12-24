@@ -19,7 +19,8 @@ async function fixture(allowedMachines?: string[], machineNames = { source: "sum
   const destinationName = machineNames.destination;
   const dir = mkdtempSync(join(tmpdir(), "relay-test-"));
   const db = join(dir, "access.sqlite");
-  const state = { writes: 0, loseResponse: false, badReceipt: false, destinationMode: "advisory", destinationAvailable: true as boolean | undefined, destinationSupported: true, destinationStatus: "running" as unknown, destinationStartup: undefined as unknown, destinationContinuity: undefined as unknown, sourceExtra: [] as unknown[], destinationError: "", destinationErrorStatus: 409, destinationErrorDetails: undefined as unknown, destinationIncarnation: "dest-inc", sourceIncarnation: "src-inc", sourceResume: { provider: "codex", session_id: "source-provider" }, destinationResume: { provider: "codex", session_id: "destination-provider" }, seen: {} as Record<string, unknown> };
+  const state = { writes: 0, loseResponse: false, badReceipt: false, destinationMode: "advisory", destinationAvailable: true as boolean | undefined, destinationSupported: true, destinationStatus: "running" as unknown, destinationStartup: undefined as unknown, destinationContinuity: undefined as unknown, sourceExtra: [] as unknown[], destinationError: "", destinationErrorStatus: 409, destinationErrorDetails: undefined as unknown, destinationIncarnation: "dest-inc", sourceIncarnation: "src-inc", sourceResume: { provider: "codex", session_id: "source-provider" }, destinationResume: { provider: "codex", session_id: "destination-provider" }, seen: {} as Record<string, unknown>,
+    destinationDown: false, wakeQueries: [] as Record<string, unknown>[], wakeReply: null as ((query: Record<string, unknown>) => { status: number; body: unknown } | "drop") | null };
   const source = createServer((req, res) => {
     assert.equal(req.headers.authorization, "Bearer source-operator");
     res.setHeader("content-type", "application/json");
@@ -32,6 +33,7 @@ async function fixture(allowedMachines?: string[], machineNames = { source: "sum
   const dest = createServer(async (req, res) => {
     assert.equal(req.headers.authorization, "Bearer dest-operator");
     res.setHeader("content-type", "application/json");
+    if (state.destinationDown) { req.socket.destroy(); return; }
     if (req.url === "/sessions") {
       res.end(JSON.stringify({ ok: true, data: { coordination: { remote_messaging_supported: state.destinationSupported }, sessions: [
         { id: "destination", provider_resume: state.destinationResume, provider_continuity: state.destinationContinuity, session_incarnation: state.destinationIncarnation, status: state.destinationStatus, startup: state.destinationStartup, coordination_mode: state.destinationMode, coordination_available: state.destinationAvailable },
@@ -39,10 +41,20 @@ async function fixture(allowedMachines?: string[], machineNames = { source: "sum
       ] } }));
       return;
     }
-    assert.equal(req.url, "/coordination/messages/receive/v1");
     assert.equal(req.headers["x-agent-session-relay-token"], "dest-ingress");
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    if (state.wakeReply) {
+      assert.equal(req.url, "/coordination/messages/wake-status/v1");
+      const query = JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>;
+      state.wakeQueries.push(query);
+      const reply = state.wakeReply(query);
+      if (reply === "drop") { req.socket.destroy(); return; }
+      res.writeHead(reply.status);
+      res.end(reply.body === null ? "" : JSON.stringify(reply.body));
+      return;
+    }
+    assert.equal(req.url, "/coordination/messages/receive/v1");
     state.seen = JSON.parse(Buffer.concat(chunks).toString());
     if (state.destinationError) {
       res.writeHead(state.destinationErrorStatus);
@@ -1157,5 +1169,96 @@ test("configured user@host identities support discovery and envelopes with exact
     assert.equal((await send(f.base, { ...f.envelope, from: { ...f.envelope.from, machine: "other@summit" } })).status, 403);
     assert.equal((await send(f.base, { ...f.envelope, to: { ...f.envelope.to, machine: "other@cedar" } })).status, 403);
     assert.equal(f.state.writes, 1);
+  } finally { await f.cleanup(); }
+});
+
+async function wakeStatus(base: string, query: unknown, token = "source-relay") {
+  const response = await fetch(`${base}/api/coordination/wake-status/v1`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(query) });
+  return { status: response.status, body: await response.json() as Record<string, unknown> };
+}
+const UNAVAILABLE = { state: "unavailable", reason: "wake-status-unavailable", detail: null };
+
+test("wake status forwards only the exact query and returns only allowlisted codes", async () => {
+  const f = await fixture();
+  try {
+    const query = { message_id: f.envelope.message_id, from: f.envelope.from, to: f.envelope.to };
+    const cases: [wake: unknown, expected: unknown][] = [
+      ...[
+        { state: "prompt_submitted", reason: "prompt-accepted", detail: null },
+        { state: "attempt_unknown", reason: "mailbox-drained", detail: null },
+        { state: "queued", reason: "provider-not-ready", detail: "prompt-submission-refused:serve-task-failed" },
+        { state: "queued", reason: "recipient-coordination-not-quiescent", detail: "active-claim" },
+      ].map(wake => [{ ...wake, body: "private-response-sentinel" }, wake] as [unknown, unknown]),
+      [{ state: "queued", reason: "recipient-working", detail: "private-response-sentinel" }, { state: "queued", reason: "recipient-working", detail: null }],
+      // A code valid only for another reason or state is not a known pair.
+      [{ state: "queued", reason: "recipient-working", detail: "active-claim" }, { state: "queued", reason: "recipient-working", detail: null }],
+      [{ state: "queued", reason: "prompt-accepted", detail: null }, UNAVAILABLE],
+      [{ state: "private-response-sentinel", reason: "prompt-accepted", detail: null }, UNAVAILABLE],
+      [{ state: "constructor", reason: "name", detail: null }, UNAVAILABLE],
+      [null, UNAVAILABLE],
+    ];
+    for (const [wake, expected] of cases) {
+      f.state.wakeReply = seen => ({ status: 200, body: { ...seen, wake, envelope: { body: "private-response-sentinel" } } });
+      assert.deepEqual(await wakeStatus(f.base, query), { status: 200, body: { ...query, wake: expected } });
+      assert.deepEqual(f.state.wakeQueries.pop(), query);
+    }
+    // A reply about another message or address is never attributed to this one.
+    for (const other of [{ message_id: "00000000-0000-4000-8000-000000000000" }, { from: query.to }, { to: query.from }]) {
+      f.state.wakeReply = seen => ({ status: 200, body: { ...seen, ...other, wake: { state: "prompt_submitted", reason: "prompt-accepted", detail: null } } });
+      assert.deepEqual(await wakeStatus(f.base, query), { status: 200, body: { ...query, wake: UNAVAILABLE } });
+    }
+    assert.equal((await wakeStatus(f.base, { ...query, body: "extra" })).status, 400);
+    assert.equal(f.state.writes, 0);
+  } finally { await f.cleanup(); }
+});
+
+test("wake status refuses a sender or recipient exactly as a send does and asks no daemon", async () => {
+  const f = await fixture();
+  try {
+    const { from, to } = f.envelope;
+    const foreign = { machine: "cedar", session_id: "other-user", session_incarnation: "other-inc" };
+    const cases: [name: string, change: Partial<Pick<typeof f.envelope, "from" | "to">>, status: number, token?: string][] = [
+      ["unknown relay", {}, 401, "browser-tess"],
+      ["sender on another machine", { from: { ...from, machine: "cedar" } }, 403],
+      ["sender without an owner", { from: { ...from, session_id: "unowned", session_incarnation: "unknown-inc" } }, 403],
+      ["sender owned by another principal", { from: foreign, to: from }, 403, "dest-relay"],
+      ["recipient owned by another principal", { to: foreign }, 403],
+      ["recipient on an unknown machine", { to: { ...to, machine: "unknown" } }, 403],
+      ["replaced recipient", { to: { ...to, session_incarnation: "old-inc" } }, 409],
+    ];
+    for (const [name, change, status, token] of cases) {
+      const sent = await send(f.base, { ...f.envelope, ...change }, token);
+      f.state.wakeReply = seen => ({ status: 200, body: { ...seen, wake: { state: "prompt_submitted", reason: "prompt-accepted", detail: null } } });
+      assert.deepEqual(await wakeStatus(f.base, { message_id: f.envelope.message_id, from, to, ...change }, token), sent, name);
+      f.state.wakeReply = null;
+      assert.equal(sent.status, status, name);
+    }
+    assert.deepEqual(f.state.wakeQueries, []);
+    assert.equal(f.state.writes, 0);
+  } finally { await f.cleanup(); }
+});
+
+test("wake status reports an older or unreachable daemon as an explicit state", async () => {
+  const f = await fixture();
+  try {
+    const query = { message_id: f.envelope.message_id, from: f.envelope.from, to: f.envelope.to };
+    const wake = async () => {
+      const result = await wakeStatus(f.base, query);
+      assert.equal(result.status, 200);
+      return result.body.wake;
+    };
+    f.state.wakeReply = () => ({ status: 404, body: null });
+    assert.deepEqual(await wake(), { state: "unavailable", reason: "wake-status-unsupported", detail: null });
+    // An unknown message and a daemon failure look the same to the sender.
+    for (const reply of [
+      { status: 401, body: { ok: false, error: { code: "coordination-unauthorized", message: "private-upstream-error-sentinel" } } },
+      { status: 500, body: null },
+      "drop",
+    ] as const) {
+      f.state.wakeReply = () => reply;
+      assert.deepEqual(await wake(), UNAVAILABLE);
+    }
+    f.state.destinationDown = true;
+    assert.deepEqual(await wake(), UNAVAILABLE);
   } finally { await f.cleanup(); }
 });

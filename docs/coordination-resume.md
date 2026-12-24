@@ -216,6 +216,37 @@ A maintainer can repair the binding with the `import-owner` command:
 [move-start]: https://github.com/sympoies/nils-cli/blob/77a6e22bd3a524716f24d81b243f95b0f8bf11f0/crates/agent-session/docs/specs/console-resume-move-v1.md
 [move-transport]: https://github.com/sympoies/nils-cli/blob/77a6e22bd3a524716f24d81b243f95b0f8bf11f0/crates/agent-session/docs/specs/console-resume-move-transport-v1.md
 
+## Wake status
+
+After a message is delivered, its sender can ask whether the recipient was woken.
+The sender's daemon sends `POST /api/coordination/wake-status/v1` with its relay bearer:
+
+```json
+{
+  "message_id": "7f502746-1a36-45b6-83aa-484f370e280a",
+  "from": { "machine": "origin", "session_id": "sender", "session_incarnation": "sender-incarnation" },
+  "to": { "machine": "target", "session_id": "recipient", "session_incarnation": "recipient-incarnation" }
+}
+```
+
+- `from.machine` must be the authenticated relay machine.
+- The edge applies the same sender and recipient checks as a send. A refusal has the same
+  status and error, and the recipient daemon is not asked about the message.
+- The edge forwards the same three fields to the target's
+  `POST /coordination/messages/wake-status/v1`.
+- The response repeats the three fields and adds `wake` with `state`, `reason` and `detail`.
+- Only codes from the [wake status contract][wake-status] are returned. An unknown detail becomes
+  null. Other fields are dropped.
+
+When the wake result is not known, the response is HTTP 200 with state `unavailable`:
+
+- `wake-status-unsupported`: the target daemon does not have the route.
+- `wake-status-unavailable`: the target is unreachable, does not answer within three seconds,
+  refuses the lookup, or returns an unknown state or a different message or address.
+  An unknown message gives this result too.
+
+[wake-status]: https://github.com/sympoies/nils-cli/blob/73adabcd238149d5aedd79491c96aee26eb8a448/crates/agent-session/docs/specs/coordination-federation-v1.md#wake-status
+
 ## Attested Console roots
 
 Configuration:
