@@ -1407,9 +1407,10 @@ export async function executeSessionMaintenanceAction(
     sessionId: id,
     operation: request.operation,
   });
+  const refusedAccount = (envelope?.error as { code?: unknown } | undefined)?.code === "account-refused";
   return {
     ok: false,
-    error: maintenanceError?.message ?? "session maintenance failed",
+    error: maintenanceError?.message ?? (refusedAccount ? resultOf(response).error! : "session maintenance failed"),
     ...(maintenanceError ? { maintenanceError } : {}),
     ...(maintenance ? { maintenance } : {}),
     ...(maintenanceError?.code === "maintenance-outcome-unknown" || response.status >= 500

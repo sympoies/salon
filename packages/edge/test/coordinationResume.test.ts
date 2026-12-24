@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { AccessStore } from "../src/accessStore.ts";
+import type { EdgeExtension } from "../src/extensions.ts";
 import { createEdgeServer } from "../src/server.ts";
 import { listenOnLoopback, makeEdgeConfig } from "./support.ts";
 
@@ -15,7 +16,7 @@ const session = { agent: "claude", resume: providerId, cwd: "/work/project", cla
 const terminal = { session_created: false, safe_to_retry: false };
 const refusal = { schema_version: schema, ok: false, error: { code: "resume-source-live", message: "a managed source conversation still has a live or busy writer", details: terminal } };
 
-async function fixture(providerOwner: string | null = "owner", permissions: string[] = [], accountField = false) {
+async function fixture(providerOwner: string | null = "owner", permissions: string[] = [], accountField = false, extensions: EdgeExtension[] = []) {
   const dir = mkdtempSync(join(tmpdir(), "resume-relay-"));
   const db = join(dir, "access.sqlite");
   const calls: { machine: string; path: string; body: any }[] = [];
@@ -55,7 +56,7 @@ async function fixture(providerOwner: string | null = "owner", permissions: stri
     principals: [{ id: "owner", token: "browser-owner", machines: ["source", "target"], permissions }],
     machines: daemons.map(({ server: _server, ...machine }) => machine),
     coordinationRelays: [{ machine: "source", token: "source-relay", ingress_token: "source-ingress" }],
-  }));
+  }), { extensions });
   const { base } = await listenOnLoopback(edge);
   const post = async (path: string, body: unknown, token = "source-relay") => {
     const result = await fetch(`${base}/api/coordination/${path}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -366,5 +367,41 @@ test("capable daemon must still confirm the selected account on create", async (
     const result = await f.ownerPost({ agent: "claude", account: "work" });
     assert.equal(result.status, 502);
     assert.equal(result.body.error.code, "claude-account-unsupported-daemon");
+  } finally { await f.cleanup(); }
+});
+
+test("a resume whose stored account the check refuses is refused in the check and in the create", async () => {
+  const seen: unknown[] = [];
+  let refuse = true;
+  const f = await fixture("owner", [], false, [{ id: "account-policy", checkSessionAccount: request => {
+    seen.push(request);
+    return refuse ? "account is not registered" : undefined;
+  } }]);
+  try {
+    // No account in the request: the daemon resolves the one the conversation is stored with.
+    const stored = { agent: "claude", resume: providerId };
+    const check = await f.post("resume-preflight/v1", { ...caller, machine: "target", session: stored });
+    assert.equal(check.status, 409);
+    assert.deepEqual(check.body, { schema_version: schema, ok: false,
+      error: { code: "resume-account-mismatch", message: "account is not registered", details: terminal } });
+    const create = await f.post("sessions/v1", { ...caller, machine: "target", session: stored });
+    assert.equal(create.status, 409);
+    assert.deepEqual(create.body.error, { code: "account-refused", message: "account is not registered" });
+    assert.deepEqual(seen, Array(2).fill({ machine: "target", provider: "claude", account: "work" }));
+    assert.ok(f.calls.every(call => call.path === "/resume-preflight/v1"), "nothing was resumed");
+
+    refuse = false;
+    assert.equal((await f.post("resume-preflight/v1", { ...caller, machine: "target", session: stored })).status, 200);
+    assert.equal((await f.post("sessions/v1", { ...caller, machine: "target", session: stored })).status, 201);
+    assert.equal(f.calls.at(-1)?.path, "/sessions/resume/v1");
+    assert.equal(f.calls.at(-1)?.body.claude_account, undefined, "the resolved account is not sent as a caller's choice");
+
+    // A stored account the daemon cannot resolve answers with the daemon's own refusal.
+    Object.assign(f.state, { status: 409, body: refusal });
+    const count = f.calls.length;
+    const unresolved = await f.post("sessions/v1", { ...caller, machine: "target", session: stored });
+    assert.equal(unresolved.status, 409);
+    assert.deepEqual(unresolved.body.error, refusal.error);
+    assert.deepEqual(f.calls.slice(count).map(call => call.path), ["/resume-preflight/v1"]);
   } finally { await f.cleanup(); }
 });

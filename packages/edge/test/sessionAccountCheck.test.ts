@@ -8,6 +8,10 @@ import { closeServers, listenOnLoopback, loginCookie, makeEdgeConfig } from "./s
 async function fixture(checks: Array<EdgeExtension["checkSessionAccount"]>) {
   const creates: Array<Record<string, unknown>> = [];
   const switches: Array<Record<string, unknown>> = [];
+  const resumes: string[] = [];
+  const daemonState: { sessions: Array<Record<string, unknown>>; createError?: { status: number; code: string } } = {
+    sessions: [{ id: "s1", agent: "codex", session_incarnation: "launch-s1" }],
+  };
   const daemon: Server = createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", chunk => chunks.push(chunk as Buffer));
@@ -16,6 +20,11 @@ async function fixture(checks: Array<EdgeExtension["checkSessionAccount"]>) {
       if (req.method === "POST" && req.url === "/sessions") {
         const request = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
         creates.push(request);
+        if (daemonState.createError) {
+          res.writeHead(daemonState.createError.status);
+          res.end(JSON.stringify({ ok: false, error: { code: daemonState.createError.code, message: "broker text /private/path" } }));
+          return;
+        }
         res.writeHead(200);
         res.end(JSON.stringify({ ok: true, data: { session: { id: "s1", agent: "codex", session_incarnation: "launch-s1",
           ...(typeof request.codex_account === "string" ? { codex_account: {
@@ -25,7 +34,13 @@ async function fixture(checks: Array<EdgeExtension["checkSessionAccount"]>) {
       }
       if (req.method === "GET" && req.url === "/sessions") {
         res.writeHead(200);
-        res.end(JSON.stringify({ ok: true, data: { sessions: [{ id: "s1", agent: "codex", session_incarnation: "launch-s1" }] } }));
+        res.end(JSON.stringify({ ok: true, data: { sessions: daemonState.sessions } }));
+        return;
+      }
+      if (req.method === "POST" && /^\/sessions\/[^/]+\/(resume|maintenance\/actions)$/.test(req.url ?? "")) {
+        resumes.push(req.url!);
+        res.writeHead(200);
+        res.end(JSON.stringify({ ok: true, data: {} }));
         return;
       }
       if (req.method === "PUT" && req.url === "/sessions/s1/account") {
@@ -52,7 +67,10 @@ async function fixture(checks: Array<EdgeExtension["checkSessionAccount"]>) {
   const switchAccount = (id: string, account: string) => fetch(`${base}/api/sessions/maple/${id}/account`, {
     method: "PUT", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ account, expected_session_incarnation: "launch-s1" }),
   });
-  return { create, creates, switches, switchAccount, close: () => closeServers(edge, daemon) };
+  const post = (path: string, body: unknown) => fetch(`${base}/api/sessions/maple/${path}`, {
+    method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify(body),
+  });
+  return { create, creates, daemonState, post, resumes, switches, switchAccount, close: () => closeServers(edge, daemon) };
 }
 
 test("a refused account never reaches the daemon and answers 409 with the reason", async () => {
@@ -79,14 +97,90 @@ test("a throwing check fails closed without leaking its text", async () => {
   } finally { f.close(); }
 });
 
-test("an allowed account, no account, or no hook creates as before", async () => {
-  const calls: unknown[] = [];
-  const f = await fixture([async request => { calls.push(request); return undefined; }]);
+test("an allowed account and an allowed host default both create", async () => {
+  const seen: unknown[] = [];
+  const f = await fixture([async request => { seen.push(request); return undefined; }]);
   try {
     assert.equal((await f.create({ agent: "codex", cwd: "/tmp", codex_account: "ok" })).status, 200);
     assert.equal((await f.create({ agent: "codex", cwd: "/tmp" })).status, 200);
-    assert.equal(calls.length, 1);
+    assert.deepEqual(seen, [{ machine: "maple", provider: "codex", account: "ok" }, { machine: "maple", provider: "codex", account: null }]);
     assert.equal(f.creates.length, 2);
+  } finally { f.close(); }
+});
+
+test("a create or history import on a refused host default never reaches the daemon", async () => {
+  const f = await fixture([request => request.account === null ? "the default account is not registered" : undefined]);
+  try {
+    for (const body of [
+      { agent: "claude", cwd: "/tmp" },
+      { agent: "codex", cwd: "/tmp" },
+      { agent: "claude", provider_resume_id: "a18a563c-3913-4f21-a82a-7ca859b94a04" },
+    ]) {
+      const refused = await f.create(body);
+      assert.equal(refused.status, 409, JSON.stringify(body));
+      assert.deepEqual((await refused.json() as { error: unknown }).error,
+        { code: "account-refused", message: "the default account is not registered" });
+    }
+    assert.equal(f.creates.length, 0);
+    // The Claude launch profile owns its login, so the refusal is about the profile, not the host default.
+    const profiled = await f.create({ agent: "claude", cwd: "/tmp", agent_profile: "missing" });
+    assert.equal((await profiled.json() as { error: { code: string } }).error.code, "agent-profile-unavailable");
+  } finally { f.close(); }
+});
+
+test("a Claude account the broker rejects at create is a 422 that names the cause", async () => {
+  const f = await fixture([]);
+  try {
+    f.daemonState.createError = { status: 500, code: "claude-account-broker-rejected" };
+    const refused = await f.create({ agent: "claude", cwd: "/tmp", claude_account: "gone" });
+    assert.equal(refused.status, 422);
+    assert.deepEqual((await refused.json() as { error: unknown }).error,
+      { code: "claude-account-broker-rejected", message: "the Claude account broker rejected the account" });
+    f.daemonState.createError = { status: 500, code: "claude-account-broker-timeout" };
+    assert.equal((await f.create({ agent: "claude", cwd: "/tmp", claude_account: "ok" })).status, 500, "other broker failures stay server errors");
+  } finally { f.close(); }
+});
+
+const claude = (selected?: string, next?: string) => ({ schema_version: "agent-session.claude-account.v1", supported: true,
+  state: selected ? "bound" : "unbound", ...(selected ? { selected_account: selected } : {}), revision: 1,
+  ...(next ? { next: { account: next, revision: 2, state: "queued" } } : {}) });
+const recover = { operation: "resume", action: "retry_resume", expected_session_incarnation: "launch-s1",
+  expected_session_generation: 1, expected_preview_digest: `sha256:${"a".repeat(64)}` };
+
+test("resuming a stored session asks the check with the account the resume applies", async () => {
+  const seen: Array<string | null> = [];
+  const f = await fixture([request => {
+    seen.push(request.account);
+    return request.account === "ok" ? undefined : "account is not registered";
+  }]);
+  try {
+    const stored = (fields: Record<string, unknown>) => {
+      f.daemonState.sessions = [{ id: "s1", session_incarnation: "launch-s1", status: "stopped", ...fields }];
+    };
+    for (const [path, body] of [["s1/resume", {}], ["s1/maintenance/actions", recover]] as const) {
+      stored({ agent: "claude", claude_account: claude("gone") });
+      const refused = await f.post(path, body);
+      assert.equal(refused.status, 409, path);
+      assert.deepEqual((await refused.json() as { error: unknown }).error, { code: "account-refused", message: "account is not registered" });
+      // A queued switch replaces the bound account at resume, in both directions.
+      stored({ agent: "claude", claude_account: claude("ok", "gone") });
+      assert.equal((await f.post(path, body)).status, 409, path);
+      // An unbound session resumes on the host default.
+      stored({ agent: "claude", claude_account: claude() });
+      assert.equal((await f.post(path, body)).status, 409, path);
+      assert.deepEqual(f.resumes, [], path);
+      stored({ agent: "claude", claude_account: claude("gone", "ok") });
+      await f.post(path, body);
+      stored({ agent: "codex", codex_account: { schema_version: "agent-session.codex-account.v1", supported: true, state: "bound", selected_account: "ok", revision: 1, applied_runtime_id: "launch-s1" } });
+      await f.post(path, body);
+      assert.equal(f.resumes.length, 2, path);
+      assert.deepEqual(seen.splice(0), ["gone", "gone", null, "ok", "ok"], path);
+      // A binding that cannot be read is not mistaken for the host default.
+      stored({ agent: "claude", claude_account: { ...claude("ok"), schema_version: "unknown" } });
+      assert.equal((await f.post(path, body)).status, 409, path);
+      assert.deepEqual([f.resumes.length, seen.length], [2, 0], path);
+      f.resumes.length = 0;
+    }
   } finally { f.close(); }
 });
 

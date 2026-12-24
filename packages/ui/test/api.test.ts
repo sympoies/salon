@@ -2372,6 +2372,19 @@ test("maintenance helpers omit uncorrelated or non-retained failure details", as
   });
 });
 
+test("a maintenance resume the account check refuses shows the reason", async () => {
+  setFetchMock(async () => jsonResponse({
+    ok: false, error: { code: "account-refused", message: "account is not registered" },
+  }, { status: 409 }));
+  assert.deepEqual(await executeSessionMaintenanceAction("maple", "s1", {
+    operation: "resume",
+    action: "retry_resume",
+    expected_session_incarnation: "launch-1",
+    expected_session_generation: 1,
+    expected_preview_digest: `sha256:${"a".repeat(64)}`,
+  }), { ok: false, error: "account is not registered" });
+});
+
 test("auto-resume helpers PUT recovery policy and DELETE durable cancellation", async () => {
   const requests: Array<{ url: string; method: string; body: string }> = [];
   setFetchMock(async (url, init) => {
