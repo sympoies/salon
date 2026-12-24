@@ -42,6 +42,15 @@ export function chromeBinary(): string {
   return process.env.CHROME_BIN || "google-chrome";
 }
 
+/** The port in Chrome's port file, or undefined while the file is missing or not completely written. */
+function readDevToolsPort(profile: string): number | undefined {
+  let content: string;
+  try { content = readFileSync(`${profile}/DevToolsActivePort`, "utf8"); }
+  catch { return undefined; }
+  const [port = "", browserPath] = content.split("\n");
+  return /^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65535 && browserPath ? Number(port) : undefined;
+}
+
 export async function launchPage(options: LaunchOptions = {}): Promise<Page> {
   // Chrome's profile directory must have a short path: it holds a unix socket.
   // The child inherits TMPDIR, so the profile and the browser's own temp files
@@ -61,17 +70,23 @@ export async function launchPage(options: LaunchOptions = {}): Promise<Page> {
     for (let attempt = 0; attempt < attempts && port === undefined; attempt++) {
       if (spawnError) throw spawnError;
       if (hasBrowserExited(child)) throw new Error("Chrome exited before it exposed a DevTools port");
-      try { port = Number(readFileSync(`${profile}/DevToolsActivePort`, "utf8").split("\n")[0]); }
-      catch { await sleep(100); }
+      port = readDevToolsPort(profile);
+      if (port === undefined) await sleep(100);
     }
     if (port === undefined) throw new Error("Chrome did not expose a DevTools port");
+    const listUrl = `http://127.0.0.1:${port}/json/list`;
     let target: { webSocketDebuggerUrl: string } | undefined;
     for (let attempt = 0; attempt < 50 && !target; attempt++) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), options.protocolWaitMs ?? 10_000);
       let list: { type: string; webSocketDebuggerUrl: string }[];
-      try { list = await (await fetch(`http://127.0.0.1:${port}/json/list`, { signal: controller.signal })).json() as typeof list; }
-      catch (error) { if (controller.signal.aborted) throw new Error("DevTools target discovery timed out"); throw error; }
+      try { list = await (await fetch(listUrl, { signal: controller.signal })).json() as typeof list; }
+      catch (error) {
+        if (controller.signal.aborted) throw new Error("DevTools target discovery timed out");
+        // fetch reports only "fetch failed"; the address and the reason are in its cause.
+        const { message, cause } = error as Error;
+        throw new Error(`DevTools target discovery failed at ${listUrl}: ${cause instanceof Error ? cause.message : message}`, { cause: error });
+      }
       finally { clearTimeout(timer); }
       target = list.find(entry => entry.type === "page");
       if (!target) await sleep(100);
