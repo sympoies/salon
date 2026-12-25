@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { isNativeClipboardTarget, terminalKeyboardClipboardAction } from "../src/terminalClipboard.ts";
 import {
   createTerminalLayoutSync,
@@ -31,6 +31,15 @@ import {
   type UploadAttemptState,
 } from "../src/terminalUploadStatus.ts";
 import { makeCssRuleLookup, uiSource, uiStyles, xtermSource } from "./support/source.ts";
+import { createUiSsrHarness, renderComponent } from "./support/ssr.ts";
+
+// xterm does not load in SSR; the key bar does not need a terminal instance.
+const ssr = createUiSsrHarness([{
+  name: "terminal-instance-fixture", enforce: "pre",
+  resolveId(id) { if (id === "./terminalInstance.ts") return "\0terminal-instance"; },
+  load(id) { if (id === "\0terminal-instance") return "export const BASE_TERMINAL_FONT_SIZE = 14; export function createTerminalInstance() { return () => {}; }"; },
+}]);
+after(async () => ssr.close());
 
 const terminalPaneSource = uiSource("TerminalPane.tsx");
 const terminalInstanceSource = uiSource("terminalInstance.ts");
@@ -1189,6 +1198,15 @@ test("TerminalPane keeps Upload leading the key row", () => {
     source,
     /className="key-bar" aria-label="Special keys"[\s\S]*?className="[^"]*key upload-key"[\s\S]*?TERMINAL_KEY_BAR\.map/,
   );
+});
+
+test("a writable terminal offers Upload only when the provider accepts attachments", async () => {
+  const { TerminalPane } = await ssr.loadModule<typeof import("../src/TerminalPane.tsx")>("/src/TerminalPane.tsx");
+  for (const [agent, offered] of [["agy", false], ["codex", true], ["claude", true]] as const) {
+    const html = renderComponent(TerminalPane, { machine: "fixture", id: "writable", agent, showKeyBar: true });
+    assert.match(html, /aria-label="Special keys"/, `${agent} has the key bar`);
+    assert.equal(html.includes("upload-key"), offered, `${agent} Upload key`);
+  }
 });
 
 test("TerminalPane sends a key bar entry as a special key", () => {

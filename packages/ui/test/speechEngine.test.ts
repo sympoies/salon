@@ -232,3 +232,30 @@ test("a late engine-list reply for an earlier recording cannot change the latest
     await dom.restore();
   }
 });
+
+test("a prompt request that throws keeps the transcript and says it may have been sent", async () => {
+  const { SpeechComposer } = await ssr.loadModule<typeof import("../src/SpeechComposer.tsx")>("/src/SpeechComposer.tsx");
+  for (const agent of ["claude", "codex"]) {
+    const dom = installDom();
+    installMedia(dom.window);
+    let prompts = 0;
+    setFetchMock(async (url) => {
+      if (url === "/api/speech/providers") return jsonResponse(PROVIDERS);
+      if (url === "/api/speech/summit/transcriptions") return jsonResponse({ ok: true, data: { text: "synthetic prompt", language: null, provider: "summit" } });
+      if (url === "/api/sessions/mesa/s1/prompt/v2") { prompts += 1; throw new TypeError("connection lost"); }
+      throw new Error(`unexpected URL ${url}`);
+    });
+    try {
+      await act(async () => dom.root.render(createElement(SpeechComposer, { machine: "mesa", id: "s1", agent, sessionIncarnation: "inc", onBeforeOpen: () => {} })));
+      await dom.click("Voice");
+      await dom.click("Record");
+      await dom.click("Stop recording");
+      await dom.click("Send");
+      assert.match(dom.window.document.querySelector('[role="alert"]')?.textContent ?? "", /^The prompt may have been sent\./, agent);
+      assert.equal((dom.window.document.querySelector("#speech-transcript") as unknown as HTMLTextAreaElement | null)?.value, "synthetic prompt", agent);
+      assert.equal(prompts, 1, `${agent} is not resent`);
+    } finally {
+      await dom.restore();
+    }
+  }
+});
