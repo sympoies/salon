@@ -395,10 +395,12 @@ if (pending.count > 0) return ctx.sendJson(409, { ok: false, error: { code: "rep
 - `target` is the exact `machine`, `sessionId` and `sessionIncarnation`.
 - `count` is the number of replies in the `queued`, `sending` or `unknown` state. It is `0`
   when there are none.
+- A released `unknown` reply still counts until it is retired. Core's own lifecycle check
+  ignores it, so a route can refuse an action that core would allow.
 - It covers replies from every principal, because they share the session's queue. It never
   returns whose they are, their IDs or their text.
-- It covers only that incarnation. Outside multi-user mode, core does not check that the
-  incarnation is live, so take it from the current session list.
+- It covers only that incarnation. Core does not check that the incarnation is live outside
+  multi-user mode, or for root in multi-user mode. Take it from the current session list.
 - The request's own principal must be allowed to use the session. If not, or if the target is
   outside the route's `:machine` and `:id`, the result is `403 forbidden`. The
   `outboxOwnerDispatch` capability does not widen this.
