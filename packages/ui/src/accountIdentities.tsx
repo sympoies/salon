@@ -4,7 +4,7 @@ import { createContext, useContext, type ReactNode } from "react";
  * The account identity (an email, or an identity label) a host chooses to reveal for a
  * Usage account, looked up by provider and account name. A host supplies it only to a
  * viewer that may see identities; the default reveals none, so cards show the account
- * name alone.
+ * name alone. An empty string means no identity.
  */
 export type AccountIdentityLookup = (provider: string, account: string) => string | null | undefined;
 
@@ -16,5 +16,5 @@ export function AccountIdentitiesProvider({ lookup, children }: { readonly looku
 
 export function useAccountIdentity(provider: string, account: string | null): string | null {
   const lookup = useContext(Context);
-  return account ? lookup(provider, account) ?? null : null;
+  return account ? lookup(provider, account) || null : null;
 }

@@ -32,6 +32,9 @@ Changes in each Salon core SDK release, newest first.
   also records that the owner owns that conversation. Before, a later
   `import-owner --repair-session` was refused if the owner had not listed sessions
   in between (issue #1311).
+- An empty string from an `AccountIdentitiesProvider` lookup now means no identity, the
+  same as `null`. Before, it hid the account label that a Usage card shows when the host
+  supplies no identity (issue #1241).
 
 ## SDK 0.1.174
 
@@ -293,7 +296,8 @@ create and let a host reveal an account identity on Usage cards.
 - An edge extension may implement `checkSessionAccount`. A create that selects
   a provider account is refused with `409 account-refused` and the extension's
   reason before any daemon call, and a throwing check refuses without exposing
-  its text (pull #1231).
+  its text (pull #1231). The reason is capped at 200 characters. Longer text is
+  cut to its first 200 characters, with no mark that it was cut.
 - The new `@agent-console/ui/account-identities` export lets a host supply the
   identity a Usage card reveals when the account name is opened (pull #1233).
 
