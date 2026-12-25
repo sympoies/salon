@@ -11,6 +11,7 @@ import { createElement as h } from "react";
 import { createRoot } from "react-dom/client";
 import { AccountDefaultsProvider, EMPTY_ACCOUNT_DEFAULT } from "/src/accountDefaults.tsx";
 import { HeaderUsagePreferenceContext } from "/src/headerUsagePreference.ts";
+import { DashboardUsageProvider } from "/src/HeaderUsage.tsx";
 import { UsagePanel } from "/src/UsagePanel.tsx";
 import { installTheme } from "/src/theme.ts";
 import { syncPhoneTier } from "/src/phoneTier.ts";
@@ -66,9 +67,10 @@ const defaults = {
   agy: { ...EMPTY_ACCOUNT_DEFAULT, activeAccount: "fern", accounts: ["fern"], reachable: true, loaded: true },
 };
 createRoot(document.querySelector("#root")).render(
-  h(HeaderUsagePreferenceContext.Provider, { value: { preference: pref, setPreference: () => {} } },
-    h(AccountDefaultsProvider, { value: defaults },
-      h(UsagePanel, { onExit: () => {} }))),
+  h(DashboardUsageProvider, null,
+    h(HeaderUsagePreferenceContext.Provider, { value: { preference: pref, setPreference: () => {} } },
+      h(AccountDefaultsProvider, { value: defaults },
+        h(UsagePanel, { onExit: () => {} })))),
 );
 `;
 
