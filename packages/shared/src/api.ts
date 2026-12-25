@@ -842,6 +842,11 @@ export interface UsageWindow {
     readonly model: string;
     readonly allowance_percent_of_weekly: number | null;
   };
+  // The quota group of a provider that reports several independent ones: a
+  // stable key and its display name. Both are present or both are absent. `key`
+  // repeats across groups.
+  readonly group?: string;
+  readonly group_label?: string;
 }
 
 export type ProviderUsageReason =

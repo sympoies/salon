@@ -1426,3 +1426,108 @@ test("with the 5h window off, the strip and its label drop 5h only beside a week
   assert.deepEqual(lone.keys, ["5h"], "an account with only a 5h window still shows it");
   assert.match(lone.label, /5h 10% left/);
 });
+
+// #1272: the synthetic two-group agy example of sympoies/nils-cli#5207.
+const quotaGroup = (group: string, group_label: string, weekly: number, fiveHour: number): UsageWindow[] => [
+  usageWindow({ key: "weekly", label: "Weekly", used_percent: weekly, resets_at: 4102963200, group, group_label }),
+  usageWindow({ key: "5h", label: "5h", used_percent: fiveHour, resets_at: 4102462800, group, group_label }),
+];
+const bothGroups = () => [...quotaGroup("gemini", "Gemini", 20, 10), ...quotaGroup("claude_gpt", "Claude and GPT", 40, 30)];
+
+/** Renders the strip, the focused session quota, the pinned account details and the Usage card of one entry. */
+async function mountUsage(windows: UsageWindow[], over: Partial<ProviderUsage> = {}) {
+  const { DashboardUsageContext, HeaderUsageReadout } = await ssr.loadModule<typeof import("../src/HeaderUsage.tsx")>("/src/HeaderUsage.tsx");
+  const { SessionAccountBadge, SessionAccountQuota } = await ssr.loadModule<typeof import("../src/SessionAccountBadge.tsx")>("/src/SessionAccountBadge.tsx");
+  const { ProviderCard } = await ssr.loadModule<typeof import("../src/UsagePanel.tsx")>("/src/UsagePanel.tsx");
+  const window = new Window({ url: "https://console.example.test" });
+  const previous = { window: globalThis.window, document: globalThis.document, IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT };
+  const consoleError = console.error;
+  const errors: string[] = [];
+  Object.assign(globalThis, { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true });
+  console.error = (...args: unknown[]) => { errors.push(args.join(" ")); };
+  const container = window.document.createElement("div");
+  window.document.body.append(container);
+  const root = createRoot(container);
+  const now = 1_784_000_100_000;
+  const entry = provider({ account: "fern", updated_at: now / 1000 - 120, windows, ...over });
+  const session = { id: "quota", machine: "cedar", agent: "codex", status: "running",
+    codex_account: { supported: true, state: "bound", effective_account: "fern" } } as unknown as Session;
+  try {
+    await act(async () => root.render(createElement(DashboardUsageContext.Provider,
+      { value: { providers: [entry], reachable: true, loaded: true, error: null } },
+      createElement(HeaderUsageReadout, { providers: [entry], now, onOpen() {} }),
+      createElement(SessionAccountQuota, { session, now }),
+      createElement(SessionAccountBadge, { session, accounts: [], pending: false, onAccount: async () => {}, now }),
+      createElement(ProviderCard, { provider: entry, now }))));
+    await act(async () => container.querySelector<HTMLElement>("button.account-status")!.click());
+    const texts = (selector: string) => [...container.querySelectorAll(selector)].map(node => node.textContent);
+    // "label|window percent, ..." for each group, "window percent" for each row outside a group.
+    const rows = (list: string, row: string, label: string, percent: string) =>
+      [...container.querySelector(list)!.children].map(node => {
+        const read = (item: Element) => `${item.querySelector(label)!.textContent} ${item.querySelector(percent)!.textContent}`;
+        const items = [...node.querySelectorAll(row)].map(read);
+        return items.length ? `${node.getAttribute("aria-label")}|${items.join(", ")}` : read(node);
+      });
+    return {
+      card: rows(".usage-windows", ".usage-window", ".usage-window-label", ".usage-window-pct"),
+      details: rows(".account-usage-windows", ".account-usage-window", ".account-usage-window-head > span", ".account-usage-percent"),
+      headings: [texts(".usage-window-group-label"), texts(".account-usage-group-label")],
+      strip: texts(".header-usage .hu-pct"),
+      quota: texts(".session-quota .hu-pct"),
+      stripName: container.querySelector(".header-usage")!.getAttribute("aria-label")!,
+      quotaName: container.querySelector(".session-quota")!.getAttribute("aria-label")!,
+      stripTips: [...container.querySelectorAll<HTMLElement>(".header-usage .hu-win [data-tooltip]")].map(node => node.dataset.tooltip!),
+      errors,
+    };
+  } finally {
+    await act(async () => root.unmount());
+    console.error = consoleError;
+    Object.assign(globalThis, previous);
+    await window.happyDOM.close();
+  }
+}
+
+test("two quota groups show separately, and the compact views name the first group", async () => {
+  const view = await mountUsage(bothGroups());
+  assert.deepEqual(view.card, ["Gemini|5h 90%, Weekly 80%", "Claude and GPT|5h 70%, Weekly 60%"]);
+  assert.deepEqual(view.details, ["Gemini|5h 90% left, Weekly 80% left", "Claude and GPT|5h 70% left, Weekly 60% left"]);
+  assert.deepEqual(view.headings, [["Gemini", "Claude and GPT"], ["Gemini", "Claude and GPT"]]);
+  assert.deepEqual([view.strip, view.quota], [["90%", "80%"], ["90%", "80%"]]);
+  for (const name of [view.stripName, view.quotaName]) {
+    assert.match(name, /account fern, Gemini quota: 5h 90% left\. Weekly 80% left\./);
+    assert.doesNotMatch(name, /Claude and GPT|70%|60%/);
+  }
+  assert.equal(view.stripTips.length, 4);
+  assert.ok(view.stripTips.every(tip => tip.startsWith("Gemini ")), JSON.stringify(view.stripTips));
+  assert.deepEqual(view.errors, []);
+});
+
+test("a single quota group and no group keep the layout without headings", async () => {
+  const plain = await mountUsage([usageWindow({ key: "weekly", label: "Weekly", used_percent: 20 }), usageWindow({ used_percent: 10 })]);
+  assert.deepEqual(plain.card, ["5h 90%", "Weekly 80%"]);
+  assert.deepEqual(plain.details, ["Weekly 80% left", "5h 90% left"], "ungrouped details keep the reader order");
+  assert.match(plain.stripName, /account fern: 5h 90% left/);
+  assert.deepEqual(plain.stripTips.map(tip => tip.split(" ")[0]), ["5h", "5h", "Weekly", "Weekly"]);
+  const single = await mountUsage(quotaGroup("gemini", "Gemini", 20, 10));
+  assert.deepEqual(single.card, plain.card);
+  assert.deepEqual(single.headings, [[], []]);
+  assert.match(single.stripName, /account fern, Gemini quota: 5h 90% left/);
+});
+
+test("repeated keys in the other group and an unknown group all show", async () => {
+  const view = await mountUsage([
+    ...quotaGroup("other", "Other", 20, 10), ...quotaGroup("other", "Other", 40, 30),
+    ...quotaGroup("future", "Future models", 60, 50), usageWindow({ used_percent: 0 }),
+  ]);
+  assert.deepEqual(view.card, ["Other|5h 90%, 5h 70%, Weekly 80%, Weekly 60%", "Future models|5h 50%, Weekly 40%", "5h 100%"]);
+  assert.deepEqual(view.details.map(row => row.split(", ").length), [4, 2, 1]);
+  assert.deepEqual(view.strip, ["90%"], "windows that can belong to different groups are not paired");
+  assert.deepEqual(view.errors, [], "every row has a unique React key");
+});
+
+test("a quota group keeps its heading after the other group's retained windows expire", async () => {
+  const [weekly, fiveHour, ...rest] = bothGroups();
+  const view = await mountUsage([{ ...weekly!, resets_at: 1 }, { ...fiveHour!, resets_at: 1 }, ...rest], { retained: true, stale: true });
+  assert.deepEqual(view.headings, [["Claude and GPT"], ["Claude and GPT"]]);
+  assert.match(view.stripName, /Claude and GPT quota/);
+});

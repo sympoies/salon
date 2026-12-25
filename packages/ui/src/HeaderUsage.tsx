@@ -163,7 +163,7 @@ export function UsageWindowChip({ window: w, now, resetWidth, keptWhenNarrow, ow
         />
       </span>
       <span className="hu-pct">{remaining === null ? "—" : `${remaining}%`}</span>
-      <Tooltipped as="span" className="hu-reset" tooltip={ownTooltips ? `${w.label} resets in ${formatResetCountdown(w.resets_at, now)}` : null}>
+      <Tooltipped as="span" className="hu-reset" tooltip={ownTooltips ? `${w.group_label ? `${w.group_label} ` : ""}${w.label} resets in ${formatResetCountdown(w.resets_at, now)}` : null}>
         {formatResetCountdown(w.resets_at, now)}
       </Tooltipped>
     </span>

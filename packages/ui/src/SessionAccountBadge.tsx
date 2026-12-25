@@ -1,15 +1,18 @@
+import { Fragment } from "react";
 import { isReadOnlySession } from "./readOnlySession.ts";
-import type { AccountSummary } from "@agent-console/shared/api";
+import type { AccountSummary, UsageWindow } from "@agent-console/shared/api";
 import { AsyncButton } from "./AsyncButton.tsx";
 import { useAccountDefaults } from "./accountDefaults.tsx";
 import { formatResetCountdown } from "./format.ts";
 import {
   compactUsageWindows,
+  orderedUsageWindows,
   projectProviderUsageForDisplay,
   providerUsageAccessibleSummary,
   providerUsagePresentation,
   remainingUsagePercent,
   usageMeterLevel,
+  usageWindowGroups,
 } from "./headerUsageModel.ts";
 import { RetainedUsageStatus, UsageWindowChip, useDashboardUsage } from "./HeaderUsage.tsx";
 import { usePreviewPinnedPopover } from "./SessionActivityPopover.tsx";
@@ -137,6 +140,29 @@ function SessionAccountPopover({
     const entry = targetAccount ? findAccountUsage(usage.providers, provider, targetAccount) : undefined;
     const displayEntry = entry ? projectProviderUsageForDisplay(entry, effectiveNow) : undefined;
     const presentation = displayEntry ? providerUsagePresentation(displayEntry, effectiveNow) : undefined;
+    const renderWindow = (window: UsageWindow, index: number) => {
+      const remaining = remainingUsagePercent(window.used_percent);
+      return (
+        // A key can repeat inside a group of unknown groups.
+        <span className="account-usage-window" key={`${window.key}:${index}`}>
+          <span className="account-usage-window-head">
+            <span>{window.label}</span>
+            <span className="account-usage-percent">
+              {remaining === null ? "—" : `${remaining}% left`}
+            </span>
+          </span>
+          <span className="account-usage-meter" aria-hidden="true">
+            <span
+              className={`account-usage-meter-fill ${usageMeterLevel(remaining)}`}
+              style={{ width: `${remaining ?? 0}%` }}
+            />
+          </span>
+          <span className="account-usage-reset">
+            resets in {formatResetCountdown(window.resets_at, effectiveNow)}
+          </span>
+        </span>
+      );
+    };
     return (
       <span className="account-usage-section">
         <span className="account-usage-section-label">{label}</span>
@@ -151,28 +177,14 @@ function SessionAccountPopover({
           <span className="account-usage-note">Loading usage…</span>
         ) : displayEntry && presentation?.kind === "windows" ? (
           <span className="account-usage-windows">
-            {displayEntry.windows.map((window) => {
-              const remaining = remainingUsagePercent(window.used_percent);
-              return (
-                <span className="account-usage-window" key={window.key}>
-                  <span className="account-usage-window-head">
-                    <span>{window.label}</span>
-                    <span className="account-usage-percent">
-                      {remaining === null ? "—" : `${remaining}% left`}
-                    </span>
-                  </span>
-                  <span className="account-usage-meter" aria-hidden="true">
-                    <span
-                      className={`account-usage-meter-fill ${usageMeterLevel(remaining)}`}
-                      style={{ width: `${remaining ?? 0}%` }}
-                    />
-                  </span>
-                  <span className="account-usage-reset">
-                    resets in {formatResetCountdown(window.resets_at, effectiveNow)}
-                  </span>
-                </span>
-              );
-            })}
+            {usageWindowGroups(displayEntry.windows, entry?.windows ?? []).map((group) => group.label === null ? (
+              <Fragment key={group.key}>{group.windows.map(renderWindow)}</Fragment>
+            ) : (
+              <span className="account-usage-group" role="group" aria-label={group.label} key={group.key}>
+                <span className="account-usage-group-label">{group.label}</span>
+                {orderedUsageWindows(group.windows).map(renderWindow)}
+              </span>
+            ))}
           </span>
         ) : (
           <span className={`account-usage-note ${presentation?.warn ? "warn" : ""}`}>

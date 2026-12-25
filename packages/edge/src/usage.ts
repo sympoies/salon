@@ -78,6 +78,10 @@ function hostList(value: unknown): readonly string[] | undefined {
   return hosts;
 }
 
+// Quota groups with one window per key. Any other group value can stand for
+// more than one group, so a repeated key there is not a duplicate.
+const SINGLE_USAGE_GROUPS = new Set(["gemini", "claude_gpt"]);
+
 function normalizeWindow(raw: unknown): UsageWindow | null {
   if (!raw || typeof raw !== "object") {
     return null;
@@ -89,6 +93,8 @@ function normalizeWindow(raw: unknown): UsageWindow | null {
   }
   const label = asString(w.label) ?? key;
   const model = w.kind === "weekly_scoped" ? asString(w.model) : null;
+  const group = asString(w.group);
+  const groupLabel = asString(w.group_label);
   return {
     key,
     label,
@@ -98,6 +104,7 @@ function normalizeWindow(raw: unknown): UsageWindow | null {
     ...(model
       ? { scope: { model, allowance_percent_of_weekly: asPercent(w.allowance_percent_of_weekly) } }
       : {}),
+    ...(group && groupLabel ? { group, group_label: groupLabel } : {}),
   };
 }
 
@@ -234,17 +241,18 @@ export function normalizeProviders(body: unknown): ProviderUsage[] {
       continue; // stable, unique React keys downstream: keep the first of any dupe
     }
     seen.add(dedupeKey);
-    // Dedupe windows by key too — codex has many rollout files, so a reader bug
-    // could emit the same window key twice; keep the first.
+    // Dedupe windows by group and key too — codex has many rollout files, so a
+    // reader bug could emit the same window key twice; keep the first.
     const windows: UsageWindow[] = [];
     const seenKeys = new Set<string>();
     if (Array.isArray(p.windows)) {
       for (const rawWindow of p.windows) {
         const w = normalizeWindow(rawWindow);
-        if (w && !seenKeys.has(w.key)) {
-          seenKeys.add(w.key);
-          windows.push(w);
-        }
+        if (!w) continue;
+        const windowId = `${w.group ?? ""}\u0000${w.key}`;
+        if (seenKeys.has(windowId)) continue;
+        if (w.group === undefined || SINGLE_USAGE_GROUPS.has(w.group)) seenKeys.add(windowId);
+        windows.push(w);
       }
     }
     const backoffUntil = asFiniteNumber(p.backoff_until);

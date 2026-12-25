@@ -427,3 +427,33 @@ test("Antigravity usage keys saved profiles by nickname and keeps only a valid c
   assert.deepEqual(entries.map(entry => entry.switch_key), ["fern", "pine", undefined, undefined, undefined, undefined]);
   assert.deepEqual(entries.filter(entry => entry.current).map(entry => entry.account), ["pine"]);
 });
+
+// The synthetic two-group agy example of sympoies/nils-cli#5207.
+const agyGroupWindows = [
+  { key: "weekly", label: "Weekly", used_percent: 20, window_minutes: 10080, resets_at: 4102963200, group: "gemini", group_label: "Gemini" },
+  { key: "5h", label: "5h", used_percent: 10, window_minutes: 300, resets_at: 4102462800, group: "gemini", group_label: "Gemini" },
+  { key: "weekly", label: "Weekly", used_percent: 40, window_minutes: 10080, resets_at: 4102966800, group: "claude_gpt", group_label: "Claude and GPT" },
+  { key: "5h", label: "5h", used_percent: 30, window_minutes: 300, resets_at: 4102466400, group: "claude_gpt", group_label: "Claude and GPT" },
+];
+const agyWindows = (windows: unknown[]) =>
+  normalizeProviders({ providers: [{ provider: "agy", account: "fern", windows }] })[0]!.windows;
+
+test("normalizeProviders keeps the windows of both agy quota groups", () => {
+  assert.deepEqual(agyWindows(agyGroupWindows), agyGroupWindows);
+});
+
+test("normalizeProviders drops a repeated window only inside a known quota group", () => {
+  const repeat = (group: string, group_label: string) => [10, 20].map(used_percent =>
+    ({ key: "5h", label: "5h", used_percent, window_minutes: 300, resets_at: 4102462800, group, group_label }));
+  assert.deepEqual(agyWindows(repeat("gemini", "Gemini")), repeat("gemini", "Gemini").slice(0, 1));
+  // These can stand for more than one group, so a repeated key is not a duplicate.
+  assert.deepEqual(agyWindows(repeat("other", "Other")), repeat("other", "Other"));
+  assert.deepEqual(agyWindows(repeat("future", "Future models")), repeat("future", "Future models"));
+});
+
+test("normalizeProviders treats a window without both group fields as ungrouped", () => {
+  const plain = { key: "5h", label: "5h", used_percent: 10, window_minutes: 300, resets_at: 4102462800 };
+  for (const partial of [{ group: "gemini" }, { group_label: "Gemini" }, { group: "gemini", group_label: 3 }, { group: "", group_label: "Gemini" }]) {
+    assert.deepEqual(agyWindows([{ ...plain, ...partial }, { ...plain, used_percent: 90 }]), [plain], JSON.stringify(partial));
+  }
+});

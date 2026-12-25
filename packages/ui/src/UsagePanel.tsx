@@ -40,6 +40,7 @@ import {
   usageAccountName,
   usageCardSelection,
   usageMeterLevel,
+  usageWindowGroups,
 } from "./headerUsageModel.ts";
 import { useShortcutClose } from "./useShortcutClose.ts";
 import { HostReaderUnavailable, useReachablePoll } from "./reachable.ts";
@@ -726,9 +727,18 @@ export function ProviderCard({
         </div>
       ) : (
         <div className="usage-windows">
-          {orderedUsageWindows(p.windows).map((w) => (
-            <WindowRow key={w.key} window={w} now={now} />
-          ))}
+          {usageWindowGroups(p.windows, provider.windows).map((group) => {
+            // A key can repeat inside a group of unknown groups.
+            const rows = orderedUsageWindows(group.windows).map((w, index) => (
+              <WindowRow key={`${w.key}:${index}`} window={w} now={now} />
+            ));
+            return group.label === null ? <Fragment key={group.key}>{rows}</Fragment> : (
+              <div className="usage-window-group" role="group" aria-label={group.label} key={group.key}>
+                <h3 className="usage-window-group-label">{group.label}</h3>
+                {rows}
+              </div>
+            );
+          })}
         </div>
       )}
 
