@@ -2915,7 +2915,7 @@ textarea {
 .session-page-index-chips, .session-list-page-menu .session-page-index-page { grid-column: 1 / -1; }
 .session-list-page-menu { grid-auto-columns: minmax(0, max-content); column-gap: var(--space-xs); width: max-content; max-width: min(62rem, calc(100vw - 17rem)); }
 @media (max-width: 760px) {
-  .session-list-page-menu { grid-auto-columns: minmax(0, 1fr); width: calc(100vw - 9rem); max-width: none; }
+  .session-list-page-menu { grid-auto-columns: minmax(0, auto); width: calc(100vw - 9rem); max-width: none; }
 }
 @media (max-width: 350px) {
   .session-list-page-menu { left: -2rem; width: calc(100vw - 7rem); max-width: none; }

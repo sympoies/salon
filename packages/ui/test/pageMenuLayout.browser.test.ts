@@ -20,7 +20,7 @@ const ENTRY = `
   localStorage.setItem("ac.sessionRow", JSON.stringify({ order: ["status", "agent", "role", "repo"], hidden: query.has("repo-off") ? ["repo"] : [] }));
   const at = "2026-01-01T00:00:00.000Z";
   const pages = query.get("sizes").split(",").map((size, index) => ({ page: index + 1, sessions: Array.from({ length: Number(size) }, (_, i) => {
-    const title = "Session " + (index + 1) + "." + (i + 1) + (query.has("long") ? " with a long title that would fill a much wider menu than this one" : "");
+    const title = "Session " + (index + 1) + "." + (i + 1) + (query.has("long") || query.has("uneven") && i % 2 === 0 ? " with a long title that would fill a much wider menu than this one" : "");
     const id = "s" + index + "-" + i, agent = i % 2 ? "claude" : "codex";
     return { key: id, agent, label: title, repo: "a-long-repository-name", session: { id, machine: "fixture-host", agent, title, role: "coordinator", status: "running", session_incarnation: "launch-" + id,
       ...(query.has("done") ? { turn_state: { schema_version: "agent-session.turn-state.v1", phase: "waiting", revision: 1, phase_changed_at: at, source: { kind: "provider_hook", provider: agent, confidence: "authoritative" },
@@ -124,6 +124,12 @@ chrome("the phone layout wraps without horizontal overflow and keeps the badge h
       assert.ok(unfilled <= 4, `${query} at ${label}: the page groups fill the menu (${unfilled}px left)`);
     }
   }
+});
+
+chrome("in the phone layout a long title takes the room a short neighbour leaves", async () => {
+  const [long, short] = (await open("sizes=2,2&uneven", 760)).groups[0].chips;
+  assert.ok(short.titleHidden < 0.02, `the short title is whole (${short.titleHidden}px hidden)`);
+  assert.ok(long.width > short.width + 40, `the long title's column is wider (${long.width}px and ${short.width}px)`);
 });
 
 chrome("a short title stays whole while the badges beside it still have room to shrink", async () => {
