@@ -446,6 +446,57 @@ for (const held of ["provider ownership", "session grant"] as const) {
   });
 }
 
+// The snapshot's resume metadata with one part of what a continuity chain must match left out.
+const INCOMPLETE_RESUME = {
+  "no resume metadata": () => undefined,
+  "no resume provider": ({ session_id }: { session_id: string }) => ({ session_id }),
+  "no resume conversation": ({ provider }: { provider: string }) => ({ provider }),
+};
+function omitResume(f: Awaited<ReturnType<typeof fixture>>, shape: keyof typeof INCOMPLETE_RESUME) {
+  (f.state as { destinationResume: unknown }).destinationResume = INCOMPLETE_RESUME[shape](f.state.destinationResume);
+}
+async function ownerListsDestination(f: Awaited<ReturnType<typeof fixture>>) {
+  const response = await fetch(`${f.base}/api/sessions?machines=cedar`,
+    { headers: { authorization: "Bearer browser-tess", "x-console-expected-principal": "tess" } });
+  assert.equal(response.status, 200);
+  const body = await response.json() as { data: { sessions: Array<{ id: string }> } };
+  return body.data.sessions.some(session => session.id === "destination");
+}
+
+for (const shape of Object.keys(INCOMPLETE_RESUME) as Array<keyof typeof INCOMPLETE_RESUME>) {
+  test(`a clear with ${shape} keeps the grant and the session usable`, async () => {
+    const f = await fixture();
+    try {
+      const before = readGrant(f.db, "cedar", "destination");
+      clearDestination(f, 1);
+      omitResume(f, shape);
+      assert.equal(await ownerListsDestination(f), true);
+      assert.deepEqual(readGrant(f.db, "cedar", "destination"), before);
+      const body = await (await discover(f)).json() as { peers: Array<{ session_id: string }> };
+      assert.ok(body.peers.some(peer => peer.session_id === "destination"));
+      assert.equal((await send(f.base, f.envelope)).status, 200);
+      assert.deepEqual(readGrant(f.db, "cedar", "destination"), before);
+    } finally { await f.cleanup(); }
+  });
+
+  test(`a restart with ${shape} stays refused`, async () => {
+    const f = await fixture();
+    try {
+      const before = readGrant(f.db, "cedar", "destination");
+      clearDestination(f, 1, "restarted-inc");
+      omitResume(f, shape);
+      const refused = await send(f.base, f.envelope);
+      assert.equal(refused.status, 409);
+      assert.equal((refused.body.error as { code: string }).code, "session-incarnation-conflict");
+      const body = await (await discover(f)).json() as { peers: Array<{ session_id: string }> };
+      assert.equal(body.peers.some(peer => peer.session_id === "destination"), false);
+      assert.equal(await ownerListsDestination(f), false);
+      assert.deepEqual(readGrant(f.db, "cedar", "destination"), before);
+      assert.equal(f.state.writes, 0);
+    } finally { await f.cleanup(); }
+  });
+}
+
 for (const reason of ["missing", "start", "end", "provider"] as const) {
   test(`a clear with ${reason} evidence keeps the grant and the session usable`, async () => {
     const f = await fixture();
