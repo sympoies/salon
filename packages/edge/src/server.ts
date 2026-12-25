@@ -49,6 +49,7 @@ import {
   DEFAULT_DAEMON_TIMEOUT_MS,
   listedProviderContinuity,
   machineAdvertisesAgentLaunchProfile,
+  reportDaemonUnreachable,
   type DaemonDebugContext,
   type DaemonResult,
 } from "./upstream.ts";
@@ -897,9 +898,11 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         return;
       }
       // The machine could not be answered at all: a gateway error, never the
-      // bare internal-error line. The one-per-outage log already named the
-      // machine and the route (#1300).
+      // bare internal-error line. The once-per-outage log names the machine
+      // and the route here, where the request ends with the gateway error
+      // (#1300); a failure a route swallows never reaches this branch.
       if (err instanceof DaemonUnreachableError) {
+        reportDaemonUnreachable(err);
         if (!res.headersSent) {
           sendJson(res, err.timedOut ? 504 : 502, {
             ok: false,
@@ -3421,9 +3424,6 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           const snapshot = await daemonFetch(machine, "/sessions", {
             timeoutMs: Math.min(attachmentUploadTimeoutMs, SESSION_SNAPSHOT_TIMEOUT_MS),
             debug: daemonDebug(requestId),
-            // The route answers a failed lookup itself (503 below), so the
-            // failure stays out of the machine-outage reporting.
-            reportUnreachable: false,
           }).catch(() => undefined);
           if (req.destroyed || res.destroyed) return;
           assertRequestAuthorized();

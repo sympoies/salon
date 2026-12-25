@@ -145,6 +145,90 @@ test("the outage log carries the redacted route and no query values or transport
   }
 });
 
+// The outage log belongs where the request ends with the gateway error, not
+// where the failure is typed: a route that swallows a daemon failure on its
+// own short deadline must not name an online machine.
+test("a slow saved-draft board refresh misses its deadline and logs no outage", async (t) => {
+  const logged = captureConsoleErrors(t);
+  const edge = await startEdgeWithDaemon("ash", 1500);
+  edge.daemon.answer((req, res) => {
+    const path = new URL(req.url ?? "/", "http://daemon").pathname;
+    if (path === "/sessions") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, data: { sessions: [{ id: "session-1", created_at: "2026-01-01T00:00:00Z", agent: "codex" }] } }));
+      return;
+    }
+    if (path === "/board/v1") {
+      // The board answers later than the 750 ms refresh deadline: the session
+      // list still answers and the refresh swallows the deadline failure.
+      res.on("error", () => {});
+      const timer = setTimeout(() => {
+        if (res.destroyed || res.writableEnded) return;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, data: {} }));
+      }, 1200);
+      timer.unref();
+    }
+  });
+  try {
+    const res = await fetch(`${edge.base}/api/sessions`);
+    assert.equal(res.status, 200, "the session list answers while the board is slow");
+    const body = await res.json() as { ok?: boolean };
+    assert.equal(body.ok, true);
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    assert.equal(logged.length, 0,
+      "a swallowed board-refresh deadline must not name an online machine as unreachable");
+  } finally {
+    await edge.close();
+  }
+});
+
+test("a history page that runs out of the shared budget logs no outage", async (t) => {
+  const logged = captureConsoleErrors(t);
+  const edge = await startEdgeWithDaemon("elm", 1500);
+  // The paging budget is a wall-clock window. Moving Date.now forward once the
+  // first page has been served spends the budget the way a slow daemon would,
+  // so the test does not have to wait out the window itself.
+  const realNow = Date.now.bind(Date);
+  let budgetSpent = 0;
+  t.mock.method(Date, "now", () => realNow() + budgetSpent);
+  edge.daemon.answer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://daemon");
+    if (url.searchParams.get("direction") !== "older") {
+      budgetSpent = 24_000;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({
+        ok: true,
+        data: {
+          messages: [{ id: "message-1", role: "user", text: "synthetic hello" }],
+          older_cursor: "cursor-2",
+        },
+      }));
+      return;
+    }
+    // The supplemental page arrives after the remaining budget: it cannot
+    // answer in time and the route returns the accepted window.
+    res.on("error", () => {});
+    const timer = setTimeout(() => {
+      if (res.destroyed || res.writableEnded) return;
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, data: { messages: [] } }));
+    }, 2000);
+    timer.unref();
+  });
+  try {
+    const res = await fetch(`${edge.base}/api/history/sessions/elm/history-1/messages?direction=latest`);
+    assert.equal(res.status, 200, "the accepted window answers when a supplemental page runs out of budget");
+    const body = await res.json() as { ok?: boolean; data?: { messages?: unknown[] } };
+    assert.equal(body.ok, true);
+    assert.equal(body.data?.messages?.length, 1, "the first page's messages are kept");
+    assert.equal(logged.length, 0,
+      "a swallowed supplemental-page deadline must not name an online machine as unreachable");
+  } finally {
+    await edge.close();
+  }
+});
+
 test("a refused connection is a 502 gateway error on every unguarded read route", async () => {
   // A loopback port that was bound once and closed again refuses at once.
   const closed = createServer();

@@ -40,10 +40,11 @@ interface DaemonFetchOptions {
   readonly signal?: AbortSignal;
   readonly debug?: DaemonDebugContext;
   /**
-   * When false the transport failure stays raw and leaves the outage state
-   * alone: the call site owns its own deadline and answers the failure itself
-   * (the attachment upload stream), so a stalled transfer is not reported as
-   * an unreachable machine. Defaults to reporting.
+   * When false the transport failure stays raw: the call site owns its own
+   * deadline and answers the failure itself (the attachment upload stream), so
+   * a stalled transfer keeps the route's own error answer instead of ending
+   * the request with the machine-unreachable gateway error. Defaults to
+   * reporting.
    */
   readonly reportUnreachable?: boolean;
 }
@@ -71,7 +72,10 @@ export class DaemonUnreachableError extends Error {
 // The dashboard polls read routes every 30 s, so a machine that stays away
 // must not repeat the log line on every poll: one line per outage, naming the
 // machine and the route that first saw it. Any answered result closes the
-// episode, so a later outage logs again.
+// episode, so a later outage logs again. The line is written where the failed
+// call ends the request with the gateway error, never where the failure is
+// typed: a route that swallows the failure on its own deadline must not name
+// an online machine.
 const unreachableEpisodes = new Set<string>();
 
 function timedOutDaemonFailure(err: unknown): boolean {
@@ -91,22 +95,28 @@ function transportFailureCode(err: unknown): string {
   return "error";
 }
 
-function noteDaemonUnreachable(machine: MachineConfig, route: string, err: unknown): DaemonUnreachableError {
-  const timedOut = timedOutDaemonFailure(err);
+function typeDaemonUnreachable(machine: MachineConfig, route: string, err: unknown): DaemonUnreachableError {
   // A daemon path can carry a search text or a local path in its query, so
-  // the log and the typed error carry the redacted route only.
+  // the typed error carries the redacted route only.
   const safeRoute = redactDebugPath(route);
-  if (!unreachableEpisodes.has(machine.name)) {
-    unreachableEpisodes.add(machine.name);
-    console.error(JSON.stringify({
-      code: "machine-unreachable",
-      machine: machine.name,
-      route: safeRoute,
-      timed_out: timedOut,
-      error: transportFailureCode(err),
-    }));
-  }
-  return new DaemonUnreachableError(machine.name, safeRoute, timedOut, err);
+  return new DaemonUnreachableError(machine.name, safeRoute, timedOutDaemonFailure(err), err);
+}
+
+/**
+ * Writes the once-per-outage machine-unreachable log line. The server calls
+ * this where a typed failure ends the request with the gateway error, so the
+ * line names a machine only when a client actually saw the outage.
+ */
+export function reportDaemonUnreachable(err: DaemonUnreachableError): void {
+  if (unreachableEpisodes.has(err.machine)) return;
+  unreachableEpisodes.add(err.machine);
+  console.error(JSON.stringify({
+    code: "machine-unreachable",
+    machine: err.machine,
+    route: err.route,
+    timed_out: err.timedOut,
+    error: transportFailureCode(err.cause),
+  }));
 }
 
 function durationMs(started: number): number {
@@ -275,7 +285,7 @@ export async function daemonFetch(
     // Nor is a failure the route answers itself: the attachment upload keeps
     // its raw error so the outage reporting never sees a stalled transfer.
     if (init?.reportUnreachable === false) throw err;
-    throw noteDaemonUnreachable(machine, path, err);
+    throw typeDaemonUnreachable(machine, path, err);
   }
 }
 
@@ -291,7 +301,7 @@ export async function daemonFetchBytes(machine: MachineConfig, path: string): Pr
     unreachableEpisodes.delete(machine.name);
     return result;
   } catch (err) {
-    throw noteDaemonUnreachable(machine, path, err);
+    throw typeDaemonUnreachable(machine, path, err);
   }
 }
 
