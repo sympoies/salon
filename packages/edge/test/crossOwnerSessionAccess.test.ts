@@ -19,7 +19,8 @@ const machines = ["host-a", "host-b"].map(name => ({ name, url: "https://daemon.
 const principals = ["owner-a", "viewer-b", "other-c"].map(id => ({ id, token: id, machines: machines.map(m => m.name), permissions: [] }));
 const admission = { relay_machine: "host-a", service_id: "resident-service", service_generation: "one", capabilities: ["console-start"], owners: ["owner-a"], machines: ["host-a", "host-b"] };
 const env = { AGENT_CONSOLE_MACHINES: JSON.stringify(machines), AGENT_CONSOLE_PRINCIPALS: JSON.stringify(principals), AGENT_CONSOLE_STATE_DB: "/private/access.sqlite",
-  AGENT_CONSOLE_COORDINATION_RELAYS: JSON.stringify([{ machine: "host-a", token: "r".repeat(32), ingress_token: "i".repeat(32) }]),
+  AGENT_CONSOLE_COORDINATION_RELAYS: JSON.stringify([
+    { machine: "host-a", token: "r".repeat(32), ingress_token: "i".repeat(32) }, { machine: "host-b", token: "s".repeat(32), ingress_token: "j".repeat(32) }]),
   AGENT_CONSOLE_CONSOLE_START_SERVICES: JSON.stringify([admission]) };
 const configured = (value: unknown, services: unknown = [admission]) => loadConfig({ ...env,
   AGENT_CONSOLE_CONSOLE_START_SERVICES: JSON.stringify(services), AGENT_CONSOLE_CROSS_OWNER_SESSION_ACCESS: JSON.stringify(value) });
@@ -42,6 +43,8 @@ test("cross-owner session access config is opt-in and rejects ambiguous or uncon
   for (const [name, refused] of [
     ["message only", { ...admission, capabilities: ["message"] }],
     ["another owner", { ...admission, owners: ["other-c"] }],
+    ["another machine", { ...admission, machines: ["host-b"] }],
+    ["another relay machine", { ...admission, relay_machine: "host-b" }],
   ] as const) assert.throws(() => configured([rule], [refused]), /CROSS_OWNER_SESSION_ACCESS/, name);
 });
 
