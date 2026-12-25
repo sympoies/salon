@@ -317,7 +317,7 @@ function grant(store: AccessStore, target: Identity, state?: Snapshot): string {
   const session = state?.sessions.find(s => s.id === target.session_id);
   const resume = object(session?.provider_resume);
   // Only the configured machine's live snapshot can prove a native resume.
-  // Advance the existing owner's exact grant; never claim or rebind identity.
+  // Advance the existing owner's exact grant; never rebind identity.
   const live = session && session.status === "running" && session.session_incarnation === target.session_incarnation;
   const nextConversation = live && grant.provider && grant.providerSessionId
     ? continuityConversation(session, grant.provider, grant.incarnation, grant.providerSessionId) : null;

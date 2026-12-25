@@ -163,6 +163,9 @@ An authenticated running-session snapshot may include `provider_continuity`:
 - The chain must include the granted conversation at or before the granted incarnation
   and continue without gaps to the current snapshot.
 - Then the relay atomically advances both values for the same owner and selectors.
+- The same write records the owner's provider ownership of the new conversation, so a later
+  `import-owner --repair-session` can start from it. It records nothing when another principal owns
+  that conversation or has a session grant that names it.
 - Mailbox routes, peer discovery and the relay board read (`GET /api/coordination/board/v1`)
   check the caller's own machine snapshot.
 - The owner's session list checks the listed snapshot.

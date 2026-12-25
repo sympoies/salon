@@ -25,6 +25,10 @@ Changes in each Salon core SDK release, newest first.
   does not start. The first start after the upgrade only records the current token, so
   change a main token after the upgrade, not together with it.
   See [main token change](device-sign-in.md#main-token-change).
+- When a relay request moves an ownership grant to a new conversation, the edge now
+  also records that the owner owns that conversation. Before, a later
+  `import-owner --repair-session` was refused if the owner had not listed sessions
+  in between (issue #1311).
 
 ## SDK 0.1.174
 

@@ -846,9 +846,22 @@ export class AccessStore {
         UPDATE session_ownership SET incarnation = ?, provider_session_id = ?, updated_at = CURRENT_TIMESTAMP
         WHERE machine = ? AND session_id = ? AND principal_id = ? AND incarnation = ? AND provider_session_id = ?
       `).run(nextIncarnation, nextConversation, machine, sessionId, principalId, previousIncarnation, previousConversation);
-      if (result.changes === 1) this.#db.prepare(`UPDATE service_start_confirmation SET incarnation = ?
-        WHERE machine = ? AND session_id = ? AND principal_id = ? AND incarnation = ?`).run(nextIncarnation, machine, sessionId, principalId, previousIncarnation);
-      else this.#db.exec("ROLLBACK TO service_continuity_advance");
+      if (result.changes === 1) {
+        this.#db.prepare(`UPDATE service_start_confirmation SET incarnation = ?
+          WHERE machine = ? AND session_id = ? AND principal_id = ? AND incarnation = ?`).run(nextIncarnation, machine, sessionId, principalId, previousIncarnation);
+        // The maintainer repair requires the owner to own the granted conversation.
+        // Record it here, except where another principal owns or is granted it.
+        this.#db.prepare(`
+          INSERT INTO provider_ownership (machine, provider, provider_session_id, principal_id)
+          SELECT machine, provider, provider_session_id, principal_id FROM session_ownership AS advanced
+          WHERE machine = ? AND session_id = ? AND NOT EXISTS (
+            SELECT 1 FROM session_ownership AS other
+            WHERE other.machine = advanced.machine AND other.provider = advanced.provider
+              AND other.provider_session_id = advanced.provider_session_id AND other.principal_id != advanced.principal_id
+          )
+          ON CONFLICT (machine, provider, provider_session_id) DO NOTHING
+        `).run(machine, sessionId);
+      } else this.#db.exec("ROLLBACK TO service_continuity_advance");
       this.#db.exec("RELEASE service_continuity_advance");
       return result.changes === 1;
     } catch (error) { this.#db.exec("ROLLBACK TO service_continuity_advance; RELEASE service_continuity_advance"); throw error; }
