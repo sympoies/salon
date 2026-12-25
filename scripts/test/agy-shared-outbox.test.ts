@@ -16,7 +16,7 @@ const { Window } = uiRequire("happy-dom");
 const { act, createElement } = uiRequire("react");
 const { createRoot } = uiRequire("react-dom/client");
 
-test("the agy composer delivers one keyed reply and shows Unknown with Check and no Resend", async t => {
+test("the agy composer delivers one keyed reply and shows Unknown with Check and resend only", async t => {
   const directory = mkdtempSync(join(tmpdir(), "agy-outbox-"));
   const session = makeSession({ machine: "fixture", id: "session-a", agent: "agy", terminal_input: "read_only",
     session_incarnation: "inc-a", turn_state: { schema_version: "agent-session.turn-state.v1", phase: "idle",
@@ -105,7 +105,7 @@ test("the agy composer delivers one keyed reply and shows Unknown with Check and
   assert.match(container.textContent, /Unknown/);
   assert.ok(container.textContent.includes(text));
   const actions = [...container.querySelectorAll("button")].map(button => button.textContent);
-  assert.ok(actions.includes("Check") && !actions.includes("Resend"));
+  assert.ok(actions.includes("Check and resend") && !actions.includes("Resend") && !actions.includes("Send again anyway"));
   assert.equal(posts.length, 1);
   assert.deepEqual(transcript, [text]);
 });

@@ -17,7 +17,7 @@
 > - The Send/Queue button switch and the Ctrl+Enter steer shortcut.
 > - The composer **Queued (count)** list with Edit, Cancel and Move controls.
 > - **Resume queue**, and the **Syncing**, **Checking delivery** and **Not delivered** statuses as described here.
-> - See [Reply delivery](../reply-delivery.md) for the current **Check** and **Resend** actions.
+> - See [Reply delivery](../reply-delivery.md) for the current **Check and resend** and **Resend** actions.
 
 ## Decision and example
 
