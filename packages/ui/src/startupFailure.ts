@@ -31,6 +31,23 @@ const FAILURE_ACTIONS: Readonly<Record<StartupFailureCode, string>> = {
 };
 
 /**
+ * Advice for a failure whose default copy asks for a retry, used when the panel
+ * shows no Retry button. A session the viewer cannot resume, such as one this
+ * product does not resume at all, has no Retry button however safe the retry is,
+ * so naming one would send the user to a control that is not there. Every code
+ * listed here has retry-dependent default copy; the codes left out never point
+ * at the button and keep their advice either way.
+ */
+const FAILURE_ACTIONS_WITHOUT_RETRY: Partial<Record<StartupFailureCode, string>> = {
+  "runtime-helper-unavailable": "Update or restart the session runtime.",
+  "terminal-runtime-create-failed": "Start a new session.",
+  "app-server-start-failed": "Start a new session.",
+  "proxy-start-failed": "Start a new session.",
+  "provider-client-exited": "Start a new session.",
+  "startup-exited": "Start a new session.",
+};
+
+/**
  * Allowlisted copy for the secondary cleanup state. The primary startup failure
  * message stays as it is; this only adds what the producer could not finish.
  */
@@ -47,8 +64,10 @@ export function startupStageLabel(stage: StartupStage): string {
   return STAGE_LABELS[stage];
 }
 
-export function startupFailureAction(code: StartupFailureCode): string {
-  return FAILURE_ACTIONS[code];
+/** `retryOffered` must stay equal to the condition that renders the Retry button. */
+export function startupFailureAction(code: StartupFailureCode, retryOffered: boolean): string {
+  if (retryOffered) return FAILURE_ACTIONS[code];
+  return FAILURE_ACTIONS_WITHOUT_RETRY[code] ?? FAILURE_ACTIONS[code];
 }
 
 export function startupCleanupCaveat(cleanup: StartupCleanupStatus | undefined): string | null {

@@ -1908,6 +1908,49 @@ test("SessionSlot renders every durable startup failure class on desktop and mob
   }
 });
 
+test("SessionSlot does not tell a session without a Retry button to retry", async () => {
+  const SessionSlot = await loadSessionSlot();
+  // Every failure class whose retry-safe advice assumes the Retry button exists.
+  // The edge reports an Antigravity session as not resumable, so the panel offers
+  // Copy diagnostics instead and the advice has to name another way forward.
+  const cases = [
+    ["runtime-helper-unavailable", "proxy", "Session runtime helper is unavailable after an upgrade.", "Update or restart the session runtime."],
+    ["terminal-runtime-create-failed", "tmux", "The terminal runtime could not be created.", "Start a new session."],
+    ["app-server-start-failed", "app_server", "The agent control server did not become ready.", "Start a new session."],
+    ["proxy-start-failed", "proxy", "Agent Console could not connect the terminal to the agent runtime.", "Start a new session."],
+    ["provider-client-exited", "provider_client", "The agent exited before the session was ready.", "Start a new session."],
+    ["startup-exited", "initial_connection", "The session stopped during startup.", "Start a new session."],
+  ] as const;
+
+  for (const [failureCode, stage, message, action] of cases) {
+    const session = makeSession({
+      agent: "agy",
+      status: "stopped",
+      resumable: false,
+      startup: {
+        schema_version: "agent-session.startup.v1",
+        state: "failed",
+        stage,
+        started_at: "2026-07-14T10:00:00Z",
+        failure_code: failureCode,
+        message,
+        occurred_at: "2026-07-14T10:00:03Z",
+        retry_safe: true,
+      },
+    });
+    const html = renderComponent(SessionSlot, makeSessionSlotProps({
+      session,
+      options: [session],
+    }));
+
+    assert.doesNotMatch(html, />Retry</, `${failureCode}: a session Salon cannot resume shows no Retry button`);
+    const copy = /class="startup-failure-action-copy">([^<]+)</.exec(html)?.[1];
+    assert.ok(copy, `${failureCode}: expected the failure panel action copy`);
+    assert.doesNotMatch(copy.toLowerCase(), /retry/, `${failureCode}: the advice must not ask for a retry: ${copy}`);
+    assert.equal(copy, action, failureCode);
+  }
+});
+
 test("SessionSlot does not infer startup failure from ordinary stopped, old-daemon, unreachable, starting, or ready sessions", async () => {
   const SessionSlot = await loadSessionSlot();
   const sessions = [
