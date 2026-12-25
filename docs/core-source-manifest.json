@@ -235,7 +235,6 @@
     "packages/ui/src/activityClock.ts": "8df3f575339a24f5390d69df45757ad8f1523174b4fef3b60ef68a39986a58eb",
     "packages/ui/src/activityStream.ts": "d62aa778dd8bbff15cafe94492f27888fe37b65fab7f5690dc205f3c5c0749e6",
     "packages/ui/src/api.ts": "ffe004d49aeb0b17acd9388083cc8c3386812960685c4c791792d0a856bb9226",
-    "packages/ui/src/assets/agent-console-icon.svg": "c42de2274edafb1307426ab1afc2c13edbf0148717a37f813ed0e89f543b42aa",
     "packages/ui/src/attentionAlerts.ts": "49d7850f49007e0966b109c4812252f37cae20965dd592a814ec0297f6510bd0",
     "packages/ui/src/autoResumeDefault.ts": "2b724f5b654d06ae766d7c2366fe7de7153537535a05ab60cda6ee492ad5f2ac",
     "packages/ui/src/boundedRequestGate.ts": "64e021ce9aadfb6329fa5487444bbb713e750a844923bd8645f5a8fcb0c259e2",
@@ -254,7 +253,6 @@
     "packages/ui/src/debugBundle.ts": "9d61901457b1949152554e0b55978f094880c1cc00b47206f7b43ae83683fbf9",
     "packages/ui/src/debugFilter.ts": "608429b93d4db7ac724c205c70e01d7bcfbac927d8b68e872c41143af78cf7b7",
     "packages/ui/src/debugLog.ts": "302ca01f074a50c03b40c38d9e7698482c0213199cf11d370cbd1bc6688ac71a",
-    "packages/ui/src/enabledMachines.ts": "f6a6bbe18596c167ce5ce5c882529e2f8207f2415754f8afcd18719de7c86655",
     "packages/ui/src/extensions.tsx": "d74f36fb4a5dff7fd66f7f0c3a1ce739403fd36af2ab9a41ac9fc29ed193c1b1",
     "packages/ui/src/focusedGridProjection.ts": "4d5b3e02aa6133a1135f70cb129c0ea786f3de3c4a81e95f255d4050e19f06b6",
     "packages/ui/src/fonts/BlexMonoNerdFontMono-Bold.woff2": "262ff3cc9580ece788dd5a9c6b663cd47f01cc5d8d7320b321595695834ca947",
@@ -412,7 +410,6 @@
     "packages/ui/test/domAssertSafety.test.ts": "7ddce76d467199edfbd827b51a1f60fd3adc9cf84d3658ec9b3e66c3868b6817",
     "packages/ui/test/elevationScaleCss.test.ts": "a779ab563a34623aa466f64ada623ad7ac2028077f627aed82c02f6c4aa8cf9f",
     "packages/ui/test/emptySlotHeaders.browser.test.ts": "df9c49f8db05aaa8c50676fd4822c3ed1dd2c5ff4a8e4f5ec93f7899eb4812b7",
-    "packages/ui/test/enabledMachines.test.ts": "bce4725342f71146bc8af68862ee0215f5addb82a209a1b7a53e8b839f9392f9",
     "packages/ui/test/fetchHelper.ts": "40790a9d0e1bcb4ec0364ed08e43d6227e8b99b85c9e490235d8732f5e5707d7",
     "packages/ui/test/fixtures/terminalCopyCorpus.ts": "f42d3055628113576dfa9e311ff45220d5be0e143c252b3000ca074700c5c780",
     "packages/ui/test/focusedHeaderQuota.browser.test.ts": "1a9495588d2af15a507e701fa834221ea07284ce41cef1dea660658a4f687491",
@@ -432,7 +429,6 @@
     "packages/ui/test/headerPhoneTwoRows.browser.test.ts": "50bb8850c05c44e66e9973a8bcff68733f18bb0c28bb0c4ce434a48ffdd4cded",
     "packages/ui/test/headerResponsive.browser.test.ts": "85ecb13ee2eab85fe2fc67a9d30bcb3a1bd694c56601abad2e5ad5adcf93a3ff",
     "packages/ui/test/headerResponsive.test.ts": "a4bd85e824bc44731292ae4ff5a9b0a4721bb5d7b272cb13643a2c18f52672fe",
-    "packages/ui/test/headerScopeReadable.browser.test.ts": "58753bc133aa4c1e68ea3d6a31fd08094ee548fbb5d35d3763a32921e077f3c7",
     "packages/ui/test/headerSingleRow.browser.test.ts": "3a46dc3e559ae5ee15f314041fc69cdfa89e7f5397f8f43be04ddd6e1eaf14ff",
     "packages/ui/test/headerUsage.test.ts": "1deb538bd4418337a1db102c075a64164bfcb16d72fc263ec153610b9804e96a",
     "packages/ui/test/headerUsageAnchor.browser.test.ts": "d8b42c9d4695ed7d1bdf86212720369377c01df0566b37479cb676947c2fb604",
@@ -628,11 +624,11 @@
     },
     "packages/edge/scripts/test-credential.ts": {
       "upstreamSha256": "6aa6702c19b3dcb2a3ade9d639c7606a6cf4f2b29e9106df1c2af706826347f4",
-      "importedSha256": "638b602fa33e86eef9affaa36f50688ae4f9721ab2be9bc41680b5571340d401"
+      "importedSha256": "b8d1089ae25bd83613c2417d831fcd14f71d932319f29b023829c8cedcaac94a"
     },
     "packages/edge/src/extensions.ts": {
       "upstreamSha256": "d531a65a12da2fa814a95ac41a78cf19e4e59179be55793278d0541bf6eff205",
-      "importedSha256": "38bb248798a1d57701f9cb5417ae7e3dbda83562563b223119356e78611a9428"
+      "importedSha256": "a73ed14585bbc63bd143dd2473ee590c742951541246c113565cbaa2ad251450"
     },
     "packages/edge/src/machinePreferencesCli.ts": {
       "upstreamSha256": "ab5b8c75d32d6194299f7dc43fc2b98686980fd27b3e8b93171a8c76d4e753a0",
@@ -660,7 +656,7 @@
     },
     "packages/ui/src/extensions.tsx": {
       "upstreamSha256": "d74f36fb4a5dff7fd66f7f0c3a1ce739403fd36af2ab9a41ac9fc29ed193c1b1",
-      "importedSha256": "d7176f6263ad243f6649a2315b0331c0b130c5d889594c9da0951a2ba701686b"
+      "importedSha256": "75a81405d6a01332077e3e179fc3baed26aadc3e40d468720bbad2f447c728b5"
     },
     "packages/ui/src/fonts/LICENSE.md": {
       "upstreamSha256": "e05a85f466a5317631799330bb43a6370d1504de66d4ca1efd0bfe35090728b9",

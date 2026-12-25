@@ -36,6 +36,14 @@ The scan rejects:
 There is no baseline or private vocabulary in this repository. A zero finding result is
 a bounded automated check. It sits alongside review of the source allowlist and licenses.
 
+`pnpm check:core` also checks the [source manifest](core-source-manifest.json):
+
+- Every file that the manifest lists as part of the core must exist.
+- Each `importedSha256` in `adaptedFiles` must be the SHA-256 of the current file.
+  When you change one of these files, update its hash in the same change.
+  The check prints the current value.
+- `upstreamSha256` and the other hashes are historical. Do not update them.
+
 ## Development and package consumption
 
 Condition selection:
