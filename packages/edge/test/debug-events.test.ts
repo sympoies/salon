@@ -4,7 +4,7 @@ import { test } from "node:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createServer as createHttpServer } from "node:http";
+import { createServer as createHttpServer, request as createHttpRequest } from "node:http";
 import { createEdgeServer } from "../src/server.ts";
 import { DebugEventBuffer, redactDebugPath } from "../src/debugEvents.ts";
 import { cookieFrom, listenOnLoopback, makeEdgeConfig } from "./support.ts";
@@ -136,5 +136,142 @@ test("a failed response keeps its projected envelope and survives routine pollin
   } finally {
     edge.close();
     daemon.close();
+  }
+});
+
+for (const { failure, expected } of [
+  { failure: "refused connection", expected: "ECONNREFUSED" },
+  { failure: "daemon timeout", expected: "timeout" },
+]) {
+  test(`an attachment upload that ends in a ${failure} is recorded as ${expected} without the machine address`, async (t) => {
+    const logged = t.mock.method(console, "error", () => {});
+    const daemon = createHttpServer((req, res) => {
+      if (req.url !== "/sessions") return; // Leaves the upload unanswered.
+      if (failure === "refused connection") daemon.close();
+      res.writeHead(200, { "content-type": "application/json", connection: "close" });
+      res.end(JSON.stringify({ ok: true, data: { sessions: [{ id: "s1", agent: "codex", status: "running" }] } }));
+    });
+    const { base: daemonBase, port } = await listenOnLoopback(daemon);
+    const edge = createEdgeServer(makeEdgeConfig({
+      machines: [{ name: "maple", url: daemonBase, token: "machine-secret" }],
+      uiDir,
+    }), { attachmentUploadTimeoutMs: 200 });
+    const { base: edgeBase } = await listenOnLoopback(edge);
+
+    try {
+      const upload = await fetch(`${edgeBase}/api/sessions/maple/s1/attachments?filename=note.txt`, {
+        method: "POST",
+        headers: { origin: edgeBase, "content-type": "text/plain" },
+        body: "hello",
+      });
+      assert.equal(upload.status, 500);
+      assert.deepEqual(await upload.json(), { ok: false, error: { message: "internal error" } });
+      assert.deepEqual(logged.mock.calls.map((call) => call.arguments), [["edge request error:", expected]]);
+
+      const body = await (await fetch(`${edgeBase}/api/debug/events`)).json();
+      const failed = (body.data.events as Array<Record<string, unknown>>).filter((event) => event.ok === false);
+      assert.deepEqual(
+        failed.map(({ source, route, status, machine, error }) => ({ source, route, status, machine, error })),
+        [
+          { source: "daemon", route: "/sessions/:id/attachments", status: null, machine: "maple", error: expected },
+          { source: "edge", route: "/api/sessions/:machine/:id/attachments", status: 500, machine: "maple", error: expected },
+        ],
+      );
+      assert.ok(failed.every((event) => typeof event.duration_ms === "number"));
+      assert.doesNotMatch(JSON.stringify(body), new RegExp(`127\\.0\\.0\\.1|:${port}|http://`));
+    } finally {
+      edge.close();
+      daemon.closeAllConnections();
+      daemon.close();
+    }
+  });
+}
+
+for (const { failure, expected, status } of [
+  { failure: "refused connection", expected: "ECONNREFUSED", status: 502 },
+  { failure: "daemon timeout", expected: "timeout", status: 504 },
+]) {
+  test(`a gateway error for a ${failure} keeps ${expected} in the edge event without the transport text`, async () => {
+    const daemon = createHttpServer(() => {}); // Never answers.
+    const { base: daemonBase, port } = await listenOnLoopback(daemon);
+    if (failure === "refused connection") await new Promise<void>((resolve) => daemon.close(() => resolve()));
+    const edge = createEdgeServer(makeEdgeConfig({
+      machines: [{ name: "maple", url: daemonBase, token: "machine-secret" }],
+      uiDir,
+    }), { daemonTimeoutMs: 50 });
+    const { base: edgeBase } = await listenOnLoopback(edge);
+    try {
+      assert.equal((await fetch(`${edgeBase}/api/sessions/maple/s1/glance`)).status, status);
+      const body = await (await fetch(`${edgeBase}/api/debug/events`)).json();
+      assert.deepEqual(
+        body.data.events.map(({ source, error }: Record<string, unknown>) => ({ source, error })),
+        [{ source: "daemon", error: expected }, { source: "edge", error: expected }],
+      );
+      assert.doesNotMatch(JSON.stringify(body), new RegExp(`127\\.0\\.0\\.1|:${port}|http://|fetch failed|operation was aborted`));
+    } finally {
+      edge.close();
+      daemon.closeAllConnections();
+      daemon.close();
+    }
+  });
+}
+
+test("an upload that the client cancels is recorded as aborted in both events", async () => {
+  let uploadStarted = (): void => {};
+  const started = new Promise<void>((resolve) => { uploadStarted = resolve; });
+  const daemon = createHttpServer((req, res) => {
+    if (req.url !== "/sessions") { req.once("data", uploadStarted); return; }
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: true, data: { sessions: [{ id: "s1", agent: "codex", status: "running" }] } }));
+  });
+  const { base: daemonBase } = await listenOnLoopback(daemon);
+  const edge = createEdgeServer(makeEdgeConfig({
+    machines: [{ name: "maple", url: daemonBase, token: "machine-secret" }],
+    uiDir,
+  }));
+  const { base: edgeBase } = await listenOnLoopback(edge);
+  try {
+    const upload = createHttpRequest(`${edgeBase}/api/sessions/maple/s1/attachments?filename=note.txt`, {
+      method: "POST", headers: { origin: edgeBase },
+    });
+    upload.on("error", () => {});
+    upload.write("first chunk");
+    await started;
+    upload.destroy();
+    let failed: Array<Record<string, unknown>> = [];
+    for (let i = 0; i < 100 && failed.length < 2; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      const body = await (await fetch(`${edgeBase}/api/debug/events`)).json();
+      failed = body.data.events.filter((event: Record<string, unknown>) => event.ok === false);
+    }
+    assert.deepEqual(
+      failed.map(({ source, error }) => ({ source, error })),
+      [{ source: "daemon", error: "aborted" }, { source: "edge", error: "aborted" }],
+    );
+  } finally {
+    edge.close();
+    daemon.closeAllConnections();
+    daemon.close();
+  }
+});
+
+test("an edge failure that is not a transport failure is recorded with a fixed value", async (t) => {
+  const logged = t.mock.method(console, "error", () => {});
+  const edge = createEdgeServer(makeEdgeConfig({
+    machines: [{ name: "maple", url: "http://127.0.0.1:1", token: "machine-secret", fixtureOffline: true }],
+    uiDir,
+  }));
+  const { base: edgeBase } = await listenOnLoopback(edge);
+  try {
+    assert.equal((await fetch(`${edgeBase}/api/sessions/maple/s1/glance`)).status, 500);
+    const body = await (await fetch(`${edgeBase}/api/debug/events`)).json();
+    assert.deepEqual(body.data.events.map((event: Record<string, unknown>) => event.error), ["internal"]);
+    assert.deepEqual(
+      logged.mock.calls.map((call) => call.arguments),
+      [["edge request error:", "offline (test fixture host is never contacted)"]],
+      "the server log keeps the text of an error that is not a daemon transport failure",
+    );
+  } finally {
+    edge.close();
   }
 });

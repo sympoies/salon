@@ -39,7 +39,7 @@ import {
   bearerToken,
   wsProtocolToken,
 } from "./auth.ts";
-import { matchPath, readJsonBody, requireParams, sendJson, sentErrorEnvelope, streamRequestBody } from "./http.ts";
+import { debugFailureClass, matchPath, notedFailureClass, readJsonBody, requireParams, sendJson, sentErrorEnvelope, streamRequestBody } from "./http.ts";
 import { serveStatic } from "./static.ts";
 import {
   aggregateSessions,
@@ -922,7 +922,9 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         return;
       }
       // Log the real cause server-side; never leak internals to the client.
-      console.error("edge request error:", (err as Error).message);
+      // A daemon transport failure's text can name the machine's address, so
+      // the log keeps its class.
+      console.error("edge request error:", notedFailureClass(err) ?? (err as Error).message);
       if (!res.headersSent) {
         sendJson(res, 500, { ok: false, error: { message: "internal error" } });
       } else {
@@ -1261,7 +1263,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           status: res.headersSent ? res.statusCode : 500,
           ok: false,
           duration_ms: performance.now() - started,
-          error: (err as Error).message,
+          error: debugFailureClass(err, "internal"),
         });
         throw err;
       }

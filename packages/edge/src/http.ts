@@ -13,6 +13,33 @@ export interface AuthedFetchOptions {
   readonly signal?: AbortSignal;
 }
 
+// A deadline and a caller abort reject with the same AbortError, so the place
+// that knows the difference notes it here and the error itself stays unchanged.
+const failureClasses = new WeakMap<Error, string>();
+
+export function noteFailureClass(err: unknown, failureClass: string): void {
+  if (err instanceof Error) failureClasses.set(err, failureClass);
+}
+
+export function notedFailureClass(err: unknown): string | undefined {
+  return err instanceof Error ? failureClasses.get(err) : undefined;
+}
+
+// The debug log is shareable and an error's text can name a machine's address,
+// so debug events keep only this class: a noted class, an error code, or `fallback`.
+// The deepest known case is DaemonUnreachableError -> fetch TypeError -> system error.
+export function debugFailureClass(err: unknown, fallback: "network" | "internal"): string {
+  let source = err;
+  for (let depth = 0; depth < 3 && source instanceof Error; depth += 1) {
+    const noted = failureClasses.get(source);
+    if (noted) return noted;
+    const { code } = source as { code?: unknown };
+    if (typeof code === "string" && /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(code)) return code;
+    source = source.cause;
+  }
+  return fallback;
+}
+
 export async function authedFetch<T>(
   url: string,
   consume: (res: Response) => Promise<T> | T,
@@ -36,6 +63,10 @@ export async function authedFetch<T>(
       redirect: options.redirect,
     });
     return await consume(res);
+  } catch (err) {
+    if (options.signal?.aborted) noteFailureClass(err, "aborted");
+    else if (controller.signal.aborted) noteFailureClass(err, "timeout");
+    throw err;
   } finally {
     clearTimeout(timer);
   }

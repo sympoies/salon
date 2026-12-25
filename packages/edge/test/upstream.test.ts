@@ -38,6 +38,19 @@ test("daemon create failure projects the bounded error into debug events", async
   assert.doesNotMatch(JSON.stringify(event), /message-canary|body-canary/);
 });
 
+test("daemon debug events tell a timeout from a caller abort while the caller keeps the original message", async () => {
+  globalThis.fetch = ((_url: string, init: RequestInit) => new Promise((_resolve, reject) => {
+    const fail = (): void => reject(init.signal?.reason);
+    if (init.signal?.aborted) fail();
+    else init.signal?.addEventListener("abort", fail, { once: true });
+  })) as typeof fetch;
+  const events = new DebugEventBuffer();
+  const debug = { requestId: "acreq_fixture123", record: events.record };
+  await assert.rejects(daemonFetch(m("summit"), "/sessions", { timeoutMs: 5, debug }), { message: "This operation was aborted" });
+  await assert.rejects(daemonFetch(m("summit"), "/sessions", { signal: AbortSignal.abort(), debug }), { message: "This operation was aborted" });
+  assert.deepEqual(events.snapshot().map((event) => event.error), ["timeout", "aborted"]);
+});
+
 test("daemonFetch injects the machine bearer token", async () => {
   let seenAuth = "";
   globalThis.fetch = (async (_url: string, init: RequestInit) => {
