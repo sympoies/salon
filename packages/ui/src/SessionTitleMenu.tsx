@@ -82,7 +82,8 @@ export function SessionMenuOption({ session, ordinal, current, machineColors, on
 export function useSessionMenuCompact(menuRef: RefObject<HTMLElement | null>, open: boolean): void {
   useHarnessCompact(menuRef, open, (menu) => [...menu.querySelectorAll<HTMLElement>(".slot-menu-session")].flatMap((row) => {
     const target = row.querySelector<HTMLElement>(".session-harness");
-    return target ? [{ target, row, title: row.querySelector<HTMLElement>(".slot-menu-label"), minTitlePx: SESSION_MENU_MIN_TITLE_PX }] : [];
+    const label = row.querySelector<HTMLElement>(".slot-menu-label");
+    return target ? [{ target, row, title: label, titleText: label, minTitlePx: SESSION_MENU_MIN_TITLE_PX }] : [];
   }));
 }
 const SESSION_MENU_MIN_TITLE_PX = 120;

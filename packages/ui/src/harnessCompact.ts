@@ -13,9 +13,9 @@ import { useLayoutEffect, useRef, type RefObject } from "react";
  *   5. model name
  *
  * The harness icon, account badge and title are never dropped; the title only
- * truncates, down to `minTitlePx`. Dropdown rows carry no quota, so their
- * first two stages change nothing. styles.css maps each stage to the hidden
- * items under `[data-harness-compact]`.
+ * truncates, down to `minTitlePx`. A title shown in full may be narrower.
+ * Dropdown rows carry no quota, so their first two stages change nothing.
+ * styles.css maps each stage to the hidden items under `[data-harness-compact]`.
  */
 export const HARNESS_COMPACT_STAGES = [0, 1, 2, 3, 4, 5] as const;
 export type HarnessCompactStage = (typeof HARNESS_COMPACT_STAGES)[number];
@@ -25,8 +25,10 @@ export interface HarnessCompactTarget {
   readonly target: HTMLElement;
   /** The row that must not overflow. */
   readonly row: HTMLElement;
-  /** The title that must keep at least `minTitlePx` of width. */
+  /** The title that must keep at least `minTitlePx` of width unless its text is shown in full. */
   readonly title: HTMLElement | null;
+  /** The element that truncates the title's text (`title` itself or a descendant); null when the title is not text. */
+  readonly titleText: HTMLElement | null;
   readonly minTitlePx: number;
 }
 
@@ -34,13 +36,14 @@ export interface HarnessCompactTarget {
  * Apply the least compact stage that fits and return it. Self-contained, so a
  * browser layout test can run the same function against static markup.
  */
-export function fitHarnessCompact({ target, row, title, minTitlePx }: HarnessCompactTarget): number {
+export function fitHarnessCompact({ target, row, title, titleText, minTitlePx }: HarnessCompactTarget): number {
   const stages = [0, 1, 2, 3, 4, 5];
   for (const stage of stages) {
     target.setAttribute("data-harness-compact", String(stage));
     const overflow = row.scrollWidth > row.clientWidth + 1;
     const titleWidth = title ? title.getBoundingClientRect().width : Infinity;
-    if (!overflow && titleWidth >= minTitlePx) return stage;
+    const titleFull = titleText !== null && titleText.scrollWidth <= titleText.clientWidth;
+    if (!overflow && (titleWidth >= minTitlePx || titleFull)) return stage;
   }
   return stages[stages.length - 1]!;
 }

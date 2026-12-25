@@ -40,7 +40,8 @@ async function measure(width: number, options: { menu?: boolean; moveHere?: bool
     const head = document.querySelector(".terminal-slot.is-focused .slot-head");
     const details = head.querySelector(":scope > .slot-session-details");
     const title = details.querySelector(":scope > .slot-title-row");
-    const stage = fit({ target: details, row: head, title: title.querySelector(":scope > .slot-title-menu"), minTitlePx: 160 });
+    const stage = fit({ target: details, row: head, title: title.querySelector(":scope > .slot-title-menu"),
+      titleText: title.querySelector(".slot-title-label"), minTitlePx: 160 });
     const items = (root) => ({
       "quota meters": [...root.querySelectorAll(":scope > .session-quota .hu-meter")],
       quota: [...root.querySelectorAll(":scope > .session-quota .hu-pct, :scope > .session-quota .hu-reset")],
@@ -61,7 +62,7 @@ async function measure(width: number, options: { menu?: boolean; moveHere?: bool
     const wrapped = singleRow.filter(el => Math.abs((el.getBoundingClientRect().top + el.getBoundingClientRect().height / 2) - (firstTop + rowHeight / 2)) > rowHeight / 2).map(el => el.className);
     const rows = [...head.querySelectorAll(".slot-menu-session")].map(row => {
       const target = row.querySelector(".session-harness");
-      const rowStage = fit({ target, row, title: row.querySelector(".slot-menu-label"), minTitlePx: 120 });
+      const rowStage = fit({ target, row, title: row.querySelector(".slot-menu-label"), titleText: row.querySelector(".slot-menu-label"), minTitlePx: 120 });
       const badge = row.querySelector(".repo-badge"), line = badge.querySelector(".repo-badge-line");
       const b = badge.getBoundingClientRect(), l = line.getBoundingClientRect();
       const move = row.parentElement.querySelector(".slot-menu-move");
@@ -142,3 +143,53 @@ for (const moveHere of [false, true]) {
     }
   });
 }
+
+test("a short title in the focused header and its menu rows drops only items that do not fit", async (t) => {
+  if (!hasHeadlessChrome()) { t.skip("headless Chrome unavailable"); return; }
+  const fixture = await ssr.loadModule<typeof Fixture>("/test/support/focusedHeaderFixture.ts");
+  const compact = await ssr.loadModule<typeof Compact>("/src/harnessCompact.ts");
+  type Fit = { width: number; stage: number; titleWidth: number; titleFull: boolean; overflow: boolean; previousFits: boolean };
+  const markup = `<style>html,body{margin:0}</style>${fixture.renderFocusedHeaderFixture({ menu: true, title: "Fix" })}`;
+  const { header, menu } = await measureUiMarkup<{ header: Fit[]; menu: Fit[] }>(markup, 1300, `
+    const fit = ${compact.fitHarnessCompact.toString()};
+    const head = document.querySelector(".terminal-slot.is-focused .slot-head");
+    const details = head.querySelector(":scope > .slot-session-details");
+    const title = details.querySelector(":scope > .slot-title-row > .slot-title-menu");
+    const menuRow = head.querySelectorAll(".slot-menu-session")[1];
+    const menuLabel = menuRow.querySelector(".slot-menu-label");
+    const measure = (width, options) => {
+      const { target, row, titleText } = options;
+      const overflows = () => row.scrollWidth > row.clientWidth + 1;
+      const full = () => titleText.scrollWidth <= titleText.clientWidth;
+      const stage = fit(options);
+      const measured = { width, stage, titleWidth: options.title.getBoundingClientRect().width, titleFull: full(), overflow: overflows() };
+      // Restore the last dropped item: it must not fit beside the full title.
+      target.setAttribute("data-harness-compact", String(Math.max(0, stage - 1)));
+      const previousFits = stage > 0 && !overflows() && full();
+      target.setAttribute("data-harness-compact", String(stage));
+      return { ...measured, previousFits };
+    };
+    const header = [], menu = [];
+    for (let width = 1300; width >= 500; width -= 20) {
+      head.style.width = width + "px";
+      header.push(measure(width, { target: details, row: head, title, titleText: title.querySelector(".slot-title-label"), minTitlePx: 160 }));
+    }
+    const dropdown = menuRow.closest(".slot-title-dropdown");
+    for (let width = 700; width >= 240; width -= 20) {
+      dropdown.style.width = width + "px";
+      dropdown.style.minWidth = "0";
+      dropdown.style.right = "auto";
+      menu.push(measure(width, { target: menuRow.querySelector(".session-harness"), row: menuRow, title: menuLabel, titleText: menuLabel, minTitlePx: 120 }));
+    }
+    const result = { header, menu };
+  `);
+  for (const [name, fits, minimum] of [["header", header, 160], ["menu row", menu, 120]] as const) {
+    assert.equal(fits[0]!.stage, 0, `a wide ${name} shows everything: ${JSON.stringify(fits[0])}`);
+    for (const fit of fits) {
+      assert.equal(fit.previousFits, false, `${name} dropped an item that fits: ${JSON.stringify(fit)}`);
+      if (fit.stage < 5) assert.deepEqual([fit.titleFull, fit.overflow], [true, false], `${name} shows the full title without overflow: ${JSON.stringify(fit)}`);
+    }
+    assert.ok(fits.some(({ stage, titleWidth }) => stage < 5 && titleWidth < minimum), `${name} reaches a full title below its minimum width`);
+    assert.ok(fits.some(({ stage }) => stage >= 3), `a narrow ${name} still drops items`);
+  }
+});
