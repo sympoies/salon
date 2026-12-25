@@ -12,7 +12,7 @@ import { normalizeSavedDraft } from "@agent-console/shared";
 import { forwardHistoryImage } from "./historyImages.ts";
 import {isPromptRequestId,isPromptIncarnation,type PromptRequestBinding} from "@agent-console/shared/prompt-receipt";
 import {forwardPromptReceipt} from "./promptReceipts.ts";
-import { SHARED_OUTBOX_MAX_ITEMS, SHARED_OUTBOX_MAX_TEXT_BYTES, normalizeOutboxAdmission, normalizeOutboxTransfer, normalizeQueueOutboxAction, normalizeRefusedOutboxAction, normalizeSubmittedOutboxAction } from "@agent-console/shared/shared-outbox";
+import { SHARED_OUTBOX_MAX_ITEMS, SHARED_OUTBOX_MAX_TEXT_BYTES, normalizeOutboxAdmission, normalizeOutboxTransfer, normalizeQueueOutboxAction, normalizeRefusedOutboxAction, normalizeSubmittedOutboxAction, normalizeUnconfirmedResendAction } from "@agent-console/shared/shared-outbox";
 import { OutboxError, OutboxStore, type ExtensionOutboxGrant, type OutboxTarget } from "./outboxStore.ts";
 import { DeliveredSendRefusal } from "./outboxTestRefusal.ts";
 import { outboxCredentialGeneration, outboxReceipt, SharedOutboxDispatcher } from "./sharedOutbox.ts";
@@ -1572,7 +1572,10 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           ? SHARED_OUTBOX_MAX_ITEMS * (2 * SHARED_OUTBOX_MAX_TEXT_BYTES + 512) : undefined).catch(() => undefined);
         const admission = method === "PUT" ? normalizeOutboxAdmission(raw) : null;
         const transfer = route.id === "outbox-transfer" ? normalizeOutboxTransfer(raw) : null;
-        const action = method === "PATCH" && route.id === "outbox-item" ? normalizeRefusedOutboxAction(raw) : null;
+        const action = method === "PATCH" && route.id === "outbox-item"
+          ? normalizeRefusedOutboxAction(raw) ?? normalizeUnconfirmedResendAction(raw) : null;
+        // Both resends admit new work, so they pass the same fences. Discard sends nothing.
+        const isResend = action !== null && action.operation !== "discard_refused";
         const queueAction = method === "PATCH" && route.id === "outbox-item" ? normalizeQueueOutboxAction(raw) : null;
         const retire = method === "PATCH" && route.id === "outbox-item" ? normalizeSubmittedOutboxAction(raw) : null;
         if (method === "PATCH" && !action && !queueAction && !retire) throw new OutboxError("outbox-invalid-request", 400);
@@ -1595,7 +1598,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             sendJson(res, 200, { ok: true, data: intent ? { item: value } : value }); return;
           }
           let observedCreatedAt: string | undefined;
-          if (admission || transfer || action?.operation === "retry_refused") {
+          if (admission || transfer || isResend) {
             const fence = outboxStore.lifecycle(machine.name, sessionId);
             const observed = await aggregateSessions([machine]);
             assertRequestAuthorized();
@@ -1647,10 +1650,10 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             assertRequestAuthorized();
             // Route authorization and the principal-scoped target already fence
             // discard. It sends nothing and may retire an earlier incarnation.
-            let allowed = action.operation === "retry_refused" ? outboxAccess(target, "dispatch") : null;
-            if (action.operation === "retry_refused" && !allowed) throw new OutboxError("outbox-authorization-changed", 403);
-            if (action.operation === "retry_refused") {
-              // Retrying a refused scoped intent is unattempted work: resolve the owning
+            let allowed = isResend ? outboxAccess(target, "dispatch") : null;
+            if (isResend && !allowed) throw new OutboxError("outbox-authorization-changed", 403);
+            if (isResend) {
+              // A resent scoped intent is unattempted work: resolve the owning
               // extension's opt-in scope before requeuing it. A lost scope refuses without
               // dispatching or requeuing; a core-admitted intent has no grant and is unchanged.
               const grant = outboxStore.extensionGrantFor(target, intent);
@@ -1671,10 +1674,12 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
                 allowed = rechecked;
               }
             }
-            const item = outboxStore.actOnRefused(target, intent, action,
-              allowed ? outboxCredentialGeneration(allowed.principal, allowed.machine) : undefined,
-              devicePrincipals.get(_principal)?.id ?? null);
-            if (action.operation === "retry_refused") void outboxDispatcher?.tick();
+            const generation = allowed ? outboxCredentialGeneration(allowed.principal, allowed.machine) : undefined;
+            const deviceId = devicePrincipals.get(_principal)?.id ?? null;
+            const item = action.operation === "resend_unconfirmed"
+              ? outboxStore.resendUnconfirmed(target, intent, action, generation, deviceId)
+              : outboxStore.actOnRefused(target, intent, action, generation, deviceId);
+            if (isResend) void outboxDispatcher?.tick();
             sendJson(res, 200, { ok: true, data: { item } }); return;
           }
           if (admission && intent) {
@@ -2859,16 +2864,21 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             };
             authorize();
             if (!attempt) throw new OutboxError("outbox-not-unknown", 409);
+            const check = outboxStore.beginSettle(attempt);
             const result = await daemonFetch(machine,
               `/sessions/${encodeURIComponent(sessionId)}/prompt/v2/${encodeURIComponent(promptRequestId)}/settle?expected_session_incarnation=${encodeURIComponent(incarnation)}`,
               { method: "POST", debug: daemonDebug(requestId) });
             authorize();
             const code = (result.body as { error?: { code?: unknown } } | undefined)?.error?.code;
-            if (result.status === 404) throw new OutboxError(code === "prompt-receipt-not-found" ? code : "outbox-settle-unsupported", 404);
+            if (result.status === 404) {
+              outboxStore.finishInconclusiveSettle(attempt, check);
+              throw new OutboxError(code === "prompt-receipt-not-found" ? code : "outbox-settle-unsupported", 404);
+            }
             if (result.status === 409 && code === "session-incarnation-conflict") throw new OutboxError(code, 409);
             const receipt = outboxReceipt(result, attempt, false);
             if (!receipt) throw new OutboxError("outbox-settle-unconfirmed", 502);
             outboxStore.settle(attempt, receipt);
+            outboxStore.finishInconclusiveSettle(attempt, check);
             if (receipt.outcome === "unknown" && result.status === 409 && code === "composer-not-empty") {
               sendJson(res, 409, { ok: false, error: { code, details: { receipt } } }); return;
             }

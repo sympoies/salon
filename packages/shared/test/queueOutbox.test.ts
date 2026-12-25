@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { normalizeOutboxAdmission, normalizeOutboxTransfer, normalizeQueueOutboxAction, normalizeRefusedOutboxAction,
-  normalizeShellReply, normalizeSubmittedOutboxAction, SHARED_OUTBOX_MAX_TEXT_BYTES } from "../src/sharedOutbox.ts";
+  normalizeShellReply, normalizeSubmittedOutboxAction, normalizeUnconfirmedResendAction, SHARED_OUTBOX_MAX_TEXT_BYTES } from "../src/sharedOutbox.ts";
 
 const incarnation = "inc-a";
 test("queue mutations require the intended revision and bounded operation fields", () => {
@@ -40,6 +40,17 @@ test("retiring a submitted reply accepts only its exact revision-fenced shape", 
   assert.equal(normalizeSubmittedOutboxAction({ ...action, operation: "discard_refused" }), null);
   assert.equal(normalizeRefusedOutboxAction(action), null, "the refused-only actions stay distinct");
   assert.equal(normalizeQueueOutboxAction(action), null);
+});
+
+test("resending an unconfirmed reply accepts only its exact, explicitly confirmed shape", () => {
+  const action = { operation: "resend_unconfirmed", resend_of: "request-a", confirm_duplicate: true,
+    expected_session_incarnation: incarnation, base_revision: 3 };
+  assert.deepEqual(normalizeUnconfirmedResendAction(action), action);
+  for (const invalid of [{ confirm_duplicate: undefined }, { confirm_duplicate: false }, { confirm_duplicate: "true" }, { resend_of: undefined },
+    { base_revision: 0 }, { expected_session_incarnation: "" }, { operation: "retry_refused" }, { text: "extra" }])
+    assert.equal(normalizeUnconfirmedResendAction({ ...action, ...invalid }), null, JSON.stringify(invalid));
+  for (const other of [normalizeRefusedOutboxAction, normalizeSubmittedOutboxAction, normalizeQueueOutboxAction])
+    assert.equal(other(action), null, "no other action accepts it");
 });
 
 test("a shell reply has one form, and only when it has a command to run", () => {

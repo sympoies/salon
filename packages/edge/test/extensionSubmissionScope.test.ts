@@ -25,7 +25,7 @@ const key = { inputId: input.inputId, channel: input.source.channel };
 
 interface DaemonState {
   running: boolean;
-  mode: "submitted" | "refused" | "lost";
+  mode: "submitted" | "refused" | "lost" | "unknown";
   posts: string[];
   lookups: string[];
   receipts: Map<string, unknown>;
@@ -113,6 +113,13 @@ async function fixture(t: TestContext, options: { scoped?: boolean; ownerDispatc
       for await (const chunk of req) raw += String(chunk);
       const body = JSON.parse(raw) as { request_id: string; text: string };
       state.posts.push(body.text);
+      if (state.mode === "unknown") {
+        const receipt = { request_id: body.request_id, session_id: target.sessionId, session_incarnation: target.sessionIncarnation,
+          outcome: "unknown", code: "structured-prompt-outcome-unknown" };
+        state.receipts.set(body.request_id, receipt);
+        res.writeHead(409);
+        return res.end(JSON.stringify({ ok: false, error: { code: receipt.code, details: { receipt } } }));
+      }
       const refused = state.mode === "refused";
       const receipt = { request_id: body.request_id, session_id: target.sessionId, session_incarnation: target.sessionIncarnation,
         outcome: refused ? "refused" : "submitted", code: refused ? "structured-prompt-unsupported" : null,
@@ -441,6 +448,44 @@ test("a refused scoped reply is retried and dispatched once the scope is active 
   await f.until(async () => (await f.record())?.state === "submitted");
   assert.equal((await f.record())?.receipt?.outcome, "submitted");
   assert.deepEqual(f.state.posts, [input.text], "the retried scoped reply dispatches exactly once");
+});
+
+test("a confirmed resend of an unknown scoped reply needs the scope and keeps the extension input", async t => {
+  const f = await fixture(t);
+  f.state.mode = "unknown";
+  f.startSession();
+  assert.equal((await f.call("PUT", input)).status, 201);
+  await f.until(async () => (await f.record())?.state === "unknown");
+  const unknown = (await f.record())!;
+  const requestId = unknown.receipt!.request_id;
+  // This daemon has no settle route, so the check ends without a result.
+  const settled = await fetch(`${f.base()}/api/sessions/${target.machine}/${target.sessionId}/prompt/v2/${requestId}/settle?expected_session_incarnation=${target.sessionIncarnation}`,
+    { method: "POST", headers: { authorization: `Bearer ${primaryToken}`, "x-console-expected-principal": "primary", origin: f.base() } });
+  assert.equal(settled.status, 404);
+  const sendAnyway = () => f.coreRequest(`/${unknown.outboxIntentId}`, "PATCH", { operation: "resend_unconfirmed", resend_of: requestId,
+    confirm_duplicate: true, base_revision: unknown.revision, expected_session_incarnation: target.sessionIncarnation });
+  f.state.mode = "submitted";
+  f.scope.active = false;
+  assert.equal((await sendAnyway()).status, 403);
+  assert.deepEqual(await f.record(), unknown, "a lost scope changes nothing");
+  // Revocation while the scope is being read must refuse as well.
+  f.scope.active = true;
+  const seenBefore = f.scope.seen.length;
+  f.scope.gate = deferred();
+  const revoked = sendAnyway();
+  await f.until(() => f.scope.seen.length > seenBefore);
+  f.ownership.revokeSession("primary", target.machine, target.sessionId, target.sessionIncarnation);
+  f.scope.gate.resolve();
+  assert.equal((await revoked).status, 403);
+  f.scope.gate = undefined;
+  assert.deepEqual(storedItems(f.path).map(item => item.state), ["unknown"]);
+  f.ownership.claimSession({ principalId: "primary", machine: target.machine, sessionId: target.sessionId, incarnation: target.sessionIncarnation });
+  assert.equal((await sendAnyway()).status, 200);
+  await f.until(async () => (await f.record())?.state === "submitted");
+  const sent = (await f.record())!;
+  assert.notEqual(sent.outboxIntentId, unknown.outboxIntentId, "the input follows its successor");
+  assert.notEqual(sent.receipt!.request_id, requestId);
+  assert.deepEqual(f.state.posts, [input.text, input.text]);
 });
 
 test("a never-settling scope hook fails closed and does not stall the dispatcher", async t => {

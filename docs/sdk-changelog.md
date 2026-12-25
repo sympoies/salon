@@ -70,6 +70,10 @@ Changes in each Salon core SDK release, newest first.
   `queued`, `sending` and `unknown` replies before a lifecycle action (issue #923). Code
   that builds its own `EdgeOutbox`, such as a test double, must add the method. See
   [check for pending replies](package-boundary.md#check-for-pending-replies).
+- `PATCH /api/sessions/:machine/:id/outbox/:intent` accepts `resend_unconfirmed`, and
+  `@agent-console/shared/shared-outbox` exports `UnconfirmedResendAction` and
+  `normalizeUnconfirmedResendAction` (issue #1452). It resends an unknown reply only after an
+  inconclusive settle and an explicit confirmation. See [check and resend](reply-delivery.md#check-and-resend).
 
 ## SDK 0.1.174
 

@@ -1,7 +1,8 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { deliveryState, isShellReply, resendPredecessor, CLAUDE_COMPACTION_IN_PROGRESS, OUTBOX_COMPACTION_RETRY_EXHAUSTED, SHARED_OUTBOX_MAX_ITEMS,
-  validOutboxText, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot } from "@agent-console/shared/shared-outbox";
+  validOutboxText, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot,
+  type UnconfirmedResendAction } from "@agent-console/shared/shared-outbox";
 import type { EdgeOutboxInputKey, EdgeOutboxSource } from "./extensions.ts";
 import { normalizePromptReceipt, type PromptReceipt } from "@agent-console/shared/prompt-receipt";
 
@@ -314,6 +315,17 @@ export class OutboxStore {
         if (!attempts.some(column => column.name === "idle_without_boundary")) {
           this.#db.exec("ALTER TABLE outbox_attempts ADD COLUMN idle_without_boundary INTEGER NOT NULL DEFAULT 0");
         }
+        // A settle in progress holds a token; only the latest one may record an inconclusive result.
+        if (!attempts.some(column => column.name === "settle_check")) {
+          this.#db.exec("ALTER TABLE outbox_attempts ADD COLUMN settle_check TEXT");
+        }
+        if (!attempts.some(column => column.name === "settle_inconclusive_at")) {
+          this.#db.exec("ALTER TABLE outbox_attempts ADD COLUMN settle_inconclusive_at INTEGER");
+        }
+        this.#db.exec(`CREATE TABLE IF NOT EXISTS outbox_confirmed_resends (
+          request_id TEXT PRIMARY KEY, intent_id TEXT NOT NULL, successor_id TEXT NOT NULL,
+          principal_id TEXT NOT NULL, confirmed_at INTEGER NOT NULL
+        ) STRICT`);
         if (!columns.some(column => column.name === "retried_at")) {
           this.#db.exec("ALTER TABLE outbox_items ADD COLUMN retried_at INTEGER NOT NULL DEFAULT 0");
         }
@@ -732,6 +744,57 @@ export class OutboxStore {
       this.#bump(target);
     });
   }
+  /** Retire an attempted reply and admit its linked successor. Runs inside the caller's transaction. */
+  #supersede(target: OutboxTarget, current: SharedOutboxItem, predecessor: string, credentialGeneration: string, deviceId: string | null): SharedOutboxItem {
+    // The daemon accepts a fresh keyed prompt. Salon owns the link between intents.
+    this.#write(target, { ...current, state: "cancelled" });
+    const next = this.#admit(target, randomUUID(), current.text, credentialGeneration, deviceId).item;
+    // The input key and grant follow the latest intent. Previously returned intent IDs
+    // still identify that input, while a receipt lookup remains specific to one request.
+    this.#db.prepare(`INSERT INTO outbox_extension_resends
+      (principal_id,extension_id,prior_id,channel,input_id)
+      SELECT principal_id,extension_id,intent_id,channel,input_id FROM outbox_extension_inputs
+      WHERE scope=? AND intent_id=?`).run(key(target), current.id);
+    this.#db.prepare("UPDATE outbox_extension_inputs SET intent_id=?,retired_item=NULL WHERE scope=? AND intent_id=?")
+      .run(next.id, key(target), current.id);
+    return this.#write(target, { ...next, resend_of: predecessor });
+  }
+  /** Withdraw any earlier inconclusive result; the returned token names the latest settle. */
+  beginSettle(attempt: OutboxAttempt): string {
+    const token = randomUUID();
+    this.#db.prepare("UPDATE outbox_attempts SET settle_check=?,settle_inconclusive_at=NULL WHERE request_id=?")
+      .run(token, attempt.item.request_id);
+    return token;
+  }
+  /** Record that the latest settle answered and the reply is still unknown. */
+  finishInconclusiveSettle(attempt: OutboxAttempt, token: string): void {
+    this.#transaction(() => {
+      if (!this.unknownAttempt(attempt.target, attempt.item.request_id!)) return;
+      this.#db.prepare("UPDATE outbox_attempts SET settle_inconclusive_at=? WHERE request_id=? AND settle_check=?")
+        .run(Date.now(), attempt.item.request_id, token);
+    });
+  }
+  /** The only resend without proof: it needs the user's confirmation and an inconclusive settle. */
+  resendUnconfirmed(target: OutboxTarget, id: string, action: UnconfirmedResendAction, credentialGeneration?: string, deviceId: string | null = null): SharedOutboxItem {
+    return this.#transaction(() => {
+      const current = this.get(target, id);
+      if (!current) throw new OutboxError("outbox-intent-not-found", 404);
+      if (current.revision !== action.base_revision) throw new OutboxError("outbox-revision-conflict", 409);
+      const attempt = this.unknownAttempt(target, action.resend_of);
+      if (attempt?.item.id !== id) throw new OutboxError("outbox-not-unknown", 409);
+      // An unconfirmed command may have run, so it never runs again.
+      if (attempt.shell) throw new OutboxError("outbox-shell-resend-unavailable", 409);
+      if (!credentialGeneration) throw new OutboxError("outbox-authorization-changed", 403);
+      if (this.#lifecycleBlocked(target)) throw new OutboxError("outbox-lifecycle-pending", 409);
+      const settled = this.#db.prepare("SELECT 1 FROM outbox_attempts WHERE request_id=? AND settle_inconclusive_at IS NOT NULL")
+        .get(action.resend_of);
+      if (!settled) throw new OutboxError("outbox-settle-required", 409);
+      const next = this.#supersede(target, current, action.resend_of, credentialGeneration, deviceId);
+      this.#db.prepare("INSERT INTO outbox_confirmed_resends(request_id,intent_id,successor_id,principal_id,confirmed_at) VALUES(?,?,?,?,?)")
+        .run(action.resend_of, id, next.id, target.principalId, Date.now());
+      return next;
+    });
+  }
   actOnRefused(target: OutboxTarget, id: string, action: RefusedOutboxAction, credentialGeneration?: string, deviceId: string | null = null): SharedOutboxItem {
     return this.#transaction(() => {
       const current = this.get(target, id);
@@ -748,19 +811,7 @@ export class OutboxStore {
       if (current.request_id || current.receipt || action.resend_of) {
         if (!predecessor || action.resend_of !== predecessor || this.intentForRequest(target, predecessor) !== id)
           throw new OutboxError("outbox-not-refused", 409);
-        // Consume the refusal and admit its successor in the same transaction.
-        // The daemon accepts a fresh keyed prompt. Salon owns the link between intents.
-        this.#write(target, { ...current, state: "cancelled" });
-        const next = this.#admit(target, randomUUID(), current.text, credentialGeneration, deviceId).item;
-        // The input key and grant follow the latest intent. Previously returned intent IDs
-        // still identify that input, while a receipt lookup remains specific to one request.
-        this.#db.prepare(`INSERT INTO outbox_extension_resends
-          (principal_id,extension_id,prior_id,channel,input_id)
-          SELECT principal_id,extension_id,intent_id,channel,input_id FROM outbox_extension_inputs
-          WHERE scope=? AND intent_id=?`).run(key(target), id);
-        this.#db.prepare("UPDATE outbox_extension_inputs SET intent_id=?,retired_item=NULL WHERE scope=? AND intent_id=?")
-          .run(next.id, key(target), id);
-        return this.#write(target, { ...next, resend_of: predecessor });
+        return this.#supersede(target, current, predecessor, credentialGeneration, deviceId);
       }
       // A local refusal before claim has no daemon request to supersede.
       this.#db.prepare("UPDATE outbox_items SET credential_generation=?,device_id=?,queue_eligible=1,compaction_retry_until=0,retried_at=? WHERE scope=? AND id=?")

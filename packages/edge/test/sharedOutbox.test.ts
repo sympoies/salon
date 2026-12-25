@@ -80,9 +80,10 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
   t.mock.timers.enable({ apis: ["Date"], now: 1_900_000_000_000 });
   const directory = mkdtempSync(join(tmpdir(), "console-shared-delivery-"));
   const statePath = join(directory, "state.sqlite");
-  const state = { incarnation, settles: [] as string[], settleCode: "composer-not-empty", proof: "", sessionPresent: true, sessionsAvailable: true, duplicateSessions: false, provider: "codex", phase: "working", startup: undefined as "starting" | "ready" | undefined, revision: 1, mode: "refused", boundary: crypto.randomUUID(), posts: [] as Record<string, unknown>[], shellPosts: [] as Record<string, unknown>[], deleteCalls: 0,
+  const state = { incarnation, settles: [] as string[], settleWaits: [] as Promise<void>[], settleCode: "composer-not-empty", proof: "", sessionPresent: true, sessionsAvailable: true, duplicateSessions: false, provider: "codex", phase: "working", startup: undefined as "starting" | "ready" | undefined, revision: 1, mode: "refused", boundary: crypto.randomUUID(), posts: [] as Record<string, unknown>[], shellPosts: [] as Record<string, unknown>[], deleteCalls: 0,
     lookups: [] as string[], receipts: new Map<string, unknown>(), submitted: 0, lookup: "normal", observation: undefined as string | undefined, lookupWait: undefined as Promise<void> | undefined, postWait: undefined as Promise<void> | undefined };
   const compactionKeys = new Set<string>();
+  const heldSettles: (() => void)[] = [];
   const daemon = createServer(async (req, res) => {
     res.setHeader("content-type", "application/json");
     if (req.url === "/sessions" && !state.sessionsAvailable) {
@@ -108,6 +109,9 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
       const id = settle[1]!;
       state.settles.push(id);
       const code = state.settleCode;
+      await state.settleWaits.shift();
+      if (code === "dropped") return void req.socket.destroy();
+      if (code === "malformed") return void res.end(JSON.stringify({ ok: true, data: {} }));
       // agent-session v1.47.16 has no settle route: its router answers with an empty body.
       if (code === "no-route") { res.writeHead(404); return void res.end(); }
       if (code === "not-found" || code === "prompt-receipt-not-found" || code === "session-incarnation-conflict") {
@@ -226,8 +230,14 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
     for (let n = 0; n < 150; n++) { if (await check()) return; await new Promise(resolve => setTimeout(resolve, 20)); }
     assert.fail("expected outbox transition did not occur");
   };
-  t.after(async () => { await stop(edge); await stop(daemon); rmSync(directory, { recursive: true, force: true }); });
+  t.after(async () => { for (const release of heldSettles) release(); await stop(edge); await stop(daemon); rmSync(directory, { recursive: true, force: true }); });
   return { state, request, admit, list, until, config, statePath,
+    /** Make the next settle wait for the returned release; teardown releases any that a failure left held. */
+    holdSettle: () => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      state.settleWaits.push(promise); heldSettles.push(resolve);
+      return resolve;
+    },
     check: (id: string, launch = incarnation, auth = cookie, origin = base, principal = multiUser ? "alice" : "legacy") =>
       fetch(`${base}/api/sessions/fixture/session-a/prompt/v2/${id}/settle?expected_session_incarnation=${launch}`, {
         method: "POST", headers: { cookie: auth, origin, "x-console-expected-principal": principal },
@@ -1375,4 +1385,146 @@ test("a keyed prompt rejection before dispatch allows only a linked keyed resend
   assert.equal(next.resend_of, item.request_id);
   assert.ok(next.request_id && next.request_id !== item.request_id);
   assert.deepEqual(f.state.posts.map(post => post.request_id), [item.request_id, next.request_id]);
+});
+
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+async function unknownReply(f: Fixture, id = "intent-a", text = admission.text): Promise<SharedOutboxItem> {
+  f.state.mode = "unknown-receipt";
+  await f.admit(id, text);
+  return currentReply(f, id, "unknown");
+}
+async function currentReply(f: Fixture, id: string, state: SharedOutboxItem["state"]): Promise<SharedOutboxItem> {
+  const find = async () => (await f.list()).items.find(item => item.id === id)!;
+  await f.until(async () => (await find())?.state === state);
+  return find();
+}
+const sendAnyway = (f: Fixture, item: SharedOutboxItem, overrides: Record<string, unknown> = {}) => f.request(`/${item.id}`, "PATCH", {
+  operation: "resend_unconfirmed", resend_of: item.request_id, confirm_duplicate: true, base_revision: item.revision,
+  expected_session_incarnation: incarnation, ...overrides });
+const refusal = async (response: Response) => [response.status, (await response.json() as { error: { code: string } }).error.code];
+const SETTLE_REQUIRED = [409, "outbox-settle-required"];
+
+for (const provider of ["claude", "codex", "agy"]) test(`a confirmed resend of an unknown ${provider} reply needs an inconclusive settle and sends one successor`, async t => {
+  const f = await fixture(t);
+  f.state.provider = provider; if (provider === "agy") f.state.phase = "idle";
+  const unknown = await unknownReply(f);
+  assert.deepEqual(await refusal(await sendAnyway(f, unknown)), SETTLE_REQUIRED, "nothing was checked yet");
+  assert.equal((await f.check(unknown.request_id!)).status, 409);
+  const checked = await currentReply(f, "intent-a", "unknown");
+  for (const invalid of [{ confirm_duplicate: false }, { confirm_duplicate: undefined }, { resend_of: undefined }])
+    assert.deepEqual(await refusal(await sendAnyway(f, checked, invalid)), [400, "outbox-invalid-request"]);
+  assert.deepEqual(await refusal(await sendAnyway(f, checked, { resend_of: "other-request" })), [409, "outbox-not-unknown"]);
+  assert.deepEqual(await refusal(await sendAnyway(f, checked, { base_revision: checked.revision + 1 })), [409, "outbox-revision-conflict"]);
+  assert.equal((await sendAnyway(f, checked, { expected_session_incarnation: "other-launch" })).status, 409);
+  assert.deepEqual((await f.list()).items, [checked], "a rejected resend changes nothing");
+  assert.equal(f.state.posts.length, 1);
+
+  f.state.mode = "submitted";
+  const sent = await Promise.all([sendAnyway(f, checked), sendAnyway(f, checked)]);
+  assert.deepEqual(sent.map(response => response.status).sort(), [200, 409], "two presses admit one successor");
+  const next = (await sent.find(response => response.status === 200)!.json() as { data: { item: SharedOutboxItem } }).data.item;
+  const submitted = await currentReply(f, next.id, "submitted");
+  assert.deepEqual([submitted.text, submitted.resend_of], [checked.text, checked.request_id]);
+  assert.deepEqual(f.state.posts.map(post => post.request_id), [checked.request_id, submitted.request_id]);
+  assert.notEqual(submitted.request_id, checked.request_id);
+  const original = await currentReply(f, "intent-a", "cancelled");
+  assert.equal(original.text, checked.text);
+  assert.equal((await f.list()).items.length, 2);
+  const db = new DatabaseSync(f.statePath, { readOnly: true });
+  try {
+    assert.deepEqual(db.prepare("SELECT * FROM outbox_confirmed_resends").all().map(row => ({ ...row })), [{
+      request_id: checked.request_id, intent_id: "intent-a", successor_id: next.id, principal_id: "legacy", confirmed_at: Date.now() }]);
+  } finally { db.close(); }
+});
+
+test("only the latest settle can allow a confirmed resend, and only by finishing inconclusive", async t => {
+  const f = await fixture(t);
+  const id = (await unknownReply(f)).request_id!;
+  const reply = () => currentReply(f, "intent-a", "unknown");
+  const started = async (count: number) => f.until(() => f.state.settles.length === count);
+  assert.equal((await f.check(id)).status, 409);
+  const releaseFirst = f.holdSettle(), first = f.check(id);
+  await started(2);
+  assert.deepEqual(await refusal(await sendAnyway(f, await reply())), SETTLE_REQUIRED, "a running settle withdraws the earlier result");
+  const releaseSecond = f.holdSettle(), second = f.check(id);
+  await started(3);
+  releaseFirst(); assert.equal((await first).status, 409);
+  assert.deepEqual(await refusal(await sendAnyway(f, await reply())), SETTLE_REQUIRED, "an older settle cannot answer for a newer one");
+  releaseSecond(); assert.equal((await second).status, 409);
+  for (const code of ["dropped", "malformed", "session-incarnation-conflict"]) {
+    f.state.settleCode = code;
+    assert.ok((await f.check(id)).status >= 409);
+    assert.deepEqual(await refusal(await sendAnyway(f, await reply())), SETTLE_REQUIRED, `${code} is not a result`);
+  }
+  assert.equal(f.state.posts.length, 1);
+  f.state.settleCode = "composer-not-empty";
+  await f.check(id);
+  f.state.mode = "submitted";
+  assert.equal((await sendAnyway(f, await reply())).status, 200);
+  await f.until(() => f.state.posts.length === 2);
+});
+
+for (const missing of ["no-route", "prompt-receipt-not-found"]) test(`a 404 settle (${missing}) allows a confirmed resend after an edge restart`, async t => {
+  const f = await fixture(t);
+  const unknown = await unknownReply(f);
+  f.state.settleCode = missing;
+  assert.equal((await f.check(unknown.request_id!)).status, 404);
+  await f.restart();
+  f.state.mode = "submitted";
+  assert.equal((await sendAnyway(f, await currentReply(f, "intent-a", "unknown"))).status, 200);
+  await f.until(() => f.state.posts.length === 2);
+});
+
+test("an older state database keeps its unknown reply and gains the confirmed resend after a new settle", async t => {
+  const f = await fixture(t);
+  const unknown = await unknownReply(f);
+  await f.restart(() => {
+    const db = new DatabaseSync(f.statePath);
+    try {
+      db.exec(`DROP TABLE outbox_confirmed_resends; ALTER TABLE outbox_attempts DROP COLUMN settle_check;
+        ALTER TABLE outbox_attempts DROP COLUMN settle_inconclusive_at`);
+    } finally { db.close(); }
+  });
+  assert.deepEqual((await f.list()).items, [unknown]);
+  assert.deepEqual(await refusal(await sendAnyway(f, unknown)), SETTLE_REQUIRED);
+  await f.check(unknown.request_id!);
+  f.state.mode = "submitted";
+  assert.equal((await sendAnyway(f, await currentReply(f, "intent-a", "unknown"))).status, 200);
+});
+
+for (const release of ["Continue queue", "the automatic release"]) test(`a confirmed resend still works after ${release} and waits behind another unconfirmed reply`, async t => {
+  const f = await fixture(t);
+  await unknownReply(f);
+  const continueQueue = async (id: string) => {
+    const blockers = await (await f.request(`-blockers?expected_session_incarnation=${incarnation}`)).json() as { data: { blockers: { id: string; revision: number }[] } };
+    assert.equal(blockers.data.blockers.length, 1);
+    assert.equal((await f.request(`-blockers/${blockers.data.blockers[0]!.id}`, "POST", { expected_session_incarnation: incarnation,
+      base_revision: (await currentReply(f, id, "unknown")).revision })).status, 200);
+  };
+  if (release === "Continue queue") await continueQueue("intent-a"); else f.advance(121_000);
+  await unknownReply(f, "intent-b", "Another reply");
+  assert.equal(f.state.posts.length, 2);
+  const original = await currentReply(f, "intent-a", "unknown");
+  await f.check(original.request_id!);
+  f.state.mode = "submitted";
+  const response = await sendAnyway(f, await currentReply(f, "intent-a", "unknown"));
+  assert.equal(response.status, 200);
+  const next = (await response.json() as { data: { item: SharedOutboxItem } }).data.item;
+  const lookups = f.state.lookups.length;
+  await f.until(() => f.state.lookups.length > lookups + 2);
+  assert.equal((await currentReply(f, next.id, "queued")).request_id, null);
+  assert.equal(f.state.posts.length, 2, "the other unconfirmed reply still holds the queue");
+  await continueQueue("intent-b");
+  await currentReply(f, next.id, "submitted");
+  assert.equal(f.state.posts.length, 3);
+});
+
+test("a confirmed resend never runs an unconfirmed agy shell reply again", async t => {
+  const f = await fixture(t); f.state.provider = "agy"; f.state.phase = "idle";
+  const unknown = await unknownReply(f, "intent-a", "! echo hello");
+  await f.check(unknown.request_id!);
+  const checked = await currentReply(f, "intent-a", "unknown");
+  assert.deepEqual(await refusal(await sendAnyway(f, checked)), [409, "outbox-shell-resend-unavailable"]);
+  assert.deepEqual((await f.list()).items, [checked]);
+  assert.equal(f.state.shellPosts.length, 1);
 });
