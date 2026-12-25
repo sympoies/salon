@@ -1,6 +1,7 @@
 import type { AgentLaunchProfileSummary, MachineStatus } from "@agent-console/shared/api";
 import { describeUnreachable } from "./format.ts";
 import { activitySemanticNowMs, createActivityObservationAnchor } from "./activityClock.ts";
+import type { SessionModesByAgent } from "./sessionModes.ts";
 import {
   DASHBOARD_UNAVAILABLE_SINCE,
   DASHBOARD_ACTIVITY_OBSERVATION,
@@ -90,6 +91,38 @@ function observationIsOlder(incoming: OrderedObservation, previous: OrderedObser
       incoming.submillisecondNanoseconds < previous.submillisecondNanoseconds);
 }
 
+interface ReconciledByMachine<T> {
+  readonly values: Readonly<Record<string, T>>;
+  readonly observations: ReadonlyMap<string, string>;
+}
+
+/** Applies each machine's reported value unless the poll is older than the one already applied. */
+function reconcileByObservation<T>(
+  current: Readonly<Record<string, T>>,
+  previousObservations: ReadonlyMap<string, string>,
+  machines: readonly MachineStatus[],
+  read: (machine: MachineStatus, retained: T | undefined) => T | undefined,
+): ReconciledByMachine<T> {
+  const values: Record<string, T> = {};
+  const observations = new Map<string, string>();
+  for (const machine of machines) {
+    const previousValue = previousObservations.get(machine.name);
+    const incoming = orderedObservationValue(machine.observed_at);
+    const previous = orderedObservationValue(previousValue);
+    const retained = current[machine.name];
+    if (incoming && previous && observationIsOlder(incoming, previous)) {
+      if (retained) values[machine.name] = retained;
+      if (previousValue) observations.set(machine.name, previousValue);
+      continue;
+    }
+    if (machine.observed_at && incoming) observations.set(machine.name, machine.observed_at);
+    else if (previousValue) observations.set(machine.name, previousValue);
+    const value = read(machine, retained);
+    if (value) values[machine.name] = value;
+  }
+  return { values, observations };
+}
+
 export interface AgentProfilesByMachineResult {
   readonly profiles: Readonly<Record<string, readonly AgentLaunchProfileSummary[]>>;
   readonly observations: ReadonlyMap<string, string>;
@@ -100,23 +133,28 @@ export function reconcileAgentProfilesByMachine(
   previousObservations: ReadonlyMap<string, string>,
   machines: readonly MachineStatus[],
 ): AgentProfilesByMachineResult {
-  const profiles: Record<string, readonly AgentLaunchProfileSummary[]> = {};
-  const observations = new Map<string, string>();
-  for (const machine of machines) {
-    const previousValue = previousObservations.get(machine.name);
-    const incoming = orderedObservationValue(machine.observed_at);
-    const previous = orderedObservationValue(previousValue);
-    if (incoming && previous && observationIsOlder(incoming, previous)) {
-      const retained = current[machine.name];
-      if (retained) profiles[machine.name] = retained;
-      if (previousValue) observations.set(machine.name, previousValue);
-      continue;
-    }
-    if (machine.observed_at && incoming) observations.set(machine.name, machine.observed_at);
-    else if (previousValue) observations.set(machine.name, previousValue);
-    if (machine.ok && machine.agent_profiles) profiles[machine.name] = machine.agent_profiles;
-  }
-  return { profiles, observations };
+  const { values, observations } = reconcileByObservation(current, previousObservations, machines,
+    machine => machine.ok ? machine.agent_profiles : undefined);
+  return { profiles: values, observations };
+}
+
+export interface SessionModesByMachineResult {
+  readonly modes: Readonly<Record<string, SessionModesByAgent>>;
+  readonly observations: ReadonlyMap<string, string>;
+}
+
+/**
+ * A failed poll keeps the last known modes, so an open create form does not
+ * lose its choice and send a create without the mode the user sees.
+ */
+export function reconcileSessionModesByMachine(
+  current: Readonly<Record<string, SessionModesByAgent>>,
+  previousObservations: ReadonlyMap<string, string>,
+  machines: readonly MachineStatus[],
+): SessionModesByMachineResult {
+  const { values, observations } = reconcileByObservation(current, previousObservations, machines, (machine, retained) =>
+    machine.ok ? machine.capabilities?.session_modes : machine.active === false ? undefined : retained);
+  return { modes: values, observations };
 }
 
 export function dashboardUnavailableSince(session: DashboardSession): string | undefined {

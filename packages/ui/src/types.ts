@@ -230,6 +230,8 @@ export interface CreateBody {
   readonly title_state?: SessionTitleState;
   readonly prompt?: string;
   readonly provider_resume_id?: string;
+  /** Sent only when the host offers a choice; the host uses its default otherwise. */
+  readonly session_mode?: SessionMode;
   readonly agent_args?: readonly string[];
   readonly account?: string;
 }

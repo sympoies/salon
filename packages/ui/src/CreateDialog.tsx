@@ -6,6 +6,8 @@ import {
   type AccountSummary,
   type AgentLaunchProfileSummary,
   type CodexAccountReadiness,
+  type SessionMode,
+  type SessionModeChoice,
 } from "@agent-console/shared/api";
 import { AgentBadge } from "./AgentBadge.tsx";
 import { AsyncButton } from "./AsyncButton.tsx";
@@ -16,6 +18,13 @@ import { Modal } from "./Modal.tsx";
 import { SelectMenu, SelectMenuGroup } from "./SelectMenu.tsx";
 import { providerDisplayName } from "./headerUsageModel.ts";
 import { createSessionBody, type CreateSessionMode } from "./createSessionBody.ts";
+import {
+  SESSION_MODE_LABELS,
+  selectedSessionMode,
+  sessionModeChoiceFor,
+  sessionModeReason,
+  type SessionModesByAgent,
+} from "./sessionModes.ts";
 import { useShortcutClose } from "./useShortcutClose.ts";
 import type { AgentKind } from "./frames.ts";
 import { createAgentKinds, useDefaultHarness } from "./defaultHarness.ts";
@@ -52,6 +61,8 @@ export interface CreateDialogProps {
   readonly defaultMachine?: string;
   readonly machineColors?: MachineColorMap;
   readonly agentProfilesByMachine?: Readonly<Record<string, readonly AgentLaunchProfileSummary[]>>;
+  /** The modes each machine reports per agent; an agent without an entry offers no choice. */
+  readonly sessionModesByMachine?: Readonly<Record<string, SessionModesByAgent>>;
   /** Machines that report they can launch an Agy session. */
   readonly agyCreateMachines?: ReadonlySet<string>;
   /** Only machines serving a provider's account switch carry its inventory. */
@@ -67,6 +78,7 @@ export function CreateDialog({
   defaultMachine,
   machineColors = {},
   agentProfilesByMachine = {},
+  sessionModesByMachine = {},
   agyCreateMachines = NO_MACHINES,
   accountsByProvider = NO_ACCOUNT_INVENTORIES,
   busy,
@@ -95,6 +107,8 @@ export function CreateDialog({
   const [workdirs, setWorkdirs] = useState<WorkdirSuggestion[]>([]);
   const [workdirError, setWorkdirError] = useState<string | null>(null);
   const [chosenAccounts, setChosenAccounts] = useState<Partial<Record<AccountProvider, string>>>({});
+  // Unset until the user picks a mode; until then the host's default decides.
+  const [sessionModePick, setSessionModePick] = useState<SessionMode | null>(null);
   useShortcutClose("create", onClose);
   useEffect(() => {
     if (!machines.includes(machine)) {
@@ -143,6 +157,13 @@ export function CreateDialog({
       setAgentChoice(null);
     }
   }, [agentChoice, choice]);
+
+  // A resumed conversation keeps the host's own mode, so it offers no choice.
+  const modeChoice = mode === "new" ? sessionModeChoiceFor(sessionModesByMachine[machine], agent, selectedProfile) : undefined;
+  const sessionMode = modeChoice ? selectedSessionMode(modeChoice, sessionModePick) : undefined;
+  useEffect(() => {
+    setSessionModePick(null);
+  }, [machine, choice]);
 
   useEffect(() => {
     if (!machine || mode !== "new") {
@@ -199,7 +220,7 @@ export function CreateDialog({
 
   const workdirInputError = mode === "new" ? workdirValidationError(workdirSelection) : null;
   const submit = () => {
-    if (!machine || workdirInputError) {
+    if (!machine || workdirInputError || sessionMode === null) {
       return;
     }
     const body = createSessionBody({
@@ -211,6 +232,7 @@ export function CreateDialog({
       prompt,
       providerResumeId,
       account,
+      sessionMode,
     });
     if (!body) {
       return;
@@ -224,6 +246,7 @@ export function CreateDialog({
     Boolean(machine)
     && workdirInputError === null
     && promptValidationError === null
+    && sessionMode !== null
     && (mode === "new" || (isProviderResumeAgent(agent) && Boolean(parsedResumeId)));
 
   return (
@@ -279,6 +302,9 @@ export function CreateDialog({
             }}
           />
         </div>
+        {modeChoice ? (
+          <SessionModePicker choice={modeChoice} value={sessionMode ?? null} disabled={busy} onChange={setSessionModePick} />
+        ) : null}
         {accountProvider && accountOptions.length > 0 ? (
           <AccountPicker
             provider={accountProvider}
@@ -481,6 +507,50 @@ export function CreateDialog({
         </div>
       </SelectMenuGroup>
     </Modal>
+  );
+}
+
+function SessionModePicker({
+  choice,
+  value,
+  disabled,
+  onChange,
+}: {
+  readonly choice: SessionModeChoice;
+  readonly value: SessionMode | null;
+  readonly disabled: boolean;
+  readonly onChange: (mode: SessionMode) => void;
+}) {
+  const unsupported = choice.modes.filter((mode) => !mode.supported);
+  return (
+    <div className="form-field">
+      <span className="field-label">Runs as</span>
+      <div className="segmented-control" role="radiogroup" aria-label="Runs as">
+        {choice.modes.map((mode) => (
+          <button
+            key={mode.id}
+            type="button"
+            className={"control-segment " + (value === mode.id ? "active" : "")}
+            role="radio"
+            aria-checked={value === mode.id}
+            aria-describedby={mode.supported ? undefined : `session-mode-reason-${mode.id}`}
+            onClick={() => onChange(mode.id)}
+            disabled={disabled || !mode.supported}
+          >
+            {SESSION_MODE_LABELS[mode.id]}
+          </button>
+        ))}
+      </div>
+      {value === null && unsupported.length < choice.modes.length ? (
+        <span className="hint" role="status">Choose how the session runs.</span>
+      ) : null}
+      <span className="hint">Structured: you talk to it in the message box, and it has no terminal.</span>
+      {unsupported.map((mode) => (
+        <span key={mode.id} id={`session-mode-reason-${mode.id}`} className="hint">
+          {SESSION_MODE_LABELS[mode.id]} is unavailable. {sessionModeReason(mode.reason_code)}
+        </span>
+      ))}
+    </div>
   );
 }
 

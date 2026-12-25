@@ -710,3 +710,40 @@ test("public session records keep the reported mode, a missing terminal and the 
     assert.deepEqual(projectPublicAgentSession({ session_mode: value, terminal: value, session_controls: value }), {});
   }
 });
+
+const CONTRACT_MODES = {
+  claude: { default: "terminal", modes: [
+    { id: "terminal", supported: true },
+    { id: "structured", supported: false, reason_code: "structured-not-available" },
+  ] },
+  agy: { default: "structured", modes: [
+    { id: "terminal", supported: false, reason_code: "terminal-not-supported" },
+    { id: "structured", supported: true },
+  ] },
+};
+
+test("capabilities keep the reported session modes, also when the UI normalizes them again", () => {
+  const once = normalizeAgentSessionCapabilities({ session_modes: { ...CONTRACT_MODES, "private-harness": CONTRACT_MODES.claude } });
+  assert.deepEqual(once, { session_modes: CONTRACT_MODES });
+  assert.deepEqual(normalizeAgentSessionCapabilities(once), once);
+  for (const session_modes of [null, [], "terminal", { claude: null, agy: { default: "terminal" } }]) {
+    assert.deepEqual(normalizeAgentSessionCapabilities({ session_modes }), {});
+  }
+});
+
+test("a session mode choice drops unknown modes and preselects only a supported default", async () => {
+  const { normalizeAgentLaunchProfiles, normalizeSessionModeChoice } = await import("../src/api.ts");
+  const terminal = { id: "terminal", supported: true };
+  const structured = { id: "structured", supported: false, reason_code: "future-reason" };
+  assert.deepEqual(normalizeSessionModeChoice({ default: "structured", private: true, modes: [
+    { ...terminal, reason_code: "ignored-while-supported", private: true }, { id: "terminal", supported: false }, structured, { id: "headless", supported: true }, null,
+  ] }), { default: null, modes: [terminal, structured] });
+  assert.equal(normalizeSessionModeChoice({ default: null, modes: [terminal] })?.default, null);
+  assert.deepEqual(normalizeSessionModeChoice({ modes: [{ id: "structured", supported: "yes", reason_code: "Private path /work" }] }),
+    { default: null, modes: [{ id: "structured", supported: false }] });
+  assert.equal(normalizeSessionModeChoice({ default: "terminal", modes: [{ id: "headless", supported: true }] }), undefined);
+  // A launch profile carries its own modes beside the harness entry.
+  const session_modes = { default: "terminal", modes: [terminal, { id: "structured", supported: false, reason_code: "profile-not-supported" }] };
+  assert.deepEqual(normalizeAgentLaunchProfiles([{ id: "work", label: "Work", agent: "claude", session_modes }, { id: "old", label: "Old", agent: "claude" }]),
+    [{ id: "work", label: "Work", agent: "claude", session_modes }, { id: "old", label: "Old", agent: "claude" }]);
+});

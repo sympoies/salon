@@ -2048,6 +2048,58 @@ test("Dashboard lists agy in New session only for a machine that reports agy_cre
   assert.deepEqual(optionLabels(), ["Claude", "Codex"]);
 });
 
+test("Dashboard reads the modes again each time New session opens, and a refused mode stays in the form", async () => {
+  const mounted = installDom();
+  cleanupStack.push(mounted.cleanup);
+  const ssr = createUiSsrHarness([dashboardApiMockPlugin(), terminalPaneMockPlugin()]);
+  cleanupStack.push(ssr.close);
+  let reads = 0;
+  let preset: "terminal" | "structured" = "terminal";
+  const creates: unknown[] = [];
+  globalThis.__agentConsoleDashboardBehaviorApiMock = {
+    listSessions: async () => {
+      reads += 1;
+      return {
+        ok: true, sessions: [makeSession({ id: "one", machine: "summit", title: "Existing session" })],
+        machines: [{ name: "summit", ok: true, observed_at: `2026-07-18T00:00:${String(reads).padStart(2, "0")}Z`, capabilities: { session_modes: {
+          claude: { default: preset, modes: [{ id: "terminal", supported: true }, { id: "structured", supported: true }] },
+        } } }],
+      };
+    },
+    createSession: async (_machine: string, body: unknown) => {
+      creates.push(body);
+      return { ok: false, error: "This machine does not offer structured sessions.", errorCode: "session-mode-unsupported" };
+    },
+  };
+  const { Dashboard } = await ssr.loadModule<typeof import("../src/Dashboard.tsx")>("/src/Dashboard.tsx");
+  await act(async () => {
+    mounted.root.render(createElement(Dashboard, {
+      active: true, machines: ["summit"], enabledMachines: ["summit"], machineColors: {}, defaultAutoResume: false,
+      terminalRenderMode: "fit", terminalSelectedPaneRealtime: false, onDebug: () => {}, onUsage: () => {}, onSettings: () => {},
+    }));
+    await flushPromises();
+  });
+  const click = async (element: Element) => act(async () => {
+    element.dispatchEvent(new mounted.window.MouseEvent("click", { bubbles: true, cancelable: true }));
+    await flushPromises();
+  });
+  const selected = () => mounted.container.querySelector('[aria-label="Runs as"] [aria-checked="true"]')?.textContent;
+  let before = reads;
+  await click(findTextButton(mounted.container, "New"));
+  assert.equal(reads, before + 1, "one read for the first open");
+  assert.equal(selected(), "Terminal");
+  await click(findTextButton(mounted.container, "Cancel"));
+  preset = "structured";
+  before = reads;
+  await click(findTextButton(mounted.container, "New"));
+  assert.equal(reads, before + 1, "one read for the second open");
+  assert.equal(selected(), "Structured", "the changed default is shown");
+  await click(findTextButton(mounted.container, "Create"));
+  assert.deepEqual(creates, [{ agent: "claude", session_mode: "structured" }], "one create, no retry with the other mode");
+  assert.match(mounted.container.querySelector('[role="dialog"] .err')?.textContent ?? "", /does not offer structured sessions/);
+  assert.equal(selected(), "Structured");
+});
+
 test("Dashboard Copy feeds Resume by ID with the selected managed profile", async () => {
   const mounted = installDom();
   cleanupStack.push(mounted.cleanup);
