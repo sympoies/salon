@@ -63,6 +63,10 @@ Changes in each Salon core SDK release, newest first.
   session. The Dashboard also suggests model names; a conversation pane on its own takes a
   typed name. See
   [switch an unavailable model](user-guide.md#switch-an-unavailable-model).
+- An extension route can call `ctx.outbox.pendingFor(target)` to count a session's
+  `queued`, `sending` and `unknown` replies before a lifecycle action (issue #923). Code
+  that builds its own `EdgeOutbox`, such as a test double, must add the method. See
+  [check for pending replies](package-boundary.md#check-for-pending-replies).
 
 ## SDK 0.1.174
 

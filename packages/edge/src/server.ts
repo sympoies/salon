@@ -1354,6 +1354,8 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         return { status: 409, code: "outbox-principal-changed" };
       return undefined;
     };
+    const inPathScope = (target: OutboxTarget): boolean =>
+      (machine === undefined || machine === target.machine) && (sessionId === undefined || sessionId === target.sessionId);
     const outboxOptions: ExtensionOutboxOptions = {
       store: outboxStore, principalId: principal.id, extensionId: route.key.split(":")[0]!,
       // A route whose extension declares a submissionScope hook admits scope-bound intents; the
@@ -1367,15 +1369,14 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       authorizeRequest,
       authorizeTarget(target, grant) {
         const allowed = outboxAccess(target, "dispatch");
-        if (!allowed || !extensionGrantActive(target, grant, allowed.principal)
-          || (machine !== undefined && machine !== target.machine)
-          || (sessionId !== undefined && sessionId !== target.sessionId)) {
+        if (!allowed || !extensionGrantActive(target, grant, allowed.principal) || !inPathScope(target)) {
           return { status: 403, code: "forbidden" } as const;
         }
         return { machine: allowed.machine, credentialGeneration: outboxCredentialGeneration(allowed.principal, allowed.machine),
           // A device identity belongs to the caller, not to the owner the item is dispatched as.
           deviceId: grant.callerPrincipalId === undefined ? devicePrincipals.get(principal)?.id ?? null : null };
       },
+      mayUseTarget: target => inPathScope(target) && outboxAccess(target, "dispatch") !== null,
       dispatch: () => { void outboxDispatcher?.tick(); },
     };
     const outbox = createExtensionOutbox(outboxOptions);

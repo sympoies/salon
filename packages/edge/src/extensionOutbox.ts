@@ -2,7 +2,8 @@ import { isPromptIncarnation, isPromptRequestId } from "@agent-console/shared/pr
 import { deliveryState, SHARED_OUTBOX_MAX_TEXT_BYTES, validOutboxText, type SharedOutboxItem } from "@agent-console/shared/shared-outbox";
 import type { MachineConfig } from "./config.ts";
 import type {
-  EdgeOutbox, EdgeOutboxError, EdgeOutboxInput, EdgeOutboxInputKey, EdgeOutboxRecord, EdgeOutboxResult,
+  EdgeOutbox, EdgeOutboxError, EdgeOutboxInput, EdgeOutboxInputKey, EdgeOutboxPendingResult, EdgeOutboxRecord,
+  EdgeOutboxResult, EdgeOutboxTarget,
 } from "./extensions.ts";
 import { OutboxError, type ExtensionOutboxGrant, type ExtensionOutboxInput, type OutboxStore, type OutboxTarget } from "./outboxStore.ts";
 import { aggregateSessions } from "./upstream.ts";
@@ -22,6 +23,8 @@ export interface ExtensionOutboxOptions {
   readonly ownerDispatch: boolean;
   authorizeRequest(write: boolean): EdgeOutboxError | undefined;
   authorizeTarget(target: OutboxTarget, grant: ExtensionOutboxGrant): TargetAccess | EdgeOutboxError;
+  /** Whether this request's own principal may use the exact target, within the route's path scope. */
+  mayUseTarget(target: OutboxTarget): boolean;
   /**
    * Opt-in dynamic submission scope. Resolved only for a new scoped admission, after
    * the exact-target and provider checks; only a strict `true` authorizes, so a changed
@@ -44,10 +47,14 @@ function record(inputId: string, admission: ExtensionOutboxInput, item: Omit<Sha
   };
 }
 
-const failure = (error: EdgeOutboxError): { ok: false; status: EdgeOutboxError["status"]; error: EdgeOutboxError } =>
-  ({ ok: false, status: error.status, error });
+interface Failure { ok: false; status: EdgeOutboxError["status"]; error: EdgeOutboxError }
+const failure = (error: EdgeOutboxError): Failure => ({ ok: false, status: error.status, error });
 
-async function run<Status extends 200 | 201>(action: () => Promise<EdgeOutboxResult<Status>>): Promise<EdgeOutboxResult<Status>> {
+const validTarget = (target: EdgeOutboxTarget | undefined): target is EdgeOutboxTarget =>
+  Boolean(target) && typeof target!.machine === "string" && target!.machine !== ""
+    && isPromptRequestId(target!.sessionId) && isPromptIncarnation(target!.sessionIncarnation);
+
+async function run<Result>(action: () => Promise<Result>): Promise<Result | Failure> {
   try { return await action(); }
   catch (error) {
     if (error instanceof OutboxError) {
@@ -107,7 +114,7 @@ export function createExtensionOutbox(options: ExtensionOutboxOptions): EdgeOutb
   }
 
   return {
-    admit: (input: EdgeOutboxInput) => run<200 | 201>(async () => {
+    admit: (input: EdgeOutboxInput) => run<EdgeOutboxResult<200 | 201>>(async () => {
       const requestError = options.authorizeRequest(true);
       if (requestError) return failure(requestError);
       if (!store) return failure(unavailable);
@@ -115,8 +122,7 @@ export function createExtensionOutbox(options: ExtensionOutboxOptions): EdgeOutb
       // Without the capability an asserted owner is refused, never ignored; with it the owner is mandatory.
       if (!ownerDispatch && ownerPrincipalId !== undefined) return failure({ status: 403, code: "forbidden" });
       if (ownerDispatch && (typeof ownerPrincipalId !== "string" || !ownerPrincipalId)) return failure(invalid);
-      if (!isPromptRequestId(inputId) || !target || typeof target.machine !== "string" || !target.machine
-        || !isPromptRequestId(target.sessionId) || !isPromptIncarnation(target.sessionIncarnation)
+      if (!isPromptRequestId(inputId) || !validTarget(target)
         || typeof text !== "string" || !source || !inputChannel(source.channel)
         || typeof source.label !== "string" || !source.label.trim() || source.label.length > 128
         || typeof source.prefix !== "string" || /[\u0000-\u001f\u007f]/.test(source.label + source.prefix)) return failure(invalid);
@@ -149,7 +155,7 @@ export function createExtensionOutbox(options: ExtensionOutboxOptions): EdgeOutb
       });
     }),
 
-    get: (key: EdgeOutboxInputKey) => run<200>(async () => {
+    get: (key: EdgeOutboxInputKey) => run<EdgeOutboxResult<200>>(async () => {
       const requestError = options.authorizeRequest(false);
       if (requestError) return failure(requestError);
       if (!store) return failure(unavailable);
@@ -162,6 +168,16 @@ export function createExtensionOutbox(options: ExtensionOutboxOptions): EdgeOutb
         const current = store.extensionInput(identity);
         return current ? { ok: true, status: 200, record: record(inputId, current, current.item) } : failure(missing);
       });
+    }),
+
+    pendingFor: (target: EdgeOutboxTarget) => run<EdgeOutboxPendingResult>(async () => {
+      const requestError = options.authorizeRequest(false);
+      if (requestError) return failure(requestError);
+      if (!store) return failure(unavailable);
+      if (!validTarget(target)) return failure(invalid);
+      const exact = { principalId, machine: target.machine, sessionId: target.sessionId, incarnation: target.sessionIncarnation };
+      if (!options.mayUseTarget(exact)) return failure({ status: 403, code: "forbidden" });
+      return { ok: true, status: 200, count: store.pendingCount(exact) };
     }),
   };
 }

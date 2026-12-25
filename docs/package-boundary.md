@@ -297,6 +297,7 @@ Import these from `@agent-console/edge/extensions`:
 - `EdgeExtension`
 - `EdgeOutboxInput`
 - `EdgeOutboxRecord`
+- `EdgeOutboxPendingResult`
 - `EdgeOutboxError`
 
 An adapter first checks its channel grant and resolves the recipient. It then supplies
@@ -374,11 +375,34 @@ The record includes:
 
 Result shape:
 
-- Both methods return a discriminated result with `ok` and `status`.
+- `admit` and `get` return a discriminated result with `ok` and `status`.
 - On success, use `record`.
 - On failure, use the typed `error.code`.
 - An accepted input enters the shared dispatcher.
 - There, its state and receipt reflect provider submission.
+
+#### Check for pending replies
+
+Before a lifecycle action on a session, a route can check whether that session still
+holds unsent replies:
+
+```ts
+const pending = await ctx.outbox.pendingFor(target);
+if (!pending.ok) return ctx.sendJson(pending.status, pending);
+if (pending.count > 0) return ctx.sendJson(409, { ok: false, error: { code: "replies-pending" } });
+```
+
+- `target` is the exact `machine`, `sessionId` and `sessionIncarnation`.
+- `count` is the number of replies in the `queued`, `sending` or `unknown` state. It is `0`
+  when there are none.
+- It covers replies from every principal, because they share the session's queue. It never
+  returns whose they are, their IDs or their text.
+- It covers only that incarnation. Outside multi-user mode, core does not check that the
+  incarnation is live, so take it from the current session list.
+- The request's own principal must be allowed to use the session. If not, or if the target is
+  outside the route's `:machine` and `:id`, the result is `403 forbidden`. The
+  `outboxOwnerDispatch` capability does not widen this.
+- The count is a snapshot, not a lock. A reply can still arrive before the action runs.
 
 #### Admit on behalf of the target's owner
 

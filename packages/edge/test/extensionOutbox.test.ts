@@ -8,7 +8,7 @@ import { SHARED_OUTBOX_MAX_ITEMS } from "@agent-console/shared/shared-outbox";
 import test, { type TestContext } from "node:test";
 import { AccessStore } from "../src/accessStore.ts";
 import { credentialHash, DeviceCredentialStore } from "../src/deviceCredentials.ts";
-import type { EdgeOutboxInput, EdgeOutboxResult, EdgeExtension, EdgeRoute } from "../src/extensions.ts";
+import type { EdgeOutboxInput, EdgeOutboxResult, EdgeOutboxTarget, EdgeExtension, EdgeRoute } from "../src/extensions.ts";
 import { OutboxStore } from "../src/outboxStore.ts";
 import { createEdgeServer } from "../src/server.ts";
 import { listenOnLoopback, makeEdgeConfig } from "./support.ts";
@@ -80,6 +80,10 @@ async function fixture(t: TestContext, outboxPollIntervalMs = 60_000, initial: V
     results.push(result);
     ctx.sendJson(result.status, result);
   };
+  const pending: EdgeRoute["handle"] = async ctx => {
+    const result = await ctx.outbox.pendingFor(await ctx.readJsonBody() as EdgeOutboxTarget);
+    ctx.sendJson(result.status, result);
+  };
   const startEdge = async (variant: Variant) => {
     const extension: EdgeExtension = { id: "fixture", permissions: ["relay"], routes: [
       { id: "inputs", pattern: "/api/ext/fixture/inputs/:inputId", methods: ["PUT", "GET"], permission: "debug", handle },
@@ -91,6 +95,8 @@ async function fixture(t: TestContext, outboxPollIntervalMs = 60_000, initial: V
           ctx.sendJson(200, await ctx.conversation.firstReplyAfter({ outboxIntentId: ctx.params.intent!,
             target: { ...input.target, sessionCreatedAt: "2026-01-01T00:00:00Z" } }));
         } },
+      { id: "pending", pattern: "/api/ext/fixture/pending", methods: ["POST"], permission: "debug", handle: pending },
+      { id: "session-pending", pattern: "/api/ext/fixture/pending/:machine/:id", methods: ["POST"], permission: "debug", handle: pending },
     ] };
     const bridge = variant.bridge === undefined ? {} : variant.bridge;
     const config = makeEdgeConfig({ openAccess: false, multiUser: true, accessDbPath: path,
@@ -296,6 +302,60 @@ test("a late acknowledgement still resolves an extension receipt after obsolete 
   assert.equal(Object.hasOwn(retained!.item, "text"), false);
   assert.equal(store.get(target, attempt.item.id), undefined);
   assert.equal(store.candidate(target), undefined);
+});
+
+const pendingFor = async (f: Awaited<ReturnType<typeof fixture>>, token: string, target: unknown = input.target, scope = "") =>
+  fetch(`${await f.base()}/api/ext/fixture/pending${scope}`, {
+    method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(target),
+  });
+
+test("an extension route counts a target's queued, sending and unknown replies", async t => {
+  const f = await fixture(t);
+  const store = new OutboxStore(f.path);
+  t.after(() => store.close());
+  const target = { principalId: "primary", machine: input.target.machine, sessionId: input.target.sessionId,
+    incarnation: input.target.sessionIncarnation };
+  const expectCount = async (count: number, message: string) => {
+    const response = await pendingFor(f, primaryToken);
+    assert.equal(response.status, 200, message);
+    assert.deepEqual(await response.json(), { ok: true, status: 200, count }, message);
+  };
+  await expectCount(0, "empty target");
+  store.admit({ ...target, incarnation: "other-incarnation" }, "other-incarnation", "Private reply", "generation");
+  store.admit({ ...target, machine: "other" }, "other-machine", "Private reply", "generation");
+  store.admit({ ...target, sessionId: "other-session" }, "other-session", "Private reply", "generation");
+  await expectCount(0, "only other targets hold replies");
+
+  store.admit(target, "reply", "Private reply", "generation");
+  await expectCount(1, "queued");
+  const attempt = store.claim(store.candidate(target)!, null, undefined, true)!;
+  assert.equal(store.get(target, "reply")?.state, "sending");
+  await expectCount(1, "sending");
+  store.settle(attempt, null);
+  assert.equal(store.get(target, "reply")?.state, "unknown");
+  await expectCount(1, "unknown");
+  // Principals share the session's queue, so a lifecycle action would also run over this reply.
+  store.admit({ ...target, principalId: "root" }, "root-reply", "Private reply", "generation");
+  await expectCount(2, "another principal's reply on the same session");
+
+  store.settle(attempt, { request_id: attempt.item.request_id, session_id: target.sessionId,
+    session_incarnation: target.incarnation, outcome: "submitted", code: null });
+  assert.equal(store.get(target, "reply")?.state, "submitted");
+  await expectCount(1, "a settled reply is no longer pending");
+});
+
+test("a pending reply count is refused for a target the principal or the route path does not cover", async t => {
+  const f = await fixture(t);
+  assert.equal((await f.call("PUT", primaryToken, input)).status, 201);
+  await expectError(await pendingFor(f, secondaryToken), 403, "forbidden");
+  await expectError(await pendingFor(f, primaryToken, { ...input.target, sessionIncarnation: "stale-incarnation" }), 403, "forbidden");
+  await expectError(await pendingFor(f, primaryToken, { ...input.target, machine: "unknown-machine" }), 403, "forbidden");
+  await expectError(await pendingFor(f, primaryToken, { machine: input.target.machine, sessionId: input.target.sessionId }), 400, "invalid-request");
+
+  const scope = `/${input.target.machine}/${input.target.sessionId}`;
+  assert.equal((await pendingFor(f, primaryToken, input.target, scope)).status, 200);
+  assert.equal((await pendingFor(f, primaryToken, { ...input.target, machine: "other" })).status, 200, "the principal owns this session");
+  await expectError(await pendingFor(f, primaryToken, { ...input.target, machine: "other" }, scope), 403, "forbidden");
 });
 
 const owned = { ...input, ownerPrincipalId: "primary" };
