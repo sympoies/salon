@@ -103,7 +103,7 @@ export interface PrincipalConfig {
   readonly managedCredential?: boolean;
   /**
    * A managed sender: it may only upload attachments, queue messages and read their status on
-   * sessions the owner tool granted, and transcribe speech. Every other route is refused.
+   * sessions a stored grant or an edge extension allows, and transcribe speech. Every other route is refused.
    */
   readonly sendOnly?: true;
   /**

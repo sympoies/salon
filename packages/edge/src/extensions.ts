@@ -244,11 +244,13 @@ export interface EdgeExtension {
   /**
    * Grants a managed principal access to one exact live session that no stored grant covers. Core asks
    * only after its own machine, owner and principal checks pass. Only a strict `true` allows; a throw,
-   * a Promise or any other value refuses. Core currently asks for `read` only and never for `send`.
+   * a Promise or any other value refuses. Core asks a managed reader's question as `read` and a
+   * send-only principal's as `send`, and one answer never covers the other.
    *
-   * The hook is synchronous. One list request may call it once per eligible session row, so answer
-   * from data already held and do not read the source again on every call. Core never stores an
-   * answer. At most one extension may implement the hook.
+   * The hook is synchronous. One list request may call it once per eligible session row, and queued
+   * input asks again on every delivery check, so answer from data already held and do not read the
+   * source again on every call. A refusal ends queued input for good. Core never stores an answer.
+   * At most one extension may implement the hook.
    */
   managedSessionAccess?(ctx: EdgeManagedSessionAccessContext): boolean;
 }
