@@ -13,6 +13,7 @@ and [Outbox lifecycle recovery](outbox-lifecycle-recovery.md).
 - It includes `AGENT_CONSOLE_MACHINES`, `AGENT_CONSOLE_PRINCIPALS` and `AGENT_CONSOLE_STATE_DB`.
 - Keep configuration and identity values out of public logs.
 - Run each command with `--check` first, then repeat it without `--check` to apply.
+- `--cleanup-deleted` is different: it only reports until you add `--apply`.
 
 ## Re-bind through the existing owner maintenance command
 
@@ -172,7 +173,7 @@ node --conditions=source packages/edge/scripts/import-owner.ts \
 
 ## Clean up deleted session grants
 
-This removes grants whose session records no longer exist on one machine.
+This removes the session grants of one principal on one machine when the session was deleted.
 
 Here `--principal` is the principal who holds the grants to remove.
 To remove a grant that names another principal's conversation, name the grant's holder.
@@ -180,42 +181,103 @@ To remove a grant that names another principal's conversation, name the grant's 
 Cleanup records no owner, and it does not bring back a session that has already left the list.
 For that, [record the conversation owner](#record-a-missing-conversation-owner).
 
-```bash
-node --conditions=source packages/edge/scripts/import-owner.ts \
-  --principal "$OWNER" --cleanup-deleted "$MACHINE" --check
-```
+### Which grants are removed
 
-Check and apply:
+| Session | Grant |
+| --- | --- |
+| Live, saved or stopped | stays |
+| Replaced by a new runtime under the same session ID | stays |
+| Deleted or archived | removed |
+| Not proven absent | stays, and the command reports why |
 
-- Check mode reports only the numbers examined, eligible and revoked.
-- It makes no ownership changes.
-- Repeat without `--check` to apply.
-- Apply reads a fresh inventory.
-- It keeps any grant whose session ID is present.
-- That includes stopped sessions and sessions with a different incarnation.
+- The daemon keeps a session's record until the session is deleted or archived.
+- Archiving keeps the conversation in History, but it removes the session.
+- The machine's session board must be enabled, because only the board reports records that it skipped.
 
-Safety:
+### Run the cleanup
 
-- Apply refuses an empty inventory when grants exist.
-- A wrong daemon target with a non-empty inventory can still make every grant eligible.
-- Run `--check` first and stop if the eligible count is unexpectedly high.
-- If cross-owner or role-based messaging rules are configured,
-  [back up the access store](#back-up-and-restore-the-access-store) before applying.
+1. Report what a cleanup would remove. This changes no grant:
 
-What deletion does:
+   ```bash
+   node --conditions=source packages/edge/scripts/import-owner.ts \
+     --principal "$OWNER" --cleanup-deleted "$MACHINE"
+   ```
 
-- Each deletion matches the stored owner, machine, session ID and incarnation.
-- Inventory and ownership updates are separate operations.
-- A deleted session record restored with the same incarnation between the inventory read and
-  deletion can lose its grant.
-- Use `--claim-session` to restore the grant for a running session after verifying its identity.
+2. Stop if the `eligible` count is higher than you expect.
+3. Set `PLAN_FILE` to a new path in a private directory. Run the report again and save its plan:
+
+   ```bash
+   node --conditions=source packages/edge/scripts/import-owner.ts \
+     --principal "$OWNER" --cleanup-deleted "$MACHINE" --plan-file "$PLAN_FILE"
+   ```
+
+4. [Back up the access store](#take-a-consistent-backup).
+5. Apply the plan:
+
+   ```bash
+   node --conditions=source packages/edge/scripts/import-owner.ts \
+     --principal "$OWNER" --cleanup-deleted "$MACHINE" --plan-file "$PLAN_FILE" --apply
+   ```
+
+6. Delete the plan file. It holds session IDs.
+
+The command prints counts only:
+
+| Count | Meaning |
+| --- | --- |
+| `checked` | Grants the principal has on the machine |
+| `eligible` | Grants of deleted sessions; when applying, grants in the plan |
+| `revoked` | Grants removed |
+| `skipped` | Planned grants that stayed |
+
+When applying:
+
+- The command reads the machine again. A grant stays if its session is back.
+- A grant that changed after the plan was saved stays.
+- A grant that became eligible after the plan was saved stays until the next plan.
+- All removals happen together. If one fails, none is kept.
+
+### If the cleanup is refused
+
+A refused run removes nothing, writes no plan and exits with status 1.
+
+| Message | What to do |
+| --- | --- |
+| `machine is disabled` | Enable the machine in the configuration or [for the account](#enable-or-disable-a-host-for-an-account). |
+| `daemon inventory request failed` | [Find out why the machine is unavailable](#find-out-why-a-machine-is-unavailable). |
+| `daemon session board is unavailable or invalid` | Enable the board on the machine's daemon. Check that the configured machine name is the daemon's own name. |
+| `daemon session inventory is incomplete` | Repair the session record that the daemon cannot read. |
+| `daemon session inventory names another machine` | Correct the machine's configured address. |
+| `daemon session inventory is empty` | Check that the daemon uses the right state directory. A machine with no sessions at all is also refused. |
+| `cleanup plan is not usable` | Use a plan for the same principal and machine, in a private file that you own. |
+| `cleanup plan file could not be created` | Choose a path that does not exist yet. |
+
+### What still holds a conversation
+
+Cleanup removes session grants only. These can still hold the conversation afterwards:
+
+- its provider ownership;
+- its history ownership;
+- another session grant that names it, including another principal's.
+
+Send and read grants for the deleted session also stay.
+They can apply again if the same owner reuses that session ID.
+
+### What removal also changes
+
 - Deleting the row also removes its dispatcher, launcher and console role.
-- `--claim-session` does not restore that metadata.
+  `--claim-session` does not restore that metadata.
+- A History entry can lose the mark that shows which session started it.
 - Removing an absent middle session can cut a lineage-based cross-owner viewer off from a present child.
-- Provider and history grants are kept, as described above.
-- Apply commits each grant separately.
-- A failure can leave earlier deletions in place.
-- Rerunning the command converges on the remaining eligible grants.
+- The daemon and the store share no transaction.
+  A session restored under the same ID after the last read can lose its grant.
+
+### Undo a cleanup
+
+- For one running session, verify its identity and use `--claim-session` to grant it again.
+- To bring back every removed grant and its metadata,
+  [restore the backup](#restore-a-verified-backup).
+  This rolls back the whole state database, so read its warnings first.
 
 ## Back up and restore the access store
 

@@ -1,16 +1,18 @@
 import { strict as assert } from "node:assert";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { once } from "node:events";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { connect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, test } from "node:test";
+import { after, test, type TestContext } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { AccessStore } from "../src/accessStore.ts";
+import { MachinePreferencesStore } from "../src/machinePreferences.ts";
 import { createEdgeServer } from "../src/server.ts";
-import { claimSessionOwner, importErrorMessage, importOwner, importProviderOwner, parseImportArgs, repairUnownedSession, revokeSessionOwner } from "../scripts/import-owner.ts";
+import { claimSessionOwner, cleanupDeletedOwnership, importErrorMessage, importOwner, importProviderOwner, parseImportArgs, repairUnownedSession, revokeSessionOwner } from "../scripts/import-owner.ts";
 import { closeServers, listenOnLoopback, makeEdgeConfig, spawnChildEnv } from "./support.ts";
 
 const tempRoot = mkdtempSync(join(tmpdir(), "agent-console-import-owner-"));
@@ -1058,73 +1060,270 @@ test("spawned ownership CLI ignores ambient agent-console configuration env", ()
   }
 });
 
-test("deleted ownership cleanup reports counts and preserves every present session", async () => {
-  const flags = ["--principal", "tess", "--cleanup-deleted", "summit"];
-  let parsed: ReturnType<typeof parseImportArgs> | undefined;
-  assert.doesNotThrow(() => { parsed = parseImportArgs([...flags, "--check"]); });
-  assert.deepEqual(parsed, { principalId: "tess", deletedCleanup: { machine: "summit", checkOnly: true } });
-  assert.equal(importErrorMessage(new Error("daemon session inventory is empty"), "cleanup"), "daemon session inventory is empty");
-  let sessions = [
-    { id: "live", status: "running", session_incarnation: "inc-live" },
-    { id: "saved", status: "stopped", session_incarnation: "inc-saved" },
-    { id: "recreated", status: "running", session_incarnation: "new-inc" },
-  ];
-  let onInventory = () => {};
-  let invalidInventory = false;
-  let inventoryMachine = "summit";
-  const daemon = createServer((_req, res) => {
-    onInventory();
+interface CleanupSession {
+  readonly id: string;
+  readonly incarnation: string;
+  readonly status?: string;
+  // Leaves the session out of one of the two daemon reads.
+  readonly only?: "sessions" | "board";
+}
+
+function cleanupBoardRecord(machine: string, session: CleanupSession): Record<string, unknown> {
+  const status = session.status ?? "running";
+  return {
+    machine, session_id: session.id, session_incarnation: session.incarnation, messaging_supported: true,
+    repo_name: "example", cwd: "~/private-path", provider: "codex", agent_profile: null,
+    title: "private-title", title_state: null, turn_state: null,
+    state: status === "running" ? "live" : "stopped", runtime_status: status,
+    created_at: "2030-01-01T00:00:00Z", updated_at: "2030-01-01T00:00:00Z",
+    closed_at: null, close_reason: null, summary: null,
+  };
+}
+
+// A daemon that serves the session list and the board separately, and an access
+// store where "tess" holds one grant for a deleted session and one for a live one.
+async function cleanupFixture(t: TestContext) {
+  const dir = mkdtempSync(join(tempRoot, "deleted-cleanup-"));
+  const daemon = {
+    sessions: [{ id: "live", incarnation: "inc-live" }] as CleanupSession[],
+    sessionsMachine: "summit", boardMachine: "summit", boardStatus: 200, skipped: 0,
+    extraRecords: [] as unknown[], sessionsBody: undefined as unknown,
+    hits: [] as string[], onBoard: () => {},
+  };
+  const server = createServer((req, res) => {
+    daemon.hits.push(req.url!);
     res.setHeader("content-type", "application/json");
-    res.end(JSON.stringify({ ok: true, data: { machine: inventoryMachine, sessions: invalidInventory ? [{}] : sessions } }));
+    if (req.url === "/sessions") {
+      res.end(JSON.stringify({ ok: true, data: { machine: daemon.sessionsMachine,
+        sessions: daemon.sessionsBody ?? daemon.sessions.filter((session) => session.only !== "board")
+          .map((session) => ({ id: session.id, status: session.status ?? "running", session_incarnation: session.incarnation })) } }));
+      return;
+    }
+    daemon.onBoard();
+    if (req.url !== "/board/v1" || daemon.boardStatus !== 200) {
+      res.writeHead(daemon.boardStatus === 200 ? 404 : daemon.boardStatus);
+      res.end(JSON.stringify({ ok: false, error: { code: "board-disabled" } }));
+      return;
+    }
+    res.end(JSON.stringify({ ok: true, data: { machine: daemon.boardMachine, board: {
+      schema_version: "agent-session.board.v1", record_schema: "agent-session.board-record.v1",
+      machine: daemon.boardMachine, skipped_count: daemon.skipped,
+      records: [...daemon.sessions.filter((session) => session.only !== "sessions")
+        .map((session) => cleanupBoardRecord(daemon.boardMachine, session)), ...daemon.extraRecords],
+    } } }));
   });
-  const address = await listenOnLoopback(daemon);
-  const statePath = join(tempRoot, "deleted-cleanup.sqlite");
+  const { base } = await listenOnLoopback(server);
+  const statePath = join(dir, "state.sqlite");
   const config = makeEdgeConfig({ openAccess: false, multiUser: true, accessDbPath: statePath,
-    machines: [{ name: "summit", url: address.base, token: "upstream" }],
-    principals: [{ id: "tess", token: "client", machines: ["summit"], permissions: [] }],
+    machines: [{ name: "summit", url: base, token: "upstream" }],
+    principals: [
+      { id: "tess", token: "client", machines: ["summit"], permissions: [] },
+      { id: "dana", token: "client-dana", machines: ["summit"], permissions: [] },
+    ],
   });
   const store = new AccessStore(statePath);
-  for (const [id, incarnation] of [["deleted", "inc-deleted"], ["live", "inc-live"], ["saved", "inc-saved"], ["recreated", "old-inc"]]) {
-    store.claimSession({ principalId: "tess", machine: "summit", sessionId: id!, incarnation: incarnation! });
+  t.after(() => { store.close(); closeServers(server); });
+  const claim = (sessionId: string, incarnation = `inc-${sessionId}`, conversation = `thread-${sessionId}`, principalId = "tess", machine = "summit") =>
+    store.claimSession({ principalId, machine, sessionId, incarnation, provider: "codex", providerSessionId: conversation });
+  claim("deleted");
+  claim("live");
+  const planFile = join(dir, "private-plan.json");
+  return {
+    daemon, server, config, store, statePath, planFile, claim,
+    held: (sessionId: string) => store.sessionGrant("summit", sessionId) !== undefined,
+    dryRun: (withPlan = false) => cleanupDeletedOwnership(config, "tess", { machine: "summit", ...(withPlan ? { planFile } : {}) }),
+    apply: () => cleanupDeletedOwnership(config, "tess", { machine: "summit", planFile, apply: true }),
+  };
+}
+
+test("deleted-grant cleanup flags default to a dry run and applying needs a plan", () => {
+  const flags = ["--principal", "tess", "--cleanup-deleted", "summit"];
+  const plan = ["--plan-file", "plan.json"];
+  assert.deepEqual(parseImportArgs(flags), { principalId: "tess", deletedCleanup: { machine: "summit", apply: false } });
+  assert.deepEqual(parseImportArgs([...flags, ...plan]).deletedCleanup, { machine: "summit", planFile: "plan.json", apply: false });
+  assert.deepEqual(parseImportArgs([...flags, ...plan, "--apply"]).deletedCleanup, { machine: "summit", planFile: "plan.json", apply: true });
+  for (const invalid of [
+    [...flags, "--apply"], [...flags, "--check"], [...flags, ...plan, "--apply", "--check"],
+    [...flags, ...plan, "--apply", "--apply"], [...flags, "--machine", "summit"],
+    ["--principal", "tess", "--apply"], ["--principal", "tess", ...plan],
+    ["--principal", "tess", "--machine", "summit", "--revoke-session", "s", "--expected-incarnation", "i", "--apply"],
+    ["--principal", "tess", "--machine", "summit", "--revoke-session", "s", "--expected-incarnation", "i", ...plan],
+  ]) assert.throws(() => parseImportArgs(invalid), /exact scoped repair arguments are required/, invalid.join(" "));
+});
+
+test("deleted-grant cleanup without an apply request changes no grant", async (t) => {
+  const f = await cleanupFixture(t);
+  assert.deepEqual(await f.dryRun(), { checked: 2, eligible: 1, revoked: 0, skipped: 0 });
+  assert.equal(f.held("deleted"), true);
+  await assert.rejects(cleanupDeletedOwnership(f.config, "tess", { machine: "summit", apply: true }), /a cleanup plan file is required to apply/);
+  assert.equal(f.held("deleted"), true);
+});
+
+test("applying a cleanup plan removes only the deleted session's grant", async (t) => {
+  const f = await cleanupFixture(t);
+  f.store.claimProvider("tess", "summit", "codex", "thread-deleted");
+  f.store.claimHistory("tess", "summit", "history-deleted", "codex", "thread-deleted");
+  f.claim("other-principal", undefined, undefined, "dana");
+  f.claim("other-machine", undefined, undefined, "tess", "valley");
+  for (const id of ["stopped", "missing", "unknown", "board-only", "list-only"]) f.claim(id);
+  f.claim("replaced", "inc-old");
+  f.daemon.sessions.push(
+    { id: "stopped", incarnation: "inc-stopped", status: "stopped" },
+    { id: "missing", incarnation: "inc-missing", status: "missing" },
+    { id: "unknown", incarnation: "inc-unknown", status: "unknown" },
+    { id: "replaced", incarnation: "inc-new" },
+    { id: "board-only", incarnation: "inc-board-only", only: "board" },
+    { id: "list-only", incarnation: "inc-list-only", only: "sessions" },
+  );
+  assert.deepEqual(await f.dryRun(true), { checked: 8, eligible: 1, revoked: 0, skipped: 0 });
+  assert.deepEqual(await f.apply(), { checked: 8, eligible: 1, revoked: 1, skipped: 0 });
+  assert.equal(f.held("deleted"), false);
+  for (const id of ["live", "stopped", "missing", "unknown", "replaced", "board-only", "list-only", "other-principal"]) {
+    assert.equal(f.held(id), true, id);
   }
-  store.claimSession({ principalId: "dana", machine: "summit", sessionId: "other", incarnation: "inc-other" });
-  store.claimSession({ principalId: "tess", machine: "valley", sessionId: "other-machine", incarnation: "inc-valley" });
-  try {
-    const { cleanupDeletedOwnership } = await import("../scripts/import-owner.ts");
-    const scope = { machine: "summit" };
-    assert.deepEqual(await cleanupDeletedOwnership(config, "tess", { ...scope, checkOnly: true }), { checked: 4, eligible: 1, revoked: 0 });
-    assert.equal(store.ownsSession("tess", "summit", "deleted", "inc-deleted"), true);
-    sessions = [...sessions, { id: "deleted", status: "running", session_incarnation: "new-inc" }];
-    assert.deepEqual(await cleanupDeletedOwnership(config, "tess", scope), { checked: 4, eligible: 0, revoked: 0 });
-    sessions = sessions.filter((session) => session.id !== "deleted");
-    assert.deepEqual(await cleanupDeletedOwnership(config, "tess", scope), { checked: 4, eligible: 1, revoked: 1 });
-    assert.equal(store.sessionGrant("summit", "deleted"), undefined);
-    assert.equal(store.ownsSession("tess", "summit", "live", "inc-live"), true);
-    assert.equal(store.ownsSession("tess", "summit", "saved", "inc-saved"), true);
-    assert.equal(store.ownsSession("tess", "summit", "recreated", "old-inc"), true);
-    assert.equal(store.ownsSession("dana", "summit", "other", "inc-other"), true);
-    assert.equal(store.ownsSession("tess", "valley", "other-machine", "inc-valley"), true);
-    store.claimSession({ principalId: "tess", machine: "summit", sessionId: "racing", incarnation: "old-inc" });
-    onInventory = () => {
-      store.claimSession({ principalId: "tess", machine: "summit", sessionId: "racing", incarnation: "new-inc" });
+  assert.notEqual(f.store.sessionGrant("valley", "other-machine"), undefined);
+  assert.equal(f.store.ownsProvider("tess", "summit", "codex", "thread-deleted"), true);
+  assert.equal(f.store.ownsHistory("tess", "summit", "history-deleted"), true);
+});
+
+test("applying a cleanup plan keeps a grant that changed or became eligible after the dry run", async (t) => {
+  const f = await cleanupFixture(t);
+  for (const id of ["new-incarnation", "new-conversation", "racing", "returned"]) f.claim(id);
+  assert.equal((await f.dryRun(true)).eligible, 5);
+  f.claim("new-incarnation", "inc-2");
+  f.claim("new-conversation", "inc-new-conversation", "thread-2");
+  f.claim("later");
+  f.daemon.sessions.push({ id: "returned", incarnation: "inc-returned" });
+  // This grant changes while the apply run reads the daemon.
+  f.daemon.onBoard = () => f.claim("racing", "inc-2");
+  assert.deepEqual(await f.apply(), { checked: 7, eligible: 5, revoked: 1, skipped: 4 });
+  assert.equal(f.held("deleted"), false);
+  for (const id of ["new-incarnation", "new-conversation", "racing", "returned", "later"]) assert.equal(f.held(id), true, id);
+});
+
+for (const [name, message, arrange] of [
+  ["a skipped record", "daemon session inventory is incomplete", (f) => { f.daemon.skipped = 1; }],
+  ["a record outside the contract", "daemon session inventory is incomplete", (f) => { f.daemon.extraRecords = [{ machine: "summit", session_id: "deleted" }]; }],
+  ["a disabled board", "daemon session board is unavailable or invalid", (f) => { f.daemon.boardStatus = 404; }],
+  ["a board that names another machine", "daemon session board is unavailable or invalid", (f) => { f.daemon.boardMachine = "valley"; }],
+  ["a session list that names another machine", "daemon session inventory names another machine", (f) => { f.daemon.sessionsMachine = "valley"; }],
+  ["a malformed session list", "daemon session inventory is invalid", (f) => { f.daemon.sessionsBody = [{}]; }],
+  ["an empty inventory", "daemon session inventory is empty", (f) => { f.daemon.sessions = []; }],
+  ["an unreachable machine", "daemon inventory request failed", (f) => { closeServers(f.server); }],
+] as Array<[string, string, (f: Awaited<ReturnType<typeof cleanupFixture>>) => void]>) {
+  test(`deleted-grant cleanup removes nothing and reports ${name}`, async (t) => {
+    const f = await cleanupFixture(t);
+    await f.dryRun(true);
+    arrange(f);
+    const refused = (error: unknown) => {
+      assert.equal(importErrorMessage(error, "cleanup"), message);
+      return true;
     };
-    assert.deepEqual(await cleanupDeletedOwnership(config, "tess", scope), { checked: 4, eligible: 1, revoked: 0 });
-    assert.equal(store.ownsSession("tess", "summit", "racing", "new-inc"), true);
-    onInventory = () => {};
-    invalidInventory = false;
-    inventoryMachine = "different";
-    await assert.doesNotReject(cleanupDeletedOwnership(config, "tess", { ...scope, checkOnly: true }));
-    assert.equal(store.ownsSession("tess", "summit", "racing", "new-inc"), true);
-    inventoryMachine = "summit";
-    sessions = [];
-    assert.deepEqual(await cleanupDeletedOwnership(config, "tess", { ...scope, checkOnly: true }), { checked: 4, eligible: 4, revoked: 0 });
-    await assert.rejects(cleanupDeletedOwnership(config, "tess", scope), /daemon session inventory is empty/);
-    assert.equal(store.ownsSession("tess", "summit", "racing", "new-inc"), true);
-    onInventory = () => {};
-    invalidInventory = true;
-    await assert.rejects(cleanupDeletedOwnership(config, "tess", scope), /daemon session inventory is invalid/);
-    assert.equal(store.ownsSession("tess", "summit", "racing", "new-inc"), true);
-  } finally { store.close(); closeServers(daemon); }
+    await assert.rejects(f.apply(), refused);
+    assert.equal(f.held("deleted"), true);
+    rmSync(f.planFile, { force: true });
+    await assert.rejects(f.dryRun(true), refused);
+    assert.equal(existsSync(f.planFile), false, "a refused dry run writes no plan");
+  });
+}
+
+test("deleted-grant cleanup refuses a disabled machine before any daemon request", async (t) => {
+  const f = await cleanupFixture(t);
+  await f.dryRun(true);
+  f.daemon.hits.length = 0;
+  const inactive = { ...f.config, machines: f.config.machines.map((machine) => ({ ...machine, active: false })) };
+  await assert.rejects(cleanupDeletedOwnership(inactive, "tess", { machine: "summit", planFile: f.planFile, apply: true }), /^Error: machine is disabled$/);
+  const preferences = new MachinePreferencesStore(f.statePath);
+  try { preferences.write("tess", "summit", false, "maintenance", "test"); } finally { preferences.close(); }
+  await assert.rejects(f.dryRun(), /^Error: machine is disabled$/);
+  await assert.rejects(f.apply(), /^Error: machine is disabled$/);
+  assert.equal(importErrorMessage(new Error("machine is disabled"), "cleanup"), "machine is disabled");
+  assert.deepEqual(f.daemon.hits, []);
+  assert.equal(f.held("deleted"), true);
+});
+
+test("a cleanup plan is private and applies only to its own principal and machine", async (t) => {
+  const f = await cleanupFixture(t);
+  await f.dryRun(true);
+  assert.equal(statSync(f.planFile).mode & 0o777, 0o600);
+  const original = readFileSync(f.planFile, "utf8");
+  await assert.rejects(f.dryRun(true), /cleanup plan file could not be created/);
+  assert.equal(readFileSync(f.planFile, "utf8"), original);
+
+  const unusable = async (label: string) => {
+    await assert.rejects(f.apply(), /^Error: cleanup plan is not usable$/, label);
+    assert.equal(f.held("deleted"), true, label);
+  };
+  await assert.rejects(cleanupDeletedOwnership(f.config, "dana", { machine: "summit", planFile: f.planFile, apply: true }), /cleanup plan is not usable/);
+  chmodSync(f.planFile, 0o640);
+  await unusable("group-readable");
+  chmodSync(f.planFile, 0o600);
+  for (const change of [{ machine: "valley" }, { schema_version: "other" }, { rows: [{ session_id: "deleted" }] }, { rows: null }]) {
+    writeFileSync(f.planFile, JSON.stringify({ ...JSON.parse(original), ...change }));
+    await unusable(JSON.stringify(change));
+  }
+  writeFileSync(f.planFile, "not json");
+  await unusable("not json");
+  const target = `${f.planFile}.target`;
+  writeFileSync(target, original, { mode: 0o600 });
+  rmSync(f.planFile);
+  symlinkSync(target, f.planFile);
+  await unusable("symlink");
+  rmSync(f.planFile);
+  await unusable("missing");
+});
+
+test("a failed cleanup keeps every grant and a removal ends replaced read history", async (t) => {
+  const f = await cleanupFixture(t);
+  f.claim("second-deleted");
+  // "live" is the older session of the conversation that "newer" replaced it on.
+  f.claim("newer", "inc-newer", "thread-live");
+  f.store.addManagedGrant("tester-reader", "summit", "live", true);
+  await f.dryRun(true);
+  const db = new DatabaseSync(f.statePath);
+  t.after(() => db.close());
+  db.exec("CREATE TRIGGER fail_delete BEFORE DELETE ON session_ownership WHEN OLD.session_id = 'second-deleted' BEGIN SELECT RAISE(ABORT, 'delete failed'); END");
+  await assert.rejects(f.apply(), /delete failed/);
+  for (const id of ["deleted", "second-deleted", "newer"]) assert.equal(f.held(id), true, id);
+  assert.equal(f.store.managedGrants("tester-reader")[0]?.history, true);
+  db.exec("DROP TRIGGER fail_delete");
+  assert.deepEqual(await f.apply(), { checked: 4, eligible: 3, revoked: 3, skipped: 0 });
+  assert.equal(f.store.managedGrants("tester-reader")[0]?.history, false);
+});
+
+test("the cleanup command prints counts and fixed messages only", async (t) => {
+  const f = await cleanupFixture(t);
+  const run = async (...args: string[]) => {
+    const child = spawn(process.execPath, ["--conditions=source", new URL("../scripts/import-owner.ts", import.meta.url).pathname,
+      "--principal", "tess", "--cleanup-deleted", "summit", ...args], {
+      env: spawnChildEnv({
+        AGENT_CONSOLE_STATE_DB: f.statePath,
+        AGENT_CONSOLE_MACHINES: JSON.stringify([{ name: "summit", url: f.config.machines[0]!.url, token: "upstream" }]),
+        AGENT_CONSOLE_PRINCIPALS: JSON.stringify([{ id: "tess", token: "client", machines: ["summit"], permissions: [] }]),
+      }),
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "", stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
+    child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
+    const [code] = await once(child, "close");
+    for (const secret of ["inc-", "thread-", "private-", "\"deleted\"", "\"live\"", f.planFile]) {
+      assert.equal(`${stdout}${stderr}`.includes(secret), false, secret);
+    }
+    return { code, stdout, stderr };
+  };
+  const counts = (checked: number, eligible: number, revoked: number, skipped: number) =>
+    `${JSON.stringify({ ok: true, data: { checked, eligible, revoked, skipped } })}\n`;
+  const refusal = (error: string) => `${JSON.stringify({ ok: false, error })}\n`;
+  assert.deepEqual(await run("--plan-file", f.planFile), { code: 0, stdout: counts(2, 1, 0, 0), stderr: "" });
+  assert.deepEqual(await run("--plan-file", f.planFile), { code: 1, stdout: "", stderr: refusal("cleanup plan file could not be created") });
+  f.daemon.skipped = 1;
+  assert.deepEqual(await run("--plan-file", f.planFile, "--apply"), { code: 1, stdout: "", stderr: refusal("daemon session inventory is incomplete") });
+  f.daemon.skipped = 0;
+  assert.deepEqual(await run("--plan-file", f.planFile, "--apply"), { code: 0, stdout: counts(2, 1, 1, 0), stderr: "" });
+  closeServers(f.server);
+  assert.deepEqual(await run(), { code: 1, stdout: "", stderr: refusal("daemon inventory request failed") });
+  assert.equal(importErrorMessage(new Error("private detail"), "cleanup"), "ownership cleanup failed");
 });
 
 test("operator repair claims one unowned running session and audits only successful apply", async () => {

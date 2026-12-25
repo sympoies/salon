@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -212,6 +213,15 @@ function normalizedRuntimeStartedAt(value: string | undefined): string | null {
   if (!value) return null;
   const timestamp = Date.parse(value);
   return Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : null;
+}
+
+export interface SessionGrantVersion {
+  readonly sessionId: string;
+  readonly version: string;
+}
+
+function grantVersion(row: Record<string, unknown>): string {
+  return createHash("sha256").update(JSON.stringify(row)).digest("hex");
 }
 
 export class AccessStore {
@@ -438,12 +448,38 @@ export class AccessStore {
     this.#db.exec("BEGIN IMMEDIATE");
     try {
       const matches = this.ownsSession(principalId, machine, sessionId, incarnation);
-      if (matches && !checkOnly) {
-        this.#endReplacedHistory(machine, sessionId);
-        this.#db.prepare("DELETE FROM session_ownership WHERE machine = ? AND session_id = ?").run(machine, sessionId);
-      }
+      if (matches && !checkOnly) this.#deleteSessionGrant(machine, sessionId);
       this.#db.exec("COMMIT");
       return matches;
+    } catch (error) { this.#db.exec("ROLLBACK"); throw error; }
+  }
+
+  #deleteSessionGrant(machine: string, sessionId: string): void {
+    this.#endReplacedHistory(machine, sessionId);
+    this.#db.prepare("DELETE FROM session_ownership WHERE machine = ? AND session_id = ?").run(machine, sessionId);
+  }
+
+  /** The principal's session grants on `machine`. The version covers every stored column. */
+  sessionGrantVersions(principalId: string, machine: string): SessionGrantVersion[] {
+    const rows = this.#db.prepare("SELECT * FROM session_ownership WHERE principal_id = ? AND machine = ?")
+      .all(principalId, machine) as Array<Record<string, unknown>>;
+    return rows.map((row) => ({ sessionId: row.session_id as string, version: grantVersion(row) }));
+  }
+
+  /** Removes, in one transaction, each listed grant that still has its listed version. Returns how many. */
+  revokeUnchangedSessionGrants(principalId: string, machine: string, grants: readonly SessionGrantVersion[]): number {
+    const read = this.#db.prepare("SELECT * FROM session_ownership WHERE principal_id = ? AND machine = ? AND session_id = ?");
+    let revoked = 0;
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const { sessionId, version } of grants) {
+        const row = read.get(principalId, machine, sessionId) as Record<string, unknown> | undefined;
+        if (!row || grantVersion(row) !== version) continue;
+        this.#deleteSessionGrant(machine, sessionId);
+        revoked += 1;
+      }
+      this.#db.exec("COMMIT");
+      return revoked;
     } catch (error) { this.#db.exec("ROLLBACK"); throw error; }
   }
 
@@ -530,13 +566,6 @@ export class AccessStore {
           AND newer.provider_session_id = s.provider_session_id AND newer.rowid > s.rowid)
     `).all(principalId, machine) as unknown as Array<{ provider: string; provider_session_id: string; principal_id: string }>;
     return rows.map(row => ({ provider: row.provider, providerSessionId: row.provider_session_id, ownerId: row.principal_id }));
-  }
-
-  sessionGrantsForPrincipal(principalId: string, machine: string): Array<{ sessionId: string; incarnation: string }> {
-    const rows = this.#db.prepare(`
-      SELECT session_id, incarnation FROM session_ownership WHERE principal_id = ? AND machine = ?
-    `).all(principalId, machine) as unknown as Array<{ session_id: string; incarnation: string }>;
-    return rows.map((row) => ({ sessionId: row.session_id, incarnation: row.incarnation }));
   }
 
   sessionIncarnation(principalId: string, machine: string, sessionId: string): string | undefined {

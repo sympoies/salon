@@ -1,6 +1,7 @@
 import { pathToFileURL } from "node:url";
 import { AccessStore } from "../src/accessStore.ts";
 import { loadConfig, type EdgeConfig, type MachineConfig } from "../src/config.ts";
+import { cleanupDeletedOwnership, type DeletedOwnershipCleanup } from "../src/deletedGrantCleanup.ts";
 import type { EdgeExtension } from "../src/extensions.ts";
 import {
   claimSessionOwner,
@@ -15,8 +16,8 @@ import { daemonFetch } from "../src/upstream.ts";
 
 // The scoped claim entry points live in src so the server reuses the exact
 // audited repair path; this CLI keeps exporting them under the same names.
-export { claimSessionOwner, repairUnownedSession };
-export type { OwnershipImportResult, ScopedSessionClaim, ScopedUnownedRepair };
+export { claimSessionOwner, cleanupDeletedOwnership, repairUnownedSession };
+export type { DeletedOwnershipCleanup, OwnershipImportResult, ScopedSessionClaim, ScopedUnownedRepair };
 
 interface LiveRecord {
   readonly machine: string;
@@ -51,43 +52,6 @@ export interface ScopedProviderImport {
   readonly checkOnly?: boolean;
 }
 
-export interface DeletedOwnershipCleanup {
-  readonly machine: string;
-  readonly checkOnly?: boolean;
-}
-
-export async function cleanupDeletedOwnership(config: EdgeConfig, principalId: string, scope: DeletedOwnershipCleanup): Promise<{ checked: number; eligible: number; revoked: number }> {
-  if (!config.multiUser || !config.accessDbPath) throw new Error("multi-user state is not configured");
-  const principal = config.principals.find((candidate) => candidate.id === principalId);
-  if (!principal) throw new Error("unknown principal");
-  if (!principal.machines.includes(scope.machine)) throw new Error("machine is not allowed for principal");
-  const machine = config.machines.find((candidate) => candidate.name === scope.machine);
-  if (!machine) throw new Error("machine is not configured");
-  const store = new AccessStore(config.accessDbPath);
-  try {
-    const grants = store.sessionGrantsForPrincipal(principalId, scope.machine);
-    const data = daemonData(await daemonFetch(machine, "/sessions"));
-    if (!Array.isArray(data.sessions)) throw new Error("daemon session inventory is invalid");
-    if (!scope.checkOnly && grants.length > 0 && data.sessions.length === 0) throw new Error("daemon session inventory is empty");
-    const present = new Set<string>();
-    for (const value of data.sessions) {
-      if (!value || typeof value !== "object" || Array.isArray(value)
-        || typeof (value as Record<string, unknown>).id !== "string" || !(value as Record<string, unknown>).id) {
-        throw new Error("daemon session inventory is invalid");
-      }
-      present.add((value as { id: string }).id);
-    }
-    const eligible = grants.filter((grant) => !present.has(grant.sessionId));
-    let revoked = 0;
-    if (!scope.checkOnly) {
-      for (const grant of eligible) {
-        if (store.revokeSession(principalId, scope.machine, grant.sessionId, grant.incarnation)) revoked += 1;
-      }
-    }
-    return { checked: grants.length, eligible: eligible.length, revoked };
-  } finally { store.close(); }
-}
-
 export function importErrorMessage(error: unknown, mode: "repair" | "provider" | "claim" | "revoke" | "cleanup" | "bulk"): string {
   const safeRepairErrors = new Set([
     "multi-user state is not configured", "unknown principal",
@@ -118,10 +82,18 @@ export function importErrorMessage(error: unknown, mode: "repair" | "provider" |
     "session is already owned or has pending intent", "valid operator identity is required",
   ]);
   const safeRevokeErrors = new Set(["multi-user state is not configured", "unknown principal", "exact session identity is required", "session ownership does not match"]);
-  const safeCleanupErrors = new Set(["multi-user state is not configured", "unknown principal", "machine is not allowed for principal", "machine is not configured", "daemon inventory request failed", "daemon session inventory is invalid", "daemon session inventory is empty"]);
+  const safeCleanupErrors = new Set([
+    "multi-user state is not configured", "unknown principal",
+    "machine is not allowed for principal", "machine is not configured", "machine is disabled",
+    "daemon inventory request failed", "daemon session inventory names another machine",
+    "daemon session inventory is invalid", "daemon session inventory is incomplete",
+    "daemon session inventory is empty", "daemon session board is unavailable or invalid",
+    "a cleanup plan file is required to apply",
+    "cleanup plan is not usable", "cleanup plan file could not be created",
+  ]);
   const safe = { repair: safeRepairErrors, provider: safeProviderErrors, claim: safeClaimErrors, revoke: safeRevokeErrors, cleanup: safeCleanupErrors, bulk: new Set<string>() }[mode];
   if (error instanceof Error && safe.has(error.message)) return error.message;
-  return mode === "repair" ? "ownership repair failed" : mode === "claim" ? "ownership claim failed" : mode === "revoke" ? "ownership revocation failed" : "ownership import failed";
+  return mode === "repair" ? "ownership repair failed" : mode === "claim" ? "ownership claim failed" : mode === "revoke" ? "ownership revocation failed" : mode === "cleanup" ? "ownership cleanup failed" : "ownership import failed";
 }
 
 export async function revokeSessionOwner(config: EdgeConfig, principalId: string, scope: ScopedSessionClaim): Promise<OwnershipImportResult> {
@@ -424,17 +396,23 @@ export function parseImportArgs(args: readonly string[]): {
 } {
   const flags = new Map<string, string>();
   let checkOnly = false;
+  let apply = false;
   const allowed = new Set([
     "--principal", "--repair-session", "--machine",
     "--expected-old-incarnation", "--expected-current-incarnation", "--expected-current-provider-session-id",
     "--import-provider", "--provider-session-id",
-    "--claim-session", "--revoke-session", "--cleanup-deleted", "--repair-unowned", "--operator", "--expected-incarnation",
+    "--claim-session", "--revoke-session", "--cleanup-deleted", "--plan-file", "--repair-unowned", "--operator", "--expected-incarnation",
   ]);
   for (let index = 0; index < args.length; index += 1) {
     const flag = args[index];
     if (flag === "--check") {
       if (checkOnly) throw new Error("exact scoped repair arguments are required");
       checkOnly = true;
+      continue;
+    }
+    if (flag === "--apply") {
+      if (apply) throw new Error("exact scoped repair arguments are required");
+      apply = true;
       continue;
     }
     const value = args[index + 1];
@@ -446,6 +424,14 @@ export function parseImportArgs(args: readonly string[]): {
   }
   const principalId = flags.get("--principal");
   if (!principalId) throw new Error("--principal is required");
+  if (flags.has("--cleanup-deleted")) {
+    const planFile = flags.get("--plan-file");
+    if (checkOnly || flags.size !== (planFile === undefined ? 2 : 3) || (apply && planFile === undefined)) {
+      throw new Error("exact scoped repair arguments are required");
+    }
+    return { principalId, deletedCleanup: { machine: flags.get("--cleanup-deleted")!, ...(planFile === undefined ? {} : { planFile }), apply } };
+  }
+  if (apply) throw new Error("exact scoped repair arguments are required");
   if (flags.size === 1 && !checkOnly) return { principalId };
   if (flags.has("--repair-unowned")) {
     const required = ["--principal", "--machine", "--repair-unowned", "--expected-incarnation", "--operator"];
@@ -454,10 +440,6 @@ export function parseImportArgs(args: readonly string[]): {
     }
     return { principalId, unownedRepair: { machine: flags.get("--machine")!, sessionId: flags.get("--repair-unowned")!,
       expectedIncarnation: flags.get("--expected-incarnation")!, operator: flags.get("--operator")!, checkOnly } };
-  }
-  if (flags.has("--cleanup-deleted")) {
-    if (flags.size !== 2) throw new Error("exact scoped repair arguments are required");
-    return { principalId, deletedCleanup: { machine: flags.get("--cleanup-deleted")!, checkOnly } };
   }
   if (flags.has("--import-provider")) {
     const required = ["--principal", "--machine", "--import-provider", "--provider-session-id"];
