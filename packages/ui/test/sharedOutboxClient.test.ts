@@ -3606,6 +3606,38 @@ for (const seen of ["refresh", "read in flight"] as const) test(`#1458 Edit keep
   } finally { await h.close(); }
 });
 
+test("#1458 an older read of the claim cannot drop the copy while the cancel runs", async () => {
+  const h = await fixture(new IDBFactory(), false), put = IDBObjectStore.prototype.put;
+  try {
+    // An admission replay can return a requeued reply before the cached queue reaches that revision.
+    const item = await queuedReply(h, { revision: 5 }); await h.showPane(new Map());
+    h.server({ revision: 6, compose_holds: [], items: [item] });
+    let older: Promise<unknown> | undefined;
+    IDBObjectStore.prototype.put = function (value: { takenBack?: readonly unknown[] }, ...rest) {
+      if (value.takenBack?.length) older ??= (h.client as unknown as { acceptSnapshot(target: unknown, read: SharedOutboxSnapshot): Promise<unknown> })
+        .acceptSnapshot(h.target, { revision: 4, compose_holds: [], items: [{ ...item, state: "sending", request_id: "claim", revision: 4 }] });
+      return put.call(this, value, ...rest);
+    };
+    await press(h, button(h, "Edit")); await older;
+    assert.deepEqual(h.patches, [cancelBody(5)]); assert.equal(h.snapshot().items[0]?.state, "cancelled");
+    assert.equal(h.editor().value, item.text, "the cancelled text reaches the composer");
+  } finally { IDBObjectStore.prototype.put = put; await h.close(); }
+});
+
+test("#1458 a reply that is sent after both cancels lost the race leaves no copy", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const item = await queuedReply(h); await h.showPane(new Map());
+    h.mode("requeued-patch"); await press(h, button(h, "Edit"));
+    assert.deepEqual(h.patches, [cancelBody(3), cancelBody(4)]);
+    assert.equal(outgoingText(h), item.text, "the text shows once, in the queue"); assert.equal(h.editor().value, "");
+    h.server({ revision: 9, compose_holds: [], items: [{ ...sharedItem(item.id, item.text, "submitted", item.created_at), revision: 9 }] });
+    await act(async () => { await h.client.sync(h.target); }); await h.settle();
+    assert.deepEqual(h.client.state(h.target).takenBack, []); assert.equal(h.editor().value, "");
+    assert.equal(outgoingText(h), item.text, "the sent reply is the only place"); assert.ok(!button(h, "Edit"));
+  } finally { await h.close(); }
+});
+
 test("#1458 Edit does not retry the cancel when the text cannot be saved again", async () => {
   const h = await fixture(new IDBFactory(), false), put = IDBObjectStore.prototype.put;
   try {

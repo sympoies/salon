@@ -21,6 +21,8 @@ export interface TakenBackReply {
   readonly id: string;
   readonly text: string;
   readonly attachments: readonly OutgoingAttachment[];
+  /** The reply revision that the cancel names. An older read cannot decide this copy. */
+  readonly revision: number;
   /** `pending` until the server confirms the cancel; `unconfirmed` when the server no longer has the reply. */
   readonly status: "pending" | "ready" | "unconfirmed";
 }
@@ -131,6 +133,7 @@ function reconcileTakenBack(row: SharedClientTarget, newer: boolean): SharedClie
     if (copy.status === "ready") return [copy];
     const item = row.snapshot.items.find(other => other.id === copy.id);
     if (!item) return !newer ? [copy] : row.missing?.some(other => other.id === copy.id) ? [] : [{ ...copy, status: "unconfirmed" }];
+    if (item.revision < copy.revision) return [copy];
     if (item.request_id !== null) return [];
     return item.state === "cancelled" ? [{ ...copy, status: "ready" }] : item.state === "queued" ? [{ ...copy, status: "pending" }] : [];
   }) };
@@ -554,13 +557,14 @@ export class SharedOutboxClient {
       // The edge can put a claimed reply back in the queue, which only changes its revision. Try that once more.
       for (let item = pressed, attempt = 0; item && attempt < 2; attempt++) {
         if (item.text !== pressed!.text || !this.mayCancelQueued(session, this.state(target), item)) break;
-        // Save the text before each request, so a reload or a lost response cannot lose it. A read that saw the
-        // claim drops the copy. After this save such a read is older than the revision that the cancel needs.
+        // Save the text before each request, so a reload or a lost response cannot lose it.
+        // A read that saw the claim before a retry has dropped the copy.
         if (edit || this.state(target).takenBack?.some(copy => copy.id === id)) {
           saved = false;
+          const { revision } = item;
           await this.update(target, row => {
             const other = withoutTakenBack(row, [id]);
-            return edit ? { ...other, takenBack: [...(other.takenBack ?? []), { id, text: pressed!.text, attachments: row.attachments?.[id] ?? [], status: "pending" }] } : other;
+            return edit ? { ...other, takenBack: [...(other.takenBack ?? []), { id, text: pressed!.text, attachments: row.attachments?.[id] ?? [], revision, status: "pending" }] } : other;
           });
           saved = true;
         }
