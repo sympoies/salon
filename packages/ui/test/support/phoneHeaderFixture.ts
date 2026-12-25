@@ -8,17 +8,19 @@ const NOW = Date.parse("2026-10-15T00:00:00Z");
 /**
  * A focused header (#882) for a Claude or Codex session with long model/context
  * text, page 1 of 47: the phone layout up to 760 CSS px, desktop above.
+ * `modelName` replaces the long model name.
  */
-export function renderPhoneFocusedHeader(agent: "claude" | "codex", width = 412): string {
+export function renderPhoneFocusedHeader(agent: "claude" | "codex", width = 412, modelName?: string): string {
   const mobile = width <= 760;
   const codex = agent === "codex";
+  const model = modelName ?? (codex ? "gpt-6.1-sol" : "claude-opus-5-5");
   const session = makeSession({
     id: `${agent}-phone`, agent, status: "running", repo_name: "agent-console", title: "Phone header with a long session title",
-    model: codex ? "gpt-6.1-sol" : "claude-opus-5-5", reasoning_effort: "medium",
+    model, reasoning_effort: "medium",
     started_at: "2026-10-12T10:00:00Z", created_at: "2026-10-12T10:00:00Z",
     context_usage: codex
-      ? { used_tokens: 255_000, window_tokens: 475_000, observed_at: "2026-10-14T23:59:00Z", source: "codex-rollout", model: "gpt-6.1-sol" }
-      : { used_tokens: 398_000, window_tokens: 1_000_000, observed_at: "2026-10-14T23:59:00Z", source: "claude-transcript", model: "claude-opus-5-5" },
+      ? { used_tokens: 255_000, window_tokens: 475_000, observed_at: "2026-10-14T23:59:00Z", source: "codex-rollout", model }
+      : { used_tokens: 398_000, window_tokens: 1_000_000, observed_at: "2026-10-14T23:59:00Z", source: "claude-transcript", model },
     // As on the tester's S22: auto-resume on and a status age of 2d14h.
     auto_resume_control_available: true,
     auto_resume: { schema_version: "agent-session.auto-resume.v1", supported: true, enabled: true, state: "enabled" },
@@ -55,7 +57,7 @@ export function measurePhoneFocusedHeader(fitPhone: boolean) {
       const name = badge.querySelector<HTMLElement>(":scope > .session-model-name");
       for (stage = 0; stage <= 5; stage++) {
         rowTwo.setAttribute("data-harness-compact", String(stage));
-        if (badge.scrollWidth <= badge.clientWidth + 1 && (name ? name.getBoundingClientRect().width : Infinity) >= 40) break;
+        if (badge.scrollWidth <= badge.clientWidth + 1 && (!name || name.getBoundingClientRect().width >= 40 || name.scrollWidth <= name.clientWidth)) break;
       }
       stage = Math.min(stage, 5);
     }

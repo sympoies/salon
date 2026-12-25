@@ -51,7 +51,7 @@ export function measureSessionHarnessLayout() {
     const name = badge.querySelector<HTMLElement>(":scope > .session-model-name");
     for (const stage of [0, 1, 2, 3, 4, 5]) {
       rowTwo.setAttribute("data-harness-compact", String(stage));
-      if (badge.scrollWidth <= badge.clientWidth + 1 && (name ? name.getBoundingClientRect().width : Infinity) >= 40) break;
+      if (badge.scrollWidth <= badge.clientWidth + 1 && (!name || name.getBoundingClientRect().width >= 40 || name.scrollWidth <= name.clientWidth)) break;
     }
   }
   for (const [index, card] of cards.entries()) {

@@ -600,10 +600,12 @@ export function SessionSlot({
     const target = head.querySelector<HTMLElement>(":scope > .slot-session-details");
     const badge = target?.querySelector<HTMLElement>(":scope > .session-model-badge");
     if (viewport.mobile) {
+      const name = badge?.querySelector<HTMLElement>(":scope > .session-model-name") ?? null;
       return target && badge ? [{
         target,
         row: badge,
-        title: badge.querySelector<HTMLElement>(":scope > .session-model-name"),
+        title: name,
+        titleText: name,
         minTitlePx: PHONE_HEADER_MIN_MODEL_PX,
       }] : [];
     }
@@ -611,6 +613,7 @@ export function SessionSlot({
       target,
       row: head,
       title: head.querySelector<HTMLElement>(":scope > .slot-session-details > .slot-title-row > .slot-title-menu, :scope > .slot-session-details > .slot-title-edit"),
+      titleText: head.querySelector<HTMLElement>(":scope > .slot-session-details > .slot-title-row > .slot-title-menu .slot-title-label"),
       minTitlePx: FOCUSED_HEADER_MIN_TITLE_PX,
     }] : [];
   });

@@ -15,7 +15,9 @@ function fakeRow(width: number) {
     get scrollWidth() { return Math.max(width, content() + 100); },
   } as unknown as HTMLElement;
   const title = { getBoundingClientRect: () => ({ width: Math.max(0, width - content()) }) } as unknown as HTMLElement;
-  return { target, row, title, stage: () => stage };
+  // A long title: its text never fits.
+  const titleText = { scrollWidth: 2000, clientWidth: 1000 } as unknown as HTMLElement;
+  return { target, row, title, titleText, stage: () => stage };
 }
 
 test("the harness fit applies the least compact stage whose title keeps its minimum width", () => {
@@ -34,7 +36,7 @@ test("the harness fit applies the least compact stage whose title keeps its mini
   let previous = -1;
   for (const [width, stage] of expected.reverse()) {
     const fake = fakeRow(width);
-    const chosen = fitHarnessCompact({ target: fake.target, row: fake.row, title: fake.title, minTitlePx: 160 });
+    const chosen = fitHarnessCompact({ target: fake.target, row: fake.row, title: fake.title, titleText: fake.titleText, minTitlePx: 160 });
     assert.equal(chosen, stage, `${width}px chooses stage ${stage}`);
     assert.equal(fake.stage(), stage, `${width}px leaves stage ${stage} applied`);
     assert.ok(previous === -1 || chosen <= previous, "a wider row never drops more");
@@ -45,5 +47,5 @@ test("the harness fit applies the least compact stage whose title keeps its mini
 test("a row without a measured title fits on overflow alone", () => {
   const target = { setAttribute() {} } as unknown as HTMLElement;
   const row = { clientWidth: 500, scrollWidth: 500 } as unknown as HTMLElement;
-  assert.equal(fitHarnessCompact({ target, row, title: null, minTitlePx: 160 }), 0);
+  assert.equal(fitHarnessCompact({ target, row, title: null, titleText: null, minTitlePx: 160 }), 0);
 });

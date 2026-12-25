@@ -16,14 +16,14 @@ export const FIXTURE_USAGE: ProviderUsage[] = [{
   ],
 }];
 
-function fixtureSessions() {
+function fixtureSessions(title?: string) {
   const roles = ["control", "steward", "nils cli", "tester", "reviewer", "agent-console-maintenance-worker"];
   return roles.map((repo, index) => makeSession({
     id: `focused-${index}`, machine: index % 2 ? "cedar" : "summit", agent: index === 3 ? "codex" : "claude",
     model: index === 3 ? "gpt-5.5-codex" : "claude-opus-5-5", reasoning_effort: "medium",
-    title: index === 0
+    title: title ?? (index === 0
       ? "Focused header quota beside the account badge and dropdown navigation without reordering"
-      : `Session ${index + 1} working on a fairly long task title`,
+      : `Session ${index + 1} working on a fairly long task title`),
     repo_name: repo, status: "running",
     claude_account: index === 3 ? undefined : { schema_version: "agent-session.claude-account.v1", supported: true, state: "bound",
       selected_account: "20X", selection_source: "explicit", revision: 1, applied_runtime_id: "fixture" },
@@ -71,10 +71,11 @@ export function measureFocusedHeaderLayout() {
   const add = (name: string, actual: unknown, expected: unknown, pass: boolean) => checks.push({ name, actual, expected, pass });
   const visible = (element: Element | null | undefined) => Boolean(element) && element!.getClientRects().length > 0 && getComputedStyle(element!).visibility !== "hidden";
   // The production fit (harnessCompact.ts), inlined so both refs run the same measurement.
-  const fit = (target: HTMLElement, row: HTMLElement, title: HTMLElement | null, minTitlePx: number) => {
+  const fit = (target: HTMLElement, row: HTMLElement, title: HTMLElement | null, titleText: HTMLElement | null, minTitlePx: number) => {
     for (const stage of [0, 1, 2, 3, 4, 5]) {
       target.setAttribute("data-harness-compact", String(stage));
-      if (row.scrollWidth <= row.clientWidth + 1 && (title ? title.getBoundingClientRect().width : Infinity) >= minTitlePx) return stage;
+      const titleFull = titleText !== null && titleText.scrollWidth <= titleText.clientWidth;
+      if (row.scrollWidth <= row.clientWidth + 1 && ((title ? title.getBoundingClientRect().width : Infinity) >= minTitlePx || titleFull)) return stage;
     }
     return 5;
   };
@@ -93,7 +94,8 @@ export function measureFocusedHeaderLayout() {
   // A closed title menu keeps its (empty) dropdown in the DOM; only an open one counts.
   const menuOpen = Boolean(head.querySelector(".slot-title-menu[open] .slot-title-dropdown, .slot-session-nav-dropdown"));
   // The live header fits itself (useHarnessCompact) whether or not a menu is open.
-  const stage = desktopFocused ? fit(details, head, details.querySelector<HTMLElement>(":scope > .slot-title-row > .slot-title-menu"), 160) : 0;
+  const stage = desktopFocused ? fit(details, head, details.querySelector<HTMLElement>(":scope > .slot-title-row > .slot-title-menu"),
+    details.querySelector<HTMLElement>(":scope > .slot-title-row > .slot-title-menu .slot-title-label"), 160) : 0;
   if (desktopFocused && !menuOpen) {
     const hidden = hiddenOf(details);
     const quota = details.querySelector(":scope > .session-quota");
@@ -132,7 +134,8 @@ export function measureFocusedHeaderLayout() {
     for (const row of rows) {
       const target = row.querySelector<HTMLElement>(".session-harness");
       if (!target) continue;
-      fit(target, row, row.querySelector<HTMLElement>(".slot-menu-label"), 120);
+      const label = row.querySelector<HTMLElement>(".slot-menu-label");
+      fit(target, row, label, label, 120);
       ordered &&= inOrder(hiddenOf(target));
       if (row.scrollWidth > row.clientWidth + 1) overflow++;
     }
@@ -148,9 +151,9 @@ export function measureFocusedHeaderLayout() {
   return checks;
 }
 
-/** A desktop focused session; `menu` opens its title dropdown, `moveHere` offers Move here. */
-export function renderFocusedHeaderFixture({ menu = false, moveHere = false }: { menu?: boolean; moveHere?: boolean } = {}): string {
-  const sessions = fixtureSessions();
+/** A desktop focused session; `menu` opens its title dropdown, `moveHere` offers Move here, `title` replaces every title. */
+export function renderFocusedHeaderFixture({ menu = false, moveHere = false, title }: { menu?: boolean; moveHere?: boolean; title?: string } = {}): string {
+  const sessions = fixtureSessions(title);
   const session = sessions[0]!;
   const slot = `${session.machine}/${session.id}`;
   const props = makeSessionSlotProps({
