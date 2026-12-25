@@ -85,7 +85,7 @@ systemd-run --user --scope -p MemoryMax=6G -p MemorySwapMax=0 bash .agents/scrip
    - frozen install and core compilation (`pnpm run build:packages`);
    - typechecking, including `pnpm typecheck:scripts` for native Node tooling;
    - package tests;
-   - boundary/privacy checks (`pnpm run check:core`);
+   - boundary, privacy and [source manifest](docs/package-boundary.md#import-rules) checks (`pnpm run check:core`);
    - isolated packed-package consumption (`node --test scripts/package-consumption.test.ts`).
 9. Runs the container startup tests: `node --test docker/start.test.ts`.
 10. Builds the workspace: `pnpm --filter @salon/workspace run build`.

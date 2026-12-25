@@ -13,7 +13,7 @@ A release-prep PR sets the new version and records its changes. It updates:
 - `version` in `package.json` and in each of `packages/shared`, `packages/edge` and `packages/ui`.
 - `version` in `scripts/release-core-sdk.ts`.
 - The version fixtures and expected tag patterns in `scripts/test/sdk-release.test.ts`.
-- The package metadata hashes in `docs/core-source-manifest.json`.
+- The package metadata hashes (`importedSha256`) in `docs/core-source-manifest.json`.
 - A new `## SDK x.y.z` entry at the top of [the SDK changelog](sdk-changelog.md).
 - A development log entry under `docs/devlog/`.
 

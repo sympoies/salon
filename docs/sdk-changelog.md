@@ -1807,8 +1807,9 @@ They do not describe current behaviour.
 
 - At the baseline, the [source manifest](core-source-manifest.json) recorded 600 selected package paths.
 - The retained inventory then had 601 paths: the 600 baseline paths plus the added save adapter.
-- The current manifest lists 578 files.
-- `adaptedFiles` entries keep upstream and retained hashes separate.
+- The current manifest lists 574 files.
+- `adaptedFiles` entries keep upstream and retained hashes separate:
+  `upstreamSha256` is the historical upstream file, and `importedSha256` is the current file here.
 - The manifest records baseline and final hashes for 13 retained local adaptations:
   package metadata, owner command entrypoints, and license, comment and end-of-file adjustments.
 - The three package metadata adaptation hashes track the current package versions.
