@@ -102,6 +102,7 @@ async function fixture(t: TestContext) {
       { name: "idle", url, token: "daemon-idle", active: false },
     ]),
     AGENT_CONSOLE_PRINCIPALS: JSON.stringify([
+      { id: "root", token: "root-fixture", machines: [], permissions: [] },
       { id: "owner", token: "owner-fixture", machines: ["fixture", "second", "idle"], permissions: [] },
       { id: "narrow-owner", token: "narrow-owner-fixture", machines: ["second"], permissions: [] },
       { id: READER, managedCredential: true, machines: ["fixture"], permissions: [] },
@@ -149,8 +150,13 @@ async function fixture(t: TestContext) {
     try { return (db.prepare("SELECT json_extract(intent_json,'$.state') AS state FROM outbox_items WHERE id=?").get(intent(n)) as { state: string }).state; }
     finally { db.close(); }
   };
+  const queued = () => {
+    const db = new DatabaseSync(path, { readOnly: true });
+    try { return (db.prepare("SELECT count(*) AS count FROM outbox_items").get() as { count: number }).count; }
+    finally { db.close(); }
+  };
   const settles = (n: number, expected: string) => until(async () => (await item(n))[0] === expected, `message ${n} becomes ${expected}`);
-  return { path, access, rows, state, prompts, calls, asked, claim, call, status, upload, queue, item, stored, settles,
+  return { path, access, rows, state, prompts, calls, asked, claim, call, status, upload, queue, item, stored, queued, settles,
     lookups: () => lookups, answer(next: typeof answer) { answer = next; },
     allow(id = "shared", incarnation = `${id}-inc`, createdAt = CREATED) {
       answer = ({ access: kind, target }) => kind === "send" && target.machine === "fixture" && target.sessionId === id
@@ -305,6 +311,20 @@ test("core refuses an ineligible send target before asking the extension", async
   }
   assert.deepEqual(f.asked, []);
   assert.equal(await f.upload(), 200, "the same extension still opens an eligible session");
+});
+
+test("core refuses a send to a root-owned session before asking the extension", async t => {
+  const f = await fixture(t);
+  f.answer(() => true);
+  f.access.revokeSession("owner", "fixture", "shared", "shared-inc");
+  f.claim("root", "shared");
+  assert.equal(f.access.ownsSession("root", "fixture", "shared", "shared-inc"), true);
+  assert.equal(await f.queue(1), 403);
+  assert.equal(await f.upload(), 403);
+  await rounds();
+  assert.equal(f.queued(), 0, "nothing is queued");
+  assert.deepEqual(f.calls, [], "nothing reaches the session");
+  assert.deepEqual(f.asked, []);
 });
 
 test("read access never allows a send, and send access never allows a read", async t => {
