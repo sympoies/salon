@@ -14,6 +14,13 @@ Changes in each Salon core SDK release, newest first.
   `apply` instead of `checkOnly`, and its result adds `skipped`. `AccessStore` replaces
   `sessionGrantsForPrincipal` with `sessionGrantVersions`. See
   [cleaning up deleted session grants](operator-runbooks.md#clean-up-deleted-session-grants).
+- Resume follows the same session-grant rule as the session list: a provider conversation that
+  another principal's session grant names and no owner records is refused by the web create and
+  the coordination relay checks with their existing ownership refusals; the registered owner and
+  the grant holder are unaffected (issue #1454). The web create also refuses a provider resume id
+  that is not canonical: surrounding whitespace or control characters in the id are refused
+  before the ownership checks, because the daemon normalizes the id after them. See
+  [resume checks](coordination-resume.md#read-only-check).
 - The session list records an owner for a conversation only when no other principal's session
   grant names it. While no owner is recorded, such a session can leave the list after a runtime
   replacement. See [recording a missing owner](operator-runbooks.md#record-a-missing-conversation-owner).

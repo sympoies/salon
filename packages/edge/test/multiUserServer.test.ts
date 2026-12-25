@@ -1049,6 +1049,86 @@ test("manual provider resume cannot cross principal ownership", async () => {
   assert.equal(daemonRequests, before);
 });
 
+test("provider resume refuses a conversation another principal's session grant holds", async () => {
+  const access = new AccessStore(statePath);
+  access.claimSession({ principalId: "viewer", machine: "hub", sessionId: "grant-holder-session", incarnation: "grant-holder-inc", provider: "codex", providerSessionId: "grant-held-provider" });
+  access.close();
+  const before = daemonRequests;
+  for (const token of ["second-operator-token", "owner-token"]) {
+    const response = await fetch(`${base}/api/sessions/hub`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ agent: "codex", provider_resume_id: "grant-held-provider" }),
+    });
+    assert.equal(response.status, 404);
+    assert.deepEqual(await response.json(), { ok: false, error: { message: "provider session not found" } });
+    assert.equal(daemonRequests, before);
+  }
+});
+
+test("a registered owner resumes when another principal's session grant names the conversation", async () => {
+  const access = new AccessStore(statePath);
+  access.claimProvider("owner", "hub", "codex", "owner-held-provider");
+  access.claimSession({ principalId: "viewer", machine: "hub", sessionId: "grant-names-session", incarnation: "grant-names-inc", provider: "codex", providerSessionId: "owner-held-provider" });
+  access.close();
+  const response = await fetch(`${base}/api/sessions/hub`, {
+    method: "POST",
+    headers: {
+      authorization: "Bearer owner-token",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ agent: "codex", provider_resume_id: "owner-held-provider" }),
+  });
+  assert.equal(response.status, 200);
+});
+
+test("provider resume refuses a padded conversation id another principal's session grant holds", async () => {
+  const access = new AccessStore(statePath);
+  access.claimSession({ principalId: "viewer", machine: "hub", sessionId: "grant-pad-session", incarnation: "grant-pad-inc", provider: "codex", providerSessionId: "grant-pad-provider" });
+  access.close();
+  const nel = String.fromCodePoint(0x85);
+  const before = daemonRequests;
+  for (const padded of [` grant-pad-provider`, `grant-pad-provider${nel}`]) {
+    for (const token of ["second-operator-token", "owner-token"]) {
+      const response = await fetch(`${base}/api/sessions/hub`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ agent: "codex", provider_resume_id: padded }),
+      });
+      assert.equal(response.status, 404);
+      assert.deepEqual(await response.json(), { ok: false, error: { message: "provider session not found" } });
+      assert.equal(daemonRequests, before);
+    }
+  }
+});
+
+test("provider resume refuses a padded conversation id of the registered owner", async () => {
+  const access = new AccessStore(statePath);
+  access.claimProvider("owner", "hub", "codex", "owner-pad-provider");
+  access.close();
+  const nel = String.fromCodePoint(0x85);
+  const before = daemonRequests;
+  for (const padded of [` owner-pad-provider `, `${nel}owner-pad-provider`]) {
+    const response = await fetch(`${base}/api/sessions/hub`, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer owner-token",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ agent: "codex", provider_resume_id: padded }),
+    });
+    assert.equal(response.status, 404);
+    assert.deepEqual(await response.json(), { ok: false, error: { message: "provider session not found" } });
+    assert.equal(daemonRequests, before);
+  }
+});
+
 test("a principal without import permission can resume its owned Claude thread", async () => {
   const response = await fetch(`${base}/api/sessions/hub`, {
     method: "POST",

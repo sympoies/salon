@@ -625,8 +625,13 @@ async function resumePreflight(machine: MachineConfig, session: Record<string, u
 
 export function assertResumeOwnership(store: AccessStore, principal: PrincipalConfig, machine: MachineConfig, session: Record<string, unknown>): void {
   if (typeof session.agent !== "string" || typeof session.resume !== "string") return fail(400, "invalid-request", "invalid resume request");
+  // A conversation another principal's session grant holds is refused like a
+  // conversation with a recorded provider owner; only the registered owner
+  // short-circuits such a grant. The list uses the same shared decision.
   if (!store.ownsProvider(principal.id, machine.name, session.agent, session.resume)
-    && (store.hasProviderOwner(machine.name, session.agent, session.resume) || !principal.permissions.includes("provider_import"))) {
+    && (store.hasProviderOwner(machine.name, session.agent, session.resume)
+      || store.heldByOtherSessionGrant(principal.id, machine.name, session.agent, session.resume)
+      || !principal.permissions.includes("provider_import"))) {
     return fail(422, "resume-source-unknown", "source account, ownership or stopped-runtime evidence is incomplete");
   }
 }

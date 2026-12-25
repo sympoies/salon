@@ -226,6 +226,39 @@ test("an importing principal can resume an unowned provider conversation", async
   } finally { await f.cleanup(); }
 });
 
+test("resume refuses a conversation another principal's session grant holds", async () => {
+  const f = await fixture(null, ["provider_import"]);
+  try {
+    const access = new AccessStore(f.db);
+    access.claimSession({ principalId: "holder", machine: "target", sessionId: "holder-session", incarnation: "holder-inc", provider: "claude", providerSessionId: providerId });
+    access.close();
+    for (const route of ["resume-preflight/v1", "sessions/v1"]) {
+      const result = await f.post(route, { ...caller, machine: "target", session });
+      assert.equal(result.status, 422);
+      assert.deepEqual(result.body, {
+        ...(route === "resume-preflight/v1" ? { schema_version: schema } : {}),
+        ok: false,
+        error: { code: "resume-source-unknown", message: "source account, ownership or stopped-runtime evidence is incomplete", details: terminal },
+      });
+    }
+    assert.deepEqual(f.calls, []);
+  } finally { await f.cleanup(); }
+});
+
+test("a registered owner resumes when another principal's session grant names the conversation", async () => {
+  const f = await fixture("owner");
+  try {
+    const access = new AccessStore(f.db);
+    access.claimSession({ principalId: "holder", machine: "target", sessionId: "holder-session", incarnation: "holder-inc", provider: "claude", providerSessionId: providerId });
+    access.close();
+    for (const route of ["resume-preflight/v1", "sessions/v1"]) {
+      const result = await f.post(route, { ...caller, machine: "target", session });
+      assert.equal(result.status, route === "resume-preflight/v1" ? 200 : 201, JSON.stringify(result.body));
+    }
+    assert.deepEqual(f.calls.map(call => call.path), ["/resume-preflight/v1", "/sessions/resume/v1"]);
+  } finally { await f.cleanup(); }
+});
+
 test("owned resume preserves explicit consent independently of the resolved account pin", async () => {
   const f = await fixture();
   try {
