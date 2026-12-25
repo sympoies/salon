@@ -222,3 +222,51 @@ for (const status of [401, 502]) test(`an attach the daemon refuses with ${statu
     refusing.close();
   }
 });
+
+for (const answer of ["101 Switching Protocols", "401 Unauthorized"]) test(`bytes sent with an attach request wait for the daemon's answer (${answer})`, async () => {
+  const accepted = answer.startsWith("101");
+  let received = "";
+  let beforeAnswer: string | undefined;
+  const slow = net.createServer((sock) => {
+    sock.on("error", () => {});
+    sock.on("data", (chunk) => { received += chunk.toString("latin1"); });
+    // Answer late and record which client bytes have arrived by then.
+    sock.once("data", () => setTimeout(() => {
+      beforeAnswer = received.slice(received.indexOf("\r\n\r\n") + 4);
+      sock.write(`HTTP/1.1 ${answer}\r\n${accepted ? "Upgrade: websocket\r\nConnection: Upgrade\r\n" : "Content-Length: 0\r\n"}\r\n`);
+    }, 100));
+  });
+  const { port: slowPort } = await listenOnLoopback(slow);
+  const edge = createEdgeServer(makeEdgeConfig({
+    clientToken: "client-secret",
+    machines: [{ name: "wsm", url: `http://127.0.0.1:${slowPort}`, token: "machine-secret" }],
+    uiDir: "/tmp",
+    openAccess: false,
+  }));
+  const { port } = await listenOnLoopback(edge);
+  const client = net.connect(port, "127.0.0.1");
+  let reply = "";
+  client.on("error", () => {}).on("data", (chunk) => { reply += chunk.toString("latin1"); });
+  const closed = new Promise<void>((resolve) => client.once("close", () => resolve()));
+  const allArrived = async () => {
+    for (let i = 0; i < 100 && !received.endsWith("first-second"); i++) await new Promise((resolve) => setTimeout(resolve, 20));
+  };
+  try {
+    client.write(
+      "GET /api/sessions/wsm/x/attach HTTP/1.1\r\nHost: edge\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n" +
+      "Origin: http://tauri.localhost\r\nSec-WebSocket-Protocol: ac-token.client-secret\r\n\r\nfirst-",
+    );
+    if (accepted) {
+      client.write("second");
+      await allArrived();
+    } else await closed;
+    assert.equal(beforeAnswer, "", "the daemon must not get client bytes before it answers");
+    assert.ok(reply.startsWith(`HTTP/1.1 ${answer}\r\n`));
+    assert.equal(received.slice(received.indexOf("\r\n\r\n") + 4), accepted ? "first-second" : "");
+  } finally {
+    client.destroy();
+    edge.close();
+    slow.close();
+  }
+});

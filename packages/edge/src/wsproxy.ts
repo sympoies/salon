@@ -166,9 +166,6 @@ export function proxyUpgrade(
         token: machine.token,
       }),
     );
-    if (head && head.length > 0) {
-      upstream.write(head);
-    }
 
     // Buffer the response head so shutdown only sends WebSocket frames after
     // the upstream has actually accepted the upgrade.
@@ -200,6 +197,8 @@ export function proxyUpgrade(
       if (rest.length > 0) {
         clientSocket.write(rest);
       }
+      // Bytes the client sent with its request wait until the daemon accepts.
+      if (head.length > 0) upstream.write(head);
       relay();
     };
     upstream.on("data", onData);
