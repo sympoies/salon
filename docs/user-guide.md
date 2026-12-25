@@ -228,6 +228,8 @@ Some replies stay **Unknown**, for example while the agent works or when Claude 
 You can check again later. If you do not want to wait, use **Send again anyway** and confirm.
 The first attempt may already have arrived, so the agent can then receive the reply twice.
 **Send again anyway** appears only after a check that could not decide. After a reload, check again first.
+A check that fails or times out does not count, so check again.
+If your access changed after you sent the reply, Salon cannot check it. Look at the session and copy the text.
 
 A reply that is sent again joins the end of the queue.
 Older runtimes may lack this check. The main button then disappears after the first press.

@@ -91,8 +91,10 @@ function recoveryReason(recovery: UnknownRecovery, session: Session): string {
       return session.turn_state?.phase === "working" ? "The agent is still working. Salon could not confirm delivery."
         : session.turn_state?.phase === "needs_input" ? "The agent is waiting for an answer. Salon could not confirm delivery."
         : "Salon could not confirm delivery. Look at the session before you send this again.";
+    case "outbox-authorization-changed":
+      return "Your access changed after this reply was sent, so Salon cannot check it. Look at the session, then copy the text if you need it.";
     default:
-      return "The check did not finish. Check again.";
+      return "The check did not finish, so the reply may have arrived. Check again.";
   }
 }
 

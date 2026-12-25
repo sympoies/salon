@@ -66,6 +66,7 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
     if (method === "POST" && url.pathname.endsWith("/settle")) {
       checks.push(url.pathname + url.search);
       await checkGate;
+      if (checkCode === "network-error") throw new TypeError("Failed to fetch");
       if (checkCode === "submitted") {
         snapshot = { ...snapshot, revision: snapshot.revision + 1, items: snapshot.items.map(item => ({ ...item, revision: item.revision + 1,
           state: "submitted", error_code: null, receipt: { ...item.receipt!, outcome: "submitted", code: null } })) };
@@ -78,7 +79,8 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
         })) };
       }
       return Response.json({ ok: false, error: { code: checkCode } },
-        { status: checkCode === "outbox-settle-unsupported" || checkCode === "prompt-receipt-not-found" ? 404 : checkCode === "structured-prompt-outcome-unknown" ? 500 : 409 });
+        { status: checkCode === "outbox-settle-unsupported" || checkCode === "prompt-receipt-not-found" ? 404 : checkCode === "structured-prompt-outcome-unknown" ? 500
+          : checkCode === "outbox-authorization-changed" ? 403 : 409 });
     }
     if (url.pathname.includes("/outbox-blockers")) {
       const blockerId = (id: string) => createHash("sha256").update(id).digest("hex");
@@ -3279,7 +3281,7 @@ test("a reply that is delivered while the confirmation is open is not sent again
     await press(h, button(h, MAIN)); await press(h, button(h, "Send again anyway"));
     h.server({ revision: 5, compose_holds: [], items: [{ ...sharedItem("original", item.text, "submitted", item.created_at), revision: 5 }] });
     await act(async () => h.client.sync(h.target)); await h.settle();
-    assert.equal(dialogButton("Send again"), undefined, "the question is withdrawn");
+    assertNoElement(document, '[role="dialog"]', "the question is withdrawn");
     await act(async () => h.client.sendUnconfirmed(session, h.target, "original"));
     assert.deepEqual(h.patches, []); assert.equal(outgoingText(h), item.text);
   } finally { await h.close(); }
@@ -3304,10 +3306,12 @@ test("an unfinished check and a denied resend keep the text and require another 
   const h = await fixture(new IDBFactory(), false);
   try {
     const item = await unknownReply(h);
-    h.checkCode("machine-unreachable");
-    await press(h, button(h, MAIN));
-    assert.deepEqual(replyButtons(h), [MAIN, "Discard"]);
-    assert.match(h.container.textContent!, /The check did not finish/);
+    for (const code of ["machine-unreachable", "network-error"]) {
+      h.checkCode(code);
+      await press(h, button(h, MAIN));
+      assert.deepEqual(replyButtons(h), [MAIN, "Discard"]);
+      assert.match(h.container.textContent!, /The check did not finish, so the reply may have arrived\. Check again\./);
+    }
     await act(async () => h.client.sendUnconfirmed(session, h.target, "original"));
     assert.deepEqual(h.patches, [], "the client refuses it without an inconclusive check");
     h.checkCode("composer-not-empty");
@@ -3318,6 +3322,21 @@ test("an unfinished check and a denied resend keep the text and require another 
     assert.match(h.container.textContent!, /Access changed/);
     assert.equal(outgoingText(h), item.text);
     assert.deepEqual(replyButtons(h), [MAIN, "Discard"]);
+  } finally { await h.close(); }
+});
+
+test("a check that is refused because access changed explains it and keeps the text to copy", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const item = await unknownReply(h);
+    h.checkCode("outbox-authorization-changed");
+    await press(h, button(h, MAIN));
+    assert.equal(h.container.querySelector(".history-outgoing-reply .history-outgoing-note")?.textContent,
+      "Your access changed after this reply was sent, so Salon cannot check it. Look at the session, then copy the text if you need it.");
+    assert.deepEqual(replyButtons(h), [MAIN, "Discard"], "no unproven resend is offered");
+    assert.deepEqual(h.patches, []); assert.equal(outgoingText(h), item.text);
+    await openReplyMenu(h.container, item.text);
+    assert.ok(replyMenuItem("Copy text"), "the text can still be copied");
   } finally { await h.close(); }
 });
 
