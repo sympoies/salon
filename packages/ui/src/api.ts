@@ -272,6 +272,15 @@ interface Json {
 // reported as read-only refusals. Display only; the edge enforces the refusal.
 let viewerHasReadOnlyGlobalView = false;
 
+// A transport rejection's text can carry the full request URL, so the shareable
+// debug log keeps only its class. The native HTTP plugin rejects an aborted
+// request with a plain error; the signal's reason tells a timeout from a cancel.
+function transportFailureClass(err: unknown, signal?: AbortSignal | null): "aborted" | "timeout" | "network" {
+  const cause: unknown = signal?.aborted ? signal.reason : err;
+  const name = cause instanceof DOMException ? cause.name : "";
+  return name === "TimeoutError" ? "timeout" : name === "AbortError" ? "aborted" : "network";
+}
+
 async function req(path: string, init?: RequestInit, provenance?: "poll" | "fresh"): Promise<Json> {
   const requestId = createDebugRequestId();
   const method = (init?.method ?? "GET").toUpperCase();
@@ -329,7 +338,7 @@ async function req(path: string, init?: RequestInit, provenance?: "poll" | "fres
       ok: false,
       duration_ms: performance.now() - started,
       provenance,
-      error: (err as Error).message,
+      error: transportFailureClass(err, init?.signal),
     });
     throw err;
   }
@@ -1972,7 +1981,7 @@ async function runDebugDiagnosticProbe(name: string, route: string): Promise<Deb
     };
   } catch (err) {
     const duration = performance.now() - started;
-    const error = (err as Error).message;
+    const error = transportFailureClass(err);
     recordDebugEvent({
       source: "client",
       request_id: requestId,
