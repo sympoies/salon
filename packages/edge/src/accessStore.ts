@@ -289,6 +289,8 @@ export class AccessStore {
         machine TEXT NOT NULL, session_id TEXT NOT NULL, principal_id TEXT NOT NULL, incarnation TEXT NOT NULL,
         PRIMARY KEY (relay_machine, service_id, operation_id)
       ) STRICT;
+      CREATE INDEX IF NOT EXISTS service_start_confirmation_session
+        ON service_start_confirmation (machine, session_id);
       CREATE TABLE IF NOT EXISTS attested_create_fence (
         machine TEXT NOT NULL, session_id TEXT NOT NULL,
         operation_id TEXT NOT NULL UNIQUE, origin_machine TEXT NOT NULL, caller_id TEXT NOT NULL,
