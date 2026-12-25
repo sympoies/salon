@@ -1,5 +1,9 @@
 import { strict as assert } from "node:assert";
 import { after, test } from "node:test";
+import { Window } from "happy-dom";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { jsonResponse, restoreFetch, setFetchMock } from "./fetchHelper.ts";
 import { isNativeClipboardTarget, terminalKeyboardClipboardAction } from "../src/terminalClipboard.ts";
 import {
   createTerminalLayoutSync,
@@ -37,7 +41,7 @@ import { createUiSsrHarness, renderComponent } from "./support/ssr.ts";
 const ssr = createUiSsrHarness([{
   name: "terminal-instance-fixture", enforce: "pre",
   resolveId(id) { if (id === "./terminalInstance.ts") return "\0terminal-instance"; },
-  load(id) { if (id === "\0terminal-instance") return "export const BASE_TERMINAL_FONT_SIZE = 14; export function createTerminalInstance() { return () => {}; }"; },
+  load(id) { if (id === "\0terminal-instance") return "export const BASE_TERMINAL_FONT_SIZE = 14; export function createTerminalInstance(_el, deps) { globalThis.__terminalPaneFixture?.(deps); return () => {}; }"; },
 }]);
 after(async () => ssr.close());
 
@@ -1206,6 +1210,62 @@ test("a writable terminal offers Upload only when the provider accepts attachmen
     const html = renderComponent(TerminalPane, { machine: "fixture", id: "writable", agent, showKeyBar: true });
     assert.match(html, /aria-label="Special keys"/, `${agent} has the key bar`);
     assert.equal(html.includes("upload-key"), offered, `${agent} Upload key`);
+  }
+});
+
+test("a writable terminal uploads pasted and dropped files only when the provider accepts attachments", async () => {
+  const { TerminalPane } = await ssr.loadModule<typeof import("../src/TerminalPane.tsx")>("/src/TerminalPane.tsx");
+  const window = new Window({ url: "http://localhost" });
+  const globals = globalThis as Record<string, unknown>;
+  const keys = ["window", "document", "Element", "HTMLElement", "IS_REACT_ACT_ENVIRONMENT"];
+  const previous = Object.fromEntries(keys.map((key) => [key, globals[key]]));
+  Object.assign(globalThis, { window, document: window.document, Element: window.Element, HTMLElement: window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true });
+  const uploads: string[] = [];
+  const pasted: string[] = [];
+  const sent: unknown[] = [];
+  let unmount = async () => {};
+  setFetchMock(async (url) => {
+    uploads.push(url);
+    return jsonResponse({ ok: true, data: { attachment: { path: "/attachments/note.txt", bytes: 9 } } });
+  });
+  globals.__terminalPaneFixture = (deps: { termRef: { current: unknown }; transportRef: { current: unknown } }) => {
+    deps.termRef.current = { paste: (text: string) => pasted.push(text), blur() {} };
+    deps.transportRef.current = { sendInput: async (body: unknown) => { sent.push(body); } };
+  };
+  try {
+    for (const [agent, accepted] of [["agy", false], ["codex", true], ["claude", true]] as const) {
+      const container = window.document.createElement("div");
+      window.document.body.append(container);
+      const root = createRoot(container as unknown as Element);
+      unmount = () => act(async () => root.unmount());
+      await act(async () => root.render(createElement(TerminalPane, { machine: "fixture", id: "writable", agent })));
+      const fire = async (type: string, field: string, files: readonly File[], text = "") => {
+        const event = new window.Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(event, field, { value: { files, items: [], types: files.length ? ["Files"] : ["text/plain"], getData: () => text } });
+        await act(async () => { container.querySelector(".term-host")!.dispatchEvent(event); });
+        return event.defaultPrevented;
+      };
+      for (const [type, field] of [["paste", "clipboardData"], ["drop", "dataTransfer"]] as const) {
+        uploads.length = 0;
+        sent.length = 0;
+        const prevented = await fire(type, field, [new File(["synthetic"], "note.txt", { type: "text/plain" })]);
+        const status = container.querySelector(".upload-status")?.textContent;
+        assert.deepEqual(uploads, accepted ? ["/api/sessions/fixture/writable/attachments?filename=note.txt"] : [], `${agent} ${type} upload requests`);
+        assert.deepEqual(sent, accepted ? [{ text: "'/attachments/note.txt' " }] : [], `${agent} ${type} terminal input`);
+        assert.equal(status, accepted ? "Uploaded file" : "Files are not supported for Antigravity.", `${agent} ${type} message`);
+        assert.equal(prevented, true, `${agent} ${type} is not left to the browser`);
+      }
+      pasted.length = 0;
+      await fire("paste", "clipboardData", [], "synthetic text");
+      assert.deepEqual(pasted, ["synthetic text"], `${agent} text paste`);
+      await unmount();
+    }
+  } finally {
+    await unmount();
+    restoreFetch();
+    delete globals.__terminalPaneFixture;
+    Object.assign(globalThis, previous);
+    await window.happyDOM.abort();
   }
 });
 

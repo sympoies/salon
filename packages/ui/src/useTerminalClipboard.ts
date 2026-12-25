@@ -48,7 +48,7 @@ interface TerminalClipboardController {
 }
 
 export function useTerminalClipboard({
-  allowFiles = true,
+  fileRefusal,
   machine,
   id,
   terminalInstanceKey,
@@ -62,7 +62,8 @@ export function useTerminalClipboard({
   statusController,
   sendTerminalText,
 }: {
-  readonly allowFiles?: boolean;
+  /** Shown instead of uploading when this terminal does not accept files. */
+  readonly fileRefusal?: string;
   readonly machine: string;
   readonly id: string;
   readonly terminalInstanceKey: string;
@@ -112,7 +113,7 @@ export function useTerminalClipboard({
   };
 
   const handleFiles = async (files: readonly File[]) => {
-    if (!allowFiles) { statusController.failStandalone("File upload is unavailable in Shell."); return; }
+    if (fileRefusal) { statusController.failStandalone(fileRefusal); return; }
     if (files.length === 0) {
       return;
     }
