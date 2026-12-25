@@ -34,6 +34,7 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
   const patches: unknown[] = [];
   const checks: string[] = [];
   let checkCode = "structured-prompt-outcome-unknown";
+  let checkGate: Promise<void> | undefined;
   const blockerReleases: unknown[] = [];
   let foreignBlockers: { id: string; kind: "hold" | "unconfirmed"; since: number; revision: number; own: boolean; can_release: boolean }[] = [];
   const requests: string[] = [];
@@ -64,6 +65,12 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
     const body = init?.body ? JSON.parse(String(init.body)) : {};
     if (method === "POST" && url.pathname.endsWith("/settle")) {
       checks.push(url.pathname + url.search);
+      await checkGate;
+      if (checkCode === "submitted") {
+        snapshot = { ...snapshot, revision: snapshot.revision + 1, items: snapshot.items.map(item => ({ ...item, revision: item.revision + 1,
+          state: "submitted", error_code: null, receipt: { ...item.receipt!, outcome: "submitted", code: null } })) };
+        return Response.json({ ok: true, data: { submitted: true, session_incarnation: session.session_incarnation, receipt: snapshot.items[0]!.receipt } });
+      }
       if (checkCode === "prompt-not-delivered") {
         snapshot = { ...snapshot, revision: snapshot.revision + 1, items: snapshot.items.map(item => ({
           ...item, revision: item.revision + 1, state: "refused", error_code: checkCode,
@@ -161,15 +168,17 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
         const item = snapshot.items.find(item => item.id === intent)!;
         if (mode === "denied-patch") return Response.json({ ok: false, error: { code: "outbox-authorization-changed" } }, { status: 403 });
         if (body.base_revision !== item.revision) return Response.json({ ok: false, error: { code: "outbox-revision-conflict" } }, { status: 409 });
+        if (body.operation === "resend_unconfirmed" && (item.state !== "unknown" || body.confirm_duplicate !== true || body.resend_of !== item.request_id))
+          return Response.json({ ok: false, error: { code: "outbox-not-unknown" } }, { status: 409 });
         if (body.operation === "retire_submitted" && item.state !== "submitted") return Response.json({ ok: false, error: { code: "outbox-not-submitted" } }, { status: 409 });
         const changed: SharedOutboxItem = { ...item, revision: item.revision + 1,
           ...(body.operation === "discard_refused" || body.operation === "cancel" || body.operation === "retire_submitted" ? { state: "cancelled" as const } : {}),
-          ...(body.operation === "retry_refused" ? { ...(body.resend_of && { resend_of: body.resend_of, id: crypto.randomUUID() }), state: "queued" as const, receipt: null, request_id: null } : {}),
+          ...(body.operation === "retry_refused" || body.operation === "resend_unconfirmed" ? { ...(body.resend_of && { resend_of: body.resend_of, id: crypto.randomUUID() }), state: "queued" as const, receipt: null, request_id: null } : {}),
           ...(body.operation === "begin_edit" ? { edit_hold: body.hold_id } : {}),
           ...(body.operation === "release_edit" || body.operation === "save_edit" ? { edit_hold: null } : {}),
           ...(body.operation === "save_edit" ? { text: body.text } : {}) };
         snapshot = { ...snapshot, revision: snapshot.revision + 1, items: snapshot.items.map(item => item.id === intent ? changed : item) };
-        if (body.operation === "retry_refused" || body.operation === "discard_refused" || body.operation === "retire_submitted") {
+        if (body.operation === "retry_refused" || body.operation === "resend_unconfirmed" || body.operation === "discard_refused" || body.operation === "retire_submitted") {
           if (mode === "lost-patch") throw new TypeError("Synthetic lost mutation acknowledgement");
           return Response.json({ ok: true, data: { item: changed } });
         }
@@ -206,7 +215,8 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
   const module = await ssr.loadModule<typeof import("../src/sharedOutboxClient.ts")>("/src/sharedOutboxClient.ts");
   const client = module.sharedOutboxClient(), target = module.sharedOutboxTarget(session);
   client.observe([activeSession]);
-  return { checks, checkCode(code: string) { checkCode = code; }, historyPages, historyReads, admissions, scopedAdmissions, scopedMode(value: typeof scopedMode) { scopedMode = value; }, patches, blockerReleases, requests, blockers(value: typeof foreignBlockers) { foreignBlockers = value; }, principalHeaders, remotePrincipal(value: string) { remotePrincipal = value; }, ssr, container, editor, snapshot: () => snapshot, settle, client, target, module,
+  return { checks, checkCode(code: string) { checkCode = code; },
+    holdCheck() { const { promise, resolve } = Promise.withResolvers<void>(); checkGate = promise; return () => { checkGate = undefined; resolve(); }; }, historyPages, historyReads, admissions, scopedAdmissions, scopedMode(value: typeof scopedMode) { scopedMode = value; }, patches, blockerReleases, requests, blockers(value: typeof foreignBlockers) { foreignBlockers = value; }, principalHeaders, remotePrincipal(value: string) { remotePrincipal = value; }, ssr, container, editor, snapshot: () => snapshot, settle, client, target, module,
     failRead() { nextRead = async () => { throw new TypeError("Synthetic read failure"); }; },
     /** Only the next read returns this; later reads see the server again. */
     readOnce(value: SharedOutboxSnapshot) { nextRead = async () => Response.json({ ok: true, data: value }); },
@@ -828,7 +838,7 @@ for (const hasReceipt of [true, false]) test(`an unknown server delivery ${hasRe
     assert.ok(h.container.textContent?.includes("uncertain server delivery"));
     assert.equal(h.container.querySelector('[role="status"]')?.textContent, "Unknown");
     assertNoElement(h.container, '[role="menuitem"]');
-    assert.ok(button(h, "Check"));
+    assert.ok(button(h, MAIN));
     assert.ok(![...h.container.querySelectorAll("button")].some(button => button.textContent === "Resend"));
     await act(async () => { await h.client.sync(h.target); await h.client.sync(h.target); });
     assert.deepEqual(h.requests.filter(method => method !== "GET"), []);
@@ -1760,6 +1770,10 @@ const idleSession = { ...session, turn_state: { ...session.turn_state!, phase: "
   phase_changed_at: new Date().toISOString() } as typeof session.turn_state };
 const button = (h: { container: HTMLElement }, label: string) =>
   [...h.container.querySelectorAll("button")].find(node => node.textContent === label);
+const MAIN = "Check and resend";
+const replyButtons = (h: { container: HTMLElement }) => [...h.container.querySelectorAll(".history-outgoing-reply button")].map(node => node.textContent);
+/** The confirmation is a portal, outside the conversation container. */
+const dialogButton = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(node => node.textContent === label);
 
 test("unknown delivery separates checking, discarding and queue release", async () => {
   const h = await fixture(new IDBFactory(), false);
@@ -1770,7 +1784,7 @@ test("unknown delivery separates checking, discarding and queue release", async 
     const notes = [...h.container.querySelectorAll(".history-outgoing-note")].map(node => node.textContent ?? "");
     assert.equal(notes.length, 1, "one sentence explains the state and the action");
     assert.match(notes[0]!, /may already have arrived/i);
-    assert.deepEqual([...h.container.querySelectorAll("button")].map(node => node.textContent), ["Continue queue", "Check", "Discard"]);
+    assert.deepEqual([...h.container.querySelectorAll("button")].map(node => node.textContent), ["Continue queue", "Check and resend", "Discard"]);
     assert.deepEqual(h.requests.filter(method => method !== "GET"), []);
   } finally { await h.close(); }
 });
@@ -1854,21 +1868,21 @@ test("a lost resend response recovers the linked echo from the snapshot without 
   } finally { await h.close(); }
 });
 
-test("an older daemon hides Check and keeps the text and recovery guidance", async () => {
+test("an older daemon hides the check, keeps the text and leaves only the confirmed resend", async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
     const item = sharedItem("first", "Still saved", "unknown", Date.now());
     await h.ownServer({ revision: 3, compose_holds: [], items: [item] });
     await h.client.sync(h.target); await h.showReplies();
     h.checkCode("outbox-settle-unsupported");
-    await act(async () => button(h, "Check")!.click()); await h.settle();
+    await act(async () => button(h, MAIN)!.click()); await h.settle();
     assert.match(h.container.textContent!, /Still saved.*Unknown.*Review the conversation/);
-    assert.ok(!button(h, "Check") && !button(h, "Resend"));
+    assert.deepEqual(replyButtons(h), ["Send again anyway", "Discard"]);
     assert.deepEqual(h.requests.filter(method => method !== "GET"), ["POST"]);
   } finally { await h.close(); }
 });
 
-for (const provider of ["claude", "codex", "agy"] as const) test(`${provider} keeps a colliding reply through Check and a linked resend until transcript handoff`, async () => {
+for (const provider of ["claude", "codex", "agy"] as const) test(`${provider} keeps a colliding reply through a check and its automatic linked resend until transcript handoff`, async () => {
   const shown = { ...session, agent: provider, provider_resume: { provider, session_id: "fixture-thread" } };
   const h = await fixture(new IDBFactory(), false, shown);
   try {
@@ -1883,16 +1897,18 @@ for (const provider of ["claude", "codex", "agy"] as const) test(`${provider} ke
     assert.equal(h.container.querySelector(".history-outgoing-text")?.textContent, text);
     assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Unknown");
     assert.ok(!button(h, "Resend"));
-    await act(async () => button(h, "Check")!.click()); await h.settle();
-    assert.match(h.container.textContent!, /Salon could not confirm delivery\. Look at the session before you send this again\. You can use Check again\./);
-    assert.doesNotMatch(h.container.textContent!, /30 seconds/, "an unknown outcome can stay unknown however long the session is idle");
-    assert.ok(button(h, "Check") && !button(h, "Resend"));
+    await act(async () => button(h, MAIN)!.click()); await h.settle();
+    assert.match(h.container.textContent!, /The agent is still working\. Salon could not confirm delivery\./);
+    assert.deepEqual(h.patches, [], "an unproven reply is not sent again");
+    assert.deepEqual(replyButtons(h), [MAIN, "Send again anyway", "Discard"]);
     h.checkCode("prompt-not-delivered");
-    await act(async () => button(h, "Check")!.click()); await h.settle();
+    const seen = new Set<string>();
+    const stop = h.client.subscribe(() => { for (const label of replyButtons(h)) seen.add(label ?? ""); });
+    await act(async () => button(h, MAIN)!.click()); await h.settle(); stop();
+    assert.ok(!seen.has("Resend"), "the proven refusal is not offered as a second step");
     assert.deepEqual(h.checks, Array(2).fill(`/api/sessions/fixture/shared-reply/prompt/v2/${id}/settle?expected_session_incarnation=inc-1`));
-    assert.match(h.container.textContent!, /Not delivered: The session did not receive/);
-    assert.equal(h.container.querySelector(".history-outgoing-text")?.textContent, text);
-    await act(async () => button(h, "Resend")!.click()); await h.settle();
+    assert.deepEqual(h.patches, [{ operation: "retry_refused", resend_of: id, base_revision: 4, expected_session_incarnation: "inc-1" }]);
+    assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Sending…");
     const next = h.snapshot().items[0]!;
     assert.notEqual(next.id, id);
     assert.equal(next.resend_of, id);
@@ -2560,7 +2576,7 @@ for (const turnState of [undefined, null] as const) test(`#807 an attachment wit
     await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, `'${path}'`, "unknown", Date.now() - 5000)] });
     await h.client.sync(h.target); await h.showReplies({ ...session, turn_state: turnState }, []);
     assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Unknown");
-    assert.ok(button(h, "Check")); assert.ok(!button(h, "Resend"));
+    assert.ok(button(h, MAIN)); assert.ok(!button(h, "Resend"));
   } finally { await h.close(); }
 });
 
@@ -2899,7 +2915,7 @@ test("Continue queue keeps the unconfirmed reply and its Check action", async ()
     assert.equal(h.container.querySelectorAll(".queue-blocker").length, 1, "one banner for one attempt");
     assert.ok(button(h, "Continue queue") && !button(h, "Retire attempt"));
     await act(async () => { button(h, "Continue queue")!.click(); await h.settle(); });
-    assert.ok(button(h, "Check"));
+    assert.ok(button(h, MAIN));
     assert.match(h.container.textContent ?? "", /Earlier reply/);
     assert.deepEqual(h.requests.filter(method => method !== "GET"), ["POST"]);
     assert.equal(h.admissions.length, 0);
@@ -3166,9 +3182,9 @@ test("a missing receipt on Check keeps the action and saved text with accurate g
     await h.ownServer({ revision: 3, compose_holds: [], items: [item] });
     await h.client.sync(h.target); await h.showReplies();
     h.checkCode("prompt-receipt-not-found");
-    await act(async () => button(h, "Check")!.click()); await h.settle();
+    await act(async () => button(h, MAIN)!.click()); await h.settle();
     assert.match(h.container.textContent!, /Still saved.*Unknown.*No receipt/);
-    assert.ok(button(h, "Check") && !button(h, "Resend"));
+    assert.deepEqual(replyButtons(h), [MAIN, "Send again anyway", "Discard"]);
   } finally { await h.close(); }
 });
 
@@ -3187,5 +3203,152 @@ for (const code of ["keyed-prompt-unsupported", "request-id-conflict"]) test(`ke
       await act(async () => button(h, "Resend")!.click()); await h.settle();
       assert.equal(h.snapshot().items[0]?.resend_of, item.request_id);
     }
+  } finally { await h.close(); }
+});
+
+/** One unknown reply this device sent, shown in the conversation. */
+async function unknownReply(h: Awaited<ReturnType<typeof fixture>>, shown = session, text = "Keep this reply") {
+  const item = sharedItem("original", text, "unknown", Date.now() - 5000);
+  await h.ownServer({ revision: 3, compose_holds: [], items: [item] });
+  await h.client.sync(h.target); await h.showReplies(shown, []);
+  return item;
+}
+const press = async (h: Awaited<ReturnType<typeof fixture>>, target: HTMLButtonElement | undefined) => {
+  assert.ok(target); await act(async () => target.click()); await h.settle();
+};
+const outgoingText = (h: Awaited<ReturnType<typeof fixture>>) => h.container.querySelector(".history-outgoing-text")?.textContent;
+
+test("one press on a delivered unknown reply settles it and sends nothing", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    await unknownReply(h); h.checkCode("submitted");
+    await press(h, button(h, MAIN));
+    assert.equal(h.checks.length, 1); assert.deepEqual(h.patches, []);
+    assert.equal(h.snapshot().items[0]?.state, "submitted");
+    assertNoElement(h.container, ".history-outgoing-status, .history-outgoing-note, button");
+  } finally { await h.close(); }
+});
+
+for (const panes of [1, 2]) test(`two presses in ${panes === 1 ? "one pane" : "two panes"} settle and resend a refused reply once`, async () => {
+  const h = await fixture(new IDBFactory(), false);
+  const second = document.createElement("div"); document.body.append(second);
+  const root = createRoot(second);
+  try {
+    await unknownReply(h); h.checkCode("prompt-not-delivered");
+    const { SharedOutgoingReplies } = await h.ssr.loadModule<typeof import("../src/SharedOutgoingReplies.tsx")>("/src/SharedOutgoingReplies.tsx");
+    await act(async () => root.render(createElement(SharedOutgoingReplies, { session, messages: [] }))); await h.settle();
+    const release = h.holdCheck();
+    const presses = [button(h, MAIN)!, panes === 1 ? button(h, MAIN)! : button({ container: second }, MAIN)!];
+    await act(async () => { for (const target of presses) target.click(); }); await h.settle();
+    for (const container of [h.container, second]) {
+      assert.equal(button({ container }, "Checking…")?.disabled, true, "every pane shows the running check");
+      assert.match(container.textContent!, /Keep this reply/);
+    }
+    release(); await h.settle();
+    assert.equal(h.checks.length, 1); assert.equal(h.patches.length, 1);
+    assert.equal(outgoingText(h), "Keep this reply");
+  } finally { await act(async () => root.unmount()); await h.close(); }
+});
+
+for (const [phase, reason] of [["working", /The agent is still working\./], ["needs_input", /The agent is waiting for an answer\./],
+  ["idle", /Look at the session before you send this again\./]] as const) test(`an inconclusive check while ${phase} explains why and offers one confirmed resend`, async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const shown = { ...session, turn_state: { ...session.turn_state!, phase } as typeof session.turn_state };
+    const item = await unknownReply(h, shown);
+    assert.deepEqual(replyButtons(h), [MAIN, "Discard"], "the unproven resend needs a check first");
+    await press(h, button(h, MAIN));
+    assert.match(h.container.querySelector(".history-outgoing-reply .history-outgoing-note")!.textContent!, reason);
+    await press(h, button(h, "Send again anyway"));
+    assert.match(document.querySelector('[role="dialog"]')!.textContent!, /may already have arrived.*receive it twice/);
+    await press(h, dialogButton("Cancel"));
+    assert.deepEqual(h.patches, [], "cancelling sends nothing"); assert.equal(outgoingText(h), item.text);
+    await press(h, button(h, "Send again anyway"));
+    const confirm = dialogButton("Send again")!;
+    await act(async () => { confirm.click(); confirm.click(); }); await h.settle();
+    assert.deepEqual(h.patches, [{ operation: "resend_unconfirmed", resend_of: "original", confirm_duplicate: true, base_revision: 3, expected_session_incarnation: "inc-1" }]);
+    assert.equal(outgoingText(h), item.text);
+    assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Sending…");
+  } finally { await h.close(); }
+});
+
+test("a reply that is delivered while the confirmation is open is not sent again", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const item = await unknownReply(h);
+    await press(h, button(h, MAIN)); await press(h, button(h, "Send again anyway"));
+    h.server({ revision: 5, compose_holds: [], items: [{ ...sharedItem("original", item.text, "submitted", item.created_at), revision: 5 }] });
+    await act(async () => h.client.sync(h.target)); await h.settle();
+    assert.equal(dialogButton("Send again"), undefined, "the question is withdrawn");
+    await act(async () => h.client.sendUnconfirmed(session, h.target, "original"));
+    assert.deepEqual(h.patches, []); assert.equal(outgoingText(h), item.text);
+  } finally { await h.close(); }
+});
+
+test("a lost confirmed resend response shows the successor and its text without a second send", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const item = await unknownReply(h);
+    await press(h, button(h, MAIN)); await press(h, button(h, "Send again anyway"));
+    h.mode("lost-patch");
+    await press(h, dialogButton("Send again"));
+    h.mode("normal"); await act(async () => h.client.sync(h.target)); await h.settle();
+    assert.equal(h.patches.length, 1);
+    assert.equal(h.snapshot().items[0]?.resend_of, item.request_id);
+    assert.equal(outgoingText(h), item.text);
+    assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Sending…");
+  } finally { await h.close(); }
+});
+
+test("an unfinished check and a denied resend keep the text and require another check", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const item = await unknownReply(h);
+    h.checkCode("machine-unreachable");
+    await press(h, button(h, MAIN));
+    assert.deepEqual(replyButtons(h), [MAIN, "Discard"]);
+    assert.match(h.container.textContent!, /The check did not finish/);
+    await act(async () => h.client.sendUnconfirmed(session, h.target, "original"));
+    assert.deepEqual(h.patches, [], "the client refuses it without an inconclusive check");
+    h.checkCode("composer-not-empty");
+    await press(h, button(h, MAIN));
+    assert.match(h.container.textContent!, /Another draft is open/);
+    h.mode("denied-patch");
+    await press(h, button(h, "Send again anyway")); await press(h, dialogButton("Send again"));
+    assert.match(h.container.textContent!, /Access changed/);
+    assert.equal(outgoingText(h), item.text);
+    assert.deepEqual(replyButtons(h), [MAIN, "Discard"]);
+  } finally { await h.close(); }
+});
+
+test("a reload keeps the unknown text and needs a new check before the confirmed resend", async () => {
+  const factory = new IDBFactory();
+  let h = await fixture(factory, false);
+  let item: SharedOutboxItem;
+  try { item = await unknownReply(h); await press(h, button(h, MAIN)); assert.ok(button(h, "Send again anyway")); } finally { await h.close(); }
+  h = await fixture(factory, false);
+  try {
+    h.server({ revision: 3, compose_holds: [], items: [item] });
+    await h.client.ready; await h.showReplies(session, []);
+    assert.equal(outgoingText(h), item.text);
+    assert.deepEqual(replyButtons(h), [MAIN, "Discard"]);
+  } finally { await h.close(); }
+});
+
+for (const kind of ["shell", "dismissed", "proven"] as const) test(`a ${kind} unknown reply is checked but never resent`, async () => {
+  const shown = kind === "shell" ? shellAgy : session;
+  const h = await fixture(new IDBFactory(), false, shown);
+  try {
+    const item = await unknownReply(h, shown, kind === "shell" ? "! echo hello" : "Keep this reply");
+    if (kind === "dismissed") await act(async () => { await h.client.dismiss(h.target, item.id); });
+    if (kind === "proven") await h.showReplies(shown, [{ id: "turn", role: "user", text: item.text, timestamp: new Date().toISOString(),
+      prompt_request: { request_id: item.request_id!, session_id: session.id, session_incarnation: "inc-1" } }]);
+    await h.settle();
+    await press(h, button(h, "Check"));
+    assert.deepEqual(replyButtons(h), ["Check", "Discard"], "no unproven resend is offered");
+    h.checkCode("prompt-not-delivered");
+    await press(h, button(h, "Check"));
+    assert.equal(h.checks.length, 2); assert.deepEqual(h.patches, []);
+    if (kind === "shell") assert.ok(button(h, "Resend"), "a proven refusal keeps the explicit Resend");
   } finally { await h.close(); }
 });

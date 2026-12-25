@@ -2,7 +2,7 @@ import { AGY_SHELL_CAPABILITY, isOutboxProvider } from "@agent-console/shared/ap
 import { extractUploadedFiles, imageUploadPaths, uploadedFilePaths, type OutgoingAttachment } from "./attachmentPaths.ts";
 import { useEffect, useSyncExternalStore } from "react";
 import { isShellReply, normalizeShellReply, resendPredecessor, SHARED_OUTBOX_MAX_TEXT_BYTES, validOutboxText, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot, type SharedQueueBlocker, type SharedQueueRetirement, type SharedQueueStatus } from "@agent-console/shared/shared-outbox";
-import { settleSharedReply, readQueueStatus, releaseQueueBlocker, retireQueueAttempt, retireSubmittedSharedOutbox, transferSharedOutbox, actOnRefusedSharedOutbox, admitSharedOutbox, readSharedOutbox, SharedOutboxRequestError, type SharedOutboxTarget } from "./api.ts";
+import { settleSharedReply, readQueueStatus, releaseQueueBlocker, retireQueueAttempt, retireSubmittedSharedOutbox, transferSharedOutbox, actOnRefusedSharedOutbox, resendUnconfirmedSharedOutbox, admitSharedOutbox, readSharedOutbox, SharedOutboxRequestError, type SharedOutboxTarget } from "./api.ts";
 import { apiBase, nativeConnectionConfigGeneration, nativePrincipalIsActive } from "./runtime.ts";
 import { getPrincipalStorageNamespace } from "./storage.ts";
 import { provenByReceiptOnly, TRANSCRIPT_CLOCK_SKEW_MS, transcriptProof } from "./conversationOutbox.ts";
@@ -37,6 +37,19 @@ export interface SharedClientTarget {
   /** Replies cached as waiting that a server with older state no longer has. Local only: never uploaded. */
   readonly missing?: readonly SharedOutboxItem[];
 }
+/** What this page knows from the last check of an unknown reply. Never stored, so a reload needs a new check. */
+export interface UnknownRecovery {
+  readonly running: boolean;
+  /** The settle result code, or empty while running. */
+  readonly code: string;
+  /** The check ended without a result, so the user may accept a duplicate. */
+  readonly sendAnyway: boolean;
+  /** Why a confirmed resend was not accepted. */
+  readonly error?: string;
+}
+/** The daemon answered these checks without settling the reply. */
+const INCONCLUSIVE_CHECKS: ReadonlySet<string> = new Set(["structured-prompt-outcome-unknown", "composer-not-empty",
+  "prompt-receipt-not-found", "outbox-settle-unsupported"]);
 /** How long after a reply's first attempt a user turn may still be that reply (#181). */
 const REPLY_PROOF_WINDOW_MS = 10 * 60_000;
 const MAX_ATTACHMENT_NAMES = 64;
@@ -99,7 +112,8 @@ function adopt(row: SharedClientTarget, snapshot: SharedOutboxSnapshot, newer: b
   // Recover ownership even if the response to Resend was lost.
   for (const successor of snapshot.items) {
     if (!successor.resend_of || row.localIntentIds?.includes(successor.id)) continue;
-    const previous = row.snapshot.items.find(item => resendPredecessor(item) === successor.resend_of);
+    const previous = row.snapshot.items.find(item => resendPredecessor(item) === successor.resend_of
+      || (item.state === "unknown" && item.request_id === successor.resend_of));
     if (previous && row.localIntentIds?.includes(previous.id)) row = associateIntent(row, previous.id, successor.id);
   }
   const missing = row.missing?.filter(item => !snapshot.items.some(other => other.id === item.id));
@@ -166,6 +180,7 @@ export class SharedOutboxClient {
   private errors = new Map<string, string>();
   private queueStatuses = new Map<string, SharedQueueStatus>();
   private blockerErrors = new Set<string>();
+  private recoveries = new Map<string, UnknownRecovery>();
   private listeners = new Set<() => void>();
   private version = 0;
   private working = new Map<string, Promise<void>>();
@@ -559,6 +574,59 @@ export class SharedOutboxClient {
     await this.working.get(this.key(target))?.catch(() => {});
     await this.sync(target);
     return code;
+  }
+  private recoveryKey(target: SharedOutboxTarget, requestId: string) { return JSON.stringify([this.key(target), requestId]); }
+  recovery(target: SharedOutboxTarget, requestId: string): UnknownRecovery | undefined { return this.recoveries.get(this.recoveryKey(target, requestId)); }
+  /** A shell command may have run, and a hidden or proven reply no longer shows its text, so none of them is resent. */
+  mayResendUnknown(session: ReplySession, row: SharedClientTarget, item: SharedOutboxItem): boolean {
+    return row.target.incarnation === session.session_incarnation && !provenByReceiptOnly(session, item.text)
+      && !this.isDismissed(row, item) && !Object.hasOwn(row.submittedProofs ?? {}, item.id);
+  }
+  /** One recovery of a reply runs at a time, whichever pane started it. */
+  private async recover(target: SharedOutboxTarget, requestId: string,
+    run: (previous: UnknownRecovery | undefined) => Promise<Omit<UnknownRecovery, "running"> | undefined>): Promise<void> {
+    const key = this.recoveryKey(target, requestId), previous = this.recoveries.get(key);
+    if (previous?.running) return;
+    this.recoveries.set(key, { running: true, code: "", sendAnyway: false }); this.changed();
+    let result: Omit<UnknownRecovery, "running"> | undefined;
+    try { result = await run(previous); } catch { result = { code: "outbox-request-failed", sendAnyway: false }; }
+    if (result) this.recoveries.set(key, { ...result, running: false }); else this.recoveries.delete(key);
+    this.changed();
+  }
+  private attempted(target: SharedOutboxTarget, requestId: string) {
+    const row = this.state(target);
+    return { row, item: row.snapshot.items.find(item => item.request_id === requestId) };
+  }
+  /** Settle an unknown reply first, then resend it once only if the refreshed outbox proves it was refused. */
+  recoverUnknown(session: Session, target: SharedOutboxTarget, requestId: string): Promise<void> {
+    return this.recover(target, requestId, async () => {
+      const code = await this.checkDelivery(target, requestId);
+      const { row, item } = this.attempted(target, requestId);
+      if (!item) return undefined;
+      const mayResend = this.mayResendUnknown(session, row, item);
+      if (item.state === "unknown") return { code, sendAnyway: mayResend && INCONCLUSIVE_CHECKS.has(code) };
+      if (mayResend && resendPredecessor(item) === requestId) await this.actOnRefused(session, target, item, "retry_refused");
+      return undefined;
+    });
+  }
+  /** The user accepted a possible duplicate. The reply may have settled meanwhile, so its state decides again. */
+  sendUnconfirmed(session: Session, target: SharedOutboxTarget, requestId: string): Promise<void> {
+    return this.recover(target, requestId, async previous => {
+      const { row, item } = this.attempted(target, requestId);
+      if (!item || !this.mayResendUnknown(session, row, item)) return previous;
+      if (resendPredecessor(item) === requestId) { await this.actOnRefused(session, target, item, "retry_refused"); return undefined; }
+      if (item.state !== "unknown" || !previous?.sendAnyway) return previous;
+      let error: string | undefined;
+      try {
+        this.requireActive();
+        const next = await resendUnconfirmedSharedOutbox(target, item); this.requireActive();
+        await this.update(target, current => associateIntent(current, item.id, next.id));
+      } catch (failure) { error = errorText(failure); }
+      await this.working.get(this.key(target))?.catch(() => {});
+      await this.sync(target);
+      // A lost response can hide a resend that succeeded. Only a reply that is still unknown needs another check.
+      return error !== undefined && this.attempted(target, requestId).item?.state === "unknown" ? { code: "", sendAnyway: false, error } : undefined;
+    });
   }
   async retireAttempt(session: Session, target: SharedOutboxTarget, attempt: SharedQueueRetirement): Promise<void> {
     const key = this.key(target);

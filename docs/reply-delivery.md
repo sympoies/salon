@@ -151,17 +151,28 @@ The outbox keeps the text and maps the keyed receipt to a delivery state.
 A submitted receipt includes any available `delivery_proof`. A queued Claude submission counts as delivered.
 Incoming mail, elapsed time and a similar transcript entry cannot turn an unknown attempt into a refusal.
 
-**Check** calls `POST /api/sessions/:machine/:id/prompt/v2/:requestId/settle` with
+The main button on an unknown reply is **Check and resend**. The browser chains two requests:
+
+1. It settles the receipt, then reads the outbox again.
+2. If the reply is now `refused`, it sends one `retry_refused`.
+   The refreshed item decides, not the settle response.
+
+The shared client runs one recovery of a reply at a time across all panes.
+A reply that stays unknown gets one line on the reason. **Send again anyway** then asks for confirmation
+and uses `resend_unconfirmed`. That offer is held in memory, so a reload needs a new check.
+The button is only **Check** for an Antigravity `!` reply, a hidden reply and a reply the transcript already proves.
+
+The check calls `POST /api/sessions/:machine/:id/prompt/v2/:requestId/settle` with
 `expected_session_incarnation` in the query. The edge checks the principal and write access.
 The daemon checks the original launch and claim and never pastes the text again.
 It presses Enter at most once, and only when the visible draft reads exactly as the prompt.
 Another draft leaves the receipt unknown. Proof of non-delivery requires at least 30 seconds of continuous idle.
 
 An unknown result can stay unknown. Examples are a draft that Claude drew over several rows and
-a slash command that ran without a turn. The conversation asks the user to look at the session before
-sending the text again. If a check times out, the daemon still finishes it and a later check reads the result.
+a slash command that ran without a turn. If a check times out, the daemon still finishes it and
+a later check reads the result.
 
-A 404 with `prompt-receipt-not-found` keeps **Check** available. Other 404 responses hide **Check**.
+A 404 with `prompt-receipt-not-found` keeps the check available. Other 404 responses hide it.
 Both keep the text and the unknown state. A user can check a migrated claim even after automatic lookup stops.
 
 **Resend** uses the revision-checked `retry_refused` outbox action.
@@ -190,7 +201,6 @@ A proven resend keeps the original's refused receipt, such as `prompt-not-delive
 in `outbox_confirmed_resends`, while a user-confirmed resend always has one.
 The successor joins the end of the queue. An unconfirmed Antigravity `!` reply is refused with
 `outbox-shell-resend-unavailable`, because its command may have run.
-The conversation does not offer this action yet.
 
 An unknown attempt pauses later items for up to 2 minutes. **Continue queue** releases the pause.
 Only **Discard** removes the saved unknown reply. Neither action establishes delivery.
@@ -221,7 +231,8 @@ Shown by [SharedOutgoingReplies](../packages/ui/src/SharedOutgoingReplies.tsx):
 | Waiting for Claude to finish compacting | The edge retries while Claude compacts. |
 | No badge | The session accepted the reply. Its transcript turn replaces the bubble. |
 | Not delivered | A reason and recovery actions follow. |
-| Unknown | Check the original attempt. Resend is unavailable. |
+| Unknown | **Check and resend** settles the original attempt and resends a proven refusal. |
+| Send again anyway | Resends without proof after a check that could not decide and a confirmation. |
 | Release hold | Releases an edit hold that pauses the queue. |
 | Continue queue | Releases the pause behind an unconfirmed attempt. |
 

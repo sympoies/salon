@@ -67,7 +67,7 @@ test("unconfirmed reply blockers expose only authorized queue release in both th
       await waitFor(() => viewport()?.querySelector('[data-history-message-id="message-23"]'));
       window.showOutcome = async outcome => {
         setItems(outcome === "blocked" ? [{ id: "expired", text: "Follow-up reply", state: "refused", error_code: "outbox-reply-blocked" }]
-          : outcome === "checking" ? [{ id: "unsure", request_id: "sample-request", text: "Please summarize the open tasks", state: "unknown" }] : [], outcome);
+          : outcome === "checking" || outcome === "inconclusive" ? [{ id: "unsure", request_id: "sample-request", text: "Please summarize the open tasks", state: "unknown" }] : [], outcome);
         await waitFor(() => viewport().querySelector('.queue-blocker'));
         await afterLayout();
         return measure();
@@ -105,10 +105,12 @@ test("unconfirmed reply blockers expose only authorized queue release in both th
           const snapshot = () => items;
           const client = {
             targets: session => [{ key: "sample", target: { incarnation: session.session_incarnation }, admissions: [], items }],
-            retainedEdits: () => [], blockerError: () => false, retirements: () => outcome === "checking" || outcome === "blocked" ? [{ id: "a".repeat(64), intent_id: "unsure", since: 1, revision: 1, own: true }] : [], blockers: () => [{ id: "a".repeat(64), kind: outcome === "hold" ? "hold" : "unconfirmed", since: 1, revision: 1, own: outcome === "checking" || outcome === "blocked", can_release: outcome !== "not_delivered" }], submittedProof: () => ({}), outgoingItems: row => row.items,
+            retainedEdits: () => [], blockerError: () => false, retirements: () => ["checking", "inconclusive", "blocked"].includes(outcome) ? [{ id: "a".repeat(64), intent_id: "unsure", since: 1, revision: 1, own: true }] : [], blockers: () => [{ id: "a".repeat(64), kind: outcome === "hold" ? "hold" : "unconfirmed", since: 1, revision: 1, own: ["checking", "inconclusive", "blocked"].includes(outcome), can_release: outcome !== "not_delivered" }], submittedProof: () => ({}), outgoingItems: row => row.items,
             retireAttempt: async (_session, _target, attempt) => { window.blockerReleases = (window.blockerReleases ?? 0) + 1; window.lastBlockerId = attempt.id; },
             releaseBlocker: async (_session, _target, blocker) => { window.blockerReleases = (window.blockerReleases ?? 0) + 1; window.lastBlockerId = blocker.id; },
-            isDismissed: () => false, unknownOutcome: () => outcome, resend: async () => {}, error: () => undefined, confirmSubmitted: async () => {}, canDismiss: () => false,
+            isDismissed: () => false, mayResendUnknown: () => true,
+            recovery: () => outcome === "inconclusive" ? { running: false, code: "structured-prompt-outcome-unknown", sendAnyway: true } : undefined,
+            sendUnconfirmed: async () => { window.confirmedResends = (window.confirmedResends ?? 0) + 1; }, error: () => undefined, confirmSubmitted: async () => {}, canDismiss: () => false,
           };
           export function usesSharedOutbox() { return true; }
           export function sharedOutboxTarget(session) { return { machine: session.machine, id: session.id, incarnation: session.session_incarnation }; }
@@ -153,14 +155,17 @@ test("unconfirmed reply blockers expose only authorized queue release in both th
         await page.evaluate(`document.body.innerHTML = ${JSON.stringify(markup)}`);
         await page.evaluate(code);
         await page.evaluate(`window.openUnknownReplyFixture("${view}", "${theme}")`);
-        for (const outcome of ["checking", "not_delivered", "hold", "blocked"] as const) {
+        for (const outcome of ["checking", "inconclusive", "not_delivered", "hold", "blocked"] as const) {
           const measured = await page.evaluate<Measurement>(`window.showOutcome("${outcome}")`);
-          assert.deepEqual(measured.buttons.map(button => button.label), outcome === "checking" ? ["Continue queue", "Check", "Discard"] : outcome === "blocked" ? ["Continue queue"] : outcome === "hold" ? ["Release hold"] : []);
+          assert.deepEqual(measured.buttons.map(button => button.label), outcome === "checking" ? ["Continue queue", "Check and resend", "Discard"]
+            : outcome === "inconclusive" ? ["Continue queue", "Check and resend", "Send again anyway", "Discard"] : outcome === "blocked" ? ["Continue queue"] : outcome === "hold" ? ["Release hold"] : []);
           assert.ok(measured.buttons.every(button => button.bottom <= measured.composer && button.hit && button.wide),
             `${outcome}: the action is above the composer and hit-testable: ${JSON.stringify(measured)}`);
           assert.match(measured.note, outcome === "hold" ? /edit hold has paused the queue/ : /may already have arrived/);
-          assert.equal(measured.status, outcome === "checking" ? "Unknown" : "");
-          if (outcome !== "checking") assert.doesNotMatch(await page.evaluate<string>('document.body.textContent'), /Please summarize the open tasks/);
+          const unknown = outcome === "checking" || outcome === "inconclusive";
+          assert.equal(measured.status, unknown ? "Unknown" : "");
+          assert.ok(await page.evaluate<boolean>("document.documentElement.scrollWidth <= window.innerWidth"), `${outcome}: no horizontal overflow`);
+          if (!unknown) assert.doesNotMatch(await page.evaluate<string>('document.body.textContent'), /Please summarize the open tasks/);
           if (outcome === "blocked") {
             if (evidence) writeFileSync(join(evidence, `${outcome}-${view}-${width}-${theme}.png`), await page.screenshot());
             assert.match(measured.refusal, /earlier reply.*unconfirmed delivery/);
@@ -170,7 +175,21 @@ test("unconfirmed reply blockers expose only authorized queue release in both th
             assert.equal(await page.evaluate<number>("window.blockerReleases"), 1, "the button invokes one request");
             await page.evaluate("window.blockerReleases = 0");
           }
-          if (evidence && outcome !== "blocked") {
+          if (outcome === "inconclusive") {
+            if (evidence) writeFileSync(join(evidence, `${outcome}-${view}-${width}-${theme}.png`), await page.screenshot());
+            const send = measured.buttons.find(button => button.label === "Send again anyway")!;
+            await page.click(send.x, send.y);
+            const dialog = await page.evaluate<{ text: string; inside: boolean; confirm: { x: number; y: number } }>(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+              const box = document.querySelector('[role="dialog"]'), rect = box.getBoundingClientRect(), button = [...box.querySelectorAll("button")].find(node => node.textContent === "Send again").getBoundingClientRect();
+              resolve({ text: box.textContent, inside: rect.left >= 0 && rect.right <= window.innerWidth && rect.top >= 0 && rect.bottom <= window.innerHeight,
+                confirm: { x: button.left + button.width / 2, y: button.top + button.height / 2 } });
+            })))`);
+            assert.match(dialog.text, /agent will receive it twice/); assert.ok(dialog.inside, "the question fits the viewport");
+            if (evidence) writeFileSync(join(evidence, `confirm-${view}-${width}-${theme}.png`), await page.screenshot());
+            await page.click(dialog.confirm.x, dialog.confirm.y);
+            assert.equal(await page.evaluate<number>("window.confirmedResends"), 1, "one confirmation asks for one resend");
+          }
+          if (evidence && outcome !== "blocked" && outcome !== "inconclusive") {
             writeFileSync(join(evidence, `${outcome}-${view}-${width}-${theme}.png`), await page.screenshot());
             console.log(`measured ${outcome} ${view} ${width} ${theme}: ${JSON.stringify({ composerTop: measured.composer, releaseBottom: measured.buttons[0]?.bottom ?? null })}`);
           }

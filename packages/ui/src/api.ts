@@ -2399,9 +2399,22 @@ export async function actOnRefusedSharedOutbox(target: SharedOutboxTarget, item:
   const raw = await sharedOutboxRequest(target, "PATCH", item.id, {
     operation, base_revision: item.revision, expected_session_incarnation: target.incarnation, resend_of: predecessor,
   });
-  const result = sharedItem(raw.item, target, predecessor ? undefined : item.id);
-  if (!result || (predecessor && (result.id === item.id || result.resend_of !== predecessor || result.text !== item.text))) throw new SharedOutboxRequestError(0, "outbox-response-unconfirmed");
+  if (predecessor) return linkedSuccessor(raw.item, target, item, predecessor);
+  const result = sharedItem(raw.item, target, item.id);
+  if (!result) throw new SharedOutboxRequestError(0, "outbox-response-unconfirmed");
   return result;
+}
+/** A linked resend answers with a new item that names the superseded request and keeps its text. */
+function linkedSuccessor(value: unknown, target: SharedOutboxTarget, item: SharedOutboxItem, predecessor: string): SharedOutboxItem {
+  const result = sharedItem(value, target);
+  if (!result || result.id === item.id || result.resend_of !== predecessor || result.text !== item.text) throw new SharedOutboxRequestError(0, "outbox-response-unconfirmed");
+  return result;
+}
+/** Send an unknown reply again after the user accepted a possible duplicate. */
+export async function resendUnconfirmedSharedOutbox(target: SharedOutboxTarget, item: SharedOutboxItem): Promise<SharedOutboxItem> {
+  const raw = await sharedOutboxRequest(target, "PATCH", item.id, { operation: "resend_unconfirmed", resend_of: item.request_id,
+    confirm_duplicate: true, base_revision: item.revision, expected_session_incarnation: target.incarnation });
+  return linkedSuccessor(raw.item, target, item, item.request_id!);
 }
 
 /** Retire a submitted reply whose delivery was never proven; the server keeps its text and receipt. */
