@@ -647,6 +647,97 @@ test("the scan shows a re-parented start as a root and a session with an opener 
   } finally { await f.cleanup(); }
 });
 
+test("the scan publishes a start-mark ref only when its session is inside the grant", async () => {
+  const f = await fixture();
+  try {
+    const inside = (await create(f.base, { ...SERVICE, session: SESSION })).body.data.session.id as string;
+    const outside = (await create(f.base, { ...SERVICE, session: SESSION }, SECOND_OPERATION)).body.data.session.id as string;
+    // inside-mark is owned by the grant's principal on the queried machine.
+    // foreign-mark is owned by a principal the grant does not cover (owner
+    // exclusion); elsewhere-mark is on a machine outside the query (machine
+    // exclusion). Both mark records the service started, so the records are
+    // published even though their refs are not.
+    const access = new AccessStore(f.db);
+    access.claimSession({ principalId: "tess", machine: "cedar", sessionId: "inside-mark", incarnation: "inside-mark-inc" });
+    access.claimSession({ principalId: "dana", machine: "cedar", sessionId: "foreign-mark", incarnation: "foreign-mark-inc" });
+    access.claimSession({ principalId: "tess", machine: "summit", sessionId: "elsewhere-mark", incarnation: "elsewhere-mark-inc" });
+    access.claimSession({ principalId: "tess", machine: "cedar", sessionId: inside, incarnation: `inc-${inside}`,
+      dispatcher: { machine: "cedar", sessionId: "inside-mark", repoName: "repo" } });
+    access.claimSession({ principalId: "tess", machine: "cedar", sessionId: outside, incarnation: `inc-${outside}`,
+      dispatcher: { machine: "cedar", sessionId: "foreign-mark" },
+      launcher: { machine: "summit", sessionId: "elsewhere-mark" } });
+    access.close();
+    const board = new BoardStore(f.boardDb);
+    board.applySnapshot("cedar", [
+      boardRow("cedar", inside, rootLineage("cedar", inside)),
+      boardRow("cedar", outside, rootLineage("cedar", outside)),
+    ], true, NOW - 1000);
+    board.close();
+
+    const result = await scan(f.base, SERVICE);
+    assert.equal(result.status, 200);
+    const insideRecord = result.body.records.find((item: any) => item.session_id === inside);
+    const outsideRecord = result.body.records.find((item: any) => item.session_id === outside);
+    assert.ok(insideRecord, "the service-started root is published");
+    assert.ok(outsideRecord, "the service-started root is published");
+    // The ref inside the grant is published unchanged.
+    assert.deepEqual(insideRecord.dispatched_by, { machine: "cedar", session_id: "inside-mark", repo_name: "repo" });
+    // The dispatcher is owned by a principal outside the grant and the launcher
+    // sits on a machine outside the query, so neither ref is published.
+    assert.equal("dispatched_by" in outsideRecord, false);
+    assert.equal("launched_by" in outsideRecord, false);
+  } finally { await f.cleanup(); }
+});
+
+test("the scan nulls a re-parented start's parent unless its session is inside the grant", async () => {
+  const f = await fixture();
+  try {
+    const parentedInside = (await create(f.base, { ...SERVICE, session: SESSION })).body.data.session.id as string;
+    const parentedForeign = (await create(f.base, { ...SERVICE, session: SESSION }, SECOND_OPERATION)).body.data.session.id as string;
+    const parentedElsewhere = (await create(f.base, { ...SERVICE, session: SESSION }, "019a3560-0000-7000-8000-000000000003")).body.data.session.id as string;
+    const parentedUngranted = (await create(f.base, { ...SERVICE, session: SESSION }, "019a3560-0000-7000-8000-000000000004")).body.data.session.id as string;
+    // The parent refs: parent-inside is owned by the grant's principal on the
+    // queried machine; parent-foreign is owned by a principal the grant does
+    // not cover (owner exclusion); parent-elsewhere is on a machine outside
+    // the query (machine exclusion); ungranted-mark carries no grant at all
+    // and fails closed. Each is a session this service started and re-parented
+    // since, so the records are published even though their parents are not.
+    const access = new AccessStore(f.db);
+    access.claimSession({ principalId: "tess", machine: "cedar", sessionId: "parent-inside", incarnation: "parent-inside-inc" });
+    access.claimSession({ principalId: "dana", machine: "cedar", sessionId: "parent-foreign", incarnation: "parent-foreign-inc" });
+    access.claimSession({ principalId: "tess", machine: "summit", sessionId: "parent-elsewhere", incarnation: "parent-elsewhere-inc" });
+    access.close();
+    const parentRef = (machine: string, sessionId: string) => ({ machine, session_id: sessionId, session_created_at: "2030-01-09T00:00:00Z" });
+    const reparentedLineage = (parent: { machine: string; session_id: string; session_created_at: string }) => ({
+      schema_version: "agent-session.session-lineage.v2", parent, opener: null, parent_revision: 1,
+      starter: { kind: "console", via: "console" }, ended_ancestors: [],
+    });
+    const board = new BoardStore(f.boardDb);
+    board.applySnapshot("cedar", [
+      boardRow("cedar", parentedInside, reparentedLineage(parentRef("cedar", "parent-inside"))),
+      boardRow("cedar", parentedForeign, reparentedLineage(parentRef("cedar", "parent-foreign"))),
+      boardRow("cedar", parentedElsewhere, reparentedLineage(parentRef("summit", "parent-elsewhere"))),
+      boardRow("cedar", parentedUngranted, reparentedLineage(parentRef("cedar", "ungranted-mark"))),
+    ], true, NOW - 1000);
+    board.close();
+
+    const result = await scan(f.base, SERVICE);
+    assert.equal(result.status, 200);
+    const parentOf = (sessionId: string) => {
+      const record = result.body.records.find((item: any) => item.session_id === sessionId);
+      assert.ok(record, "the re-parented service-started root is published");
+      return record.lineage.parent;
+    };
+    // The parent inside the grant is published unchanged.
+    assert.deepEqual(parentOf(parentedInside), parentRef("cedar", "parent-inside"));
+    // The parents outside the grant are redacted: owner exclusion, machine
+    // exclusion, and no grant at all.
+    assert.equal(parentOf(parentedForeign), null);
+    assert.equal(parentOf(parentedElsewhere), null);
+    assert.equal(parentOf(parentedUngranted), null);
+  } finally { await f.cleanup(); }
+});
+
 test("a session the service started that lost its root lineage is not a candidate", async () => {
   const f = await fixture();
   try {
