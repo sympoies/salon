@@ -218,6 +218,22 @@ function hasUnsafeIncarnationControl(value: string): boolean {
   return false;
 }
 
+// The daemon normalizes a provider resume id (it strips surrounding
+// whitespace) before it resolves the conversation. The ownership checks must
+// see the same canonical string the daemon uses, so a resume id with
+// surrounding whitespace or any control character is refused before the
+// checks. trim() alone is not a sufficient guard because whitespace coverage
+// differs between runtimes; the explicit ranges below include the C1 controls
+// such as U+0085.
+function hasNonCanonicalResumeId(value: string): boolean {
+  if (value !== value.trim()) return true;
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 31 || code === 127 || (code >= 128 && code <= 159)) return true;
+  }
+  return false;
+}
+
 function fencedStructuredPromptBody(value: unknown): FencedStructuredPromptBody | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const body = value as Record<string, unknown>;
@@ -3664,6 +3680,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
                 providerResumeId
                 && (
                   typeof projectedBody.agent !== "string"
+                  || hasNonCanonicalResumeId(providerResumeId)
                   || !accessStore.ownsProvider(
                     _principal.id,
                     machine.name,
@@ -3672,6 +3689,12 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
                   )
                   && (
                     accessStore.hasProviderOwner(machine.name, projectedBody.agent, providerResumeId)
+                    || accessStore.heldByOtherSessionGrant(
+                      _principal.id,
+                      machine.name,
+                      projectedBody.agent,
+                      providerResumeId,
+                    )
                     || !_principal.permissions.includes("provider_import")
                   )
                 )
@@ -4335,8 +4358,7 @@ function visibleSessions(
         // records its owner. A registered owner is not affected by such a grant.
         if (
           store.ownsProvider(claimant, session.machine, resume.provider, resume.session_id)
-          || store.providerSessions(session.machine, resume.provider, resume.session_id)
-            .every(row => row.principalId === claimant)
+          || !store.heldByOtherSessionGrant(claimant, session.machine, resume.provider, resume.session_id)
         ) {
           store.claimProvider(claimant, session.machine, resume.provider, resume.session_id);
           if (

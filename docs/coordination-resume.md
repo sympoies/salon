@@ -37,6 +37,9 @@ Edge checks:
 - It verifies the owner's machine access and provider-history access.
 - Existing provider ownership must match.
 - Unclaimed provider history requires the existing `provider_import` permission.
+- A conversation another principal's session grant names is refused, even with
+  `provider_import`. Its grant holder and its registered provider owner are
+  unaffected.
 - The check never claims a grant or advances an incarnation.
 - Only `session` is sent to target `POST /resume-preflight/v1`.
 - It uses the target's configured daemon credential.
@@ -86,7 +89,8 @@ Errors:
 
 ### Retain creation safeguards
 
-- Existing provider ownership rules and provider mutation serialization apply.
+- Existing provider ownership rules, including the session-grant refusal above, and
+  provider mutation serialization apply.
 - Terminal pre-create refusal codes and their no-create/no-retry details survive this hop.
 - Missing or unsupported endpoints refuse.
 - They never fall back to legacy `/sessions` or provider-import creation.

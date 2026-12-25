@@ -1163,6 +1163,22 @@ export class AccessStore {
     return rows.map(row => ({ sessionId: row.session_id, principalId: row.principal_id }));
   }
 
+  /**
+   * Another principal's session grant holds this provider conversation. The
+   * session list and the resume checks share this one decision: a grant holds
+   * its conversation before any read records a provider owner, and only the
+   * registered provider owner is unaffected by such a grant.
+   */
+  heldByOtherSessionGrant(
+    principalId: string,
+    machine: string,
+    provider: string,
+    providerSessionId: string,
+  ): boolean {
+    return this.providerSessions(machine, provider, providerSessionId)
+      .some(row => row.principalId !== principalId);
+  }
+
   historyGrant(machine: string, historyId: string): { principalId: string; provider: string; providerSessionId: string } | undefined {
     const row = this.#db.prepare(`
       SELECT principal_id, provider, provider_session_id FROM history_ownership WHERE machine = ? AND history_id = ?
