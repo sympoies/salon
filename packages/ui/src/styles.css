@@ -4220,27 +4220,21 @@ textarea {
 .session-page-index-session .session-role-chip { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-page-index-session .repo-badge { flex: 0 1 auto; min-width: 0; }
 /* #1027: a menu is as wide as its chips, so a menu badge has no fixed width to be hidden against the
-   way a rail badge does. From 420px up the menu fits a chip wide enough for a readable badge (the repo
+   way a rail badge does. Outside the phone layout every chip is wide enough for a readable badge (the repo
    name truncates to at least four characters, the role chip stays a readable hint) beside the "+N" count
    chip; both shrink far faster than the title, so the title keeps priority and the capacity count keeps
    "+N" correct with the wider chips. The widened width and the floors apply to every chip in a line once
    any chip in the line carries a repo badge, because the capacity count reads the first chip's width only
    and mixed widths in one line would make "+N" wrong; hiding Repo keeps the narrow base chip instead of
-   giving up a chip per line for a badge that is not there. Below that width a four-character badge no
-   longer fits beside the count chip, so the
-   repo badge hides whole and without a gap, as the rail hides it; the role chip keeps its base shrink
-   there, so the role hint stays visible on a phone as before. Both are viewport breakpoints, so the
-   decision cannot flicker as the menu resizes. Scoped to the menu chips, so the rail keeps its own
-   container-based fit. */
+   giving up a chip per line for a badge that is not there. In the phone layout the menu keeps the base
+   chip and hides the repo badge whole and without a gap. The menu sits in the workspace header, so it
+   follows data-phone-header, which stays on while the Android tile grid turns data-phone-tier off.
+   Scoped to the menu chips, so the rail keeps its own container-based fit. */
 .session-page-index-chips .session-page-index-session .repo-badge { flex-shrink: 50; }
-@media (min-width: 420px) {
-  .session-page-index-chips:has(.repo-badge) .session-page-index-session { min-width: 14rem; }
-  .session-page-index-chips:has(.repo-badge) .session-page-index-session .session-role-chip { min-width: 2rem; flex-shrink: 50; }
-  .session-page-index-chips:has(.repo-badge) .session-page-index-session .repo-badge { min-width: 3.5rem; }
-}
-@media (max-width: 419px) {
-  .session-page-index-chips .session-page-index-session .repo-badge { display: none; }
-}
+:where(:root:not([data-phone-header="true"])) .session-page-index-chips:has(.repo-badge) .session-page-index-session { min-width: 14rem; }
+:where(:root:not([data-phone-header="true"])) .session-page-index-chips:has(.repo-badge) .session-page-index-session .session-role-chip { min-width: 2rem; flex-shrink: 50; }
+:where(:root:not([data-phone-header="true"])) .session-page-index-chips:has(.repo-badge) .session-page-index-session .repo-badge { min-width: 3.5rem; }
+:where(:root[data-phone-header="true"]) .session-page-index-chips .session-page-index-session .repo-badge { display: none; }
 .session-row-preview .repo-badge { max-width: 100%; }
 .slot-title-dropdown {
   /* Anchored to .slot-head (not the offset title trigger) and pinned to both

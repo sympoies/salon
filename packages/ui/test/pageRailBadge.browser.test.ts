@@ -28,11 +28,13 @@ async function bundleFixture(): Promise<string> {
         return `import React from 'react';
           import { createRoot } from 'react-dom/client';
           import { SessionPageIndex } from '/src/SessionPageIndex.tsx';
+          import { watchPhoneTier } from '/src/phoneTier.ts';
           import { SessionRowSettings } from '/src/SessionRowSettings.tsx';
           import { HeaderUsageSettings } from '/src/HeaderUsageSettings.tsx';
           import { DashboardUsageProvider } from '/src/HeaderUsage.tsx';
           const params = new URLSearchParams(location.search);
           const variant = params.get('variant');
+          if (variant === 'menu') watchPhoneTier();
           const rows = JSON.parse(params.get('rows'));
           const sessions = rows.map((row, i) => ({ key: 'fixture:' + i, agent: i % 2 ? 'claude' : 'codex', label: row.title, repo: row.repo,
             session: { id: 'fixture:' + i, machine: 'fixture-host', agent: i % 2 ? 'claude' : 'codex', title: row.title, role: row.role } }));
@@ -137,8 +139,8 @@ test("the page menu is as wide as its widest page group and separates neighbouri
 });
 
 // #1027: the picker menu shows the repo badge like the rail. The long repo name truncates before
-// the title, the +N count stays correct with the wider chips, and phone widths — too narrow for a
-// readable badge beside the count chip — hide it whole without horizontal overflow.
+// the title, the +N count stays correct with the wider chips, and the phone
+// layout hides it whole without horizontal overflow.
 test("the page menu shows the repo badge with title priority, a correct +N count and no phone overflow", { timeout: 30_000 }, async t => {
   const render = await open(t);
   const longTitle = "A very long session title that keeps going well past any sensible menu width";

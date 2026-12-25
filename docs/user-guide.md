@@ -38,7 +38,7 @@ Open **Settings → Display → Session rows**.
 - Drag the handles or use the arrow buttons to change the order.
 - The title always stays visible, at the end.
 - The rail and the menu show the repo badge. When room is tight, the badges give way to the title first.
-  The badge hides when the rail or the screen is too narrow.
+  The badge hides when the rail is too narrow. The phone layout never shows it in the menu.
 
 ### Top bar usage
 

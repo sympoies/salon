@@ -131,9 +131,8 @@ export function PageIndexElement({ id, entry, machineColors, activity }: {
 
 /** One session row. The hover text is the shared tooltip; the row's button already carries the full text as its description.
  * Both variants show the session badges on the shared "page-index" surface (#1098) and the repo badge the
- * setting orders (#1027); only the rail decides badge fit from its fixed width, the menu widths follow its
- * chips, so from 420px up a menu badge yields space by truncating and below that width it hides whole, as
- * the rail hides it. */
+ * setting orders (#1027); only the rail decides badge fit from its fixed width. The menu widths follow its
+ * chips, so a menu badge yields space by truncating, and the phone layout hides it whole. */
 function PageIndexRow({ entry, elements, machineColors, activity }: {
   readonly entry: SessionPageEntry;
   readonly elements: readonly RowElement[];
