@@ -79,7 +79,7 @@ import {
   type UsageProvider,
 } from "@agent-console/shared/api";
 import { normalizeSessionTitleState } from "@agent-console/shared/title";
-import { projectPublicAgentSession, type SessionDispatchedBy } from "@agent-console/shared/api";
+import { projectPublicAgentSession, type SessionDispatchedBy, type StartupStatus } from "@agent-console/shared/api";
 import { SESSION_LINEAGE_SCHEMA, type SessionLineage, type SessionLineageRef } from "@agent-console/shared/lineage";
 import {
   MAINTENANCE_SCHEMA_VERSION,
@@ -148,7 +148,7 @@ import { BOARD_RETENTIONS, BOARD_RECORD_SCHEMA, BOARD_SNAPSHOT_SCHEMA } from "./
 import { boardViewForRequest } from "./board/routes.ts";
 import { sessionViewerAccess } from "./crossOwnerSessionAccess.ts";
 import { openBoardService, type BoardServiceOptions } from "./board/service.ts";
-import { normalizeActivityTurnState } from "@agent-console/shared/activity";
+import { normalizeActivityTurnState, type ActivityTurnState } from "@agent-console/shared/activity";
 import {
   listSpeechEngines, MAX_SPEECH_BYTES, MAX_SPEECH_DURATION_SECONDS, readSpeechAudio, readSpeechEngine,
   logSpeechSynthesis, readSpeechSynthesis, SPEECH_SYNTHESIS_CAPABILITIES, SPEECH_SYNTHESIS_CONTENT_TYPE, SpeechRequestError,
@@ -750,15 +750,20 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
 
   // Only the session list and allowlisted session GETs use read grants and the extension hook.
   // Keep actingOwnerOf, history, events and dispatch independent of them.
-  const readAccessFor = (principal: PrincipalConfig) => {
+  // The session list alone passes `listOnly`. It then also admits a session that the hook allows only
+  // as `list`, and collects its key here, so that its row is reduced before anything else uses it.
+  const readAccessFor = (principal: PrincipalConfig, listOnly?: Set<string>) => {
     const viewer = viewerAccessFor(principal);
     if (!principal.managedCredential || isSendOnlyPrincipal(principal) || principal.permissions.length) return viewer;
     return (machine: string, sessionId: string, session?: Record<string, unknown>) => {
       if (viewer?.(machine, sessionId)) return true;
       const owner = accessStore?.managedGrantOwner(principal.id, machine, sessionId);
-      return (owner !== undefined && principalCanAccessMachine(principal, machine)
+      if ((owner !== undefined && principalCanAccessMachine(principal, machine)
         && byName.get(machine)?.active !== false && accessStore?.ownsSession(owner, machine, sessionId) === true)
-        || extensionAllowsSession(principal, "read", session);
+        || extensionAllowsSession(principal, "read", session)) return true;
+      if (!listOnly || !session || !extensionAllowsSession(principal, "list", session)) return false;
+      listOnly.add(sessionRowKey(session));
+      return true;
     };
   };
   // A filtered session list may omit a stopped or remote ancestor. Use only
@@ -778,10 +783,11 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     return rows.filter(row => accessStore?.ownsSession(principal.id, row.machine, row.session_id)
       || access?.(row.machine, row.session_id));
   };
-  const decoratedSessionsForReader = (principal: PrincipalConfig, sessions: Array<Record<string, unknown>>, access: SessionAccess | null = viewerAccessFor(principal)) => {
+  const decoratedSessionsForReader = (principal: PrincipalConfig, sessions: Array<Record<string, unknown>>, access: SessionAccess | null = viewerAccessFor(principal), listOnly?: ReadonlySet<string>) => {
     assertRequestAuthorized();
     const visible = config.multiUser ? visibleSessions(principal, sessions, accessStore, access, principalHasGlobalRead(principal)) : sessions;
-    const scoped = markSessionTree(visible, () => retainedTreeRows(principal));
+    const scoped = markSessionTree(visible, () => retainedTreeRows(principal))
+      .map(session => listOnly?.has(sessionRowKey(session)) ? listOnlySession(session) : session);
     const metadata = Object.assign({}, ...extensions.extensions.map(extension => extension.decorateSessions?.(decorationContext(principal), scoped)));
     return { sessions: scoped, metadata };
   };
@@ -1992,10 +1998,13 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           aggregate.machines.some(status => status.name === machine.name && status.ok)
           && aggregate.sessions.some(session => session.machine === machine.name && typeof session.created_at === "string"))
           .map(machine => [machine.name, refreshSavedDraftBoard(machine)]));
-        const decorated = decoratedSessionsForReader(_principal, aggregate.sessions, readAccessFor(_principal));
+        // A global reader already sees every full row, so list-only access has nothing to add for it.
+        const listOnly = principalHasGlobalRead(_principal) ? undefined : new Set<string>();
+        const decorated = decoratedSessionsForReader(_principal, aggregate.sessions, readAccessFor(_principal, listOnly), listOnly);
         const { metadata } = decorated;
         const sessions = decorated.sessions.map(session => {
-          if (typeof session.machine !== "string" || typeof session.id !== "string" || typeof session.created_at !== "string") return session;
+          if (typeof session.machine !== "string" || typeof session.id !== "string" || typeof session.created_at !== "string"
+            || listOnly?.has(sessionRowKey(session))) return session;
           const event = snapshots.get(session.machine)?.get(JSON.stringify([session.id, session.created_at]));
           return event ? { ...session, stale_draft: event } : session;
         });
@@ -4133,6 +4142,31 @@ function sessionInfo(session: Record<string, unknown>, visible: (ref: SessionLin
     badge_source: session.role ? { kind: "role", role: session.role }
       : tree ? { kind: "parent", depth: tree.depth } : null,
   };
+}
+
+/** One exact row of a session list. */
+const sessionRowKey = (session: Record<string, unknown>) =>
+  JSON.stringify([session.machine, session.id, session.session_incarnation, session.created_at]);
+
+/**
+ * The row of a session its reader may list but not read. It is built from an allowlist, nested objects
+ * included, so conversation text, titles, locations and error detail stay out, and so does any field
+ * added to rows later.
+ */
+function listOnlySession(session: Record<string, unknown>): Record<string, unknown> {
+  const row: Record<string, unknown> = {};
+  for (const field of ["machine", "id", "created_at", "session_incarnation", "agent", "status",
+    "last_terminal_activity_at", "activity_observed_at"]) {
+    if (session[field] !== undefined) row[field] = session[field];
+  }
+  // aggregateSessions has already validated these two; null means that validation failed.
+  const turn = session.turn_state as ActivityTurnState | null | undefined;
+  if (turn !== undefined) {
+    row.turn_state = turn && { phase: turn.phase, ...(turn.last_turn ? { last_turn: { outcome: turn.last_turn.outcome } } : {}) };
+  }
+  const startup = session.startup as StartupStatus | null | undefined;
+  if (startup !== undefined) row.startup = startup && { state: startup.state };
+  return row;
 }
 
 function markSessionTree(sessions: Array<Record<string, unknown>>, retained: () => readonly BoardTreeNode[]) {

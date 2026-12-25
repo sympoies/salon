@@ -192,8 +192,8 @@ account switch of a running session, and a cross-machine resume move.
 ### Managed session access
 
 An edge extension may implement `managedSessionAccess(ctx)` to let a managed principal use a
-session without a stored grant. A `tester-` principal can read it, and a `sender-` principal can
-send input to it. Use the hook when the distribution already knows which live sessions such a
+session without a stored grant. A `tester-` principal can read it or only list it, and a `sender-`
+principal can send input to it. Use the hook when the distribution already knows which live sessions such a
 client should reach, for example after a session is replaced.
 
 `ctx` holds `principalId`, `access` and the exact live session as `target`.
@@ -209,14 +209,15 @@ const directory: EdgeExtension = {
 };
 ```
 
-`access` is `read` for a managed reader and `send` for a send-only principal. One answer never
-covers the other kind.
+`access` is `read` or `list` for a managed reader and `send` for a send-only principal. One answer
+never covers another kind. Core asks `list` only for the session list, and only after it asked
+`read` for the same session and the hook refused. An allowed `read` therefore wins.
 
 Answering:
 
 - Only a strict `true` allows. A missing hook, `false`, any other value, a Promise or a throw refuses.
 - The hook is synchronous. Decide from data the extension already holds, without I/O.
-- One request can call the hook once for each eligible session row, and queued input asks again
+- One request can call the hook twice for each eligible session row, and queued input asks again
   every few seconds. Do not read the source again on every call. Refresh the data elsewhere and
   look the answer up.
 - Compare all four `target` fields. A reused session ID with another incarnation or creation
@@ -238,9 +239,32 @@ Ordinary principals, root and cross-owner viewers never reach the hook. Ownershi
 | Access | What an allowed session opens |
 | --- | --- |
 | `read` | Its row in `GET /api/sessions`, and its glance, buffer and saved draft routes |
+| `list` | A reduced row in `GET /api/sessions`, without conversation text |
 | `send` | The three session routes in [Send-only principals](#send-only-principals) |
 
-Neither kind opens history, the board, control or terminal access.
+No kind opens history, the board, control or terminal access.
+
+#### List-only rows
+
+Use `list` for a client that needs to know that a session exists and whether it is busy, but must
+not read it. The glance, buffer and saved draft routes answer `404`, as if the session were not
+listed.
+
+Core puts these fields in the row and no others:
+
+| Fields | Content |
+| --- | --- |
+| `machine`, `id`, `created_at`, `session_incarnation` | The exact identity |
+| `agent`, `status` | The provider and the runtime status |
+| `last_terminal_activity_at`, `activity_observed_at` | Activity times |
+| `turn_state` | Only `phase` and `last_turn.outcome` |
+| `startup` | Only `state` |
+
+- A field is absent when the full row does not have it.
+- A field that a later version adds to session rows stays out until core adds it to this list.
+- `decorateSessions` receives the reduced row. What the extension sets on that row, or returns as
+  metadata, reaches the reader. Core does not filter it, so do not add conversation text there.
+- A stored read grant or `globalRead` still shows the full row.
 
 #### Queued input
 
