@@ -1293,6 +1293,8 @@ test("conversation delivery only permits one linked resend after a repeated chec
   assert.ok(sent.request_id && sent.request_id !== id);
   assert.equal((await resend(sent, sent.request_id)).status, 409);
   assert.deepEqual(f.state.posts.map(post => post.request_id), [id, sent.request_id]);
+  assert.deepEqual(resendRecord(f, id), { outcome: "refused", code: "prompt-not-delivered", confirmations: [] },
+    "a proven resend is recorded by its refused receipt alone");
 });
 
 test("a missing receipt on Check leaves the claim unknown without disabling settlement", async t => {
@@ -1388,6 +1390,15 @@ test("a keyed prompt rejection before dispatch allows only a linked keyed resend
 });
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
+/** What the edge stored about a resent request: its last receipt and any user confirmation. */
+function resendRecord(f: Fixture, requestId: string) {
+  const db = new DatabaseSync(f.statePath, { readOnly: true });
+  try {
+    const { receipt } = db.prepare("SELECT receipt FROM outbox_attempts WHERE request_id=?").get(requestId) as { receipt: string };
+    const { outcome, code } = JSON.parse(receipt) as { outcome: string; code: string };
+    return { outcome, code, confirmations: db.prepare("SELECT * FROM outbox_confirmed_resends").all().map(row => ({ ...row })) };
+  } finally { db.close(); }
+}
 async function unknownReply(f: Fixture, id = "intent-a", text = admission.text): Promise<SharedOutboxItem> {
   f.state.mode = "unknown-receipt";
   await f.admit(id, text);
@@ -1430,11 +1441,10 @@ for (const provider of ["claude", "codex", "agy"]) test(`a confirmed resend of a
   const original = await currentReply(f, "intent-a", "cancelled");
   assert.equal(original.text, checked.text);
   assert.equal((await f.list()).items.length, 2);
-  const db = new DatabaseSync(f.statePath, { readOnly: true });
-  try {
-    assert.deepEqual(db.prepare("SELECT * FROM outbox_confirmed_resends").all().map(row => ({ ...row })), [{
-      request_id: checked.request_id, intent_id: "intent-a", successor_id: next.id, principal_id: "legacy", confirmed_at: Date.now() }]);
-  } finally { db.close(); }
+  const { outcome, confirmations } = resendRecord(f, checked.request_id!);
+  assert.equal(outcome, "unknown", "a confirmation does not claim proof");
+  assert.deepEqual(confirmations, [{ request_id: checked.request_id, intent_id: "intent-a", successor_id: next.id,
+    principal_id: "legacy", confirmed_at: Date.now() }]);
 });
 
 test("only the latest settle can allow a confirmed resend, and only by finishing inconclusive", async t => {

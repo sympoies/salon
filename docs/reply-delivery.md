@@ -186,6 +186,8 @@ A timeout, a transport failure, a malformed answer and an incarnation conflict d
 Each new settle withdraws the earlier result, and only the latest settle can set it again.
 
 The edge retires the unknown reply, admits its successor and records the confirmation in one transaction.
+A proven resend keeps the original's refused receipt, such as `prompt-not-delivered`, and has no row
+in `outbox_confirmed_resends`, while a user-confirmed resend always has one.
 The successor joins the end of the queue. An unconfirmed Antigravity `!` reply is refused with
 `outbox-shell-resend-unavailable`, because its command may have run.
 The conversation does not offer this action yet.
