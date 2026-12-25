@@ -2417,6 +2417,16 @@ export async function resendUnconfirmedSharedOutbox(target: SharedOutboxTarget, 
   return linkedSuccessor(raw.item, target, item, item.request_id!);
 }
 
+/** Take back a reply the edge has not claimed. A claimed reply answers 409 and stays as it is. */
+export async function cancelQueuedSharedOutbox(target: SharedOutboxTarget, item: SharedOutboxItem): Promise<SharedOutboxItem> {
+  const raw = await sharedOutboxRequest(target, "PATCH", item.id, {
+    operation: "cancel", base_revision: item.revision, expected_session_incarnation: target.incarnation, hold: item.edit_hold,
+  });
+  const result = sharedItem(raw.item, target, item.id);
+  if (!result || result.state !== "cancelled") throw new SharedOutboxRequestError(0, "outbox-response-unconfirmed");
+  return result;
+}
+
 /** Retire a submitted reply whose delivery was never proven; the server keeps its text and receipt. */
 export async function retireSubmittedSharedOutbox(target: SharedOutboxTarget, item: SharedOutboxItem): Promise<SharedOutboxItem> {
   const raw = await sharedOutboxRequest(target, "PATCH", item.id, {

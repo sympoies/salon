@@ -55,7 +55,7 @@ const modules: Record<string, string> = {
     const client = {
       targets: () => rows, retainedEdits: () => [], error: () => undefined, retirements: () => [], blockers: () => [], blockerError: () => false,
       outgoingItems: row => row.items, submittedProof: () => ({}), isDismissed: () => false, unknownOutcome: () => 'checking', resend: async () => {},
-      canDismiss: (_row, item) => item.state === 'unknown', confirmSubmitted: async () => {},
+      canDismiss: (_row, item) => item.state === 'unknown', mayCancelQueued: () => false, cancelNote: () => undefined, confirmSubmitted: async () => {},
     };
     export const useSharedOutbox = () => client;
     export const sharedOutboxClient = () => client;

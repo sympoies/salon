@@ -30,7 +30,7 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
   const admissions: { id: string; text: string }[] = [];
   const scopedAdmissions: { inputId: string; target: unknown; text: string; path: string }[] = [];
   let scopedMode: "normal" | "refused" | "malformed" | "submitted-no-receipt" | "receipt-mismatch" = "normal";
-  let mode: "normal" | "lost-put" | "malformed-put" | "lost-patch" | "lost-transfer" | "blocker-unavailable" | "pruned" | "denied-patch" = "normal";
+  let mode: "normal" | "lost-put" | "malformed-put" | "lost-patch" | "lost-transfer" | "blocker-unavailable" | "pruned" | "denied-patch" | "failed-patch" | "requeued-patch" = "normal";
   const patches: unknown[] = [];
   const checks: string[] = [];
   let checkCode = "structured-prompt-outcome-unknown";
@@ -167,11 +167,17 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
       patches.push(body);
       const intent = url.pathname.endsWith("/outbox") ? null : url.pathname.split("/").at(-1)!;
       if (intent) {
+        // The edge claimed the reply and put it back in the queue before this request arrived.
+        if (mode === "requeued-patch") snapshot = { ...snapshot, revision: snapshot.revision + 1,
+          items: snapshot.items.map(item => item.id === intent ? { ...item, revision: item.revision + 1 } : item) };
+        if (mode === "failed-patch") throw new TypeError("Synthetic unreachable edge");
         const item = snapshot.items.find(item => item.id === intent)!;
         if (mode === "denied-patch") return Response.json({ ok: false, error: { code: "outbox-authorization-changed" } }, { status: 403 });
         if (body.base_revision !== item.revision) return Response.json({ ok: false, error: { code: "outbox-revision-conflict" } }, { status: 409 });
         if (body.operation === "resend_unconfirmed" && (item.state !== "unknown" || body.confirm_duplicate !== true || body.resend_of !== item.request_id))
           return Response.json({ ok: false, error: { code: "outbox-not-unknown" } }, { status: 409 });
+        if (body.operation === "cancel" && (item.state !== "queued" || item.request_id !== null)) return Response.json({ ok: false, error: { code: "outbox-not-editable" } }, { status: 409 });
+        if (body.operation === "cancel" && body.hold !== item.edit_hold) return Response.json({ ok: false, error: { code: "outbox-edit-hold-conflict" } }, { status: 409 });
         if (body.operation === "retire_submitted" && item.state !== "submitted") return Response.json({ ok: false, error: { code: "outbox-not-submitted" } }, { status: 409 });
         const changed: SharedOutboxItem = { ...item, revision: item.revision + 1,
           ...(body.operation === "discard_refused" || body.operation === "cancel" || body.operation === "retire_submitted" ? { state: "cancelled" as const } : {}),
@@ -180,7 +186,7 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
           ...(body.operation === "release_edit" || body.operation === "save_edit" ? { edit_hold: null } : {}),
           ...(body.operation === "save_edit" ? { text: body.text } : {}) };
         snapshot = { ...snapshot, revision: snapshot.revision + 1, items: snapshot.items.map(item => item.id === intent ? changed : item) };
-        if (body.operation === "retry_refused" || body.operation === "resend_unconfirmed" || body.operation === "discard_refused" || body.operation === "retire_submitted") {
+        if (body.operation === "retry_refused" || body.operation === "resend_unconfirmed" || body.operation === "discard_refused" || body.operation === "retire_submitted" || body.operation === "cancel") {
           if (mode === "lost-patch") throw new TypeError("Synthetic lost mutation acknowledgement");
           return Response.json({ ok: true, data: { item: changed } });
         }
@@ -663,7 +669,7 @@ test("lower reads separated by a current read do not count as consecutive", asyn
   } finally { await h.close(); }
 });
 
-test("an admitted reply shows Sending… without editing controls", async () => {
+test("an admitted reply shows Sending… with only Cancel", async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
     await h.client.enqueue(session, "immutable sent message");
@@ -675,7 +681,7 @@ test("an admitted reply shows Sending… without editing controls", async () => 
     assertNoElement(h.container, "textarea", "sent messages have no post-send editor");
     assert.equal(replyMenuItems().length, 0, "a normal tap leaves the menu closed");
     assert.equal(h.container.querySelector('[role="status"]')?.textContent, "Sending…");
-    assertNoElement(h.container, "button", "an admitted reply has no Resend");
+    assert.deepEqual([...h.container.querySelectorAll("button")].map(node => node.textContent), ["Cancel"], "an admitted reply has no Resend");
     assert.equal(h.patches.length, 0);
   } finally { await h.close(); }
 });
@@ -1087,14 +1093,14 @@ test("a replacement incarnation does not resurrect prior submitted replies", asy
 });
 
 // One send model for every harness: each scenario ends in the same visible
-// state for Claude and Codex (#1033 acceptance). Post-send cancel is retired,
-// so "cancel" checks that a sent bubble offers no action for either.
+// state for Claude and Codex (#1033 acceptance). A reply the edge has not claimed
+// offers only Cancel (#1458).
 type Harness = Awaited<ReturnType<typeof fixture>>;
-const contract: Record<string, { run(h: Harness, s: typeof session): Promise<void>; bubbles: string[]; submissions: number }> = {
-  send: { bubbles: ["contract send"], submissions: 1, async run(h, s) {
+const contract: Record<string, { run(h: Harness, s: typeof session): Promise<void>; bubbles: string[]; controls: string[]; submissions: number; edits: number }> = {
+  send: { bubbles: ["contract send"], controls: ["Cancel"], submissions: 1, edits: 0, async run(h, s) {
     await h.client.enqueue(s, "contract send"); await h.client.sync(h.target);
   } },
-  reply: { bubbles: [], submissions: 1, async run(h, s) {
+  reply: { bubbles: [], controls: [], submissions: 1, edits: 0, async run(h, s) {
     const id = await h.client.enqueue(s, "contract reply"); await h.client.sync(h.target);
     const now = h.snapshot(), request_id = crypto.randomUUID();
     await h.ownServer({ ...now, revision: now.revision + 1, items: now.items.map(item => item.id === id ? { ...item, state: "submitted" as const,
@@ -1102,16 +1108,15 @@ const contract: Record<string, { run(h: Harness, s: typeof session): Promise<voi
     await h.client.sync(h.target);
     h.messages([{ id: "reply-turn", role: "user", text: "contract reply", timestamp: new Date().toISOString() }]);
   } },
-  cancel: { bubbles: ["contract cancel"], submissions: 1, async run(h, s) {
+  cancel: { bubbles: [], controls: [], submissions: 1, edits: 1, async run(h, s) {
     await h.client.enqueue(s, "contract cancel"); await h.client.sync(h.target); await h.showReplies(s);
-    const bubble = h.container.querySelector<HTMLElement>(".history-outgoing-bubble");
-    await act(async () => bubble?.click()); await h.settle();
+    await press(h, button(h, "Cancel"));
   } },
-  reconnect: { bubbles: ["contract reconnect"], submissions: 1, async run(h, s) {
+  reconnect: { bubbles: ["contract reconnect"], controls: ["Cancel"], submissions: 1, edits: 0, async run(h, s) {
     h.online(false); await h.client.enqueue(s, "contract reconnect"); await h.settle();
     h.online(true); await h.client.sync(h.target); await h.client.sync(h.target);
   } },
-  "duplicate send": { bubbles: ["contract duplicate"], submissions: 1, async run(h, s) {
+  "duplicate send": { bubbles: ["contract duplicate"], controls: ["Cancel"], submissions: 1, edits: 0, async run(h, s) {
     h.mode("lost-put"); await h.client.enqueue(s, "contract duplicate"); await h.client.sync(h.target); await h.settle();
     h.mode("normal"); await h.client.sync(h.target); await h.client.sync(h.target);
   } },
@@ -1126,13 +1131,13 @@ for (const [name, scenario] of Object.entries(contract)) test(`shared reply cont
       seen[provider] = {
         bubbles: [...h.container.querySelectorAll(".history-outgoing-text")].map(node => node.textContent),
         notes: [...h.container.querySelectorAll(".history-outgoing-note")].map(node => node.textContent),
-        controls: h.container.querySelectorAll('button, textarea, [role="menu"]').length,
+        controls: [...h.container.querySelectorAll('button, textarea, [role="menu"]')].map(node => node.textContent),
         submissions: h.admissions.length, edits: h.patches.length,
       };
     } finally { await h.close(); }
   }
   assert.deepEqual(seen.codex, seen.claude, "Codex and Claude must show the same state");
-  assert.deepEqual(seen.claude, { bubbles: scenario.bubbles, notes: [], controls: 0, submissions: scenario.submissions, edits: 0 });
+  assert.deepEqual(seen.claude, { bubbles: scenario.bubbles, notes: [], controls: scenario.controls, submissions: scenario.submissions, edits: scenario.edits });
 });
 
 for (const online of [false, true]) test(`failed-turn resend is offered once while its shared intention is ${online ? "server queued" : "local"}`, async () => {
@@ -3369,5 +3374,105 @@ for (const kind of ["shell", "dismissed", "proven"] as const) test(`a ${kind} un
     await press(h, button(h, "Check"));
     assert.equal(h.checks.length, 2); assert.deepEqual(h.patches, []);
     if (kind === "shell") assert.ok(button(h, "Resend"), "a proven refusal keeps the explicit Resend");
+  } finally { await h.close(); }
+});
+
+/** One reply of this device that waits on the edge, shown in the conversation. */
+async function queuedReply(h: Awaited<ReturnType<typeof fixture>>, change: Partial<SharedOutboxItem> = {}, shown = session) {
+  const item = { ...sharedItem("waiting", "Keep this reply", "queued", Date.now()), ...change };
+  await h.ownServer({ revision: 3, compose_holds: [], items: [item] });
+  await h.client.sync(h.target); await h.showReplies(shown, []);
+  return item;
+}
+const cancelBody = (revision: number, hold: string | null = null) => ({ operation: "cancel", base_revision: revision, expected_session_incarnation: "inc-1", hold });
+const replyNotes = (h: { container: HTMLElement }) => [...h.container.querySelectorAll(".history-outgoing-reply .history-outgoing-note")].map(node => node.textContent);
+
+test("#1458 a refusal found by Cancel shows Resend and Discard, not a claim", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const item = await queuedReply(h);
+    h.server({ revision: 4, compose_holds: [], items: [{ ...item, state: "refused", revision: 4, error_code: "outbox-reply-stale" }] });
+    await press(h, button(h, "Cancel"));
+    assert.deepEqual(h.patches, [cancelBody(3)]);
+    assert.deepEqual(replyButtons(h), ["Discard", "Resend"]);
+    assert.deepEqual(replyNotes(h), ["Not delivered: This reply waited too long to be sent automatically."]);
+  } finally { await h.close(); }
+});
+
+test("#1458 Cancel follows a requeued reply once and then asks the user", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const item = await queuedReply(h);
+    h.mode("requeued-patch");
+    await press(h, button(h, "Cancel"));
+    assert.deepEqual(h.patches, [cancelBody(3), cancelBody(4)], "one retry on the refreshed revision");
+    assert.deepEqual(replyNotes(h), ["Could not confirm the cancel, so the reply may still be sent. Try again."]);
+    h.mode("normal");
+    h.server({ revision: 9, compose_holds: [], items: [{ ...item, revision: 9 }] });
+    await press(h, button(h, "Cancel"));
+    assert.deepEqual(h.patches.slice(2), [cancelBody(5), cancelBody(9)]);
+    assertNoElement(h.container, ".history-outgoing-reply");
+    assert.equal(h.snapshot().items[0]?.state, "cancelled");
+  } finally { await h.close(); }
+});
+
+test("#1458 a lost cancel response is settled by the refreshed reply without a second request", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    await queuedReply(h); h.mode("lost-patch");
+    await press(h, button(h, "Cancel"));
+    assert.equal(h.patches.length, 1);
+    assertNoElement(h.container, ".history-outgoing-reply");
+  } finally { await h.close(); }
+});
+
+for (const [mode, note] of [["failed-patch", "Could not confirm the cancel, so the reply may still be sent. Try again."],
+  ["denied-patch", "Your access to change this reply changed. It was not cancelled."]] as const) test(`#1458 a ${mode} cancel keeps the reply and says so`, async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const item = await queuedReply(h); h.mode(mode);
+    await press(h, button(h, "Cancel"));
+    assert.equal(h.patches.length, 1); assert.equal(outgoingText(h), item.text);
+    assert.deepEqual(replyNotes(h), [note]);
+    assert.deepEqual(replyButtons(h), ["Cancel"]);
+    h.server({ revision: 8, compose_holds: [], items: [{ ...item, state: "sending", request_id: "later-claim", revision: 8 }] });
+    await act(async () => h.client.sync(h.target)); await h.settle();
+    assert.deepEqual(replyNotes(h), [], "a later state drops the old note");
+  } finally { await h.close(); }
+});
+
+test("#1458 two panes cancel a held reply once with its hold", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  const second = document.createElement("div"); document.body.append(second);
+  const root = createRoot(second);
+  try {
+    await queuedReply(h, { edit_hold: "other-device-hold" });
+    const { SharedOutgoingReplies } = await h.ssr.loadModule<typeof import("../src/SharedOutgoingReplies.tsx")>("/src/SharedOutgoingReplies.tsx");
+    await act(async () => root.render(createElement(SharedOutgoingReplies, { session, messages: [] }))); await h.settle();
+    const presses = [button(h, "Cancel")!, button({ container: second }, "Cancel")!];
+    await act(async () => { for (const target of presses) target.click(); }); await h.settle();
+    assert.deepEqual(h.patches, [cancelBody(3, "other-device-hold")]);
+    for (const container of [h.container, second]) assertNoElement(container, ".history-outgoing-reply");
+  } finally { await act(async () => root.unmount()); await h.close(); }
+});
+
+test("#1458 only the sender of an unclaimed reply in a writable current session can cancel it", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const item = await queuedReply(h);
+    assert.deepEqual(replyButtons(h), ["Cancel"]);
+    await h.showReplies({ ...session, read_only: true }, []);
+    assert.deepEqual(replyButtons(h), [], "read-only session");
+    await h.showReplies({ ...session, session_incarnation: "inc-2" }, []);
+    assert.deepEqual(replyButtons(h), [], "earlier incarnation");
+    for (const state of ["sending", "submitted", "unknown", "refused"] as const) {
+      await h.ownServer({ revision: 4, compose_holds: [], items: [{ ...sharedItem(item.id, item.text, state, item.created_at), revision: 4 }] });
+      await h.client.sync(h.target); await h.showReplies(session, []);
+      assert.ok(!button(h, "Cancel"), state);
+    }
+    await h.cacheJournal({ ...h.client.state(h.target), localIntentIds: [], unattributedIntentIds: [] });
+    h.server({ revision: 5, compose_holds: [], items: [{ ...item, id: "other-device", revision: 5 }] });
+    await h.client.sync(h.target); await h.showReplies(session, []);
+    assertNoElement(h.container, ".history-outgoing-reply", "another device's reply");
   } finally { await h.close(); }
 });

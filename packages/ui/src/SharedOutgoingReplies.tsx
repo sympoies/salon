@@ -213,21 +213,27 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
     }
   }, [client, rows, messages, session.session_incarnation]);
   let count = 0;
-  let newestRefused = false;
+  let newestHasActions = false;
   let checkedReplies = 0;
-  for (const { target, admissions, items, missing } of visibleRows) {
+  let cancelRows = 0;
+  for (const row of visibleRows) {
+    const { target, admissions, items, missing } = row;
     count += admissions.length + items.length + (missing?.length ?? 0);
+    cancelRows += items.filter(item => client.mayCancelQueued(session, row, item) || client.cancelNote(target, item)).length;
     checkedReplies += items.filter(item => item.request_id && client.recovery(target, item.request_id)?.running === false).length;
-    if (admissions.length || items.length) newestRefused = items.at(-1)?.state === "refused";
+    if (admissions.length || items.length) {
+      const newest = items.at(-1);
+      newestHasActions = newest !== undefined && (newest.state === "refused" || client.mayCancelQueued(session, row, newest));
+    }
   }
   useLayoutEffect(() => {
     const viewport = section.current?.closest<HTMLElement>(".history-messages");
     if (!viewport) return;
     const followBottom = () => { if (following.current) viewport.scrollTop = viewport.scrollHeight; };
     followBottom();
-    // A refusal or a finished check expands the existing row. Keep its actions visible when the
-    // composer grows and gives the message viewport less room.
-    const observer = newestRefused && typeof ResizeObserver !== "undefined" ? new ResizeObserver(followBottom) : undefined;
+    // A refusal, a finished check or a Cancel button expands the existing row. Keep its actions
+    // visible when the composer grows and gives the message viewport less room.
+    const observer = newestHasActions && typeof ResizeObserver !== "undefined" ? new ResizeObserver(followBottom) : undefined;
     observer?.observe(viewport);
     const onScroll = () => { following.current = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 48; };
     viewport.addEventListener("scroll", onScroll);
@@ -235,7 +241,7 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
       observer?.disconnect();
       viewport.removeEventListener("scroll", onScroll);
     };
-  }, [count, newestRefused, checkedReplies]);
+  }, [count, newestHasActions, checkedReplies, cancelRows]);
   if (!usesSharedOutbox(session) || (count === 0 && blockers.length === 0 && !blockerError && retainedEdits.length === 0 && rows.every(row => !client.error(row.target)))) return null;
   return <section ref={section} className="history-outgoing history-shared-outgoing" aria-label="Shared replies">
     {blockerError ? <p role="status" className="history-outgoing-note">Queue status is unavailable. Reconnect to check it.</p> : null}
@@ -279,11 +285,17 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
           : state === "unknown" ? "Unknown"
           : state === "sending" && row.current && !item.edit_hold ? "Sending…" : null;
         const attempt = retirements.find(value => value.own && value.intent_id === item.id);
+        const cancelNote = client.cancelNote(row.target, item);
         const discard = attempt && queueTarget ? <button type="button" className="btn ghost" onClick={() => void client.retireAttempt(session, queueTarget, attempt)}>Discard</button> : null;
         return <article key={item.id} className="history-message is-user history-outgoing-reply" data-status={status}>
           <div className="history-outgoing-body">
             {!client.isDismissed(row, item) && !Object.hasOwn(row.proven, item.id) ? <OutgoingBubble uploadSessionId={session.id} text={item.text} attachments={row.attachments?.[item.id]} onDismiss={client.canDismiss(row, item) ? () => { void client.dismiss(row.target, item.id).catch(() => {}); } : undefined} /> : null}
             {label ? <p role="status" className="history-outgoing-status">{label}</p> : null}
+            {cancelNote ? <p role="status" className="history-outgoing-note">{cancelNote}</p> : null}
+            {client.mayCancelQueued(session, row, item) ? <div className="history-outgoing-actions">
+              <button type="button" className="btn ghost" disabled={client.cancelRunning(row.target, item.id)}
+                onClick={() => void client.cancelQueued(session, row.target, item.id)}>Cancel</button>
+            </div> : null}
             {status === "unknown" && provenByReceiptOnly(session, item.text)
               ? <p role="alert" className="history-outgoing-note">The command may have run. Salon will not run it again.</p> : null}
             {status === "unknown" && queueTarget ? row.current && item.request_id
