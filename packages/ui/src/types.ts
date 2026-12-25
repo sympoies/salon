@@ -6,7 +6,9 @@ import type {
   PublicAuthIncident,
   MachineStatus,
   AgentSessionContextUsage,
+  SessionControls,
   SessionLastPromptState,
+  SessionMode,
   StartupStatus,
 } from "@agent-console/shared/api";
 import type { ActivityTurnState } from "@agent-console/shared/activity";
@@ -65,7 +67,11 @@ export interface Session {
   readonly provider_resume?: ProviderResume | null;
   /** What the daemon reports this running session can do. */
   readonly capabilities?: readonly string[];
-  readonly terminal?: "attachable";
+  /** How the harness runs; absent for Codex and on hosts that do not report it. */
+  readonly session_mode?: SessionMode;
+  /** Present only on structured sessions. */
+  readonly session_controls?: SessionControls;
+  readonly terminal?: "attachable" | "none";
   readonly terminal_input?: "read_only";
   readonly attach_command?: string | null;
   readonly ssh_attach_command?: string | null;

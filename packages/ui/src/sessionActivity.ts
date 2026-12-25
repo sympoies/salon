@@ -629,6 +629,7 @@ export function buildSessionActivityDetails(
   const modelSettings = normalizeSessionModelSettings(session);
   const context = formatContextUsage(session.context_usage, nowMs, session.turn_state?.phase === "working");
   const runtimeRows: ActivityDetailRow[] = [
+    ...(session.session_mode ? [{ label: "Mode", value: titleCase(session.session_mode) }] : []),
     { label: "Model", value: modelSettings.model ?? "unknown" },
     { label: "Reasoning effort", value: modelSettings.reasoning_effort ?? "unknown" },
     ...(context ? [{ label: "Context usage", value: context.detail }] : []),

@@ -473,6 +473,17 @@ test("activity details expose freshness, delivery, source, and confidence access
   assert.equal(rows.get("Source"), "Codex · Provider Hook");
 });
 
+test("runtime details name the mode only when the host reports one", () => {
+  const modeOf = (overrides: Partial<DashboardSession>) => {
+    const input = { session: makeSession(overrides), machineReachable: true, focused: false, nowMs: now };
+    const runtime = buildSessionActivityDetails({ ...input, effective: selectSessionActivity(input) }).find(group => group.title === "Runtime");
+    return runtime?.rows.find(row => row.label === "Mode")?.value;
+  };
+  assert.equal(modeOf({ agent: "claude", mode: "interactive", session_mode: "terminal" }), "Terminal");
+  assert.equal(modeOf({ agent: "claude", mode: "interactive", session_mode: "structured" }), "Structured");
+  assert.equal(modeOf({ agent: "codex", mode: "interactive" }), undefined);
+});
+
 test("activity delivery detail is session-scoped for mixed old and new daemons", () => {
   const oldDaemon = makeSession({ machine: "mesa", turn_state: providerState("waiting") });
   const streamingDaemon = makeSession({ machine: "summit", turn_state: providerState("waiting") });

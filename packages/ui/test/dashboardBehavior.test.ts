@@ -7208,10 +7208,10 @@ test("an unsent conversation draft survives switching a tile to Terminal and bac
   assert.equal(draftEditor("a").value, "draft for A");
 });
 
-test("a tile without a terminal view stays a conversation against the default, a saved Terminal choice and Cmd+Y", async () => {
+// The rule reads the host's report, not the provider: tile A is the same Codex fixture as tile B.
+for (const sessionA of [{ terminal_input: "read_only" }, { terminal: "none" }] as const) test(`a tile that reports ${JSON.stringify(sessionA)} stays a conversation against the default, a saved Terminal choice and Cmd+Y`, async () => {
   const { mounted, select, isConversation, isTerminal, stored } = await mountTileDisplayDashboard({
-    // The rule reads the host's report, not the provider: tile A is the same Codex fixture as tile B.
-    sessionA: { terminal_input: "read_only" }, defaultDisplay: "terminal", stored: new Map([["summit/a", "terminal" as const]]),
+    sessionA, defaultDisplay: "terminal", stored: new Map([["summit/a", "terminal" as const]]),
   });
   await waitForCondition(() => isConversation("a") && isTerminal("b"), "tile A conversation beside tile B terminal");
   assert.deepEqual(tileDisplayActions(mounted.container), [], "nothing to switch to");

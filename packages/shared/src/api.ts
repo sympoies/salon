@@ -538,6 +538,28 @@ export function sessionCapabilities(value: unknown): (typeof PUBLIC_SESSION_CAPA
   return Array.isArray(value) ? PUBLIC_SESSION_CAPABILITIES.filter(capability => value.includes(capability)) : [];
 }
 
+/** How the harness runs: in a terminal, or structured, with the conversation as its only view. */
+export const SESSION_MODES = ["terminal", "structured"] as const;
+export type SessionMode = (typeof SESSION_MODES)[number];
+
+export function isSessionMode(value: unknown): value is SessionMode {
+  return SESSION_MODES.includes(value as SessionMode);
+}
+
+const SESSION_CONTROLS = [
+  "images", "model_change", "account_switch", "interrupt", "permission_answers", "resume", "restart", "clear",
+] as const;
+
+/** What a structured session's runtime supports, not whether an action is allowed now. */
+export type SessionControls = { readonly [control in (typeof SESSION_CONTROLS)[number]]?: boolean };
+
+function normalizeSessionControls(value: unknown): SessionControls | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  const known = SESSION_CONTROLS.filter(control => typeof raw[control] === "boolean");
+  return known.length ? Object.fromEntries(known.map(control => [control, raw[control]])) : undefined;
+}
+
 /**
  * Explicit public projection for daemon session records. Unknown fields and
  * unknown nested members are dropped so schema drift cannot expose host-only
@@ -585,7 +607,10 @@ export function projectPublicAgentSession(value: unknown): Record<string, unknow
   for (const field of ["resumable", "title_state_supported"] as const) {
     if (typeof raw[field] === "boolean") out[field] = raw[field];
   }
-  if (raw.terminal === "attachable") out.terminal = raw.terminal;
+  if (isSessionMode(raw.session_mode)) out.session_mode = raw.session_mode;
+  const sessionControls = normalizeSessionControls(raw.session_controls);
+  if (sessionControls) out.session_controls = sessionControls;
+  if (raw.terminal === "attachable" || raw.terminal === "none") out.terminal = raw.terminal;
   if (raw.terminal_input === "read_only") out.terminal_input = raw.terminal_input;
   if (raw.title_mode === "auto" || raw.title_mode === "pinned") out.title_mode = raw.title_mode;
   if (Number.isSafeInteger(raw.display_revision) && Number(raw.display_revision) >= 0) out.display_revision = Number(raw.display_revision);

@@ -258,6 +258,17 @@ test("a phone session without a terminal view opens the conversation under the T
   } finally { delete globalThis.__phoneSession; await h.close(); }
 });
 
+test("a phone session whose host reports only terminal \"none\" opens the conversation under the Terminal preference", async () => {
+  const h = await harness();
+  try {
+    await openNoTerminalSession(h, "terminal", { agent: "claude", session_mode: "structured", terminal: "none", terminal_input: undefined,
+      provider_resume: { provider: "claude", session_id: "thread" } });
+    assertNoElement(h.container, ".terminal-pane");
+    assert.ok(h.container.querySelector(".phone-conversation-pane"));
+    assertNoElement(h.container, '[aria-label="Switch to terminal"]');
+  } finally { delete globalThis.__phoneSession; await h.close(); }
+});
+
 for (const preference of ["conversation", "terminal"] as const) {
   test(`without machine history a phone session without a terminal view stays on the conversation (${preference} preference)`, async () => {
     const h = await harness();

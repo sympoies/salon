@@ -694,3 +694,19 @@ test("public session records preserve the announced read-only terminal mode", ()
   assert.deepEqual(projectPublicAgentSession(session), session);
   assert.deepEqual(projectPublicAgentSession({ terminal_input: { raw: "private" } }), {});
 });
+
+test("public session records keep the reported mode, a missing terminal and the known controls", () => {
+  const session = {
+    agent: "claude", mode: "interactive", session_mode: "structured", terminal: "none",
+    session_controls: {
+      images: false, model_change: false, account_switch: false, interrupt: true,
+      permission_answers: false, resume: true, restart: false, clear: true,
+    },
+  };
+  assert.deepEqual(projectPublicAgentSession(session), session);
+  assert.deepEqual(projectPublicAgentSession({ agent: "claude", session_mode: "terminal" }), { agent: "claude", session_mode: "terminal" });
+  assert.deepEqual(projectPublicAgentSession({ session_controls: { interrupt: true, clear: "yes", private_control: true } }), { session_controls: { interrupt: true } });
+  for (const value of ["headless", "", 1, null, { raw: "private" }]) {
+    assert.deepEqual(projectPublicAgentSession({ session_mode: value, terminal: value, session_controls: value }), {});
+  }
+});

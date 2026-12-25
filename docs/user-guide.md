@@ -110,6 +110,8 @@ Session cards show a preview line:
 - If the machine offers no conversation history, Salon says so. You can still send messages.
 - If the session failed to start or cannot be resumed, the reason shows above the conversation.
   The owner also sees the available recovery actions. A read-only viewer does not.
+- When the machine reports how a session runs, the session details show **Mode**: **Terminal** or
+  **Structured**. A structured session has no terminal view.
 
 ## Quote a reply
 
