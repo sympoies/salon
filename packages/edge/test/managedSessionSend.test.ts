@@ -345,7 +345,7 @@ test("read access never allows a send, and send access never allows a read", asy
   assert.equal(await buffer(), 404);
   assert.equal(await f.upload(), 200);
   assert.equal(await f.queue(1), 201);
-  assert.ok(f.asked.every(ctx => ctx.access === (ctx.principalId === SENDER ? "send" : "read")));
+  assert.ok(f.asked.every(ctx => ctx.principalId === SENDER ? ctx.access === "send" : ctx.access === "read" || ctx.access === "list"));
 });
 
 test("an uncertain delivery settles from its receipt while access remains, without a second prompt", async t => {

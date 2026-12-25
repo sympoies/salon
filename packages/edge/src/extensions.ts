@@ -114,9 +114,10 @@ export interface EdgeSubmissionScopeContext {
   };
 }
 
-export type EdgeManagedSessionAccessKind = "read" | "send";
+/** `list` shows only that the session exists, who it is and its status. `read` also opens its text. */
+export type EdgeManagedSessionAccessKind = "read" | "list" | "send";
 
-/** One question about managed access: may this principal read, or send to, this exact live session now? */
+/** One question about managed access: may this principal read, list or send to this exact live session now? */
 export interface EdgeManagedSessionAccessContext {
   readonly principalId: string;
   readonly access: EdgeManagedSessionAccessKind;
@@ -254,10 +255,11 @@ export interface EdgeExtension {
   /**
    * Grants a managed principal access to one exact live session that no stored grant covers. Core asks
    * only after its own machine, owner and principal checks pass. Only a strict `true` allows; a throw,
-   * a Promise or any other value refuses. Core asks a managed reader's question as `read` and a
-   * send-only principal's as `send`, and one answer never covers the other.
+   * a Promise or any other value refuses. Core asks a managed reader's question as `read`, and for the
+   * session list also as `list` when `read` is refused. It asks a send-only principal's as `send`. One
+   * answer never covers another kind.
    *
-   * The hook is synchronous. One list request may call it once per eligible session row, and queued
+   * The hook is synchronous. One list request may call it twice per eligible session row, and queued
    * input asks again on every delivery check, so answer from data already held and do not read the
    * source again on every call. A refusal ends queued input for good. Core never stores an answer.
    * At most one extension may implement the hook.

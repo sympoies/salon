@@ -6,13 +6,14 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { runTestCredential } from "../scripts/test-credential.ts";
 import { AccessStore } from "../src/accessStore.ts";
-import type { BoardRecord } from "../src/board/record.ts";
+import { BOARD_RECORD_SCHEMA, BOARD_SNAPSHOT_SCHEMA, type BoardRecord } from "../src/board/record.ts";
 import { BoardStore } from "../src/board/store.ts";
 import { loadConfig } from "../src/config.ts";
 import { createEdgeExtensionRegistry, type EdgeExtension, type EdgeManagedSessionAccessContext } from "../src/extensions.ts";
 import { createEdgeServer } from "../src/server.ts";
 import { TestCredentialStore } from "../src/testCredentials.ts";
 import { listenOnLoopback } from "./support.ts";
+import { SESSION_LIST_REVISION_HEADER } from "@agent-console/shared/api";
 
 const READER = "tester-reader";
 const NOW = Date.parse("2030-01-02T00:00:00Z");
@@ -23,29 +24,63 @@ type Row = Record<string, unknown> & { id: string };
 const session = (id: string, overrides: Record<string, unknown> = {}): Row => ({ id, agent: "claude", status: "running",
   session_incarnation: `${id}-inc`, created_at: CREATED, runtime_started_at: CREATED, provider_resume: { provider: "claude", session_id: `thread-${id}` }, ...overrides });
 
-async function fixture(t: TestContext, options: { withoutHook?: boolean } = {}) {
+/** Marks every free-text value of `detailed()`, so one search shows whether any of it left the edge. */
+const PRIVATE = "synthetic-private-text";
+/** A row with conversation text, a title, locations and error detail in every place a session can hold them. */
+const detailed = (id: string) => session(id, {
+  mode: "tmux", title: `${PRIVATE} title`, title_mode: "auto", title_revision: 3, cwd: `/workspace/${PRIVATE}`, repo_name: PRIVATE,
+  workspace: "example", tmux_session: PRIVATE, attach_command: `attach ${PRIVATE}`, updated_at: "2030-01-01T05:00:00Z",
+  last_terminal_activity_at: "2030-01-01T05:00:00Z", role: "coordinator", model: "example-model", resumable: true,
+  last_prompt: { text: `${PRIVATE} prompt`, truncated: false, submitted_at: "2030-01-01T04:00:00Z" }, last_prompt_state: "current",
+  last_prompt_continuity: "synthetic-continuity", last_message: { role: "assistant", text: `${PRIVATE} message` },
+  lineage: { schema_version: "agent-session.session-lineage.v2", opener: null, parent: null, parent_revision: 0, starter: { kind: "user", via: "cli" } },
+  turn_state: { schema_version: "agent-session.turn-state.v1", phase: "waiting", phase_changed_at: "2030-01-01T05:00:00Z", revision: 4,
+    source: { kind: "provider_hook", provider: "claude", confidence: "authoritative" }, diagnostic: { reason: "provider_projection_unavailable" },
+    last_turn: { provider_turn_id: PRIVATE, completed_at: "2030-01-01T05:00:00Z", outcome: "failed", provider_failure_kind: "authentication" } },
+  startup: { schema_version: "agent-session.startup.v1", state: "failed", stage: "tmux", started_at: CREATED, occurred_at: CREATED,
+    failure_code: "terminal-runtime-create-failed", message: "The terminal runtime could not be created.", retry_safe: true },
+});
+/** Everything a list-only reader may see of `detailed()`. A new row field stays out until it is added here and in the edge. */
+const listOnly = (id: string) => ({
+  machine: "fixture", id, created_at: CREATED, session_incarnation: `${id}-inc`, agent: "claude", status: "running",
+  last_terminal_activity_at: "2030-01-01T05:00:00Z", activity_observed_at: "2030-01-02T00:00:00Z",
+  turn_state: { phase: "waiting", last_turn: { outcome: "failed" } }, startup: { state: "failed" },
+});
+
+async function fixture(t: TestContext, options: { withoutHook?: boolean; decorateSessions?: EdgeExtension["decorateSessions"] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "console-managed-access-"));
   const path = join(dir, "access.sqlite");
   const boardPath = join(dir, "board.sqlite");
   const credentials = new TestCredentialStore(path);
   let token = "";
   credentials.issue(READER, value => { token = value; });
+  let globalToken = "";
   credentials.issue("tester-other", () => {});
+  credentials.issue("tester-global", value => { globalToken = value; });
   /** The live rows of each machine. `idle` is configured as inactive. */
   const rows: Record<string, Row[]> = { fixture: [session("shared"), session("private")], second: [], idle: [] };
+  /** Sessions with a stashed saved draft. */
+  const drafts: string[] = [];
   const daemonCalls: string[] = [];
   const daemon = createServer((req, res) => {
     const machine = req.headers.authorization!.replace("Bearer daemon-", "");
     const url = new URL(req.url!, "http://daemon");
     res.setHeader("content-type", "application/json");
     if (url.pathname === "/sessions") {
-      res.end(JSON.stringify({ ok: true, data: { sessions: rows[machine] } }));
+      res.end(JSON.stringify({ ok: true, data: { sessions: rows[machine],
+        observed_at: "2030-01-02T00:00:00Z", capabilities: { last_message: true } } }));
       return;
     }
     daemonCalls.push(`${machine} ${req.method} ${url.pathname}`);
     if (url.pathname === "/history/sessions") {
       res.end(JSON.stringify({ ok: true, data: { sessions: rows[machine]!.map(row => ({ id: `history-${row.id}`, provider: "claude",
         provider_session_id: `thread-${row.id}`, cwd: "/workspace", created_at: CREATED, updated_at: CREATED, resumable: true })) } }));
+      return;
+    }
+    if (url.pathname === "/board/v1") {
+      res.end(JSON.stringify({ ok: true, data: { machine, board: { machine, schema_version: BOARD_SNAPSHOT_SCHEMA, record_schema: BOARD_RECORD_SCHEMA,
+        skipped_count: 0, records: machine !== "fixture" ? [] : drafts.map(id => ({ machine, session_id: id, created_at: CREATED, stale_draft: {
+          event: "stale_draft_stashed", draft_id: "draft-1", saved_at: CREATED, session_id: id, bytes: 5, cleared: true } })) } } }));
       return;
     }
     res.end(JSON.stringify({ ok: true, data: url.pathname.endsWith("/messages") ? { messages: [] } : { text: "synthetic screen" } }));
@@ -72,6 +107,7 @@ async function fixture(t: TestContext, options: { withoutHook?: boolean } = {}) 
       { id: "narrow-owner", token: "narrow-owner-fixture", machines: ["second"], permissions: [] },
       { id: READER, managedCredential: true, machines: ["fixture", "idle"], permissions: [] },
       { id: "tester-other", managedCredential: true, machines: ["fixture"], permissions: [] },
+      { id: "tester-global", managedCredential: true, globalRead: true, machines: ["fixture"], permissions: [] },
     ]),
   });
   const access = new AccessStore(path);
@@ -82,7 +118,7 @@ async function fixture(t: TestContext, options: { withoutHook?: boolean } = {}) 
 
   const asked: EdgeManagedSessionAccessContext[] = [];
   let answer: (ctx: EdgeManagedSessionAccessContext) => unknown = () => false;
-  const extension: EdgeExtension = { id: "directory", ...(options.withoutHook ? {} : {
+  const extension: EdgeExtension = { id: "directory", ...(options.decorateSessions ? { decorateSessions: options.decorateSessions } : {}), ...(options.withoutHook ? {} : {
     managedSessionAccess(ctx: EdgeManagedSessionAccessContext) { asked.push(ctx); return answer(ctx) as boolean; },
   }) };
   const edge = createEdgeServer(config, { extensions: [extension], board: { autoStart: false, now: () => NOW } });
@@ -96,8 +132,8 @@ async function fixture(t: TestContext, options: { withoutHook?: boolean } = {}) 
     rmSync(dir, { recursive: true, force: true });
   });
 
-  const call = (endpoint: string, method = "GET", principal = READER) => fetch(base + endpoint, { method,
-    headers: { authorization: `Bearer ${principal === READER ? token : `${principal}-fixture`}`, "x-console-expected-principal": principal,
+  const call = (endpoint: string, method = "GET", principal = READER) => fetch(base + endpoint, { method, signal: AbortSignal.timeout(10_000),
+    headers: { authorization: `Bearer ${{ [READER]: token, "tester-global": globalToken }[principal] ?? `${principal}-fixture`}`, "x-console-expected-principal": principal,
       ...(method === "GET" ? {} : { "content-type": "application/json" }) }, ...(method === "GET" ? {} : { body: "{}" }) });
   const status = async (endpoint: string, method = "GET", principal = READER) => {
     const response = await call(endpoint, method, principal);
@@ -109,8 +145,13 @@ async function fixture(t: TestContext, options: { withoutHook?: boolean } = {}) 
     assert.equal(response.status, 200);
     return (await response.json() as { data: { sessions: Row[] } }).data.sessions.map(row => row.id).sort();
   };
+  /** The whole list answer: its parsed rows and its exact text. */
+  const listed = async (principal = READER) => {
+    const text = await (await call("/api/sessions", "GET", principal)).text();
+    return { text, rows: (JSON.parse(text) as { data: { sessions: Row[] } }).data.sessions };
+  };
   const buffer = (id: string, machine = "fixture", principal = READER) => status(`/api/sessions/${machine}/${id}/buffer`, "GET", principal);
-  return { path, access, rows, daemonCalls, asked, claim, call, status, list, buffer,
+  return { base, token: () => token, path, access, rows, drafts, daemonCalls, asked, claim, call, status, list, listed, buffer,
     answer(next: typeof answer) { answer = next; },
     /** Allows exactly the listed identities, as a distribution that follows live sessions would. */
     allow(...targets: Array<[id: string, incarnation: string, createdAt: string]>) {
@@ -286,3 +327,105 @@ for (const withoutHook of [true, false]) {
     assert.equal(await f.buffer("shared"), 404);
   });
 }
+
+test("a list-only session shows an allowlisted row without its text, and nothing else of it", async t => {
+  const f = await fixture(t);
+  f.rows.fixture = [detailed("shared"), detailed("private")];
+  f.drafts.push("shared", "private");
+  f.answer(({ access, target }) => access === "list" && target.sessionId === "shared");
+
+  // The owner's row proves that the source holds the text, the title and the draft.
+  let owned: Row | undefined;
+  for (let attempt = 0; attempt < 50 && !owned?.stale_draft; attempt += 1) {
+    owned = (await f.listed("owner")).rows.find(row => row.id === "shared");
+    if (!owned?.stale_draft) await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  for (const field of ["title", "cwd", "repo_name", "last_prompt", "last_prompt_state", "last_prompt_continuity", "last_message", "stale_draft",
+    "provider_resume", "coordinator_tree"]) assert.ok(owned?.[field], field);
+
+  const { rows, text } = await f.listed();
+  assert.deepEqual(rows, [listOnly("shared")]);
+  assert.doesNotMatch(text, new RegExp(PRIVATE));
+  const revised = await fetch(`${f.base}/api/sessions`, { headers: { authorization: `Bearer ${f.token()}`, [SESSION_LIST_REVISION_HEADER]: "" } });
+  assert.deepEqual((await revised.json() as { data: { sessions: Row[] } }).data.sessions, [listOnly("shared")], "the revision read has the same row");
+  assert.deepEqual(f.access.managedGrants(), [], "an answer is never stored");
+
+  f.answer(() => false);
+  assert.deepEqual(await f.list(), [], "the next list omits the row");
+});
+
+test("a list-only session is refused on every other route as if it were not listed", async t => {
+  const f = await fixture(t);
+  f.answer(({ access }) => access === "list");
+  assert.deepEqual(await f.list(), ["private", "shared"]);
+  f.daemonCalls.length = 0;
+  for (const route of ["buffer", "glance", "drafts", "drafts/draft-1"]) {
+    assert.equal(await f.status(`/api/sessions/fixture/shared/${route}`), 404, route);
+  }
+  assert.equal(await f.status("/api/history/sessions/fixture/history-shared/messages"), 404);
+  for (const route of ["send", "archive", "attach-ticket"]) {
+    assert.equal(await f.status(`/api/sessions/fixture/shared/${route}`, "POST"), 403, route);
+  }
+  // The list refreshes the saved draft board in the background, for every reader.
+  assert.deepEqual(f.daemonCalls.filter(call => !call.endsWith("/board/v1")), [], "refused requests never reach the daemon");
+
+  const board = await (await f.call("/api/board")).json() as { data: { board: { records: unknown[] } } };
+  assert.deepEqual(board.data.board.records, []);
+  const history = await (await f.call("/api/history/sessions?machine=fixture")).json() as { data: { sessions: unknown[] } };
+  assert.deepEqual(history.data.sessions, []);
+  const stream = (await f.call("/api/activity/events")).body!.getReader();
+  let events = "";
+  while (!events.includes('"sessions":[')) {
+    const { value, done } = await stream.read();
+    assert.equal(done, false, events);
+    events += Buffer.from(value!).toString();
+  }
+  await stream.cancel();
+  assert.match(events, /"sessions":\[\]/, "the activity stream omits the session");
+});
+
+test("read access keeps the full row and wins over list-only access", async t => {
+  const f = await fixture(t);
+  f.rows.fixture = [detailed("shared"), detailed("private")];
+  f.answer(({ access, target }) => access === "list" || target.sessionId === "shared");
+  const reader = (await f.listed()).rows;
+  const owner = (await f.listed("owner")).rows;
+  assert.deepEqual(reader.find(row => row.id === "shared"), owner.find(row => row.id === "shared"));
+  assert.deepEqual(reader.find(row => row.id === "private"), listOnly("private"));
+  assert.equal(await f.buffer("shared"), 200);
+  assert.equal(await f.buffer("private"), 404);
+
+  // A stored grant and the global view already show the full row, so list-only access never reduces it.
+  runTestCredential(["grant", "--db", f.path, "--principal", READER, "--machine", "fixture", "--session", "private"]);
+  f.answer(({ access }) => access === "list");
+  assert.deepEqual((await f.listed()).rows.find(row => row.id === "private"), owner.find(row => row.id === "private"));
+  assert.ok((await f.listed("tester-global")).rows.every(row => row.last_prompt), "a global reader keeps full rows");
+});
+
+test("only a strict true lists a session, and an extension decorates the reduced row", async t => {
+  const seen: unknown[] = [];
+  const f = await fixture(t, { decorateSessions: (_ctx, sessions) => {
+    for (const row of sessions) {
+      seen.push(structuredClone(row));
+      row.role = "example-role";
+    }
+    return { example_metadata: true };
+  } });
+  f.rows.fixture = [detailed("shared")];
+  for (const [name, answer] of [["1", () => 1], ["a promise", () => Promise.resolve(true)],
+    ["a throw", () => { throw new Error("synthetic failure"); }]] as Array<[string, () => unknown]>) {
+    f.answer(({ access }) => access === "list" && answer());
+    assert.deepEqual(await f.list(), [], name);
+  }
+  f.answer(({ access }) => access === "list");
+  f.asked.length = 0;
+  const data = (JSON.parse((await f.listed()).text) as { data: Record<string, unknown> }).data;
+  assert.deepEqual(seen, [listOnly("shared")]);
+  assert.deepEqual(data.sessions, [{ ...listOnly("shared"), role: "example-role" }], "what the extension adds stays, not the daemon's own role");
+  assert.equal(data.example_metadata, true);
+  assert.deepEqual(f.asked.map(ctx => ctx.access), ["read", "list"], "list is asked only after read is refused");
+  f.answer(() => true);
+  f.asked.length = 0;
+  await f.list();
+  assert.deepEqual(f.asked.map(ctx => ctx.access), ["read"], "an allowed read asks nothing more");
+});
