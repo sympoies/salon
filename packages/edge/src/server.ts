@@ -4321,17 +4321,25 @@ function visibleSessions(
     ) {
       try {
         const claimant = claimants.get(index) ?? principalId;
-        store.claimProvider(claimant, session.machine, resume.provider, resume.session_id);
+        // Another principal's session grant holds a conversation before any read
+        // records its owner. A registered owner is not affected by such a grant.
         if (
-          needsBinding.has(index)
-          && typeof session.id === "string"
-          && typeof session.session_incarnation === "string"
+          store.ownsProvider(claimant, session.machine, resume.provider, resume.session_id)
+          || store.providerSessions(session.machine, resume.provider, resume.session_id)
+            .every(row => row.principalId === claimant)
         ) {
-          store.bindSessionProvider(
-            claimant, session.machine, session.id, session.session_incarnation,
-            resume.provider, resume.session_id,
-            typeof session.runtime_started_at === "string" ? session.runtime_started_at : undefined,
-          );
+          store.claimProvider(claimant, session.machine, resume.provider, resume.session_id);
+          if (
+            needsBinding.has(index)
+            && typeof session.id === "string"
+            && typeof session.session_incarnation === "string"
+          ) {
+            store.bindSessionProvider(
+              claimant, session.machine, session.id, session.session_incarnation,
+              resume.provider, resume.session_id,
+              typeof session.runtime_started_at === "string" ? session.runtime_started_at : undefined,
+            );
+          }
         }
       } catch {
         // A provider identity conflict must not transfer history ownership. The

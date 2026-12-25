@@ -8,6 +8,9 @@ Changes in each Salon core SDK release, newest first.
 
 ## Unreleased
 
+- The session list records an owner for a conversation only when no other principal's session
+  grant names it. While no owner is recorded, such a session can leave the list after a runtime
+  replacement. See [recording a missing owner](operator-runbooks.md#record-a-missing-conversation-owner).
 - A `provider_continuity` chain now advances an ownership grant only when the snapshot's
   `provider_resume` names both the chain's provider and its last conversation. See
   [continuity evidence](coordination-resume.md#continuity-evidence).
