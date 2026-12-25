@@ -335,6 +335,24 @@ for (const press of ["click", "tap"] as const) {
     assert.deepEqual(await rows(), ["first", "second"]);
   });
 
+  test(`a ${press} on Quote quotes once while a Read aloud error shows on the message above`, async t => {
+    const { page, wait, rows, settle, centre, action, show, quotes } = await openForPresses(t);
+    const readAloud = (id: string) => `document.querySelector('[data-history-message-id=${id}] .read-aloud button')`;
+    await show("first");
+    await page.evaluate(`${readAloud("first")}.click()`);
+    await wait("requests.length === 1");
+    await show("second");
+    await page.evaluate("requests[0]('speech-provider-unavailable')");
+    await wait("document.querySelector('[data-history-message-id=first] .read-aloud [role=status]')?.innerText === 'The speech service is unavailable'");
+    const [x, y] = await centre(action("second", "quote"));
+    // A drag without distance is a mouse press with one step before the release.
+    await (press === "click" ? page.drag(x, x, y) : page.tap(x, y));
+    await settle();
+    // Clearing the error would move Quote between the press and the release, and its click would be lost.
+    assert.deepEqual(await rows(), ["first", "second"], "the press on Quote keeps the error above it");
+    assert.deepEqual(await quotes(), ["Keep the soil damp."]);
+  });
+
   test(`a ${press} on Quote quotes once in both modes`, async t => {
     for (const mode of ["always", "on-demand"] as const) {
       const { page, settle, centre, action, show, quotes } = await openForPresses(t, mode);

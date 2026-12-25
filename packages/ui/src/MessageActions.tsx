@@ -50,8 +50,10 @@ export function MessageActions({ text, messageKey, onQuote }: {
     const dismiss = () => { if (open) setOpenMessage(null); setDismissals(count => count + 1); };
     const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") dismiss(); };
     const onPress = (event: Event) => {
-      const target = event.target as Node;
+      const target = event.target as Element;
       if (row.current?.closest(".history-bubble")?.contains(target)) return;
+      // A press on any message's button row acts there: hiding this row or its error would move that button mid-press.
+      if (target.closest(".message-actions")) return;
       // The other controls of this message, such as a tool row, keep the row: hiding it would move them mid-press.
       if (row.current?.closest("article")?.contains(target) && onOwnAction(target)) return;
       dismiss();
