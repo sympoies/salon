@@ -102,6 +102,24 @@ export function normalizeRefusedOutboxAction(value: unknown): RefusedOutboxActio
     ? { ...(raw.resend_of ? { resend_of: raw.resend_of } : {}), operation: raw.operation, expected_session_incarnation: raw.expected_session_incarnation, base_revision: Number(raw.base_revision) } : null;
 }
 
+/** The user accepts a possible duplicate of a reply that a settle attempt could not resolve. */
+export interface UnconfirmedResendAction {
+  readonly operation: "resend_unconfirmed";
+  readonly resend_of: string;
+  readonly confirm_duplicate: true;
+  readonly expected_session_incarnation: string;
+  readonly base_revision: number;
+}
+export function normalizeUnconfirmedResendAction(value: unknown): UnconfirmedResendAction | null {
+  const raw = record(value);
+  return raw && only(raw, ["operation", "resend_of", "confirm_duplicate", "expected_session_incarnation", "base_revision"])
+    && raw.operation === "resend_unconfirmed" && raw.confirm_duplicate === true && isPromptRequestId(raw.resend_of)
+    && isPromptIncarnation(raw.expected_session_incarnation)
+    && Number.isSafeInteger(raw.base_revision) && Number(raw.base_revision) > 0
+    ? { operation: "resend_unconfirmed", resend_of: raw.resend_of, confirm_duplicate: true,
+      expected_session_incarnation: raw.expected_session_incarnation, base_revision: Number(raw.base_revision) } : null;
+}
+
 /** The owner retires a submitted reply whose delivery was never proven. */
 export interface SubmittedOutboxAction {
   readonly operation: "retire_submitted";

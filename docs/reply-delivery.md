@@ -8,7 +8,8 @@ The unshipped steering proposal lives in [Reply steering](design/reply-steering.
 - Salon dispatches each attempt at most once, including across edge and daemon restarts.
 - It does not guarantee delivery, model consumption or exactly-once execution.
 - A definite refusal before delivery permits a new attempt.
-- An unconfirmed attempt is never sent again automatically.
+- An unconfirmed attempt is never sent again automatically. Only a user who accepts a possible
+  duplicate can send it again. See [Check and resend](#check-and-resend).
 - This follows the [prompt contract][prompt].
 
 ## Admission
@@ -172,6 +173,24 @@ The edge consumes the refusal and admits a new intent in one transaction.
 The extension input key and prior intent IDs follow the successor. Each receipt ID still identifies one request.
 The dispatcher assigns a new request ID. No unkeyed send follows a failed check or resend.
 A reply refused before its first claim has no request ID and can return to the queue directly.
+
+`resend_unconfirmed` is the only outbox action that sends an unknown reply again without proof.
+The delivery may then arrive twice, so the edge never starts it on its own. The action requires:
+
+- `confirm_duplicate: true`, which states that the user accepted a possible duplicate;
+- `resend_of` with the unknown request, the item revision and the live incarnation;
+- an inconclusive settle, or the edge answers 409 `outbox-settle-required`.
+
+A settle is inconclusive when the daemon answers and the reply is still unknown, or when it answers 404.
+A timeout, a transport failure, a malformed answer and an incarnation conflict do not count.
+Each new settle withdraws the earlier result, and only the latest settle can set it again.
+
+The edge retires the unknown reply, admits its successor and records the confirmation in one transaction.
+A proven resend keeps the original's refused receipt, such as `prompt-not-delivered`, and has no row
+in `outbox_confirmed_resends`, while a user-confirmed resend always has one.
+The successor joins the end of the queue. An unconfirmed Antigravity `!` reply is refused with
+`outbox-shell-resend-unavailable`, because its command may have run.
+The conversation does not offer this action yet.
 
 An unknown attempt pauses later items for up to 2 minutes. **Continue queue** releases the pause.
 Only **Discard** removes the saved unknown reply. Neither action establishes delivery.

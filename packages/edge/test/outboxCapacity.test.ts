@@ -103,6 +103,21 @@ for (const refusal of ["before-dispatch", "receipt"] as const) {
   });
 }
 
+test("a confirmed resend that finds a full queue leaves the unknown reply and its text unchanged", () => {
+  const directory = mkdtempSync(join(tmpdir(), "outbox-resend-capacity-"));
+  const store = new OutboxStore(join(directory, "state.sqlite"));
+  try {
+    const waiting = Array.from({ length: 255 }, (_, index) => ({ id: `waiting-${index}`, text: `Waiting ${index}`, request_id: null }));
+    store.transfer(target, [...waiting, { id: "uncertain", text: "Outcome unknown", request_id: "request-a" }], "credentials");
+    const attempt = store.unknownAttempt(target, "request-a")!;
+    store.finishInconclusiveSettle(attempt, store.beginSettle(attempt));
+    const before = store.snapshot(target);
+    assert.throws(() => store.resendUnconfirmed(target, "uncertain", { operation: "resend_unconfirmed", resend_of: "request-a",
+      confirm_duplicate: true, base_revision: attempt.item.revision, expected_session_incarnation: target.incarnation }, "credentials"), /outbox-capacity/);
+    assert.deepEqual(store.snapshot(target), before);
+  } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
+});
+
 test("retire-and-repeat stays within the sender and store row limits", () => {
   const directory = mkdtempSync(join(tmpdir(), "outbox-retirement-capacity-"));
   const path = join(directory, "state.sqlite");
