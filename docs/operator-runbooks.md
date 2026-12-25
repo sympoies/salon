@@ -154,6 +154,9 @@ node --conditions=source packages/edge/scripts/import-owner.ts \
 
 This removes grants whose session records no longer exist on one machine.
 
+A conversation with no recorded owner keeps its History unavailable while another principal's session grant
+names it; this cleanup removes the grant of a deleted session, and `--import-provider` records the owner directly.
+
 ```bash
 node --conditions=source packages/edge/scripts/import-owner.ts \
   --principal "$OWNER" --cleanup-deleted "$MACHINE" --check
