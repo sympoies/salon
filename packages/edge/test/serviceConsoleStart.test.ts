@@ -444,6 +444,7 @@ test("a malformed service create is refused and never reaches a session-scoped p
       [{ ...SERVICE, session: { ...SESSION, work: {} } }, OPERATION, "invalid-request"],
       [{ ...SERVICE, session: { ...SESSION, origin: { parent: { machine: "summit", session_id: "x" } } } }, OPERATION, "invalid-request"],
       [{ ...SERVICE, session: { ...SESSION, agent: "" } }, OPERATION, "invalid-request"],
+      [{ ...SERVICE, session: { ...SESSION, agent_args: ["--unknown-option"] } }, OPERATION, "invalid-request"],
       [{ ...SERVICE, session: { agent: "claude", cwd: "/abs/path" } }, OPERATION, "lineage-invalid"],
       [{ ...SERVICE, session: { ...SESSION, lineage: { ...ROOT_LINEAGE, parent: { machine: "summit", session_id: "x", session_incarnation: "y" } } } }, OPERATION, "lineage-invalid"],
       [{ ...SERVICE, session: { ...SESSION, lineage: { ...ROOT_LINEAGE, starter: { kind: "session", via: "console" } } } }, OPERATION, "lineage-invalid"],

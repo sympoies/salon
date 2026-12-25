@@ -230,6 +230,7 @@ test("invalid intent, identity and lineage are rejected without dispatch", async
     [{ ...input, attest_role: "true" }, "console-create-invalid-body"],
     [{ ...input, session: { ...input.session, attest_role: true } }, "console-create-invalid-body"],
     [{ ...input, session: { ...input.session, id: undefined } }, "console-create-invalid-body"],
+    [{ ...input, session: { ...input.session, agent_args: ["--unknown-option"] } }, "console-create-invalid-body"],
     [JSON.stringify(input).replace('"attest_role":true', '"attest_role":true,"attest_role":true'), "console-create-invalid-body"],
     [{ ...input, session: { ...input.session, role: null } }, "identity_session_binding_untrusted"],
     [{ ...input, session: { ...input.session, forge_context: null } }, "identity_session_binding_untrusted"],

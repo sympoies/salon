@@ -1,3 +1,4 @@
+import { acceptsAgentArgs } from "./agentArgs.ts";
 import { accountConflict, projectAccount, refusedAccount, translateAccount, type SessionAccountCheck } from "./createAccount.ts";
 import { isAccountProvider, normalizeAccountNickname } from "@agent-console/shared/api";
 import { normalizeSessionLineageRef, normalizeSessionRole, SESSION_LINEAGE_SCHEMA } from "@agent-console/shared/lineage";
@@ -1227,7 +1228,8 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
       if (!session || Object.keys(session).some(key => !RESUME_CHECK_KEYS.includes(key))
         || typeof session.agent !== "string" || !session.agent || typeof session.resume !== "string" || !session.resume
         || ["cwd", "claude_account", "codex_account", "account", "agent_profile"].some(key => session[key] !== undefined && typeof session[key] !== "string")
-        || (session.agent_args !== undefined && (!Array.isArray(session.agent_args) || !session.agent_args.every(v => typeof v === "string")))
+        || (session.agent_args !== undefined && (!Array.isArray(session.agent_args) || !session.agent_args.every(v => typeof v === "string")
+          || !acceptsAgentArgs(session.agent, session.agent_args)))
         || (request.machine !== undefined && (typeof request.machine !== "string" || !request.machine))) return fail(400, "invalid-request", "invalid resume check request");
       if (accountConflict(session)) return fail(400, "account-conflict", "conflicting account fields");
       const forwarded = { ...session };

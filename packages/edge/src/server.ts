@@ -6,6 +6,7 @@ import { daemonFetch as unguardedDaemonFetch } from "./upstream.ts";
 import { DeviceCredentialStore, credentialHash, type DeviceIdentity } from "./deviceCredentials.ts";
 import { handleDeviceAuth, deviceCookie } from "./deviceAuthRoutes.ts";
 import { join } from "node:path";
+import { acceptsAgentArgs } from "./agentArgs.ts";
 import { accountConflict, accountRefusal, projectAccount, refusedAccount, translateAccount } from "./createAccount.ts";
 import { sanitizeAttachmentName } from "@agent-console/shared/conversation-images";
 import { normalizeSavedDraft } from "@agent-console/shared";
@@ -4360,6 +4361,7 @@ function projectCreateSessionBody(value: unknown): Record<string, unknown> | nul
     // dropped above. Without this the profile's own argv is only the prefix of
     // whatever a caller supplies.
     if (body.agent_profile === undefined) {
+      if (!acceptsAgentArgs(raw.agent, raw.agent_args)) return null;
       body.agent_args = raw.agent_args;
     }
   }

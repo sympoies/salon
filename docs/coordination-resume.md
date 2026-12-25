@@ -28,6 +28,9 @@ Request:
 
 - `machine` defaults to the authenticated relay machine.
 - The session may also include `cwd`, `agent_profile` and `agent_args`.
+- `agent_args` accepts only the agent options listed in
+  [`agentArgs.ts`](../packages/edge/src/agentArgs.ts), as every session create does. Anything
+  else is `invalid-request`.
 - The target owns provider and profile admission.
 - Other check fields are rejected, including prompts, owner selection and operation identifiers.
 
