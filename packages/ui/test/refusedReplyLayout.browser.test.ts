@@ -10,7 +10,7 @@ interface Measurement {
   readonly composer: number;
   readonly rowTop: number;
   readonly viewportTop: number;
-  readonly buttons: { label: string; bottom: number; hit: boolean; coveredByComposer: boolean }[];
+  readonly buttons: { label: string; bottom: number; hit: boolean; wide: boolean; coveredByComposer: boolean }[];
 }
 
 test("the newest refused reply stays above the composer while following the conversation", async t => {
@@ -43,7 +43,7 @@ test("the newest refused reply stays above the composer while following the conv
       throw new Error("Conversation fixture did not settle");
     };
     const measure = () => {
-      const row = viewport().querySelector('[data-status="refused"]');
+      const row = [...viewport().querySelectorAll(".history-outgoing-reply")].at(-1);
       return {
         composer: document.querySelector(".conversation-composer").getBoundingClientRect().top,
         rowTop: row.getBoundingClientRect().top,
@@ -51,12 +51,13 @@ test("the newest refused reply stays above the composer while following the conv
         buttons: [...row.querySelectorAll(".history-outgoing-actions button")].map(button => {
           const box = button.getBoundingClientRect();
           const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
-          return { label: button.textContent, bottom: box.bottom, hit: hit === button,
+          return { label: button.textContent, bottom: box.bottom, hit: hit === button, wide: box.right <= window.innerWidth,
             coveredByComposer: Boolean(hit?.closest(".conversation-composer")) };
         }),
       };
     };
-    window.runRefusedReplyFixture = async view => {
+    window.runRefusedReplyFixture = async (view, theme) => {
+      document.documentElement.setAttribute("data-theme", theme);
       syncPhoneTier();
       const component = view === "phone" ? PhoneConversationPane : LiveConversationPanel;
       const props = { session, machineReachable: true, swipeEnabled: false, onSwipe() {},
@@ -82,6 +83,17 @@ test("the newest refused reply stays above the composer while following the conv
         bottom: viewport().scrollHeight - viewport().scrollTop - viewport().clientHeight <= 1,
       };
 
+      const queued = measure();
+      changeDraft("First line\\nSecond line\\nThird line");
+      await afterLayout();
+      const queuedGrown = measure();
+      changeDraft("");
+      await afterLayout();
+      setItems([...items, { ...reply, state: "sending", request_id: "claimed", cancelNote: "This reply was already being sent, so it was not cancelled." }]);
+      await waitFor(() => viewport().querySelector('[data-status="sending"] .history-outgoing-note'));
+      await afterLayout();
+      const claimed = { ...measure(), noteBottom: viewport().querySelector('[data-status="sending"] .history-outgoing-note').getBoundingClientRect().bottom };
+
       setItems([...items, { ...reply, state: "refused", error_code: "busy" }]);
       await waitFor(() => viewport().querySelector('[data-status="refused"] .history-outgoing-actions'));
       await afterLayout();
@@ -90,7 +102,7 @@ test("the newest refused reply stays above the composer while following the conv
       editor().focus();
       changeDraft("First line\\nSecond line\\nThird line");
       await afterLayout();
-      return { ordinary, refused, grown: measure(), viewportWidth: viewport().getBoundingClientRect().width };
+      return { ordinary, queued, queuedGrown, claimed, refused, grown: measure(), viewportWidth: viewport().getBoundingClientRect().width };
     };
     window.resizeWhileReadingOlder = async () => {
       viewport().scrollTop = 0;
@@ -132,6 +144,7 @@ test("the newest refused reply stays above the composer while following the conv
             targets: session => [{ key: "sample", target: { incarnation: session.session_incarnation }, admissions: [], items }],
             retainedEdits: () => [], blockerError: () => false, retirements: () => [], blockers: () => [], submittedProof: () => ({}), outgoingItems: row => row.items,
             isDismissed: () => false, error: () => undefined, confirmSubmitted: async () => {}, canDismiss: () => false,
+            recovery: () => undefined, mayCancelQueued: (_session, _row, item) => item.state === "queued", cancelRunning: () => false, cancelNote: (_target, item) => item.cancelNote,
           };
           export function usesSharedOutbox() { return true; }
           export function sharedOutboxTarget(session) { return { machine: session.machine, id: session.id, incarnation: session.session_incarnation }; }
@@ -170,18 +183,25 @@ test("the newest refused reply stays above the composer while following the conv
   try {
     for (const [view, width] of [
       ["phone", 384], ["phone", 760], ["drawer", 761], ["drawer", 1099], ["dock", 1100], ["tile", 1440],
-    ] as const) {
+    ] as const) for (const theme of ["paper", "dark"]) {
       const height = view === "tile" ? 900 : 832;
-      await t.test(`${view} at ${width}×${height}`, async () => {
+      await t.test(`${view} at ${width}×${height}, ${theme}`, async () => {
         await page.setViewport(width, height, 1);
         await page.navigate("about:blank");
         await page.evaluate(`document.body.innerHTML = ${JSON.stringify(markup)}`);
         await page.evaluate(code);
-        const result = await page.evaluate<{ ordinary: { advanced: boolean; bottom: boolean }; refused: Measurement; grown: Measurement; viewportWidth: number }>(
-          `window.runRefusedReplyFixture("${view}")`);
-        if (evidence) writeFileSync(join(evidence, `${view}-${width}.png`), await page.screenshot());
+        const result = await page.evaluate<{ ordinary: { advanced: boolean; bottom: boolean }; queued: Measurement; queuedGrown: Measurement; claimed: Measurement & { noteBottom: number }; refused: Measurement; grown: Measurement; viewportWidth: number }>(
+          `window.runRefusedReplyFixture("${view}", "${theme}")`);
+        if (evidence) writeFileSync(join(evidence, `${view}-${width}-${theme}.png`), await page.screenshot());
         if (view === "tile") assert.ok(result.viewportWidth <= width / 2, "the conversation occupies one grid column");
         assert.deepEqual(result.ordinary, { advanced: true, bottom: true }, "ordinary replies still follow the bottom");
+        for (const [stage, measured] of [["queued", result.queued], ["queued, composer growth", result.queuedGrown]] as const) {
+          assert.deepEqual(measured.buttons.map(button => button.label), ["Cancel"]);
+          assert.ok(measured.buttons.every(button => button.bottom <= measured.composer && button.hit && button.wide),
+            `${stage}: Cancel is above the composer and hit-testable: ${JSON.stringify(measured)}`);
+        }
+        assert.deepEqual(result.claimed.buttons, [], "a claimed reply has no Cancel");
+        assert.ok(result.claimed.noteBottom <= result.claimed.composer, "the note about the claim is visible");
         assert.ok(result.grown.composer < result.refused.composer, "multiline draft expands the composer");
         for (const [stage, measured] of [["refusal", result.refused], ["composer growth", result.grown]] as const) {
           assert.deepEqual(measured.buttons.map(button => button.label).sort(), ["Discard", "Resend"]);

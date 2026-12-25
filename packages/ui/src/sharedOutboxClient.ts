@@ -2,7 +2,7 @@ import { AGY_SHELL_CAPABILITY, isOutboxProvider } from "@agent-console/shared/ap
 import { extractUploadedFiles, imageUploadPaths, uploadedFilePaths, type OutgoingAttachment } from "./attachmentPaths.ts";
 import { useEffect, useSyncExternalStore } from "react";
 import { isShellReply, normalizeShellReply, resendPredecessor, SHARED_OUTBOX_MAX_TEXT_BYTES, validOutboxText, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot, type SharedQueueBlocker, type SharedQueueRetirement, type SharedQueueStatus } from "@agent-console/shared/shared-outbox";
-import { settleSharedReply, readQueueStatus, releaseQueueBlocker, retireQueueAttempt, retireSubmittedSharedOutbox, transferSharedOutbox, actOnRefusedSharedOutbox, resendUnconfirmedSharedOutbox, admitSharedOutbox, readSharedOutbox, SharedOutboxRequestError, type SharedOutboxTarget } from "./api.ts";
+import { cancelQueuedSharedOutbox, settleSharedReply, readQueueStatus, releaseQueueBlocker, retireQueueAttempt, retireSubmittedSharedOutbox, transferSharedOutbox, actOnRefusedSharedOutbox, resendUnconfirmedSharedOutbox, admitSharedOutbox, readSharedOutbox, SharedOutboxRequestError, type SharedOutboxTarget } from "./api.ts";
 import { apiBase, nativeConnectionConfigGeneration, nativePrincipalIsActive } from "./runtime.ts";
 import { getPrincipalStorageNamespace } from "./storage.ts";
 import { provenByReceiptOnly, TRANSCRIPT_CLOCK_SKEW_MS, transcriptProof } from "./conversationOutbox.ts";
@@ -47,6 +47,14 @@ export interface UnknownRecovery {
   /** Why a confirmed resend was not accepted. */
   readonly error?: string;
 }
+/** What this page knows from the last Cancel of a queued reply. Never stored. */
+interface QueuedCancel {
+  readonly running: boolean;
+  /** The attempt or revision the note describes, so a later state of the reply drops it. */
+  readonly subject?: string;
+  readonly note?: string;
+}
+const cancelSubject = (item: SharedOutboxItem) => item.request_id ?? `revision ${item.revision}`;
 /** The daemon answered these checks without settling the reply. */
 const INCONCLUSIVE_CHECKS: ReadonlySet<string> = new Set(["structured-prompt-outcome-unknown", "composer-not-empty",
   "prompt-receipt-not-found", "outbox-settle-unsupported"]);
@@ -181,6 +189,7 @@ export class SharedOutboxClient {
   private queueStatuses = new Map<string, SharedQueueStatus>();
   private blockerErrors = new Set<string>();
   private recoveries = new Map<string, UnknownRecovery>();
+  private cancels = new Map<string, QueuedCancel>();
   private listeners = new Set<() => void>();
   private version = 0;
   private working = new Map<string, Promise<void>>();
@@ -479,6 +488,56 @@ export class SharedOutboxClient {
       await this.sync(target);
     } catch (error) {
       if (this.active()) { this.errors.set(key, errorText(error)); this.changed(); }
+    }
+  }
+  private cancelKey(target: SharedOutboxTarget, id: string) { return JSON.stringify([this.key(target), id]); }
+  cancelRunning(target: SharedOutboxTarget, id: string): boolean { return this.cancels.get(this.cancelKey(target, id))?.running === true; }
+  /** Why the last Cancel did not take the reply back, while the reply is still as that Cancel left it. */
+  cancelNote(target: SharedOutboxTarget, item: SharedOutboxItem): string | undefined {
+    const cancel = this.cancels.get(this.cancelKey(target, item.id));
+    return item.state !== "refused" && cancel?.subject === cancelSubject(item) ? cancel.note : undefined;
+  }
+  /** Only an unclaimed reply of the current session can be taken back. The edge decides again. */
+  mayCancelQueued(session: Session, row: SharedClientTarget, item: SharedOutboxItem): boolean {
+    return item.state === "queued" && item.request_id === null
+      && row.target.incarnation === session.session_incarnation && !isReadOnlySession(session);
+  }
+  /** Cancel a reply before the edge claims it. The refreshed reply, not the error, says who won. */
+  async cancelQueued(session: Session, target: SharedOutboxTarget, id: string): Promise<void> {
+    const key = this.cancelKey(target, id);
+    if (this.cancels.get(key)?.running) return;
+    this.cancels.set(key, { running: true }); this.changed();
+    const find = () => this.state(target).snapshot.items.find(item => item.id === id);
+    const pressed = find();
+    let failure: unknown;
+    try {
+      // The edge can put a claimed reply back in the queue, which only changes its revision. Try that once more.
+      for (let item = pressed, attempt = 0; item && attempt < 2; attempt++) {
+        if (item.text !== pressed!.text || !this.mayCancelQueued(session, this.state(target), item)) break;
+        failure = undefined;
+        try {
+          this.requireActive();
+          const cancelled = await cancelQueuedSharedOutbox(target, item); this.requireActive();
+          await this.update(target, row => ({ ...row, snapshot: { ...row.snapshot,
+            items: row.snapshot.items.map(other => other.id === id ? cancelled : other) } }));
+        } catch (error) { failure = error; }
+        // A read already in flight began before the change; read again once it ends.
+        await this.working.get(this.key(target))?.catch(() => {});
+        await this.sync(target);
+        if (!(failure instanceof SharedOutboxRequestError && failure.code === "outbox-revision-conflict")) break;
+        const current = find();
+        if (current?.revision === item.revision) break;
+        item = current;
+      }
+    } finally {
+      const item = find();
+      if (!item || item.state === "cancelled" || item.state === "refused") this.cancels.delete(key);
+      else this.cancels.set(key, { running: false, subject: cancelSubject(item),
+        note: item.state !== "queued" ? "This reply was already being sent, so it was not cancelled."
+          : failure instanceof SharedOutboxRequestError && (failure.status === 401 || failure.status === 403)
+            ? "Your access to change this reply changed. It was not cancelled."
+            : "Could not confirm the cancel, so the reply may still be sent. Try again." });
+      this.changed();
     }
   }
   /**

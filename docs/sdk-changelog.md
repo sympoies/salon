@@ -80,6 +80,9 @@ Changes in each Salon core SDK release, newest first.
   `@agent-console/shared/shared-outbox` exports `UnconfirmedResendAction` and
   `normalizeUnconfirmedResendAction` (issue #1452). It resends an unknown reply only after an
   inconclusive settle and an explicit confirmation. See [check and resend](reply-delivery.md#check-and-resend).
+- `@agent-console/ui/api` adds `cancelQueuedSharedOutbox`, and the conversation shows **Cancel** on a
+  reply that the edge has not claimed (issue #1458). See
+  [cancel in the conversation](reply-delivery.md#cancel-in-the-conversation).
 
 ## SDK 0.1.174
 

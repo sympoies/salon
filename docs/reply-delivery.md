@@ -71,7 +71,17 @@ defined in [the shared types](../packages/shared/src/sharedOutbox.ts):
 - A claimed item can no longer be edited, cancelled or moved.
 - Cancel keeps a tombstone, so a delayed admission retry cannot recreate the item.
 - Capacity limits apply, such as `SHARED_OUTBOX_MAX_ITEMS` and `SHARED_OUTBOX_MAX_TEXT_BYTES`.
-- The current composer does not show Edit, Cancel or Move controls for queued items.
+- The conversation offers `cancel` only. It has no Edit or Move controls for queued items.
+
+### Cancel in the conversation
+
+- **Cancel** shows on this device's own reply while the edge holds it unclaimed in the current session.
+- A read-only session, a claimed reply and a reply that has not reached the edge do not show it.
+- The refreshed outbox decides the result, not the response to the request.
+- If the claim won, the reply keeps its real state and a note says that it was already being sent.
+- If the edge put the reply back in the queue meanwhile, the client tries once more on the new revision.
+- After a timeout the client only reads the outbox again. It never repeats the request.
+- Uploaded files stay in the session's storage. The browser drops its local previews.
 
 ## Dispatch
 
@@ -233,6 +243,7 @@ Shown by [SharedOutgoingReplies](../packages/ui/src/SharedOutgoingReplies.tsx):
 | Not delivered | A reason and recovery actions follow. |
 | Unknown | **Check and resend** settles the original attempt and resends a proven refusal. |
 | Send again anyway | Resends without proof after a check that could not decide and a confirmation. |
+| Cancel | Takes back a reply that the edge has not claimed. It is never sent. |
 | Release hold | Releases an edit hold that pauses the queue. |
 | Continue queue | Releases the pause behind an unconfirmed attempt. |
 

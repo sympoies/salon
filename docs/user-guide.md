@@ -171,6 +171,17 @@ If the runtime rejected the request before sending it, update the runtime before
 If a request ID conflicts with another reply, Salon cannot prove what arrived.
 Only **Discard** is available in that case. Check the conversation before discarding the saved text.
 
+### Cancel a reply that is still waiting
+
+Press **Cancel** below a waiting reply to take it back. Salon never sends it afterwards, and later replies continue.
+
+- The button shows only on replies you sent from this device, and only until Salon starts to send them.
+- If sending already started, the reply stays and a note says so. Its status shows what happens next.
+- If Salon cannot confirm the cancel, the reply may still be sent. Press **Cancel** again.
+- Cancelling removes the text from the conversation. To keep it, copy it first.
+- Files you attached stay in the session's storage, but nothing is sent to the agent.
+  Attach them again if you still need them.
+
 ### How the queue sends
 
 - Claude and Codex receive queued replies in order, even mid-turn.
