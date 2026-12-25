@@ -1123,6 +1123,67 @@ test("failed Codex accounts show unavailable with reasons beside selectable heal
 });
 
 
+// The top bar strip and the Usage page are on screen together.
+test("the top bar strip and the Usage card show the same Antigravity result", async () => {
+  const mounted = installDom();
+  cleanupStack.push(mounted.cleanup);
+  const { DashboardUsageProvider, HeaderUsage } = await ssr.loadModule<typeof import("../src/HeaderUsage.tsx")>("/src/HeaderUsage.tsx");
+  const UsagePanel = await loadUsagePanel();
+  const now = Date.now() / 1000;
+  const agy = { provider: "agy", label: "Agy", account: "active", stale: true };
+  const unread = provider({
+    ...agy, ok: false, updated_at: null, reason_code: "service_unavailable",
+    note: "Agy usage is unavailable right now.", error: "Agy usage is unavailable right now.",
+  });
+  // A failed refresh after a good one: the reader keeps the windows and marks them stale.
+  const lastGood = provider({
+    ...agy, updated_at: now - 120,
+    note: "Agy usage refresh failed; showing the last completed result until retry.",
+    windows: [
+      win({ used_percent: 0, resets_at: now + 3600 }),
+      win({ key: "weekly", label: "Weekly", used_percent: 1, window_minutes: 10080, resets_at: now + 86400 }),
+    ],
+  });
+  let current = unread;
+  let reachable = true;
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async () => Response.json({ ok: true, data: { providers: reachable ? [current] : [], reachable } });
+  cleanupStack.push(() => { globalThis.fetch = previousFetch; });
+  const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+  await act(async () => mounted.root.render(createElement(DashboardUsageProvider, {
+    children: [
+      createElement(HeaderUsage, { key: "strip", onOpen: () => {} }),
+      createElement(UsagePanel, { key: "page", onExit: () => {} }),
+    ],
+  })));
+  await settle();
+  const strip = () => mounted.container.querySelector(".header-usage");
+  const card = () => mounted.container.querySelector(".usage-provider");
+  const texts = (root: Element | null, selector: string) =>
+    [...root?.querySelectorAll(selector) ?? []].map((node) => node.textContent);
+
+  // No result has ever been read.
+  assert.deepEqual(texts(strip(), ".hu-state"), ["Unknown"]);
+  assert.deepEqual(texts(card(), ".usage-current-state-label"), ["Unknown"]);
+
+  current = lastGood;
+  const refresh = [...mounted.container.querySelectorAll<HTMLButtonElement>("button")]
+    .find((button) => button.textContent === "Refresh");
+  await act(async () => refresh?.click());
+  await settle();
+  assert.match(card()?.textContent ?? "", /100%[\s\S]*99%[\s\S]*refresh failed; showing the last completed result/);
+  assert.deepEqual(texts(strip(), ".hu-state, .hu-pct"), ["100%", "99%"], "the strip shows the card's last good values");
+  assert.match(strip()?.getAttribute("aria-label") ?? "", /5h 100% left\. Weekly 99% left\. Stale\./);
+
+  // A reader outage keeps the last values in both views.
+  reachable = false;
+  await act(async () => refresh?.click());
+  await settle();
+  assert.match(mounted.container.textContent ?? "", /Usage is unavailable/);
+  assert.deepEqual(texts(card(), ".usage-window-pct"), ["100%", "99%"]);
+  assert.deepEqual(texts(strip(), ".hu-state, .hu-pct"), ["100%", "99%"]);
+});
+
 test("Command semicolon closes Usage while Command L does not", async () => {
   const mounted = installDom();
   cleanupStack.push(mounted.cleanup);

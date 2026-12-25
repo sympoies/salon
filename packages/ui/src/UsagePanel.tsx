@@ -1,9 +1,7 @@
-import { useUiExtensions } from "./extensions.tsx";
-import { Fragment, useCallback, useContext, useId, useRef, useState, type KeyboardEvent } from "react";
+import { Fragment, useCallback, useContext, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import {
   resetClaudeLimit,
   resetCodexRateLimit,
-  usage,
   type ClaudeGrantedResets,
   type ClaudeResetGrant,
   type ClaudeLimitResetMutationResult,
@@ -12,7 +10,6 @@ import {
   type ClaudeSessionReset,
   type CodexRateLimitResetMutationResult,
   type ProviderUsage,
-  type UsageResult,
   type UsageWindow,
 } from "./api.ts";
 import { formatResetCountdown, relativeEpochSeconds } from "./format.ts";
@@ -28,7 +25,7 @@ import {
 } from "./usageHarnessFilter.ts";
 import { useTooltip } from "./useTooltip.tsx";
 import { AsyncButton } from "./AsyncButton.tsx";
-import { RetainedUsageStatus } from "./HeaderUsage.tsx";
+import { RetainedUsageStatus, useDashboardUsage } from "./HeaderUsage.tsx";
 import {
   isFreshRateLimitedUsage,
   orderedUsageWindows,
@@ -43,7 +40,7 @@ import {
   usageWindowGroups,
 } from "./headerUsageModel.ts";
 import { useShortcutClose } from "./useShortcutClose.ts";
-import { HostReaderUnavailable, useReachablePoll } from "./reachable.ts";
+import { HostReaderUnavailable } from "./reachable.ts";
 import { useSharedClock } from "./useSharedClock.ts";
 import { useAccountDefaults } from "./accountDefaults.tsx";
 import { useAccountIdentity } from "./accountIdentities.tsx";
@@ -55,24 +52,6 @@ import {
 import { Modal } from "./Modal.tsx";
 import { AllProvidersIcon, SelectChevronIcon } from "./icons.tsx";
 import { usePreviewPinnedPopover } from "./SessionActivityPopover.tsx";
-
-// Usage data changes slowly (codex updates its rollout every turn; claude only
-// when a session runs), so poll unhurriedly. The shared 1s clock keeps reset
-// countdowns and retained-snapshot display eligibility live between polls
-// without re-hitting the reader.
-const POLL_MS = 15000;
-
-// Remembers the last successful snapshot across mount/unmount so re-opening the
-// panel (e.g. via the Cmd+L toggle) paints the previous cards immediately and
-// refreshes in the background — the skeleton then only shows on the first open of
-// a page session, not on every toggle. Success-only, so a failed refresh never
-// replaces good cached cards. Module-scoped: cleared on a full page reload.
-interface UsageSnapshot {
-  readonly providers: ProviderUsage[];
-  readonly reachable: boolean;
-  readonly error: string | null;
-}
-let usageCache: UsageSnapshot | null = null;
 
 export interface UsagePanelProps {
   readonly onExit: () => void;
@@ -811,31 +790,14 @@ export function UsagePanel({ onExit, canResetRateLimits = false }: UsagePanelPro
   const now = useSharedClock(true);
   const defaults = useAccountDefaults();
 
-  const { usageProviders } = useUiExtensions();
-  const selectProviders = useCallback((result: UsageResult) => usageProviders?.(result.providers) ?? result.providers, [usageProviders]);
-  const rememberUsageSnapshot = useCallback((result: UsageResult) => {
-    // Cache the successful snapshot for the next open (see usageCache above).
-    if (!result.reachable) {
-      return;
-    }
-    usageCache = { providers: result.providers, reachable: result.reachable, error: result.error ?? null };
-  }, []);
-  const usageState = useReachablePoll({
-    fetcher: usage,
-    selectData: selectProviders,
-    delayMs: POLL_MS,
-    initialData: usageCache?.providers ?? [],
-    initialLoaded: usageCache !== null,
-    initialReachable: usageCache?.reachable ?? true,
-    initialError: usageCache?.error ?? null,
-    retainDataWhenUnreachable: true,
-    onSuccess: rememberUsageSnapshot,
-  });
+  // The top bar strip reads the same snapshot, so a refresh here updates both.
+  const usageState = useDashboardUsage();
+  useEffect(() => { void usageState.refresh(); }, [usageState.refresh]);
   // Harnesses follow the Header usage order and each keeps its account order;
   // the reader payload's order isn't guaranteed, so the page imposes its own.
   const { preference } = useContext(HeaderUsagePreferenceContext);
   const [harnessFilter, setHarnessFilter] = useState<UsageHarnessFilter>(loadUsageHarnessFilter);
-  const knownProviders = usageState.data.filter(entry => isUsageProvider(entry.provider));
+  const knownProviders = usageState.providers.filter(entry => isUsageProvider(entry.provider));
   const harnessOptions = usageHarnessOptions(knownProviders, preference);
   const harnessCounts = usageHarnessCounts(knownProviders, preference);
   const providers = usageHarnessCards(knownProviders, preference, harnessFilter);

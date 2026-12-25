@@ -4,7 +4,7 @@ import type { UsageProvider } from "@agent-console/shared/api";
 import { usage, type ProviderUsage, type UsageResult, type UsageWindow } from "./api.ts";
 import { AgentBadge } from "./AgentBadge.tsx";
 import { formatResetCountdown } from "./format.ts";
-import { useReachablePoll } from "./reachable.ts";
+import { useReachablePoll, type ReachablePollState } from "./reachable.ts";
 import {
   headerUsageAccessibleLabel,
   headerUsageName,
@@ -26,7 +26,7 @@ import { useAccountDefaults } from "./accountDefaults.tsx";
 import { Tooltipped } from "./Tooltipped.tsx";
 
 // Usage changes slowly (codex updates per turn, claude only after a run), so poll
-// unhurriedly — this mirrors the full Usage panel's cadence.
+// unhurriedly.
 const POLL_MS = 15000;
 // A 1s tick keeps the reset countdowns live between usage polls.
 
@@ -35,6 +35,7 @@ export interface DashboardUsageSnapshot {
   readonly reachable: boolean;
   readonly loaded: boolean;
   readonly error: string | null;
+  readonly refresh: ReachablePollState<ProviderUsage[]>["refresh"];
 }
 
 const EMPTY_DASHBOARD_USAGE: DashboardUsageSnapshot = {
@@ -42,6 +43,7 @@ const EMPTY_DASHBOARD_USAGE: DashboardUsageSnapshot = {
   reachable: true,
   loaded: false,
   error: null,
+  refresh: async () => {},
 };
 
 export const DashboardUsageContext = createContext<DashboardUsageSnapshot>(EMPTY_DASHBOARD_USAGE);
@@ -77,7 +79,8 @@ export function DashboardUsageProvider({
     reachable: usageState.reachable,
     loaded: usageState.loaded,
     error: usageState.error,
-  }), [usageState.data, usageState.error, usageState.loaded, usageState.reachable]);
+    refresh: usageState.refresh,
+  }), [usageState.data, usageState.error, usageState.loaded, usageState.reachable, usageState.refresh]);
 
   const preference = useHeaderUsagePreference();
   return (

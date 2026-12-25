@@ -28,7 +28,7 @@ const fixture = `
 import { createElement as h, useLayoutEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { BrandTitle } from "/src/BrandTitle.tsx";
-import { DashboardUsageContext, HeaderUsageReadout } from "/src/HeaderUsage.tsx";
+import { DashboardUsageContext, DashboardUsageProvider, HeaderUsageReadout } from "/src/HeaderUsage.tsx";
 import { HeaderMenu } from "/src/HeaderMenu.tsx";
 import { IconButton } from "/src/IconButton.tsx";
 import { PlusIcon } from "/src/icons.tsx";
@@ -52,7 +52,7 @@ function Fixture() {
     const header = document.querySelector(".workspace-head");
     if (header) updateHeaderCompaction(header);
   }, [usageOpen]);
-  if (usageOpen) return h(UsagePanel, { onExit: () => setUsageOpen(false) });
+  if (usageOpen) return h(DashboardUsageProvider, null, h(UsagePanel, { onExit: () => setUsageOpen(false) }));
   return h(DashboardUsageContext.Provider, { value: { providers: window.providers, reachable: true, loaded: true, error: null } },
     h("main", { className: "dash workspace-shell" },
       h("header", { className: "dash-head workspace-head" },

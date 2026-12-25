@@ -756,9 +756,9 @@ test("rendered compact header bounds and normalizes adversarial accessible text"
 });
 
 test("UsagePanel retains last-good providers across reader outages", () => {
-  const usagePanelSource = uiSource("UsagePanel.tsx");
-  assert.match(usagePanelSource, /if \(!result\.reachable\) \{\s*return;/);
-  assert.match(usagePanelSource, /retainDataWhenUnreachable: true/);
+  // The page reads the shared snapshot. usagePanel.test.ts renders the outage.
+  assert.match(uiSource("UsagePanel.tsx"), /const usageState = useDashboardUsage\(\);/);
+  assert.match(componentSource, /retainDataWhenUnreachable: true/);
 });
 
 test("HeaderUsage shows a live reset countdown per window", () => {
