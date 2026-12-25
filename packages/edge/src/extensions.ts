@@ -83,6 +83,9 @@ export interface EdgeConversationTarget extends EdgeOutboxTarget {
   readonly sessionCreatedAt: string;
 }
 
+/** How the edge authenticates requests. Only `multi-user` tells principals apart. */
+export type EdgeAccessMode = "single-user" | "multi-user" | "open-access";
+
 /**
  * The exact scoped intent an extension-owned route is submitting. The dynamic
  * submission scope resolves this before admission, before a retry that would
@@ -93,6 +96,13 @@ export interface EdgeConversationTarget extends EdgeOutboxTarget {
 export interface EdgeSubmissionScopeContext {
   /** The principal the scoped intent dispatches as (the owner for an on-behalf grant). */
   readonly principalId: string;
+  /**
+   * The same principal under the identity decoration hooks receive: `principalId` in multi-user
+   * mode, `operator` otherwise. A multi-user principal may also be named `operator`, so check
+   * `accessMode` before matching the operator's own claim.
+   */
+  readonly mappedPrincipalId: string;
+  readonly accessMode: EdgeAccessMode;
   /** The exact original target the intent is bound to. */
   readonly target: EdgeOutboxTarget;
   /** The installed route grant that produced this scope, exactly as persisted at admission. */

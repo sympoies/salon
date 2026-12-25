@@ -7,7 +7,9 @@ import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { AccessStore } from "../src/accessStore.ts";
 import type { EdgeExtension, EdgeOutboxInput, EdgeOutboxResult, EdgeSubmissionScopeContext } from "../src/extensions.ts";
+import { OutboxStore } from "../src/outboxStore.ts";
 import { createEdgeServer } from "../src/server.ts";
+import { outboxCredentialGeneration } from "../src/sharedOutbox.ts";
 import { listenOnLoopback, makeEdgeConfig } from "./support.ts";
 
 const primaryToken = "primary-fixture";
@@ -38,6 +40,8 @@ interface ScopeControl {
   /** Set by a test to suspend the hook on a controllable gate, so authorization can
    *  change or the edge can stop while the scope await is in flight. */
   gate?: { promise: Promise<void>; resolve: () => void };
+  /** Set by a test to decide from the whole context, like an extension that matches its own claim. */
+  allows?: (ctx: EdgeSubmissionScopeContext) => boolean;
 }
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
@@ -87,7 +91,7 @@ function wrongPermissionExtension(): EdgeExtension {
   };
 }
 
-async function fixture(t: TestContext, options: { scoped?: boolean; ownerDispatch?: boolean } = {}) {
+async function fixture(t: TestContext, options: { scoped?: boolean; ownerDispatch?: boolean; accessMode?: "single-user" | "open-access" } = {}) {
   const directory = mkdtempSync(join(tmpdir(), "extension-scope-"));
   const path = join(directory, "state.sqlite");
   const ownership = new AccessStore(path);
@@ -144,7 +148,7 @@ async function fixture(t: TestContext, options: { scoped?: boolean; ownerDispatc
       submissionScope(ctx: EdgeSubmissionScopeContext) {
         scope.seen.push(ctx);
         if (scope.unavailable) throw new Error("scope backend unavailable");
-        const answer = scope.active && ctx.target.sessionIncarnation === target.sessionIncarnation;
+        const answer = scope.active && ctx.target.sessionIncarnation === target.sessionIncarnation && (scope.allows?.(ctx) ?? true);
         return scope.gate ? scope.gate.promise.then(() => answer) : answer;
       },
     }),
@@ -159,8 +163,9 @@ async function fixture(t: TestContext, options: { scoped?: boolean; ownerDispatc
         } },
     ],
   };
-  const config = makeEdgeConfig({ openAccess: false, multiUser: true, accessDbPath: path,
-    principals: [
+  const config = makeEdgeConfig({ openAccess: options.accessMode === "open-access", multiUser: options.accessMode === undefined,
+    clientToken: options.accessMode === "single-user" ? primaryToken : "", accessDbPath: path,
+    principals: options.accessMode ? [] : [
       { id: "primary", token: primaryToken, machines: [target.machine], permissions: ["debug"] },
       // The on-behalf caller: holds the route permission but not the session.
       ...(options.ownerDispatch
@@ -200,7 +205,7 @@ async function fixture(t: TestContext, options: { scoped?: boolean; ownerDispatc
     assert.fail("expected scoped submission transition did not occur");
   };
   return {
-    state, scope, record, call, coreRequest, until, path, ownership,
+    state, scope, record, call, coreRequest, until, path, ownership, machine: config.machines[0]!,
     base: () => base,
     shutdown: () => edge.shutdown(),
     startSession: () => { state.running = true; },
@@ -522,4 +527,44 @@ test("stopping the edge during scope resolution neither claims nor submits unatt
   const [item] = storedItems(f.path);
   assert.equal(item?.id, record.outboxIntentId);
   assert.equal(item?.state, "queued", "the unattempted item stays queued after a stop during scope resolution");
+});
+
+test("in single-user mode a scope can match a claim keyed by the mapped identity", async t => {
+  const f = await fixture(t, { accessMode: "single-user" });
+  f.scope.allows = ctx => ctx.accessMode === "single-user" && ctx.mappedPrincipalId === "operator";
+  f.startSession();
+  assert.equal((await f.call("PUT", input)).status, 201);
+  await f.until(async () => (await f.record())?.state === "submitted");
+  assert.deepEqual(f.state.posts, [input.text], "the claimed scope admits and dispatches the reply once");
+  assert.ok(f.scope.seen.length > 1, "both admission and dispatch resolved the scope");
+  assert.ok(f.scope.seen.every(ctx => ctx.principalId === "legacy"), "the dispatching principal id is unchanged");
+});
+
+test("in multi-user mode the mapped identity is the dispatching principal", async t => {
+  const f = await fixture(t);
+  assert.equal((await f.call("PUT", input)).status, 201);
+  const ctx = f.scope.seen.at(-1)!;
+  assert.equal(ctx.principalId, "primary");
+  assert.equal(ctx.mappedPrincipalId, "primary");
+  assert.equal(ctx.accessMode, "multi-user");
+});
+
+test("in open access the scope sees its own mode, so a single-user claim cannot match by identity alone", async t => {
+  const f = await fixture(t, { accessMode: "open-access" });
+  // Open access refuses extension admissions, so the dispatcher only meets scoped work already in the store.
+  const store = new OutboxStore(f.path);
+  try {
+    store.admitExtensionInput({ principalId: "open-access", extensionId: "fixture", ...key },
+      { target: { machine: target.machine, sessionId: target.sessionId, incarnation: target.sessionIncarnation, principalId: "open-access" },
+        source: input.source, grant: { routeKey: "fixture:inputs", permission: "debug", scopeRequired: true } },
+      input.text, outboxCredentialGeneration({ id: "open-access", token: "", machines: [target.machine], permissions: [] }, f.machine), null);
+  } finally { store.close(); }
+  f.scope.allows = ctx => ctx.accessMode === "single-user" && ctx.mappedPrincipalId === "operator";
+  f.startSession();
+  await f.until(() => storedItems(f.path).some(item => item.state === "refused"));
+  const ctx = f.scope.seen.at(-1)!;
+  assert.equal(ctx.principalId, "open-access");
+  assert.equal(ctx.mappedPrincipalId, "operator");
+  assert.equal(ctx.accessMode, "open-access");
+  assert.deepEqual(f.state.posts, [], "the refused work is never dispatched");
 });
