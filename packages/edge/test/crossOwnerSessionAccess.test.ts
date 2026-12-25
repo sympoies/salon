@@ -317,6 +317,21 @@ test("attachment admission refuses a replacement incarnation outside the viewer 
   } finally { await f.cleanup(); }
 });
 
+test("attachment admission refuses root when the session is replaced after the route check", async () => {
+  const f = await fixture();
+  try {
+    const upload = () => f.call("root", "/api/sessions/host-a/child/attachments?filename=note.txt", {
+      method: "POST", headers: { "content-type": "text/plain" }, body: "synthetic",
+    });
+    const forwarded = () => f.calls.filter(call => call.startsWith("host-a POST /sessions/child/attachments")).length;
+    await upload();
+    assert.equal(forwarded(), 1, "root may upload to the unchanged session");
+    f.replaceChildAfterNextSnapshot();
+    assert.equal((await upload()).status, 404);
+    assert.equal(forwarded(), 1);
+  } finally { await f.cleanup(); }
+});
+
 test("only the exact owner or root runs an agy shell reply; a cross-owner viewer does not", async () => {
   const f = await fixture();
   try {

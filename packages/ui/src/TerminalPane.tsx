@@ -830,7 +830,8 @@ export function TerminalPane({
             ) : null}
             <nav className="key-bar" aria-label="Special keys">
               {sessionIncarnation ? <SpeechComposer machine={machine} id={id} agent={agent} sessionIncarnation={sessionIncarnation} onBeforeOpen={blurTerminal} /> : null}
-              {agent !== "shell" ? <button
+              {/* The edge refuses agy attachments (attachment-provider-unsupported). */}
+              {agent !== "shell" && agent !== "agy" ? <button
                 type="button"
                 className="control-key key upload-key"
                 onMouseDown={preventKeyBarMouseFocus}
