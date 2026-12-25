@@ -589,6 +589,49 @@ test("ProviderCard reveals a host-supplied identity by provider and name, and on
   assert.doesNotMatch(mounted.container.innerHTML, /account details/);
 });
 
+test("an empty host identity reads as no identity in the export and on the card", async () => {
+  const ProviderCard = await loadProviderCard();
+  const { AccountIdentitiesProvider, useAccountIdentity } = await ssr.loadModule<{
+    AccountIdentitiesProvider: ComponentType<{ lookup: () => string | null; children?: unknown }>;
+    useAccountIdentity: (provider: string, account: string | null) => string | null;
+  }>("/src/accountIdentities.tsx");
+  const results = [];
+  for (const missing of ["", null]) {
+    const mounted = installDom();
+    cleanupStack.push(mounted.cleanup);
+    let exported: string | null | undefined;
+    const Probe = () => { exported = useAccountIdentity("claude", "20X"); return null; };
+    await act(async () => mounted.root.render(createElement(AccountIdentitiesProvider, { lookup: () => missing },
+      createElement(Probe),
+      createElement(ProviderCard, { provider: provider({ provider: "claude", label: "Claude", account: "max@example.com", switch_key: "20X", windows: [win()] }), now: NOW }))));
+    const trigger = mounted.container.querySelector<HTMLButtonElement>('button[aria-label="20X account details"]');
+    await act(() => trigger?.click());
+    results.push({ exported, revealed: mounted.container.querySelector(".usage-provider-account-detail")?.textContent ?? null });
+  }
+  const expected = { exported: null, revealed: "max@example.com" };
+  assert.deepEqual(results, [expected, expected]);
+});
+
+test("accounts with the same name under different providers each reveal their own identity", async () => {
+  const ProviderCard = await loadProviderCard();
+  const { AccountIdentitiesProvider } = await ssr.loadModule<{ AccountIdentitiesProvider: ComponentType<{ lookup: (provider: string, account: string) => string | null; children?: unknown }> }>("/src/accountIdentities.tsx");
+  const mounted = installDom();
+  cleanupStack.push(mounted.cleanup);
+  const identities: Record<string, string> = { "codex/sym": "codex-owner@example.com", "claude/sym": "claude-owner@example.com" };
+  const card = (kind: string) => createElement("section", { id: kind }, createElement(ProviderCard, {
+    provider: provider({ provider: kind, account: "sym", switch_key: "sym", windows: [win()] }), now: NOW,
+  }));
+  await act(async () => mounted.root.render(createElement(AccountIdentitiesProvider, {
+    lookup: (kind, account) => identities[`${kind}/${account}`] ?? null,
+  }, card("codex"), card("claude"))));
+  for (const kind of ["codex", "claude"]) {
+    const trigger = mounted.container.querySelector<HTMLButtonElement>(`#${kind} button[aria-label="sym account details"]`);
+    assert.ok(trigger);
+    await act(() => trigger.click());
+    assert.equal(mounted.container.querySelector(`#${kind} .usage-provider-account-detail`)?.textContent, identities[`${kind}/sym`]);
+  }
+});
+
 test("ProviderCard surfaces updated_at freshness when present, omits it when null", async () => {
   const shown = await cardHtml({ updated_at: NOW / 1000 - 120, windows: [win()] });
   assert.match(shown, /class="usage-provider-updated">updated 2m ago/);
