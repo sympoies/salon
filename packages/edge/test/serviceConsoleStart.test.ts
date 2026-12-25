@@ -52,7 +52,7 @@ function daemon(token: string) {
   return { server, creates, state, sessions };
 }
 
-async function fixture(admissions: readonly ConsoleStartServiceConfig[] = [ADMISSION], crossOwnerMessaging: unknown[] = []) {
+async function fixture(admissions: readonly ConsoleStartServiceConfig[] = [ADMISSION], crossOwnerMessaging: unknown[] = [], ownerGlobalRead = false) {
   const dir = mkdtempSync(join(tmpdir(), "service-console-start-test-"));
   const db = join(dir, "access.sqlite");
   const boardDb = join(dir, "board.sqlite");
@@ -63,7 +63,7 @@ async function fixture(admissions: readonly ConsoleStartServiceConfig[] = [ADMIS
   const edge = createEdgeServer(makeEdgeConfig({
     openAccess: false, multiUser: true, accessDbPath: db,
     principals: [
-      { id: "tess", token: "browser-tess", machines: ["summit", "cedar"], permissions: [] },
+      { id: "tess", token: "browser-tess", machines: ["summit", "cedar"], permissions: [], ...(ownerGlobalRead ? { globalRead: true as const } : {}) },
       { id: "dana", token: "browser-dana", machines: ["summit", "cedar"], permissions: [] },
     ],
     machines: [
@@ -617,6 +617,60 @@ test("the scan returns only this service's root sessions for the owner on the ma
     assert.deepEqual(result.body.records.map((record: any) => [record.machine, record.session_id, record.console_owner, record.lineage.parent]), [["cedar", mine, "tess", null]]);
     assert.deepEqual(result.body.machines.map((entry: any) => entry.machine), ["cedar"]);
   } finally { await f.cleanup(); }
+});
+
+test("the scan keeps its started-session and owner scope for an owner with globalRead", async () => {
+  const f = await fixture([{ ...ADMISSION, owners: ["tess", "dana"] }], [], true);
+  try {
+    const mine = (await create(f.base, { ...SERVICE, session: SESSION })).body.data.session.id as string;
+    const otherOwner = (await create(f.base, { ...SERVICE, owner: "dana", session: SESSION }, SECOND_OPERATION)).body.data.session.id as string;
+    const access = new AccessStore(f.db);
+    access.claimSession({ principalId: "tess", machine: "cedar", sessionId: "not-started", incarnation: "not-started-inc" });
+    access.claimSession({ principalId: "dana", machine: "cedar", sessionId: "foreign-root", incarnation: "foreign-root-inc" });
+    access.close();
+    const board = new BoardStore(f.boardDb);
+    board.applySnapshot("cedar", [mine, otherOwner, "not-started", "foreign-root"]
+      .map(id => boardRow("cedar", id, rootLineage("cedar", id))), true, NOW - 1000);
+    board.close();
+
+    const result = await scan(f.base, SERVICE);
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.body.records.map((record: any) => record.session_id), [mine]);
+  } finally { await f.cleanup(); }
+});
+
+test("a scan root filter outside the grant answers like an unknown id", async () => {
+  for (const ownerGlobalRead of [false, true]) {
+    const f = await fixture([ADMISSION], [], ownerGlobalRead);
+    try {
+      const access = new AccessStore(f.db);
+      access.claimSession({ principalId: "tess", machine: "cedar", sessionId: "granted-root", incarnation: "granted-root-inc" });
+      access.claimSession({ principalId: "dana", machine: "cedar", sessionId: "foreign-root", incarnation: "foreign-root-inc" });
+      access.claimSession({ principalId: "tess", machine: "summit", sessionId: "elsewhere-root", incarnation: "elsewhere-root-inc" });
+      access.close();
+      const started = new Map<string, string>();
+      const rows: BoardRecord[] = [];
+      for (const [index, [machine, root]] of [["cedar", "granted-root"], ["cedar", "foreign-root"], ["summit", "elsewhere-root"], ["cedar", "unowned-root"]].entries()) {
+        const id = (await create(f.base, { ...SERVICE, session: SESSION }, `019a3560-0000-7000-8000-00000000000${index + 1}`)).body.data.session.id as string;
+        started.set(root!, id);
+        rows.push(boardRow("cedar", id, { ...rootLineage("cedar", id),
+          parent: { machine, session_id: root, session_created_at: "2030-01-09T00:00:00Z" }, parent_revision: 1 }));
+      }
+      const board = new BoardStore(f.boardDb);
+      board.applySnapshot("cedar", [...rows, ...["granted-root", "foreign-root", "unowned-root"].map(id => boardRow("cedar", id, rootLineage("cedar", id)))], true, NOW - 1000);
+      board.applySnapshot("summit", [boardRow("summit", "elsewhere-root", rootLineage("summit", "elsewhere-root"))], true, NOW - 1000);
+      board.close();
+
+      const unknown = await scan(f.base, { ...SERVICE, root: "unknown-root" });
+      assert.equal(unknown.status, 200);
+      assert.deepEqual(unknown.body.records, []);
+      for (const root of ["foreign-root", "elsewhere-root", "unowned-root"]) {
+        assert.deepEqual(await scan(f.base, { ...SERVICE, root }), unknown, `${root}, globalRead ${ownerGlobalRead}`);
+      }
+      const granted = await scan(f.base, { ...SERVICE, root: "granted-root" });
+      assert.deepEqual(granted.body.records.map((record: any) => record.session_id), [started.get("granted-root")]);
+    } finally { await f.cleanup(); }
+  }
 });
 
 test("the scan shows a re-parented start as a root and a session with an opener as not a root", async () => {

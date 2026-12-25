@@ -59,16 +59,17 @@ export function boardViewForRequest(
   const ownerOf = accessStore
     ? (machine: string, sessionId: string) => grantOf(machine, sessionId)?.principalId ?? null
     : undefined;
-  // A start-mark ref is published only when the caller's refVisible accepts its
-  // session, mirroring the service board route's markRef grant filter.
+  // A start-mark ref is published, and a root filter matched, only when the caller's
+  // refVisible accepts the session, mirroring the service board route's grant filter.
   const markRef = (mark: SessionDispatcher | null | undefined) => {
     const ref = publicDispatchedBy(mark);
     return ref && (refVisible?.(ref.machine, ref.session_id) ?? true) ? ref : null;
   };
   const machines = config.machines.filter(machine => machine.active !== false && !disabledMachines.has(machine.name)).map((machine) => machine.name);
   // The guard above makes reader and ownerOf present in multi-user mode; the
-  // extra checks only narrow their types. Root and globalRead principals are the global readers.
-  const scoped = config.multiUser && reader && ownerOf && !principalHasGlobalRead(reader)
+  // extra checks only narrow their types. Root and globalRead principals are the global readers,
+  // but a service scan (`only`) keeps its scope whatever its owner may read.
+  const scoped = config.multiUser && reader && ownerOf && (only !== null || !principalHasGlobalRead(reader))
     ? {
       machines: machines.filter((name) => reader.machines.includes(name)),
       include: (record: Pick<BoardRecord, "machine" | "session_id">) =>
@@ -90,6 +91,8 @@ export function boardViewForRequest(
       : {}),
     nowMs: board.now(),
     includeAncestorContext,
+    // A root the caller may not see answers like an unknown id.
+    ...(refVisible ? { rootVisible: (root: Pick<BoardRecord, "machine" | "session_id">) => refVisible(root.machine, root.session_id) } : {}),
   }, query);
   return view;
 }
