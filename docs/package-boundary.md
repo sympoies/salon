@@ -669,6 +669,8 @@ The flag widens reads only. These read the same way they do for root:
 Ownership and history:
 
 - Listing never claims an unowned session.
+- Listing updates the ownership records of the principal's own sessions and history, and of
+  sessions shared with it, only on its `machines`. On any other machine it only reads.
 - History for a session the principal does not own uses the stripped view.
 - The stripped view removes owner-only fields.
 - Conversation messages and compaction summary rows remain.
@@ -690,7 +692,8 @@ UI signals:
 
 - The auth status response sets `principal.globalRead: true` for a configured non-root
   principal.
-- Each session row that principal does not own carries `read_only: true`.
+- Each session row that principal does not own carries `read_only: true`. So does its own
+  session on a machine outside its `machines`, because the edge refuses writes there.
 - Both fields only drive display.
 - For those sessions, the shared UI hides or disables:
   - the reply composer

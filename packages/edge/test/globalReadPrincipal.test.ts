@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { AccessStore } from "../src/accessStore.ts";
-import { parsePrincipals, type PrincipalConfig } from "../src/config.ts";
+import { PRINCIPAL_PERMISSIONS, parsePrincipals, type PrincipalConfig } from "../src/config.ts";
 import type { EdgeExtension } from "../src/extensions.ts";
 import { createEdgeServer } from "../src/server.ts";
 import { TestCredentialStore } from "../src/testCredentials.ts";
@@ -14,10 +14,11 @@ import { closeServers, listenOnLoopback, makeEdgeConfig } from "./support.ts";
 
 // `observer` has the read-only global view; `plain` is an ordinary principal
 // with the same machines and no grants. `tester-observer` and `tester-plain`
-// are the same pair as managed (revocable) tester credentials. Every write or
-// control request from an observer must be refused exactly as one from its
-// plain counterpart.
-async function fixture() {
+// are the same pair as managed (revocable) tester credentials, and
+// `observer-full` and `plain-full` are the pair with every permission. Every
+// write or control request from an observer must be refused exactly as one from
+// its plain counterpart. Both daemons also list `extra` rows.
+async function fixture(extra: { sessions?: object[]; history?: object[] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "console-global-read-"));
   const path = join(dir, "access.sqlite");
   const access = new AccessStore(path);
@@ -36,11 +37,13 @@ async function fixture() {
       { id: "dana-session", session_incarnation: "dana-inc" },
       { id: "unowned-session", session_incarnation: "unknown-inc" },
       { id: "observer-session", session_incarnation: "observer-inc" },
+      ...extra.sessions ?? [],
     ].map(session => ({ ...session, agent: "codex", status: "running" }));
     const daemon = createServer((req, res) => {
       requests.push(`${name} ${req.method} ${req.url}`);
       res.setHeader("content-type", "application/json");
       if (req.url === "/sessions") res.end(JSON.stringify({ ok: true, data: { sessions } }));
+      else if (req.url === "/history/sessions") res.end(JSON.stringify({ ok: true, data: { sessions: extra.history ?? [] } }));
       else if (req.url?.startsWith("/history/sessions/dana-history/messages")) {
         res.end(JSON.stringify({ ok: true, data: { messages: [
           { id: "m1", role: "user", text: "fixture question" },
@@ -69,10 +72,14 @@ async function fixture() {
     { id: "dana", token: "dana-token", machines: ["cedar", "maple"], permissions: [] },
     { id: "plain", token: "plain-token", machines: ["cedar"], permissions: [] },
     { id: "observer", token: "observer-token", machines: ["cedar"], permissions: [], globalRead: true },
+    { id: "plain-full", token: "plain-full-token", machines: ["cedar"], permissions: PRINCIPAL_PERMISSIONS },
+    { id: "observer-full", token: "observer-full-token", machines: ["cedar"], permissions: PRINCIPAL_PERMISSIONS, globalRead: true },
     { id: "tester-plain", token: "", managedCredential: true, machines: ["cedar"], permissions: [] },
     { id: "tester-observer", token: "", managedCredential: true, machines: ["cedar"], permissions: [], globalRead: true },
   ];
-  const tokens: Record<string, string> = { plain: "plain-token", observer: "observer-token" };
+  const tokens: Record<string, string> = {
+    plain: "plain-token", observer: "observer-token", "plain-full": "plain-full-token", "observer-full": "observer-full-token",
+  };
   const credentials = new TestCredentialStore(path);
   try {
     for (const id of ["tester-plain", "tester-observer"]) credentials.issue(id, value => { tokens[id] = value; });
@@ -135,6 +142,57 @@ test("a globalRead principal lists every machine's sessions without claiming the
     try {
       assert.equal(access.sessionGrant("maple", "unowned-session"), undefined, "listing never claims a session");
       assert.equal(access.sessionGrant("cedar", "dana-session")?.principalId, "dana");
+    } finally { access.close(); }
+  } finally { await f.cleanup(); }
+});
+
+// One conversation the observer owns on both machines. The daemons report it
+// after a restart, which a session list normally records for the owner.
+const RESTARTED = {
+  id: "restarted-session", session_incarnation: "restarted-inc-2", runtime_started_at: "2030-01-02T00:00:00Z",
+  provider_resume: { provider: "codex", session_id: "restarted-provider" },
+};
+function seedRestarted(path: string) {
+  const access = new AccessStore(path);
+  try {
+    for (const machine of ["cedar", "maple"]) {
+      access.claimSession({ principalId: "observer", machine, sessionId: "restarted-session", incarnation: "restarted-inc-1",
+        provider: "codex", providerSessionId: "restarted-provider", runtimeStartedAt: "2030-01-01T00:00:00Z" });
+      access.claimProvider("observer", machine, "codex", "restarted-provider");
+    }
+  } finally { access.close(); }
+}
+
+test("a globalRead principal's session upkeep runs only on machines in its grant", async () => {
+  const f = await fixture({ sessions: [RESTARTED] });
+  try {
+    seedRestarted(f.path);
+    const list = await (await fetch(`${f.base}/api/sessions`, { headers: auth(f.tokens.observer!) })).json();
+    const access = new AccessStore(f.path);
+    try {
+      assert.equal(access.sessionGrant("cedar", "restarted-session")?.incarnation, "restarted-inc-2", "the granted machine keeps its upkeep");
+      assert.equal(access.sessionGrant("maple", "restarted-session")?.incarnation, "restarted-inc-1", "the ungranted machine is not touched");
+    } finally { access.close(); }
+    const readOnly = (machine: string) => list.data.sessions
+      .filter((s: any) => s.machine === machine && s.id === "restarted-session").map((s: any) => s.read_only ?? false);
+    assert.deepEqual(readOnly("cedar"), [false]);
+    assert.deepEqual(readOnly("maple"), [true], "the session stays listed, marked like every row the edge refuses writes to");
+  } finally { await f.cleanup(); }
+});
+
+test("a globalRead principal's history list claims entries only on machines in its grant", async () => {
+  const f = await fixture({ history: [{ id: "restarted-history", provider: "codex", provider_session_id: "restarted-provider",
+    cwd: "/fixture", created_at: "2030-01-01T00:00:00Z", updated_at: "2030-01-01T00:00:00Z" }] });
+  try {
+    seedRestarted(f.path);
+    for (const machine of ["cedar", "maple"]) {
+      const list = await (await fetch(`${f.base}/api/history/sessions?machine=${machine}`, { headers: auth(f.tokens.observer!) })).json();
+      assert.deepEqual(list.data.sessions.map((s: any) => s.id), ["restarted-history"], `${machine}: the entry is listed`);
+    }
+    const access = new AccessStore(f.path);
+    try {
+      assert.equal(access.historyGrant("cedar", "restarted-history")?.principalId, "observer", "the granted machine keeps its upkeep");
+      assert.equal(access.historyGrant("maple", "restarted-history"), undefined, "the ungranted machine is not touched");
     } finally { access.close(); }
   } finally { await f.cleanup(); }
 });
@@ -225,7 +283,7 @@ async function refusal(f: Awaited<ReturnType<typeof fixture>>, token: string, me
   return { status: response.status, forwarded: f.requests.slice(before).filter(request => !request.endsWith(" GET /sessions")) };
 }
 
-const PAIRS = [["plain", "observer"], ["tester-plain", "tester-observer"]] as const;
+const PAIRS = [["plain", "observer"], ["plain-full", "observer-full"], ["tester-plain", "tester-observer"]] as const;
 
 test("a globalRead principal is refused every write or control route exactly as its plain counterpart", async () => {
   const f = await fixture();
@@ -236,7 +294,7 @@ test("a globalRead principal is refused every write or control route exactly as 
           // Creating a session, using one's own shell or setting one's own
           // machine preference on a granted machine is an ordinary principal's
           // right, not a root power.
-          if (machine === "cedar" && plainId === "plain" && /^\/api\/(sessions\/:m$|shells\/:m|machine-preferences)/.test(route.path)) continue;
+          if (machine === "cedar" && plainId !== "tester-plain" && /^\/api\/(sessions\/:m$|shells\/:m|machine-preferences)/.test(route.path)) continue;
           const path = route.path.replace(":m", machine);
           const label = `${observerId} ${route.method} ${path}`;
           const plain = await refusal(f, f.tokens[plainId]!, route.method, path, route.body);
@@ -289,6 +347,8 @@ test("globalRead config accepts only boolean values, works on managed testers, a
   assert.equal(parse({ id: "observer", token: "observer-token", machines: [], permissions: [], globalRead: true })[1]!.globalRead, true);
   assert.equal(parse({ id: "tester-observer", managedCredential: true, machines: [], permissions: [], globalRead: true })[1]!.globalRead, true);
   assert.equal(parse({ id: "plain", token: "plain-token", machines: [], permissions: [] })[1]!.globalRead, undefined);
+  const plain = { id: "plain", token: "plain-token", machines: ["cedar"], permissions: [] };
+  assert.deepEqual(parse({ ...plain, globalRead: false }), parse(plain), "false is the same as leaving the field out");
   for (const value of ["true", 1, null, {}]) {
     assert.throws(() => parse({ id: "observer", token: "observer-token", machines: [], permissions: [], globalRead: value }), /globalRead/, String(value));
   }

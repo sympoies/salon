@@ -1378,6 +1378,8 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         if (!subject) return false;
         if (!config.multiUser || isRootPrincipal(subject)) return true;
         const grant = accessStore?.historyGrant(machineName, historyId);
+        // canReadHistory accepts any globalRead subject. That opens nothing here:
+        // authorizeTarget has already required access to the exact session.
         // For an unlisted history, require the same provider claim that
         // authorizes its discovery. The facade never creates a history grant.
         return grant
@@ -2096,7 +2098,9 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
                   ) return false;
                   if (accessStore.ownsHistory(_principal.id, machine.name, historyId)) return true;
                   // Claim before root's read-only access, so root still owns its own history (#936 F1).
-                  const claimant = historyClaimant(_principal, machine.name, provider, providerSessionId);
+                  // A global reader claims nothing on a machine outside its grant.
+                  const claimant = principalCanAccessMachine(_principal, machine.name)
+                    ? historyClaimant(_principal, machine.name, provider, providerSessionId) : undefined;
                   if (claimant === undefined) {
                     if (principalHasGlobalRead(_principal)) return true;
                     if (q !== null && q !== providerSessionId) return false;
@@ -4188,9 +4192,11 @@ function visibleSessions(
   if (!store) return [];
   if (globalRead && !isRootPrincipal(principal)) {
     // A global reader keeps the normal upkeep of the sessions it owns or may
-    // use; every other session is observed exactly as root observes it.
+    // use on machines in its grant; every other session is observed exactly as
+    // root observes it.
     const key = (session: Record<string, unknown>) => JSON.stringify([session.machine, session.id]);
-    const own = new Map(visibleSessions(principal, sessions, store, viewerAccess, false).map(session => [key(session), session]));
+    const granted = sessions.filter(session => typeof session.machine === "string" && principalCanAccessMachine(principal, session.machine));
+    const own = new Map(visibleSessions(principal, granted, store, viewerAccess, false).map(session => [key(session), session]));
     // `read_only` is display only; every write route still decides ownership itself.
     return observedSessions(sessions, store).map(session => own.get(key(session)) ?? { ...session, read_only: true });
   }
