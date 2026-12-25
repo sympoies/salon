@@ -236,6 +236,7 @@ test("invalid intent, identity and lineage are rejected without dispatch", async
     [{ ...input, no_parent: false }, "role-requires-root"],
     [{ ...input, session: { ...input.session, lineage: { parent: {} } } }, "role-requires-root"],
     [{ ...input, session: { ...input.session, resume: "existing" } }, "resume-unsupported"],
+    [{ ...input, session: { ...input.session, replaces: "existing" } }, "replaces-unsupported"],
   ];
   for (const [body, code] of invalid) assert.equal((await f.post(body)).body.error.code, code, JSON.stringify(body));
   for (const header of ["x-agent-session-attested-create-token", "x-agent-session-console-create-binding"]) assert.equal((await f.post(input, operation(), { [header]: "forged" })).body.error.code, "identity_session_binding_untrusted");

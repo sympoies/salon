@@ -90,6 +90,8 @@ The response includes the session identity and these fields under `data`.
   Set `lineage.parent` to null for a root or supply `machine`, `session_id` and `session_created_at`.
 - A session-scoped caller can name only itself, with its authenticated incarnation.
 - `session` may not set `id`, `resume`, `console_role`, `work` or `origin`.
+- `session.replaces` can name a session of `owner` on `machine` that the new one replaces.
+  See [Replace a session](coordination-resume.md#replace-a-session).
 - The created session belongs to `owner` and has no launcher or dispatcher.
 - The current parent chain determines tree membership and depth.
 
@@ -99,6 +101,8 @@ The response includes the session identity and these fields under `data`.
 | `console-start-service-owner-denied` | 422 | `owner` is not admitted for the service |
 | `console-start-service-target-denied` | 422 | the destination or parent falls outside the service or owner scope |
 | `invalid-request`, `lineage-invalid` | 400 | malformed request or operation id |
+| `replaces-invalid` | 400 | `session.replaces` is not a full session ID |
+| `replaces-forbidden` | 403 | `owner` has no such session on `machine` |
 | `console-start-operation-conflict` | 409 | the operation id belongs to a different request |
 | `console-start-unavailable` | 409 | the operation has no confirmed session |
 
@@ -110,6 +114,8 @@ call, and keeps the record.
 - An identical request replays `{"ok": true, "data": {"session": {"id", "agent",
   "session_incarnation"}}}` with HTTP 201.
 - That replay never reaches the target daemon, including after a generation rotation.
+- That also holds after the session named in `session.replaces` was closed.
+- The same operation ID with a different `session.replaces` is a conflict.
 - The role recorded by the first create stays.
 - An operation that failed is never recreated: submit a new operation id.
 - An operation whose outcome is unknown can leave a running session with no owner.

@@ -91,6 +91,33 @@ Errors:
 - Missing or unsupported endpoints refuse.
 - They never fall back to legacy `/sessions` or provider-import creation.
 
+## Replace a session
+
+A create can name the session that the new one replaces. The target daemon may then admit the
+new session on a host that is already at its session limit.
+
+- Set `session.replaces` to the full ID of the replaced session on the target machine.
+- Leave the field out when nothing is replaced.
+- It works for managed-session starts and for
+  [service starts](service-console-starts.md#create).
+- The edge sends the value unchanged. The target daemon decides whether the limit allows the create.
+- The replaced session keeps running. The caller closes it.
+
+The daemon does not check who owns the replaced session, so the edge does:
+
+- The principal that will own the new session must also own the replaced one on the target machine.
+- The edge checks its ownership record and refuses before any daemon call.
+
+| Code | HTTP | Cause |
+| --- | --- | --- |
+| `replaces-invalid` | 400 | the value is `null`, empty, not a string or not a session ID |
+| `replaces-forbidden` | 403 | the owner has no such session on the target machine |
+| `replaces-unsupported` | 400 | the request is an [attested create](#attested-console-roots) |
+| `session-capacity-exceeded` | 429 | the daemon has no room; `error.details` has `active_sessions` and `max_active_sessions` |
+
+An unknown ID, an ID prefix and a session with another owner all get the same
+`replaces-forbidden` answer.
+
 ## Start a prepared move
 
 The edge relays a prepared cross-host move under the frozen [start contract][move-start]
@@ -276,6 +303,7 @@ Dispatch:
 - The relay sends an attested create once.
 - It verifies the returned identity and context before claiming ownership.
 - It keeps a durable destination-and-ID fence.
+- It refuses `session.replaces` with `replaces-unsupported`.
 - Definitive typed 4xx refusals are recorded and replayed on an exact retry.
 - So is a 415 reported as `console-create-attestation-unavailable`.
 - A 5xx, a 408, 425 or 429, a transport failure, a timeout or a malformed reply stays unconfirmed.

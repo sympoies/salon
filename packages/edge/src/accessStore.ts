@@ -551,11 +551,15 @@ export class AccessStore {
       INSERT INTO service_start_operation (relay_machine, service_id, operation_id, session_id, machine, agent, fingerprint)
       VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING
     `).run(input.relayMachine, input.serviceId, input.operationId, input.sessionId, input.machine, input.agent, input.fingerprint);
+    return this.serviceStart(input.relayMachine, input.serviceId, input.operationId)!;
+  }
+
+  serviceStart(relayMachine: string, serviceId: string, operationId: string): ServiceStartOperation | undefined {
     const row = this.#db.prepare(`
       SELECT session_id, machine, agent, fingerprint FROM service_start_operation
       WHERE relay_machine = ? AND service_id = ? AND operation_id = ?
-    `).get(input.relayMachine, input.serviceId, input.operationId) as unknown as ServiceStartRow;
-    return { sessionId: row.session_id, machine: row.machine, agent: row.agent, fingerprint: row.fingerprint };
+    `).get(relayMachine, serviceId, operationId) as unknown as ServiceStartRow | undefined;
+    return row && { sessionId: row.session_id, machine: row.machine, agent: row.agent, fingerprint: row.fingerprint };
   }
 
   claimAttestedCreate(key: { machine: string; sessionId: string; operationId: string; originMachine: string; callerId: string; incarnation: string; owner: string; digest: string; fresh: boolean; operationEpoch: number }): { kind: "new" | "repeat" | "conflict" | "fenced" | "expired" | "unproven"; outcome?: string; reconcilable?: boolean } {

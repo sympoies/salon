@@ -471,13 +471,30 @@ function relayedLineage(session: Record<string, unknown>, caller: Identity): Rec
   }
   return forwarded;
 }
+
+/** The validated `replaces` member of a relayed start, or no member when the start replaces nothing. */
+function replacedSession(session: Record<string, unknown>): { replaces?: string } {
+  if (!Object.hasOwn(session, "replaces")) return {};
+  if (typeof session.replaces !== "string" || !SAFE_ID.test(session.replaces)) {
+    return fail(400, "replaces-invalid", "replaces must be the full id of the session being replaced");
+  }
+  return { replaces: session.replaces };
+}
+
+// The daemon does not check who owns the replaced session, so this is the only
+// check. The answer is the same for an unknown session and another owner's.
+function assertReplacedOwnership(store: AccessStore, principal: PrincipalConfig, machine: MachineConfig, replaces: string | undefined): void {
+  if (replaces !== undefined && !store.ownsSession(principal.id, machine.name, replaces)) {
+    return fail(403, "replaces-forbidden", "the new session's owner has no such session to replace on the target machine");
+  }
+}
 const CREATE_REQUEST_KEYS = ["source_session_id", "source_incarnation", "machine", "session"];
 const SERVICE_CREATE_KEYS = ["source_service_id", "source_service_generation", "owner", "machine", "session"];
 const SERVICE_BOARD_KEYS = ["source_service_id", "source_service_generation", "owner"];
 const SERVICE_PEER_KEYS = ["source_service_id", "source_service_generation"];
 // The daemon sets `lineage`; everything else a service may set in `session`.
 const SERVICE_SESSION_KEYS = ["agent", "cwd", "workspace", "launch_env", "title_mode", "title", "prompt", "agent_args",
-  "agent_profile", "codex_account", "claude_account", "account", "lineage", "role", "notice_kind", "notice_source", "notice_id"];
+  "agent_profile", "codex_account", "claude_account", "account", "lineage", "role", "notice_kind", "notice_source", "notice_id", "replaces"];
 const MACHINE_NAME = /^[\x21-\x7e]{1,128}$/;
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 interface ServiceSelectors { serviceId: string; generation: string; owner: string; machine: string }
@@ -553,6 +570,7 @@ async function serviceCreate(config: EdgeConfig, store: AccessStore, relayMachin
     || !session || Object.keys(session).some(key => !SERVICE_SESSION_KEYS.includes(key))) return fail(400, "invalid-request", "invalid service create request");
   const { principal, machine, admission } = serviceAdmission(config, relayMachine, selectors);
   const startOptions = serviceLineage(session, admission.session_role);
+  const replaced = replacedSession(session);
   const { parent } = startOptions.lineage;
   if (parent && (!serviceMachineAllowed(admission, principal, parent.machine)
     || !config.machines.some(m => m.name === parent.machine && m.active !== false)
@@ -561,6 +579,8 @@ async function serviceCreate(config: EdgeConfig, store: AccessStore, relayMachin
   }
   const fingerprint = createHash("sha256").update(JSON.stringify([selectors.owner, machine.name, session])).digest("hex");
   const reserve = (): string | null => {
+    // A recorded operation answers below even after its replaced session is gone.
+    if (!store.serviceStart(relayMachine, selectors.serviceId, operationId)) assertReplacedOwnership(store, principal, machine, replaced.replaces);
     const sessionId = randomUUID();
     const operation = store.beginServiceStart({ relayMachine, serviceId: selectors.serviceId, operationId, sessionId, machine: machine.name, agent: String(session.agent), fingerprint });
     if (operation.fingerprint !== fingerprint) return fail(409, "console-start-operation-conflict", "the operation id belongs to a different request");
@@ -577,7 +597,7 @@ async function serviceCreate(config: EdgeConfig, store: AccessStore, relayMachin
     }
   };
   if (!await createSession(principal, machine, session, async () => ownership,
-    startOptions, reserve, undefined, confirm)) return fail(400, "invalid-request", "invalid service create request");
+    { ...startOptions, ...replaced }, reserve, undefined, confirm)) return fail(400, "invalid-request", "invalid service create request");
 }
 const RESUME_OR_IDENTITY_KEYS = ["id", "provider_resume_id", "resume_id"];
 
@@ -862,6 +882,7 @@ async function attestedCreate(config: EdgeConfig, store: AccessStore, source: Ma
   if (Object.keys(request).some(key => ![...CREATE_REQUEST_KEYS, "attest_role", "no_parent"].includes(key))) return attestedInvalid();
   if (request.no_parent !== true || (session.lineage != null && (!object(session.lineage) || Object.keys(object(session.lineage)!).length > 0))) return fail(400, "role-requires-root", "attested create requires a root");
   if (["resume", "resume_id", "provider_resume_id", "resume_account_explicit"].some(key => Object.hasOwn(session, key))) return fail(400, "resume-unsupported", "attested create cannot resume");
+  if (Object.hasOwn(session, "replaces")) return fail(400, "replaces-unsupported", "attested create cannot replace a session");
   if (accountConflict(session)) return fail(400, "account-conflict", "conflicting account fields");
   const body = project(session); if (!body) return attestedInvalid();
   if (session.work !== undefined && session.work !== null) { if (!object(session.work)) return attestedInvalid(); body.work = session.work; }
@@ -1281,10 +1302,12 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
       if (!session || RESUME_OR_IDENTITY_KEYS.some(key => Object.hasOwn(session, key))
         || (request.machine !== undefined && (typeof request.machine !== "string" || request.machine.length === 0))) return fail(400, "invalid-request", "invalid session create request");
       const lineage = relayedLineage(session, caller);
+      const replaced = replacedSession(session);
       const principal = principalFor(config, store, caller);
       const machineName = request.machine ?? relay.machine;
       const machine = config.machines.find(m => m.name === machineName);
       if (!machine || !principal.machines.includes(machine.name)) return fail(403, "machine-forbidden", "machine is not permitted");
+      assertReplacedOwnership(store, principal, machine, replaced.replaces);
       // The caller launches a root and dispatches a child. Keep these
       // immutable grant facts separate from the current lineage parent.
       const rootStart = object(session.lineage)?.parent === null;
@@ -1308,7 +1331,7 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
       const recoverable = !rootStart && starter?.via === "console" && object(object(lineage.lineage)?.parent);
       const operationId = typeof req.headers["x-agent-session-operation-id"] === "string"
         ? req.headers["x-agent-session-operation-id"] : randomUUID();
-      if (!await createSession(principal, machine, session, startMark, lineage, undefined, recoverable ? { ...caller, operationId } : undefined)) return fail(400, "invalid-request", "invalid session create request");
+      if (!await createSession(principal, machine, session, startMark, { ...lineage, ...replaced }, undefined, recoverable ? { ...caller, operationId } : undefined)) return fail(400, "invalid-request", "invalid session create request");
       return;
     }
     if (req.method === "POST" && url.pathname === "/api/coordination/wake-status/v1") return await handleWakeStatus(config, store, source, req, res);

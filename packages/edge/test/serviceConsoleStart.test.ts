@@ -25,9 +25,11 @@ const ADMISSION = { relay_machine: "summit", service_id: "integration", service_
 
 function daemon(token: string) {
   const creates: Array<Record<string, unknown>> = [];
-  const state: { refuse?: boolean; hold?: Promise<void> } = {};
+  const state: { refuse?: boolean; full?: boolean; hold?: Promise<void> } = {};
+  const calls = { count: 0 };
   const sessions: Array<Record<string, unknown>> = [];
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+    calls.count++;
     assert.equal(req.headers.authorization, `Bearer ${token}`);
     res.setHeader("content-type", "application/json");
     if (req.method === "GET") {
@@ -43,13 +45,19 @@ function daemon(token: string) {
       res.end(JSON.stringify({ ok: false, error: { code: "start-failed", message: "refused" } }));
       return;
     }
+    if (state.full) {
+      res.writeHead(429);
+      res.end(JSON.stringify({ ok: false, error: { code: "session-capacity-exceeded", message: "full",
+        details: { max_active_sessions: 2, active_sessions: 3, retryable: true, recovery: { safe_to_retry: true } } } }));
+      return;
+    }
     await state.hold;
     const session = { id: body.id, agent: body.agent, cwd: body.cwd, title: body.title ?? null, status: "running", ...(body.notice_kind ? { launch_notice: "written" } : {}), session_incarnation: `inc-${String(body.id)}` };
     sessions.push(session);
     res.writeHead(201);
     res.end(JSON.stringify({ ok: true, data: { session } }));
   });
-  return { server, creates, state, sessions };
+  return { server, creates, state, sessions, calls };
 }
 
 async function fixture(admissions: readonly ConsoleStartServiceConfig[] = [ADMISSION], crossOwnerMessaging: unknown[] = []) {
@@ -479,6 +487,73 @@ test("an identical retry replays the session and never creates a second one", as
     assert.deepEqual(replay.body, { ok: true, data: { session: { id, agent, session_incarnation } } });
     assert.equal(f.cedar.creates.length, 1);
     assert.equal(new Set(f.cedar.creates.map(body => body.id)).size, 1);
+  } finally { await f.cleanup(); }
+});
+
+test("a service start relays the session it replaces, and a retry answers after that session is gone", async () => {
+  const f = await fixture();
+  try {
+    const store = new AccessStore(f.db);
+    try {
+      for (const id of ["old", "other-old"]) store.claimSession({ principalId: "tess", machine: "cedar", sessionId: id, incarnation: `${id}-inc` });
+      const request = { ...SERVICE, session: { ...SESSION, replaces: "old" } };
+      const first = await create(f.base, request);
+      assert.equal(first.status, 201);
+      assert.equal(f.cedar.creates[0]?.replaces, "old");
+      // The caller closes the replaced session once the new one has taken over.
+      assert.equal(store.revokeSession("tess", "cedar", "old", "old-inc"), true);
+      const replay = await create(f.base, request);
+      assert.equal(replay.status, 201);
+      assert.equal(replay.body.data.session.id, first.body.data.session.id);
+      for (const session of [{ ...SESSION, replaces: "other-old" }, { ...SESSION, replaces: "missing" }, SESSION]) {
+        const conflict = await create(f.base, { ...SERVICE, session });
+        assert.equal(conflict.status, 409);
+        assert.equal(conflict.body.error.code, "console-start-operation-conflict");
+      }
+      assert.equal(f.cedar.creates.length, 1);
+    } finally { store.close(); }
+  } finally { await f.cleanup(); }
+});
+
+test("a service start may replace only a session of the selected owner on the target machine", async () => {
+  const f = await fixture();
+  try {
+    const store = new AccessStore(f.db);
+    try {
+      store.claimSession({ principalId: "tess", machine: "cedar", sessionId: "old", incarnation: "old-inc" });
+      store.claimSession({ principalId: "dana", machine: "cedar", sessionId: "foreign", incarnation: "foreign-inc" });
+      store.claimSession({ principalId: "tess", machine: "summit", sessionId: "elsewhere", incarnation: "elsewhere-inc" });
+    } finally { store.close(); }
+    const before = f.cedar.calls.count + f.summit.calls.count;
+    const unknown = await create(f.base, { ...SERVICE, session: { ...SESSION, replaces: "missing" } });
+    assert.equal(unknown.status, 403);
+    assert.equal(unknown.body.error.code, "replaces-forbidden");
+    for (const replaces of ["foreign", "elsewhere", "ol"]) {
+      assert.deepEqual(await create(f.base, { ...SERVICE, session: { ...SESSION, replaces } }), unknown, replaces);
+    }
+    for (const replaces of [null, "", 42, ["old"], "not an id"]) {
+      const malformed = await create(f.base, { ...SERVICE, session: { ...SESSION, replaces } });
+      assert.equal(malformed.status, 400, JSON.stringify(replaces));
+      assert.equal(malformed.body.error.code, "replaces-invalid");
+    }
+    assert.equal(f.cedar.calls.count + f.summit.calls.count, before);
+    // A refusal reserves nothing, so the operation id is still usable.
+    assert.equal((await create(f.base, { ...SERVICE, session: { ...SESSION, replaces: "old" } })).status, 201);
+  } finally { await f.cleanup(); }
+});
+
+test("a refused service replacement reports the target's session counts", async () => {
+  const f = await fixture();
+  try {
+    const store = new AccessStore(f.db);
+    try { store.claimSession({ principalId: "tess", machine: "cedar", sessionId: "old", incarnation: "old-inc" }); }
+    finally { store.close(); }
+    f.cedar.state.full = true;
+    const result = await create(f.base, { ...SERVICE, session: { ...SESSION, replaces: "old" } });
+    assert.equal(result.status, 429);
+    assert.equal(result.body.error.code, "session-capacity-exceeded");
+    assert.equal(result.body.error.details.max_active_sessions, 2);
+    assert.equal(result.body.error.details.active_sessions, 3);
   } finally { await f.cleanup(); }
 });
 

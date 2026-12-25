@@ -785,6 +785,43 @@ test("the child session carries the console's account and agent argument selecti
   } finally { await f.cleanup(); }
 });
 
+test("a relayed start names the session it replaces only when its owner owns that session on the target machine", async () => {
+  const f = await fixture();
+  try {
+    const store = new AccessStore(f.db);
+    try {
+      store.claimSession({ principalId: "tess", machine: "cedar", sessionId: "old", incarnation: "old-inc" });
+      store.claimSession({ principalId: "dana", machine: "cedar", sessionId: "foreign", incarnation: "foreign-inc" });
+    } finally { store.close(); }
+    const start = (extra: object) => create(f.base, { ...caller, machine: "cedar", session: { agent: "claude", cwd: "/tmp", lineage: childLineage, ...extra } });
+    const lists = f.source.listStarted() + f.other.listStarted();
+    const unknown = await start({ replaces: "missing" });
+    assert.equal(unknown.status, 403);
+    assert.equal(unknown.body.error.code, "replaces-forbidden");
+    // Owned by another principal, owned on another machine, and a prefix.
+    for (const replaces of ["foreign", "dispatcher", "ol"]) assert.deepEqual(await start({ replaces }), unknown, replaces);
+    for (const replaces of [null, "", 42, ["old"], "not an id"]) {
+      const malformed = await start({ replaces });
+      assert.equal(malformed.status, 400, JSON.stringify(replaces));
+      assert.equal(malformed.body.error.code, "replaces-invalid");
+    }
+    assert.equal(f.source.listStarted() + f.other.listStarted(), lists);
+    assert.equal(f.other.creates.length, 0);
+
+    assert.equal((await start({ replaces: "old" })).status, 201);
+    assert.equal(f.other.creates[0]?.replaces, "old");
+    assert.equal((await start({})).status, 201);
+    assert.equal(Object.hasOwn(f.other.creates[1]!, "replaces"), false);
+
+    f.other.state.createNothing = { status: 429, code: "session-capacity-exceeded",
+      details: { max_active_sessions: 2, active_sessions: 3, retryable: true, recovery: { safe_to_retry: true } } };
+    const full = await start({ replaces: "old" });
+    assert.equal(full.status, 429);
+    assert.equal(full.body.error.details.max_active_sessions, 2);
+    assert.equal(full.body.error.details.active_sessions, 3);
+  } finally { await f.cleanup(); }
+});
+
 test("a relay create the account check refuses never reaches the daemon", async () => {
   const seen: unknown[] = [];
   const f = await fixture({ extensions: [{ id: "account-policy", checkSessionAccount: request => { seen.push(request); return request.account === "gone" ? "account is not registered" : undefined; } }] });
