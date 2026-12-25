@@ -19,6 +19,8 @@ export interface Page {
   accessibilityTextCount(value: string): Promise<number>;
   pressEscape(): Promise<void>;
   navigate(url: string): Promise<void>;
+  /** Give pages focus from the start. Without this, it depends on the platform. */
+  emulateFocus(): Promise<void>;
   evaluate<T>(expression: string): Promise<T>;
   setViewport(width: number, height: number, scale: number, mobile?: boolean): Promise<void>;
   /** Run a script in every document before the page's own scripts. */
@@ -185,6 +187,7 @@ export async function launchPage(options: LaunchOptions = {}): Promise<Page> {
         await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: scale, mobile });
         await send("Emulation.setTouchEmulationEnabled", { enabled: mobile });
       },
+      async emulateFocus() { await send("Emulation.setFocusEmulationEnabled", { enabled: true }); },
       async addInitScript(source) { await send("Page.addScriptToEvaluateOnNewDocument", { source }); },
       async setEnvironment(timezoneId, locale) {
         await send("Emulation.setTimezoneOverride", { timezoneId });

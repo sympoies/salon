@@ -62,9 +62,12 @@ sweep_stale_roots "$temp_base"
 run_root="$(mktemp -d "$temp_base/salon-ui-tests-$$-XXXXXXXX")"
 export TMPDIR="$run_root"
 
+tests_finished=false
 cleanup_run_root() {
   local status=$?
   trap - EXIT INT TERM
+  # Bash 3.2 reports status 0 here when an unset variable stops the script.
+  if [[ "$status" -eq 0 && "$tests_finished" != true ]]; then status=1; fi
   stop_browser_tree "$run_root"
   rm -rf -- "$run_root" 2>/dev/null ||
     printf 'warning: could not remove the browser temp root %s; a later run will sweep it\n' "$run_root" >&2
@@ -90,4 +93,5 @@ for file in test/*.test.ts; do
   fi
 done
 [[ ${#files[@]} -gt 0 ]] || { printf 'Empty UI test partition: %s\n' "$kind" >&2; exit 1; }
-node --test --test-reporter=tap --test-concurrency="$concurrency" "${shard_args[@]}" "${files[@]}"
+node --test --test-reporter=tap --test-concurrency="$concurrency" ${shard_args[@]+"${shard_args[@]}"} "${files[@]}"
+tests_finished=true

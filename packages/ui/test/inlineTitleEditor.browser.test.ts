@@ -12,11 +12,11 @@ import { launchPage } from "./support/browserPage.ts";
 // target: every outcome remounts it with a fresh draft (a new data-generation
 // attribute marks the commit), mirroring the parents that unmount the editor
 // after a save or a cancel. The terminal editor only shows the second layout
-// context; its outcomes go to a separate array and never remount, so focus
-// moves toward it cannot disturb the slot probe sequence. Both editors
-// autofocus on mount, so probes focus the slot input explicitly.
+// context; its outcomes go to a separate array and never remount. Both editors
+// autofocus on mount, so the slot editor mounts last: otherwise the terminal
+// editor takes its focus and cancels it before the first probe.
 const fixture = `
-  import React, { useState } from 'react';
+  import React, { useEffect, useState } from 'react';
   import { createRoot } from 'react-dom/client';
   import { InlineTitleEditor } from '/src/InlineTitleEditor.tsx';
   import '/src/styles.css';
@@ -35,8 +35,10 @@ const fixture = `
   function App() {
     const [generation, setGeneration] = useState(0);
     remount = () => setGeneration(value => value + 1);
+    const [slotMounted, setSlotMounted] = useState(false);
+    useEffect(() => setSlotMounted(true), []);
     return h('div', { id: 'fixture', style: { padding: '24px', display: 'flex', flexDirection: 'column', gap: '20px', maxWidth: '960px' } },
-      h('div', { key: 'slot-' + generation, className: 'slot-title-edit', 'data-generation': generation, style: { display: 'flex', alignItems: 'center', gap: '8px' } },
+      slotMounted && h('div', { key: 'slot-' + generation, className: 'slot-title-edit', 'data-generation': generation, style: { display: 'flex', alignItems: 'center', gap: '8px' } },
         h('span', { id: 'slot-label' }, 'Sample session'),
         h(InlineTitleEditor, {
           initialValue: 'Sample title',
@@ -97,6 +99,7 @@ test("inline title editor actions save, cancel and cancel on blur at desktop and
   const css = output.output.filter(item => item.type === "asset" && item.fileName.endsWith(".css")).map(item => String(item.source)).join("\n");
   const page = await launchPage();
   t.after(() => page.close());
+  await page.emulateFocus();
   const evidence = process.env.SALON_UI_EVIDENCE_DIR;
   if (evidence) mkdirSync(evidence, { recursive: true });
   const capture = async (name: string) => {
