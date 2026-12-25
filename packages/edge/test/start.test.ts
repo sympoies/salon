@@ -1,10 +1,12 @@
 import { strict as assert } from "node:assert";
+import { spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { spawnChildEnv } from "./support.ts";
 
 const edgeRoot = new URL("../", import.meta.url);
 
@@ -72,4 +74,24 @@ test("the core edge entry delegates to startEdge with the process environment", 
 test("the edge package exports its start entry for distribution entries", () => {
   const manifest = JSON.parse(readFileSync(new URL("package.json", edgeRoot), "utf8")) as { exports?: Record<string, { source: string }> };
   assert.equal(manifest.exports?.["./start"]?.source, "./src/start.ts");
+});
+
+// #1310: a startup error must exit non-zero after logging, so a service manager
+// that restarts only on failure restarts the edge instead of treating the failed
+// start as a normal stop.
+test("a startup error exits the process non-zero after logging it (#1310)", { timeout: 30_000 }, () => {
+  const dir = mkdtempSync(join(tmpdir(), "edge-start-fail-"));
+  const db = join(dir, "state.sqlite");
+  mkdirSync(db); // a directory cannot be opened as a state database
+  try {
+    const result = spawnSync(process.execPath, ["--conditions=source", new URL("src/index.ts", edgeRoot).pathname], {
+      encoding: "utf8",
+      env: spawnChildEnv({ AGENT_CONSOLE_NO_AUTH: "1", AGENT_CONSOLE_EDGE_PORT: "0", AGENT_CONSOLE_STATE_DB: db }),
+      timeout: 20_000,
+    });
+    assert.ok(result.status !== null && result.status !== 0, `expected a non-zero exit, got status=${String(result.status)} signal=${String(result.signal)}`);
+    assert.match(result.stderr, /unable to open database file/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
