@@ -95,6 +95,9 @@ async function claimSessionOwnerInternal(
       }],
       providers: provider ? [{ machine: machine.name, ...provider }] : [],
       histories: [],
+      // The claim refuses a conversation another principal's session grant
+      // names, like the changed-conversation repair (#940).
+      refuseForeignConversationGrant: true,
     }, scope.checkOnly, repairOperator);
   } finally {
     store.close();

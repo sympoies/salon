@@ -46,6 +46,7 @@ What the command checks:
 
 - It verifies machine access, a running session and the exact current incarnation.
 - It refuses a session or provider conversation owned by another principal.
+- It also refuses a conversation another principal's session grant names, as the changed-conversation repair does.
 - The transaction updates only the selected session and its provider ownership.
 - It keeps the session's existing dispatcher, launcher, role and tree metadata.
 - Check mode rolls the transaction back.
@@ -208,6 +209,7 @@ Apply:
 
 - Repeat without `--check` to claim that session.
 - The command refuses an existing owner, a pending claim, a stopped or missing session, or a changed incarnation.
+- It runs the same claim, so it also refuses a conversation another principal's session grant names.
 - Apply records the operator, principal and exact session identity in the ownership store.
 - It does so in the same transaction as the claim.
 - Check mode records nothing.
