@@ -71,11 +71,21 @@ export type EdgeOutboxResult<Status extends 200 | 201> =
   | { readonly ok: true; readonly status: Status; readonly record: EdgeOutboxRecord }
   | { readonly ok: false; readonly status: EdgeOutboxError["status"]; readonly error: EdgeOutboxError };
 
+/** Only a count: whose replies they are, and what they say, stays in core. */
+export type EdgeOutboxPendingResult =
+  | { readonly ok: true; readonly status: 200; readonly count: number }
+  | { readonly ok: false; readonly status: EdgeOutboxError["status"]; readonly error: EdgeOutboxError };
+
 export interface EdgeOutbox {
   /** Durably enqueue on a write route, or return the existing record for an identical input. */
   admit(input: EdgeOutboxInput): Promise<EdgeOutboxResult<200 | 201>>;
   /** Read the input owned by this request's principal and extension. */
   get(key: EdgeOutboxInputKey): Promise<EdgeOutboxResult<200>>;
+  /**
+   * Count the `queued`, `sending` and `unknown` replies of every principal on one exact session
+   * incarnation that this request's principal may use itself. The count is a snapshot, not a lock.
+   */
+  pendingFor(target: EdgeOutboxTarget): Promise<EdgeOutboxPendingResult>;
 }
 
 export interface EdgeConversationTarget extends EdgeOutboxTarget {

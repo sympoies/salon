@@ -1163,6 +1163,14 @@ export class OutboxStore {
     return (this.#db.prepare("SELECT * FROM outbox_items WHERE json_extract(intent_json,'$.state')='queued' AND scope=?")
       .all(key(target)) as unknown as ItemRow[]).map(item);
   }
+  /** Replies of every principal on this session incarnation whose delivery is not settled. */
+  pendingCount(target: Omit<OutboxTarget, "principalId">): number {
+    return (this.#db.prepare(`SELECT count(*) AS count FROM outbox_items AS items JOIN outbox_targets AS targets USING(scope)
+      WHERE json_extract(targets.target,'$.machine')=? AND json_extract(targets.target,'$.sessionId')=?
+        AND json_extract(targets.target,'$.incarnation')=?
+        AND json_extract(items.intent_json,'$.state') IN ('queued','sending','unknown')`)
+      .get(target.machine, target.sessionId, target.incarnation) as { count: number }).count;
+  }
   /** Targets holding at least one item in these states, without reading any other history. */
   targetsWith(states: readonly SharedOutboxItem["state"][]): OutboxTarget[] {
     return (this.#db.prepare(`SELECT target FROM outbox_targets WHERE scope IN
