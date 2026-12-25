@@ -93,6 +93,31 @@ test("UI SSR harness removes its dependency cache when the server factory throws
   }
 });
 
+test("UI SSR harness closes itself and keeps the original error when a module load fails", async () => {
+  const loadError = new Error("Cannot find module '@example/unbuilt'");
+  let closeCalls = 0;
+  let cacheDir = "";
+  const ssr = createUiSsrHarness({
+    createServer: async (config: InlineConfig) => {
+      cacheDir = config.cacheDir ?? "";
+      return {
+        async ssrLoadModule() {
+          throw loadError;
+        },
+        async close() {
+          closeCalls += 1;
+          throw new Error("close failed");
+        },
+      };
+    },
+  });
+
+  // A fixture that loads modules before it returns `close` leaves its caller nothing to close.
+  await assert.rejects(ssr.loadModule("./src/api.ts"), (error) => error === loadError);
+  assert.equal(closeCalls, 1);
+  await assert.rejects(access(cacheDir), { code: "ENOENT" });
+});
+
 test("UI SSR harness shares one server initialization across concurrent module loads", async () => {
   let createCalls = 0;
   let closeCalls = 0;
