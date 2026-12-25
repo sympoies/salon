@@ -3,7 +3,7 @@ import { request as requestHttp, type IncomingMessage } from "node:http";
 import { request as requestHttps } from "node:https";
 import type { MachineConfig } from "./config.ts";
 import { redactDebugPath, type DebugEventInput } from "./debugEvents.ts";
-import { authedFetch, type LimitedRequestBody } from "./http.ts";
+import { authedFetch, debugFailureClass, noteAbortClass, type LimitedRequestBody } from "./http.ts";
 import type { MachineHealth } from "./machineHealth.ts";
 import {
   normalizeAgentLaunchProfiles,
@@ -160,6 +160,7 @@ async function streamDaemonRequest(
     const request = target.protocol === "https:" ? requestHttps : requestHttp;
     let responseStarted = false;
     let settled = false;
+    let timedOut = false;
     const headers: Record<string, string> = { authorization: `Bearer ${token}` };
     if (contentType) headers["content-type"] = contentType;
     const outgoing = request(target, { method, headers }, (response) => {
@@ -181,6 +182,8 @@ async function streamDaemonRequest(
     const rejectOnce = (error: unknown): void => {
       if (settled) return;
       settled = true;
+      if (timedOut) noteAbortClass(error, "timeout");
+      else if (upload.signal.aborted) noteAbortClass(error, "aborted");
       upload.cancel();
       cleanup();
       reject(error);
@@ -189,7 +192,10 @@ async function streamDaemonRequest(
       const reason = upload.signal.reason;
       outgoing.destroy(reason instanceof Error ? reason : new Error("attachment upload aborted"));
     };
-    const timer = setTimeout(() => outgoing.destroy(new Error("daemon request timed out")), timeoutMs);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      outgoing.destroy(new Error("daemon request timed out"));
+    }, timeoutMs);
     timer.unref();
     outgoing.once("error", (error) => {
       if (!responseStarted) rejectOnce(error);
@@ -277,7 +283,7 @@ export async function daemonFetch(
       ok: false,
       duration_ms: durationMs(started),
       machine: machine.name,
-      error: (err as Error).message,
+      error: debugFailureClass(err, "network"),
     });
     // A caller cancellation (for example the client going away) is not an
     // outage: it keeps its raw error and leaves the episode state alone.

@@ -39,7 +39,7 @@ import {
   bearerToken,
   wsProtocolToken,
 } from "./auth.ts";
-import { matchPath, readJsonBody, requireParams, sendJson, sentErrorEnvelope, streamRequestBody } from "./http.ts";
+import { debugFailureClass, matchPath, readJsonBody, requireParams, sendJson, sentErrorEnvelope, streamRequestBody } from "./http.ts";
 import { serveStatic } from "./static.ts";
 import {
   aggregateSessions,
@@ -1261,7 +1261,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           status: res.headersSent ? res.statusCode : 500,
           ok: false,
           duration_ms: performance.now() - started,
-          error: (err as Error).message,
+          error: debugFailureClass(err, "internal"),
         });
         throw err;
       }
