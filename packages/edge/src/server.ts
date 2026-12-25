@@ -93,7 +93,7 @@ import {
 import { DebugEventBuffer, isDebugRoute, requestIdFromHeader } from "./debugEvents.ts";
 import { matchApiRoute, routeParam } from "./apiRoutes.ts";
 import { repairUnownedSession } from "./scopedSessionClaim.ts";
-import { createEdgeExtensionRegistry, type EdgeExtension, type EdgeOutboxError, type EdgeRouteMethod } from "./extensions.ts";
+import { createEdgeExtensionRegistry, type EdgeExtension, type EdgeManagedSessionAccessKind, type EdgeOutboxError, type EdgeRouteMethod } from "./extensions.ts";
 import { createExtensionConversation } from "./extensionConversation.ts";
 import { createExtensionOutbox, type ExtensionOutboxOptions } from "./extensionOutbox.ts";
 import { createCsrfExempt, forbidCrossOrigin, sameOrigin, sameOriginOrNativeApp } from "./csrf.ts";
@@ -497,16 +497,20 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
   };
   const actsForAnotherOwner = (principal: PrincipalConfig, machine: string, sessionId: string) =>
     isRootPrincipal(principal) || actingOwnerOf(principal, machine, sessionId) !== principal.id;
+  // Managed access needs an active machine that both sides may use and an owner that is a
+  // configured ordinary principal: never root, another managed principal or an unknown one.
+  const managedAccessOwner = (principal: PrincipalConfig, machine: string, ownerId: string | undefined) => {
+    const owner = ownerId === undefined ? undefined : principalById(ownerId);
+    return owner && !isRootPrincipal(owner) && !owner.managedCredential && byName.get(machine)?.active !== false
+      && principalCanAccessMachine(principal, machine) && principalCanAccessMachine(owner, machine) ? owner : undefined;
+  };
   // A send-only principal reaches a session only through its owner-local send grant. The grant
   // names the owner recorded when it was given; that owner must still own the session (and the
   // incarnation, when given) and be a configured ordinary principal on an active machine. It
   // never goes through actingOwnerOf, so no read, listing or ownership check widens.
   const sendGrantOwner = (principal: PrincipalConfig, machine: string, sessionId: string, incarnation?: string) => {
-    const ownerId = accessStore?.managedGrantOwner(principal.id, machine, sessionId);
-    const owner = ownerId === undefined ? undefined : principalById(ownerId);
-    return owner && !isRootPrincipal(owner) && !owner.managedCredential && byName.get(machine)?.active !== false
-      && principalCanAccessMachine(principal, machine) && principalCanAccessMachine(owner, machine)
-      && accessStore?.ownsSession(owner.id, machine, sessionId, incarnation) ? owner : undefined;
+    const owner = managedAccessOwner(principal, machine, accessStore?.managedGrantOwner(principal.id, machine, sessionId));
+    return owner && accessStore?.ownsSession(owner.id, machine, sessionId, incarnation) ? owner : undefined;
   };
   const principalMayUseSession = (principal: PrincipalConfig, machine: string, sessionId: string, incarnation?: string) => {
     if (isSendOnlyPrincipal(principal)) return sendGrantOwner(principal, machine, sessionId, incarnation) !== undefined;
@@ -697,16 +701,31 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     return { ...metadata, ...view };
   };
 
-  // Only the session list and allowlisted session GETs use read grants.
+  // Whether the extension hook may be asked about this session at all.
+  const extensionMayAllow = (principal: PrincipalConfig, access: EdgeManagedSessionAccessKind, machine: string, sessionId: string): boolean =>
+    extensions.checksManagedSessionAccess && principal.managedCredential === true && isSendOnlyPrincipal(principal) === (access === "send")
+      && managedAccessOwner(principal, machine, accessStore?.sessionGrant(machine, sessionId)?.principalId) !== undefined;
+  // The only caller of the hook. The identity comes from one observed daemon row, never from the
+  // ownership table or the request, so without a complete row the answer is no.
+  const extensionAllowsSession = (principal: PrincipalConfig, access: EdgeManagedSessionAccessKind, session: Record<string, unknown> | undefined): boolean => {
+    const { machine, id: sessionId, session_incarnation: sessionIncarnation, created_at: sessionCreatedAt } = session ?? {};
+    if (typeof machine !== "string" || typeof sessionId !== "string" || typeof sessionIncarnation !== "string" || !sessionIncarnation
+      || typeof sessionCreatedAt !== "string" || !sessionCreatedAt) return false;
+    return extensionMayAllow(principal, access, machine, sessionId)
+      && extensions.managedSessionAccess({ principalId: principal.id, access, target: { machine, sessionId, sessionIncarnation, sessionCreatedAt } });
+  };
+
+  // Only the session list and allowlisted session GETs use read grants and the extension hook.
   // Keep actingOwnerOf, history, events and dispatch independent of them.
   const readAccessFor = (principal: PrincipalConfig) => {
     const viewer = viewerAccessFor(principal);
     if (!principal.managedCredential || isSendOnlyPrincipal(principal) || principal.permissions.length) return viewer;
-    return (machine: string, sessionId: string) => {
+    return (machine: string, sessionId: string, session?: Record<string, unknown>) => {
       if (viewer?.(machine, sessionId)) return true;
       const owner = accessStore?.managedGrantOwner(principal.id, machine, sessionId);
-      return owner !== undefined && principalCanAccessMachine(principal, machine)
-        && byName.get(machine)?.active !== false && accessStore?.ownsSession(owner, machine, sessionId) === true;
+      return (owner !== undefined && principalCanAccessMachine(principal, machine)
+        && byName.get(machine)?.active !== false && accessStore?.ownsSession(owner, machine, sessionId) === true)
+        || extensionAllowsSession(principal, "read", session);
     };
   };
   // A filtered session list may omit a stopped or remote ancestor. Use only
@@ -726,7 +745,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     return rows.filter(row => accessStore?.ownsSession(principal.id, row.machine, row.session_id)
       || access?.(row.machine, row.session_id));
   };
-  const decoratedSessionsForReader = (principal: PrincipalConfig, sessions: Array<Record<string, unknown>>, access = viewerAccessFor(principal)) => {
+  const decoratedSessionsForReader = (principal: PrincipalConfig, sessions: Array<Record<string, unknown>>, access: SessionAccess | null = viewerAccessFor(principal)) => {
     assertRequestAuthorized();
     const visible = config.multiUser ? visibleSessions(principal, sessions, accessStore, access, principalHasGlobalRead(principal)) : sessions;
     const scoped = markSessionTree(visible, () => retainedTreeRows(principal));
@@ -3602,7 +3621,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     machineName: string,
     requestId?: string,
     globalRead = isRootPrincipal(principal),
-    accessFor = viewerAccessFor,
+    accessFor: (principal: PrincipalConfig) => SessionAccess | null = viewerAccessFor,
   ): Promise<Array<Record<string, unknown>>> {
     const machine = byName.get(machineName);
     if (!machine || !(globalRead ? principalCanReadMachine : principalCanAccessMachine)(principal, machineName) || !accessStore) return [];
@@ -3670,10 +3689,12 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     machineName: string,
     sessionId: string,
     requestId?: string,
-    accessFor = viewerAccessFor,
+    accessFor: (principal: PrincipalConfig) => SessionAccess | null = viewerAccessFor,
   ): Promise<boolean> {
+    // The extension hook needs the live row, so a reader it may allow passes on to the list below, which decides.
     if (!isRootPrincipal(principal) && !accessStore?.ownsSession(principal.id, machineName, sessionId)
-      && !accessFor(principal)?.(machineName, sessionId)) return false;
+      && !accessFor(principal)?.(machineName, sessionId)
+      && !(accessFor === readAccessFor && extensionMayAllow(principal, "read", machineName, sessionId))) return false;
     const sessions = await currentOwnedSessions(principal, machineName, requestId, isRootPrincipal(principal), accessFor);
     return sessions.some(session => session.id === sessionId);
   }
@@ -4097,11 +4118,14 @@ function observedSessions(sessions: Array<Record<string, unknown>>, store: Acces
   });
 }
 
+/** Whether a reader may see another owner's session. `session` is the observed daemon row, when there is one. */
+type SessionAccess = (machine: string, sessionId: string, session?: Record<string, unknown>) => boolean;
+
 function visibleSessions(
   principal: PrincipalConfig,
   sessions: Array<Record<string, unknown>>,
   store: AccessStore | null,
-  viewerAccess: ((machine: string, sessionId: string) => boolean) | null = null,
+  viewerAccess: SessionAccess | null = null,
   globalRead = isRootPrincipal(principal),
 ): Array<Record<string, unknown>> {
   if (!store) return [];
@@ -4135,7 +4159,7 @@ function visibleSessions(
     const grant = store.sessionGrant(machine, id);
     if (!grant) return false;
     const claimant = grant.principalId === principalId ? principalId
-      : viewerAccess?.(machine, id) ? grant.principalId : undefined;
+      : viewerAccess?.(machine, id, session) ? grant.principalId : undefined;
     if (claimant === undefined) return false;
     // A conversation change the console did not see (such as a clear)
     // leaves the grant's provider id behind; the daemon's continuity chain

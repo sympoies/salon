@@ -189,6 +189,52 @@ account switch of a running session, and a cross-machine resume move.
   before the first start only, so an exact retry still returns its stored outcome.
 - A create that selects no account, or an edge without the hook, is unchanged.
 
+### Managed session access
+
+An edge extension may implement `managedSessionAccess(ctx)` to let a managed `tester-`
+principal read a session without a stored grant. Use it when the distribution already knows
+which live sessions a reader should follow, for example after a session is replaced.
+
+`ctx` holds `principalId`, `access` and the exact live session as `target`.
+
+```ts
+let shared = new Set<string>(); // Refreshed elsewhere, whenever the source changes.
+
+const directory: EdgeExtension = {
+  id: "directory",
+  managedSessionAccess: ({ principalId, access, target }) =>
+    principalId === "tester-reader" && access === "read"
+    && shared.has(JSON.stringify([target.machine, target.sessionId, target.sessionIncarnation, target.sessionCreatedAt])),
+};
+```
+
+**`send` is not consulted yet.** The type names the access kinds `read` and `send`, but core
+only asks for `read` today. A send-only principal still needs a stored grant.
+
+Answering:
+
+- Only a strict `true` allows. A missing hook, `false`, any other value, a Promise or a throw refuses.
+- The hook is synchronous. Decide from data the extension already holds, without I/O.
+- One request can call the hook once for each eligible session row. Do not read the source
+  again on every call. Refresh the data elsewhere and look the answer up.
+- Compare all four `target` fields. A reused session ID with another incarnation or creation
+  time is a different session.
+- Core asks again on every request and stores no answer. Access ends with the next request
+  after the hook stops allowing it.
+- Only one extension may implement the hook. A second one fails startup.
+
+Core asks only when all of these hold:
+
+- No stored grant already allows the read.
+- The machine is active and listed in the reader's `machines`.
+- The session's current owner is a configured ordinary principal, not root or a managed one,
+  and may use that machine.
+- The daemon lists the session with an incarnation and a creation time.
+
+Ordinary principals, root and cross-owner viewers never reach the hook. An allowed session
+appears in `GET /api/sessions`, and its glance, buffer and saved draft routes open. The hook
+never opens history, the board, input, control or terminal access. Ownership does not change.
+
 ### Extension outbox
 
 An authenticated edge route can enqueue input in Salon's durable outbox through
@@ -635,6 +681,9 @@ Deployment:
 - A non-boolean value fails startup.
 
 ### Per-session read grants
+
+A stored grant names one session. To let a distribution decide per live session instead, see
+[Managed session access](#managed-session-access).
 
 Use a managed `tester-` principal with `managedCredential: true`, empty `permissions`
 and no `sendOnly`. Include the target machine in its `machines` list. Leave
