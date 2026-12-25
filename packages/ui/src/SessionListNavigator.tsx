@@ -1,6 +1,6 @@
 import { IconButton } from "./IconButton.tsx";
 import { useAutoHideScrollbar } from "./autoHideScrollbar.ts";
-import { useCallback, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useDismissOnOutside } from "./useDismissOnOutside.ts";
 import { useMenuFocus } from "./useMenuFocus.ts";
 import { SessionPageIndex, type SessionPageIndexProps } from "./SessionPageIndex.tsx";
@@ -29,6 +29,8 @@ export function SessionListNavigator({ page: requestedPage, pageCount: rawPageCo
   const closePicker = useCallback(() => setPagePickerOpen(false), []);
   useDismissOnOutside(pagePickerOpen, ".session-list-page-picker", closePicker);
   useAutoHideScrollbar(menuRef, pagePickerOpen);
+  // Start on the current page, so a long menu opens scrolled to it.
+  useEffect(() => { if (pagePickerOpen) menuRef.current?.querySelector<HTMLElement>('[aria-current="true"]')?.focus(); }, [pagePickerOpen]);
   const menuFocus = useMenuFocus({ open: pagePickerOpen, menuRef, triggerRef, onClose: closePicker });
   return <div className="session-list-navigator"><SessionFiltersBar {...filters} compactHeader statusNotice={statusNotice}>
     {showPager ? <span className="session-list-pagination" role="group" aria-label={`Page ${page} of ${pageCount}`}>

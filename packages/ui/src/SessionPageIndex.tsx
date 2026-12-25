@@ -95,23 +95,6 @@ function observeRepoBadge(row: HTMLSpanElement | null) {
   return () => observer.disconnect();
 }
 
-// All page strips share a width. Reserve a trailing count only when the full page cannot fit.
-function pageChipCapacity(strip: HTMLElement) {
-  const style = getComputedStyle(strip);
-  const gap = parseFloat(style.columnGap);
-  // The menu is as wide as its visible chips, so size against its cap; otherwise hiding chips would shrink the menu and hide more.
-  const menu = strip.closest<HTMLElement>(".session-list-page-menu");
-  const cap = menu ? parseFloat(getComputedStyle(menu).maxWidth) : NaN;
-  const available = Number.isFinite(cap) ? cap - (menu!.offsetWidth - strip.clientWidth) : strip.clientWidth;
-  const width = available - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-  const chip = parseFloat(getComputedStyle(strip.firstElementChild!).minWidth);
-  const count = parseFloat(style.fontSize) * 2;
-  return {
-    full: Math.floor((width + gap) / (chip + gap)),
-    withCount: Math.max(1, Math.floor((width - count) / (chip + gap))),
-  };
-}
-
 export function PageIndexElement({ id, entry, machineColors, activity }: {
   readonly id: RowElement;
   readonly entry: SessionPageEntry;
@@ -130,8 +113,9 @@ export function PageIndexElement({ id, entry, machineColors, activity }: {
 }
 
 /** One session row. The hover text is the shared tooltip; the row's button already carries the full text as its description.
- * Both variants show the session badges on the shared "page-index" surface (#1098); the repo badge stays
- * rail-only so the picker menu keeps its compact chips. */
+ * Both variants show the session badges on the shared "page-index" surface (#1098) and the repo badge the
+ * setting orders (#1027); only the rail decides badge fit from its fixed width. The menu widths follow its
+ * chips, so a menu badge yields space by truncating, and the phone layout hides it whole. */
 function PageIndexRow({ entry, elements, machineColors, activity }: {
   readonly entry: SessionPageEntry;
   readonly elements: readonly RowElement[];
@@ -147,41 +131,15 @@ function PageIndexRow({ entry, elements, machineColors, activity }: {
   </span>;
 }
 
-function PageIndexMore({ entries }: { readonly entries: readonly SessionPageEntry[] }) {
-  const { triggerProps, tooltip } = useTooltip(entries.map(chipLabel).join(", "));
-  return <span className="session-page-index-more" {...triggerProps}>+{entries.length}{tooltip}</span>;
-}
-
 /** Pages with the sessions on each, shared by the page picker menu and the left page rail. */
 export function SessionPageIndex({ pages, currentPage, variant, machineColors, activity, onSelect }: SessionPageIndexProps) {
   const menu = variant === "menu";
   const row = useSessionRow();
-  const elements = useMemo(() => row.order.filter(id => {
-    if (id === "title") return true;
-    if (menu && id === "repo") return false;
-    return !row.hidden.includes(id);
-  }), [menu, row]);
-  const strip = useRef<HTMLSpanElement>(null);
-  const [capacity, setCapacity] = useState<ReturnType<typeof pageChipCapacity> | null>(null);
-  useIsomorphicLayoutEffect(() => {
-    const element = strip.current;
-    if (!element?.firstElementChild || typeof ResizeObserver === "undefined") return;
-    const update = () => setCapacity(previous => {
-      const next = pageChipCapacity(element);
-      return previous && previous.full === next.full && previous.withCount === next.withCount ? previous : next;
-    });
-    update();
-    const observer = new ResizeObserver(update);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [menu, pages]);
-
-  // Each subgrid spans the same tracks, including the overflow count when needed.
-  const largest = menu ? pages.reduce((max, page) => Math.max(max, page.sessions.length), 1) : 0;
-  const columns = capacity && largest > capacity.full ? capacity.withCount + 1 : largest;
+  const elements = useMemo(() => row.order.filter(id => id === "title" || !row.hidden.includes(id)), [row]);
+  // Every group's subgrid spans the same tracks, so the columns line up across pages. The rest of a page wraps.
+  const columns = pages.some(page => page.sessions.length > 1) ? 2 : 1;
   return <>{pages.map(({ page, sessions }, index) => {
-    const visible = menu && capacity && sessions.length > capacity.full ? sessions.slice(0, capacity.withCount) : sessions;
-    const rows = visible.map(session => <PageIndexRow key={session.key} entry={session} elements={elements} machineColors={machineColors} activity={activity} />);
+    const rows = sessions.map(session => <PageIndexRow key={session.key} entry={session} elements={elements} machineColors={machineColors} activity={activity} />);
     // The page button covers the group and the rows sit above it, so a row's own acknowledge button is a sibling of the
     // page button, never inside it. A click on a row lands on the group and selects the page like a click on the button.
     return <div key={page} style={menu ? { gridColumn: `1 / span ${columns}` } : undefined} className={`control-menu slot-menu-item session-page-index-group${index % 2 ? " is-alt" : ""}${page === currentPage ? " is-current" : ""}`}
@@ -189,10 +147,7 @@ export function SessionPageIndex({ pages, currentPage, variant, machineColors, a
       <button type="button" role={menu ? "menuitem" : undefined} className="session-page-index-hit" aria-current={page === currentPage ? "true" : undefined}
         aria-label={`Page ${page}: ${sessions.map(session => session.label).join(", ")}`} aria-description={sessions.map(chipLabel).join(", ")} />
       <span className="session-page-index-page">Page {page}</span>
-      {menu ? <span className="session-page-index-chips" ref={index === 0 ? strip : undefined}>
-        {rows}
-        {visible.length < sessions.length && <PageIndexMore entries={sessions.slice(visible.length)} />}
-      </span> : rows}
+      {menu ? <span className="session-page-index-chips">{rows}</span> : rows}
     </div>;
   })}</>;
 }

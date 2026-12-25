@@ -31,7 +31,7 @@ export function SessionRowSettings() {
       <h2 className="settings-section-title">Session rows</h2>
       <p className="settings-hint">
         Choose what to show in the page rail and menu on this device. Drag or use the arrows to reorder.
-        Only the rail shows the repo badge. The title stays last.
+        The title always stays last.
       </p>
       <FittingEditor>{horizontal => <>
         <ReorderList
