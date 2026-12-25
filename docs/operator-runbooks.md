@@ -150,12 +150,35 @@ node --conditions=source packages/edge/scripts/import-owner.ts \
 - An already-open terminal attachment also stays usable until disconnected.
 - Full withdrawal is tracked separately in [#844](https://github.com/sympoies/salon/issues/844).
 
+## Record a missing conversation owner
+
+A conversation can stay without a recorded owner while another principal's session grant names it. Then:
+
+- its History is unavailable;
+- a session on it can also leave its principal's session list after a runtime replacement.
+
+Verify independently whose conversation it is. Set `OWNER` to that principal, then check:
+
+```bash
+node --conditions=source packages/edge/scripts/import-owner.ts \
+  --principal "$OWNER" --machine "$MACHINE" \
+  --import-provider "$PROVIDER" --provider-session-id "$CURRENT_CONVERSATION" --check
+```
+
+- Repeat without `--check` to apply.
+- The command records the owner even though another principal's session grant names the conversation.
+- It refuses a conversation that already has another owner.
+- If the session is still missing from the list, then [repair its session grant](#repair-a-stale-session-grant).
+
 ## Clean up deleted session grants
 
 This removes grants whose session records no longer exist on one machine.
 
-A conversation with no recorded owner keeps its History unavailable while another principal's session grant
-names it; this cleanup removes the grant of a deleted session, and `--import-provider` records the owner directly.
+Here `--principal` is the principal who holds the grants to remove.
+To remove a grant that names another principal's conversation, name the grant's holder.
+
+Cleanup records no owner, and it does not bring back a session that has already left the list.
+For that, [record the conversation owner](#record-a-missing-conversation-owner).
 
 ```bash
 node --conditions=source packages/edge/scripts/import-owner.ts \
