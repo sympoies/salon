@@ -183,6 +183,8 @@ test("a history search accepts only the exact provider session of an opted-in se
     bodies.add(await response.text());
   }
   assert.equal(bodies.size, 1, "a refused search says nothing about a match");
+  assert.deepEqual([...bodies].map(body => JSON.parse(body).error), [{ code: "history-search-not-granted",
+    message: "history search is limited to a granted provider session" }]);
   assert.equal(f.calls.length, before, "a refused search never reaches the daemon");
 });
 
