@@ -179,6 +179,23 @@ Only **Discard** is available in that case. Check the conversation before discar
   Each time the server sees Antigravity still starting up or working, it refreshes the 5-minute window.
   A reply held at a permission prompt gets 15 minutes.
 
+### Switch an unavailable model
+
+A Claude Code turn fails when the session's model is no longer served, for example after a local
+model is renamed. The conversation then shows **Switch model** beside **Continue**.
+
+1. Press **Switch model**. Pick a model or type its name, then press **Switch**.
+   Salon sends `/model <name>` to the session and keeps your draft.
+2. Press **Continue**. Salon never continues by itself.
+
+- The list shows models that running sessions with the same machine, agent and launch profile report.
+  Salon does not check that they are still served.
+- Claude Code also saves the model as the default for new sessions.
+- If the session answered recently, Claude Code asks you to confirm the switch in the terminal.
+  Confirm it there before you press **Continue**.
+
+Codex reports a missing model outside the conversation, so Salon does not offer the switch there.
+
 ### Shell commands in Antigravity
 
 Start a reply with `!` to run a shell command in an Antigravity session, for example `! ls`.

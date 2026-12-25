@@ -58,6 +58,11 @@ Changes in each Salon core SDK release, newest first.
   already registers a `copyFormats` entry with that ID, `createUiExtensionRegistry` now
   throws `duplicate copy format "attach-local"`, so rename the ID before you upgrade
   (issue #1418).
+- When a Claude Code turn fails because its model is no longer served, the conversation
+  offers **Switch model** beside **Continue** (issue #959). It sends `/model <name>` to the
+  session. The Dashboard also suggests model names; a conversation pane on its own takes a
+  typed name. See
+  [switch an unavailable model](user-guide.md#switch-an-unavailable-model).
 
 ## SDK 0.1.174
 

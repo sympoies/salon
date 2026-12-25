@@ -1482,6 +1482,10 @@ button.history-outgoing-bubble {
 }
 
 @media (max-width: 760px) {
+  /* Two actions stay together on their own line. */
+  .conversation-stuck:has(button + button) .conversation-stuck-text {
+    flex-basis: 100%;
+  }
   .modal.conversation-modal {
     width: 100%;
     border-width: 0;
@@ -5926,6 +5930,27 @@ button.session-activity-trigger:hover,
 .confirmation-message {
   margin: 0;
   overflow-wrap: anywhere;
+}
+.model-switch p {
+  margin: 0;
+}
+.model-switch form {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+.model-switch-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs);
+}
+.model-switch-options .btn {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.model-switch-options .btn[aria-pressed="true"] {
+  border-color: var(--accent);
 }
 .modal h2 {
   margin: 0 0 var(--space-2xs);
