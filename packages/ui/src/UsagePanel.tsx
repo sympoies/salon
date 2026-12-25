@@ -615,6 +615,7 @@ export function ProviderCard({
   const identity = useAccountIdentity(p.provider, alias)
     ?? (alias && account && alias !== account ? account : null);
   const { open, popoverId, rootRef, triggerRef, popoverRef, onClick } = usePreviewPinnedPopover();
+  const nameTip = useTooltip(alias, { describe: false });
   // Hosts are shown only as a fault: a per-host read with no account could not
   // name its login. Which hosts run a named account is not shown on the card;
   // the entry still carries them.
@@ -664,7 +665,7 @@ export function ProviderCard({
           <h2 className="usage-provider-title">{providerDisplayName(p)}</h2>
           {alias && identity ? (
             <span className="usage-provider-account-disclosure" ref={rootRef}>
-              <button type="button" className="usage-provider-account usage-provider-account-trigger"
+              <button {...nameTip.triggerProps} type="button" className="usage-provider-account usage-provider-account-trigger"
                 ref={triggerRef} aria-label={`${alias} account details`} aria-haspopup="dialog"
                 aria-expanded={open} aria-controls={open ? popoverId : undefined} onClick={onClick}>
                 <span>{alias}</span><SelectChevronIcon className="usage-provider-account-chevron" />
@@ -676,7 +677,11 @@ export function ProviderCard({
                 </span>
               ) : null}
             </span>
-          ) : alias ? <span className="usage-provider-account">{alias}</span> : null}
+          ) : alias ? (
+            // The name takes the pointer for its tooltip, so it passes a press on to the card.
+            <span {...nameTip.triggerProps} className="usage-provider-account" onClick={switchable ? activate : undefined}>{alias}</span>
+          ) : null}
+          {nameTip.tooltip}
         </div>
         <div className="usage-provider-badges">
           {isDefault ? <span className="badge usage-default-badge">Default</span> : null}
