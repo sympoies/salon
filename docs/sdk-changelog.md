@@ -6,6 +6,60 @@ Changes in each Salon core SDK release, newest first.
 - To build or consume the packages, see [package consumption](package-consumption.md).
 - Entries are historical records. They describe each release as shipped.
 
+## SDK 0.1.174
+
+A conversation can check an uncertain reply and resend a refused one, sessions
+without a terminal open as conversations, and shell replies work in Antigravity.
+
+Before you upgrade:
+
+- The edge migrates the board database from schema version 3 to 4 at startup.
+  Back it up first. An older edge does not open the new file and runs without the
+  board. To go back, stop the edge, move the file named by `AGENT_CONSOLE_BOARD_DB`
+  and its `-wal` and `-shm` files away, then start the older edge.
+- `UiExtension.displayDefaults` replaces `workspaceLabels`, `machineOrderDefaults`
+  and `machineColorDefaults`. There are no aliases.
+- Update the edge and its clients together. An older client cannot resend a reply
+  that the daemon refused.
+
+Replies:
+
+- **Check** asks the daemon about the original attempt and never sends the text
+  again. It needs a daemon with the settle route.
+- **Resend** is offered only after a proven refusal. **Mark as sent** is removed.
+- `!` replies run in an Antigravity session that lists `agy_shell_v1`. Only root or
+  the session's exact owner can run one.
+- A later shell output no longer shows under an older command.
+
+Conversations and sessions:
+
+- A session without a terminal view always opens as a conversation. A read-only
+  viewer sees why it failed to start or cannot be resumed.
+- A long message that contains an emoji no longer disappears.
+- A new session waits when a history scan limit hides its transcript, instead of
+  showing an error at once.
+- An Antigravity tool call no longer shows an extra text bubble, and its usage card
+  shows no plan badge without a plan.
+- The session activity panel shows the parent, the opener and the badge source.
+- The mailbox preview stays inside the conversation pane, and the remaining
+  controls use the themed tooltip.
+
+Extensions:
+
+- `sessionAttention` can report reasons and coverage gaps for Needs attention.
+- `displayDefaults` can supply workspace names, host order and host colors after
+  sign-in. See [package boundary](package-boundary.md#display-defaults).
+
+Edge:
+
+- `GET /api/board` says why a machine cannot be read. See
+  [the operator runbook](operator-runbooks.md#find-out-why-a-machine-is-unavailable).
+- `POST /api/coordination/wake-status/v1` tells a sender on another host whether its
+  message woke the recipient.
+- A capacity refusal keeps `unknown_sessions`.
+- A history reader no longer sees the directory of an upload path that the daemon cut.
+- Bytes sent together with an attach request reach the daemon only after it accepts.
+
 ## SDK 0.1.173
 
 The edge ends the connection when a daemon refuses an attach.
