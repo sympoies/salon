@@ -8,6 +8,9 @@ Changes in each Salon core SDK release, newest first.
 
 ## Unreleased
 
+- `projectPublicAgentSession` keeps `session_mode`, `session_controls` and `terminal: "none"`
+  (issue #1370). A session with `terminal: "none"` has no Terminal view in the UI, whichever agent
+  it runs. `SESSION_MODES`, `isSessionMode`, `SessionMode` and `SessionControls` are new exports.
 - The coordination relay accepts `agent-session.remote-transfer.v1`, which moves unread mail from
   a stopped session to a live session of the same owner (issue #1462). Ordinary messages from a
   stopped session are still refused. The destination daemon must also accept the schema. See

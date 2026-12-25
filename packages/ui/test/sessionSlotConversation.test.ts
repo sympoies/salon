@@ -312,3 +312,15 @@ test("a session without a terminal view hides the title menu button when no item
   assert.match(noItems, /Test session/, "the title stays");
   assert.match(await renderConversation(noTerminal(), {}, { slotAssignmentEnabled: false }), trigger, "Rename is still an item");
 });
+
+for (const [name, surface] of conversationSurfaces) {
+  test(`a ${name} whose host reports only terminal "none" has no Terminal item, and a Claude terminal session keeps it`, async () => {
+    const structured = await renderConversation(makeSession({ agent: "claude", session_mode: "structured", terminal: "none" }), surface);
+    assert.deepEqual(displayItems(structured), []);
+    assert.doesNotMatch(structured, /agent-retitle-button|Switch to (terminal|conversation)/);
+    assert.match(structured, /<textarea[^>]*aria-label="Reply to session"/);
+    const terminal = await renderConversation(makeSession({ agent: "claude", session_mode: "terminal", terminal: "attachable" }), surface);
+    assert.deepEqual(displayItems(terminal), displayItems(await renderConversation(makeSession({ agent: "claude" }), surface)));
+    assert.ok(displayItems(terminal).some(([label]) => label === "Terminal"));
+  });
+}
