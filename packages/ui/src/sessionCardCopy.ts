@@ -9,11 +9,21 @@ export interface SessionCardCopyAction {
   readonly value: string;
 }
 
+export const ATTACH_LABEL = "Copy attach command";
+
 // Core actions first, then each registered copy format with a value (#918).
 export function sessionCardCopyActions(session: SessionLike, formats: readonly CopyFormat[] = []): readonly SessionCardCopyAction[] {
   const actions: SessionCardCopyAction[] = [];
-  const attach = session.ssh_attach_command || session.attach_command;
-  if (attach) actions.push({ id: "attach", label: "Copy attach command", value: attach });
+  const { ssh_attach_command: ssh, attach_command: local } = session;
+  const attach = ssh || local;
+  if (ssh && local) {
+    actions.push(
+      { id: "attach", label: `${ATTACH_LABEL} (from another machine)`, value: ssh },
+      { id: "attach-local", label: `${ATTACH_LABEL} (on the session's machine)`, value: local },
+    );
+  } else if (attach) {
+    actions.push({ id: "attach", label: ATTACH_LABEL, value: attach });
+  }
   const existing = sessionCopyAction(session);
   if (existing) {
     actions.push({

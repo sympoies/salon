@@ -198,17 +198,22 @@ test("attach action preserves server commands and existing action order", async 
   const local = "tmux attach -t example";
   const actions = sessionCardCopyActions({ ...session, ssh_attach_command: ssh, attach_command: local }, watchExtension.copyFormats);
   assert.deepEqual(actions, [
-    { id: "attach", label: "Copy attach command", value: ssh },
+    { id: "attach", label: "Copy attach command (from another machine)", value: ssh },
+    { id: "attach-local", label: "Copy attach command (on the session's machine)", value: local },
     { id: "resume", label: "Copy resume command (new copy)", value: resume },
     { id: "watch", label: "Copy watch command", value: watch },
   ]);
   const writes: string[] = [];
-  await copySessionCardActionToClipboard(actions[0]!, async (value) => { writes.push(value); });
-  assert.deepEqual(writes, [ssh]);
+  for (const action of actions.slice(0, 2)) await copySessionCardActionToClipboard(action, async (value) => { writes.push(value); });
+  assert.deepEqual(writes, [ssh, local]);
   const localActions = sessionCardCopyActions({ ...session, status: "stopped", attach_command: local });
   await copySessionCardActionToClipboard(localActions[0]!, async (value) => { writes.push(value); });
-  assert.equal(writes[1], local);
+  assert.equal(writes[2], local);
+  assert.equal(localActions[0]!.label, "Copy attach command");
   assert.equal(localActions[1]!.label, "Copy resume command");
+  assert.deepEqual(sessionCardCopyActions({ id: managedId, agent: "codex", ssh_attach_command: ssh, attach_command: "" }), [
+    { id: "attach", label: "Copy attach command", value: ssh },
+  ]);
   assert.equal(sessionCardCopyActions(session).some((action) => action.id === "attach"), false);
   const profiled = { ...session, agent: "claude", agent_profile: "profile", attach_command: local };
   assert.deepEqual(sessionCardCopyActions(profiled, watchExtension.copyFormats).map(({ id, value }) => ({ id, value })), [
@@ -232,6 +237,13 @@ test("copy action list retains profile fallback values and appends registered fo
   assert.deepEqual(sessionCardCopyActions({ id: "short-id", machine: "testhost", agent: "codex" }, skipped), []);
 });
 
+
+test("copy trigger keeps the plain attach name when the menu offers both attach commands", async () => {
+  const { SessionSlot } = await ssr.loadModule<{ SessionSlot: ComponentType<SessionSlotProps> }>("/src/SessionSlot.tsx");
+  const session = makeSession({ id: "attach-only", title: "Attach fixture", attach_command: "tmux attach -t example", ssh_attach_command: "ssh -t host-a 'tmux attach -t example'" });
+  const html = renderComponent(SessionSlot, makeSessionSlotProps({ session }));
+  assert.match(html, /aria-label="Copy attach command for Attach fixture"/);
+});
 
 test("profile fallback copy feedback names the provider ID", async () => {
   const { SessionSlot } = await ssr.loadModule<{ SessionSlot: ComponentType<SessionSlotProps> }>("/src/SessionSlot.tsx");
