@@ -1195,8 +1195,12 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
         if (!selectors) return fail(400, "board-query-invalid", "service selectors required");
         const { principal } = serviceAdmission(config, relay.machine, selectors);
         const started = store.serviceStartSessions(relay.machine, selectors.serviceId, selectors.machine);
+        // A start-mark ref is published only when its session is inside the grant:
+        // owned by the principal this service acts for, on the machine queried.
+        const refVisible = (machine: string, sessionId: string): boolean =>
+          machine === selectors.machine && store.sessionGrant(machine, sessionId)?.principalId === principal.id;
         let view: BoardView;
-        try { view = boardViewForRequest(board, config, store, principal, url.searchParams, SERVICE_BOARD_KEYS, false, disabledMachines(principal), null, sessionId => started.has(sessionId)); }
+        try { view = boardViewForRequest(board, config, store, principal, url.searchParams, SERVICE_BOARD_KEYS, false, disabledMachines(principal), null, sessionId => started.has(sessionId), refVisible); }
         catch (error) { if (error instanceof BoardQueryError) return fail(error.status, error.code, error.message); throw error; }
         sendJson(res, 200, { ...view, machines: view.machines.filter(entry => entry.machine === selectors.machine),
           records: view.records.filter(record => record.lineage !== null && record.lineage.opener === null) });

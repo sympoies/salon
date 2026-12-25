@@ -1,4 +1,4 @@
-import { publicDispatchedBy, type AccessStore, type SessionGrant } from "../accessStore.ts";
+import { publicDispatchedBy, type AccessStore, type SessionDispatcher, type SessionGrant } from "../accessStore.ts";
 import { principalHasGlobalRead, type EdgeConfig, type PrincipalConfig } from "../config.ts";
 import { buildBoardView, parseBoardQuery, type BoardView } from "./query.ts";
 import type { BoardRecord } from "./record.ts";
@@ -38,6 +38,7 @@ export function boardViewForRequest(
   disabledMachines: ReadonlySet<string> = new Set(),
   viewerAccess: ((machine: string, sessionId: string) => boolean) | null = null,
   only: ((sessionId: string) => boolean) | null = null,
+  refVisible: ((machine: string, sessionId: string) => boolean) | null = null,
 ): BoardView {
   // Fail closed: a multi-user request must never fall back to the whole board.
   if (config.multiUser && (!reader || !accessStore)) throw new Error("board reader is required in multi-user mode");
@@ -58,6 +59,12 @@ export function boardViewForRequest(
   const ownerOf = accessStore
     ? (machine: string, sessionId: string) => grantOf(machine, sessionId)?.principalId ?? null
     : undefined;
+  // A start-mark ref is published only when the caller's refVisible accepts its
+  // session, mirroring the service board route's markRef grant filter.
+  const markRef = (mark: SessionDispatcher | null | undefined) => {
+    const ref = publicDispatchedBy(mark);
+    return ref && (refVisible?.(ref.machine, ref.session_id) ?? true) ? ref : null;
+  };
   const machines = config.machines.filter(machine => machine.active !== false && !disabledMachines.has(machine.name)).map((machine) => machine.name);
   // The guard above makes reader and ownerOf present in multi-user mode; the
   // extra checks only narrow their types. Root and globalRead principals are the global readers.
@@ -89,8 +96,8 @@ export function boardViewForRequest(
     ...(ownerOf ? { ownerOf } : {}),
     ...(accessStore
       ? {
-        launcherOf: (machine: string, sessionId: string) => publicDispatchedBy(grantOf(machine, sessionId)?.launcher),
-        dispatcherOf: (machine: string, sessionId: string) => publicDispatchedBy(grantOf(machine, sessionId)?.dispatcher),
+        launcherOf: (machine: string, sessionId: string) => markRef(grantOf(machine, sessionId)?.launcher),
+        dispatcherOf: (machine: string, sessionId: string) => markRef(grantOf(machine, sessionId)?.dispatcher),
       }
       : {}),
     nowMs: board.now(),
