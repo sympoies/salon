@@ -9,7 +9,7 @@ const ERROR = "There's an issue with the selected model (example-model). It may 
 
 test("only a message that is the whole selected-model error names an unavailable model", () => {
   assert.equal(unavailableModel(ERROR), "example-model");
-  assert.equal(unavailableModel(`\n${ERROR.replace("'", "’").replace("example-model", "/models/example[1m]")} `), "/models/example[1m]");
+  assert.equal(unavailableModel(`\n${ERROR.replaceAll("'", "’").replace("example-model", "/models/example[1m]")} `), "/models/example[1m]");
   assert.equal(unavailableModel(ERROR.replace(" Run /model to pick a different model.", "")), "example-model");
   for (const text of ["", "The model is at capacity.", `The log says: ${ERROR}`, `> ${ERROR}`, `${ERROR}\n\nI will look into it.`]) {
     assert.equal(unavailableModel(text), null, text);
