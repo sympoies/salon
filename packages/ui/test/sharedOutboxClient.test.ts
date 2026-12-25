@@ -2746,8 +2746,25 @@ test("#785 the page budget renews after each search ends, so many replies in one
     for (const [index] of replies.entries()) {
       await h.ownServer({ revision: 3 + index, compose_holds: [], items: items.slice(0, index + 1) });
       await h.client.sync(h.target);
-      await h.showReplies(claudeSession, window, { ...older785, cursor: `p${index}` }); await settleReads785(h);
+      await h.showReplies(claudeSession, window, { ...older785, cursor: `p${index}` });
+      // Under load the retire pipeline (read resolve -> render -> journal commit -> re-render)
+      // can lag behind the reads, so wait on the observable retire state instead of a
+      // wall-clock quiet window; the deadline only bounds a broken pipeline, the assertion
+      // below still reports the failure.
+      const retireDeadline = performance.now() + 30_000;
+      while (h.container.querySelectorAll(".history-outgoing-reply").length !== 0 && performance.now() < retireDeadline) {
+        await h.settle();
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
       assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 0, `reply ${index} is retired`);
+    }
+    // Under load a search's read can still be recorded after the loop body finished, so
+    // wait for every search's read to be recorded before counting them; the deadline only
+    // bounds a broken pipeline, the assertion below still reports the failure.
+    const readDeadline = performance.now() + 30_000;
+    while (h.historyReads.length < replies.length && performance.now() < readDeadline) {
+      await h.settle();
+      await new Promise(resolve => setTimeout(resolve, 20));
     }
     assert.equal(h.historyReads.length, 13, "one read proves each reply");
   } finally { await h.close(); }
