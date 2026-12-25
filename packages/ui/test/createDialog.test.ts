@@ -140,7 +140,7 @@ test("CreateDialog scopes a launch-profile choice to machines advertising it rea
     });
 
     await openSelect("Agent");
-    assert.equal(option("Custom Claude"), undefined);
+    assert.equal(Boolean(option("Custom Claude")), false);
 
     await openSelect("Machine");
     const machineOne = option("maple");
@@ -156,7 +156,7 @@ test("CreateDialog scopes a launch-profile choice to machines advertising it rea
     });
     await openSelect("Agent");
     assert.ok(option("Custom Claude"));
-    assert.equal(option("Claude Legacy"), undefined);
+    assert.equal(Boolean(option("Claude Legacy")), false);
     await act(async () => {
       option("Custom Claude")?.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }));
     });

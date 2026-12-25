@@ -102,7 +102,7 @@ test("the notice disappears once the refreshed session carries no quarantining i
     await act(async () => h.button()!.click());
     await h.render();
     assert.equal(h.notice(), "");
-    assert.equal(h.button(), undefined);
+    assert.equal(Boolean(h.button()), false);
   } finally { await h.close(); }
 });
 
@@ -116,7 +116,7 @@ test("restart available: a deferred same-account restart relabels the control an
     auto_settle: { attempts: [{ result: "credentials_not_republished" }, { result: "restart_deferred" }] } } });
   const h = await mount(() => session, s => { seen.push(s); return new Promise(resolve => { finish = resolve; }); }, "terminal");
   try {
-    assert.equal(h.button(), undefined);
+    assert.equal(Boolean(h.button()), false);
     assert.match(h.notice(), /Newer credentials are published; the session restarts with them once it is idle with an empty composer\./);
     await act(async () => h.button(RESTART)!.click());
     assert.equal(seen.length, 1);
@@ -137,7 +137,7 @@ test("restart available: a recheck that defers the restart offers it from then o
     await act(async () => h.button()!.click());
     assert.match(h.notice(), /idle with an empty composer \(a turn is running\)/);
     assert.ok(h.button(RESTART));
-    assert.equal(h.button(), undefined);
+    assert.equal(Boolean(h.button()), false);
   } finally { await h.close(); }
 });
 
@@ -203,7 +203,7 @@ test("a click answer from a released incident does not carry over to a new quara
     session = claude();
     await h.render();
     assert.ok(h.button(), "a new incident starts from Re-verify");
-    assert.equal(h.button(RESTART), undefined);
+    assert.equal(Boolean(h.button(RESTART)), false);
     assert.doesNotMatch(h.notice(), /Newer credentials|idle with an empty composer/);
   } finally { await h.close(); }
 });
@@ -243,7 +243,7 @@ for (const [name, session] of [
     const h = await mount(() => session, async () => ({ error: null }), "terminal");
     try {
       assert.match(h.notice(), /authentication quarantine/i);
-      assert.equal(h.button(), undefined);
+      assert.equal(Boolean(h.button()), false);
     } finally { await h.close(); }
   });
 }
@@ -255,5 +255,5 @@ test("a session without a quarantining incident shows no notice", async () => {
 
 test("agy does not show an authentication quarantine notice", async () => {
   const h = await mount(() => makeSession({ agent: "agy", ...quarantined }), async () => ({ error: null }), "terminal");
-  try { assert.equal(h.notice(), ""); assert.equal(h.button(), undefined); } finally { await h.close(); }
+  try { assert.equal(h.notice(), ""); assert.equal(Boolean(h.button()), false); } finally { await h.close(); }
 });

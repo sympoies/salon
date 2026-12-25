@@ -206,7 +206,7 @@ test("a phone hides its single-session count row from Settings, per device and a
     await mount();
     assert.equal(shown(), "true", "the row is shown by default");
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Open Settings"]')!.click());
-    assert.equal(toggle(), null, "desktop Settings has no phone row switch");
+    assert.equal(Boolean(toggle()), false, "desktop Settings has no phone row switch");
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 412 });
     await act(async () => window.dispatchEvent(new window.Event("resize")));
     assert.ok(toggle(), "phone Settings offers the switch");

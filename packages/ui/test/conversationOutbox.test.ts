@@ -723,7 +723,7 @@ test("#110 a fresh unproven echo is dismissed from its context menu with zero se
     ]);
     assert.equal(h.container.querySelectorAll('button[aria-label="Dismiss reply"]').length, 0, "no standing button");
     await openReplyMenu(h.container, "unsent echo");
-    assert.equal(replyMenuItem("Dismiss reply"), undefined, "an unsent reply has no dismiss action");
+    assert.equal(Boolean(replyMenuItem("Dismiss reply")), false, "an unsent reply has no dismiss action");
     await closeReplyMenu(h.container);
     await openReplyMenu(h.container, "stuck echo");
     assert.equal(replyMenuItem("Dismiss reply")?.textContent, "Dismiss reply");

@@ -96,7 +96,7 @@ test("output separated from its command joins it only when one command is waitin
   assert.equal(blocks(one).length, 1);
   assert.equal(text(one, ".shell-command-input"), "ls -la");
   assert.equal(text(blocks(one)[0]!, ".shell-command-stderr"), "boom\n");
-  assert.equal([...one.querySelectorAll("article")][0], blocks(one)[0], "the block stays where the command was entered");
+  assert.equal([...one.querySelectorAll("article")][0] === blocks(one)[0], true, "the block stays where the command was entered");
   const two = await mount([shellCase("input"), shellCase("input-multiline"), assistant, shellCase("output-stderr-only")]);
   assert.deepEqual(blocks(two).map(block => [text(block, ".shell-command-input"), text(block, ".shell-command-stderr")]),
     [["ls -la", undefined], ["echo a\necho b", undefined], [undefined, "boom\n"]], "an ambiguous output stands alone");

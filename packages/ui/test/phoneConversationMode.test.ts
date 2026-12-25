@@ -130,7 +130,7 @@ test("phone Conversation header buttons match session mode", async () => {
     await waitFor(() => conversationShows(h, "history-one"));
     assert.deepEqual(headerActions(h), terminalActions);
     await openTitleMenu(h, "First work");
-    assert.equal(menuItem(h, "Conversation"), undefined);
+    assert.equal(Boolean(menuItem(h, "Conversation")), false);
     const toTerminal = menuItem(h, "Terminal");
     assert.ok(toTerminal, "Conversation's dropdown switches back to session mode");
     await act(async () => toTerminal.click());
