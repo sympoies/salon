@@ -933,6 +933,12 @@ export function forwardSessionAccountDaemon(
   });
 }
 
+/** Why the host cannot run the requested or default mode; the client has the text for each code. */
+function sessionModeRefusal(code: string | undefined, reasonCode: unknown): { reason_code: string } | undefined {
+  const reason_code = code === "session-mode-unsupported" ? safeErrorCode(reasonCode) : undefined;
+  return reason_code ? { reason_code } : undefined;
+}
+
 /** Startup refusal fields for the creating principal, excluding runtime diagnostics. */
 export function createDaemonRefusal(r: DaemonResult): { code: string; reason: string; message: string } | undefined {
   const body = r.body as { error?: { code?: unknown; message?: unknown; details?: { reason?: unknown } } } | undefined;
@@ -965,6 +971,7 @@ export function forwardCreateDaemon(res: ServerResponse, requestBody: unknown, r
       code?: unknown;
       details?: {
         reason?: unknown;
+        reason_code?: unknown;
         max_active_sessions?: unknown;
         active_sessions?: unknown;
         unknown_sessions?: unknown;
@@ -976,7 +983,7 @@ export function forwardCreateDaemon(res: ServerResponse, requestBody: unknown, r
   if (!ok2xx || body?.ok === false || !body?.data?.session || typeof body.data.session !== "object" || Array.isArray(body.data.session)) {
     const error = safeDaemonError(body?.error?.code, "session creation failed", body?.error?.details?.reason);
     const details = body?.error?.details;
-    const refusal = createDaemonRefusal(r);
+    const refusal = createDaemonRefusal(r) ?? sessionModeRefusal(error.code, details?.reason_code);
     // A complete runtime capacity refusal proves that creation never started.
     // Project only its numeric counts and explicit safe-retry flags.
     const capacityProof = error.code === "session-capacity-exceeded"
@@ -1120,6 +1127,11 @@ const SAFE_DAEMON_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "provider-resume-agent-args-conflict": "provider resume cannot be combined with agent arguments",
   "provider-resume-cwd-conflict": "provider resume cannot be combined with a working directory",
   "provider-resume-prompt-conflict": "provider resume cannot be combined with an initial prompt",
+  "invalid-session-mode": "session mode must be terminal or structured",
+  "session-mode-not-selectable": "this agent has no choice of session mode",
+  "session-mode-unsupported": "this machine cannot run the session in that mode",
+  "session-mode-resume-unsupported": "a resumed conversation cannot start in structured mode",
+  "session-mode-config-invalid": "the machine's default session mode cannot be read; choose a mode",
   "provider-session-unavailable": "this session has no provider history identity to archive",
   "session-has-live-children": "this session still has child sessions; close them before archiving or deleting it",
   "session-incarnation-conflict": "session changed; refresh before archiving",
@@ -1197,6 +1209,11 @@ function projectCreatedSession(session: Record<string, unknown>): Record<string,
   }
   for (const field of ["title", "repo_name"] as const) {
     if (typeof session[field] === "string" || session[field] === null) projected[field] = session[field];
+  }
+  // The same rules as a session row, so a new session opens in the right view at once.
+  const row = projectPublicAgentSession(session);
+  for (const field of ["session_mode", "session_controls", "terminal", "terminal_input"] as const) {
+    if (row[field] !== undefined) projected[field] = row[field];
   }
   if (typeof session.title_revision === "number" && Number.isSafeInteger(session.title_revision)) {
     projected.title_revision = session.title_revision;

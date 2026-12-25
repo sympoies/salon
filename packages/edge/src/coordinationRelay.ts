@@ -1,6 +1,6 @@
 import { acceptsAgentArgs } from "./agentArgs.ts";
 import { accountConflict, projectAccount, refusedAccount, translateAccount, type SessionAccountCheck } from "./createAccount.ts";
-import { isAccountProvider, normalizeAccountNickname } from "@agent-console/shared/api";
+import { isAccountProvider, isSessionMode, normalizeAccountNickname } from "@agent-console/shared/api";
 import { normalizeSessionLineageRef, normalizeSessionRole, SESSION_LINEAGE_SCHEMA } from "@agent-console/shared/lineage";
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -495,7 +495,7 @@ const SERVICE_BOARD_KEYS = ["source_service_id", "source_service_generation", "o
 const SERVICE_PEER_KEYS = ["source_service_id", "source_service_generation"];
 // The daemon sets `lineage`; everything else a service may set in `session`.
 const SERVICE_SESSION_KEYS = ["agent", "cwd", "workspace", "launch_env", "title_mode", "title", "prompt", "agent_args",
-  "agent_profile", "codex_account", "claude_account", "account", "lineage", "role", "notice_kind", "notice_source", "notice_id"];
+  "agent_profile", "codex_account", "claude_account", "account", "lineage", "role", "session_mode", "notice_kind", "notice_source", "notice_id"];
 const MACHINE_NAME = /^[\x21-\x7e]{1,128}$/;
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 interface ServiceSelectors { serviceId: string; generation: string; owner: string; machine: string }
@@ -872,7 +872,8 @@ function confirmedAttested(value: unknown, id: string): Record<string, unknown> 
   if (!session || session.id !== id || session.role !== "steward" || typeof session.session_incarnation !== "string" || !session.session_incarnation
     || context?.initiator !== "console-relay" || context.role !== "steward" || context.attested_role !== "steward") return null;
   return { id, session_incarnation: session.session_incarnation, role: "steward", lineage: { forge_context: { initiator: "console-relay", role: "steward", attested_role: "steward" } },
-    ...(typeof session.agent === "string" ? { agent: session.agent } : {}), ...(typeof session.status === "string" ? { status: session.status } : {}) };
+    ...(typeof session.agent === "string" ? { agent: session.agent } : {}), ...(typeof session.status === "string" ? { status: session.status } : {}),
+    ...(isSessionMode(session.session_mode) ? { session_mode: session.session_mode } : {}) };
 }
 async function attestedCreate(config: EdgeConfig, store: AccessStore, source: MachineConfig, relay: CoordinationRelayConfig,
   request: Record<string, unknown>, req: IncomingMessage, res: ServerResponse, disabledMachines: (principal: PrincipalConfig) => ReadonlySet<string>,

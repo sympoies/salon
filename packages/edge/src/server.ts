@@ -4413,7 +4413,8 @@ function advanceResumedSessionOwnership(
 // These daemon refusals occur before a create is started.
 const DEFINITIVE_CREATE_REFUSALS = new Set(["cwd-unavailable", "invalid-agent", "unsupported-agent", "invalid-account",
   "unknown-agent-profile", "agent-profile-agent-conflict", "agent-profile-unavailable", "provider-resume-cwd-conflict",
-  "provider-resume-prompt-conflict", "agent-profile-provider-root-unavailable"]);
+  "provider-resume-prompt-conflict", "agent-profile-provider-root-unavailable", "invalid-session-mode",
+  "session-mode-not-selectable", "session-mode-unsupported", "session-mode-resume-unsupported", "session-mode-config-invalid"]);
 
 function claimCreatedDaemonSession(
   store: AccessStore,
@@ -4519,6 +4520,11 @@ function projectCreateSessionBody(value: unknown): Record<string, unknown> | nul
     if (item === undefined) continue;
     if (typeof item !== "string" || item.length > 4096) return null;
     body[field] = item;
+  }
+  // The host validates the mode and owns its default, so any short text goes on unchanged.
+  if (raw.session_mode !== undefined) {
+    if (typeof raw.session_mode !== "string" || raw.session_mode.length > 64) return null;
+    body.session_mode = raw.session_mode;
   }
   if (raw.agent_args !== undefined) {
     if (!Array.isArray(raw.agent_args) || !raw.agent_args.every((item) => typeof item === "string")) return null;
