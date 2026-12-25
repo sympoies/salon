@@ -71,6 +71,85 @@ test("compactPromptPreview shortens upload paths and keeps the voice tag and tex
   assert.equal(compactPromptPreview("'/data/file.txt' and \"plain\""), "'/data/file.txt' and \"plain\"");
 });
 
+// The daemon trims a History preview and cuts it to 240 characters that end in "…".
+const cutPreview = (text: string) => text.trim().length <= 240 ? text.trim() : `${text.trim().slice(0, 239)}…`;
+const paste = (text: string, id = "a1b2") => `<pasted_content id="${id}">\n${text}\n</pasted_content id="${id}">`;
+
+test("a preview cut inside a paste shows the pasted text without the tag", () => {
+  const long = "pasted words ".repeat(40);
+  const open = '<pasted_content id="a1b2">\n';
+  assert.equal(compactPromptPreview(cutPreview(paste(long))), `${long.slice(0, 239 - open.length)}…`);
+  const typed = "Please review this:\n";
+  assert.equal(compactPromptPreview(cutPreview(typed + paste(long))), `${typed}${long.slice(0, 239 - open.length - typed.length)}…`);
+  assert.equal(compactPromptPreview(cutPreview(`${paste("first", "c3d4")}\n${paste(long)}`)).startsWith("first\npasted words"), true);
+});
+
+test("a preview cut inside a paste tag shows no part of the tag", () => {
+  for (let length = 186; length <= 212; length += 1) {
+    const text = "x".repeat(length);
+    assert.equal(compactPromptPreview(cutPreview(`${paste(text)}\n`)), `${text}…`, `closing tag after ${length} characters`);
+  }
+  // From the whole opening tag down to "<pasted_"; a shorter piece could be other text.
+  for (let length = 212; length <= 231; length += 1) {
+    const typed = "x".repeat(length);
+    assert.equal(compactPromptPreview(cutPreview(typed + paste("pasted"))), `${typed}…`, `opening tag after ${length} characters`);
+  }
+  for (const text of [cutPreview("x".repeat(232) + paste("pasted")), `${"x".repeat(200)}<pasted_items…`]) {
+    assert.equal(compactPromptPreview(text), text);
+  }
+});
+
+test("a paste preview hides a session notice header, cut or complete", () => {
+  const header = "<!-- agent-notice:v1 kind=mailbox source=fixture -->";
+  assert.equal(compactPromptPreview(cutPreview(paste(`${header}\n\nSynthetic update\n${"detail ".repeat(60)}`))), "Notice: Synthetic update");
+  assert.equal(compactPromptPreview(paste(`${header}\n\nSynthetic update`)), "Notice: Synthetic update");
+  assert.equal(compactPromptPreview(`${header}\n\nSynthetic update`), `${header}\n\nSynthetic update`);
+});
+
+test("a paste preview cut before the notice body shows only the notice marker", () => {
+  // Valid headers with the longest source and id: a kind of 8 characters puts the cut right before the body.
+  const header = (kind: number) => `<!-- agent-notice:v1 kind=${"k".repeat(kind)} source=${"s".repeat(64)} id=${"a".repeat(96)} -->`;
+  const cutNotice = (kind: number) => compactPromptPreview(cutPreview(paste(`${header(kind)}\n\n${"body ".repeat(60)}`)));
+  for (let kind = 8; kind <= 48; kind += 1) assert.equal(cutNotice(kind), "Notice", `kind of ${kind} characters`);
+  assert.equal(cutNotice(7), "Notice: b…");
+  const unwrapped = cutPreview(`${header(48)}\n\nbody`);
+  assert.equal(compactPromptPreview(unwrapped), unwrapped);
+  const malformed = `<!-- agent-notice:v1 kind=Mailbox -->\n\n${"body ".repeat(20)}`;
+  assert.equal(compactPromptPreview(cutPreview(paste(malformed + "body ".repeat(60)))).startsWith(malformed), true);
+});
+
+test("a pasted notice is replaced in place and the text around it stays", () => {
+  const header = "<!-- agent-notice:v1 kind=mailbox source=fixture -->";
+  const notice = paste(`${header}\n\nSynthetic update\nSecond line`);
+  assert.equal(compactPromptPreview(`${notice}\nplease check this`), "Notice: Synthetic update\nplease check this");
+  assert.equal(compactPromptPreview(`please check\n${notice}\nand this`), "please check\nNotice: Synthetic update\nand this");
+  assert.equal(compactPromptPreview(cutPreview(`please check\n${paste(`${header}\n\nSynthetic update\n${"detail ".repeat(60)}`)}`)), "please check\nNotice: Synthetic update");
+  // The cut falls at each place from "<!-- agent-" to right before the body.
+  for (let length = 158; length <= 201; length += 1) {
+    const typed = "x".repeat(length);
+    assert.equal(compactPromptPreview(cutPreview(typed + notice)), `${typed}Notice`, `notice after ${length} characters`);
+  }
+});
+
+test("a pasted malformed notice header stays visible when the preview is cut", () => {
+  const header = "<!-- agent-notice:v1 kind=mailbox source=fixture -->";
+  for (const text of [`${header} ${"body ".repeat(60)}`, `<!-- agent-notice:v1 kind=Mailbox ${"body ".repeat(60)}`]) {
+    assert.equal(compactPromptPreview(cutPreview(paste(text))), `${text.slice(0, 212)}…`);
+  }
+});
+
+test("previews without a cut paste keep their tags and text", () => {
+  for (const text of [
+    '<pasted_content id="a1b2">\nRun the build',
+    '<pasted_content id="a1b2">\nRun the build\n</pasted_content id="c3d4">',
+    // The mobile session list passes text that the edge already marked.
+    "Notice: Synthetic update",
+    "Notice: Synthetic update…",
+    cutPreview("if a <b then ".repeat(40)),
+    cutPreview(`${"x".repeat(238)}<${"y".repeat(20)}`),
+  ]) assert.equal(compactPromptPreview(text), text);
+});
+
 const IMAGE = "'/state/sessions/s-1/attachments/shot.png'";
 const FILE = "'/state/sessions/s-1/attachments/my '\\''notes.txt'";
 

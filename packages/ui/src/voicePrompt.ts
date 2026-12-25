@@ -1,5 +1,5 @@
+import { parseSessionNotice } from "@agent-console/shared";
 import { isUploadedPathLine, shortenUploadedFiles } from "./attachmentPaths.ts";
-import { stripPasteWrappers } from "./pastedContent.ts";
 
 /** Language-neutral marker prepended to voice-transcribed prompts so previews keep the transcript visible. */
 export const VOICE_PROMPT_TAG = "🎙️ ";
@@ -59,7 +59,38 @@ export function plainVoiceOnlyMessage(text: string): string {
   return blocks.map((block) => isVoice(block) ? block.split("\n").map((line) => line.slice(2)).join("\n") : block).join("\n\n");
 }
 
+// A complete paste wrapper, or one whose closing tag was lost: the daemon cuts a
+// History preview to 240 characters that end in "…".
+const PREVIEW_PASTE = /<pasted_content id="([^"]*)">\n?([\s\S]*?)(?:\n?<\/pasted_content id="\1">|…$)/g;
+const OPEN_PASTE_TAG = /^<pasted_content id="[^"]*">$/;
+
+/** Whether `part` is the start of a text that `matches`, tried with each ending of `sample`. */
+function startsMatch(part: string, sample: string, matches: (text: string) => boolean): boolean {
+  return [...sample].some((_, index) => matches(part + sample.slice(index)));
+}
+
+/** The pasted text; a session notice shows by its first body line, without the header. */
+function pastePreview(wrapper: string, id: string, inner: string): string {
+  const closeTag = `\n</pasted_content id="${id}">`;
+  const cut = !wrapper.endsWith(closeTag.trimStart());
+  const lastLine = inner.lastIndexOf("\n");
+  const pasted = cut && lastLine >= 0 && closeTag.startsWith(inner.slice(lastLine)) ? inner.slice(0, lastLine) : inner;
+  const shown = cut ? `${pasted}…` : pasted;
+  const line = parseSessionNotice(shown)?.body.split(/\r?\n/, 1)[0];
+  if (line !== undefined) return line && line !== "…" ? `Notice: ${line}` : "Notice";
+  const cutHeader = cut && pasted.startsWith("<!-- agent-")
+    && startsMatch(pasted, "<!-- agent-notice:v1 kind=x source=x id=x -->\n\n", (text) => parseSessionNotice(text) !== null);
+  return cutHeader ? "Notice" : shown;
+}
+
+/** Drop an opening paste tag that is itself cut, from "<pasted_" on; a shorter piece could be other text. */
+function dropCutOpenTag(text: string): string {
+  const start = text.endsWith("…") ? text.lastIndexOf("<pasted_") : -1;
+  return start >= 0 && startsMatch(text.slice(start, -1), '<pasted_content id="x">', (tag) => OPEN_PASTE_TAG.test(tag))
+    ? `${text.slice(0, start)}…` : text;
+}
+
 /** A stored prompt as the Session list and History previews show it. */
 export function compactPromptPreview(text: string): string {
-  return shortenUploadedFiles(compactVoicePromptNote(stripPasteWrappers(text)));
+  return shortenUploadedFiles(compactVoicePromptNote(dropCutOpenTag(text.replace(PREVIEW_PASTE, pastePreview))));
 }
