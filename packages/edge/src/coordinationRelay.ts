@@ -25,6 +25,7 @@ import {
 const MESSAGE_SCHEMA_V1 = "agent-session.remote-message.v1";
 const MESSAGE_SCHEMA_V2 = "agent-session.remote-message.v2";
 const MESSAGE_SCHEMA_V3 = "agent-session.remote-message.v3";
+const TRANSFER_SCHEMA_V1 = "agent-session.remote-transfer.v1";
 const SERVICE_MESSAGE_SCHEMA_V1 = "agent-session.remote-service-message.v1";
 const SERVICE_MESSAGE_SCHEMA_V2 = "agent-session.remote-service-message.v2";
 const SERVICE_SELECTOR = /^[A-Za-z0-9._-]{1,128}$/;
@@ -39,7 +40,7 @@ const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 interface Identity { machine: string; session_id: string; session_incarnation: string }
 interface ServiceOrigin { machine: string; service_id: string; service_generation: string }
 interface Envelope {
-  schema_version: typeof MESSAGE_SCHEMA_V1 | typeof MESSAGE_SCHEMA_V2 | typeof MESSAGE_SCHEMA_V3 | typeof SERVICE_MESSAGE_SCHEMA_V1 | typeof SERVICE_MESSAGE_SCHEMA_V2;
+  schema_version: typeof MESSAGE_SCHEMA_V1 | typeof MESSAGE_SCHEMA_V2 | typeof MESSAGE_SCHEMA_V3 | typeof TRANSFER_SCHEMA_V1 | typeof SERVICE_MESSAGE_SCHEMA_V1 | typeof SERVICE_MESSAGE_SCHEMA_V2;
   message_id: string;
   from: Identity | ServiceOrigin;
   to: Identity;
@@ -154,7 +155,9 @@ function envelope(value: unknown): Envelope | null {
   if (!entry) return null;
   const service = entry.schema_version === SERVICE_MESSAGE_SCHEMA_V1 || entry.schema_version === SERVICE_MESSAGE_SCHEMA_V2;
   const v3 = entry.schema_version === MESSAGE_SCHEMA_V3;
-  const v2 = entry.schema_version === MESSAGE_SCHEMA_V2 || entry.schema_version === SERVICE_MESSAGE_SCHEMA_V2;
+  const transfer = entry.schema_version === TRANSFER_SCHEMA_V1;
+  // A transfer has the v2 fields and limits, but must carry its forwarding evidence.
+  const v2 = transfer || entry.schema_version === MESSAGE_SCHEMA_V2 || entry.schema_version === SERVICE_MESSAGE_SCHEMA_V2;
   const keys = ["schema_version", "message_id", "from", "to", "body", "body_sha256", "created_at_epoch", "expires_at_epoch", "reply_to", "reply_depth", "reply_by_epoch"];
   if (v2 || v3) keys.push("category", "forwarding");
   if (v3) keys.push("expect_label");
@@ -162,6 +165,7 @@ function envelope(value: unknown): Envelope | null {
   const now = Math.floor(Date.now() / 1000);
   if ((entry.schema_version !== MESSAGE_SCHEMA_V1 && !v2 && !v3 && !service) || typeof entry.message_id !== "string" || !UUID.test(entry.message_id)
     || !(service ? serviceOrigin(entry.from) : identity(entry.from)) || !identity(entry.to)
+    || (transfer && entry.forwarding == null)
     || (service && (entry.reply_to != null || entry.reply_depth !== 0 || entry.forwarding != null))
     || typeof entry.body !== "string" || Buffer.byteLength(entry.body) > MAX_BODY_BYTES || entry.body.length === 0
     || typeof entry.body_sha256 !== "string" || createHash("sha256").update(entry.body).digest("hex") !== entry.body_sha256
@@ -364,6 +368,20 @@ async function ownedSnapshot(config: EdgeConfig, store: AccessStore, target: Ide
 async function ownedRelaySender(config: EdgeConfig, store: AccessStore, from: Identity, machine: MachineConfig) {
   const state = await ownedSnapshot(config, store, from, machine);
   return { from, state, principal: principalFor(config, store, from, state) };
+}
+
+// A stopped session has no ready broker, so a transfer proves its exact stopped
+// incarnation instead. Without a snapshot, principalFor never advances the grant.
+// The missing broker is the only messaging gap allowed.
+async function stoppedRelaySender(config: EdgeConfig, store: AccessStore, from: Identity, machine: MachineConfig) {
+  const principal = principalFor(config, store, from);
+  const state = await snapshot(machine);
+  const session = state.sessions.find(s => s.id === from.session_id);
+  if (!session) return fail(404, "message-not-found", "session is unavailable");
+  if (session.session_incarnation !== from.session_incarnation) return fail(409, "session-incarnation-conflict", "session incarnation changed");
+  if (session.status !== "stopped" || session.coordination_available === true) return fail(409, "transfer-source-not-stopped", "transfer source is not proven stopped");
+  if (messagingUnavailableReason(state, session) !== "coordination-unavailable") return fail(422, "remote-messaging-unsupported", "remote messaging is unsupported");
+  return { from, state, principal };
 }
 
 // This policy belongs only to mailbox discovery/delivery. Never use it for
@@ -976,9 +994,11 @@ class DestinationUnavailable extends RelayError {}
 
 // The one admission for reaching an exact recipient. A send and a wake-status
 // lookup share it, so both refuse with the same status, code and message.
-async function admitDelivery(config: EdgeConfig, store: AccessStore, source: MachineConfig, from: Identity | ServiceOrigin, to: Identity): Promise<{ destination: MachineConfig; ingress: CoordinationRelayConfig }> {
+// Only a transfer envelope replaces the sender's ready-broker check.
+async function admitDelivery(config: EdgeConfig, store: AccessStore, source: MachineConfig, from: Identity | ServiceOrigin, to: Identity, transfer = false): Promise<{ destination: MachineConfig; ingress: CoordinationRelayConfig }> {
   const sender = "service_id" in from
     ? { admission: relayServiceAdmission(config, from) }
+    : transfer ? await stoppedRelaySender(config, store, from, source)
     : await ownedRelaySender(config, store, from, source);
   const destination = config.machines.find(m => m.name === to.machine);
   const ingress = config.coordinationRelays?.find(r => r.machine === to.machine);
@@ -992,9 +1012,15 @@ async function admitDelivery(config: EdgeConfig, store: AccessStore, source: Mac
     recipientAllowed = () => recipientOwners.has(store.sessionGrant(to.machine, to.session_id)?.principalId ?? "");
   } else {
     const { from, state, principal } = sender;
-    const sourceSession = current(state, from);
-    recipientOwners = new Set([principal.id, ...rulesForSender(config, store, principal, from, sourceSession).map(r => r.to)]);
-    recipientAllowed = session => mayMessage(config, store, principal, from, sourceSession, to, session);
+    if (transfer) {
+      // Cross-owner messaging rules never apply to a transfer.
+      recipientOwners = new Set([principal.id]);
+      recipientAllowed = () => store.sessionGrant(to.machine, to.session_id)?.principalId === principal.id;
+    } else {
+      const sourceSession = current(state, from);
+      recipientOwners = new Set([principal.id, ...rulesForSender(config, store, principal, from, sourceSession).map(r => r.to)]);
+      recipientAllowed = session => mayMessage(config, store, principal, from, sourceSession, to, session);
+    }
     sourceStillOwned = () => principalFor(config, store, from).id === principal.id;
   }
   // Admit the sender before foreign incarnation diagnostics or destination
@@ -1333,7 +1359,7 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
     if (payload.expires_at_epoch <= Math.floor(Date.now() / 1000)) return fail(410, "message-expired", "remote message expired");
     const from = payload.from;
     const to = payload.to;
-    const { destination, ingress } = await admitDelivery(config, store, source, from, to);
+    const { destination, ingress } = await admitDelivery(config, store, source, from, to, payload.schema_version === TRANSFER_SCHEMA_V1);
     let result: { status: number; body: unknown };
     try { result = await requestJson(destination, "/coordination/messages/receive/v1", payload, ingress.ingress_token); }
     catch { return fail(502, "delivery-unknown", "remote delivery result is unknown"); }
