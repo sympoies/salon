@@ -484,9 +484,20 @@ const extension: EdgeExtension = {
 
 The hook receives:
 
-- the principal the intent dispatches as
-- the exact original target
-- the installed route grant
+- `principalId`: the principal the intent dispatches as
+- `mappedPrincipalId`: the same principal under the identity decoration hooks receive
+- `accessMode`: `single-user`, `multi-user` or `open-access`
+- `target`: the exact original target
+- `grant`: the installed route grant
+
+Match a claim by its owner:
+
+- In multi-user mode `mappedPrincipalId` equals `principalId`.
+- In the other modes it is `operator`.
+- A multi-user principal can also be named `operator`. Check `accessMode` before you match
+  a claim that belongs to the single-user operator.
+- Open access refuses extension admissions. The hook runs there only for work that is
+  already in the store.
 
 Refusals:
 

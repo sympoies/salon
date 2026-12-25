@@ -8,6 +8,9 @@ Changes in each Salon core SDK release, newest first.
 
 ## Unreleased
 
+- The `submissionScope` hook also receives `mappedPrincipalId` and `accessMode`, so an
+  extension can match its own claims in single-user mode (issue #925). See
+  [scoped conversation submissions](package-boundary.md#scoped-conversation-submissions).
 - When a reader with a `--history` grant searches for anything other than a granted
   provider session ID, the 400 from `GET /api/history/sessions` now has the
   `error.code` `history-search-not-granted`. The status and message do not change

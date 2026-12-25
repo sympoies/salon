@@ -569,6 +569,8 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     return !config.multiUser || (principal.permissions.includes(grant.permission)
       && principalMayUseSession(principal, target.machine, target.sessionId, target.incarnation));
   };
+  // The identity extensions key their data by. Without multi-user mode everyone is the operator.
+  const mappedPrincipalId = (principalId: string): string => config.multiUser ? principalId : "operator";
   // Opt-in dynamic submission scope for an installed extension's owned intents. Authorization
   // stays server-side: only the extension's own hook decides, only a strict true authorizes, and
   // a missing, false, throwing or slow scope refuses the work. An extension without the hook is
@@ -586,7 +588,8 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     const scopeHook = extension.submissionScope;
     const pending = (async () => {
       try {
-        return (await scopeHook({ principalId,
+        return (await scopeHook({ principalId, mappedPrincipalId: mappedPrincipalId(principalId),
+          accessMode: config.openAccess ? "open-access" : config.multiUser ? "multi-user" : "single-user",
           target: { machine: target.machine, sessionId: target.sessionId, sessionIncarnation: target.incarnation },
           grant: grant.callerPrincipalId === undefined
             ? { routeKey: grant.routeKey, permission: grant.permission }
@@ -708,7 +711,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
   };
 
   const decorationContext = (principal: PrincipalConfig) => ({
-    principal: { id: config.multiUser ? principal.id : "operator", permissions: principal.permissions },
+    principal: { id: mappedPrincipalId(principal.id), permissions: principal.permissions },
     global: config.multiUser && principalHasGlobalRead(principal), multiUser: config.multiUser,
     machines: principal.machines,
     can: (permission: string) => !principal.managedCredential && (!config.multiUser || (principal.permissions as readonly string[]).includes(permission)),
