@@ -1156,6 +1156,35 @@ test("API requests carry a correlation id and record redacted debug metadata", a
   assert.equal(JSON.stringify(events).includes("/home/runner/private"), false);
 });
 
+test("transport failures reach the debug log as a class without the server host", async () => {
+  setFetchMock(async () => {
+    throw new Error("error sending request for url (https://host.example:1234/api/speech/providers)");
+  });
+
+  await assert.rejects(getSpeechProviders(), /host\.example/, "the caller still receives the original error");
+  const [event] = debugEvents();
+  assert.equal(event?.error, "network");
+  assert.equal(event?.route, "/api/speech/providers");
+  assert.equal(event?.status, null);
+
+  const { probes } = await runDebugDiagnostics();
+  assert.equal(probes[0]?.error, "network");
+  assert.doesNotMatch(JSON.stringify([debugEvents(), probes]), /host\.example/);
+});
+
+test("a cancelled native request is classified by its abort reason", async () => {
+  for (const [reason, expected] of [
+    [new DOMException("Request aborted", "AbortError"), "aborted"],
+    [new DOMException("Request timed out", "TimeoutError"), "timeout"],
+  ] as const) {
+    clearDebugEvents();
+    // The native HTTP plugin rejects an aborted request with a plain error.
+    setFetchMock(async () => { throw new Error("Request cancelled"); });
+    await assert.rejects(getSpeechProviders(AbortSignal.abort(reason)));
+    assert.equal(debugEvents()[0]?.error, expected);
+  }
+});
+
 test("runDebugDiagnostics probes core edge routes and records correlated events", async () => {
   const seen: Array<{ url: string; requestId: string }> = [];
   setFetchMock(async (url, init) => {
