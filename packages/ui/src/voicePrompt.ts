@@ -76,9 +76,18 @@ function stripCutPasteTag(text: string): string {
   return `${text.slice(0, open.index)}${closeCut ? pasted.slice(0, lastLine) : pasted}…`;
 }
 
+// A notice whose cut falls in the header or before the body, so the parser cannot read it.
+const CUT_NOTICE_HEADER = /^<!-- agent-notice:v1 [^\n]*(?:\r?\n){0,2}…$/;
+
+/** A pasted session notice by its first body line, without the header. */
+function pastedNoticePreview(prompt: string): string {
+  if (CUT_NOTICE_HEADER.test(prompt)) return "Notice";
+  const notice = parseSessionNotice(prompt);
+  return notice ? `Notice: ${notice.body.split(/\r?\n/, 1)[0]!}` : prompt;
+}
+
 /** A stored prompt as the Session list and History previews show it. */
 export function compactPromptPreview(text: string): string {
   const prompt = stripCutPasteTag(stripPasteWrappers(text));
-  const notice = prompt === text ? null : parseSessionNotice(prompt);
-  return shortenUploadedFiles(compactVoicePromptNote(notice ? `Notice: ${notice.body.split(/\r?\n/, 1)[0]!}` : prompt));
+  return shortenUploadedFiles(compactVoicePromptNote(prompt === text ? text : pastedNoticePreview(prompt)));
 }
