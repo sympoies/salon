@@ -47,6 +47,11 @@ Changes in each Salon core SDK release, newest first.
 - The edge adds an index to the access database at startup, so the board's visibility
   check no longer slows down as confirmed service starts grow. An older edge can still
   open the database (issue #1421).
+- The session copy menu offers both attach commands when a session has an SSH and a
+  local one. Its new entry reserves the copy format ID `attach-local`. If an extension
+  already registers a `copyFormats` entry with that ID, `createUiExtensionRegistry` now
+  throws `duplicate copy format "attach-local"`, so rename the ID before you upgrade
+  (issue #1418).
 
 ## SDK 0.1.174
 
