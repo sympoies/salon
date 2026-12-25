@@ -173,7 +173,8 @@ Safety:
 - Apply refuses an empty inventory when grants exist.
 - A wrong daemon target with a non-empty inventory can still make every grant eligible.
 - Run `--check` first and stop if the eligible count is unexpectedly high.
-- If cross-owner or role-based messaging rules are configured, back up the access store before applying.
+- If cross-owner or role-based messaging rules are configured,
+  [back up the access store](#back-up-and-restore-the-access-store) before applying.
 
 What deletion does:
 
@@ -189,6 +190,135 @@ What deletion does:
 - Apply commits each grant separately.
 - A failure can leave earlier deletions in place.
 - Rerunning the command converges on the remaining eligible grants.
+
+## Back up and restore the access store
+
+The access store (`AGENT_CONSOLE_STATE_DB`) uses SQLite WAL mode.
+Recent grants can stay in `${AGENT_CONSOLE_STATE_DB}-wal` until SQLite checkpoints them.
+Copying only the main database file while the edge runs can miss recent grants or produce a
+corrupt copy.
+
+### Take a consistent backup
+
+Run these commands as the database owner with `AGENT_CONSOLE_STATE_DB` set.
+
+1. Copy the live store through SQLite's online backup API to a new timestamped path.
+   The command opens the source read-only, refuses an existing destination and keeps the backup
+   private (`0600`) to the owner:
+
+   ```bash
+   umask 077 \
+     && export BACKUP_DB="${AGENT_CONSOLE_STATE_DB:?Set AGENT_CONSOLE_STATE_DB}.backup.$(date -u +%Y%m%dT%H%M%SZ)" \
+     && test ! -e "$BACKUP_DB" \
+     && node --input-type=module -e '
+       import { DatabaseSync, backup } from "node:sqlite";
+       const db = new DatabaseSync(process.env.AGENT_CONSOLE_STATE_DB, { readOnly: true, timeout: 5000 });
+       try { await backup(db, process.env.BACKUP_DB); } finally { db.close(); }
+     '
+   ```
+
+2. Verify the backup and check its grant count before continuing:
+
+   ```bash
+   : "${BACKUP_DB:?Set BACKUP_DB}" \
+     && test -f "$BACKUP_DB" && test -r "$BACKUP_DB" \
+     && node --input-type=module -e '
+       import { DatabaseSync } from "node:sqlite";
+       const db = new DatabaseSync(process.env.BACKUP_DB, { readOnly: true });
+       try {
+         const check = db.prepare("PRAGMA integrity_check").get().integrity_check;
+         const grants = db.prepare("SELECT count(*) AS n FROM session_ownership").get().n;
+         console.log(JSON.stringify({ integrity_check: check, session_grants: grants }));
+         if (check !== "ok") process.exit(1);
+       } finally { db.close(); }
+     '
+   ```
+
+   - The check must print `"integrity_check":"ok"` and the expected `session_grants` count.
+   - Keep the backup local and private (`0600`).
+     It holds credentials, browser sign-ins, ownership grants and account host preferences.
+   - Remove the backup once the maintenance change is verified, or move it to private backup
+     storage.
+
+### Restore a verified backup
+
+Run these commands as the database owner; `install` makes the current user the file owner.
+
+Restoring rolls back the entire state database (`AGENT_CONSOLE_STATE_DB`).
+Any grants or account host preference changes written after the backup are lost.
+More importantly, access revoked after the backup can work again:
+
+- session, provider, history, send and read grants;
+- browser sign-ins;
+- paired device credentials;
+- managed test credentials;
+- disabled account host preferences.
+
+Repeat any revocations or host disables from after the backup before letting users reconnect.
+
+The reply outbox and companion inbox use the same database:
+
+- Replies queued after the backup, and companion inbox messages, acknowledgements and reply
+  receipts recorded after the backup, are lost.
+- A reply that was `queued` at backup time and delivered later returns to `queued`.
+  When the edge starts, the outbox dispatcher can send it again with a new request ID if the
+  backup is less than 5 minutes old (or while an edit hold or active session work keeps it from
+  expiring) and the session still runs at the same incarnation.
+- Rolled-back companion reply receipts lose their idempotency records, so a device retrying a
+  post-backup companion reply can send it again.
+- Check the `queued_outbox` count in step 2 before starting the edge; if any queued reply was
+  already delivered, wait until the 5-minute dispatch window passes or confirm the target
+  sessions first.
+
+1. Stop the edge and any maintenance commands so no process holds the database open.
+2. In the current shell, set `AGENT_CONSOLE_STATE_DB` and `BACKUP_DB`, then verify the backup
+   and check its queued outbox count before touching the live store:
+
+   ```bash
+   : "${AGENT_CONSOLE_STATE_DB:?Set AGENT_CONSOLE_STATE_DB}" "${BACKUP_DB:?Set BACKUP_DB}" \
+     && test -f "$BACKUP_DB" && test -r "$BACKUP_DB" \
+     && node --input-type=module -e '
+       import { DatabaseSync } from "node:sqlite";
+       const db = new DatabaseSync(process.env.BACKUP_DB, { readOnly: true });
+       try {
+         const check = db.prepare("PRAGMA integrity_check").get().integrity_check;
+         const grants = db.prepare("SELECT count(*) AS n FROM session_ownership").get().n;
+         const hasOutbox = db.prepare("SELECT 1 FROM sqlite_master WHERE type = ? AND name = ?").get("table", "outbox_items");
+         const queued = hasOutbox
+           ? db.prepare("SELECT count(*) AS n FROM outbox_items WHERE json_extract(intent_json, ?) = ?").get("$.state", "queued").n
+           : 0;
+         console.log(JSON.stringify({ integrity_check: check, session_grants: grants, queued_outbox: queued }));
+         if (check !== "ok") process.exit(1);
+       } finally { db.close(); }
+     '
+   ```
+
+3. Move the current database and any `-wal` and `-shm` sidecar files aside together, then install
+   the verified backup with mode `0600`:
+
+   ```bash
+   (
+     set -euo pipefail
+     umask 077
+     : "${AGENT_CONSOLE_STATE_DB:?Set AGENT_CONSOLE_STATE_DB}" "${BACKUP_DB:?Set BACKUP_DB}"
+     test -f "$BACKUP_DB"
+     test -r "$BACKUP_DB"
+     OLD_DIR="${AGENT_CONSOLE_STATE_DB}.pre-restore.$(date -u +%Y%m%dT%H%M%SZ)"
+     mkdir "$OLD_DIR"
+     printf 'Moving previous store to %s\n' "$OLD_DIR"
+     for f in "$AGENT_CONSOLE_STATE_DB" "${AGENT_CONSOLE_STATE_DB}-wal" "${AGENT_CONSOLE_STATE_DB}-shm"; do
+       if [ -e "$f" ]; then mv -- "$f" "$OLD_DIR/"; fi
+     done
+     install -m 0600 -- "$BACKUP_DB" "$AGENT_CONSOLE_STATE_DB"
+   )
+   ```
+
+   If `install` fails, do not start the edge: remove any partial file at
+   `$AGENT_CONSOLE_STATE_DB` and move the files back from the printed pre-restore directory.
+
+4. Start the edge, confirm that expected session grants are present, and repeat any revocations
+   or host disables from after the backup before letting users reconnect.
+5. After confirming the restored store, remove the moved-aside directory printed in step 3.
 
 ## Repair one unowned session
 
