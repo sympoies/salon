@@ -164,7 +164,7 @@ The **Show tool calls** and **Thinking blocks** choices are both saved on this d
 | --- | --- |
 | **Sending…** | Salon saved the reply and is waiting to send it or hear back. |
 | **Not delivered** | Read the reason. Use **Resend** to try again or **Discard** to remove the saved reply. |
-| **Unknown** | The reply may have arrived. Use **Check** to find out. |
+| **Unknown** | The reply may have arrived. Use **Check and resend** to settle it. |
 | No badge | The session accepted the reply. Its transcript turn replaces the bubble. |
 
 If the runtime rejected the request before sending it, update the runtime before pressing **Resend**.
@@ -218,14 +218,24 @@ The command and its output appear as one **Shell command** block.
 
 ### Check an unknown reply
 
-Press **Check** to ask the session about the original attempt. Your text stays in the conversation.
-If the result is still **Unknown**, look at the session before you send the text again.
-You can use **Check** again, but some replies stay **Unknown**. One example is a long draft that Claude wraps.
-If another draft is open, wait for it to clear.
-If no receipt is available, the reply stays **Unknown**. You can check again later.
+Press **Check and resend**. Salon asks the session about the original attempt first:
 
-Salon never resends an unknown reply. Older runtimes may lack this check.
-If **Check** disappears, review the conversation or ask the operator to update the runtime.
+- If the reply arrived, nothing is sent.
+- If it is proven that the reply did not arrive, Salon sends it again once.
+- If the result is still **Unknown**, Salon says why and sends nothing. Your text stays in the conversation.
+
+Some replies stay **Unknown**, for example while the agent works or when Claude wraps a long draft.
+You can check again later. If you do not want to wait, use **Send again anyway** and confirm.
+The first attempt may already have arrived, so the agent can then receive the reply twice.
+**Send again anyway** appears only after a check that could not decide. After a reload, check again first.
+A check that fails or times out does not count, so check again.
+If your access changed after you sent the reply, Salon cannot check it. Look at the session and copy the text.
+
+A reply that is sent again joins the end of the queue.
+Older runtimes may lack this check. The main button then disappears after the first press.
+Review the conversation or ask the operator to update the runtime.
+
+An unconfirmed Antigravity `!` command only has **Check**, because it may have run.
 
 Later replies wait up to 2 minutes. **Continue queue** lets them proceed sooner.
 It leaves the original reply and its status alone. **Discard** removes the saved reply.

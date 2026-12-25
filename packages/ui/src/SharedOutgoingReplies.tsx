@@ -1,13 +1,14 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CLAUDE_COMPACTION_IN_PROGRESS, OUTBOX_COMPACTION_RETRY_EXHAUSTED,
   deliveryState, isSlashCommandReply, resendPredecessor, type SharedOutboxItem } from "@agent-console/shared/shared-outbox";
 import { AUTH_QUARANTINED_CODE } from "./authQuarantine.ts";
-import { listHistoryMessages } from "./api.ts";
+import { listHistoryMessages, type SharedOutboxTarget } from "./api.ts";
 import { provenByReceiptOnly, TRANSCRIPT_CLOCK_SKEW_MS } from "./conversationOutbox.ts";
 import { OutgoingBubble } from "./OutgoingBubble.tsx";
 import { STRUCTURED_PROMPT_UNAVAILABLE_MESSAGE } from "./promptDelivery.ts";
-import { sharedOutboxTarget, useSharedOutbox, usesSharedOutbox } from "./sharedOutboxClient.ts";
+import { sharedOutboxTarget, useSharedOutbox, usesSharedOutbox, type SharedOutboxClient, type UnknownRecovery } from "./sharedOutboxClient.ts";
 import type { HistoryMessage, Session } from "./types.ts";
+import { useConfirmation } from "./useConfirmation.tsx";
 import { appendToReplyDraft, type ConversationReplyDrafts } from "./ConversationComposer.tsx";
 
 function refusalReason(item: SharedOutboxItem): string {
@@ -74,23 +75,55 @@ function refusalReason(item: SharedOutboxItem): string {
   }
 }
 
-function DeliveryCheck({ check }: { readonly check: () => Promise<string> }) {
-  const [result, setResult] = useState("");
-  const checking = result === "checking";
-  const unsupported = result === "outbox-settle-unsupported";
-  const replaced = result === "session-incarnation-conflict";
-  const message = unsupported ? "This session cannot check delivery. Review the conversation or ask the operator to update the runtime."
-    : replaced ? "This session restarted. Check the earlier conversation for your reply."
-    : result === "prompt-receipt-not-found" ? "No receipt is available for this reply. Check again later."
-    : result === "composer-not-empty" ? "Another draft is open. Check again after it clears."
-    : result === "structured-prompt-outcome-unknown" ? "Salon could not confirm delivery. Look at the session before you send this again. You can use Check again."
-    : result && !checking ? "Could not confirm delivery. Check again later." : null;
+/** One line on why the last check left the reply unknown. The phase is this browser's view, not the runtime's reason. */
+function recoveryReason(recovery: UnknownRecovery, session: Session): string {
+  if (recovery.error) return recovery.error;
+  switch (recovery.code) {
+    case "outbox-settle-unsupported":
+      return "This session cannot check delivery. Review the conversation or ask the operator to update the runtime.";
+    case "session-incarnation-conflict":
+      return "This session restarted. Check the earlier conversation for your reply.";
+    case "prompt-receipt-not-found":
+      return "No receipt is available for this reply. Check again later.";
+    case "composer-not-empty":
+      return "Another draft is open. Check again after it clears.";
+    case "structured-prompt-outcome-unknown":
+      return session.turn_state?.phase === "working" ? "The agent is still working. Salon could not confirm delivery."
+        : session.turn_state?.phase === "needs_input" ? "The agent is waiting for an answer. Salon could not confirm delivery."
+        : "Salon could not confirm delivery. Look at the session before you send this again.";
+    case "outbox-authorization-changed":
+      return "Your access changed after this reply was sent, so Salon cannot check it. Look at the session, then copy the text if you need it.";
+    default:
+      return "The check did not finish, so the reply may have arrived. Check again.";
+  }
+}
+
+function UnknownReplyActions({ session, client, target, requestId, resend, recovery, discard }: {
+  readonly session: Session;
+  readonly client: SharedOutboxClient;
+  readonly target: SharedOutboxTarget;
+  readonly requestId: string;
+  /** False when a settled reply must not be sent again, so the button only checks. */
+  readonly resend: boolean;
+  readonly recovery: UnknownRecovery | undefined;
+  readonly discard: ReactNode;
+}) {
+  const { confirmation, requestConfirmation } = useConfirmation();
+  const running = recovery?.running === true;
+  const checkable = recovery?.code !== "outbox-settle-unsupported" && recovery?.code !== "session-incarnation-conflict";
   return <>
-    {!unsupported && !replaced ? <button type="button" className="btn ghost" disabled={checking} onClick={async () => {
-      setResult("checking");
-      try { setResult(await check()); } catch { setResult("failed"); }
-    }}>{checking ? "Checking…" : "Check"}</button> : null}
-    {message ? <p role="status" className="history-outgoing-note">{message}</p> : null}
+    {recovery && !running ? <p role="status" className="history-outgoing-note">{recoveryReason(recovery, session)}</p> : null}
+    <div className="history-outgoing-actions">
+      {checkable ? <button type="button" className={resend ? "btn primary" : "btn ghost"} disabled={running}
+        onClick={() => void client.recoverUnknown(session, target, requestId)}>{running ? "Checking…" : resend ? "Check and resend" : "Check"}</button> : null}
+      {resend && recovery?.sendAnyway ? <button type="button" className="btn ghost" onClick={() => {
+        void requestConfirmation({ title: "Send this reply again?", confirmLabel: "Send again",
+          message: "This reply may already have arrived. If it did, the agent will receive it twice." })
+          .then(confirmed => confirmed ? client.sendUnconfirmed(session, target, requestId) : undefined);
+      }}>Send again anyway</button> : null}
+      {running ? null : discard}
+    </div>
+    {confirmation}
   </>;
 }
 
@@ -181,8 +214,10 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
   }, [client, rows, messages, session.session_incarnation]);
   let count = 0;
   let newestRefused = false;
-  for (const { admissions, items, missing } of visibleRows) {
+  let checkedReplies = 0;
+  for (const { target, admissions, items, missing } of visibleRows) {
     count += admissions.length + items.length + (missing?.length ?? 0);
+    checkedReplies += items.filter(item => item.request_id && client.recovery(target, item.request_id)?.running === false).length;
     if (admissions.length || items.length) newestRefused = items.at(-1)?.state === "refused";
   }
   useLayoutEffect(() => {
@@ -190,7 +225,7 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
     if (!viewport) return;
     const followBottom = () => { if (following.current) viewport.scrollTop = viewport.scrollHeight; };
     followBottom();
-    // A refusal expands the existing row. Keep its actions visible when the
+    // A refusal or a finished check expands the existing row. Keep its actions visible when the
     // composer grows and gives the message viewport less room.
     const observer = newestRefused && typeof ResizeObserver !== "undefined" ? new ResizeObserver(followBottom) : undefined;
     observer?.observe(viewport);
@@ -200,7 +235,7 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
       observer?.disconnect();
       viewport.removeEventListener("scroll", onScroll);
     };
-  }, [count, newestRefused]);
+  }, [count, newestRefused, checkedReplies]);
   if (!usesSharedOutbox(session) || (count === 0 && blockers.length === 0 && !blockerError && retainedEdits.length === 0 && rows.every(row => !client.error(row.target)))) return null;
   return <section ref={section} className="history-outgoing history-shared-outgoing" aria-label="Shared replies">
     {blockerError ? <p role="status" className="history-outgoing-note">Queue status is unavailable. Reconnect to check it.</p> : null}
@@ -236,22 +271,26 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
         // A held reply shows its pause note rather than a sending label.
         const waitingForCompaction = row.current && (item.state === "queued" || item.state === "sending")
           && item.error_code === CLAUDE_COMPACTION_IN_PROGRESS;
-        const state = deliveryState[item.state];
+        const recovery = row.current && item.request_id ? client.recovery(row.target, item.request_id) : undefined;
+        // A running recovery resends a proven refusal itself, so the refusal is not offered as a second step.
+        const status = recovery?.running && item.state === "refused" ? "unknown" : item.state;
+        const state = deliveryState[status];
         const label = waitingForCompaction ? "Waiting for Claude to finish compacting"
           : state === "unknown" ? "Unknown"
           : state === "sending" && row.current && !item.edit_hold ? "Sending…" : null;
         const attempt = retirements.find(value => value.own && value.intent_id === item.id);
-        return <article key={item.id} className="history-message is-user history-outgoing-reply" data-status={item.state}>
+        const discard = attempt && queueTarget ? <button type="button" className="btn ghost" onClick={() => void client.retireAttempt(session, queueTarget, attempt)}>Discard</button> : null;
+        return <article key={item.id} className="history-message is-user history-outgoing-reply" data-status={status}>
           <div className="history-outgoing-body">
             {!client.isDismissed(row, item) && !Object.hasOwn(row.proven, item.id) ? <OutgoingBubble uploadSessionId={session.id} text={item.text} attachments={row.attachments?.[item.id]} onDismiss={client.canDismiss(row, item) ? () => { void client.dismiss(row.target, item.id).catch(() => {}); } : undefined} /> : null}
             {label ? <p role="status" className="history-outgoing-status">{label}</p> : null}
-            {item.state === "unknown" && provenByReceiptOnly(session, item.text)
+            {status === "unknown" && provenByReceiptOnly(session, item.text)
               ? <p role="alert" className="history-outgoing-note">The command may have run. Salon will not run it again.</p> : null}
-            {item.state === "unknown" && queueTarget ? <div className="history-outgoing-actions">
-              {row.current && item.request_id ? <DeliveryCheck key={item.request_id} check={() => client.checkDelivery(row.target, item.request_id!)} /> : null}
-              {attempt ? <button type="button" className="btn ghost" onClick={() => void client.retireAttempt(session, queueTarget, attempt)}>Discard</button> : null}
-            </div> : null}
-            {item.state === "refused" ? <>
+            {status === "unknown" && queueTarget ? row.current && item.request_id
+              ? <UnknownReplyActions key={item.request_id} session={session} client={client} target={row.target} requestId={item.request_id}
+                resend={client.mayResendUnknown(session, row, item) && !Object.hasOwn(row.proven, item.id)} recovery={recovery} discard={discard} />
+              : <div className="history-outgoing-actions">{discard}</div> : null}
+            {status === "refused" ? <>
               <p role="alert" className="history-outgoing-note">Not delivered: {refusalReason(item)}</p>
               <div className="history-outgoing-actions">
                 <button type="button" className="btn ghost" onClick={() => void client.actOnRefused(session, row.target, item, "discard_refused")}>Discard</button>

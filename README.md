@@ -184,7 +184,8 @@ The [user guide](docs/user-guide.md) has the full reference for each feature.
 ### Track outgoing replies and attachments
 
 - **Sending…** stays on a pending reply until the session reports an outcome.
-- For **Unknown**, use **Check**. If you see **Not delivered**, you can **Resend** the saved text.
+- For **Unknown**, use **Check and resend**. Salon sends the text again by itself only when the first
+  attempt is proven undelivered. For **Not delivered**, use **Resend**.
 - Delivered replies have no badge. The transcript replaces the bubble when the turn appears.
 - Attachments show names, previews or file cards. External images are not loaded.
 - Details: [user guide](docs/user-guide.md#track-outgoing-replies-and-attachments).
