@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { AccessStore } from "../src/accessStore.ts";
-import { claimSessionOwner } from "../scripts/import-owner.ts";
+import { claimSessionOwner, importOwner } from "../scripts/import-owner.ts";
 import { createEdgeServer } from "../src/server.ts";
 import { clearedSession, listenOnLoopback, makeEdgeConfig } from "./support.ts";
 
@@ -403,6 +403,48 @@ test("more than 16 unobserved clears before a restart stay refused with the repa
     assert.deepEqual(readGrant(f.db, "cedar", "destination"), before);
   } finally { await f.cleanup(); }
 });
+
+// The relay alone follows a clear, then a restart leaves the 16-link window.
+async function relayAdvanceThenUnprovenRestart(f: Awaited<ReturnType<typeof fixture>>) {
+  const advanced = clearDestination(f, 1);
+  assert.equal((await discover(f)).status, 200);
+  assert.equal(readGrant(f.db, "cedar", "destination")?.providerSessionId, advanced);
+  const live = clearDestination(f, 20, "restarted-inc");
+  const refused = await send(f.base, f.envelope);
+  assert.equal(refused.status, 409);
+  assert.match((refused.body.error as { message: string }).message, /import-owner --repair-session/);
+  return { machine: "cedar", sessionId: "destination", expectedOldIncarnation: "dest-inc",
+    expectedCurrentIncarnation: "restarted-inc", expectedCurrentProviderSessionId: live };
+}
+
+test("the repair named in the refusal recovers a grant only the relay advanced", async () => {
+  const f = await fixture();
+  try {
+    const repair = await relayAdvanceThenUnprovenRestart(f);
+    for (const checkOnly of [true, false]) {
+      const outcome = await importOwner(f.config, "tess", { ...repair, checkOnly }).then(result => result.repairMode, (error: Error) => error.message);
+      assert.equal(outcome, checkOnly ? "check" : "apply");
+    }
+    assert.equal((await send(f.base, f.envelope)).status, 200);
+  } finally { await f.cleanup(); }
+});
+
+for (const held of ["provider ownership", "session grant"] as const) {
+  test(`a relay advance does not claim a conversation under another principal's ${held}`, async () => {
+    const f = await fixture();
+    try {
+      const conversation = "destination-provider-cleared-1";
+      const store = new AccessStore(f.db);
+      if (held === "provider ownership") store.claimProvider("dana", "cedar", "codex", conversation);
+      else store.claimSession({ principalId: "dana", machine: "cedar", sessionId: "other-user", incarnation: "other-inc", provider: "codex", providerSessionId: conversation });
+      store.close();
+      const repair = await relayAdvanceThenUnprovenRestart(f);
+      const before = readGrant(f.db, "cedar", "destination");
+      await assert.rejects(importOwner(f.config, "tess", repair), /earlier provider conversation is not owned by principal/);
+      assert.deepEqual(readGrant(f.db, "cedar", "destination"), before);
+    } finally { await f.cleanup(); }
+  });
+}
 
 for (const reason of ["missing", "start", "end", "provider"] as const) {
   test(`a clear with ${reason} evidence keeps the grant and the session usable`, async () => {
