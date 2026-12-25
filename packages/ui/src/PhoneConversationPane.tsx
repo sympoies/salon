@@ -50,8 +50,8 @@ export function PhoneConversationPane({ session, machineReachable, historyUnavai
   readonly swipeEnabled: boolean;
   readonly onSwipe: (direction: SessionSwipeDirection) => void;
   readonly onBusyChange?: (busy: boolean) => void;
-  /** Receives the header Refresh action for this conversation. */
-  readonly refreshRef: MutableRefObject<(() => void) | null>;
+  /** Receives the header Refresh action for this conversation. Its promise settles when the re-read ends, and never rejects. */
+  readonly refreshRef: MutableRefObject<(() => Promise<void>) | null>;
 }) {
   const [sending, setSending] = useState(false);
   const [voiceOpen, setVoiceOpen] = useState(false);
@@ -78,8 +78,9 @@ export function PhoneConversationPane({ session, machineReachable, historyUnavai
   useEffect(() => {
     refreshRef.current = historySession ? () => {
       setProofGeneration(value => value + 1);
-      void openConversation(historySession, latestMessagePaging, true);
+      const read = openConversation(historySession, latestMessagePaging, true);
       void sharedOutboxClient().refreshConversation(session);
+      return read;
     } : null;
     return () => { refreshRef.current = null; };
   }, [historySession, latestMessagePaging, openConversation, refreshRef, session]);

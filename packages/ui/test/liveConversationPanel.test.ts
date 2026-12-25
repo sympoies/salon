@@ -2090,3 +2090,49 @@ test("a failed manual Refresh keeps the previous conversation visible", async ()
   assert.match(mounted.container.textContent ?? "", /History unavailable/);
   assert.match(mounted.container.textContent ?? "", /Previous conversation/);
 });
+
+for (const component of ["SessionConversationPane", "PhoneConversationPane"] as const) {
+  for (const ending of ["success", "failure", "unmount", "session change"] as const) {
+    test(`${component} refresh promise settles only when its re-read ends: ${ending}`, async () => {
+      const mounted = installDom(); cleanups.push(mounted.cleanup);
+      const ssr = createUiSsrHarness([conversationApiMockPlugin()]); cleanups.push(ssr.close);
+      let finish!: (result: HistoryMessagesResponse) => void;
+      let fail!: (cause: Error) => void;
+      const reread = new Promise<HistoryMessagesResponse>((resolve, reject) => { finish = resolve; fail = reject; });
+      let reads = 0;
+      globalThis.__agentConsoleConversationApiMock = {
+        listHistorySessions: async (_machine, options) => ({ ok: true, truncated: false, latestMessagePaging: true,
+          sessions: [{ ...historyEntry(), id: options.q!, provider_session_id: options.q! }] }),
+        listHistoryMessages: async (_machine, id) => id === "provider-7" && ++reads === 2 ? reread
+          : { ok: true, messages: [{ id: `${id}-latest`, role: "assistant", text: `${id} initial` }] },
+      };
+      const module = await ssr.loadModule<Record<string, import("react").ComponentType<any>>>(`/src/${component}.tsx`);
+      const refreshRef: { current: (() => Promise<void>) | null } = { current: null };
+      const show = (session: Session) => createElement(module[component]!, { session, machineReachable: true, swipeEnabled: false, onSwipe() {}, refreshRef });
+      await act(async () => { mounted.root.render(show(liveSession())); await flush(); });
+      assert.ok(refreshRef.current);
+
+      let outcome = "pending";
+      await act(async () => {
+        const returned: unknown = refreshRef.current!();
+        assert.equal(typeof (returned as Promise<void> | undefined)?.then, "function", "refresh returns a promise");
+        void (returned as Promise<void>).then(() => { outcome = "resolved"; }, () => { outcome = "rejected"; });
+        await flush();
+      });
+      assert.equal(reads, 2, "the refresh started one re-read");
+      assert.equal(outcome, "pending");
+
+      await act(async () => {
+        if (ending === "success") finish({ ok: true, messages: [{ id: "fresh", role: "assistant", text: "Fresh page" }] });
+        else if (ending === "failure") fail(new Error("History unavailable"));
+        else if (ending === "unmount") mounted.root.render(null);
+        else mounted.root.render(show(liveSession({ id: "hs-8", provider_resume: { provider: "codex", session_id: "provider-8" } })));
+        await flush();
+      });
+      assert.equal(outcome, "resolved");
+      if (ending === "success") assert.match(mounted.container.textContent ?? "", /Fresh page/);
+      if (ending === "failure") assert.match(mounted.container.textContent ?? "", /History unavailable/);
+      if (ending === "session change") assert.match(mounted.container.textContent ?? "", /provider-8 initial/);
+    });
+  }
+}

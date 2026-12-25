@@ -39,6 +39,11 @@ Changes in each Salon core SDK release, newest first.
   records on machines outside its `machines`. Its own sessions there now carry
   `read_only: true`; the edge already refused writes to them (issue #974). See
   [read-only global view](package-boundary.md#read-only-global-view).
+- The function that `SessionConversationPane` stores in `refreshRef` now returns a
+  promise (issue #1425). It resolves when the re-read ends, including when the read
+  fails, or when the pane unmounts or changes session. It never rejects. The prop type
+  is now `MutableRefObject<(() => Promise<void>) | null>`, so update the type of the
+  ref you pass.
 
 ## SDK 0.1.174
 

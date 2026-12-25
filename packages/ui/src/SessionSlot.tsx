@@ -544,7 +544,7 @@ export function SessionSlot({
   const s = session;
   const mobileFocused = Boolean(s && focused && viewport.mobile);
   const showPhoneConversation = mobileFocused && phoneConversation;
-  const conversationRefreshRef = useRef<(() => void) | null>(null);
+  const conversationRefreshRef = useRef<(() => Promise<void>) | null>(null);
   const conversationTile = !viewport.mobile && sessionListDisplay === "conversation";
   // A running focused session swipes via the terminal touch bridge (TerminalPane's
   // onSessionSwipe). A non-running session renders slot-session-state with no
