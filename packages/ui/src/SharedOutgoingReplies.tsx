@@ -59,6 +59,8 @@ function refusalReason(item: SharedOutboxItem): string {
       return "The session stayed busy, so the command did not run.";
     case "agy-shell-spawn-failed":
       return "The shell could not start, so the command did not run.";
+    case "agy-worker-unsettled":
+      return "The session is still closing its previous run, so nothing was sent. It is safe to resend. If this keeps happening, stop and resume the session outside Salon.";
     case "prompt-attempts-saturated":
       return "Too many replies are waiting in this session. Resend later.";
     case "prompt-attempt-abandoned":
