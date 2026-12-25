@@ -45,6 +45,8 @@ import {
   aggregateSessions,
   daemonFetch,
   daemonFetchBytes,
+  DaemonUnreachableError,
+  DEFAULT_DAEMON_TIMEOUT_MS,
   listedProviderContinuity,
   machineAdvertisesAgentLaunchProfile,
   type DaemonDebugContext,
@@ -257,6 +259,8 @@ export interface EdgeServerOptions {
   readonly successionStopReconcileIntervalMs?: number;
   readonly attachmentUploadTimeoutMs?: number;
   readonly ordinaryRequestTimeoutMs?: number;
+  /** Default deadline for a daemon call whose route sets none. */
+  readonly daemonTimeoutMs?: number;
   readonly failedCreateLookupMs?: number;
   readonly failedCreateLookupIntervalMs?: number;
   readonly pendingRecoveryIntervalMs?: number;
@@ -292,7 +296,10 @@ async function readConversationWindow(machine: MachineConfig, id: string, query:
     } catch (error) {
       // Only the internal deadline on a supplemental page may return the
       // accepted window. A first-page failure or caller abort still propagates.
-      if (page > 0 && !signal?.aborted && error instanceof Error && error.name === "AbortError") break;
+      const timedOut = error instanceof DaemonUnreachableError
+        ? error.timedOut
+        : error instanceof Error && error.name === "AbortError";
+      if (page > 0 && !signal?.aborted && timedOut) break;
       throw error;
     }
     const envelope = objectProp(result.body);
@@ -347,10 +354,14 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
   const assertRequestAuthorized = (): void => {
     if (requestAuthorization.getStore()?.() === false) throw new RequestAuthorizationError();
   };
-  const daemonFetch: typeof unguardedDaemonFetch = async (...args) => {
+  const daemonTimeoutMs = options.daemonTimeoutMs ?? DEFAULT_DAEMON_TIMEOUT_MS;
+  const daemonFetch: typeof unguardedDaemonFetch = async (machine, path, init) => {
     if (requestAuthorization.getStore()?.() === false)
       return { status: 401, body: { ok: false, error: { message: "unauthorized" } } };
-    return unguardedDaemonFetch(...args);
+    // A route that sets no deadline of its own gets the server default, so a
+    // shorter default can be configured without touching each route.
+    return unguardedDaemonFetch(machine, path,
+      init?.timeoutMs === undefined ? { ...init, timeoutMs: daemonTimeoutMs } : init);
   };
   const testCredentials = config.multiUser && config.accessDbPath
     && config.principals.some(principal => principal.managedCredential)
@@ -883,6 +894,20 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       }
       if (err instanceof OutboxError && !res.headersSent) {
         sendJson(res, err.status, { ok: false, error: { code: err.code, message: err.code } });
+        return;
+      }
+      // The machine could not be answered at all: a gateway error, never the
+      // bare internal-error line. The one-per-outage log already named the
+      // machine and the route (#1300).
+      if (err instanceof DaemonUnreachableError) {
+        if (!res.headersSent) {
+          sendJson(res, err.timedOut ? 504 : 502, {
+            ok: false,
+            error: { code: "machine-unreachable", message: "the machine cannot be reached" },
+          });
+        } else {
+          res.end();
+        }
         return;
       }
       // Log the real cause server-side; never leak internals to the client.
@@ -3396,6 +3421,9 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           const snapshot = await daemonFetch(machine, "/sessions", {
             timeoutMs: Math.min(attachmentUploadTimeoutMs, SESSION_SNAPSHOT_TIMEOUT_MS),
             debug: daemonDebug(requestId),
+            // The route answers a failed lookup itself (503 below), so the
+            // failure stays out of the machine-outage reporting.
+            reportUnreachable: false,
           }).catch(() => undefined);
           if (req.destroyed || res.destroyed) return;
           assertRequestAuthorized();
@@ -3448,6 +3476,10 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
               contentType: uploadContentType,
               timeoutMs: attachmentUploadTimeoutMs,
               debug: daemonDebug(requestId),
+              // The upload stream owns its deadline and teardown, and a
+              // stalled transfer is not a machine outage: the failure keeps
+              // the route's previous internal-error handling.
+              reportUnreachable: false,
             },
           );
           closeIncompleteUpload();

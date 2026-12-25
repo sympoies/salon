@@ -2,7 +2,7 @@ import { once } from "node:events";
 import { request as requestHttp, type IncomingMessage } from "node:http";
 import { request as requestHttps } from "node:https";
 import type { MachineConfig } from "./config.ts";
-import type { DebugEventInput } from "./debugEvents.ts";
+import { redactDebugPath, type DebugEventInput } from "./debugEvents.ts";
 import { authedFetch, type LimitedRequestBody } from "./http.ts";
 import type { MachineHealth } from "./machineHealth.ts";
 import {
@@ -20,7 +20,7 @@ export interface DaemonResult {
   readonly body: unknown;
 }
 
-const DEFAULT_DAEMON_TIMEOUT_MS = 10_000;
+export const DEFAULT_DAEMON_TIMEOUT_MS = 10_000;
 // The session-list poll runs on a short interval and fans out to every machine
 // at once, so it uses a tighter deadline than one-shot control calls: a sleeping
 // spoke should trip its breaker fast, not hold the whole poll for 10s.
@@ -39,6 +39,74 @@ interface DaemonFetchOptions {
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
   readonly debug?: DaemonDebugContext;
+  /**
+   * When false the transport failure stays raw and leaves the outage state
+   * alone: the call site owns its own deadline and answers the failure itself
+   * (the attachment upload stream), so a stalled transfer is not reported as
+   * an unreachable machine. Defaults to reporting.
+   */
+  readonly reportUnreachable?: boolean;
+}
+
+/**
+ * A daemon call that failed at the transport level: the machine could not be
+ * reached or did not answer within its deadline. Routes answer it with a
+ * gateway error instead of an internal one. The message stays the transport
+ * error's own, so machine statuses and existing consumers see no change; the
+ * route is the redacted daemon path without any query.
+ */
+export class DaemonUnreachableError extends Error {
+  readonly machine: string;
+  readonly route: string;
+  readonly timedOut: boolean;
+  constructor(machine: string, route: string, timedOut: boolean, cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = "DaemonUnreachableError";
+    this.machine = machine;
+    this.route = route;
+    this.timedOut = timedOut;
+  }
+}
+
+// The dashboard polls read routes every 30 s, so a machine that stays away
+// must not repeat the log line on every poll: one line per outage, naming the
+// machine and the route that first saw it. Any answered result closes the
+// episode, so a later outage logs again.
+const unreachableEpisodes = new Set<string>();
+
+function timedOutDaemonFailure(err: unknown): boolean {
+  if (err instanceof DOMException) return err.name === "AbortError";
+  return err instanceof Error && err.message.includes("timed out");
+}
+
+// A short, stable label for the log line: the transport error's own text can
+// carry an address or a port, so only a system error code (ECONNREFUSED) or
+// the error name ever reaches the log.
+function transportFailureCode(err: unknown): string {
+  if (err instanceof Error) {
+    const cause = err.cause as { code?: unknown } | undefined;
+    if (cause && typeof cause.code === "string" && /^[A-Z][A-Z0-9_]*$/.test(cause.code)) return cause.code;
+    return err.name || "error";
+  }
+  return "error";
+}
+
+function noteDaemonUnreachable(machine: MachineConfig, route: string, err: unknown): DaemonUnreachableError {
+  const timedOut = timedOutDaemonFailure(err);
+  // A daemon path can carry a search text or a local path in its query, so
+  // the log and the typed error carry the redacted route only.
+  const safeRoute = redactDebugPath(route);
+  if (!unreachableEpisodes.has(machine.name)) {
+    unreachableEpisodes.add(machine.name);
+    console.error(JSON.stringify({
+      code: "machine-unreachable",
+      machine: machine.name,
+      route: safeRoute,
+      timed_out: timedOut,
+      error: transportFailureCode(err),
+    }));
+  }
+  return new DaemonUnreachableError(machine.name, safeRoute, timedOut, err);
 }
 
 function durationMs(started: number): number {
@@ -186,6 +254,8 @@ export async function daemonFetch(
         ? { ok: false, error: { code: (result.body as { error?: { code?: unknown } }).error?.code } }
         : undefined,
     });
+    // The daemon answered, so any open outage episode for this machine ends.
+    unreachableEpisodes.delete(machine.name);
     return result;
   } catch (err) {
     init?.debug?.record({
@@ -199,18 +269,30 @@ export async function daemonFetch(
       machine: machine.name,
       error: (err as Error).message,
     });
-    throw err;
+    // A caller cancellation (for example the client going away) is not an
+    // outage: it keeps its raw error and leaves the episode state alone.
+    if (init?.signal?.aborted) throw err;
+    // Nor is a failure the route answers itself: the attachment upload keeps
+    // its raw error so the outage reporting never sees a stalled transfer.
+    if (init?.reportUnreachable === false) throw err;
+    throw noteDaemonUnreachable(machine, path, err);
   }
 }
 
 /** Read a draft without decoding or re-encoding its response bytes. */
 export async function daemonFetchBytes(machine: MachineConfig, path: string): Promise<{ status: number; body: Buffer; contentType: string }> {
   if (machine.fixtureOffline) throw new Error("offline (test fixture host is never contacted)");
-  return authedFetch(`${machine.url}${path}`, async response => ({
-    status: response.status,
-    body: Buffer.from(await response.arrayBuffer()),
-    contentType: response.headers.get("content-type") ?? "application/octet-stream",
-  }), { token: machine.token, timeoutMs: DEFAULT_DAEMON_TIMEOUT_MS });
+  try {
+    const result = await authedFetch(`${machine.url}${path}`, async response => ({
+      status: response.status,
+      body: Buffer.from(await response.arrayBuffer()),
+      contentType: response.headers.get("content-type") ?? "application/octet-stream",
+    }), { token: machine.token, timeoutMs: DEFAULT_DAEMON_TIMEOUT_MS });
+    unreachableEpisodes.delete(machine.name);
+    return result;
+  } catch (err) {
+    throw noteDaemonUnreachable(machine, path, err);
+  }
 }
 
 function dataOf(body: unknown): Record<string, unknown> | undefined {
