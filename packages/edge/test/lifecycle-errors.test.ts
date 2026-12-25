@@ -146,6 +146,20 @@ function forwardCreateError(code: string, details: unknown): { status: number; b
   return { status, body: JSON.parse(payload) };
 }
 
+// #1299: the code covers several refused settings, so the text names no single cause.
+test("#1299 create explains a refused Antigravity configuration without daemon details", () => {
+  assert.deepEqual(forwardCreateError("agy-autonomous-config-unverified", { reason: "private-reason", path: "/work/private" }), {
+    status: 409,
+    body: {
+      ok: false,
+      error: {
+        code: "agy-autonomous-config-unverified",
+        message: "Antigravity can't start here. Use a folder inside a Git checkout, and check that no hooks, plugins or MCP servers are configured for it.",
+      },
+    },
+  });
+});
+
 test("create forwards only the validated capacity-refusal proof", () => {
   for (const active_sessions of [2, 3]) {
     assert.deepEqual(forwardCreateError("session-capacity-exceeded", {

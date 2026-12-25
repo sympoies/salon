@@ -1138,6 +1138,8 @@ const SAFE_DAEMON_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "agent-profile-unavailable": "agent launch profile is unavailable",
   "agent-profile-metadata-unavailable": "agent launch profile resume metadata is unavailable",
   "agent-profile-context-mismatch": "agent launch profile resume context changed",
+  // One code covers every refused setting, so the text names no single cause.
+  "agy-autonomous-config-unverified": "Antigravity can't start here. Use a folder inside a Git checkout, and check that no hooks, plugins or MCP servers are configured for it.",
   // A Codex switch applies live, between turns, to the running app-server.
   "codex-account-session-busy": "wait for the current Codex turn to finish before switching accounts",
   "codex-account-binding-superseded": "a newer Codex account switch replaced this request",
