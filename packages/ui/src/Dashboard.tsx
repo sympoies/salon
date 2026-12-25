@@ -1,4 +1,5 @@
 import { createSenderLabelResolver, SenderTitleContext } from "./HistoryConversation.tsx";
+import { ModelSuggestionsContext, modelSuggestions } from "./modelSwitch.ts";
 import { sharedOutboxClient, useSharedOutboxSync } from "./sharedOutboxClient.ts";
 import { readRepairTranscript } from "./repairTranscript.ts";
 import { IconButton } from "./IconButton.tsx";
@@ -2975,6 +2976,7 @@ export function Dashboard({
 
   return (
     <SenderTitleContext.Provider value={createSenderLabelResolver(sessions, roleOf)}>
+    <ModelSuggestionsContext.Provider value={(session, failedModel) => modelSuggestions(sessions, session, failedModel)}>
     <TransientNoticeContext.Provider value={transientNoticeControl}>
     <SessionRefreshContext.Provider value={sessionRefreshControl}>
       <div
@@ -3526,6 +3528,7 @@ export function Dashboard({
       </div>
     </SessionRefreshContext.Provider>
     </TransientNoticeContext.Provider>
+    </ModelSuggestionsContext.Provider>
     </SenderTitleContext.Provider>
   );
 }

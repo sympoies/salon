@@ -105,6 +105,11 @@ async function mount(factory = new IDBFactory()) {
   // #921: the view's switch to the terminal, where it has one.
   let onTerminal:(()=>void)|undefined;
   let messagesReady=false;
+  let hidden=false;
+  // #959: the models the Dashboard's sessions report, where a Dashboard is mounted.
+  let suggestions:((session:Session,failedModel:string)=>readonly string[])|undefined;
+  const {ModelSuggestionsContext}=await ssr.loadModule<typeof import("../src/modelSwitch.ts")>("/src/modelSwitch.ts");
+  const {sharedOutboxClient,sharedOutboxTarget}=await ssr.loadModule<typeof import("../src/sharedOutboxClient.ts")>("/src/sharedOutboxClient.ts");
   const render=async(phase:string,revision=1,overrides:Partial<Session>={},background=false,reachable=true)=>{
     globalThis.__outboxTransferAvailable = reachable;
     // Codex keeps the idle-gated queue the #908 tests cover; #943 tests pass Claude.
@@ -113,7 +118,7 @@ async function mount(factory = new IDBFactory()) {
     latestSession=session;
     function Background(){queueModule.useConversationOutboxDelivery([session],new Set(reachable?["fixture"]:[]), async () => {});return null;}
     await act(async()=>root.render(createElement(Fragment,null,...Array.from({length:replyViews},(_,view)=>createElement(OutgoingReplies,{key:`replies-${view}`,session,messages:transcript})),
-      background ? createElement(Background) : createElement(ConversationComposer,{session,machineReachable:reachable,replyDrafts:drafts,messages:transcript,messagesReady,recovery,onTerminal,onBusyChange(){},onVoiceOpenChange(){}}))));
+      background ? createElement(Background) : createElement(ModelSuggestionsContext.Provider,{value:suggestions??(()=>[])},createElement(ConversationComposer,{session,machineReachable:reachable,replyDrafts:drafts,messages:transcript,messagesReady,recovery,onTerminal,hidden,onBusyChange(){},onVoiceOpenChange(){}})))));
     await settle();
   };
   async function settle(){await act(async()=>{for(let i=0;i<20;i++)await new Promise<void>(resolve=>setImmediate(resolve));});}
@@ -142,6 +147,11 @@ async function mount(factory = new IDBFactory()) {
     replyViews(count:number){replyViews=count;},
     recovery(value:typeof recovery){recovery=value;},
     terminal(value:typeof onTerminal){onTerminal=value;},
+    hidden(value:boolean){hidden=value;},
+    suggestions(value:typeof suggestions){suggestions=value;},
+    // The server reports a new state for the reply at `index`.
+    async sharedState(index:number,state:string){(globalThis.__outboxSharedItems![index] as {state:string}).state=state;
+      await act(async()=>sharedOutboxClient().sync(sharedOutboxTarget(latestSession)));await settle();},
     submit(value:typeof submit){submit=value;},
     response(value:typeof response){response=value;},
     async write(text:string){const node=editor(),key=Object.keys(node).find(key=>key.startsWith("__reactProps$"))!;await act(async()=>(node as unknown as Record<string,{onChange(e:{target:{value:string}}):void}>)[key]!.onChange({target:{value:text}}));},
@@ -413,6 +423,89 @@ test("#921 no card during an active turn or a terminal question, no action over 
     await h.render("idle",5,failedTurn(5,{},autoResume("armed")));
     assert.match(stuckCard(h),/auto-resume will continue/i);assert.ok(!h.button("Resend"),"armed auto-resume waits like scheduled");
     assert.equal(h.requests.length,0);
+  }finally{await h.close();}
+});
+
+// #959: the provider no longer serves the session's model, so Continue alone fails again.
+const modelError="There's an issue with the selected model (example-model). It may not exist or you may not have access to it. Run /model to pick a different model.";
+const modelDialog=()=>window.document.querySelector<HTMLElement>(".model-switch");
+const dialogButton=(label:string)=>[...modelDialog()!.querySelectorAll<HTMLButtonElement>("button")].find(node=>node.textContent===label)!;
+const typeModel=async(value:string)=>{const node=modelDialog()!.querySelector("input")!,key=Object.keys(node).find(key=>key.startsWith("__reactProps$"))!;
+  await act(async()=>(node as unknown as Record<string,{onChange(e:{target:{value:string}}):void}>)[key]!.onChange({target:{value}}));};
+const failOnModel=async(h:Awaited<ReturnType<typeof mount>>)=>{
+  await h.render("idle",1,failedTurn(1,{},claude));
+  await h.transcript([{id:"u1",role:"user",text:"build the report"},{id:"a1",role:"assistant",text:modelError}]);
+};
+
+test("#959 only the selected-model error of a Claude session offers Switch model beside Continue",async()=>{
+  const h=await mount();try{
+    await failOnModel(h);
+    assert.match(stuckCard(h),/selected model is unavailable/i);assert.ok(h.button("Switch model"));assert.ok(h.button("Continue"));
+    await h.render("idle",2,failedTurn(2,{provider_failure_kind:"provider_capacity"},claude));
+    assert.match(stuckCard(h),/model was at capacity/i);assert.ok(!h.button("Switch model"),"a capacity failure is unchanged");
+    await h.render("idle",3,failedTurn(3));
+    assert.ok(h.button("Continue"));assert.ok(!h.button("Switch model"),"Codex has no such error");
+    await h.render("idle",4,failedTurn(4,{},claude));
+    await h.transcript([{id:"u1",role:"user",text:"build the report"},{id:"a1",role:"assistant",text:"Starting on the report"}]);
+    assert.equal(stuckCard(h),"The last turn failed.Continue","a generic failure is unchanged");
+  }finally{await h.close();}
+});
+
+test("#959 Switch model sends one /model command, keeps the draft, and then offers Continue again",async()=>{
+  const h=await mount();try{
+    await failOnModel(h);
+    await h.click("Switch model");
+    assert.match(modelDialog()!.textContent!,/example-model is unavailable/);
+    assert.equal(dialogButton("Switch").disabled,true,"no name yet");
+    await typeModel("two names");assert.equal(dialogButton("Switch").disabled,true);
+    await act(async()=>dialogButton("Cancel").click());
+    assertNoElement(window.document,".model-switch","Cancel closes the picker");assert.equal(h.requests.length,0,"opening, typing and cancelling send nothing");
+    await h.write("my own next message");
+    await h.click("Switch model");await typeModel("org/other-model");
+    const submit=dialogButton("Switch");await act(async()=>{submit.click();submit.click();});await h.settle();
+    assertNoElement(window.document,".model-switch","Switch closes the picker");
+    assert.deepEqual(h.requests.map(body=>(body as PromptBody).text),["/model org/other-model"]);
+    assert.equal((h.requests[0] as {expected_session_incarnation:string}).expected_session_incarnation,"inc-1");
+    assert.equal(h.editor().value,"my own next message");
+    await h.write("");
+    assert.ok(!h.button("Continue"),"Continue waits while the switch is queued");assert.ok(!h.button("Switch model"));
+    await h.sharedState(0,"command_dispatched");
+    assert.ok(h.button("Continue"));assert.ok(h.button("Switch model"));
+    await h.sharedState(0,"unknown");
+    assert.ok(h.button("Switch model"),"an unconfirmed switch can be tried again");
+    assert.equal(h.requests.length,1,"nothing continues on its own");
+    await h.click("Continue");
+    assert.deepEqual(h.requests.map(body=>(body as PromptBody).text),["/model org/other-model","Continue"]);
+    await h.sharedState(1,"unknown");
+    assert.ok(!h.button("Continue"),"an unconfirmed reply still holds Continue back");assert.ok(!h.button("Switch model"));
+  }finally{await h.close();}
+});
+
+test("#959 a restarted session or a hidden composer closes the model picker without sending",async()=>{
+  const h=await mount();try{
+    await failOnModel(h);
+    await h.click("Switch model");await typeModel("other-model");
+    await h.render("idle",1,failedTurn(1,{},{...claude,session_incarnation:"inc-2"}));
+    assertNoElement(window.document,".model-switch","the picker belonged to the earlier launch");
+    await h.click("Switch model");
+    h.hidden(true);await h.render("idle",1,failedTurn(1,{},{...claude,session_incarnation:"inc-2"}));
+    assertNoElement(window.document,".model-switch","a hidden composer has no picker");
+    h.hidden(false);await h.render("idle",1,failedTurn(1,{},{...claude,session_incarnation:"inc-2"}));
+    assertNoElement(window.document,".model-switch","showing the composer again does not reopen it");
+    assert.equal(h.requests.length,0);
+  }finally{await h.close();}
+});
+
+test("#959 choosing a suggested model fills the name, and only Switch sends it",async()=>{
+  const h=await mount();try{
+    h.suggestions((session,failed)=>[`${session.id}-model`,`not-${failed}`]);
+    await failOnModel(h);
+    await h.click("Switch model");
+    assert.match(modelDialog()!.textContent!,/Models reported by sessions on this machine/);
+    await act(async()=>dialogButton("outbox-model").click());
+    assert.equal(modelDialog()!.querySelector("input")!.value,"outbox-model");assert.equal(h.requests.length,0);
+    await act(async()=>dialogButton("Switch").click());await h.settle();
+    assert.equal((h.requests[0] as PromptBody).text,"/model outbox-model");
   }finally{await h.close();}
 });
 

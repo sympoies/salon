@@ -1,11 +1,14 @@
 import type { AutoResumeStatus } from "@agent-console/shared/api";
 import type { HistoryMessage, TurnState } from "./types.ts";
+import { unavailableModel } from "./modelSwitch.ts";
 import { stripPasteWrappers } from "./pastedContent.ts";
 
 export interface StuckTurn {
   readonly text: string;
   /** The prompt one tap sends, when resending is safe and useful. */
   readonly action?: { readonly label: string; readonly text: string };
+  /** The model the provider no longer serves, when that is why the turn failed (#959). */
+  readonly unavailableModel?: string;
 }
 
 // States in which auto-resume still owns a retry or continuation; a manual
@@ -35,6 +38,14 @@ export function stuckTurn(state: TurnState | null, autoResume: AutoResumeStatus 
   }
   const pending = autoResume?.enabled && AUTO_RESUME_PENDING.has(autoResume.state) ? autoResume : null;
   const capacity = last.provider_failure_kind === "provider_capacity";
+  // Waiting cannot bring a model back, so this comes before the auto-resume wait.
+  // An error from before this turn started belongs to an earlier failure.
+  const model = !last.provider_failure_kind && lastMessage?.role === "assistant"
+    && !(Date.parse(lastMessage.timestamp ?? "") < Date.parse(last.started_at ?? "")) ? unavailableModel(lastMessage.text) : null;
+  if (model !== null) {
+    return { text: `The last turn failed: the selected model is unavailable.${pending ? ` Auto-resume will continue it${autoResumeTime(pending)}.` : ""}`,
+      action: { label: "Continue", text: "Continue" }, unavailableModel: model };
+  }
   // Without a named cause, a pending auto-resume is waiting for usage to reset:
   // a resend now would fail the same way.
   if (pending && !capacity) return { text: `The last turn failed. Auto-resume will continue it${autoResumeTime(pending)}.` };

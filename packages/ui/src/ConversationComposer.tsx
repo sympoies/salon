@@ -23,6 +23,8 @@ import { hasTerminalView } from "./sessionTerminalView.ts";
 import { SILENT_TURN_MS, silentTurnMinutes, stuckTurn } from "./stuckTurn.ts";
 import { isPhoneTier } from "./phoneTier.ts";
 import { useConfirmation } from "./useConfirmation.tsx";
+import { ModelSwitchDialog } from "./ModelSwitchDialog.tsx";
+import { canSwitchModel, isModelSwitch } from "./modelSwitch.ts";
 import { ProviderCommandBar } from "./ProviderCommandBar.tsx";
 import { conversationCommandBlock, providerCommands, type ProviderCommand } from "./providerCommands.ts";
 import type { HistoryMessage, Session } from "./types.ts";
@@ -154,9 +156,6 @@ function EditableConversationComposer({ session, machineReachable, replyDrafts, 
   const outbox = useConversationOutbox();
   const shared = useSharedOutbox(session);
   const sharedReply = usesSharedOutbox(session);
-  const sharedPending = sharedReply && shared.targets(session).some(row =>
-    row.admissions.length > 0 || shared.outgoingItems(row).some(item =>
-      item.state !== "submitted" && item.state !== "command_dispatched" && item.state !== "cancelled" && item.state !== "refused"));
   const queued = outbox.items(session);
   const outboxVersion = outbox.snapshot();
   const updateReply = useCallback((patch: Partial<ConversationReplyDraft>) => {
@@ -172,6 +171,8 @@ function EditableConversationComposer({ session, machineReachable, replyDrafts, 
   const [discarding, setDiscarding] = useState(false);
   const [savedText, setSavedText] = useState<string | null>(null);
   const [savedError, setSavedError] = useState("");
+  // The session launch the model picker was opened for, while it is open (#959).
+  const [modelSwitchTarget, setModelSwitchTarget] = useState<string | null>(null);
   const { confirmation, requestConfirmation, dismissConfirmation } = useConfirmation();
   const savedTarget = `${key}:${session.session_incarnation ?? ""}`;
   const savedTargetRef = useRef(savedTarget);
@@ -180,12 +181,12 @@ function EditableConversationComposer({ session, machineReachable, replyDrafts, 
   // Reset before the mounted controls can be clicked: a passive effect can
   // otherwise clear an immediately resolved list request after it opens.
   useLayoutEffect(() => {
-    dismissConfirmation();
+    dismissConfirmation(); setModelSwitchTarget(null);
     setSavedDrafts(null); setSavedOpen(false); setSavedUnsupported(false); setSavedText(null); setSavedSelected(null); setSavedEmpty(null); setDiscardUnsupported(false); setDiscarding(false); setSavedError("");
     return () => { savedRequest.current++; };
   }, [dismissConfirmation, savedTarget]);
   useLayoutEffect(() => {
-    if (hidden) { dismissConfirmation(); savedRequest.current++; setSavedOpen(false); setSavedText(null); }
+    if (hidden) { dismissConfirmation(); setModelSwitchTarget(null); savedRequest.current++; setSavedOpen(false); setSavedText(null); }
   }, [dismissConfirmation, hidden]);
   const openSavedDrafts = async () => {
     const request = ++savedRequest.current;
@@ -285,6 +286,12 @@ function EditableConversationComposer({ session, machineReachable, replyDrafts, 
   const stuck = hint || state?.phase === "unresponsive" || state?.phase === "needs_input" || state?.current_turn?.attention
     ? null : stuckTurn(state, session.auto_resume, messages);
   const [resending, setResending] = useState(false);
+  // A model switch runs no turn, so its outcome can stay unknown; that must not
+  // keep Continue away from a session that needs it (#959).
+  const sharedPending = sharedReply && shared.targets(session).some(row =>
+    row.admissions.length > 0 || shared.outgoingItems(row).some(item =>
+      item.state !== "submitted" && item.state !== "command_dispatched" && item.state !== "cancelled" && item.state !== "refused"
+      && !(stuck?.unavailableModel && item.state === "unknown" && isModelSwitch(item.text))));
   // A working turn with no activity for a while may be stuck (#921). Activity
   // is the phase change, the newest transcript message, or a turn state
   // revision this page saw change; opening the page is not activity.
@@ -316,7 +323,11 @@ function EditableConversationComposer({ session, machineReachable, replyDrafts, 
     return () => clearTimeout(timer);
   }, [hint, state?.phase, lastActivityAt, now]);
   // The resend waits for any tracked reply and for the draft, as a typed reply would.
-  const resendAction = !agy && stuck?.action && queued.length === 0 && !sharedPending && !draft && !reply.attachments?.length && !sending && !resending ? stuck.action : undefined;
+  const canResend = queued.length === 0 && !sharedPending && !sending && !resending;
+  const resendAction = !agy && stuck?.action && canResend && !draft && !reply.attachments?.length ? stuck.action : undefined;
+  // The switch leaves the draft alone, so a draft does not hide it.
+  const switchableModel = canResend && canSwitchModel(session) ? stuck?.unavailableModel : undefined;
+  useEffect(() => { if (!switchableModel) setModelSwitchTarget(null); }, [switchableModel]);
   const canSend = (!hint || hint === BUSY_REPLY_HINT) && !sending && !uploading && Boolean(draft.trim() || reply.attachments?.length);
   useEffect(() => {
     void outbox.reconcile(session, machineReachable).catch(() => {});
@@ -452,8 +463,11 @@ function EditableConversationComposer({ session, machineReachable, replyDrafts, 
       </div> : null}
       {stuck ? <div className="conversation-stuck" role="status">
         <span className="conversation-stuck-text">{stuck.text}</span>
+        {switchableModel ? <button type="button" className="btn ghost" onClick={() => setModelSwitchTarget(savedTarget)}>Switch model</button> : null}
         {resendAction ? <button type="button" className="btn ghost" onClick={() => void resend(resendAction.text)}>{resendAction.label}</button> : null}
       </div> : null}
+      {switchableModel && modelSwitchTarget === savedTarget ? <ModelSwitchDialog session={session} failedModel={switchableModel}
+        onClose={() => setModelSwitchTarget(null)} onSwitch={command => { setModelSwitchTarget(null); void resend(command); }} /> : null}
       {reply.attachments?.length ? <div className="composer-attachments" aria-label="Attachments">
         {reply.attachments.map((attachment, index) => <ComposerAttachment key={`${attachment.path}:${index}`} attachment={attachment} disabled={sending} onRemove={() => {
           updateReply({ attachments: readDraft().attachments?.filter((_, position) => position !== index) });

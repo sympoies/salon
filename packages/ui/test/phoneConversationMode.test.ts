@@ -32,12 +32,13 @@ const boundary: Plugin = {
       export const listSessions = async () => {
         // #942: a failed poll, as when the app sits in the system file picker.
         if (globalThis.__phoneModePollFails) throw new TypeError("Failed to fetch");
-        return {ok:true,sessions:${JSON.stringify(sessions)},machines:[{name:"fixture",ok:true,capabilities:{history:true}}]};
+        return {ok:true,sessions:globalThis.__phoneModeSessions ?? ${JSON.stringify(sessions)},machines:[{name:"fixture",ok:true,capabilities:{history:true}}]};
       };
       export const listHistorySessions = async () => ({ok:true,truncated:false,latestMessagePaging:true,sessions:[
         {id:"history-one",machine:"fixture",provider:"codex",provider_session_id:"thread-one",title:"First work",cwd:"/workspace",created_at:"2026-10-15T00:00:00Z",updated_at:"2026-10-15T00:00:00Z",resumable:true},
-        {id:"history-two",machine:"fixture",provider:"codex",provider_session_id:"thread-two",title:"Second work",cwd:"/workspace",created_at:"2026-10-15T00:00:00Z",updated_at:"2026-10-15T00:00:00Z",resumable:true}]});
-      export const listHistoryMessages = async (machine, historyId) => ({ok:true,messages:[{id:"m-"+historyId,role:"assistant",text:"Answer from "+historyId}]});
+        {id:"history-two",machine:"fixture",provider:"codex",provider_session_id:"thread-two",title:"Second work",cwd:"/workspace",created_at:"2026-10-15T00:00:00Z",updated_at:"2026-10-15T00:00:00Z",resumable:true},
+        {id:"history-claude",machine:"fixture",provider:"claude",provider_session_id:"thread-claude",title:"First work",cwd:"/workspace",created_at:"2026-10-15T00:00:00Z",updated_at:"2026-10-15T00:00:00Z",resumable:true}]});
+      export const listHistoryMessages = async (machine, historyId) => ({ok:true,messages:[{id:"m-"+historyId,role:"assistant",text:globalThis.__phoneModeAnswer ?? "Answer from "+historyId}]});
       export const usage = async () => ({providers:[],reachable:false});
       export const fetchLayoutOrder = async () => ({order:[],revision:null,reachable:false,conflict:false});
       export const listAccounts = async () => ({accounts:[]});
@@ -223,4 +224,24 @@ test("#942 a failed and restored poll keeps the phone Conversation pane and its 
     assert.equal(input.isConnected, true, "the picker's input is still the one in the document");
     assert.equal(focused(c)!.querySelector(".phone-conversation-pane .conversation-file-input") === input, true, "no new pane replaced it");
   } finally { pollFails(false); await c.close(); }
+});
+
+test("#959 the model picker suggests the models that the Dashboard's other sessions report", async () => {
+  const fixture = globalThis as { __phoneModeSessions?: unknown; __phoneModeAnswer?: string };
+  const claude = { machine: "fixture", agent: "claude" };
+  fixture.__phoneModeSessions = [
+    makeSession({ ...claude, id: "one", title: "First work", model: "example-model", provider_resume: { provider: "claude", session_id: "thread-claude" },
+      turn_state: { schema_version: "agent-session.turn-state.v1", phase: "idle", revision: 1, phase_changed_at: "2026-10-15T00:00:00Z", source: { kind: "provider_hook", provider: "claude", confidence: "authoritative" },
+        last_turn: { completed_at: "2026-10-15T00:00:00Z", outcome: "failed" } } as never }),
+    makeSession({ ...claude, id: "two", title: "Second work", model: "org/other-model", provider_resume: { provider: "claude", session_id: "thread-other" } }),
+  ];
+  fixture.__phoneModeAnswer = "There's an issue with the selected model (example-model). It may not exist or you may not have access to it. Run /model to pick a different model.";
+  const h = await harness();
+  try {
+    await openDashboard(h);
+    const open = () => [...h.container.querySelectorAll<HTMLButtonElement>(".conversation-stuck button")].find(node => node.textContent === "Switch model");
+    await waitFor(() => open() !== undefined, "the failed turn offers Switch model");
+    await act(async () => open()!.click());
+    assert.deepEqual([...h.window.document.querySelectorAll(".model-switch-options button")].map(node => node.textContent), ["org/other-model"]);
+  } finally { await h.close(); delete fixture.__phoneModeSessions; delete fixture.__phoneModeAnswer; }
 });
