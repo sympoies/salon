@@ -15,6 +15,16 @@ Changes in each Salon core SDK release, newest first.
 - `GET /api/resources/events` closes when the reader loses access to a followed
   conversation. Before, the stream stayed open and could send `unavailable` events
   (issue #998).
+- A main token change now ends the principal's earlier sign-ins for good (issue #1392).
+  At the next edge start, its devices show as revoked, and its browser sign-ins and
+  pending pairings are deleted. They do not come back if the earlier token is
+  configured again.
+- The edge keeps a new private file next to the state database, named after it with
+  `.key` added. Back up and restore both files together. If the key file is missing,
+  the next start ends all sign-ins once. If it is damaged or cannot be read, the edge
+  does not start. The first start after the upgrade only records the current token, so
+  change a main token after the upgrade, not together with it.
+  See [main token change](device-sign-in.md#main-token-change).
 
 ## SDK 0.1.174
 

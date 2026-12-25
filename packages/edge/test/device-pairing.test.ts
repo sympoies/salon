@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { createServer, request as httpRequest } from "node:http";
 import { connect } from "node:net";
 import { AccessStore } from "../src/accessStore.ts";
+import { SessionStore } from "../src/auth.ts";
 import { loadConfig } from "../src/config.ts";
 import { DeviceCredentialStore, credentialHash } from "../src/deviceCredentials.ts";
 import { createEdgeServer, type EdgeServerOptions } from "../src/server.ts";
@@ -67,11 +68,13 @@ async function fixture(multiUser = false, daemon?: string, options: EdgeServerOp
     return { pair, bound, result, token: result.body.data.credential as string, id: result.body.data.id as string };
   };
   return { get base() { return base; }, get edge() { return edge; }, path, cookie, call, create, claim, approve, issue,
-    async restart(main = "primary-fixture") {
+    // `null` starts the edge without the "primary" principal.
+    async restart(main: string | null = "primary-fixture") {
       edge.closeAllConnections(); await new Promise<void>(resolve => edge.close(() => resolve()));
       edge = createEdgeServer({ ...config,
-        clientToken: multiUser ? "" : main,
-        principals: config.principals.map(principal => principal.id === "primary" ? { ...principal, token: main } : principal),
+        clientToken: multiUser ? "" : main ?? "",
+        principals: config.principals.flatMap(principal => principal.id !== "primary" ? [principal]
+          : main === null ? [] : [{ ...principal, token: main }]),
       }, { ...options, authNow: () => now });
       ({ base } = await listenOnLoopback(edge));
     },
@@ -823,6 +826,141 @@ for (const multiUser of [false, true]) test(`replacement retains device identity
     assert.equal((await f.call("status", undefined, { authorization: `Bearer ${token}` })).body.authenticated, false);
     assert.equal((await f.call("status", undefined, { authorization: "Bearer replacement-fixture" })).body.authenticated, true);
   } finally { await f.close(); }
+});
+
+for (const multiUser of [false, true]) test(`devices ended by a main token change are not listed as active (${multiUser})`, async () => {
+  const f = await fixture(multiUser);
+  try {
+    await f.issue();
+    await f.call("login", { token: "primary-fixture", rememberBrowser: true });
+    const active = async (token: string) => (await f.call("devices", undefined, { authorization: `Bearer ${token}` }))
+      .body.data.devices.filter((device: Data) => device.revoked === null).length;
+    await f.restart();
+    assert.equal(await active("primary-fixture"), 2, "a restart without a token change ends nothing");
+    await f.restart("replacement-fixture");
+    assert.equal(await active("replacement-fixture"), 0, "the list needs no request from the ended devices");
+  } finally { await f.close(); }
+});
+
+for (const multiUser of [false, true]) test(`sign-ins ended by a main token change stay ended after a rollback (${multiUser})`, async () => {
+  const f = await fixture(multiUser);
+  try {
+    const remember = async (token: string) =>
+      ({ cookie: cookieFrom((await f.call("login", { token, rememberBrowser: true })).response) });
+    const paired = { authorization: `Bearer ${(await f.issue()).token}` };
+    const remembered = await remember("primary-fixture");
+    const others: Record<string, string>[] = multiUser
+      ? [await remember("other-fixture"), { cookie: await loginCookie(f.base, "other-fixture") }] : [];
+    const statuses = (...auths: Record<string, string>[]) =>
+      Promise.all(auths.map(async auth => (await f.call("devices", undefined, auth)).status));
+
+    // None of the earlier sign-ins sends a request while the replacement token is configured.
+    await f.restart("replacement-fixture");
+    const replacement = await remember("replacement-fixture");
+    await f.restart("replacement-fixture");
+    assert.deepEqual(await statuses(replacement, ...others), [200, ...others.map(() => 200)]);
+
+    await f.restart();
+    const [pairedStatus, rememberedStatus, sessionStatus, replacementStatus] =
+      await statuses(paired, remembered, { cookie: f.cookie }, replacement);
+    assert.deepEqual({ pairedStatus, rememberedStatus, sessionStatus, replacementStatus },
+      { pairedStatus: 401, rememberedStatus: 401, sessionStatus: 401, replacementStatus: 401 });
+    assert.deepEqual(await statuses(...others), others.map(() => 200), "other principals keep their sign-ins");
+  } finally { await f.close(); }
+});
+
+test("an approved pairing from before a main token change cannot issue a device after a rollback", async () => {
+  const f = await fixture();
+  let store: DeviceCredentialStore | undefined;
+  try {
+    // Created with a bearer, so no browser sign-in backs the pairing.
+    const main = { authorization: "Bearer primary-fixture" } as any;
+    const pair = await f.create(main);
+    const claim = await f.claim(pair);
+    assert.equal((await f.approve(pair, claim, main)).status, 200);
+    await f.restart("replacement-fixture");
+    await f.restart();
+    // The claim is bound to the first port, so exchange it at the store instead of the new listener.
+    store = new DeviceCredentialStore(f.path, () => "primary-fixture", () => true);
+    assert.throws(() => store!.exchange(claim as any), { message: "Pairing unavailable." });
+  } finally { store?.close(); await f.close(); }
+});
+
+test("sign-ins of a principal missing from the configuration work again only when the same token returns", async () => {
+  const f = await fixture(true);
+  try {
+    const device = { authorization: `Bearer ${(await f.issue()).token}` };
+    await f.restart(null);
+    assert.equal((await f.call("devices", undefined, device)).status, 401);
+    await f.restart();
+    for (const auth of [device, { cookie: f.cookie }]) assert.equal((await f.call("devices", undefined, auth)).status, 200);
+    await f.restart(null);
+    await f.restart("replacement-fixture");
+    await f.restart();
+    for (const auth of [device, { cookie: f.cookie }])
+      assert.equal((await f.call("devices", undefined, auth)).status, 401, "a different token on return ends them for good");
+  } finally { await f.close(); }
+});
+
+test("the database alone cannot verify a main token, and losing the separate key ends sign-ins", async () => {
+  const f = await fixture();
+  try {
+    const keyPath = `${f.path}.key`;
+    const key = readFileSync(keyPath);
+    assert.equal(statSync(keyPath).mode & 0o777, 0o600);
+    const db = new DatabaseSync(f.path);
+    const stored = JSON.stringify(db.prepare("SELECT * FROM main_token_generations").all());
+    db.close();
+    for (const secret of ["primary-fixture", credentialHash("primary-fixture"), key.toString("hex"), key.toString("base64")])
+      assert.equal(stored.includes(secret), false);
+    rmSync(keyPath);
+    await f.restart();
+    assert.equal((await f.call("devices", undefined, { cookie: f.cookie })).status, 401);
+  } finally { await f.close(); }
+});
+
+test("a damaged or unreadable main token key stops startup and ends nothing", async () => {
+  const f = await fixture();
+  try {
+    const keyPath = `${f.path}.key`;
+    const key = readFileSync(keyPath);
+    writeFileSync(keyPath, key.subarray(1));
+    await assert.rejects(f.restart(), /main token key file .* is damaged/);
+    rmSync(keyPath);
+    mkdirSync(keyPath); // Unreadable as a file for every user, including root.
+    await assert.rejects(f.restart(), /main token key file .* cannot be read/);
+    rmdirSync(keyPath);
+    writeFileSync(keyPath, key);
+    await f.restart();
+    assert.equal((await f.call("devices", undefined, { cookie: f.cookie })).status, 200);
+  } finally { await f.close(); }
+});
+
+for (const changed of [false, true]) test(`the first start on state from an earlier version records the ${changed ? "changed" : "same"} main token`, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pairing-upgrade-"));
+  const path = join(dir, "state.sqlite");
+  const sessions = new SessionStore(path);
+  const devices = new DeviceCredentialStore(path, () => "primary-fixture", () => true);
+  const cookies = [sessions.create("legacy", "primary-fixture"), devices.issue("legacy", "Test device").credential];
+  sessions.close(); devices.close();
+  const read = async (token: string, unused = false) => {
+    const edge = createEdgeServer(loadConfig({ AGENT_CONSOLE_STATE_DB: path, AGENT_CONSOLE_TOKEN: token }));
+    try {
+      const { base } = await listenOnLoopback(edge);
+      const call = (headers: Record<string, string>) => fetch(`${base}/api/auth/devices`, { headers });
+      const list = await (await call({ authorization: `Bearer ${token}` })).json() as Data;
+      const statuses = [];
+      if (!unused) for (const cookie of cookies) statuses.push((await call({ cookie: `ac_session=${cookie}` })).status);
+      return { active: list.data.devices.filter((device: Data) => device.revoked === null).length, statuses };
+    } finally { edge.closeAllConnections(); await new Promise<void>(resolve => edge.close(() => resolve())); }
+  };
+  try {
+    if (changed) {
+      assert.deepEqual(await read("replacement-fixture", true), { active: 1, statuses: [] },
+        "the first start cannot know that the listed device is from an earlier token");
+      assert.deepEqual(await read("primary-fixture"), { active: 0, statuses: [401, 401] });
+    } else assert.deepEqual(await read("primary-fixture"), { active: 1, statuses: [200, 200] });
+  } finally { rmSync(dir, { recursive: true }); }
 });
 
 test("pairing is unavailable in no-auth mode and TTL configuration is bounded", async () => {

@@ -97,6 +97,7 @@ import { createEdgeExtensionRegistry, type EdgeExtension, type EdgeManagedSessio
 import { createExtensionConversation } from "./extensionConversation.ts";
 import { createExtensionOutbox, type ExtensionOutboxOptions } from "./extensionOutbox.ts";
 import { createCsrfExempt, forbidCrossOrigin, sameOrigin, sameOriginOrNativeApp } from "./csrf.ts";
+import { endEarlierSignIns } from "./mainTokenChange.ts";
 import { secureStateDatabase } from "./stateDatabase.ts";
 import { MachinePreferenceInitializedError, MachinePreferencesStore, applyMachinePreferences, validPreferenceReason } from "./machinePreferences.ts";
 import {
@@ -478,6 +479,10 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     machines: allMachineNames,
     permissions: allPermissions,
   };
+  if (config.accessDbPath && config.accessDbPath !== ":memory:") {
+    endEarlierSignIns(config.accessDbPath, config.multiUser ? [...configuredPrincipals.keys()] : [legacyPrincipal.id],
+      deviceCredentials.mainFor, options.authNow?.() ?? Date.now());
+  }
   const openPrincipal: PrincipalConfig = {
     id: "open-access",
     token: "",
