@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { AccessStore } from "../src/accessStore.ts";
-import { claimSessionOwner, importErrorMessage, importOwner, importProviderOwner, parseImportArgs } from "../scripts/import-owner.ts";
+import { claimSessionOwner, importErrorMessage, importOwner, importProviderOwner, parseImportArgs, repairUnownedSession } from "../scripts/import-owner.ts";
 import { closeServers, listenOnLoopback, makeEdgeConfig, spawnChildEnv } from "./support.ts";
 
 const tempRoot = mkdtempSync(join(tmpdir(), "agent-console-import-owner-"));
@@ -593,6 +593,121 @@ test("a scoped session claim grants one running unowned session and never takes 
     assert.equal(store.ownsSession("dana", "summit", "dana-session", "dana-inc"), true);
     await assert.rejects(claimSessionOwner(config, "dana", scope), /session is already owned by another principal/);
     assert.equal(historyRequests, 0);
+  } finally {
+    store.close();
+    closeServers(daemon);
+  }
+});
+
+test("a scoped claim refuses a conversation another principal's session grant names and the bulk import keeps binding it", async () => {
+  const daemon = createServer((req, res) => {
+    res.setHeader("content-type", "application/json");
+    if (req.url === "/sessions") {
+      res.end(JSON.stringify({ ok: true, data: { sessions: [
+        {
+          id: "guard", status: "running", session_incarnation: "inc-1",
+          provider_resume: { provider: "claude", session_id: "guarded-thread" },
+        },
+      ] } }));
+      return;
+    }
+    if (req.url === "/history/sessions?limit=100") {
+      res.end(JSON.stringify({ ok: true, data: { sessions: [] } }));
+      return;
+    }
+    res.writeHead(404);
+    res.end(JSON.stringify({ ok: false }));
+  });
+  const address = await listenOnLoopback(daemon);
+  const statePath = join(tempRoot, "claim-foreign-grant.sqlite");
+  const config = makeEdgeConfig({
+    openAccess: false, multiUser: true, accessDbPath: statePath,
+    machines: [{ name: "summit", url: address.base, token: "upstream" }],
+    principals: [
+      { id: "tess", token: "tess-client", machines: ["summit"], permissions: [] },
+      { id: "dana", token: "dana-client", machines: ["summit"], permissions: [] },
+    ],
+  });
+  const store = new AccessStore(statePath);
+  // Dana's earlier session grant still names the conversation tess wants to
+  // claim, and no provider ownership exists for it yet.
+  store.claimSession({
+    principalId: "dana", machine: "summit", sessionId: "dana-earlier", incarnation: "dana-inc",
+    provider: "claude", providerSessionId: "guarded-thread",
+  });
+  const db = new DatabaseSync(statePath);
+  const ownershipRows = () => (["session_ownership", "provider_ownership", "history_ownership"] as const)
+    .map((table) => db.prepare(`SELECT * FROM ${table} ORDER BY 1, 2, 3`).all().map((row) => ({ ...row })));
+  const scope = { machine: "summit", sessionId: "guard", expectedIncarnation: "inc-1" };
+  try {
+    const before = ownershipRows();
+    await assert.rejects(claimSessionOwner(config, "tess", { ...scope, checkOnly: true }),
+      (error: Error) => {
+        assert.equal(importErrorMessage(error, "claim"), "provider is already owned by another principal");
+        return true;
+      });
+    assert.deepEqual(ownershipRows(), before);
+    await assert.rejects(claimSessionOwner(config, "tess", scope),
+      /provider is already owned by another principal/);
+    assert.deepEqual(ownershipRows(), before);
+    await assert.rejects(repairUnownedSession(config, "tess", { ...scope, operator: "operator-1" }),
+      /provider is already owned by another principal/);
+    assert.deepEqual(ownershipRows(), before);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM ownership_repair_audit").get()?.n, 0);
+    // The scoped rule must not leak into the bulk import: the same state still
+    // binds for its owner.
+    assert.deepEqual(await importOwner(config, "tess"), {
+      principals: 1, machines: 1, liveSessions: 1, historySessions: 0,
+    });
+    assert.equal(store.ownsSession("tess", "summit", "guard", "inc-1"), true);
+    assert.equal(store.ownsProvider("tess", "summit", "claude", "guarded-thread"), true);
+    assert.equal(store.ownsSession("dana", "summit", "dana-earlier", "dana-inc"), true);
+  } finally {
+    db.close();
+    store.close();
+    closeServers(daemon);
+  }
+});
+
+test("a scoped claim succeeds when only the claimant's own grants name the conversation", async () => {
+  const daemon = createServer((req, res) => {
+    res.setHeader("content-type", "application/json");
+    if (req.url === "/sessions") {
+      res.end(JSON.stringify({ ok: true, data: { sessions: [
+        {
+          id: "guard", status: "running", session_incarnation: "inc-1",
+          provider_resume: { provider: "claude", session_id: "guarded-thread" },
+        },
+      ] } }));
+      return;
+    }
+    res.writeHead(404);
+    res.end(JSON.stringify({ ok: false }));
+  });
+  const address = await listenOnLoopback(daemon);
+  const statePath = join(tempRoot, "claim-own-grant.sqlite");
+  const config = makeEdgeConfig({
+    openAccess: false, multiUser: true, accessDbPath: statePath,
+    machines: [{ name: "summit", url: address.base, token: "upstream" }],
+    principals: [{ id: "tess", token: "tess-client", machines: ["summit"], permissions: [] }],
+  });
+  const store = new AccessStore(statePath);
+  store.claimSession({
+    principalId: "tess", machine: "summit", sessionId: "tess-earlier", incarnation: "inc-0",
+    provider: "claude", providerSessionId: "guarded-thread",
+  });
+  const scope = { machine: "summit", sessionId: "guard", expectedIncarnation: "inc-1" };
+  try {
+    assert.deepEqual(await claimSessionOwner(config, "tess", { ...scope, checkOnly: true }), {
+      principals: 1, machines: 1, liveSessions: 1, historySessions: 0, repairMode: "check",
+    });
+    assert.equal(store.sessionGrant("summit", "guard"), undefined);
+    assert.deepEqual(await claimSessionOwner(config, "tess", scope), {
+      principals: 1, machines: 1, liveSessions: 1, historySessions: 0, repairMode: "apply",
+    });
+    assert.equal(store.ownsSession("tess", "summit", "guard", "inc-1"), true);
+    assert.equal(store.ownsProvider("tess", "summit", "claude", "guarded-thread"), true);
+    assert.equal(store.ownsSession("tess", "summit", "tess-earlier", "inc-0"), true);
   } finally {
     store.close();
     closeServers(daemon);

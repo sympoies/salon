@@ -155,6 +155,10 @@ export interface OwnershipImportInput {
   readonly sessions: readonly SessionOwnershipInput[];
   readonly providers: readonly ProviderOwnershipInput[];
   readonly histories: readonly HistoryOwnershipInput[];
+  // The scoped live-session claim refuses a provider conversation another
+  // principal's session grant already names (#940); the bulk import and the
+  // read-time claims keep their current behavior.
+  readonly refuseForeignConversationGrant?: boolean;
 }
 
 export interface LayoutDocument {
@@ -1201,6 +1205,19 @@ export class AccessStore {
         }
       }
       for (const session of input.sessions) this.claimSession(session);
+      if (input.refuseForeignConversationGrant) {
+        // The scoped claim applies the changed-conversation repair rule: a
+        // session grant of another principal already names the conversation
+        // even when provider ownership does not record it yet.
+        for (const provider of input.providers) {
+          if (this.#db.prepare(`
+            SELECT 1 FROM session_ownership
+            WHERE machine = ? AND provider = ? AND provider_session_id = ? AND principal_id != ?
+          `).get(provider.machine, provider.provider, provider.providerSessionId, input.principalId)) {
+            throw new Error("provider is already owned by another principal");
+          }
+        }
+      }
       for (const provider of input.providers) {
         this.claimProvider(
           input.principalId,
