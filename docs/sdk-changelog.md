@@ -12,6 +12,9 @@ Changes in each Salon core SDK release, newest first.
   provider session ID, the 400 from `GET /api/history/sessions` now has the
   `error.code` `history-search-not-granted`. The status and message do not change
   (issue #1319). See [history access](package-boundary.md#history-access).
+- `GET /api/resources/events` closes when the reader loses access to a followed
+  conversation. Before, the stream stayed open and could send `unavailable` events
+  (issue #998).
 
 ## SDK 0.1.174
 

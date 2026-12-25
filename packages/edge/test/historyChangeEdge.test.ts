@@ -1,8 +1,12 @@
 import { strict as assert } from "node:assert";
+import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type ServerResponse } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
+import { AccessStore } from "../src/accessStore.ts";
 import { createEdgeServer } from "../src/server.ts";
-import { listenOnLoopback, makeEdgeConfig } from "./support.ts";
+import { listenOnLoopback, loginCookie, makeEdgeConfig } from "./support.ts";
 
 // Fake daemon: serves the messages GET and, when `stream` is a status/handler,
 // the frozen history change stream. Counts reads so tests can bound the rate.
@@ -39,9 +43,15 @@ const emit = (kind: string) => `event: history-change\nid: c\ndata: ${JSON.strin
 async function openEdge(daemonBase: string) {
   const edge = createEdgeServer(makeEdgeConfig({ machines: [{ name: "host", url: daemonBase, token: "daemon-token" }] }));
   const { base } = await listenOnLoopback(edge);
+  const follower = await openFollower(base);
+  return { next: follower.next, async close() { await follower.close(); edge.closeAllConnections(); await new Promise<void>((r) => edge.close(() => r())); } };
+}
+
+async function openFollower(base: string, cookie = "") {
   const params = new URLSearchParams({ resources: "", conversations: JSON.stringify([{ machine: "host", id: "history" }]), conversation_snapshots: "1" });
   const controller = new AbortController();
-  const response = await fetch(`${base}/api/resources/events?${params}`, { signal: controller.signal });
+  const response = await fetch(`${base}/api/resources/events?${params}`, { headers: { cookie }, signal: controller.signal });
+  assert.equal(response.status, 200);
   const reader = response.body!.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -58,7 +68,16 @@ async function openEdge(daemonBase: string) {
       buffer += decoder.decode(result.value);
     }
   };
-  return { next, async close() { controller.abort(); await reader.cancel().catch(() => {}); edge.closeAllConnections(); await new Promise<void>((r) => edge.close(() => r())); } };
+  // Everything not yet matched, until the edge ends the stream or the time is up.
+  const rest = async (timeoutMs: number): Promise<{ text: string; closed: boolean }> => {
+    const timeout = new Promise<null>((r) => setTimeout(() => r(null), timeoutMs));
+    for (;;) {
+      const result = await Promise.race([reader.read(), timeout]);
+      if (!result || result.done) return { text: buffer, closed: result !== null };
+      buffer += decoder.decode(result.value);
+    }
+  };
+  return { next, rest, async close() { controller.abort(); await reader.cancel().catch(() => {}); } };
 }
 
 test("a history change event, not a poll, pushes the new message", { timeout: 40_000 }, async () => {
@@ -103,3 +122,50 @@ test("429 capacity falls back to polling at no more than today's read rate", { t
     assert.ok(daemon.auth.length <= 2, `${daemon.auth.length} stream attempts back off`);
   } finally { await edge.close(); await daemon.close(); }
 });
+
+for (const activity of [true, false]) {
+  test(`a follower closes without another frame after its share is revoked, ${activity ? "with" : "without"} later changes`, { timeout: 60_000 }, async () => {
+    const daemon = await fakeDaemon(200);
+    const directory = mkdtempSync(join(tmpdir(), "history-revocation-"));
+    const accessDbPath = join(directory, "access.sqlite");
+    const access = new AccessStore(accessDbPath);
+    access.claimSession({ principalId: "owner", machine: "host", sessionId: "live", incarnation: "inc", provider: "codex", providerSessionId: "provider" });
+    access.claimHistory("owner", "host", "history", "codex", "provider");
+    access.beginServiceStart({ relayMachine: "host", serviceId: "service", operationId: "op", sessionId: "live", machine: "host", agent: "codex", fingerprint: "fixture" });
+    assert.equal(access.confirmServiceStart("host", "service", "op", "host", "live", "owner", "inc"), true);
+    const edge = createEdgeServer(makeEdgeConfig({ openAccess: false, multiUser: true, accessDbPath,
+      machines: [{ name: "host", url: daemon.base, token: "daemon-token" }],
+      principals: ["owner", "viewer"].map((id) => ({ id, token: `test-${id}`, machines: ["host"], permissions: [] })),
+      crossOwnerSessionAccess: [{ owner: "owner", viewer: "viewer", services: [{ relay_machine: "host", service_id: "service", machine: "host" }] }],
+    }));
+    const { base } = await listenOnLoopback(edge);
+    const followers: Array<Awaited<ReturnType<typeof openFollower>>> = [];
+    try {
+      const viewerCookie = await loginCookie(base, "test-viewer");
+      const viewer = await openFollower(base, viewerCookie);
+      followers.push(viewer);
+      const owner = await openFollower(base, await loginCookie(base, "test-owner"));
+      followers.push(owner);
+      for (const follower of followers) assert.ok(await follower.next(/event: changed\ndata: [^\n]*first[^\n]*\n\n/, 10_000), "initial page arrives");
+      daemon.setText("shared");
+      daemon.emitChanged();
+      for (const follower of followers) assert.ok(await follower.next(/event: changed\ndata: [^\n]*shared[^\n]*\n\n/, 10_000), "an update arrives while access holds");
+
+      assert.equal(access.revokeSession("owner", "host", "live", "inc"), true);
+      if (activity) { daemon.setText("private"); daemon.emitChanged(); }
+      // Well before the 30 s reconcile of an idle conversation.
+      assert.deepEqual(await viewer.rest(10_000), { text: "", closed: true });
+      const status = await fetch(`${base}/api/auth/status`, { headers: { cookie: viewerCookie } });
+      assert.equal((await status.json() as { authenticated: boolean }).authenticated, true, "the credential is still valid");
+
+      daemon.setText("owner only");
+      daemon.emitChanged();
+      assert.ok(await owner.next(/event: changed\ndata: [^\n]*owner only[^\n]*\n\n/, 10_000), "a follower with unchanged access keeps its updates");
+    } finally {
+      for (const follower of followers) await follower.close();
+      edge.closeAllConnections();
+      await new Promise<void>((r) => edge.close(() => r()));
+      await daemon.close(); access.close(); rmSync(directory, { recursive: true, force: true });
+    }
+  });
+}
