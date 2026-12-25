@@ -952,74 +952,76 @@ test("revoking a session grant refuses live reads, sends and new attaches while 
   };
 
   // Before revocation: live reads, sends, attach-ticket and terminal attach succeed.
-    const beforeList = await call("/api/sessions");
-    assert.equal(beforeList.status, 200);
-    assert.deepEqual((await beforeList.json() as { data: { sessions: Array<{ id: string }> } }).data.sessions.map((s) => s.id), ["target"]);
-    assert.equal((await call("/api/sessions/summit/target/glance")).status, 200);
-    assert.equal((await call("/api/sessions/summit/target/buffer")).status, 200);
-    assert.equal((await call("/api/sessions/summit/target/send", {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "hello" }),
-    })).status, 200);
-    const ticketRes = await call("/api/sessions/summit/target/attach-ticket", { method: "POST" });
-    assert.equal(ticketRes.status, 200);
-    const ticket = (await ticketRes.json() as { data: { ticket: string } }).data.ticket;
+  const beforeList = await call("/api/sessions");
+  assert.equal(beforeList.status, 200);
+  assert.deepEqual((await beforeList.json() as { data: { sessions: Array<{ id: string }> } }).data.sessions.map((s) => s.id), ["target"]);
+  assert.equal((await call("/api/sessions/summit/target/glance")).status, 200);
+  assert.equal((await call("/api/sessions/summit/target/buffer")).status, 200);
+  assert.equal((await call("/api/sessions/summit/target/send", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "hello" }),
+  })).status, 200);
+  const ticketRes = await call("/api/sessions/summit/target/attach-ticket", { method: "POST" });
+  assert.equal(ticketRes.status, 200);
+  const ticket = (await ticketRes.json() as { data: { ticket: string } }).data.ticket;
 
-    const openAttach = await upgrade(`/api/sessions/summit/target/attach?ticket=${encodeURIComponent(ticket)}`);
-    assert.equal(openAttach.status, 101);
-    openAttach.socket.write("before-revoke");
-    await waitFor(() => openAttach.read().includes("echo:before-revoke"), "open attach relays before revocation");
+  const openAttach = await upgrade(`/api/sessions/summit/target/attach?ticket=${encodeURIComponent(ticket)}`);
+  assert.equal(openAttach.status, 101);
+  openAttach.socket.write("before-revoke");
+  await waitFor(() => openAttach.read().includes("echo:before-revoke"), "open attach relays before revocation");
 
-    // Revoke the exact live session grant.
-    await revokeSessionOwner(config, "tess", { machine: "summit", sessionId: "target", expectedIncarnation: "inc-1" });
-    daemonCalls.length = 0;
+  // Revoke the exact live session grant.
+  await revokeSessionOwner(config, "tess", { machine: "summit", sessionId: "target", expectedIncarnation: "inc-1" });
+  assert.equal(store.ownsProvider("tess", "summit", "codex", "provider-1"), true);
+  assert.equal(store.ownsHistory("tess", "summit", "history-1"), true);
+  daemonCalls.length = 0;
 
-    // After revocation: live reads, sends, attach tickets and new terminal attaches are refused.
-    const afterList = await call("/api/sessions");
-    assert.equal(afterList.status, 200);
-    assert.deepEqual((await afterList.json() as { data: { sessions: Array<{ id: string }> } }).data.sessions, []);
-    assert.equal((await call("/api/sessions/summit/target/glance")).status, 404);
-    assert.equal((await call("/api/sessions/summit/target/buffer")).status, 404);
-    assert.equal((await call("/api/sessions/summit/target/send", {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "blocked" }),
-    })).status, 404);
-    assert.equal((await call("/api/sessions/summit/target/attach-ticket", { method: "POST" })).status, 404);
-    const refusedAttach = await upgrade("/api/sessions/summit/target/attach", "Authorization: Bearer tess-token\r\n");
-    assert.equal(refusedAttach.status, 404);
-    refusedAttach.socket.destroy();
-    assert.deepEqual(
-      daemonCalls.filter((entry) => entry !== "GET /sessions"),
-      [],
-      "refused live reads, sends and new attaches never reach the daemon",
-    );
+  // After revocation: live reads, sends, attach tickets and new terminal attaches are refused.
+  const afterList = await call("/api/sessions");
+  assert.equal(afterList.status, 200);
+  assert.deepEqual((await afterList.json() as { data: { sessions: Array<{ id: string }> } }).data.sessions, []);
+  assert.equal((await call("/api/sessions/summit/target/glance")).status, 404);
+  assert.equal((await call("/api/sessions/summit/target/buffer")).status, 404);
+  assert.equal((await call("/api/sessions/summit/target/send", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "blocked" }),
+  })).status, 404);
+  assert.equal((await call("/api/sessions/summit/target/attach-ticket", { method: "POST" })).status, 404);
+  const refusedAttach = await upgrade("/api/sessions/summit/target/attach", "Authorization: Bearer tess-token\r\n");
+  assert.equal(refusedAttach.status, 404);
+  refusedAttach.socket.destroy();
+  assert.deepEqual(
+    daemonCalls.filter((entry) => entry !== "GET /sessions"),
+    [],
+    "refused live reads, sends and new attaches never reach the daemon",
+  );
 
-    // The already-open terminal attachment remains usable until disconnected.
-    openAttach.socket.write("after-revoke");
-    await waitFor(() => openAttach.read().includes("echo:after-revoke"), "open attach keeps relaying after revocation");
-    assert.equal(upstreamClosed, false);
-    openAttach.socket.destroy();
-    await waitFor(() => upstreamClosed, "upstream socket closes after client disconnects");
-    assert.equal(upstreamClosed, true);
+  // The already-open terminal attachment remains usable until disconnected.
+  openAttach.socket.write("after-revoke");
+  await waitFor(() => openAttach.read().includes("echo:after-revoke"), "open attach keeps relaying after revocation");
+  assert.equal(upstreamClosed, false);
+  openAttach.socket.destroy();
+  await waitFor(() => upstreamClosed, "upstream socket closes after client disconnects");
+  assert.equal(upstreamClosed, true);
 
-    // Retained history and provider grants still allow transcript read, history resume and creating a new session on the same provider conversation.
-    const historyList = await call("/api/history/sessions?machine=summit");
-    assert.equal(historyList.status, 200);
-    assert.deepEqual((await historyList.json() as { data: { sessions: Array<{ id: string }> } }).data.sessions.map((s) => s.id), ["history-1"]);
+  // Retained history and provider grants still allow transcript read, history resume and creating a new session on the same provider conversation.
+  const historyList = await call("/api/history/sessions?machine=summit");
+  assert.equal(historyList.status, 200);
+  assert.deepEqual((await historyList.json() as { data: { sessions: Array<{ id: string }> } }).data.sessions.map((s) => s.id), ["history-1"]);
 
-    const transcript = await call("/api/history/sessions/summit/history-1/messages");
-    assert.equal(transcript.status, 200);
-    assert.deepEqual((await transcript.json() as { data: { messages: Array<{ text: string }> } }).data.messages.map((m) => m.text), ["retained transcript"]);
+  const transcript = await call("/api/history/sessions/summit/history-1/messages");
+  assert.equal(transcript.status, 200);
+  assert.deepEqual((await transcript.json() as { data: { messages: Array<{ text: string }> } }).data.messages.map((m) => m.text), ["retained transcript"]);
 
-    const resumed = await call("/api/history/sessions/summit/history-1/resume", { method: "POST" });
-    assert.equal(resumed.status, 200);
-    assert.equal((await resumed.json() as { data: { session: { id: string } } }).data.session.id, "resumed-from-history");
+  const resumed = await call("/api/history/sessions/summit/history-1/resume", { method: "POST" });
+  assert.equal(resumed.status, 200);
+  assert.equal((await resumed.json() as { data: { session: { id: string } } }).data.session.id, "resumed-from-history");
 
-    const recreated = await call("/api/sessions/summit", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ agent: "codex", cwd: "/workspace", provider_resume_id: "provider-1" }),
-    });
-    assert.equal(recreated.status, 201);
-    assert.equal(store.ownsProvider("tess", "summit", "codex", "provider-1"), true);
+  const recreated = await call("/api/sessions/summit", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ agent: "codex", cwd: "/workspace", provider_resume_id: "provider-1" }),
+  });
+  assert.equal(recreated.status, 201);
+  assert.equal(store.ownsProvider("tess", "summit", "codex", "provider-1"), true);
 });
 
 test("spawned ownership CLI ignores ambient agent-console configuration env", () => {
