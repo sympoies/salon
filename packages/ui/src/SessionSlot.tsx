@@ -566,6 +566,9 @@ export function SessionSlot({
   const copiedCommand = s ? copiedCommandKey === sessionKey(s) : false;
   const copiedStartupDiagnostics = s ? copiedStartupDiagnosticsKey === sessionKey(s) : false;
   const startupFailure = s?.startup?.state === "failed" ? s.startup : null;
+  // The Retry button and the advice above it read one condition, so the panel
+  // never tells the user to retry when there is no Retry button to press.
+  const retryOffered = startupFailure !== null && startupFailure.retry_safe && resumeAvailable;
   const runtimeFallbackNotice = s?.agent === "codex" && s.startup?.runtime_fallback ? (
     <p className="hint startup-runtime-fallback" role="status" style={{ margin: 0, padding: "0.5rem", flexShrink: 0 }}>
       {codexRuntimeFallbackMessage(s.startup.runtime_fallback)}
@@ -858,7 +861,7 @@ export function SessionSlot({
         <time dateTime={startupFailure.occurred_at}>{startupFailure.occurred_at}</time>
       </p>
       <p className="startup-failure-action-copy">
-        {startupFailureAction(startupFailure.failure_code)}
+        {startupFailureAction(startupFailure.failure_code, retryOffered)}
       </p>
       {startupCleanupCaveat(startupFailure.cleanup) ? (
         <p className="startup-failure-cleanup" data-cleanup-state={startupFailure.cleanup?.state}>
@@ -867,7 +870,7 @@ export function SessionSlot({
       ) : null}
       <SessionActions session={s} context={{ capabilities: extensionCapabilities, disabled: repairingSessions,
         resumeAvailable, resume: () => onResume(s), reportError: message => reportExtensionError?.(message) }}>
-      {startupFailure.retry_safe && resumeAvailable ? (
+      {retryOffered ? (
         <AsyncButton
           className="btn primary startup-failure-action"
           type="button"
