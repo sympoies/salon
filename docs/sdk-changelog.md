@@ -44,6 +44,9 @@ Changes in each Salon core SDK release, newest first.
   fails, or when the pane unmounts or changes session. It never rejects. The prop type
   is now `MutableRefObject<(() => Promise<void>) | null>`, so update the type of the
   ref you pass.
+- The edge adds an index to the access database at startup, so the board's visibility
+  check no longer slows down as confirmed service starts grow. An older edge can still
+  open the database (issue #1421).
 
 ## SDK 0.1.174
 

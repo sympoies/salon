@@ -69,6 +69,42 @@ test("legacy ownership rows migrate without silently acquiring a provider bindin
   reopened.close();
 });
 
+test("an existing store finds a confirmed service root by session, not by reading every confirmed start", t => {
+  const path = join(tempRoot, "confirmed-starts.sqlite");
+  const existing = new DatabaseSync(path);
+  existing.exec(`
+    CREATE TABLE service_start_confirmation (
+      relay_machine TEXT NOT NULL, service_id TEXT NOT NULL, operation_id TEXT NOT NULL,
+      machine TEXT NOT NULL, session_id TEXT NOT NULL, principal_id TEXT NOT NULL, incarnation TEXT NOT NULL,
+      PRIMARY KEY (relay_machine, service_id, operation_id)
+    ) STRICT;
+    INSERT INTO service_start_confirmation VALUES
+      ('summit', 'integration', 'op-1', 'cedar', 'root', 'tess', 'inc'),
+      ('summit', 'integration', 'op-2', 'cedar', 'replaced', 'tess', 'old-inc');
+  `);
+  existing.close();
+
+  const store = new AccessStore(path);
+  t.after(() => store.close());
+  for (const sessionId of ["root", "replaced", "unconfirmed"]) {
+    store.claimSession({ principalId: "tess", machine: "cedar", sessionId, incarnation: "inc" });
+  }
+  const prepare = DatabaseSync.prototype.prepare;
+  const plans: string[][] = [];
+  const hook = t.mock.method(DatabaseSync.prototype, "prepare", function (this: DatabaseSync, sql: string) {
+    const plan = prepare.call(this, `EXPLAIN QUERY PLAN ${sql}`).all("summit", "integration", "cedar", "root", "tess");
+    plans.push(plan.map(row => String(row.detail)));
+    return prepare.call(this, sql);
+  });
+  assert.equal(store.isConfirmedServiceRoot("summit", "integration", "cedar", "root", "tess"), true);
+  hook.mock.restore();
+  assert.equal(store.isConfirmedServiceRoot("summit", "integration", "cedar", "replaced", "tess"), false);
+  assert.equal(store.isConfirmedServiceRoot("summit", "integration", "cedar", "unconfirmed", "tess"), false);
+
+  assert.equal(plans.length, 1);
+  assert.match(plans[0]!.join("\n"), /SEARCH c USING INDEX \S+ \(machine=\? AND session_id=\?\)/);
+});
+
 test("AccessStore maps provider and history identities to one principal", () => {
   const store = new AccessStore(join(tempRoot, "history.sqlite"));
   store.claimProvider("tess", "summit", "codex", "provider-1");
