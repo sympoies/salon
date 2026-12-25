@@ -1199,11 +1199,17 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
         // owned by the principal this service acts for, on the machine queried.
         const refVisible = (machine: string, sessionId: string): boolean =>
           machine === selectors.machine && store.sessionGrant(machine, sessionId)?.principalId === principal.id;
+        // A re-parent lineage ref follows the same rule, mirroring the parent
+        // filter of the service board route.
+        const visibleParent = (parent: BoardSessionRef | null): BoardSessionRef | null =>
+          parent && refVisible(parent.machine, parent.session_id) ? parent : null;
         let view: BoardView;
         try { view = boardViewForRequest(board, config, store, principal, url.searchParams, SERVICE_BOARD_KEYS, false, disabledMachines(principal), null, sessionId => started.has(sessionId), refVisible); }
         catch (error) { if (error instanceof BoardQueryError) return fail(error.status, error.code, error.message); throw error; }
         sendJson(res, 200, { ...view, machines: view.machines.filter(entry => entry.machine === selectors.machine),
-          records: view.records.filter(record => record.lineage !== null && record.lineage.opener === null) });
+          records: view.records.filter(record => record.lineage !== null && record.lineage.opener === null)
+            .map(record => ({ ...record, lineage: record.lineage && { ...record.lineage, parent: visibleParent(record.lineage.parent) } })),
+        });
         return;
       }
       const caller = identity({ machine: relay.machine, session_id: url.searchParams.get("source_session_id"), session_incarnation: url.searchParams.get("source_incarnation") });

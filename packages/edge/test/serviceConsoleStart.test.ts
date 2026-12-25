@@ -689,6 +689,55 @@ test("the scan publishes a start-mark ref only when its session is inside the gr
   } finally { await f.cleanup(); }
 });
 
+test("the scan nulls a re-parented start's parent unless its session is inside the grant", async () => {
+  const f = await fixture();
+  try {
+    const parentedInside = (await create(f.base, { ...SERVICE, session: SESSION })).body.data.session.id as string;
+    const parentedForeign = (await create(f.base, { ...SERVICE, session: SESSION }, SECOND_OPERATION)).body.data.session.id as string;
+    const parentedElsewhere = (await create(f.base, { ...SERVICE, session: SESSION }, "019a3560-0000-7000-8000-000000000003")).body.data.session.id as string;
+    const parentedUngranted = (await create(f.base, { ...SERVICE, session: SESSION }, "019a3560-0000-7000-8000-000000000004")).body.data.session.id as string;
+    // The parent refs: parent-inside is owned by the grant's principal on the
+    // queried machine; parent-foreign is owned by a principal the grant does
+    // not cover (owner exclusion); parent-elsewhere is on a machine outside
+    // the query (machine exclusion); ungranted-mark carries no grant at all
+    // and fails closed. Each is a session this service started and re-parented
+    // since, so the records are published even though their parents are not.
+    const access = new AccessStore(f.db);
+    access.claimSession({ principalId: "tess", machine: "cedar", sessionId: "parent-inside", incarnation: "parent-inside-inc" });
+    access.claimSession({ principalId: "dana", machine: "cedar", sessionId: "parent-foreign", incarnation: "parent-foreign-inc" });
+    access.claimSession({ principalId: "tess", machine: "summit", sessionId: "parent-elsewhere", incarnation: "parent-elsewhere-inc" });
+    access.close();
+    const parentRef = (machine: string, sessionId: string) => ({ machine, session_id: sessionId, session_created_at: "2030-01-09T00:00:00Z" });
+    const reparentedLineage = (parent: { machine: string; session_id: string; session_created_at: string }) => ({
+      schema_version: "agent-session.session-lineage.v2", parent, opener: null, parent_revision: 1,
+      starter: { kind: "console", via: "console" }, ended_ancestors: [],
+    });
+    const board = new BoardStore(f.boardDb);
+    board.applySnapshot("cedar", [
+      boardRow("cedar", parentedInside, reparentedLineage(parentRef("cedar", "parent-inside"))),
+      boardRow("cedar", parentedForeign, reparentedLineage(parentRef("cedar", "parent-foreign"))),
+      boardRow("cedar", parentedElsewhere, reparentedLineage(parentRef("summit", "parent-elsewhere"))),
+      boardRow("cedar", parentedUngranted, reparentedLineage(parentRef("cedar", "ungranted-mark"))),
+    ], true, NOW - 1000);
+    board.close();
+
+    const result = await scan(f.base, SERVICE);
+    assert.equal(result.status, 200);
+    const parentOf = (sessionId: string) => {
+      const record = result.body.records.find((item: any) => item.session_id === sessionId);
+      assert.ok(record, "the re-parented service-started root is published");
+      return record.lineage.parent;
+    };
+    // The parent inside the grant is published unchanged.
+    assert.deepEqual(parentOf(parentedInside), parentRef("cedar", "parent-inside"));
+    // The parents outside the grant are redacted: owner exclusion, machine
+    // exclusion, and no grant at all.
+    assert.equal(parentOf(parentedForeign), null);
+    assert.equal(parentOf(parentedElsewhere), null);
+    assert.equal(parentOf(parentedUngranted), null);
+  } finally { await f.cleanup(); }
+});
+
 test("a session the service started that lost its root lineage is not a candidate", async () => {
   const f = await fixture();
   try {
