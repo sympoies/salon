@@ -8,6 +8,10 @@ Changes in each Salon core SDK release, newest first.
 
 ## Unreleased
 
+- The coordination relay accepts `agent-session.remote-transfer.v1`, which moves unread mail from
+  a stopped session to a live session of the same owner (issue #1462). Ordinary messages from a
+  stopped session are still refused. The destination daemon must also accept the schema. See
+  [transfer mail from a stopped session](coordination-resume.md#transfer-mail-from-a-stopped-session).
 - `import-owner --cleanup-deleted` only reports by default (issue #1460). To remove grants, save a
   plan with `--plan-file` and apply it with `--apply`. `--check` is no longer accepted in this mode.
   The machine's session board must be enabled. `cleanupDeletedOwnership` takes `planFile` and

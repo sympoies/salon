@@ -257,6 +257,61 @@ When the wake result is not known, the response is HTTP 200 with state `unavaila
 
 [wake-status]: https://github.com/sympoies/nils-cli/blob/73adabcd238149d5aedd79491c96aee26eb8a448/crates/agent-session/docs/specs/coordination-federation-v1.md#wake-status
 
+## Transfer mail from a stopped session
+
+A stopped session can still hold unread mail that its successor needs. It has no ready broker,
+so the relay refuses its ordinary messages with `remote-messaging-unsupported`. Its daemon sends
+a separate envelope to the same route, `POST /api/coordination/relay/v1`, with schema
+`agent-session.remote-transfer.v1`.
+
+Envelope:
+
+- It has the same fields and limits as `agent-session.remote-message.v2`.
+- `forwarding` is required. Its last hop must match the envelope's `from` and `to`.
+- `from` must be a session, not a service. `expect_label` is not accepted.
+
+Source checks, which replace the ready-broker check for this schema only:
+
+- `from.machine` must be the authenticated relay machine.
+- The ownership grant must name exactly `from.session_incarnation`. A transfer never advances
+  the source grant.
+- A fresh snapshot from the source machine must list the session with the same incarnation,
+  `status` exactly `stopped`, and `coordination_available` not `true`.
+- The source daemon must support remote messaging, and the session's coordination mode must be
+  `advisory` or `enforce`.
+
+Recipient checks:
+
+- The recipient must pass every check of an ordinary message, including a ready broker.
+- It must have the same owner as the source. Cross-owner messaging rules do not apply.
+
+The relay checks the source grant and owner again immediately before it submits. It forwards the
+envelope unchanged and returns the usual delivery receipt.
+
+These refusals send nothing to the destination:
+
+| Case | Status and code |
+| --- | --- |
+| Invalid envelope, or `forwarding` missing | 400 `remote-message-invalid` |
+| `from.machine` is not the relay's machine | 403 `origin-forbidden` |
+| No ownership grant for the source | 403 `ownership-unknown` |
+| Recipient has another owner | 403 `principal-forbidden` |
+| Source missing from the snapshot | 404 `message-not-found` |
+| Grant or snapshot has another incarnation | 409 `session-incarnation-conflict` |
+| Source is not proven stopped | 409 `transfer-source-not-stopped` |
+| Source daemon or coordination mode unsupported | 422 `remote-messaging-unsupported` |
+| Source snapshot unavailable | 503 `remote-messaging-unavailable` |
+
+Other refusals and the `delivery-unknown` result are the same as for an ordinary message.
+
+Limits:
+
+- The relay cannot stop the source from being resumed after the check. The source daemon must
+  hold its own guard during the transfer and keep the original until it has a delivery receipt.
+- If the source was resumed and stopped again before its grant advanced, the transfer is refused.
+  Use the [manual repair](#manual-repair).
+- The destination daemon must also accept this schema.
+
 ## Attested Console roots
 
 Configuration:

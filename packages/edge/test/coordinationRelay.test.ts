@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { AccessStore } from "../src/accessStore.ts";
 import { claimSessionOwner, importOwner } from "../scripts/import-owner.ts";
@@ -19,13 +20,14 @@ async function fixture(allowedMachines?: string[], machineNames = { source: "sum
   const destinationName = machineNames.destination;
   const dir = mkdtempSync(join(tmpdir(), "relay-test-"));
   const db = join(dir, "access.sqlite");
-  const state = { writes: 0, loseResponse: false, badReceipt: false, destinationMode: "advisory", destinationAvailable: true as boolean | undefined, destinationSupported: true, destinationStatus: "running" as unknown, destinationStartup: undefined as unknown, destinationContinuity: undefined as unknown, sourceExtra: [] as unknown[], destinationError: "", destinationErrorStatus: 409, destinationErrorDetails: undefined as unknown, destinationIncarnation: "dest-inc", sourceIncarnation: "src-inc", sourceResume: { provider: "codex", session_id: "source-provider" }, destinationResume: { provider: "codex", session_id: "destination-provider" }, seen: {} as Record<string, unknown>,
+  const state = { writes: 0, loseResponse: false, badReceipt: false, destinationMode: "advisory", destinationAvailable: true as boolean | undefined, destinationSupported: true, destinationStatus: "running" as unknown, destinationStartup: undefined as unknown, destinationContinuity: undefined as unknown, sourceExtra: [] as unknown[], sourceFields: {} as Record<string, unknown>, sourceSupported: true, sourceDown: false, beforeDestinationSnapshot: () => {}, destinationError: "", destinationErrorStatus: 409, destinationErrorDetails: undefined as unknown, destinationIncarnation: "dest-inc", sourceIncarnation: "src-inc", sourceResume: { provider: "codex", session_id: "source-provider" }, destinationResume: { provider: "codex", session_id: "destination-provider" }, seen: {} as Record<string, unknown>,
     destinationDown: false, wakeQueries: [] as Record<string, unknown>[], wakeReply: null as ((query: Record<string, unknown>) => { status: number; body: unknown } | "drop") | null };
   const source = createServer((req, res) => {
     assert.equal(req.headers.authorization, "Bearer source-operator");
+    if (state.sourceDown) { req.socket.destroy(); return; }
     res.setHeader("content-type", "application/json");
-    res.end(JSON.stringify({ ok: true, data: { coordination: { remote_messaging_supported: true }, sessions: [
-      { id: "source", provider_resume: state.sourceResume, session_incarnation: state.sourceIncarnation, status: "running", coordination_mode: "advisory", coordination_available: true },
+    res.end(JSON.stringify({ ok: true, data: { coordination: { remote_messaging_supported: state.sourceSupported }, sessions: [
+      { id: "source", provider_resume: state.sourceResume, session_incarnation: state.sourceIncarnation, status: "running", coordination_mode: "advisory", coordination_available: true, ...state.sourceFields },
       { id: "unowned", session_incarnation: "unknown-inc", coordination_mode: "advisory", coordination_available: true },
       ...state.sourceExtra,
     ] } }));
@@ -35,9 +37,10 @@ async function fixture(allowedMachines?: string[], machineNames = { source: "sum
     res.setHeader("content-type", "application/json");
     if (state.destinationDown) { req.socket.destroy(); return; }
     if (req.url === "/sessions") {
+      state.beforeDestinationSnapshot();
       res.end(JSON.stringify({ ok: true, data: { coordination: { remote_messaging_supported: state.destinationSupported }, sessions: [
         { id: "destination", provider_resume: state.destinationResume, provider_continuity: state.destinationContinuity, session_incarnation: state.destinationIncarnation, status: state.destinationStatus, startup: state.destinationStartup, coordination_mode: state.destinationMode, coordination_available: state.destinationAvailable },
-        { id: "other-user", session_incarnation: "other-inc", coordination_mode: "advisory", coordination_available: true },
+        { id: "other-user", repo_name: "steward", session_incarnation: "other-inc", coordination_mode: "advisory", coordination_available: true },
       ] } }));
       return;
     }
@@ -1381,4 +1384,170 @@ test("wake status reports an older or unreachable daemon as an explicit state", 
     f.state.destinationDown = true;
     assert.deepEqual(await wake(), UNAVAILABLE);
   } finally { await f.cleanup(); }
+});
+
+const TRANSFER_SCHEMA = "agent-session.remote-transfer.v1";
+const STOPPED = { status: "stopped", coordination_available: false };
+type RelayFixture = Awaited<ReturnType<typeof fixture>>;
+function transferEnvelope(f: RelayFixture, ends: Partial<Pick<RelayFixture["envelope"], "from" | "to">> = {}) {
+  return { ...forwardedEnvelope({ ...f.envelope, ...ends }), schema_version: TRANSFER_SCHEMA };
+}
+function errorCode(result: { body: Record<string, unknown> }): unknown {
+  return (result.body.error as Record<string, unknown> | undefined)?.code;
+}
+
+test("a transfer from an exactly matching stopped source reaches a live same-owner recipient unchanged", async () => {
+  const f = await fixture();
+  try {
+    const before = readGrant(f.db, "summit", "source");
+    const packet = transferEnvelope(f);
+    const { category: _category, ...uncategorized } = packet;
+    for (const [fields, sent] of [
+      [STOPPED, packet],
+      [{ ...STOPPED, coordination_mode: "enforce" }, { ...packet, reply_by_epoch: packet.created_at_epoch + 60 }],
+      [{ status: "stopped", coordination_available: undefined }, uncategorized],
+    ] as const) {
+      f.state.sourceFields = fields;
+      const result = await send(f.base, sent);
+      assert.equal(result.status, 200, JSON.stringify(result.body));
+      assert.equal(result.body.schema_version, "agent-session.remote-delivery.v1");
+      assert.equal(result.body.state, "delivered");
+      assert.deepEqual(result.body.recipient, packet.to);
+      assert.deepEqual(f.state.seen, sent);
+    }
+    assert.equal(f.state.writes, 3);
+    assert.deepEqual(readGrant(f.db, "summit", "source"), before);
+  } finally { await f.cleanup(); }
+});
+
+test("ordinary messages and wake status from a stopped source are still refused", async () => {
+  const f = await fixture();
+  try {
+    f.state.sourceFields = STOPPED;
+    for (const packet of [
+      f.envelope,
+      forwardedEnvelope(f.envelope),
+      { ...f.envelope, schema_version: "agent-session.remote-message.v3", expect_label: { key: "role", value: "reviewer" } },
+    ]) {
+      const result = await send(f.base, packet);
+      assert.equal(result.status, 422, packet.schema_version);
+      assert.equal(errorCode(result), "remote-messaging-unsupported");
+    }
+    f.state.wakeReply = seen => ({ status: 200, body: { ...seen, wake: { state: "prompt_submitted", reason: "prompt-accepted", detail: null } } });
+    const wake = await wakeStatus(f.base, { message_id: f.envelope.message_id, from: f.envelope.from, to: f.envelope.to });
+    assert.equal(wake.status, 422);
+    assert.equal(errorCode(wake), "remote-messaging-unsupported");
+    assert.deepEqual(f.state.wakeQueries, []);
+    assert.equal(f.state.writes, 0);
+  } finally { await f.cleanup(); }
+});
+
+test("a transfer accepts only a session source with forwarding evidence and no label", async () => {
+  const f = await fixture();
+  try {
+    f.state.sourceFields = STOPPED;
+    const packet = transferEnvelope(f);
+    const { forwarding: _forwarding, ...missing } = packet;
+    for (const invalid of [
+      missing,
+      { ...packet, forwarding: null },
+      { ...packet, forwarding: { ...packet.forwarding, hops: [{ ...packet.forwarding.hops[0], forwarder: packet.to }] } },
+      { ...packet, from: SERVICE_ORIGIN },
+      { ...packet, expect_label: { key: "role", value: "reviewer" } },
+      { ...packet, category: "unknown" },
+    ]) {
+      const result = await send(f.base, invalid);
+      assert.equal(result.status, 400);
+      assert.equal(errorCode(result), "remote-message-invalid");
+    }
+    assert.equal(f.state.writes, 0);
+  } finally { await f.cleanup(); }
+});
+
+for (const [name, status, code, arrange] of [
+  ["source on another machine", 403, "origin-forbidden", f => ({ token: "dest-relay", packet: transferEnvelope(f) })],
+  ["source without an owner", 403, "ownership-unknown", f => ({
+    packet: transferEnvelope(f, { from: { ...f.envelope.from, session_id: "unowned", session_incarnation: "unknown-inc" } }) })],
+  ["recipient with another owner", 403, "principal-forbidden", f => ({
+    packet: transferEnvelope(f, { to: { ...f.envelope.to, session_id: "other-user", session_incarnation: "other-inc" } }) })],
+  ["source missing from the snapshot", 404, "message-not-found", f => { f.state.sourceFields.id = "renamed"; }],
+  ["snapshot with another incarnation", 409, "session-incarnation-conflict", f => { f.state.sourceIncarnation = "replacement"; }],
+  ["running source", 409, "transfer-source-not-stopped", f => { f.state.sourceFields.status = "running"; }],
+  ["running source with a ready broker", 409, "transfer-source-not-stopped", f => { f.state.sourceFields = {}; }],
+  ["stopped source with a ready broker", 409, "transfer-source-not-stopped", f => { f.state.sourceFields.coordination_available = true; }],
+  ["unknown source status", 409, "transfer-source-not-stopped", f => { f.state.sourceFields.status = "unknown"; }],
+  ["missing source status", 409, "transfer-source-not-stopped", f => { f.state.sourceFields.status = undefined; }],
+  ["unsupported source daemon", 422, "remote-messaging-unsupported", f => { f.state.sourceSupported = false; }],
+  ["source coordination off", 422, "remote-messaging-unsupported", f => { f.state.sourceFields.coordination_mode = "off"; }],
+  ["unavailable source snapshot", 503, "remote-messaging-unavailable", f => { f.state.sourceDown = true; }],
+  ["recipient without a ready broker", 422, "remote-messaging-unsupported", f => { f.state.destinationAvailable = false; }],
+] as [string, number, string, (f: RelayFixture) => { token?: string; packet: unknown } | void][]) {
+  test(`a transfer is refused before delivery: ${name}`, async () => {
+    const f = await fixture();
+    try {
+      f.state.sourceFields = { ...STOPPED };
+      const { token, packet } = { token: undefined, ...(arrange(f) ?? { packet: transferEnvelope(f) }) };
+      const result = await send(f.base, packet, token);
+      assert.equal(errorCode(result), code);
+      assert.equal(result.status, status);
+      assert.equal(f.state.writes, 0);
+      assert.deepEqual(f.state.seen, {});
+    } finally { await f.cleanup(); }
+  });
+}
+
+test("a transfer never advances an ownership grant for an older incarnation", async () => {
+  const f = await fixture();
+  try {
+    const before = readGrant(f.db, "summit", "source");
+    // The same provider conversation is what lets an ordinary send advance it.
+    f.state.sourceIncarnation = "native-next";
+    const packet = transferEnvelope(f, { from: { ...f.envelope.from, session_incarnation: "native-next" } });
+    for (const fields of [STOPPED, { status: "running" }]) {
+      f.state.sourceFields = fields;
+      const result = await send(f.base, packet);
+      assert.equal(errorCode(result), "session-incarnation-conflict");
+      assert.equal(result.status, 409);
+      assert.deepEqual(readGrant(f.db, "summit", "source"), before);
+    }
+    assert.equal(f.state.writes, 0);
+  } finally { await f.cleanup(); }
+});
+
+test("a cross-owner messaging rule does not allow a transfer", async () => {
+  const f = await fixture();
+  try {
+    Object.assign(f.config, { crossOwnerMessaging: [{ from: "tess", to: "dana", recipients: [{ repo_name: "steward" }] }] });
+    const to = { ...f.envelope.to, session_id: "other-user", session_incarnation: "other-inc" };
+    assert.equal((await send(f.base, { ...f.envelope, to })).status, 200);
+    assert.equal(f.state.writes, 1);
+    f.state.sourceFields = STOPPED;
+    const result = await send(f.base, transferEnvelope(f, { to }));
+    assert.equal(errorCode(result), "principal-forbidden");
+    assert.equal(result.status, 403);
+    assert.equal(f.state.writes, 1);
+  } finally { await f.cleanup(); }
+});
+
+test("a transfer is refused when the source grant changes during the destination lookup", async () => {
+  for (const [change, status, code] of [
+    ["principal_id = 'dana'", 403, "principal-forbidden"],
+    ["incarnation = 'replacement'", 409, "session-incarnation-conflict"],
+  ] as const) {
+    const f = await fixture();
+    try {
+      // The new owner may use the source machine, so only the owner recheck refuses.
+      Object.assign(f.config.principals[1]!, { machines: ["summit", "cedar"] });
+      f.state.sourceFields = STOPPED;
+      f.state.beforeDestinationSnapshot = () => {
+        const db = new DatabaseSync(f.db);
+        try { assert.equal(db.prepare(`UPDATE session_ownership SET ${change} WHERE session_id = 'source'`).run().changes, 1); }
+        finally { db.close(); }
+      };
+      const result = await send(f.base, transferEnvelope(f));
+      assert.equal(errorCode(result), code);
+      assert.equal(result.status, status);
+      assert.equal(f.state.writes, 0);
+    } finally { await f.cleanup(); }
+  }
 });
