@@ -67,6 +67,7 @@ The name is for display only.
 
 The device survives edge restarts with retained state and expires after 30 days.
 Activity never extends that deadline. Signing out, revoking the device or rotating the main token ends access.
+A [main token change](#main-token-change) is permanent, also after a rollback.
 Use a main credential to manage pairing or explicitly renew a device.
 
 ## Create, claim and confirm on both devices
@@ -266,8 +267,17 @@ Deployment:
   - timestamps and state.
 - Current main-credential generation is bound using an HMAC.
   - The HMAC is keyed by the presented pairing code or device secret.
-  - Neither the key nor an offline verifier for the main token is stored.
+  - The code or secret that forms the key is not stored.
   - It is recomputed at approval/exchange/authentication.
+- One HMAC per principal records the main token of the last start.
+  - Its random key is in a separate file next to the database, named after it with `.key` added.
+  - The edge creates that file with mode 0600.
+  - A copy of the database alone cannot verify guesses of a main token. A copy of both files
+    allows offline guesses, so keep both private and use a long random main token.
+  - Back up and restore both files together.
+  - If the key file is missing, the next start creates a new one and ends all sign-ins once.
+  - If it cannot be read or is damaged, the edge does not start and ends nothing. Restore the file,
+    or delete it to accept that all sign-ins end.
 - Conditional transactions enforce single use.
 - Retained state survives edge replacement.
 
@@ -404,13 +414,34 @@ curl --config "$SALON_AUTH_CONFIG" "$SALON_ORIGIN/api/auth/devices"
 ### Revocation
 
 - `DELETE /api/auth/devices/:id` keeps principal-scoped selective revocation.
-- Main-token removal/rotation also invalidates device credentials and pending pairings.
+- Removing a principal or its main token refuses its device credentials and pending pairings.
+  They work again if the same token returns before they expire.
 - Device identity is carried through cookies, attach tickets, downloads, SSE and WebSockets.
 - After revocation:
   - stale tickets/writes are rejected;
   - streamed output stops;
   - idle streams close within the existing 250 ms interval.
 - The revocable-credential guards that cover managed tester credentials also cover device credentials.
+
+### Main token change
+
+When the edge starts with a different main token for a principal, it ends everything made with
+the earlier token:
+
+- Paired devices and remembered browsers are revoked. The device list shows them as revoked.
+- Browser sign-ins and pending pairings are deleted.
+
+This is permanent. If you configure the earlier token again, those sign-ins do not come back.
+Sign-ins made with the replaced token also end. People must sign in or pair again after a rollback.
+
+Other principals keep their sign-ins. A restart with the same token ends nothing.
+
+The first start on a version with this check only records the current token. If the token changed
+before or with that upgrade:
+
+- Sign-ins from the earlier token are refused as before, and they end for good at the next token change.
+- Until then, the device list can still show those devices as active. Revoke them there.
+- If that first start already uses the earlier token again, its old sign-ins still work.
 
 ### Queued work
 

@@ -43,6 +43,9 @@ give it 30 days from that action. Expired or revoked devices must pair again.
 Renewal is recorded in the server audit. It cannot restore a credential that the
 device has already deleted.
 
+Changing the main access token ends every device and browser sign-in made with the earlier
+token. This is permanent: if the earlier token is configured again, sign in or pair again.
+
 Choose **Revoke** to stop one device's access, including its live connections.
 Other devices keep working. When a signed-in client receives an authentication
 refusal, it returns to sign-in or Connect with “This device was signed out.”
