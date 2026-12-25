@@ -188,7 +188,8 @@ async function fixture(options: EdgeServerOptions = {}, attestedCreate = false, 
       { machine: "cedar", token: "cedar-relay", ingress_token: "cedar-ingress" },
     ],
   });
-  const edgeOptions = options;
+  // The one-second default would drop `repo_name` on a loaded machine.
+  const edgeOptions = { callerListTimeoutMs: 60_000, ...options };
   const edge = createEdgeServer(config, edgeOptions);
   const { base } = await listenOnLoopback(edge);
   return {
@@ -1146,6 +1147,18 @@ test("a failed caller snapshot never blocks the create; the mark then has no rep
   } finally { await f.cleanup(); }
 });
 
+test("a caller list read past its limit never blocks the create; the mark then has no repo name", async () => {
+  const f = await fixture({ callerListTimeoutMs: undefined });
+  try {
+    f.source.state.stallList = true;
+    const result = await create(f.base, { ...caller, machine: "cedar", session: { agent: "codex", cwd: "/w" } });
+    assert.equal(result.status, 201);
+    f.source.state.stallList = false;
+    const child = (await listSessions(f.base, "browser-tess", "cedar")).find((s: any) => s.id === result.body.data.session.id);
+    assert.deepEqual(child.dispatched_by, { machine: "summit", session_id: "dispatcher" });
+  } finally { await f.cleanup(); }
+});
+
 test("a coordinator's tree depth follows the current parent through stopped sessions", async () => {
   const f = await fixture();
   try {
@@ -1368,7 +1381,7 @@ async function eventLoopTurns(count = 50) {
   for (let turn = 0; turn < count; turn += 1) await new Promise(resolve => setImmediate(resolve));
 }
 
-// The edge reads the caller's session list alongside the create, with its own one-second
+// The edge reads the caller's session list alongside the create, with its own time
 // limit. Let that read finish too, or moving the mocked clock ends it and drops `repo_name`.
 async function createHeldAfterListRead(f: Awaited<ReturnType<typeof fixture>>) {
   while (f.source.creates.length === 0 || f.source.listCalls() === 0) await eventLoopTurns(1);
@@ -1470,7 +1483,7 @@ test("a create to an unreachable machine fails without waiting out the lookup", 
 });
 
 test("an unreachable create remains fast when parent metadata stalls", async () => {
-  const f = await fixture({ failedCreateLookupMs: 10_000, failedCreateLookupIntervalMs: 20 });
+  const f = await fixture({ failedCreateLookupMs: 10_000, failedCreateLookupIntervalMs: 20, callerListTimeoutMs: undefined });
   try {
     await new Promise<void>((resolve) => {
       f.other.server.closeAllConnections();

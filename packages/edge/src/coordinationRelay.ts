@@ -1051,7 +1051,7 @@ async function handleWakeStatus(config: EdgeConfig, store: AccessStore, source: 
 }
 
 export function isCoordinationRoute(path: string): boolean { return path.startsWith("/api/coordination/"); }
-export async function handleCoordinationRelay(config: EdgeConfig, store: AccessStore | null, req: IncomingMessage, res: ServerResponse, url: URL, board: BoardService | null = null, createSession: OwnedSessionCreator | null = null, disabledMachines: (principal: PrincipalConfig) => ReadonlySet<string> = () => new Set(), decorateBoard: (principal: PrincipalConfig, view: import("./board/query.ts").BoardView) => import("./board/query.ts").BoardView = (_principal, view) => view, projectCreate?: (body: unknown) => Record<string, unknown> | null, outbox: OutboxStore | null = null, sweepHolds?: (machine: string, sessionId: string) => void, checkSessionAccount?: SessionAccountCheck): Promise<void> {
+export async function handleCoordinationRelay(config: EdgeConfig, store: AccessStore | null, req: IncomingMessage, res: ServerResponse, url: URL, board: BoardService | null = null, createSession: OwnedSessionCreator | null = null, disabledMachines: (principal: PrincipalConfig) => ReadonlySet<string> = () => new Set(), decorateBoard: (principal: PrincipalConfig, view: import("./board/query.ts").BoardView) => import("./board/query.ts").BoardView = (_principal, view) => view, projectCreate?: (body: unknown) => Record<string, unknown> | null, outbox: OutboxStore | null = null, sweepHolds?: (machine: string, sessionId: string) => void, checkSessionAccount?: SessionAccountCheck, callerListTimeoutMs = 1_000): Promise<void> {
   try {
     const successionStop = { config, store, outbox, disabledMachines, sweepHolds };
     // The grant routes authenticate their own service credential, never a relay or machine one.
@@ -1303,7 +1303,7 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
         try {
           // This display-only lookup runs alongside create, but must settle
           // before its response allows the access database to be closed.
-          const name = (await snapshot(source, 1_000)).sessions.find(s => s.id === caller.session_id)?.repo_name;
+          const name = (await snapshot(source, callerListTimeoutMs)).sessions.find(s => s.id === caller.session_id)?.repo_name;
           if (typeof name === "string" && name.length > 0 && name.length <= 256) repoName = name;
         } catch { /* best effort */ }
         const launcher = { machine: caller.machine, sessionId: caller.session_id, ...(repoName ? { repoName } : {}) };

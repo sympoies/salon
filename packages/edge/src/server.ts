@@ -263,6 +263,8 @@ export interface EdgeServerOptions {
   readonly ordinaryRequestTimeoutMs?: number;
   /** Default deadline for a daemon call whose route sets none. */
   readonly daemonTimeoutMs?: number;
+  /** Limit on the caller's session list read that names a relayed create's repository. */
+  readonly callerListTimeoutMs?: number;
   readonly failedCreateLookupMs?: number;
   readonly failedCreateLookupIntervalMs?: number;
   readonly pendingRecoveryIntervalMs?: number;
@@ -1134,7 +1136,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         for (const target of outboxStore?.targets() ?? []) {
           if (target.machine === machine && target.sessionId === sessionId) outboxDispatcher?.sweepHolds(target);
         }
-      }, extensions.checkSessionAccount);
+      }, extensions.checkSessionAccount, options.callerListTimeoutMs);
       return;
     }
 
