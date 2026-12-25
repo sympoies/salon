@@ -8,6 +8,12 @@ Changes in each Salon core SDK release, newest first.
 
 ## Unreleased
 
+- `import-owner --cleanup-deleted` only reports by default (issue #1460). To remove grants, save a
+  plan with `--plan-file` and apply it with `--apply`. `--check` is no longer accepted in this mode.
+  The machine's session board must be enabled. `cleanupDeletedOwnership` takes `planFile` and
+  `apply` instead of `checkOnly`, and its result adds `skipped`. `AccessStore` replaces
+  `sessionGrantsForPrincipal` with `sessionGrantVersions`. See
+  [cleaning up deleted session grants](operator-runbooks.md#clean-up-deleted-session-grants).
 - The session list records an owner for a conversation only when no other principal's session
   grant names it. While no owner is recorded, such a session can leave the list after a runtime
   replacement. See [recording a missing owner](operator-runbooks.md#record-a-missing-conversation-owner).

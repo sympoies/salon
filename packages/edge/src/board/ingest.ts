@@ -130,7 +130,8 @@ async function readClosed(machine: MachineConfig, since: string | null): Promise
   return { expired: false, records: records(entries, machine.name, "closed").records, next: cursor(closed.next_cursor) };
 }
 
-async function readSnapshot(machine: MachineConfig): Promise<{ records: BoardRecord[]; complete: boolean }> {
+/** One machine's current board. `complete` is false when any record was skipped. */
+export async function readBoardSnapshot(machine: MachineConfig): Promise<{ records: BoardRecord[]; complete: boolean }> {
   const result = await getJson(machine, "/board/v1");
   if (result.status !== 200) return failStatus(result.status);
   const board = payload(result.body, "board", BOARD_SNAPSHOT_SCHEMA, machine.name);
@@ -180,7 +181,7 @@ export class BoardAggregator {
         if (closed.expired) return failStatus(410);
       }
       this.#store.applyClosed(machine.name, closed.records, closed.next);
-      const snapshot = await readSnapshot(machine);
+      const snapshot = await readBoardSnapshot(machine);
       this.#store.applySnapshot(machine.name, snapshot.records, snapshot.complete, this.#now());
     } catch (error) {
       try {
