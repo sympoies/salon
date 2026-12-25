@@ -92,7 +92,7 @@ export function createUiSsrHarness(options: readonly Plugin[] | UiSsrHarnessOpti
       }
     }
   };
-  return {
+  const harness: UiSsrHarness = {
     async loadModule<T extends Record<string, unknown>>(path: string): Promise<T> {
       if (closing) {
         throw new Error("UI SSR harness is closing");
@@ -118,6 +118,11 @@ export function createUiSsrHarness(options: readonly Plugin[] | UiSsrHarnessOpti
       activeLoads.add(load);
       try {
         return await load;
+      } catch (error) {
+        // A fixture that loads modules before it returns `close` leaves its caller
+        // nothing to close, and an open server keeps the test process alive.
+        await harness.close().catch(() => {});
+        throw error;
       } finally {
         activeLoads.delete(load);
       }
@@ -154,6 +159,7 @@ export function createUiSsrHarness(options: readonly Plugin[] | UiSsrHarnessOpti
       }
     },
   };
+  return harness;
 }
 
 export function renderComponent<P extends object>(Component: ComponentType<P>, props: P): string {
