@@ -1194,6 +1194,33 @@ for (const [code, expected] of [
   } finally { await h.close(); }
 });
 
+for (const [code, expected] of [
+  ["agy-worker-unsettled", "The session is still closing its previous run, so nothing was sent. It is safe to resend. If this keeps happening, stop and resume the session outside Salon."],
+  ["unknown-agy-refusal", "The reply could not be sent."],
+] as const) test(`an Antigravity refusal coded ${code} shows the expected explanation and offers Resend`, async () => {
+  const agySession = makeSession({
+    machine: session.machine, id: session.id, session_incarnation: session.session_incarnation,
+    agent: "agy", provider_resume: { provider: "agy", session_id: "fixture-thread" },
+  });
+  const h = await fixture(new IDBFactory(), false, agySession);
+  try {
+    const requestId = crypto.randomUUID();
+    await h.ownServer({ revision: 2, compose_holds: [], items: [{
+      id: `refused-${code}`, text: "kept reply", state: "refused", revision: 2,
+      session_incarnation: "inc-1", created_at: 1, updated_at: 2, request_id: requestId,
+      edit_hold: null, error_code: code,
+      receipt: { request_id: requestId, session_id: agySession.id, session_incarnation: "inc-1",
+        outcome: "refused", code },
+    }] });
+    await h.client.sync(h.target);
+    await h.showReplies(agySession);
+    const refused = h.container.querySelector('[data-status="refused"]');
+    assert.ok(refused);
+    assert.equal(refused.querySelector('[role="alert"]')?.textContent, `Not delivered: ${expected}`);
+    assert.deepEqual([...refused.querySelectorAll("button")].map(button => button.textContent), ["Discard", "Resend"]);
+  } finally { await h.close(); }
+});
+
 test("a shared composer draft refusal explains safe recovery without automatic retry", async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
