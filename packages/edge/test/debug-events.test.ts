@@ -143,7 +143,8 @@ for (const { failure, expected } of [
   { failure: "refused connection", expected: "ECONNREFUSED" },
   { failure: "daemon timeout", expected: "timeout" },
 ]) {
-  test(`an attachment upload that ends in a ${failure} is recorded as ${expected} without the machine address`, async () => {
+  test(`an attachment upload that ends in a ${failure} is recorded as ${expected} without the machine address`, async (t) => {
+    const logged = t.mock.method(console, "error", () => {});
     const daemon = createHttpServer((req, res) => {
       if (req.url !== "/sessions") return; // Leaves the upload unanswered.
       if (failure === "refused connection") daemon.close();
@@ -165,6 +166,7 @@ for (const { failure, expected } of [
       });
       assert.equal(upload.status, 500);
       assert.deepEqual(await upload.json(), { ok: false, error: { message: "internal error" } });
+      assert.deepEqual(logged.mock.calls.map((call) => call.arguments), [["edge request error:", expected]]);
 
       const body = await (await fetch(`${edgeBase}/api/debug/events`)).json();
       const failed = (body.data.events as Array<Record<string, unknown>>).filter((event) => event.ok === false);
@@ -253,7 +255,8 @@ test("an upload that the client cancels is recorded as aborted in both events", 
   }
 });
 
-test("an edge failure that is not a transport failure is recorded with a fixed value", async () => {
+test("an edge failure that is not a transport failure is recorded with a fixed value", async (t) => {
+  const logged = t.mock.method(console, "error", () => {});
   const edge = createEdgeServer(makeEdgeConfig({
     machines: [{ name: "maple", url: "http://127.0.0.1:1", token: "machine-secret", fixtureOffline: true }],
     uiDir,
@@ -263,6 +266,11 @@ test("an edge failure that is not a transport failure is recorded with a fixed v
     assert.equal((await fetch(`${edgeBase}/api/sessions/maple/s1/glance`)).status, 500);
     const body = await (await fetch(`${edgeBase}/api/debug/events`)).json();
     assert.deepEqual(body.data.events.map((event: Record<string, unknown>) => event.error), ["internal"]);
+    assert.deepEqual(
+      logged.mock.calls.map((call) => call.arguments),
+      [["edge request error:", "offline (test fixture host is never contacted)"]],
+      "the server log keeps the text of an error that is not a daemon transport failure",
+    );
   } finally {
     edge.close();
   }

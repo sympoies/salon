@@ -3,7 +3,7 @@ import { request as requestHttp, type IncomingMessage } from "node:http";
 import { request as requestHttps } from "node:https";
 import type { MachineConfig } from "./config.ts";
 import { redactDebugPath, type DebugEventInput } from "./debugEvents.ts";
-import { authedFetch, debugFailureClass, noteAbortClass, type LimitedRequestBody } from "./http.ts";
+import { authedFetch, debugFailureClass, noteFailureClass, type LimitedRequestBody } from "./http.ts";
 import type { MachineHealth } from "./machineHealth.ts";
 import {
   normalizeAgentLaunchProfiles,
@@ -182,8 +182,8 @@ async function streamDaemonRequest(
     const rejectOnce = (error: unknown): void => {
       if (settled) return;
       settled = true;
-      if (timedOut) noteAbortClass(error, "timeout");
-      else if (upload.signal.aborted) noteAbortClass(error, "aborted");
+      if (timedOut) noteFailureClass(error, "timeout");
+      else if (upload.signal.aborted) noteFailureClass(error, "aborted");
       upload.cancel();
       cleanup();
       reject(error);
@@ -274,6 +274,8 @@ export async function daemonFetch(
     unreachableEpisodes.delete(machine.name);
     return result;
   } catch (err) {
+    const failureClass = debugFailureClass(err, "network");
+    noteFailureClass(err, failureClass);
     init?.debug?.record({
       source: "daemon",
       request_id: init.debug.requestId,
@@ -283,7 +285,7 @@ export async function daemonFetch(
       ok: false,
       duration_ms: durationMs(started),
       machine: machine.name,
-      error: debugFailureClass(err, "network"),
+      error: failureClass,
     });
     // A caller cancellation (for example the client going away) is not an
     // outage: it keeps its raw error and leaves the episode state alone.
