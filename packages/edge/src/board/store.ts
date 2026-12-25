@@ -382,13 +382,13 @@ export class BoardStore {
     readonly root?: string | null;
     // When scoped, the root must be on a granted machine.
     readonly rootMachines?: readonly string[];
-    readonly visibleSessions?: readonly (readonly [string, string])[];
     readonly availableMachines: readonly string[];
     readonly configuredMachines: readonly string[];
     readonly limit: number;
     // Applied before the limit, so rows the reader may not see never count
-    // toward it.
-    readonly include?: (record: BoardRecord) => boolean;
+    // toward it, and before the root filter, so the number of checks does not
+    // depend on how many hidden rows name the root.
+    readonly include?: (record: Pick<BoardRecord, "machine" | "session_id">) => boolean;
   }): BoardRecord[] {
     const root = query.root ?? null;
     const inTree = root === null ? null : this.#treeMembership(root, query.rootMachines);
@@ -398,12 +398,6 @@ export class BoardStore {
       WHERE state IN (SELECT value FROM json_each(?))
         AND (? IS NULL OR repo_name = ?)
         AND (? IS NULL OR machine = ?)
-        ${query.visibleSessions === undefined ? "" : `AND rowid IN (
-          SELECT scoped.rowid FROM json_each(?) AS visible
-          CROSS JOIN board_record AS scoped
-          WHERE scoped.machine = json_extract(visible.value, '$[0]')
-            AND scoped.session_id = json_extract(visible.value, '$[1]')
-        )`}
         AND (
           (state = 'live' AND machine IN (SELECT value FROM json_each(?)))
           OR (state = 'stopped' AND updated_ms >= ? AND machine IN (SELECT value FROM json_each(?)))
@@ -419,7 +413,6 @@ export class BoardStore {
       JSON.stringify(query.states),
       query.repo, query.repo,
       query.machine, query.machine,
-      ...(query.visibleSessions === undefined ? [] : [JSON.stringify(query.visibleSessions)]),
       JSON.stringify(query.availableMachines),
       query.sinceMs, JSON.stringify(query.availableMachines),
       query.sinceMs, JSON.stringify(query.configuredMachines),
@@ -431,11 +424,10 @@ export class BoardStore {
     const records: BoardRecord[] = [];
     // LIMIT -1 is unbounded in SQLite; iteration stops at the limit instead.
     for (const row of statement.iterate(...params, -1) as Iterable<{ machine: string; session_id: string; created_at: string; record_json: string }>) {
-      // A row outside the root's tree is skipped before its JSON is parsed.
+      // A hidden row, or one outside the root's tree, is skipped before its JSON is parsed.
+      if (include && !include(row)) continue;
       if (inTree && !inTree.has(JSON.stringify([row.machine, row.session_id, row.created_at]))) continue;
-      const record = withBoardExtensionDefaults(JSON.parse(row.record_json) as BoardRecord);
-      if (include && !include(record)) continue;
-      records.push(record);
+      records.push(withBoardExtensionDefaults(JSON.parse(row.record_json) as BoardRecord));
       if (records.length >= query.limit) break;
     }
     return records;

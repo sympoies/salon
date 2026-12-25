@@ -994,6 +994,45 @@ test("root candidate scope preserves owner, cross-owner viewer, and restricted r
   } finally { store.close(); access.close(); }
 });
 
+test("root-filtered board work does not grow with grants that have no board record", () => {
+  const work = (extraGrants: number): number => {
+    const store = new BoardStore(":memory:");
+    const access = new AccessStore(":memory:");
+    try {
+      const machine = "host-a";
+      store.applySnapshot(machine, [row(machine, "root"), row(machine, "child", { lineage: treeLineage("root") })], true, NOW);
+      const claim = (principalId: string, sessionId: string) =>
+        access.claimSession({ principalId, machine, sessionId, incarnation: `${sessionId}-inc` });
+      claim("reader", "child");
+      for (let i = 0; i < extraGrants; i++) {
+        claim("reader", `reader-past-${i}`);
+        claim("owner", `owner-past-${i}`);
+      }
+      const config = makeEdgeConfig({ multiUser: true,
+        machines: [{ name: machine, url: "http://127.0.0.1:9", token: "machine-token" }],
+        principals: [{ id: "reader", token: "reader-token", machines: [machine], permissions: [] }],
+        crossOwnerSessionAccess: [{ owner: "owner", viewer: "reader", services: [{ relay_machine: machine, service_id: "fixture-service", machine }] }],
+      });
+      // Every access store call counts once, or once per row it returns.
+      let reads = 0;
+      const counted = new Proxy(access, { get: (target, key) => {
+        const value = Reflect.get(target, key, target) as unknown;
+        return typeof value !== "function" ? value : (...args: unknown[]) => {
+          const result = value.apply(target, args) as unknown;
+          reads += Array.isArray(result) ? result.length : 1;
+          return result;
+        };
+      } });
+      const board = { store, retention: "3d", now: () => NOW } as BoardService;
+      const view = boardViewForRequest(board, config, counted, config.principals![0]!, new URLSearchParams({ root: "root" }),
+        [], false, new Set(), sessionViewerAccess(config.crossOwnerSessionAccess, counted, "reader"));
+      assert.deepEqual(view.records.map(record => record.session_id), ["child"]);
+      return reads;
+    } finally { store.close(); access.close(); }
+  };
+  assert.equal(work(200), work(0));
+});
+
 test("service board root filtering does equal grant work for inaccessible and unknown roots", async (t) => {
   for (const size of [1, 128]) {
     await t.test(`${size} visible descendants`, () => {
