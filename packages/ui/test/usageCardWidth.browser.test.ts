@@ -60,6 +60,7 @@ interface Card {
   readonly cut: boolean;
   readonly ellipsis: boolean;
   readonly nameWidth: number;
+  readonly rowFull: boolean;
   readonly tooltip: string | null;
   readonly badges: readonly string[];
   readonly badgeLines: number;
@@ -111,6 +112,7 @@ test("Usage cards keep long account names and badges on one line inside the scre
               const box = card.getBoundingClientRect();
               const chip = card.querySelector(".usage-provider-account");
               const name = chip.querySelector("span") ?? chip;
+              const end = chip.getBoundingClientRect();
               return {
                 name: name.textContent,
                 inside: box.left >= edge.left && box.right <= edge.left + panel.clientWidth && card.scrollWidth <= card.clientWidth,
@@ -118,6 +120,8 @@ test("Usage cards keep long account names and badges on one line inside the scre
                 cut: name.scrollWidth > name.clientWidth,
                 ellipsis: getComputedStyle(name).textOverflow === "ellipsis",
                 nameWidth: Math.round(name.getBoundingClientRect().width),
+                rowFull: card.querySelector(".usage-provider-head").getBoundingClientRect().right - end.right < 1
+                  && [...card.querySelectorAll(".badge")].every(badge => badge.getBoundingClientRect().top >= end.bottom),
                 tooltip: chip.dataset.tooltip ?? null,
                 badges: [...card.querySelectorAll(".badge")].map(badge => badge.textContent),
                 badgeLines: Math.max(1, ...[...card.querySelectorAll(".badge")].map(lines)),
@@ -139,9 +143,11 @@ test("Usage cards keep long account names and badges on one line inside the scre
           assert.equal(card.badgeLines, 1, `${card.name} badges stay on one line`);
           assert.equal(card.inside, true, `${card.name} card stays inside the panel`);
           assert.equal(card.tooltip, card.name, `${card.name} has its full name as a tooltip`);
-          // A name is cut only where the whole card is too narrow for it, and still shows most of its text.
-          if (width === 1200) assert.equal(card.cut, false, `${card.name} is shown in full`);
-          else if (card.cut) assert.ok(card.ellipsis && card.nameWidth >= 100, `${card.name} stays readable: ${card.nameWidth}px`);
+          // Whether a long name fits depends on the host's font. It may be cut only when it already has the whole row.
+          if (card.cut) {
+            assert.equal(card.rowFull, true, `${card.name} is cut only when its row is full`);
+            assert.ok(card.ellipsis && card.nameWidth >= 100, `${card.name} stays readable: ${card.nameWidth}px`);
+          }
         }
         assert.equal(state.sideways, 0, "no sideways scroll");
         // The name takes the pointer for its tooltip, so a press on it still has to select the card.
