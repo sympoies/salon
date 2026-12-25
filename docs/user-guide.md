@@ -40,6 +40,9 @@ Open **Settings → Display → Session rows**.
 - The rail and the menu show the repo badge. When room is tight, the badges give way to the title first.
   The badge hides when the rail is too narrow. The phone layout never shows it in the menu.
 
+The page menu lists every session of each page, two to a line. A narrow screen shows one to a line.
+It opens at the current page.
+
 ### Top bar usage
 
 Open **Settings → Display → Top bar usage**.

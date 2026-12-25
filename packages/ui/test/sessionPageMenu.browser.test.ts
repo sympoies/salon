@@ -294,6 +294,7 @@ test("page menu shares rail status colours and sizes each column across pages", 
   }
   assert.deepEqual(result.menu, result.rail, "assertion failed: menu and rail must show the same activity colours and elapsed time");
   assert.equal(result.columns[0].length, 3);
+  assert.equal(result.columns[0][2], result.columns[0][0], "the third session wraps under the first");
   assert.deepEqual(result.columns[1], result.columns[0]);
   assert.deepEqual(result.columns[2], result.columns[0].slice(0, 2));
 });
