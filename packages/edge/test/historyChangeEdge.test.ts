@@ -61,17 +61,20 @@ async function openEdge(daemonBase: string) {
   return { next, async close() { controller.abort(); await reader.cancel().catch(() => {}); edge.closeAllConnections(); await new Promise<void>((r) => edge.close(() => r())); } };
 }
 
-test("a history change event pushes the new message well inside the 3 s poll interval", { timeout: 15_000 }, async () => {
+test("a history change event, not a poll, pushes the new message", { timeout: 40_000 }, async () => {
   const daemon = await fakeDaemon(200);
   const edge = await openEdge(daemon.base);
   try {
-    assert.ok(await edge.next(/event: changed\ndata: [^\n]*first[^\n]*\n\n/, 3000), "initial page arrives");
-    await new Promise((r) => setTimeout(r, 500));
+    assert.ok(await edge.next(/event: changed\ndata: [^\n]*first[^\n]*\n\n/, 10_000), "initial page arrives");
+    // The stream's sync event causes one more read. After it, a healthy stream
+    // leaves only the 30 s reconcile, so no read may follow within the 3 s poll.
+    for (const deadline = Date.now() + 10_000; daemon.reads.length < 2 && Date.now() < deadline;) await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 3500));
+    assert.equal(daemon.reads.length, 2, "only the initial and sync reads happen without a change event");
     daemon.setText("second");
-    const started = Date.now();
     daemon.emitChanged();
-    assert.ok(await edge.next(/event: changed\ndata: [^\n]*second[^\n]*\n\n/, 2000), "pushed page arrives");
-    assert.ok(Date.now() - started < 1000, `push latency ${Date.now() - started} ms`);
+    // Ends well before the 30 s reconcile, so only the event can deliver the page.
+    assert.ok(await edge.next(/event: changed\ndata: [^\n]*second[^\n]*\n\n/, 10_000), "pushed page arrives");
     assert.deepEqual(daemon.auth, ["Bearer daemon-token"]);
   } finally { await edge.close(); await daemon.close(); }
 });
