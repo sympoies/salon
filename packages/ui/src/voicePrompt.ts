@@ -1,3 +1,4 @@
+import { parseSessionNotice } from "@agent-console/shared";
 import { isUploadedPathLine, shortenUploadedFiles } from "./attachmentPaths.ts";
 import { stripPasteWrappers } from "./pastedContent.ts";
 
@@ -59,7 +60,25 @@ export function plainVoiceOnlyMessage(text: string): string {
   return blocks.map((block) => isVoice(block) ? block.split("\n").map((line) => line.slice(2)).join("\n") : block).join("\n\n");
 }
 
+const OPEN_PASTE_TAG = /<pasted_content id="([^"]*)">\n?/;
+
+/**
+ * The daemon cuts a History preview to 240 characters that end in "…". Drop the
+ * paste tag whose closing tag was lost, and any part of a tag left at the cut.
+ */
+function stripCutPasteTag(text: string): string {
+  if (!text.endsWith("…")) return text;
+  const open = OPEN_PASTE_TAG.exec(text);
+  if (!open) return text.replace(/<pasted_content[^>]*…$/, "…");
+  const pasted = text.slice(open.index + open[0].length, -1);
+  const lastLine = pasted.lastIndexOf("\n");
+  const closeCut = lastLine >= 0 && `\n</pasted_content id="${open[1]}">`.startsWith(pasted.slice(lastLine));
+  return `${text.slice(0, open.index)}${closeCut ? pasted.slice(0, lastLine) : pasted}…`;
+}
+
 /** A stored prompt as the Session list and History previews show it. */
 export function compactPromptPreview(text: string): string {
-  return shortenUploadedFiles(compactVoicePromptNote(stripPasteWrappers(text)));
+  const prompt = stripCutPasteTag(stripPasteWrappers(text));
+  const notice = prompt === text ? null : parseSessionNotice(prompt);
+  return shortenUploadedFiles(compactVoicePromptNote(notice ? `Notice: ${notice.body.split(/\r?\n/, 1)[0]!}` : prompt));
 }

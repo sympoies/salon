@@ -381,6 +381,49 @@ async function withFastResumeLookupIntervals(run: () => Promise<void>): Promise<
   }
 }
 
+test("HistoryPanel shows a prompt cut inside a paste without its tag in both previews", async () => {
+  const mounted = installDom();
+  cleanups.push(mounted.cleanup);
+  const ssr = createUiSsrHarness([historyApiMockPlugin()]);
+  cleanups.push(ssr.close);
+  // The daemon cuts a preview to 240 characters that end in "…", so the closing tag is lost.
+  const cut = (text: string) => `${text}${"pasted words ".repeat(40)}`.slice(0, 239) + "…";
+  globalThis.__agentConsoleHistoryApiMock = {
+    listHistorySessions: async () => ({
+      ok: true,
+      sessions: [{
+        id: "history-1",
+        machine: "maple",
+        provider: "claude",
+        provider_session_id: "provider-1",
+        title: "Cut previews",
+        first_user_prompt_preview: cut('<pasted_content id="paste-1">\nFirst '),
+        last_user_prompt_preview: cut('Typed text\n<pasted_content id="paste-2">\nLast '),
+        cwd: "/repo",
+        created_at: "2026-08-31T00:00:00Z",
+        updated_at: "2026-08-31T00:00:01Z",
+        resumable: true,
+      }],
+      truncated: false,
+    }),
+    listHistoryMessages: async () => ({ ok: true, messages: [] }),
+  };
+
+  const { HistoryPanel } = await ssr.loadModule<typeof import("../src/HistoryPanel.tsx")>("/src/HistoryPanel.tsx");
+  await act(async () => {
+    mounted.root.render(createElement(HistoryPanel, { machines: ["maple"], onClose: () => {}, onResumed: () => {} }));
+    await flush();
+  });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 220));
+    await flush();
+  });
+  const previews = [...mounted.container.querySelectorAll(".history-row-preview")].map((preview) => preview.textContent ?? "");
+  assert.equal(previews.length, 2);
+  assert.match(previews[0]!, /^StartFirst pasted words .*…$/);
+  assert.match(previews[1]!, /^LatestTyped text\nLast pasted words .*…$/);
+});
+
 test("HistoryPanel replaces bounded pages and can navigate back", async () => {
   const mounted = installDom();
   cleanups.push(mounted.cleanup);

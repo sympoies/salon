@@ -71,6 +71,46 @@ test("compactPromptPreview shortens upload paths and keeps the voice tag and tex
   assert.equal(compactPromptPreview("'/data/file.txt' and \"plain\""), "'/data/file.txt' and \"plain\"");
 });
 
+// The daemon trims a History preview and cuts it to 240 characters that end in "…".
+const cutPreview = (text: string) => text.trim().length <= 240 ? text.trim() : `${text.trim().slice(0, 239)}…`;
+const paste = (text: string, id = "a1b2") => `<pasted_content id="${id}">\n${text}\n</pasted_content id="${id}">`;
+
+test("a preview cut inside a paste shows the pasted text without the tag", () => {
+  const long = "pasted words ".repeat(40);
+  const open = '<pasted_content id="a1b2">\n';
+  assert.equal(compactPromptPreview(cutPreview(paste(long))), `${long.slice(0, 239 - open.length)}…`);
+  const typed = "Please review this:\n";
+  assert.equal(compactPromptPreview(cutPreview(typed + paste(long))), `${typed}${long.slice(0, 239 - open.length - typed.length)}…`);
+  assert.equal(compactPromptPreview(cutPreview(`${paste("first", "c3d4")}\n${paste(long)}`)).startsWith("first\npasted words"), true);
+});
+
+test("a preview cut inside a paste tag shows no part of the tag", () => {
+  for (let length = 186; length <= 212; length += 1) {
+    const text = "x".repeat(length);
+    assert.equal(compactPromptPreview(cutPreview(`${paste(text)}\n`)), `${text}…`, `closing tag after ${length} characters`);
+  }
+  for (let length = 212; length <= 224; length += 1) {
+    const typed = "x".repeat(length);
+    assert.equal(compactPromptPreview(cutPreview(typed + paste("pasted"))), `${typed}…`, `opening tag after ${length} characters`);
+  }
+});
+
+test("a paste preview hides a session notice header, cut or complete", () => {
+  const header = "<!-- agent-notice:v1 kind=mailbox source=fixture -->";
+  assert.equal(compactPromptPreview(cutPreview(paste(`${header}\n\nSynthetic update\n${"detail ".repeat(60)}`))), "Notice: Synthetic update");
+  assert.equal(compactPromptPreview(paste(`${header}\n\nSynthetic update`)), "Notice: Synthetic update");
+  assert.equal(compactPromptPreview(`${header}\n\nSynthetic update`), `${header}\n\nSynthetic update`);
+});
+
+test("previews without a cut paste keep their tags and text", () => {
+  for (const text of [
+    '<pasted_content id="a1b2">\nRun the build',
+    '<pasted_content id="a1b2">\nRun the build\n</pasted_content id="c3d4">',
+    cutPreview("if a <b then ".repeat(40)),
+    cutPreview(`${"x".repeat(238)}<${"y".repeat(20)}`),
+  ]) assert.equal(compactPromptPreview(text), text);
+});
+
 const IMAGE = "'/state/sessions/s-1/attachments/shot.png'";
 const FILE = "'/state/sessions/s-1/attachments/my '\\''notes.txt'";
 
