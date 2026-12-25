@@ -25,8 +25,8 @@ export function SessionConversationPane({ session, machineReachable, historyUnav
   readonly commandBarOpen?: boolean;
   readonly onToggleCommandBar?: () => void;
   readonly replyDrafts?: ConversationReplyDrafts;
-  /** Receives the action that re-reads the newest messages now, for the card's Refresh button. */
-  readonly refreshRef?: MutableRefObject<(() => void) | null>;
+  /** Receives the action that re-reads the newest messages now, for the card's Refresh button. Its promise settles when the re-read ends, and never rejects. */
+  readonly refreshRef?: MutableRefObject<(() => Promise<void>) | null>;
 }) {
   const composerId = useId();
   const [voiceOpen, setVoiceOpen] = useState(false);
@@ -47,8 +47,9 @@ export function SessionConversationPane({ session, machineReachable, historyUnav
   useEffect(() => {
     if (!refreshRef) return;
     refreshRef.current = historySession ? () => {
-      void openConversation(historySession, latestMessagePaging, true);
+      const read = openConversation(historySession, latestMessagePaging, true);
       void sharedOutboxClient().refreshConversation(session);
+      return read;
     } : null;
     return () => { refreshRef.current = null; };
   }, [historySession, latestMessagePaging, openConversation, refreshRef, session]);
