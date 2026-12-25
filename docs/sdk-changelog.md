@@ -6,6 +6,17 @@ Changes in each Salon core SDK release, newest first.
 - To build or consume the packages, see [package consumption](package-consumption.md).
 - Entries are historical records. They describe each release as shipped.
 
+## SDK 0.1.175
+
+A session create passes only known options to the agent.
+
+- `agent_args` on a browser create, a relay create or a relay resume check accepts only the
+  options listed for that agent. Anything else is refused before the edge calls a daemon.
+- Codex configuration overrides are accepted by key.
+- Accepted options are forwarded unchanged. A launch profile still drops `agent_args`.
+- This release is SDK 0.1.174 with only this change. Other changes merged after
+  0.1.174 are not included.
+
 ## SDK 0.1.174
 
 A conversation can check an uncertain reply and resend a refused one, sessions
