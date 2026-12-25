@@ -8,6 +8,12 @@ Changes in each Salon core SDK release, newest first.
 
 ## Unreleased
 
+- A `provider_continuity` chain now advances an ownership grant only when the snapshot's
+  `provider_resume` names both the chain's provider and its last conversation. See
+  [continuity evidence](coordination-resume.md#continuity-evidence).
+- An ownership grant keeps its earlier values when a continuity chain would move it to a
+  conversation that another principal owns or has a session grant for. See
+  [automatic advance](coordination-resume.md#automatic-advance).
 - The `submissionScope` hook also receives `mappedPrincipalId` and `accessMode`, so an
   extension can match its own claims in single-user mode (issue #925). See
   [scoped conversation submissions](package-boundary.md#scoped-conversation-submissions).
