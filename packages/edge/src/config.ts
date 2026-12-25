@@ -59,7 +59,11 @@ export interface CrossOwnerSessionAccessRule {
 // `relay_machine`, use its declared capabilities for admitted owners and
 // machines. The service has its own origin identity and receives no session,
 // delegation, or browser authority.
-// Only the admission can confer a messaging role.
+// The optional roles are independent and apply to the sessions the service starts:
+// - `console_role` records the messaging identity that cross-owner messaging
+//   rules match. Only the admission can grant it, never the start request.
+// - `session_role` pins the native role sent to the daemon. A request that names
+//   a different role is refused. It grants no messaging authority.
 export interface ConsoleStartServiceConfig {
   readonly relay_machine: string;
   readonly service_id: string;
