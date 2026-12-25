@@ -85,7 +85,8 @@ defined in [the shared types](../packages/shared/src/sharedOutbox.ts):
 
 **Edit** does not use `hold`, because a hold never expires and a closed tab would block later replies.
 
-1. The client saves the text and its attachments in the IndexedDB journal. If that fails, it requests nothing.
+1. Before each cancel request, also a retry, the client saves the text and its attachments in the IndexedDB journal.
+   If that fails, it does not send the request.
 2. It cancels the reply.
 3. Only when the outbox shows `cancelled` without a request ID does the text go to the composer.
    It is added after any draft there.

@@ -549,17 +549,21 @@ export class SharedOutboxClient {
     this.cancels.set(key, { running: true }); this.changed();
     const find = () => this.state(target).snapshot.items.find(item => item.id === id);
     const pressed = find();
-    let failure: unknown, saved = false;
+    let failure: unknown, saved = true;
     try {
-      // Save the text before the request, so a reload or a lost response cannot lose it.
-      if (pressed && (edit || this.state(target).takenBack?.some(copy => copy.id === id))) await this.update(target, row => {
-        const other = withoutTakenBack(row, [id]);
-        return edit ? { ...other, takenBack: [...(other.takenBack ?? []), { id, text: pressed.text, attachments: row.attachments?.[id] ?? [], status: "pending" }] } : other;
-      });
-      saved = true;
       // The edge can put a claimed reply back in the queue, which only changes its revision. Try that once more.
       for (let item = pressed, attempt = 0; item && attempt < 2; attempt++) {
         if (item.text !== pressed!.text || !this.mayCancelQueued(session, this.state(target), item)) break;
+        // Save the text before each request, so a reload or a lost response cannot lose it. A read that saw the
+        // claim drops the copy. After this save such a read is older than the revision that the cancel needs.
+        if (edit || this.state(target).takenBack?.some(copy => copy.id === id)) {
+          saved = false;
+          await this.update(target, row => {
+            const other = withoutTakenBack(row, [id]);
+            return edit ? { ...other, takenBack: [...(other.takenBack ?? []), { id, text: pressed!.text, attachments: row.attachments?.[id] ?? [], status: "pending" }] } : other;
+          });
+          saved = true;
+        }
         failure = undefined;
         try {
           this.requireActive();
@@ -575,7 +579,7 @@ export class SharedOutboxClient {
         if (current?.revision === item.revision) break;
         item = current;
       }
-    } catch { /* Without the saved copy nothing was requested; the note says so. */ } finally {
+    } catch { /* Without the saved copy this attempt requested nothing; the note says so. */ } finally {
       const item = find();
       if (!item || item.state === "cancelled" || item.state === "refused") this.cancels.delete(key);
       else this.cancels.set(key, { running: false, subject: cancelSubject(item),

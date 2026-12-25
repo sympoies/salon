@@ -3578,6 +3578,49 @@ for (const [name, item, status] of [
   } finally { await h.close(); }
 });
 
+/** Press Edit while the edge claims the reply and puts it back in the queue. One read shows the claim before the retry. */
+async function editRequeued(h: Awaited<ReturnType<typeof fixture>>, seen: "refresh" | "read in flight") {
+  const files = [{ path: uploaded("queued.txt"), original_name: "Queued notes.txt" }], drafts: Drafts = new Map();
+  const item = await queuedReply(h, { text: `'${uploaded("queued.txt")}'\nKeep this reply` });
+  await h.cacheJournal({ ...h.client.state(h.target), attachments: { [item.id]: files } });
+  await (h.client as unknown as { reload(): Promise<void> }).reload(); await h.showPane(drafts);
+  const claimed: SharedOutboxSnapshot = { revision: 4, compose_holds: [], items: [{ ...item, state: "sending", request_id: "claim", revision: 4 }] };
+  const requeued: SharedOutboxSnapshot = { revision: 5, compose_holds: [], items: [{ ...item, revision: 5, error_code: "claude-compaction-in-progress" }] };
+  if (seen === "refresh") { h.server(requeued); h.readOnce(claimed); await press(h, button(h, "Edit")); }
+  else {
+    h.server(claimed); const read = h.blockRead(), syncing = h.client.sync(h.target); await read.entered;
+    h.server(requeued); await press(h, button(h, "Edit"));
+    await act(async () => { read.release(); await syncing; }); await h.settle();
+  }
+  return { item, files, drafts };
+}
+
+for (const seen of ["refresh", "read in flight"] as const) test(`#1458 Edit keeps the text and files of a requeued reply when a ${seen} showed the claim`, async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const { files, drafts } = await editRequeued(h, seen);
+    assert.deepEqual(h.patches, [cancelBody(3), cancelBody(5)]); assert.equal(h.snapshot().items[0]?.state, "cancelled");
+    assert.equal(h.editor().value, "Keep this reply", "the cancelled text reaches the composer");
+    assert.deepEqual([...drafts.values()][0]!.attachments, files);
+    assert.equal(h.client.takenBack(session).length, 1, "the copy stays until the draft is sent");
+  } finally { await h.close(); }
+});
+
+test("#1458 Edit does not retry the cancel when the text cannot be saved again", async () => {
+  const h = await fixture(new IDBFactory(), false), put = IDBObjectStore.prototype.put;
+  try {
+    let saves = 0;
+    IDBObjectStore.prototype.put = function (value: { takenBack?: readonly unknown[] }, ...rest) {
+      if (value.takenBack?.length && ++saves > 1) throw new Error("Synthetic storage failure");
+      return put.call(this, value, ...rest);
+    };
+    await editRequeued(h, "refresh");
+    assert.deepEqual(h.patches, [cancelBody(3)]); assert.equal(h.snapshot().items[0]?.state, "queued");
+    assert.equal(h.editor().value, "");
+    assert.deepEqual(replyNotes(h), ["Could not save the text on this device, so the reply was not changed."]);
+  } finally { IDBObjectStore.prototype.put = put; await h.close(); }
+});
+
 test("#1458 Cancel after an unconfirmed Edit leaves no copy", async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
