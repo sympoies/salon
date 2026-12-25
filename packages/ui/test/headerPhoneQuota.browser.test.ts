@@ -126,7 +126,8 @@ test("phone quota fits whole accounts and keeps its step as countdowns change", 
     for (const focused of [false, true]) {
       for (const accounts of [1, 2, 3]) {
         await t.test(`${focused ? "focused" : "list"} header, account count ${accounts}`, () => {
-          const m = measureUiMarkup<{
+          // Each Chrome run has a fixed time limit that the whole sweep can pass under load, so split it.
+          const snapshots = [320, 498, 676, 854].flatMap(from => measureUiMarkup<{
             snapshots: {
               width: number;
               step: string;
@@ -149,7 +150,7 @@ test("phone quota fits whole accounts and keeps its step as countdowns change", 
             ${measureQuota}
             const snapshots = [];
             const frame = window.frameElement;
-            for (let width = 320; width <= 1024; width += 2) {
+            for (let width = ${from}; width < ${from + 178} && width <= 1024; width += 2) {
               frame.style.width = width + "px";
               const first = measure();
               for (const reset of usage.querySelectorAll(".hu-reset")) reset.textContent = "9s";
@@ -167,15 +168,15 @@ test("phone quota fits whole accounts and keeps its step as countdowns change", 
             }
             frame.style.width = "390px";
             const result = { snapshots };
-          `, false, 800, ["--blink-settings=primaryPointerType=2,availablePointerTypes=2"]);
-          const at390 = m.snapshots.find(snapshot => snapshot.width === 390);
+          `, false, 800, ["--blink-settings=primaryPointerType=2,availablePointerTypes=2"]).snapshots);
+          const at390 = snapshots.find(snapshot => snapshot.width === 390);
           if (!focused) {
             assert.equal(at390?.count, 1, "one account fits the 390px list header");
             assert.deepEqual(at390?.violations, [], "the 390px list header keeps the badge and fits the entry");
           }
-          const failures = m.snapshots.filter(snapshot => snapshot.violations.length);
+          const failures = snapshots.filter(snapshot => snapshot.violations.length);
           assert.deepEqual(failures.slice(0, 1), [], "every shown account fits and displays its provider badge");
-          const narrow = m.snapshots.filter(({ step, count }) => count === 1 && step !== "1/full");
+          const narrow = snapshots.filter(({ step, count }) => count === 1 && step !== "1/full");
           const detail = new Set(narrow.map(({ windows }) => windows.length === 2
             ? "all windows" : windows[0]?.meter ? "one meter" : windows[0]?.label ? "window percent" : "percent only"));
           assert.deepEqual([...detail], ["percent only", "window percent", "one meter", "all windows"]);
