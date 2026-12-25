@@ -429,22 +429,49 @@ test("the repair named in the refusal recovers a grant only the relay advanced",
   } finally { await f.cleanup(); }
 });
 
+function holdByOtherOwner(f: Awaited<ReturnType<typeof fixture>>, held: "provider ownership" | "session grant", conversation: string) {
+  const store = new AccessStore(f.db);
+  if (held === "provider ownership") store.claimProvider("dana", "cedar", "codex", conversation);
+  else store.claimSession({ principalId: "dana", machine: "cedar", sessionId: "other-user", incarnation: "other-inc", provider: "codex", providerSessionId: conversation });
+  // The grant's own conversation is on record, as the owner's session list leaves it.
+  store.claimProvider("tess", "cedar", "codex", "destination-provider");
+  store.close();
+}
+
 for (const held of ["provider ownership", "session grant"] as const) {
-  test(`a relay advance does not claim a conversation under another principal's ${held}`, async () => {
+  test(`a clear onto a conversation under another principal's ${held} keeps the grant`, async () => {
     const f = await fixture();
     try {
-      const conversation = "destination-provider-cleared-1";
-      const store = new AccessStore(f.db);
-      if (held === "provider ownership") store.claimProvider("dana", "cedar", "codex", conversation);
-      else store.claimSession({ principalId: "dana", machine: "cedar", sessionId: "other-user", incarnation: "other-inc", provider: "codex", providerSessionId: conversation });
-      store.close();
-      const repair = await relayAdvanceThenUnprovenRestart(f);
+      holdByOtherOwner(f, held, "destination-provider-cleared-1");
       const before = readGrant(f.db, "cedar", "destination");
-      await assert.rejects(importOwner(f.config, "tess", repair), /earlier provider conversation is not owned by principal/);
+      clearDestination(f, 1);
+      assert.equal(await ownerListsDestination(f), true);
+      assert.equal((await send(f.base, f.envelope)).status, 200);
+      assert.deepEqual(readGrant(f.db, "cedar", "destination"), before);
+
+      const live = clearDestination(f, 1, "restarted-inc");
+      assert.equal((await send(f.base, f.envelope)).status, 409);
+      assert.equal(await ownerListsDestination(f), false);
+      await assert.rejects(importOwner(f.config, "tess", { machine: "cedar", sessionId: "destination", expectedOldIncarnation: "dest-inc",
+        expectedCurrentIncarnation: "restarted-inc", expectedCurrentProviderSessionId: live }), /owned by another principal/);
       assert.deepEqual(readGrant(f.db, "cedar", "destination"), before);
     } finally { await f.cleanup(); }
   });
 }
+
+test("a later clear to a conversation nobody else holds lets a restart advance", async () => {
+  const f = await fixture();
+  try {
+    holdByOtherOwner(f, "provider ownership", "destination-provider-cleared-1");
+    const before = readGrant(f.db, "cedar", "destination")!;
+    clearDestination(f, 1);
+    assert.equal((await discover(f)).status, 200);
+    assert.deepEqual(readGrant(f.db, "cedar", "destination"), before);
+    const free = clearDestination(f, 2, "restarted-inc");
+    assert.equal((await send(f.base, f.envelope)).status, 200);
+    assert.deepEqual(readGrant(f.db, "cedar", "destination"), { ...before, incarnation: "restarted-inc", providerSessionId: free });
+  } finally { await f.cleanup(); }
+});
 
 // The snapshot's resume metadata with one part of what a continuity chain must match left out.
 const INCOMPLETE_RESUME = {

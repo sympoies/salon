@@ -838,6 +838,10 @@ export class AccessStore {
     } catch (error) { this.#db.exec("ROLLBACK TO service_incarnation_advance; RELEASE service_incarnation_advance"); throw error; }
   }
 
+  /**
+   * Moves the grant along a proven continuity chain. A changed conversation that another principal holds,
+   * by provider ownership or by a session grant, is refused and nothing is written.
+   */
   advanceSessionContinuity(principalId: string, machine: string, sessionId: string,
     previousIncarnation: string, previousConversation: string, nextIncarnation: string, nextConversation: string): boolean {
     if (!nextIncarnation || !nextConversation) return false;
@@ -847,12 +851,22 @@ export class AccessStore {
       const result = this.#db.prepare(`
         UPDATE session_ownership SET incarnation = ?, provider_session_id = ?, updated_at = CURRENT_TIMESTAMP
         WHERE machine = ? AND session_id = ? AND principal_id = ? AND incarnation = ? AND provider_session_id = ?
-      `).run(nextIncarnation, nextConversation, machine, sessionId, principalId, previousIncarnation, previousConversation);
+          AND (provider_session_id = ? OR NOT EXISTS (
+            SELECT 1 FROM provider_ownership AS held
+            WHERE held.machine = session_ownership.machine AND held.provider = session_ownership.provider
+              AND held.provider_session_id = ? AND held.principal_id != session_ownership.principal_id
+            UNION ALL
+            SELECT 1 FROM session_ownership AS held
+            WHERE held.machine = session_ownership.machine AND held.provider = session_ownership.provider
+              AND held.provider_session_id = ? AND held.principal_id != session_ownership.principal_id
+          ))
+      `).run(nextIncarnation, nextConversation, machine, sessionId, principalId, previousIncarnation, previousConversation,
+        nextConversation, nextConversation, nextConversation);
       if (result.changes === 1) {
         this.#db.prepare(`UPDATE service_start_confirmation SET incarnation = ?
           WHERE machine = ? AND session_id = ? AND principal_id = ? AND incarnation = ?`).run(nextIncarnation, machine, sessionId, principalId, previousIncarnation);
         // The maintainer repair requires the owner to own the granted conversation.
-        // Record it here, except where another principal owns or is granted it.
+        // Record it here, except where another principal owns it, or is granted a conversation this move kept.
         this.#db.prepare(`
           INSERT INTO provider_ownership (machine, provider, provider_session_id, principal_id)
           SELECT machine, provider, provider_session_id, principal_id FROM session_ownership AS advanced

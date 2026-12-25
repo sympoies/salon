@@ -148,6 +148,62 @@ test("AccessStore atomically advances the exact continuity binding", () => {
   store.close();
 });
 
+/** `session-1` owned by tess on `previous`, after an older session whose managed reader has its history. */
+function continuityStore(name: string, previous: string) {
+  const path = join(tempRoot, `${name}.sqlite`);
+  const store = new AccessStore(path);
+  const claim = (principalId: string, sessionId: string, providerSessionId: string, machine = "summit", provider = "codex") =>
+    store.claimSession({ principalId, machine, sessionId, incarnation: "before", provider, providerSessionId });
+  claim("tess", "older", previous);
+  store.addManagedGrant("reader", "summit", "older", true);
+  claim("tess", "session-1", previous);
+  const advance = (next: string) =>
+    store.advanceSessionContinuity("tess", "summit", "session-1", "before", previous, "after", next);
+  const rows = () => {
+    const db = new DatabaseSync(path);
+    try {
+      return ["session_ownership", "provider_ownership", "service_start_confirmation", "read_grant"]
+        .map(table => db.prepare(`SELECT * FROM ${table}`).all());
+    } finally { db.close(); }
+  };
+  return { store, claim, advance, rows };
+}
+
+for (const held of ["provider ownership", "session grant"] as const) {
+  test(`AccessStore changes no row when another principal holds the new conversation by ${held}`, () => {
+    const f = continuityStore(`held-${held.replace(" ", "-")}`, "old");
+    if (held === "provider ownership") f.store.claimProvider("dana", "summit", "codex", "new");
+    else f.claim("dana", "other", "new");
+    const before = f.rows();
+    assert.equal(f.advance("new"), false);
+    assert.deepEqual(f.rows(), before);
+    f.store.close();
+  });
+
+  test(`AccessStore advances an unchanged conversation under another principal's ${held}`, () => {
+    const f = continuityStore(`unchanged-${held.replace(" ", "-")}`, "old");
+    if (held === "provider ownership") f.store.claimProvider("dana", "summit", "codex", "old");
+    else f.claim("dana", "other", "old");
+    assert.equal(f.advance("old"), true);
+    assert.equal(f.store.sessionGrant("summit", "session-1")?.incarnation, "after");
+    assert.equal(f.store.ownsProvider("tess", "summit", "codex", "old"), false);
+    f.store.close();
+  });
+}
+
+test("AccessStore advances past holders that do not conflict", () => {
+  const f = continuityStore("unconflicted", "old");
+  f.claim("tess", "sibling", "new");
+  f.store.claimProvider("tess", "summit", "codex", "new");
+  f.claim("dana", "elsewhere", "new", "cedar");
+  f.claim("dana", "other-agent", "new", "summit", "claude");
+  f.store.claimProvider("dana", "cedar", "codex", "new");
+  f.store.claimProvider("dana", "summit", "claude", "new");
+  assert.equal(f.advance("new"), true);
+  assert.equal(f.store.sessionGrant("summit", "session-1")?.providerSessionId, "new");
+  f.store.close();
+});
+
 test("AccessStore rolls back an ownership import when any identity conflicts", () => {
   const store = new AccessStore(join(tempRoot, "atomic-import.sqlite"));
   store.claimProvider("dana", "summit", "codex", "provider-1");
