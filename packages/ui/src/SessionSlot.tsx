@@ -67,7 +67,7 @@ import { useHarnessCompact } from "./harnessCompact.ts";
 import { SessionMenuOption, SessionTitleMenu, useSessionMenuCompact } from "./SessionTitleMenu.tsx";
 import { isSessionCardControl } from "./sessionCardInteraction.ts";
 import { SessionCopyMenu } from "./SessionCopyMenu.tsx";
-import { sessionCardCopyActions, type SessionCardCopyAction } from "./sessionCardCopy.ts";
+import { ATTACH_LABEL, sessionCardCopyActions, type SessionCardCopyAction } from "./sessionCardCopy.ts";
 import "./sessionCardRows.css";
 
 function preopenBrowserRepoTab(): Window | null {
@@ -828,12 +828,16 @@ export function SessionSlot({
       <RefreshIcon />
     </IconButton>
   ) : null;
-  const copyButton = s && copyActions.length ? (
+  // The trigger opens the whole menu, so it does not name where one attach entry works.
+  const copyName = copyAction
+    ? copyAction.kind === "command" ? "Copy session command" : "Copy provider session ID"
+    : copyActions[0]?.id === "attach" ? ATTACH_LABEL : copyActions[0]?.label;
+  const copyButton = s && copyName ? (
     <SessionCopyMenu actions={copyActions} mobile={viewport.mobile} copied={copiedCommand}
       open={openSlotMenuKey === `${slotMenuKey}:copy`}
       onOpenChange={(open) => setOpenSlotMenuKey(open ? `${slotMenuKey}:copy` : null)}
-      ariaLabel={`${copyAction ? copyAction.kind === "command" ? "Copy session command" : "Copy provider session ID" : copyActions[0]!.label} for ${sessionLabel(s)}`}
-      tooltip={copyAction ? copyAction.kind === "command" ? "Copy session command" : "Copy provider session ID" : copyActions[0]!.label}
+      ariaLabel={`${copyName} for ${sessionLabel(s)}`}
+      tooltip={copyName}
       onCopy={(action) => copySessionCommand(s, action)} />
   ) : null;
 

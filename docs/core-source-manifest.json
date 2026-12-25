@@ -656,7 +656,7 @@
     },
     "packages/ui/src/extensions.tsx": {
       "upstreamSha256": "d74f36fb4a5dff7fd66f7f0c3a1ce739403fd36af2ab9a41ac9fc29ed193c1b1",
-      "importedSha256": "75a81405d6a01332077e3e179fc3baed26aadc3e40d468720bbad2f447c728b5"
+      "importedSha256": "d6493df9d4147899b5900fad2dfc3b7078afb1a7c6150726dd8a1b0aed400df1"
     },
     "packages/ui/src/fonts/LICENSE.md": {
       "upstreamSha256": "e05a85f466a5317631799330bb43a6370d1504de66d4ca1efd0bfe35090728b9",

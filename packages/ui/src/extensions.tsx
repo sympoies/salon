@@ -63,8 +63,8 @@ export interface CopyFormat {
   value(session: CopyFormatSession): string | null | undefined;
 }
 
-// Ids of core's own copy action (sessionCardCopy.ts).
-const CORE_COPY_IDS = ["attach", "resume", "provider-session-id"];
+// Ids of core's own copy actions (sessionCardCopy.ts).
+const CORE_COPY_IDS = ["attach", "attach-local", "resume", "provider-session-id"];
 
 /** An installed distribution's device-local ordering policy. */
 export interface SessionOrdering {
