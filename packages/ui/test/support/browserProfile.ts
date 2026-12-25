@@ -38,7 +38,8 @@ export function runHeadlessChrome(args: readonly string[], options: { timeout: n
   // Keep this path short: Chrome fails when its socket path is too long.
   const profile = mkdtempSync(join(tmpdir(), "chrome-"));
   // spawnSync supports detached, but SpawnSyncOptions in @types/node does not declare it.
-  const spawnOptions = { ...options, encoding: "utf8" as const, detached: process.platform !== "win32" };
+  // Page dumps exceed Node's default output limit of 1 MiB, which makes it stop Chrome.
+  const spawnOptions = { maxBuffer: 16 * 1024 * 1024, ...options, encoding: "utf8" as const, detached: process.platform !== "win32" };
   try {
     const result = spawnSync(process.env.CHROME_BIN ?? "google-chrome",
       ["--headless", "--disable-gpu", "--no-sandbox", `--user-data-dir=${profile}`, ...args], spawnOptions);

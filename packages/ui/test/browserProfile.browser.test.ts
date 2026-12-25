@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -50,6 +50,18 @@ function leftovers(run: () => void): string[] {
 
 test("a layout measurement leaves no Chrome directory in the home directory", () => {
   assert.deepEqual(leftovers(() => { measureUiMarkup("<p>fixture</p>", 390, "const result={}"); }), []);
+});
+
+test("a one-shot Chrome returns a page dump larger than Node's default output limit", () => {
+  const root = mkdtempSync(join(tmpdir(), "chrome-dump-"));
+  try {
+    const path = join(root, "large.html");
+    writeFileSync(path, `<!doctype html><p>${"x".repeat(4 * 1024 * 1024)}</p>`);
+    const result = runHeadlessChrome(["--dump-dom", `file://${path}`], { timeout: 15_000 });
+    assert.equal(result.error, undefined);
+    assert.equal(result.status, 0);
+    assert.match(result.stdout.slice(-100), /<\/html>\s*$/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("a one-shot Chrome that times out leaves no Chrome directory", () => {

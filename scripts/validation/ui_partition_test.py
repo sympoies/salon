@@ -35,12 +35,15 @@ if os.environ.get("FAIL_GUARD") == "1":
             node.chmod(0o755)
             env = dict(os.environ, PATH=f"{root / 'bin'}:{os.environ['PATH']}", CALLS=str(root / "calls"))
             selected = {}
-            for kind in ["unit", "browser"]:
+            # The system bash on macOS is 3.2, which treats an empty array as unset.
+            env.pop("UI_TEST_SHARD", None)
+            for shell, kind in [(shell, kind) for shell in ["/bin/bash", "bash"] for kind in ["unit", "browser"]]:
                 (root / "calls").write_text("")
-                result = subprocess.run(["bash", str(root / "scripts/test-ui.sh"), kind], env=env, capture_output=True)
+                result = subprocess.run([shell, str(root / "scripts/test-ui.sh"), kind], env=env, capture_output=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 calls = [json.loads(line) for line in (root / "calls").read_text().splitlines()]
                 self.assertEqual(calls[0], ["--test", "test/domAssertSafety.test.ts"])
+                self.assertEqual(len(calls), 2, f"{shell} ran no selected {kind} tests: {result.stderr}")
                 selected[kind] = set(calls[1][3:])
             self.assertFalse(selected["unit"] & selected["browser"])
             self.assertEqual(selected["unit"] | selected["browser"], {f"test/{name}" for name in names})
