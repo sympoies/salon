@@ -1,6 +1,5 @@
 import { parseSessionNotice } from "@agent-console/shared";
 import { isUploadedPathLine, shortenUploadedFiles } from "./attachmentPaths.ts";
-import { stripPasteWrappers } from "./pastedContent.ts";
 
 /** Language-neutral marker prepended to voice-transcribed prompts so previews keep the transcript visible. */
 export const VOICE_PROMPT_TAG = "🎙️ ";
@@ -60,34 +59,38 @@ export function plainVoiceOnlyMessage(text: string): string {
   return blocks.map((block) => isVoice(block) ? block.split("\n").map((line) => line.slice(2)).join("\n") : block).join("\n\n");
 }
 
-const OPEN_PASTE_TAG = /<pasted_content id="([^"]*)">\n?/;
+// A complete paste wrapper, or one whose closing tag was lost: the daemon cuts a
+// History preview to 240 characters that end in "…".
+const PREVIEW_PASTE = /<pasted_content id="([^"]*)">\n?([\s\S]*?)(?:\n?<\/pasted_content id="\1">|…$)/g;
+const OPEN_PASTE_TAG = /^<pasted_content id="[^"]*">$/;
 
-/**
- * The daemon cuts a History preview to 240 characters that end in "…". Drop the
- * paste tag whose closing tag was lost, and any part of a tag left at the cut.
- */
-function stripCutPasteTag(text: string): string {
-  if (!text.endsWith("…")) return text;
-  const open = OPEN_PASTE_TAG.exec(text);
-  if (!open) return text.replace(/<pasted_content[^>]*…$/, "…");
-  const pasted = text.slice(open.index + open[0].length, -1);
-  const lastLine = pasted.lastIndexOf("\n");
-  const closeCut = lastLine >= 0 && `\n</pasted_content id="${open[1]}">`.startsWith(pasted.slice(lastLine));
-  return `${text.slice(0, open.index)}${closeCut ? pasted.slice(0, lastLine) : pasted}…`;
+/** Whether `part` is the start of a text that `matches`, tried with each ending of `sample`. */
+function startsMatch(part: string, sample: string, matches: (text: string) => boolean): boolean {
+  return [...sample].some((_, index) => matches(part + sample.slice(index)));
 }
 
-// A notice whose cut falls in the header or before the body, so the parser cannot read it.
-const CUT_NOTICE_HEADER = /^<!-- agent-notice:v1 [^\n]*(?:\r?\n){0,2}…$/;
+/** The pasted text; a session notice shows by its first body line, without the header. */
+function pastePreview(wrapper: string, id: string, inner: string): string {
+  const closeTag = `\n</pasted_content id="${id}">`;
+  const cut = !wrapper.endsWith(closeTag.trimStart());
+  const lastLine = inner.lastIndexOf("\n");
+  const pasted = cut && lastLine >= 0 && closeTag.startsWith(inner.slice(lastLine)) ? inner.slice(0, lastLine) : inner;
+  const shown = cut ? `${pasted}…` : pasted;
+  const line = parseSessionNotice(shown)?.body.split(/\r?\n/, 1)[0];
+  if (line !== undefined) return line && line !== "…" ? `Notice: ${line}` : "Notice";
+  const cutHeader = cut && pasted.startsWith("<!-- agent-")
+    && startsMatch(pasted, "<!-- agent-notice:v1 kind=x source=x id=x -->\n\n", (text) => parseSessionNotice(text) !== null);
+  return cutHeader ? "Notice" : shown;
+}
 
-/** A pasted session notice by its first body line, without the header. */
-function pastedNoticePreview(prompt: string): string {
-  if (CUT_NOTICE_HEADER.test(prompt)) return "Notice";
-  const notice = parseSessionNotice(prompt);
-  return notice ? `Notice: ${notice.body.split(/\r?\n/, 1)[0]!}` : prompt;
+/** Drop an opening paste tag that is itself cut, from "<pasted_" on; a shorter piece could be other text. */
+function dropCutOpenTag(text: string): string {
+  const start = text.endsWith("…") ? text.lastIndexOf("<pasted_") : -1;
+  return start >= 0 && startsMatch(text.slice(start, -1), '<pasted_content id="x">', (tag) => OPEN_PASTE_TAG.test(tag))
+    ? `${text.slice(0, start)}…` : text;
 }
 
 /** A stored prompt as the Session list and History previews show it. */
 export function compactPromptPreview(text: string): string {
-  const prompt = stripCutPasteTag(stripPasteWrappers(text));
-  return shortenUploadedFiles(compactVoicePromptNote(prompt === text ? text : pastedNoticePreview(prompt)));
+  return shortenUploadedFiles(compactVoicePromptNote(dropCutOpenTag(text.replace(PREVIEW_PASTE, pastePreview))));
 }
