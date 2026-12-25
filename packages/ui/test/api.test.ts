@@ -608,13 +608,13 @@ test("history messages admit the notice role only for a valid envelope without i
   });
 });
 
-test("history API drops old-daemon dsh rows and preserves supported providers", async () => {
+test("history API drops old-daemon retired-agent rows and preserves supported providers", async () => {
   const row = {
     id: "h-1", provider: "codex", provider_session_id: "provider-1", cwd: "/workspace/example",
     created_at: "2026-10-01T00:00:00Z", updated_at: "2026-10-01T00:00:01Z", resumable: true,
   };
   setFetchMock(async () => jsonResponse({ ok: true, data: {
-    sessions: [row, { ...row, id: "retired", provider: "dsh" }, { ...row, id: "h-2", provider: "claude" }],
+    sessions: [row, { ...row, id: "retired", provider: "retired-agent" }, { ...row, id: "h-2", provider: "claude" }],
     truncated: false,
   } }));
   const result = await listHistorySessions("host-a");

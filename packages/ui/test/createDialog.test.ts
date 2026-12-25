@@ -212,7 +212,7 @@ test("CreateDialog scopes a launch-profile choice to machines advertising it rea
   }
 });
 
-test("CreateDialog excludes old-daemon dsh and history-only profiles from Resume by ID", async () => {
+test("CreateDialog excludes old-daemon retired-agent and history-only profiles from Resume by ID", async () => {
   const { CreateDialog } = await ssr.loadModule<{ CreateDialog: ComponentType<Record<string, unknown>> }>("/src/CreateDialog.tsx");
   const window = new Window({ url: "http://localhost" });
   const previous = {
@@ -240,7 +240,7 @@ test("CreateDialog excludes old-daemon dsh and history-only profiles from Resume
     await act(async () => root.render(createElement(CreateDialog, {
       machines: ["host-a"],
       agentProfilesByMachine: { "host-a": normalizeAgentLaunchProfiles([
-        { id: "retired", label: "Retired", agent: "dsh", history_resume_supported: true },
+        { id: "retired", label: "Retired", agent: "retired-agent", history_resume_supported: true },
         { id: "history-only", label: "History only", agent: "claude", history_resume_supported: true },
         { id: "custom-codex", label: "Custom Codex", agent: "codex", provider_resume_import_supported: true },
       ]) },

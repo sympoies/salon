@@ -179,10 +179,10 @@ test("history projections carry the star and supported mutation capabilities", (
   });
 });
 
-test("history projection drops old-daemon dsh rows and preserves supported providers", () => {
+test("history projection drops old-daemon retired-agent rows and preserves supported providers", () => {
   const claude = { ...session, id: "h-claude", provider: "claude" };
   assert.deepEqual(projectHistorySessionsDaemonData({
-    sessions: [session, { ...session, id: "retired", provider: "dsh" }, claude],
+    sessions: [session, { ...session, id: "retired", provider: "retired-agent" }, claude],
     truncated: false,
   }), { sessions: [session, claude], truncated: false });
 });

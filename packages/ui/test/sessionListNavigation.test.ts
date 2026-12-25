@@ -200,17 +200,17 @@ test("host and harness filters intersect before pagination and exclude other ses
   assert.equal(paginateSessionList({ sessions: filtered, requestedPage: 2, pageSize: 1 }).pageCount, 1);
 });
 
-test("old-daemon dsh sessions use raw unknown-agent navigation and filters", async () => {
+test("old-daemon retired-agent sessions use raw unknown-agent navigation and filters", async () => {
   const { deriveSessionListHarnessOptions, filterSessionListSessions, paginateSessionList } = await import("../src/sessionListNavigation.ts");
   const { CLEAR_SESSION_FILTERS, filterRecords } = await import("../src/sessionFilters.ts");
-  const session = makeSession({ id: "retired", agent: "dsh", machine: "host-a" });
+  const session = makeSession({ id: "retired", agent: "retired-agent", machine: "host-a" });
   const sessions = [makeSession({ id: "current", agent: "codex", machine: "host-a" }), session];
-  assert.deepEqual(deriveSessionListHarnessOptions(sessions), [{ id: "codex", label: "Codex" }, { id: "dsh", label: "Unknown agent" }]);
-  const filtered = filterSessionListSessions({ sessions, harness: "dsh" });
+  assert.deepEqual(deriveSessionListHarnessOptions(sessions), [{ id: "codex", label: "Codex" }, { id: "retired-agent", label: "Unknown agent" }]);
+  const filtered = filterSessionListSessions({ sessions, harness: "retired-agent" });
   assert.deepEqual(filtered, [session]);
   assert.deepEqual(paginateSessionList({ sessions: filtered, requestedPage: 1, pageSize: 1 }).sessionKeys, ["host-a/retired"]);
   const row = { ...session, session_id: session.id, provider: session.agent };
-  assert.deepEqual(filterRecords([row], { ...CLEAR_SESSION_FILTERS, harnesses: ["dsh"] }), [row]);
+  assert.deepEqual(filterRecords([row], { ...CLEAR_SESSION_FILTERS, harnesses: ["retired-agent"] }), [row]);
   assert.deepEqual(filterRecords([row], { ...CLEAR_SESSION_FILTERS, harnesses: ["codex"] }), []);
 });
 
