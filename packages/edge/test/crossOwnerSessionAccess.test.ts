@@ -21,7 +21,8 @@ const admission = { relay_machine: "host-a", service_id: "resident-service", ser
 const env = { AGENT_CONSOLE_MACHINES: JSON.stringify(machines), AGENT_CONSOLE_PRINCIPALS: JSON.stringify(principals), AGENT_CONSOLE_STATE_DB: "/private/access.sqlite",
   AGENT_CONSOLE_COORDINATION_RELAYS: JSON.stringify([{ machine: "host-a", token: "r".repeat(32), ingress_token: "i".repeat(32) }]),
   AGENT_CONSOLE_CONSOLE_START_SERVICES: JSON.stringify([admission]) };
-const configured = (value: unknown) => loadConfig({ ...env, AGENT_CONSOLE_CROSS_OWNER_SESSION_ACCESS: JSON.stringify(value) });
+const configured = (value: unknown, services: unknown = [admission]) => loadConfig({ ...env,
+  AGENT_CONSOLE_CONSOLE_START_SERVICES: JSON.stringify(services), AGENT_CONSOLE_CROSS_OWNER_SESSION_ACCESS: JSON.stringify(value) });
 
 test("cross-owner access accepts a stable admitted service selector", () => {
   assert.deepEqual(configured([rule]).crossOwnerSessionAccess, [rule]);
@@ -38,6 +39,10 @@ test("cross-owner session access config is opt-in and rejects ambiguous or uncon
     [{ ...rule, services: [rule.services[0], rule.services[0]] }], [{ ...rule, wildcard: true }], [rule, rule],
     [{ owner: "owner-a", viewer: "viewer-b", sessions: [{ machine: "host-a", session_id: "resident" }] }],
   ]) assert.throws(() => configured(rules), /CROSS_OWNER_SESSION_ACCESS/);
+  for (const [name, refused] of [
+    ["message only", { ...admission, capabilities: ["message"] }],
+    ["another owner", { ...admission, owners: ["other-c"] }],
+  ] as const) assert.throws(() => configured([rule], [refused]), /CROSS_OWNER_SESSION_ACCESS/, name);
 });
 
 type Row = Record<string, unknown>;
