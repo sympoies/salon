@@ -35,6 +35,10 @@ Changes in each Salon core SDK release, newest first.
 - An empty string from an `AccountIdentitiesProvider` lookup now means no identity, the
   same as `null`. Before, it hid the account label that a Usage card shows when the host
   supplies no identity (issue #1241).
+- A `globalRead` principal's session and history lists no longer update ownership
+  records on machines outside its `machines`. Its own sessions there now carry
+  `read_only: true`; the edge already refused writes to them (issue #974). See
+  [read-only global view](package-boundary.md#read-only-global-view).
 
 ## SDK 0.1.174
 
