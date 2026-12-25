@@ -127,6 +127,9 @@ It holds only sessions that:
 - are owned by `owner` on `machine`;
 - have a lineage with `opener: null`, including sessions that now have a parent.
 
+These rules also apply when `owner` has `globalRead`.
+A `root` filter that names a session outside the grant returns the same empty list as an unknown ID.
+
 A `lineage.parent` whose session is outside the grant is returned as null,
 so a null parent does not by itself mean a root.
 
