@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState } from "react";
 import { markdownToPlainText } from "./markdownPlainText.ts";
-import { setOpenMessage, useOpenMessage } from "./messageActionsOpen.ts";
+import { onOwnAction, setOpenMessage, useOpenMessage } from "./messageActionsOpen.ts";
 import { availableMessageButtons, messageButtonDef, useMessageButtons } from "./messageButtonsPreference.ts";
 import { ReadAloud, SynthesisProviders } from "./ReadAloud.tsx";
 import { writeTerminalClipboardText } from "./terminalClipboard.ts";
@@ -45,11 +45,16 @@ export function MessageActions({ text, messageKey, onQuote }: {
   useEffect(() => {
     // Dismiss actions exist only in Show on demand; Always show keeps a row, and its error, until the next Read aloud.
     if (preference.mode !== "on-demand" || (!open && !keep)) return undefined;
-    // Escape, or a press outside this message, hides the row and clears a shown error.
-    const dismiss = () => { setOpenMessage(null); setDismissals(count => count + 1); };
+    // Escape, or a press outside this bubble, hides the row and clears a shown error. A row kept only for its
+    // Read aloud must not close the message that is open now: its buttons would go before their click.
+    const dismiss = () => { if (open) setOpenMessage(null); setDismissals(count => count + 1); };
     const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") dismiss(); };
     const onPress = (event: Event) => {
-      if (!row.current?.closest("article")?.contains(event.target as Node)) dismiss();
+      const target = event.target as Node;
+      if (row.current?.closest(".history-bubble")?.contains(target)) return;
+      // The other controls of this message, such as a tool row, keep the row: hiding it would move them mid-press.
+      if (row.current?.closest("article")?.contains(target) && onOwnAction(target)) return;
+      dismiss();
     };
     document.addEventListener("keydown", onKey);
     document.addEventListener("pointerdown", onPress);
