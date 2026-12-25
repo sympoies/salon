@@ -536,8 +536,8 @@ test("HistoryPanel shows each message's local send time", async () => {
   assert.equal(timeOf("earlier")?.textContent, "13:45");
   assert.equal(timeOf("earlier")?.getAttribute("datetime"), "2026-09-01T13:45:36");
   assert.equal(timeOf("today")?.textContent, "09:05", "a message from today shows only its time");
-  assert.equal(timeOf("untimed"), null);
-  assert.equal(timeOf("invalid"), null);
+  assert.equal(Boolean(timeOf("untimed")), false);
+  assert.equal(Boolean(timeOf("invalid")), false);
   assertNoElement(mounted.container, '[data-history-message-id="earlier"] header');
   assert.deepEqual([...mounted.container.querySelectorAll('.history-day-separator')].map(day => day.textContent), ['2026/9/1', 'Today']);
 });

@@ -3,11 +3,30 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import type { CallExpression, Expression, Node, SourceFile } from "typescript/unstable/ast";
+import type {
+  ArrowFunction,
+  CallExpression,
+  Expression,
+  FunctionDeclaration,
+  FunctionExpression,
+  MethodDeclaration,
+  Node,
+  SourceFile,
+} from "typescript/unstable/ast";
 import {
+  isArrayLiteralExpression,
+  isArrowFunction,
+  isBlock,
   isCallExpression,
+  isElementAccessExpression,
+  isFunctionDeclaration,
+  isFunctionExpression,
   isIdentifier,
+  isMethodDeclaration,
+  isNonNullExpression,
   isPropertyAccessExpression,
+  isPropertyAssignment,
+  isReturnStatement,
   isSpreadElement,
   isVariableDeclaration,
 } from "typescript/unstable/ast/is";
@@ -52,9 +71,9 @@ import { API } from "typescript/unstable/sync";
 // a silent detector break cannot slip through.
 //
 // Known residual gaps (intentionally not flagged; see the PR write-up):
-//   - a DOM node returned from a locally-defined helper function, e.g.
-//     `assert.equal(getNode(), null)`, where the node type is not visible at the
-//     call site.
+//   - a DOM node that reaches the assertion through anything other than a lookup,
+//     a list of lookups, a local variable, or a helper in the same file or
+//     ./support whose body returns one of those, e.g. a function parameter.
 
 const TEST_DIR = fileURLToPath(new URL(".", import.meta.url));
 
@@ -99,16 +118,28 @@ const DOM_NODE_PROPERTIES = new Set([
   "lastChild",
 ]);
 
+// Array methods that return the nodes of the list they are called on.
+const LIST_METHODS = new Set(["at", "filter", "find", "slice"]);
+
+// Names that stand for a raw DOM node: variables that hold one, each within the
+// block that declares it, and helper functions that return one.
+interface RawNames {
+  readonly variables: { readonly name: string; readonly scope: Node }[];
+  readonly helpers: Set<string>;
+}
+
+type FunctionNode = ArrowFunction | FunctionDeclaration | FunctionExpression | MethodDeclaration;
+
 interface Violation {
   readonly file: string;
   readonly line: number;
   readonly snippet: string;
 }
 
-function listTestFiles(): string[] {
+function listFiles(accept: (name: string) => boolean): string[] {
   return readdirSync(TEST_DIR, { recursive: true })
     .map((entry) => String(entry))
-    .filter((name) => name.endsWith(".test.ts") && !name.endsWith(SELF))
+    .filter(accept)
     .map((name) => join(TEST_DIR, name))
     .sort();
 }
@@ -129,51 +160,76 @@ function isComparisonAssert(call: CallExpression): boolean {
   return leftmostIdentifier(callee.expression) === "assert";
 }
 
-// A raw, un-projected DOM-node expression: a DOM lookup call or a DOM-node
-// property access. Projected forms (`x.querySelector(s)?.dataset.k ?? null`,
-// `x.contains(node)`, `x.activeElement?.id`) resolve to a different outer node
-// and are not flagged.
-function isRawDomNode(node: Expression, rawNodeVars: ReadonlySet<string>): boolean {
-  if (isCallExpression(node) && isPropertyAccessExpression(node.expression)) {
-    if (DOM_LOOKUP_METHODS.has(node.expression.name.text)) return true;
+// A raw, un-projected DOM-node expression: a DOM lookup call, a DOM-node property
+// access, a name that stands for one, or a list of them and its members.
+// Projected forms (`x.querySelector(s)?.dataset.k ?? null`, `x.contains(node)`,
+// `helper()?.id`) resolve to a different outer node and are not flagged.
+function isRawDomNode(node: Expression, names: RawNames): boolean {
+  if (isNonNullExpression(node) || isElementAccessExpression(node) || isSpreadElement(node)) {
+    return isRawDomNode(node.expression, names);
   }
-  if (isPropertyAccessExpression(node) && DOM_NODE_PROPERTIES.has(node.name.text)) {
-    return true;
+  if (isArrayLiteralExpression(node)) {
+    return node.elements.some((element) => isRawDomNode(element, names));
   }
-  if (isIdentifier(node) && rawNodeVars.has(node.text)) {
-    return true;
+  if (isCallExpression(node)) {
+    const callee = node.expression;
+    if (isIdentifier(callee)) return names.helpers.has(callee.text);
+    if (!isPropertyAccessExpression(callee)) return false;
+    const method = callee.name.text;
+    return DOM_LOOKUP_METHODS.has(method) || names.helpers.has(method) ||
+      (LIST_METHODS.has(method) && isRawDomNode(callee.expression, names));
   }
-  return false;
+  if (isPropertyAccessExpression(node)) return DOM_NODE_PROPERTIES.has(node.name.text);
+  return isIdentifier(node) &&
+    names.variables.some(({ name, scope }) => name === node.text && scope.pos <= node.pos && node.end <= scope.end);
 }
 
-// Collect local `const`/`let` names whose initializer is a raw, un-projected DOM
-// node, so a later bare comparison against that variable is still caught.
-function collectRawNodeVars(source: SourceFile): Set<string> {
-  const names = new Set<string>();
+function returnsRawDomNode(fn: FunctionNode, names: RawNames): boolean {
+  if (fn.body === undefined) return false;
+  if (!isBlock(fn.body)) return isRawDomNode(fn.body, names);
+  let found = false;
   const visit = (node: Node): void => {
-    if (
-      isVariableDeclaration(node) &&
-      isIdentifier(node.name) &&
-      node.initializer !== undefined &&
-      isRawDomNode(node.initializer, names)
-    ) {
-      names.add(node.name.text);
-    }
+    // A nested function's return value is not this function's.
+    if (isArrowFunction(node) || isFunctionDeclaration(node) || isFunctionExpression(node) || isMethodDeclaration(node)) return;
+    if (isReturnStatement(node) && node.expression !== undefined && isRawDomNode(node.expression, names)) found = true;
     node.forEachChild(visit);
   };
-  source.forEachChild(visit);
+  fn.body.forEachChild(visit);
+  return found;
+}
+
+// Collect the variables and helpers whose initializer or body yields a raw,
+// un-projected DOM node, so a later bare comparison against the name is still
+// caught. Children go first: a helper can return a variable it declares.
+function collectRawNames(source: SourceFile, sharedHelpers: Iterable<string> = []): RawNames {
+  const names: RawNames = { variables: [], helpers: new Set(sharedHelpers) };
+  const visit = (node: Node, scope: Node): void => {
+    node.forEachChild((child) => visit(child, isBlock(node) ? node : scope));
+    if (isFunctionDeclaration(node) || isMethodDeclaration(node)) {
+      if (node.name !== undefined && isIdentifier(node.name) && returnsRawDomNode(node, names)) names.helpers.add(node.name.text);
+      return;
+    }
+    if (!isVariableDeclaration(node) && !isPropertyAssignment(node)) return;
+    if (!isIdentifier(node.name) || node.initializer === undefined) return;
+    if (isArrowFunction(node.initializer) || isFunctionExpression(node.initializer)) {
+      if (returnsRawDomNode(node.initializer, names)) names.helpers.add(node.name.text);
+    } else if (isVariableDeclaration(node) && isRawDomNode(node.initializer, names)) {
+      names.variables.push({ name: node.name.text, scope });
+    }
+  };
+  source.forEachChild((node) => visit(node, source));
   return names;
 }
 
-function findViolations(file: string, source: SourceFile): Violation[] {
-  const rawNodeVars = collectRawNodeVars(source);
+function findViolations(file: string, source: SourceFile, sharedHelpers: Iterable<string> = []): Violation[] {
+  const names = collectRawNames(source, sharedHelpers);
   const violations: Violation[] = [];
   const visit = (node: Node): void => {
     if (isCallExpression(node) && isComparisonAssert(node)) {
       const operands = node.arguments.filter((arg) => !isSpreadElement(arg)) as Expression[];
       // The 3rd `node:assert` argument is a message string, never an operand.
       for (const operand of operands.slice(0, 2)) {
-        if (isRawDomNode(operand, rawNodeVars)) {
+        if (isRawDomNode(operand, names)) {
           const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
           const snippet = node.getText(source).replace(/\s+/g, " ").slice(0, 120);
           violations.push({ file, line: line + 1, snippet });
@@ -247,14 +303,16 @@ function parseSources(entries: ReadonlyArray<{ id: string; text: string }>): Par
 }
 
 test("no UI test passes a raw Happy DOM object to a node:assert comparison", () => {
-  const files = listTestFiles();
+  const files = listFiles((name) => name.endsWith(".test.ts") && !name.endsWith(SELF));
   assert.ok(files.length > 0, "expected to find UI test files to scan");
+  const supportFiles = listFiles((name) => name.startsWith("support/") && name.endsWith(".ts"));
 
-  const { sources, close } = parseSources(files.map((file) => ({ id: file, text: readFileSync(file, "utf8") })));
+  const { sources, close } = parseSources([...files, ...supportFiles].map((file) => ({ id: file, text: readFileSync(file, "utf8") })));
   const violations: Violation[] = [];
   try {
-    for (const [file, source] of sources) {
-      violations.push(...findViolations(file, source));
+    const sharedHelpers = supportFiles.flatMap((file) => [...collectRawNames(sources.get(file) as SourceFile).helpers]);
+    for (const file of files) {
+      violations.push(...findViolations(file, sources.get(file) as SourceFile, sharedHelpers));
     }
   } finally {
     close();
@@ -287,6 +345,12 @@ test("domAssertSafety guard still flags raw DOM operands (positive control)", ()
     "  assert.strictEqual(document.activeElement, el);", // raw DOM property -> flag
     '  const found = root.getElementById("z");', // tracked raw-node local...
     "  assert.deepEqual(found, el);", // ...compared bare -> flag
+    '  const button = () => root.querySelector("button");',
+    "  assert.equal(button(), null);", // helper that returns a lookup -> flag
+    "  const h = { row(id: string) { const row = [...root.querySelectorAll(id)].find(Boolean); return row; } };",
+    '  assert.equal(h.row("a"), undefined);', // method that returns a listed node -> flag
+    "  assert.equal(sharedItem(), undefined);", // helper from ./support -> flag
+    '  assert.equal([...root.querySelectorAll("p")][0], el);', // member of a list -> flag
     "}",
   ].join("\n");
   const safe = [
@@ -295,6 +359,12 @@ test("domAssertSafety guard still flags raw DOM operands (positive control)", ()
     '  assert.equal(root.querySelector(".x")?.getAttribute("data-k") ?? null, null);', // projected -> no flag
     '  assert.strictEqual(root.textContent, "hi");', // non-DOM property -> no flag
     '  assert.equal(root.children.length, 0, root.querySelector(".x"));', // raw node is the 3rd (message) arg -> no flag
+    '  const button = () => root.querySelector("button");',
+    "  assert.equal(Boolean(button()), false);", // projected helper result -> no flag
+    '  const labels = () => [...root.querySelectorAll("p")].map((p) => p.textContent);',
+    '  assert.deepEqual(labels(), ["hi"]);', // helper that returns projected values -> no flag
+    '  { const item = root.querySelector("p"); item?.remove(); }',
+    '  { const item = "hi"; assert.equal(item, "hi"); }', // same name as a node in another block -> no flag
     "}",
   ].join("\n");
 
@@ -303,9 +373,9 @@ test("domAssertSafety guard still flags raw DOM operands (positive control)", ()
     { id: "safe", text: safe },
   ]);
   try {
-    const hazardHits = findViolations("hazard", sources.get("hazard") as SourceFile);
+    const hazardHits = findViolations("hazard", sources.get("hazard") as SourceFile, ["sharedItem"]);
     const safeHits = findViolations("safe", sources.get("safe") as SourceFile);
-    assert.equal(hazardHits.length, 3, `expected 3 hazards, got ${JSON.stringify(hazardHits)}`);
+    assert.equal(hazardHits.length, 7, `expected 7 hazards, got ${JSON.stringify(hazardHits)}`);
     assert.equal(safeHits.length, 0, `expected 0 safe violations, got ${JSON.stringify(safeHits)}`);
   } finally {
     close();

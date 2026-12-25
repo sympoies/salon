@@ -146,13 +146,13 @@ test("#942 an empty composer shows the paperclip and the mic; text adds send bes
     await h.render("idle");
     assert.ok(button(h.container, "Attach files"), "the paperclip is always there");
     assert.ok(button(h.container, "Voice"), "an empty composer offers the mic");
-    assert.equal(button(h.container, "Send reply"), null, "and no send button");
+    assert.equal(Boolean(button(h.container, "Send reply")), false, "and no send button");
     await h.write("next task");
     assert.ok(button(h.container, "Attach files"), "the paperclip stays while typing");
     assert.ok(button(h.container, "Send reply"));
     assert.ok(button(h.container, "Voice"), "the mic stays beside send");
     await h.write("   ");
-    assert.equal(button(h.container, "Send reply"), null, "blank text counts as empty");
+    assert.equal(Boolean(button(h.container, "Send reply")), false, "blank text counts as empty");
   } finally { await h.close(); }
 });
 test("#942 attaching files uploads them to the session host and adds chips to the draft", async () => {
