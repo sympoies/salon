@@ -11,9 +11,15 @@ import test, { type TestContext } from "node:test";
 import type { ChildProcess } from "node:child_process";
 import { parse } from "@decimalturn/toml-patch";
 
-// The daemon lifetime is a little longer than the 8 s test timeout, so it only
+// docker/start.ts gives its daemon 15 s to become ready. Wait longer than that,
+// so a busy host does not fail a start that startup itself still accepts.
+const startWaitMs = 30_000;
+// Some tests start the edge twice. Leave time for both waits and the shutdowns.
+const testTimeoutMs = 2 * startWaitMs + 10_000;
+
+// The daemon lifetime is a little longer than the test timeout, so it only
 // matters when the test run dies before its cleanup.
-async function fixture(t: TestContext, { earlyExit = false, refuseHookSetup = false, daemonLifetimeMs = 10_000 } = {}) {
+async function fixture(t: TestContext, { earlyExit = false, refuseHookSetup = false, daemonLifetimeMs = testTimeoutMs + 2000 } = {}) {
   const root = await mkdtemp(join(tmpdir(), "salon-start-"));
   const children: ChildProcess[] = [];
   t.after(async () => {
@@ -109,11 +115,12 @@ export function startWorkspaceEdge({ daemonToken, clientToken, accessDbPath, onS
 }
 
 async function waitFile(path: string, running: { child: ChildProcess; output: () => string }) {
-  for (let i = 0; i < 150; i++) {
+  const deadline = Date.now() + startWaitMs;
+  while (Date.now() < deadline) {
     try { return JSON.parse(await readFile(path, "utf8")); } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
-    if (running.child.exitCode !== null) {
+    if (running.child.exitCode !== null || running.child.signalCode !== null) {
       assert.fail(`Startup exited before ready: ${running.output()}`);
     }
     await delay(20);
@@ -121,7 +128,7 @@ async function waitFile(path: string, running: { child: ChildProcess; output: ()
   assert.fail(`Startup did not become ready: ${running.output()}`);
 }
 
-test("waits for daemon readiness, keeps credentials separate and stable, and stops both children", { timeout: 8000 }, async t => {
+test("waits for daemon readiness, keeps credentials separate and stable, and stops both children", { timeout: testTimeoutMs }, async t => {
   const f = await fixture(t);
   const first = f.start();
   const edge = await waitFile(join(f.root, "edge.json"), first);
@@ -152,7 +159,7 @@ test("waits for daemon readiness, keeps credentials separate and stable, and sto
   assert.equal(again.clientToken, edge.clientToken, "container restart retains browser login credential");
 });
 
-test("daemon startup failure terminates the container without starting edge", { timeout: 8000 }, async t => {
+test("daemon startup failure terminates the container without starting edge", { timeout: testTimeoutMs }, async t => {
   const f = await fixture(t, { earlyExit: true });
   const running = f.start();
   const [code] = await once(running.child, "exit");
@@ -160,7 +167,7 @@ test("daemon startup failure terminates the container without starting edge", { 
   await assert.rejects(readFile(join(f.root, "edge.json")), { code: "ENOENT" });
 });
 
-test("the fake daemon ends by itself when nothing is left to stop it", { timeout: 8000 }, async t => {
+test("the fake daemon ends by itself when nothing is left to stop it", { timeout: testTimeoutMs }, async t => {
   const f = await fixture(t, { daemonLifetimeMs: 2000 });
   const running = f.start();
   await waitFile(join(f.root, "daemon.json"), running);
@@ -170,7 +177,7 @@ test("the fake daemon ends by itself when nothing is left to stop it", { timeout
   assert.equal(await Promise.race([closed, delay(4000, false)]), true, "fake daemon outlived its time limit");
 });
 
-test("initializes trust for only the default Codex workspace across restarts", { timeout: 8000 }, async t => {
+test("initializes trust for only the default Codex workspace across restarts", { timeout: testTimeoutMs }, async t => {
   const f = await fixture(t);
   const config = join(f.codexHome, "config.toml");
   const first = f.start();
@@ -190,7 +197,7 @@ test("initializes trust for only the default Codex workspace across restarts", {
   assert.equal(await readFile(config, "utf8"), initial);
 });
 
-test("adds Codex workspace trust alongside existing user settings", { timeout: 8000 }, async t => {
+test("adds Codex workspace trust alongside existing user settings", { timeout: testTimeoutMs }, async t => {
   const f = await fixture(t);
   const config = join(f.codexHome, "config.toml");
   const initial = '# User settings\nmodel = "example-model"\n\n[projects."/other/project"]\ntrust_level = "untrusted"\n';
@@ -205,7 +212,7 @@ test("adds Codex workspace trust alongside existing user settings", { timeout: 8
   assert.equal(projects[f.workspace].trust_level, "trusted");
 });
 
-test("preserves an explicit Codex workspace trust decision", { timeout: 8000 }, async t => {
+test("preserves an explicit Codex workspace trust decision", { timeout: testTimeoutMs }, async t => {
   const f = await fixture(t);
   const config = join(f.codexHome, "config.toml");
   const initial = `projects = { '${f.workspace}' = { trust_level = 'untrusted' } } # User decision\n`;
@@ -216,7 +223,7 @@ test("preserves an explicit Codex workspace trust decision", { timeout: 8000 }, 
   assert.equal(await readFile(config, "utf8"), initial);
 });
 
-test("limits automatic Codex trust to the default workspace when startup uses another directory", { timeout: 8000 }, async t => {
+test("limits automatic Codex trust to the default workspace when startup uses another directory", { timeout: testTimeoutMs }, async t => {
   const f = await fixture(t);
   const otherDirectory = join(f.home, "Project/extra");
   await mkdir(otherDirectory);
@@ -227,7 +234,7 @@ test("limits automatic Codex trust to the default workspace when startup uses an
   assert.equal(projects[f.workspace].trust_level, "trusted");
 });
 
-test("attempts Claude activity setup before the edge starts and tolerates a refusal", { timeout: 8000 }, async t => {
+test("attempts Claude activity setup before the edge starts and tolerates a refusal", { timeout: testTimeoutMs }, async t => {
   const f = await fixture(t, { refuseHookSetup: true });
   const running = f.start();
   const edge = await waitFile(join(f.root, "edge.json"), running);
@@ -239,7 +246,7 @@ test("attempts Claude activity setup before the edge starts and tolerates a refu
   assert.match(running.output(), /Claude activity hook setup failed/);
 });
 
-test("keeps a browser session in the runtime state volume across restarts", { timeout: 8000 }, async t => {
+test("keeps a browser session in the runtime state volume across restarts", { timeout: testTimeoutMs }, async t => {
   const f = await fixture(t);
   const first = f.start();
   const edge = await waitFile(join(f.root, "edge.json"), first);
