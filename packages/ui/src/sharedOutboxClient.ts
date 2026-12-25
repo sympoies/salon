@@ -16,6 +16,14 @@ export interface LocalSharedAdmission {
   readonly created_at: number;
   readonly attempted: boolean;
 }
+/** A reply taken back for editing. It leaves only with a send that contains it or an explicit discard, and never sends itself. */
+export interface TakenBackReply {
+  readonly id: string;
+  readonly text: string;
+  readonly attachments: readonly OutgoingAttachment[];
+  /** `pending` until the server confirms the cancel; `unconfirmed` when the server no longer has the reply. */
+  readonly status: "pending" | "ready" | "unconfirmed";
+}
 export interface SharedClientTarget {
   readonly key: string;
   readonly namespace: string;
@@ -34,6 +42,7 @@ export interface SharedClientTarget {
   readonly submittedProofs?: Readonly<Record<string, string>>;
   /** Rows whose local echo the owner dismissed (#110). The server row is untouched. */
   readonly dismissedIds?: readonly string[];
+  readonly takenBack?: readonly TakenBackReply[];
   /** Replies cached as waiting that a server with older state no longer has. Local only: never uploaded. */
   readonly missing?: readonly SharedOutboxItem[];
 }
@@ -115,6 +124,17 @@ function associateIntent(row: SharedClientTarget, previous: string, next: string
     attachmentNames: Object.fromEntries(Object.entries(row.attachmentNames ?? {})
       .map(([path, value]) => [path, value.intentId === previous ? { ...value, intentId: next } : value])) };
 }
+/** The cached snapshot decides each copy whose cancel is not confirmed. A reply that may have been sent keeps no copy. */
+function reconcileTakenBack(row: SharedClientTarget, newer: boolean): SharedClientTarget {
+  if (!row.takenBack?.length) return row;
+  return { ...row, takenBack: row.takenBack.flatMap((copy): TakenBackReply[] => {
+    if (copy.status === "ready") return [copy];
+    const item = row.snapshot.items.find(other => other.id === copy.id);
+    if (!item) return !newer ? [copy] : row.missing?.some(other => other.id === copy.id) ? [] : [{ ...copy, status: "unconfirmed" }];
+    if (item.request_id !== null) return [];
+    return item.state === "cancelled" ? [{ ...copy, status: "ready" }] : item.state === "queued" ? [{ ...copy, status: "pending" }] : [];
+  }) };
+}
 /** Replace the cached snapshot. `newer` also retires local records of rows it no longer holds. */
 function adopt(row: SharedClientTarget, snapshot: SharedOutboxSnapshot, newer: boolean): SharedClientTarget {
   // Recover ownership even if the response to Resend was lost.
@@ -126,7 +146,7 @@ function adopt(row: SharedClientTarget, snapshot: SharedOutboxSnapshot, newer: b
   }
   const missing = row.missing?.filter(item => !snapshot.items.some(other => other.id === item.id));
   const kept = (id: string) => row.admissions.some(item => item.id === id) || Boolean(missing?.some(item => item.id === id));
-  return { ...row, snapshot, missing,
+  return reconcileTakenBack({ ...row, snapshot, missing,
     localIntentIds: newer
       ? row.localIntentIds!.filter(id => kept(id) || snapshot.items.some(item => item.id === id)) : row.localIntentIds,
     unattributedIntentIds: newer
@@ -136,7 +156,10 @@ function adopt(row: SharedClientTarget, snapshot: SharedOutboxSnapshot, newer: b
       ? Object.fromEntries(Object.entries(row.attachments ?? {}).filter(([id]) =>
         kept(id) || snapshot.items.some(item => item.id === id && item.state !== "cancelled" && item.state !== "command_dispatched"))) : row.attachments,
     submittedProofs: Object.fromEntries(Object.entries(row.submittedProofs ?? {}).filter(([id]) => snapshot.items.some(item => item.id === id) || row.admissions.some(item => item.id === id))),
-    dismissedIds: row.dismissedIds?.filter(id => snapshot.items.some(item => item.id === id)) };
+    dismissedIds: row.dismissedIds?.filter(id => snapshot.items.some(item => item.id === id)) }, newer);
+}
+function withoutTakenBack(row: SharedClientTarget, ids: readonly string[]): SharedClientTarget {
+  return row.takenBack?.some(copy => ids.includes(copy.id)) ? { ...row, takenBack: row.takenBack.filter(copy => !ids.includes(copy.id)) } : row;
 }
 const databases = new WeakMap<IDBFactory, Promise<IDBDatabase>>();
 function database(factory: IDBFactory | undefined): Promise<IDBDatabase> {
@@ -427,7 +450,8 @@ export class SharedOutboxClient {
       attachments: Object.fromEntries(Object.entries(row.attachments ?? {}).filter(([key]) => key !== id)),
       attachmentNames: Object.fromEntries(Object.entries(row.attachmentNames ?? {}).filter(([, value]) => value.intentId !== id)) }));
   }
-  async enqueue(session: ReplySession, text: string, attachments: readonly OutgoingAttachment[] = []): Promise<string> {
+  /** `takenBack` names the taken-back replies this text contains; their copies go once the text is saved. */
+  async enqueue(session: ReplySession, text: string, attachments: readonly OutgoingAttachment[] = [], takenBack: readonly string[] = []): Promise<string> {
     this.requireActive();
     text = text.replace(/\r\n?/g, "\n").replace(/\t/g, "    ");
     if (/[\u0000-\u0009\u000b-\u001f\u007f]/.test(text)) throw new Error("The reply contains unsupported control characters. Your draft has been kept.");
@@ -448,7 +472,7 @@ export class SharedOutboxClient {
     const saved = await this.commit(target, row => {
       if (row.admissions.length >= 256) throw new Error("This device's reply queue is full. Your draft has been kept.");
       const names = attached.flatMap(file => file.original_name ? [[file.path, { name: file.original_name, createdAt: Date.now(), intentId: id }] as const] : []);
-      return { ...row, attachments: { ...row.attachments, ...(attached.length ? { [id]: attached } : {}) },
+      return { ...withoutTakenBack(row, takenBack), attachments: { ...row.attachments, ...(attached.length ? { [id]: attached } : {}) },
         attachmentNames: Object.fromEntries([...Object.entries(row.attachmentNames ?? {}).filter(([, value]) => typeof value === "object" && Date.now() - value.createdAt < ATTACHMENT_NAME_MAX_AGE_MS), ...names].slice(-MAX_ATTACHMENT_NAMES)), localIntentIds: [...row.localIntentIds!, id],
         admissions: [...row.admissions, { id, text, created_at: Date.now(), attempted: false }] };
     });
@@ -458,6 +482,10 @@ export class SharedOutboxClient {
     this.rows.set(saved.key, saved);
     if (!this.active()) return id;
     this.changed();
+    // A copy from before a restart belongs to the earlier incarnation's row.
+    for (const row of this.rows.values()) if (row.target.machine === session.machine && row.target.id === session.id
+      && row.takenBack?.some(copy => takenBack.includes(copy.id)))
+      void this.update(row.target, current => withoutTakenBack(current, takenBack)).catch(() => {});
     void this.sync(target).then(() => this.sync(target)); return id;
   }
   /** Transfer one durable local batch; the server confirms before local removal. */
@@ -502,15 +530,33 @@ export class SharedOutboxClient {
     return item.state === "queued" && item.request_id === null
       && row.target.incarnation === session.session_incarnation && !isReadOnlySession(session);
   }
+  /** Replies taken back for editing, in every incarnation of the session. A pending one still shows as queued. */
+  takenBack(session: Session): readonly { readonly target: SharedOutboxTarget; readonly copy: TakenBackReply }[] {
+    return this.targets(session).flatMap(row => (row.takenBack ?? []).filter(copy => copy.status !== "pending").map(copy => ({ target: row.target, copy })));
+  }
+  async discardTakenBack(target: SharedOutboxTarget, id: string): Promise<void> {
+    await this.update(target, row => withoutTakenBack(row, [id]));
+  }
+  /** Cancel a reply to edit it. Returns its copy only when the edge confirmed that the reply was never claimed. */
+  async takeBack(session: Session, target: SharedOutboxTarget, id: string): Promise<TakenBackReply | undefined> {
+    await this.cancelQueued(session, target, id, true);
+    return this.state(target).takenBack?.find(copy => copy.id === id && copy.status === "ready");
+  }
   /** Cancel a reply before the edge claims it. The refreshed reply, not the error, says who won. */
-  async cancelQueued(session: Session, target: SharedOutboxTarget, id: string): Promise<void> {
+  async cancelQueued(session: Session, target: SharedOutboxTarget, id: string, edit = false): Promise<void> {
     const key = this.cancelKey(target, id);
     if (this.cancels.get(key)?.running) return;
     this.cancels.set(key, { running: true }); this.changed();
     const find = () => this.state(target).snapshot.items.find(item => item.id === id);
     const pressed = find();
-    let failure: unknown;
+    let failure: unknown, saved = false;
     try {
+      // Save the text before the request, so a reload or a lost response cannot lose it.
+      if (pressed && (edit || this.state(target).takenBack?.some(copy => copy.id === id))) await this.update(target, row => {
+        const other = withoutTakenBack(row, [id]);
+        return edit ? { ...other, takenBack: [...(other.takenBack ?? []), { id, text: pressed.text, attachments: row.attachments?.[id] ?? [], status: "pending" }] } : other;
+      });
+      saved = true;
       // The edge can put a claimed reply back in the queue, which only changes its revision. Try that once more.
       for (let item = pressed, attempt = 0; item && attempt < 2; attempt++) {
         if (item.text !== pressed!.text || !this.mayCancelQueued(session, this.state(target), item)) break;
@@ -518,8 +564,8 @@ export class SharedOutboxClient {
         try {
           this.requireActive();
           const cancelled = await cancelQueuedSharedOutbox(target, item); this.requireActive();
-          await this.update(target, row => ({ ...row, snapshot: { ...row.snapshot,
-            items: row.snapshot.items.map(other => other.id === id ? cancelled : other) } }));
+          await this.update(target, row => reconcileTakenBack({ ...row, snapshot: { ...row.snapshot,
+            items: row.snapshot.items.map(other => other.id === id ? cancelled : other) } }, false));
         } catch (error) { failure = error; }
         // A read already in flight began before the change; read again once it ends.
         await this.working.get(this.key(target))?.catch(() => {});
@@ -529,14 +575,15 @@ export class SharedOutboxClient {
         if (current?.revision === item.revision) break;
         item = current;
       }
-    } finally {
+    } catch { /* Without the saved copy nothing was requested; the note says so. */ } finally {
       const item = find();
       if (!item || item.state === "cancelled" || item.state === "refused") this.cancels.delete(key);
       else this.cancels.set(key, { running: false, subject: cancelSubject(item),
-        note: item.state !== "queued" ? "This reply was already being sent, so it was not cancelled."
+        note: !saved ? "Could not save the text on this device, so the reply was not changed."
+          : item.state !== "queued" ? `This reply was already being sent, so it ${edit ? "cannot be edited" : "was not cancelled"}.`
           : failure instanceof SharedOutboxRequestError && (failure.status === 401 || failure.status === 403)
-            ? "Your access to change this reply changed. It was not cancelled."
-            : "Could not confirm the cancel, so the reply may still be sent. Try again." });
+            ? `Your access to change this reply changed. It was not ${edit ? "taken back" : "cancelled"}.`
+            : `Could not confirm the ${edit ? "edit" : "cancel"}, so the reply may still be sent. Try again.` });
       this.changed();
     }
   }

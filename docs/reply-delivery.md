@@ -71,17 +71,32 @@ defined in [the shared types](../packages/shared/src/sharedOutbox.ts):
 - A claimed item can no longer be edited, cancelled or moved.
 - Cancel keeps a tombstone, so a delayed admission retry cannot recreate the item.
 - Capacity limits apply, such as `SHARED_OUTBOX_MAX_ITEMS` and `SHARED_OUTBOX_MAX_TEXT_BYTES`.
-- The conversation offers `cancel` only. It has no Edit or Move controls for queued items.
+- The conversation uses `cancel` only, for both **Cancel** and **Edit**. It has no Move control.
 
-### Cancel in the conversation
+### Cancel and Edit in the conversation
 
-- **Cancel** shows on this device's own reply while the edge holds it unclaimed in the current session.
-- A read-only session, a claimed reply and a reply that has not reached the edge do not show it.
+- **Cancel** and **Edit** show on this device's own reply while the edge holds it unclaimed in the current session.
+- A read-only session, a claimed reply and a reply that has not reached the edge do not show them.
 - The refreshed outbox decides the result, not the response to the request.
 - If the claim won, the reply keeps its real state and a note says that it was already being sent.
 - If the edge put the reply back in the queue meanwhile, the client tries once more on the new revision.
 - After a timeout the client only reads the outbox again. It never repeats the request.
-- Uploaded files stay in the session's storage. The browser drops its local previews.
+- Uploaded files stay in the session's storage. After **Cancel** the browser drops its local previews.
+
+**Edit** does not use `hold`, because a hold never expires and a closed tab would block later replies.
+
+1. The client saves the text and its attachments in the IndexedDB journal. If that fails, it requests nothing.
+2. It cancels the reply.
+3. Only when the outbox shows `cancelled` without a request ID does the text go to the composer.
+   It is added after any draft there.
+
+- The edited reply is a new admission, so it joins the end of the queue.
+- The saved copy goes when a draft that contains it is sent, or on **Discard**. It never sends itself.
+- While no draft on the page holds the text, the conversation shows the copy with **Edit** and **Discard**.
+- After a reload or a lost response, the next read settles the copy. A reply that was claimed keeps no copy.
+  If the server no longer has the reply, the copy stays with a note that it may have been sent.
+- The composer is not durable. A reload loses changes typed after **Edit**.
+- A shell reply is never merged with other text.
 
 ## Dispatch
 
@@ -244,6 +259,8 @@ Shown by [SharedOutgoingReplies](../packages/ui/src/SharedOutgoingReplies.tsx):
 | Unknown | **Check and resend** settles the original attempt and resends a proven refusal. |
 | Send again anyway | Resends without proof after a check that could not decide and a confirmation. |
 | Cancel | Takes back a reply that the edge has not claimed. It is never sent. |
+| Edit | Takes the reply back in the same way and puts its text in the composer. |
+| Taken back for editing | The reply was not sent. **Edit** opens it in the composer and **Discard** deletes it. |
 | Release hold | Releases an edit hold that pauses the queue. |
 | Continue queue | Releases the pause behind an unconfirmed attempt. |
 

@@ -2043,7 +2043,7 @@ test("Refresh keeps an unknown reply checking while history is pending or failed
       const row = { key: "row", target: { incarnation: "inc-1" }, admissions: [], items: [item] };
       const client = { targets: () => [row], retainedEdits: () => [], outgoingItems: row => row.items,
         isDismissed: () => false, submittedProof: () => ({}), unknownOutcome: () => "not_delivered",
-        confirmSubmitted: async () => {}, error: () => undefined, canDismiss: () => false, mayCancelQueued: () => false, cancelNote: () => undefined,
+        confirmSubmitted: async () => {}, error: () => undefined, canDismiss: () => false, mayCancelQueued: () => false, cancelNote: () => undefined, takenBack: () => [],
         refreshConversation: async () => {}, resend: async () => { globalThis.__refreshResends++; }, retirements: () => [], blockers: () => [], blockerError: () => false };
       export const sharedOutboxClient = () => client;
       export const useSharedOutbox = () => client;

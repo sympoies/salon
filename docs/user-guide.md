@@ -173,16 +173,25 @@ If the runtime rejected the request before sending it, update the runtime before
 If a request ID conflicts with another reply, Salon cannot prove what arrived.
 Only **Discard** is available in that case. Check the conversation before discarding the saved text.
 
-### Cancel a reply that is still waiting
+### Cancel or edit a reply that is still waiting
 
-Press **Cancel** below a waiting reply to take it back. Salon never sends it afterwards, and later replies continue.
+- **Cancel** takes a waiting reply back. Salon never sends it afterwards, and later replies continue.
+- **Edit** takes it back and puts its text and files in the composer, after anything you already typed.
 
-- The button shows only on replies you sent from this device, and only until Salon starts to send them.
+- The buttons show only on replies you sent from this device, and only until Salon starts to send them.
 - If sending already started, the reply stays and a note says so. Its status shows what happens next.
-- If Salon cannot confirm the cancel, the reply may still be sent. Press **Cancel** again.
+- If Salon cannot confirm the change, the reply may still be sent. Try again.
 - Cancelling removes the text from the conversation. To keep it, copy it first.
 - Files you attached stay in the session's storage, but nothing is sent to the agent.
   Attach them again if you still need them.
+
+When you edit a reply:
+
+- Nothing is sent until you press send. The edited reply then joins the end of the queue.
+- If you reload or close the page first, the original text and files come back in the conversation.
+  Changes you typed after **Edit** are lost. Press **Edit** to continue or **Discard** to delete the reply.
+- If the composer is sending, or one of the texts is a `!` command, Salon keeps the two apart.
+  Send or clear the current draft, then press **Edit** on the reply.
 
 ### How the queue sends
 

@@ -110,7 +110,7 @@ test("unconfirmed reply blockers expose only authorized queue release in both th
             releaseBlocker: async (_session, _target, blocker) => { window.blockerReleases = (window.blockerReleases ?? 0) + 1; window.lastBlockerId = blocker.id; },
             isDismissed: () => false, mayResendUnknown: () => true,
             recovery: () => outcome === "inconclusive" ? { running: false, code: "structured-prompt-outcome-unknown", sendAnyway: true } : undefined,
-            sendUnconfirmed: async () => { window.confirmedResends = (window.confirmedResends ?? 0) + 1; }, error: () => undefined, confirmSubmitted: async () => {}, canDismiss: () => false, mayCancelQueued: () => false, cancelNote: () => undefined,
+            sendUnconfirmed: async () => { window.confirmedResends = (window.confirmedResends ?? 0) + 1; }, error: () => undefined, confirmSubmitted: async () => {}, canDismiss: () => false, mayCancelQueued: () => false, cancelNote: () => undefined, takenBack: () => [],
           };
           export function usesSharedOutbox() { return true; }
           export function sharedOutboxTarget(session) { return { machine: session.machine, id: session.id, incarnation: session.session_incarnation }; }

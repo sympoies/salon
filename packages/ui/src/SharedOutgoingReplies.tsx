@@ -6,10 +6,11 @@ import { listHistoryMessages, type SharedOutboxTarget } from "./api.ts";
 import { provenByReceiptOnly, TRANSCRIPT_CLOCK_SKEW_MS } from "./conversationOutbox.ts";
 import { OutgoingBubble } from "./OutgoingBubble.tsx";
 import { STRUCTURED_PROMPT_UNAVAILABLE_MESSAGE } from "./promptDelivery.ts";
-import { sharedOutboxTarget, useSharedOutbox, usesSharedOutbox, type SharedOutboxClient, type UnknownRecovery } from "./sharedOutboxClient.ts";
+import { sharedOutboxTarget, useSharedOutbox, usesSharedOutbox, type SharedOutboxClient, type TakenBackReply, type UnknownRecovery } from "./sharedOutboxClient.ts";
+import { isReadOnlySession } from "./readOnlySession.ts";
 import type { HistoryMessage, Session } from "./types.ts";
 import { useConfirmation } from "./useConfirmation.tsx";
-import { appendToReplyDraft, type ConversationReplyDrafts } from "./ConversationComposer.tsx";
+import { appendToReplyDraft, restoreTakenBack, useDraftTakenBack, type ConversationReplyDrafts } from "./ConversationComposer.tsx";
 
 function refusalReason(item: SharedOutboxItem): string {
   switch (item.error_code ?? item.receipt?.code) {
@@ -137,9 +138,11 @@ export interface OlderHistory { readonly machine: string; readonly historyId: st
 
 interface OlderSearch { readonly key: string; readonly root: string | undefined; readonly messages: readonly HistoryMessage[]; readonly cursor: string | undefined; readonly pages: number; readonly failures: number }
 
-export function SharedOutgoingReplies({ session, messages: loaded = [], older, historyPending = false, replyDrafts }: {
+export function SharedOutgoingReplies({ session, messages: loaded = [], older, historyPending = false, replyDrafts, onEdit }: {
   /** The composer's drafts, where a reply the session cannot receive can be edited. */
   readonly replyDrafts?: ConversationReplyDrafts;
+  /** The composer now holds a taken-back reply, so the view can open and focus it. */
+  readonly onEdit?: () => void;
   readonly session: Session;
   readonly messages?: readonly HistoryMessage[];
   readonly older?: OlderHistory;
@@ -164,6 +167,15 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
   const retirements = queueTarget ? client.retirements(queueTarget) : [];
   const blockerError = queueTarget ? client.blockerError(queueTarget) : false;
   const retainedEdits = client.retainedEdits(session);
+  const inDraft = useDraftTakenBack(replyDrafts, session);
+  const takenBack = client.takenBack(session).filter(({ copy }) => !inDraft.includes(copy.id));
+  const [blockedEdit, setBlockedEdit] = useState<string>();
+  const openCopy = (copy: TakenBackReply | undefined) => {
+    if (!copy || !replyDrafts) return;
+    const opened = restoreTakenBack(replyDrafts, session, copy);
+    setBlockedEdit(opened ? undefined : copy.id);
+    if (opened) onEdit?.();
+  };
   const section = useRef<HTMLElement>(null);
   const following = useRef(true);
   // A provider receipt can precede the first history page. Keep the local
@@ -212,7 +224,7 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
       void client.confirmSubmitted(session, row.target, messages).catch(() => {});
     }
   }, [client, rows, messages, session.session_incarnation]);
-  let count = 0;
+  let count = takenBack.length;
   let newestHasActions = false;
   let checkedReplies = 0;
   let cancelRows = 0;
@@ -226,6 +238,7 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
       newestHasActions = newest !== undefined && (newest.state === "refused" || client.mayCancelQueued(session, row, newest));
     }
   }
+  if (takenBack.length) newestHasActions = true;
   useLayoutEffect(() => {
     const viewport = section.current?.closest<HTMLElement>(".history-messages");
     if (!viewport) return;
@@ -295,6 +308,8 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
             {client.mayCancelQueued(session, row, item) ? <div className="history-outgoing-actions">
               <button type="button" className="btn ghost" disabled={client.cancelRunning(row.target, item.id)}
                 onClick={() => void client.cancelQueued(session, row.target, item.id)}>Cancel</button>
+              {replyDrafts ? <button type="button" className="btn ghost" disabled={client.cancelRunning(row.target, item.id)}
+                onClick={() => void client.takeBack(session, row.target, item.id).then(openCopy)}>Edit</button> : null}
             </div> : null}
             {status === "unknown" && provenByReceiptOnly(session, item.text)
               ? <p role="alert" className="history-outgoing-note">The command may have run. Salon will not run it again.</p> : null}
@@ -321,5 +336,18 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
         </article>;
       })}
     </div>)}
+    {takenBack.map(({ target, copy }) => <article key={`taken-back:${copy.id}`} className="history-message is-user history-outgoing-reply" data-status="taken-back">
+      <div className="history-outgoing-body">
+        <OutgoingBubble uploadSessionId={session.id} text={copy.text} attachments={copy.attachments} />
+        <p role="status" className="history-outgoing-note">{copy.status === "ready" ? "Taken back for editing. It has not been sent."
+          : "An earlier edit was not confirmed. This reply may have been sent."}</p>
+        {blockedEdit === copy.id ? <p role="alert" className="history-outgoing-note">Send or clear the current draft first.</p> : null}
+        <div className="history-outgoing-actions">
+          <button type="button" className="btn ghost" onClick={() => void client.discardTakenBack(target, copy.id).catch(() => {})}>Discard</button>
+          {copy.status === "ready" && replyDrafts && !isReadOnlySession(session)
+            ? <button type="button" className="btn ghost" onClick={() => openCopy(copy)}>Edit</button> : null}
+        </div>
+      </div>
+    </article>)}
   </section>;
 }

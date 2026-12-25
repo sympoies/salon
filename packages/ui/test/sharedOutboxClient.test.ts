@@ -239,6 +239,18 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
       const { SharedOutgoingReplies } = await ssr.loadModule<typeof import("../src/SharedOutgoingReplies.tsx")>("/src/SharedOutgoingReplies.tsx");
       await act(async () => root.render(createElement(SharedOutgoingReplies, { session: shown, messages, older, replyDrafts: replyDrafts as never }))); await settle();
     },
+    /** The conversation's replies and its composer on one draft map, as in a pane. */
+    async showPane(drafts: import("../src/ConversationComposer.tsx").ConversationReplyDrafts, onEdit?: () => void) {
+      const { SharedOutgoingReplies } = await ssr.loadModule<typeof import("../src/SharedOutgoingReplies.tsx")>("/src/SharedOutgoingReplies.tsx");
+      await act(async () => root.render(createElement("div", null,
+        createElement(SharedOutgoingReplies, { session, messages: [], replyDrafts: drafts, onEdit }),
+        createElement(ConversationComposer, { session, machineReachable: true, replyDrafts: drafts, onBusyChange() {}, onVoiceOpenChange() {} })))); await settle();
+    },
+    async type(text: string) {
+      const node = editor(), key = Object.keys(node).find(key => key.startsWith("__reactProps$"))!;
+      await act(async () => (node as unknown as Record<string, { onChange(e: { target: { value: string } }): void }>)[key]!.onChange({ target: { value: text } }));
+      await settle();
+    },
     async showConversation(messages: readonly HistoryMessage[], historyId = session.id, surface: "live" | "history" = "live") {
       const { HistoryConversationView } = await ssr.loadModule<typeof import("../src/HistoryConversation.tsx")>("/src/HistoryConversation.tsx");
       const conversation = { session: { machine: session.machine, id: historyId }, messages, latestMessagePaging: true, loading: false, viewportRef: { current: null } };
@@ -3474,5 +3486,132 @@ test("#1458 only the sender of an unclaimed reply in a writable current session 
     h.server({ revision: 5, compose_holds: [], items: [{ ...item, id: "other-device", revision: 5 }] });
     await h.client.sync(h.target); await h.showReplies(session, []);
     assertNoElement(h.container, ".history-outgoing-reply", "another device's reply");
+  } finally { await h.close(); }
+});
+
+type Drafts = import("../src/ConversationComposer.tsx").ConversationReplyDrafts;
+const TAKEN_BACK = "Taken back for editing. It has not been sent.";
+const uploaded = (name: string) => `/fixture/sessions/shared-reply/attachments/${name}`;
+
+test("#1458 Edit adds the reply after the current draft and keeps both texts and files", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const item = await queuedReply(h, { text: `'${uploaded("queued.txt")}'\nQueued text` });
+    await h.cacheJournal({ ...h.client.state(h.target), attachments: { [item.id]: [{ path: uploaded("queued.txt"), original_name: "Queued notes.txt" }] } });
+    await (h.client as unknown as { reload(): Promise<void> }).reload();
+    const drafts: Drafts = new Map(); let opened = 0;
+    await h.showPane(drafts, () => { opened++; });
+    await h.type("Typed text");
+    const draftKey = [...drafts.keys()][0]!;
+    drafts.set(draftKey, { ...drafts.get(draftKey)!, attachments: [{ path: uploaded("typed.txt") }] });
+    await press(h, button(h, "Edit"));
+    assert.deepEqual(h.patches, [cancelBody(3)], "the edge gets a cancel, never a hold or an edit");
+    assert.equal(h.editor().value, "Typed text\n\nQueued text");
+    assert.deepEqual(drafts.get(draftKey)!.attachments, [{ path: uploaded("typed.txt") }, { path: uploaded("queued.txt"), original_name: "Queued notes.txt" }]);
+    assert.equal(opened, 1); assertNoElement(h.container, ".history-outgoing-reply");
+    await h.send("Typed text\n\nEdited text");
+    assert.match(h.admissions.at(-1)!.text, /typed\.txt[\s\S]*queued\.txt[\s\S]*Typed text\n\nEdited text/);
+    assert.deepEqual(h.client.takenBack(session), [], "the sent draft contains the reply, so its copy goes");
+  } finally { await h.close(); }
+});
+
+test("#1458 emptying the draft brings a taken-back reply back into the conversation", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const item = await queuedReply(h); await h.showPane(new Map());
+    await press(h, button(h, "Edit"));
+    assertNoElement(h.container, ".history-outgoing-reply");
+    await h.type("");
+    assert.equal(outgoingText(h), item.text); assert.deepEqual(replyNotes(h), [TAKEN_BACK]);
+    await h.send("Something else");
+    assert.equal(h.client.takenBack(session).length, 1, "a send without the reply keeps it");
+    await press(h, button(h, "Discard"));
+    assert.deepEqual(h.client.takenBack(session), []);
+  } finally { await h.close(); }
+});
+
+test("#1458 a reload during Edit keeps the original text and files, and later replies are sent", async () => {
+  const factory = new IDBFactory();
+  const files = [{ path: uploaded("queued.txt"), original_name: "Queued notes.txt" }];
+  let h = await fixture(factory, false);
+  try {
+    const item = await queuedReply(h, { text: `'${uploaded("queued.txt")}'\nKeep this reply` });
+    await h.cacheJournal({ ...h.client.state(h.target), attachments: { [item.id]: files } });
+    await (h.client as unknown as { reload(): Promise<void> }).reload();
+    await h.showPane(new Map()); await press(h, button(h, "Edit")); await h.type("Unsaved changes");
+  } finally { await h.close(); }
+  h = await fixture(factory, false);
+  try {
+    h.server({ revision: 9, compose_holds: [], items: [] });
+    await h.client.ready; const drafts: Drafts = new Map(); await h.showPane(drafts);
+    assert.match(outgoingText(h)!, /^Keep this reply.*Queued notes\.txt/, "the text and its file are shown"); assert.deepEqual(replyNotes(h), [TAKEN_BACK]);
+    assert.deepEqual(h.admissions, [], "a copy never sends itself");
+    await act(async () => { await h.client.enqueue(session, "Later reply"); await h.client.sync(h.target); }); await h.settle();
+    assert.deepEqual(h.admissions.map(value => value.text), ["Later reply"]);
+    await press(h, [...h.container.querySelectorAll<HTMLButtonElement>('[data-status="taken-back"] button')].find(node => node.textContent === "Edit"));
+    assert.equal(h.editor().value, "Keep this reply");
+    assert.deepEqual([...drafts.values()][0]!.attachments, files);
+  } finally { await h.close(); }
+});
+
+for (const [name, item, status] of [
+  ["cancelled", { state: "cancelled" }, TAKEN_BACK],
+  ["claimed", { state: "sending", request_id: "claim" }, undefined],
+  ["cancelled after an attempt", { state: "cancelled", request_id: "claim" }, undefined],
+  ["gone", undefined, "An earlier edit was not confirmed. This reply may have been sent."],
+] as const) test(`#1458 a reload before the cancel response follows a reply that is ${name}`, async () => {
+  const factory = new IDBFactory();
+  let h = await fixture(factory, false), waiting: SharedOutboxItem;
+  try {
+    waiting = await queuedReply(h); await h.showPane(new Map());
+    h.mode("failed-patch"); await press(h, button(h, "Edit"));
+    assert.equal(h.editor().value, "", "unconfirmed text never reaches the composer");
+    assert.deepEqual(replyNotes(h), ["Could not confirm the edit, so the reply may still be sent. Try again."]);
+  } finally { await h.close(); }
+  h = await fixture(factory, false);
+  try {
+    h.server({ revision: 9, compose_holds: [], items: item ? [{ ...waiting, ...item, revision: 9 }] : [] });
+    await h.client.ready; await h.client.sync(h.target); await h.showPane(new Map());
+    assert.deepEqual(h.client.takenBack(session).length, status ? 1 : 0);
+    assert.deepEqual(replyNotes(h), status ? [status] : []);
+    if (status) assert.deepEqual(replyButtons(h), name === "gone" ? ["Discard"] : ["Discard", "Edit"]);
+  } finally { await h.close(); }
+});
+
+test("#1458 Cancel after an unconfirmed Edit leaves no copy", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    await queuedReply(h); await h.showPane(new Map());
+    h.mode("failed-patch"); await press(h, button(h, "Edit"));
+    h.mode("normal"); await press(h, button(h, "Cancel"));
+    assertNoElement(h.container, ".history-outgoing-reply"); assert.deepEqual(h.client.takenBack(session), []);
+  } finally { await h.close(); }
+});
+
+test("#1458 a failed local save requests nothing, and a failed send keeps the draft and the copy", async () => {
+  const h = await fixture(new IDBFactory(), false), put = IDBObjectStore.prototype.put;
+  const fail = () => { IDBObjectStore.prototype.put = () => { throw new Error("Synthetic storage failure"); }; };
+  try {
+    const item = await queuedReply(h); await h.showPane(new Map());
+    fail(); await press(h, button(h, "Edit"));
+    assert.deepEqual(h.patches, []); assert.equal(h.editor().value, "");
+    assert.deepEqual(replyNotes(h), ["Could not save the text on this device, so the reply was not changed."]);
+    IDBObjectStore.prototype.put = put; await press(h, button(h, "Edit"));
+    fail(); await h.send("Edited text");
+    assert.equal(h.editor().value, "Edited text"); assert.deepEqual(h.admissions, []);
+    assert.deepEqual(h.client.takenBack(session).map(({ copy }) => copy.text), [item.text]);
+  } finally { IDBObjectStore.prototype.put = put; await h.close(); }
+});
+
+for (const [name, before] of [["a pending send", { text: "On its way", sending: true }], ["a shell command", { text: "! ls" }]] as const) test(`#1458 Edit does not mix the reply with ${name}`, async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const item = await queuedReply(h), drafts: Drafts = new Map();
+    await h.showPane(drafts); await h.type("x");
+    const key = [...drafts.keys()][0]!, draft = { ...before, incarnation: "inc-1", error: "" };
+    drafts.set(key, draft);
+    await press(h, button(h, "Edit"));
+    assert.deepEqual(drafts.get(key), draft); assert.equal(outgoingText(h), item.text);
+    assert.deepEqual(replyNotes(h), [TAKEN_BACK, "Send or clear the current draft first."]);
   } finally { await h.close(); }
 });

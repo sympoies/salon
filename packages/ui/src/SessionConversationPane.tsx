@@ -34,6 +34,9 @@ export function SessionConversationPane({ session, machineReachable, historyUnav
   // The Quote action and the composer share one draft map, even without an owner-supplied one.
   const localDrafts = useRef<ConversationReplyDrafts>(new Map()).current;
   const drafts = replyDrafts ?? localDrafts;
+  const openEditor = useCallback(() => {
+    focusReplyDraftTextarea(rootRef.current);
+  }, []);
   const handleQuote = useCallback((quote: ReplyQuote) => {
     appendToReplyDraft(drafts, session, buildQuoteReply(quote));
     focusReplyDraftTextarea(rootRef.current);
@@ -53,7 +56,7 @@ export function SessionConversationPane({ session, machineReachable, historyUnav
     } : null;
     return () => { refreshRef.current = null; };
   }, [historySession, latestMessagePaging, openConversation, refreshRef, session]);
-  const outgoing = <><OutgoingReplies session={session} messages={conversation.messages} /><SharedOutgoingReplies replyDrafts={replyDrafts} session={session} messages={conversation.messages} older={conversation.session ? { machine: conversation.session.machine, historyId: conversation.session.id, cursor: conversation.olderCursor } : undefined} /></>;
+  const outgoing = <><OutgoingReplies session={session} messages={conversation.messages} /><SharedOutgoingReplies replyDrafts={drafts} onEdit={openEditor} session={session} messages={conversation.messages} older={conversation.session ? { machine: conversation.session.machine, historyId: conversation.session.id, cursor: conversation.olderCursor } : undefined} /></>;
   return (
     <section ref={rootRef} className="slot-conversation-pane history-viewer" aria-label={`Conversation for ${sessionLabel(session)}`}
       onClick={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>

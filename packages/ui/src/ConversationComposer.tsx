@@ -1,7 +1,8 @@
 import { isOutboxProvider } from "@agent-console/shared/api";
 import { CONVERSATION_IMAGE_TYPES } from "@agent-console/shared/conversation-images";
 import { extractUploadedFiles, type OutgoingAttachment } from "./attachmentPaths.ts";
-import { sharedOutboxClient, useSharedOutbox, usesSharedOutbox } from "./sharedOutboxClient.ts";
+import { sharedOutboxClient, useSharedOutbox, usesSharedOutbox, type TakenBackReply } from "./sharedOutboxClient.ts";
+import { isShellReply } from "@agent-console/shared/shared-outbox";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { ClipboardEvent, DragEvent } from "react";
 import { conversationOutbox, useConversationOutbox } from "./conversationOutbox.ts";
@@ -39,6 +40,8 @@ export interface ConversationReplyDraft {
   readonly incarnation: string | undefined;
   readonly error: string;
   readonly sending?: boolean;
+  /** The taken-back replies whose text this draft holds. An emptied draft holds none. */
+  readonly takenBack?: readonly string[];
 }
 export type ConversationReplyDrafts = Map<string, ConversationReplyDraft>;
 export interface ConversationRecovery { onRecover(): void; readonly pending: boolean }
@@ -67,6 +70,7 @@ function blockSeparator(text: string): string {
 function publishDraft(drafts: ConversationReplyDrafts, key: string, draft: ConversationReplyDraft) {
   const previous = drafts.get(key);
   const becameEmpty = Boolean(previous?.text || previous?.attachments?.length) && !draft.text && !draft.attachments?.length;
+  if (draft.takenBack && !draft.text && !draft.attachments?.length) draft = { ...draft, takenBack: undefined };
   if (!draft.text && !draft.attachments?.length && !draft.error && !draft.sending) drafts.delete(key);
   else drafts.set(key, draft);
   for (const listener of draftListeners.get(drafts)?.get(key) ?? []) listener();
@@ -80,6 +84,33 @@ export function appendToReplyDraft(drafts: ConversationReplyDrafts, session: Ses
   const occupied = Boolean(before?.text || before?.attachments?.length);
   publishDraft(drafts, key, { ...before, text: (before?.text ?? "") + blockSeparator(before?.text ?? "") + text,
     incarnation: occupied ? before!.incarnation : session.session_incarnation, error: "" });
+}
+
+/**
+ * Put a taken-back reply after anything already in the composer. False leaves both alone: the draft is being
+ * sent, belongs to an earlier session launch, or would mix a shell command with other text.
+ */
+export function restoreTakenBack(drafts: ConversationReplyDrafts, session: Session, copy: TakenBackReply): boolean {
+  const key = sessionKey(session), before = drafts.get(key);
+  if (before?.takenBack?.includes(copy.id)) return true;
+  const occupied = Boolean(before?.text || before?.attachments?.length);
+  if (before?.sending || (occupied && (before!.incarnation !== session.session_incarnation
+    || isShellReply(before!.text) || isShellReply(copy.text)))) return false;
+  const linked = extractUploadedFiles(copy.text, session.id), text = before?.text ?? "";
+  publishDraft(drafts, key, { ...before, text: linked.text ? text + blockSeparator(text) + linked.text : text,
+    attachments: [...(before?.attachments ?? []), ...linked.files.map(({ path }) => copy.attachments.find(file => file.path === path) ?? { path })],
+    incarnation: session.session_incarnation, error: "", takenBack: [...(before?.takenBack ?? []), copy.id] });
+  return true;
+}
+
+const NO_DRAFTS: ConversationReplyDrafts = new Map();
+const NONE_TAKEN_BACK: readonly string[] = [];
+/** The taken-back replies the session's draft holds now, so the conversation does not show them twice. */
+export function useDraftTakenBack(drafts: ConversationReplyDrafts = NO_DRAFTS, session: Session): readonly string[] {
+  const key = sessionKey(session);
+  const subscribe = useCallback((listener: () => void) => subscribeDraft(drafts, key, listener), [drafts, key]);
+  const read = useCallback(() => drafts.get(key)?.takenBack ?? NONE_TAKEN_BACK, [drafts, key]);
+  return useSyncExternalStore(subscribe, read, read);
 }
 
 /**
@@ -236,7 +267,7 @@ function EditableConversationComposer({ session, machineReachable, replyDrafts, 
     }
     const linked = extractUploadedFiles(savedText, session.id);
     const text = linked.text;
-    updateReply({ text, attachments: linked.files.map(({ path }) => ({ path })), incarnation: session.session_incarnation, error: "" });
+    updateReply({ text, attachments: linked.files.map(({ path }) => ({ path })), incarnation: session.session_incarnation, error: "", takenBack: undefined });
     savedRequest.current++; setSavedOpen(false); setSavedText(null);
   };
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -405,7 +436,7 @@ function EditableConversationComposer({ session, machineReachable, replyDrafts, 
     const prompt = plainVoiceOnlyMessage(content.trim());
     updateReply({ sending: true, error: "" });
     try {
-      await shared.enqueue(session, prompt, currentDraft.attachments);
+      await shared.enqueue(session, prompt, currentDraft.attachments, currentDraft.takenBack);
       if (currentIncarnation.current === currentDraft.incarnation) updateReply({ text: "", attachments: [], error: "" });
       return true;
     } catch (cause) {
