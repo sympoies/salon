@@ -559,7 +559,9 @@ export function TerminalPane({
     handleDrop,
     handleFiles,
   } = useTerminalClipboard({
-    allowFiles: !readOnly && agent !== "shell",
+    // The edge refuses agy attachments (attachment-provider-unsupported).
+    fileRefusal: agent === "agy" ? "Files are not supported for Antigravity."
+      : readOnly || agent === "shell" ? "File upload is unavailable in Shell." : undefined,
     machine,
     id,
     terminalInstanceKey,
