@@ -132,7 +132,6 @@ export interface BoardViewContext {
   // Records the reader may see; applied before the record limit and to the
   // rows the lineage.v2 annotations count.
   readonly include?: (record: Pick<BoardRecord, "machine" | "session_id">) => boolean;
-  readonly visibleSessions?: readonly (readonly [string, string])[];
   readonly rootVisible?: (root: Pick<BoardRecord, "machine" | "session_id">) => boolean;
   // Machines registered for cross-host messaging. A record reports
   // `messaging_supported` only when its daemon says so and the edge could relay
@@ -235,11 +234,10 @@ export function buildBoardView(context: BoardViewContext, query: BoardQuery): Bo
     machine: query.machine,
     root,
     rootMachines,
-    visibleSessions: context.visibleSessions,
     availableMachines,
     configuredMachines: names,
     limit: MAX_RECORDS + 1,
-    ...((context.include || query.machines) ? { include: (row: BoardRecord) =>
+    ...((context.include || query.machines) ? { include: (row: Pick<BoardRecord, "machine" | "session_id">) =>
       (context.include?.(row) ?? true) && (query.machines?.includes(row.machine) ?? true) } : {}),
   });
   const include = context.include ?? (() => true);
