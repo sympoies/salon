@@ -51,7 +51,8 @@ export function measureUiMarkup<T>(markup: string, width: number, script: string
     { timeout: 15_000 });
     assert.equal(result.status, 0, `Chrome failed: ${result.stderr}`);
     const json = result.stdout.match(/<pre id="measurement">(.+?)<\/pre>/s)?.[1];
-    assert.ok(json, "Chrome returns measurements of production markup");
+    // A stopped Chrome still exits with status 0, so name the reason here.
+    assert.ok(json, `Chrome returned no measurement (${result.error?.message ?? "the page did not report one"}). This is not a layout failure.`);
     const measured = JSON.parse(json.replaceAll("&quot;", '"').replaceAll("&amp;", "&").replaceAll("&lt;", "<").replaceAll("&gt;", ">"));
     assert.equal(measured.error, undefined, measured.error ?? "browser measurement script completes");
     assert.equal(measured.viewportWidth, width, "layout uses the named viewport width");

@@ -71,3 +71,8 @@ test("a one-shot Chrome that times out leaves no Chrome directory", () => {
     assert.equal((result.error as NodeJS.ErrnoException | undefined)?.code, "ETIMEDOUT");
   }), []);
 });
+
+test("a page that never reports its layout fails as a missing measurement", () => {
+  assert.throws(() => measureUiMarkup("<p>fixture</p>", 390, "await new Promise(()=>{});const result={}"),
+    { message: /^Chrome returned no measurement \(.+\)\. This is not a layout failure\.$/ });
+});
