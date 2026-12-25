@@ -1,13 +1,16 @@
 import { strict as assert } from "node:assert";
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
+import { connect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { AccessStore } from "../src/accessStore.ts";
-import { claimSessionOwner, importErrorMessage, importOwner, importProviderOwner, parseImportArgs, repairUnownedSession } from "../scripts/import-owner.ts";
+import { createEdgeServer } from "../src/server.ts";
+import { claimSessionOwner, importErrorMessage, importOwner, importProviderOwner, parseImportArgs, repairUnownedSession, revokeSessionOwner } from "../scripts/import-owner.ts";
 import { closeServers, listenOnLoopback, makeEdgeConfig, spawnChildEnv } from "./support.ts";
 
 const tempRoot = mkdtempSync(join(tmpdir(), "agent-console-import-owner-"));
@@ -761,6 +764,264 @@ test("exact session revocation checks identity and preserves unrelated grants an
     assert.equal(store.ownsHistory("tess", "summit", "history"), true);
     await assert.rejects(revokeSessionOwner(config, "tess", scope), /session ownership does not match/);
   } finally { store.close(); }
+});
+
+test("session revocation keeps safe operator diagnostics without exposing unknown errors", () => {
+  for (const message of [
+    "multi-user state is not configured",
+    "unknown principal",
+    "exact session identity is required",
+    "session ownership does not match",
+  ]) {
+    assert.equal(importErrorMessage(new Error(message), "revoke"), message);
+  }
+  assert.equal(
+    importErrorMessage(new Error("secret-bearing unexpected failure"), "revoke"),
+    "ownership revocation failed",
+  );
+  assert.equal(importErrorMessage("secret-bearing non-error", "revoke"), "ownership revocation failed");
+
+  const statePath = join(tempRoot, "revoke-refusal-cli.sqlite");
+  const cli = spawnSync(process.execPath, [
+    new URL("../scripts/import-owner.ts", import.meta.url).pathname,
+    "--principal", "tess", "--machine", "summit",
+    "--revoke-session", "missing", "--expected-incarnation", "inc-1",
+  ], {
+    encoding: "utf8",
+    env: spawnChildEnv({
+      AGENT_CONSOLE_STATE_DB: statePath,
+      AGENT_CONSOLE_MACHINES: JSON.stringify([{ name: "summit", url: "http://localhost", token: "upstream" }]),
+      AGENT_CONSOLE_PRINCIPALS: JSON.stringify([{ id: "tess", token: "client", machines: ["summit"], permissions: [] }]),
+    }),
+  });
+  assert.equal(cli.status, 1);
+  assert.deepEqual(JSON.parse(cli.stderr), { ok: false, error: "session ownership does not match" });
+});
+
+test("revoking a session grant refuses live reads, sends and new attaches while keeping history, provider access and an open terminal", async (t) => {
+  const daemonCalls: string[] = [];
+  const upstreamSockets = new Set<Socket>();
+  let upstreamClosed = false;
+
+  const daemon = createServer(async (req, res) => {
+    const url = new URL(req.url!, "http://daemon.test");
+    daemonCalls.push(`${req.method} ${url.pathname}`);
+    let raw = "";
+    for await (const chunk of req) raw += String(chunk);
+    res.setHeader("content-type", "application/json");
+    if (req.method === "GET" && url.pathname === "/sessions") {
+      res.end(JSON.stringify({ ok: true, data: { sessions: [{
+        id: "target", agent: "codex", status: "running", session_incarnation: "inc-1",
+        provider_resume: { provider: "codex", session_id: "provider-1" },
+      }] } }));
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/sessions/target/glance") {
+      res.end(JSON.stringify({ ok: true, data: { text: "synthetic glance" } }));
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/sessions/target/buffer") {
+      res.end(JSON.stringify({ ok: true, data: { text: "synthetic buffer" } }));
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/sessions/target/send") {
+      res.end(JSON.stringify({ ok: true, data: { sent: true } }));
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/history/sessions") {
+      res.end(JSON.stringify({ ok: true, data: { sessions: [{
+        id: "history-1", provider: "codex", provider_session_id: "provider-1",
+        cwd: "/workspace", created_at: "2030-01-01T00:00:00Z", updated_at: "2030-01-01T00:00:00Z",
+        resumable: true,
+      }] } }));
+      return;
+    }
+    if (req.method === "GET" && url.pathname === "/history/sessions/history-1/messages") {
+      res.end(JSON.stringify({ ok: true, data: { messages: [
+        { id: "m1", role: "assistant", text: "retained transcript" },
+      ] } }));
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/history/sessions/history-1/resume") {
+      res.end(JSON.stringify({ ok: true, data: { session: {
+        id: "resumed-from-history", agent: "codex", status: "running", session_incarnation: "resumed-inc",
+        provider_resume: { provider: "codex", session_id: "provider-1" },
+      } } }));
+      return;
+    }
+    if (req.method === "POST" && url.pathname === "/sessions") {
+      const body = raw ? JSON.parse(raw) as { id?: string } : {};
+      res.writeHead(201);
+      res.end(JSON.stringify({ ok: true, data: { session: {
+        id: body.id ?? "created-on-provider", agent: "codex", status: "running", session_incarnation: "created-inc",
+        provider_resume: { provider: "codex", session_id: "provider-1" },
+      } } }));
+      return;
+    }
+    res.writeHead(404);
+    res.end(JSON.stringify({ ok: false }));
+  });
+  daemon.on("upgrade", (req, socket) => {
+    daemonCalls.push(`UPGRADE ${req.url}`);
+    upstreamSockets.add(socket as Socket);
+    socket.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n");
+    socket.on("data", (chunk) => {
+      if (!socket.destroyed) socket.write(Buffer.concat([Buffer.from("echo:"), chunk]));
+    });
+    socket.once("end", () => socket.end());
+    socket.once("close", () => {
+      upstreamSockets.delete(socket as Socket);
+      upstreamClosed = true;
+    });
+  });
+
+  const daemonAddress = await listenOnLoopback(daemon);
+  const statePath = join(tempRoot, "revoke-http-boundary.sqlite");
+  const config = makeEdgeConfig({
+    openAccess: false, multiUser: true, accessDbPath: statePath,
+    machines: [{ name: "summit", url: daemonAddress.base, token: "upstream" }],
+    principals: [{ id: "tess", token: "tess-token", machines: ["summit"], permissions: [] }],
+  });
+  const store = new AccessStore(statePath);
+  store.claimSession({
+    principalId: "tess", machine: "summit", sessionId: "target", incarnation: "inc-1",
+    provider: "codex", providerSessionId: "provider-1",
+  });
+  store.claimProvider("tess", "summit", "codex", "provider-1");
+  store.claimHistory("tess", "summit", "history-1", "codex", "provider-1");
+
+  const edge = createEdgeServer(config, { board: { autoStart: false } });
+  const edgeAddress = await listenOnLoopback(edge);
+  const clientSockets = new Set<Socket>();
+  t.after(async () => {
+    for (const socket of clientSockets) socket.destroy();
+    for (const socket of upstreamSockets) socket.destroy();
+    for (const server of [edge, daemon]) {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+    }
+    store.close();
+  });
+
+  const call = (path: string, init: RequestInit = {}) => fetch(`${edgeAddress.base}${path}`, {
+    ...init,
+    signal: AbortSignal.timeout(3000),
+    headers: { authorization: "Bearer tess-token", ...(init.headers as Record<string, string> | undefined) },
+  });
+
+  const upgrade = (path: string, extraHeaders = "") => new Promise<{ status: number; socket: Socket; read: () => string }>((resolve, reject) => {
+    const socket = connect(edgeAddress.port, "127.0.0.1");
+    clientSockets.add(socket);
+    socket.once("close", () => clientSockets.delete(socket));
+    let head = "";
+    let body = "";
+    let upgraded = false;
+    socket.setTimeout(3000, () => { if (!upgraded) { socket.destroy(); reject(new Error(`upgrade timed out for ${path}`)); } });
+    socket.once("error", reject);
+    socket.once("connect", () => {
+      socket.write(
+        `GET ${path} HTTP/1.1\r\nHost: 127.0.0.1:${edgeAddress.port}\r\n` +
+        `Upgrade: websocket\r\nConnection: Upgrade\r\n` +
+        `Sec-WebSocket-Key: ${randomBytes(16).toString("base64")}\r\nSec-WebSocket-Version: 13\r\n` +
+        `${extraHeaders}\r\n`,
+      );
+    });
+    socket.on("data", (chunk) => {
+      const text = chunk.toString("utf8");
+      if (!upgraded) {
+        head += text;
+        const end = head.indexOf("\r\n\r\n");
+        if (end !== -1) {
+          upgraded = true;
+          body += head.slice(end + 4);
+          resolve({ status: Number(head.split(" ")[1]), socket, read: () => body });
+        }
+      } else {
+        body += text;
+      }
+    });
+    socket.once("close", () => { if (!upgraded) reject(new Error("upgrade closed without response")); });
+  });
+
+  const waitFor = async (condition: () => boolean, label: string) => {
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if (condition()) return;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.fail(label);
+  };
+
+  // Before revocation: live reads, sends, attach-ticket and terminal attach succeed.
+  const beforeList = await call("/api/sessions");
+  assert.equal(beforeList.status, 200);
+  assert.deepEqual((await beforeList.json() as { data: { sessions: Array<{ id: string }> } }).data.sessions.map((s) => s.id), ["target"]);
+  assert.equal((await call("/api/sessions/summit/target/glance")).status, 200);
+  assert.equal((await call("/api/sessions/summit/target/buffer")).status, 200);
+  assert.equal((await call("/api/sessions/summit/target/send", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "hello" }),
+  })).status, 200);
+  const ticketRes = await call("/api/sessions/summit/target/attach-ticket", { method: "POST" });
+  assert.equal(ticketRes.status, 200);
+  const ticket = (await ticketRes.json() as { data: { ticket: string } }).data.ticket;
+
+  const openAttach = await upgrade(`/api/sessions/summit/target/attach?ticket=${encodeURIComponent(ticket)}`);
+  assert.equal(openAttach.status, 101);
+  openAttach.socket.write("before-revoke");
+  await waitFor(() => openAttach.read().includes("echo:before-revoke"), "open attach relays before revocation");
+
+  // Revoke the exact live session grant.
+  await revokeSessionOwner(config, "tess", { machine: "summit", sessionId: "target", expectedIncarnation: "inc-1" });
+  assert.equal(store.ownsProvider("tess", "summit", "codex", "provider-1"), true);
+  assert.equal(store.ownsHistory("tess", "summit", "history-1"), true);
+  daemonCalls.length = 0;
+
+  // After revocation: live reads, sends, attach tickets and new terminal attaches are refused.
+  const afterList = await call("/api/sessions");
+  assert.equal(afterList.status, 200);
+  assert.deepEqual((await afterList.json() as { data: { sessions: Array<{ id: string }> } }).data.sessions, []);
+  assert.equal((await call("/api/sessions/summit/target/glance")).status, 404);
+  assert.equal((await call("/api/sessions/summit/target/buffer")).status, 404);
+  assert.equal((await call("/api/sessions/summit/target/send", {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "blocked" }),
+  })).status, 404);
+  assert.equal((await call("/api/sessions/summit/target/attach-ticket", { method: "POST" })).status, 404);
+  const refusedAttach = await upgrade("/api/sessions/summit/target/attach", "Authorization: Bearer tess-token\r\n");
+  assert.equal(refusedAttach.status, 404);
+  refusedAttach.socket.destroy();
+  assert.deepEqual(
+    daemonCalls.filter((entry) => entry !== "GET /sessions"),
+    [],
+    "refused live reads, sends and new attaches never reach the daemon",
+  );
+
+  // The already-open terminal attachment remains usable until disconnected.
+  openAttach.socket.write("after-revoke");
+  await waitFor(() => openAttach.read().includes("echo:after-revoke"), "open attach keeps relaying after revocation");
+  assert.equal(upstreamClosed, false);
+  openAttach.socket.destroy();
+  await waitFor(() => upstreamClosed, "upstream socket closes after client disconnects");
+  assert.equal(upstreamClosed, true);
+
+  // Retained history and provider grants still allow transcript read, history resume and creating a new session on the same provider conversation.
+  const historyList = await call("/api/history/sessions?machine=summit");
+  assert.equal(historyList.status, 200);
+  assert.deepEqual((await historyList.json() as { data: { sessions: Array<{ id: string }> } }).data.sessions.map((s) => s.id), ["history-1"]);
+
+  const transcript = await call("/api/history/sessions/summit/history-1/messages");
+  assert.equal(transcript.status, 200);
+  assert.deepEqual((await transcript.json() as { data: { messages: Array<{ text: string }> } }).data.messages.map((m) => m.text), ["retained transcript"]);
+
+  const resumed = await call("/api/history/sessions/summit/history-1/resume", { method: "POST" });
+  assert.equal(resumed.status, 200);
+  assert.equal((await resumed.json() as { data: { session: { id: string } } }).data.session.id, "resumed-from-history");
+
+  const recreated = await call("/api/sessions/summit", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ agent: "codex", cwd: "/workspace", provider_resume_id: "provider-1" }),
+  });
+  assert.equal(recreated.status, 201);
+  assert.equal(store.ownsProvider("tess", "summit", "codex", "provider-1"), true);
 });
 
 test("spawned ownership CLI ignores ambient agent-console configuration env", () => {
