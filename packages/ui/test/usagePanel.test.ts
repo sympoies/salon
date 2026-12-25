@@ -1227,6 +1227,26 @@ test("the top bar strip and the Usage card show the same Antigravity result", as
   assert.deepEqual(texts(strip(), ".hu-state, .hu-pct"), ["100%", "99%"]);
 });
 
+test("opening the Usage page after the first poll reads usage exactly once more", async () => {
+  const mounted = installDom();
+  cleanupStack.push(mounted.cleanup);
+  const { DashboardUsageProvider } = await ssr.loadModule<typeof import("../src/HeaderUsage.tsx")>("/src/HeaderUsage.tsx");
+  const UsagePanel = await loadUsagePanel();
+  let reads = 0;
+  const fetcher = async () => { reads += 1; return { providers: [], reachable: true }; };
+  const render = async (page: boolean) => {
+    await act(async () => mounted.root.render(createElement(DashboardUsageProvider, {
+      fetcher,
+      children: page ? createElement(UsagePanel, { onExit: () => {} }) : null,
+    })));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+  };
+  await render(false);
+  assert.equal(reads, 1, "the provider's first poll");
+  await render(true);
+  assert.equal(reads, 2, "the page reads once when it opens");
+});
+
 test("Command semicolon closes Usage while Command L does not", async () => {
   const mounted = installDom();
   cleanupStack.push(mounted.cleanup);
