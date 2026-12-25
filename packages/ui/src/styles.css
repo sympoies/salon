@@ -6687,6 +6687,8 @@ button.session-activity-trigger:hover,
 }
 .usage-provider-head {
   display: flex;
+  /* The badges move below a long account name instead of squeezing it. */
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: var(--space-sm);
@@ -6698,7 +6700,10 @@ button.session-activity-trigger:hover,
   justify-content: flex-end;
   gap: var(--space-xs);
 }
-/* Keep the badges whole while the account label can wrap. */
+.usage-provider-badges:empty {
+  display: none;
+}
+/* Keep the badges whole while the account label can truncate. */
 .usage-provider-badges .badge {
   white-space: nowrap;
 }
@@ -6740,7 +6745,11 @@ button.session-activity-trigger:hover,
   border: 1px solid var(--line);
   border-radius: var(--r-full);
   padding: var(--space-3xs) var(--space-xs);
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  /* For its tooltip inside a switchable card. */
+  pointer-events: auto;
 }
 .usage-provider-account-disclosure {
   position: relative;
@@ -6764,6 +6773,8 @@ button.session-activity-trigger:hover,
 }
 .usage-provider-account-trigger > span {
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .usage-provider-account-trigger > svg {
   flex: 0 0 12px;
@@ -7091,7 +7102,7 @@ button.session-activity-trigger:hover,
 
 @media (max-width: 640px) {
   .usage-providers {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--space-sm);
   }
   .usage-provider {
