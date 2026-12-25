@@ -267,7 +267,7 @@ export interface EdgeServerOptions {
 }
 
 const HISTORY_TEXT_LIMIT = 50;
-// How often an open stream rechecks a history read grant. An idle conversation may not be read for 30 s.
+// How often an open stream rechecks access to its conversations. An idle conversation may not be read for 30 s.
 const HISTORY_GRANT_RECHECK_MS = 2000;
 
 // Read a small, bounded number of pages when tool-only records consume the page.
@@ -2275,9 +2275,10 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         res.write(": agent-console.resources.v1\n\n");
         const dispose: Array<() => void> = [];
         const closed = new Promise<void>((resolve) => res.once("close", resolve));
-        const authorized = () => principalForRequest(req)?.id === _principal.id && [...textOnly].every(subscription =>
-          subscription.resource === "conversation" && canReadHistoryText(_principal, subscription.machine, subscription.id));
-        if (textOnly.size) {
+        const canFollow = (subscription: ResourceSubscription) => subscription.resource !== "conversation" || !config.multiUser
+          || (textOnly.has(subscription) ? canReadHistoryText : canReadHistory)(_principal, subscription.machine, subscription.id);
+        const authorized = () => principalForRequest(req)?.id === _principal.id && subscriptions.every(canFollow);
+        if (config.multiUser && conversations.length) {
           const recheck = setInterval(() => {
             let allowed = false;
             // A failed check ends the stream; thrown from a timer it would end the process.
@@ -2304,9 +2305,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
                 if (!config.layout) throw new Error("layout disabled");
                 return fetchLayoutOrder(config.layout);
               }
-              if (config.multiUser && !(textMode ? canReadHistoryText : canReadHistory)(_principal, subscription.machine, subscription.id)) {
-                throw new Error("history unavailable");
-              }
+              if (!canFollow(subscription)) throw new Error("history unavailable");
               const machine = byName.get(subscription.machine)!;
               const result = await readConversationWindow(machine, subscription.id, new URLSearchParams({ direction: "latest" }), signal, historyIntentResolver(_principal, machine.name), () => canReadOwnerHistory(_principal, machine.name, subscription.id), textMode);
               const data = result.status === 200 && objectProp(result.body)?.ok !== false ? objectProp(objectProp(result.body)?.data) : null;
