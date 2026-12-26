@@ -94,6 +94,7 @@ test("adding a reply or older messages respects the reader's place in the conver
       await send("Sample reply");
       return viewport().scrollTop - before;
     };
+    window.sendReply = () => send("Sample reply");
     window.toBottom = async () => {
       viewport().scrollTop = viewport().scrollHeight;
       await afterLayout();
@@ -113,11 +114,13 @@ test("adding a reply or older messages respects the reader's place in the conver
         await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve)));
       }
     };
-    window.shrinkHeightInSteps = async (stepPx, steps) => {
+    // With stopAbove, the reader scrolls down just before the third step and stops that far above the bottom.
+    window.shrinkHeightInSteps = async (stepPx, steps, stopAbove) => {
       const list = viewport();
       const height = list.clientHeight;
       list.style.flex = "none";
       for (let step = 1; step <= steps; step++) {
+        if (step === 3 && stopAbove !== undefined) list.scrollTop = list.scrollHeight - list.clientHeight - stopAbove;
         list.style.height = (height - stepPx * step) + "px";
         await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve)));
       }
@@ -362,6 +365,36 @@ test("adding a reply or older messages respects the reader's place in the conver
         await page.evaluate("window.shrinkHeightInSteps(60, 5)");
         const after = await page.evaluate<number>("document.querySelector('.history-messages').scrollTop");
         assert.equal(after, before, `the opened block stayed at ${before}, moved to ${after}`);
+      });
+    }
+    // Scrolling down while the height shrinks: back to the bottom, or to a place above it.
+    for (const [view, width, height] of [["modal", 384, 832], ["phone", 384, 832], ["tile", 1440, 900]] as const) {
+      const scrollDownWhileShrinking = async (stopAbove: number) => {
+        await page.setViewport(width, height, 1);
+        await page.navigate("about:blank");
+        await page.evaluate(`document.body.innerHTML = ${JSON.stringify(markup)}`);
+        await page.evaluate(code);
+        await page.evaluate(`window.openConversation("${view}", ${JSON.stringify([LONG])}, "queued")`);
+        await page.evaluate("window.toBottom()");
+        await page.evaluate("window.scrollUp(300)");
+        await page.evaluate(`window.shrinkHeightInSteps(20, 8, ${stopAbove})`);
+      };
+      await t.test(`${view} at ${width}×${height}: a reader who returns to the bottom while the height shrinks is followed again`, async () => {
+        await scrollDownWhileShrinking(0);
+        const resized = await page.evaluate<Place>("window.place()");
+        await page.evaluate("window.sendReply()");
+        const sent = await page.evaluate<Place>("window.place()");
+        assert.ok(resized.below <= 1 && sent.below <= 1,
+          `the reader is at the bottom after the resize and after the next reply: ${JSON.stringify({ resized, sent })}`);
+      });
+      await t.test(`${view} at ${width}×${height}: a reader who scrolls down but stops above the bottom while the height shrinks stays there`, async () => {
+        await scrollDownWhileShrinking(100);
+        const resized = await page.evaluate<Place>("window.place()");
+        await page.evaluate("window.sendReply()");
+        const sent = await page.evaluate<Place>("window.place()");
+        // 100 px above the bottom before the third step, then six steps of 20 px.
+        assert.ok(Math.abs(resized.below - 220) <= 1, `the resize does not move the reader: ${JSON.stringify(resized)}`);
+        assert.ok(sent.below > resized.below, `the next reply is added below the reader: ${JSON.stringify({ resized, sent })}`);
       });
     }
     // Getting wider and shorter at the same time (rotation or corner drag) with long wrapping messages above.

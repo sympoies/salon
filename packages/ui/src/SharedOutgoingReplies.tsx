@@ -284,9 +284,11 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
     const scrolledUp = () => viewport.clientWidth <= width && viewport.scrollTop < scrollTop - 1 && !atBottom(viewport.clientHeight);
     const onScroll = () => {
       // While the window edge is dragged, the event of the last step can arrive after the next one has
-      // resized the view. The observer has yet to handle that size, so ignore it unless the reader scrolled up.
+      // resized the view. The observer has yet to handle that size, so ignore it unless the reader scrolled up,
+      // or down to the bottom as it was before the resize.
       if (viewport.clientWidth !== width || viewport.clientHeight !== height) {
         if (scrolledUp()) following.current = false;
+        else if (viewport.scrollTop > scrollTop + 1 && atBottom(height)) following.current = true;
         return;
       }
       following.current = atBottom(viewport.clientHeight);
