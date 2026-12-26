@@ -2288,6 +2288,7 @@ function sharedItem(value: unknown, target: SharedOutboxTarget, intent?: string)
     || (raw.resend_of !== undefined && !isPromptRequestId(raw.resend_of))
     || (raw.request_id !== null && !isPromptRequestId(raw.request_id))
     || (raw.edit_hold !== null && !isPromptRequestId(raw.edit_hold))
+    || (raw.cancel_requested !== undefined && raw.cancel_requested !== true)
     || (raw.error_code !== null && (typeof raw.error_code !== "string" || !/^[a-z][a-z0-9-]{0,127}$/.test(raw.error_code)))) return null;
   const receiptRaw = sharedObject(raw.receipt);
   const receipt = receiptRaw ? normalizePromptReceipt(receiptRaw, { request_id: String(raw.request_id ?? receiptRaw.request_id),
@@ -2298,6 +2299,7 @@ function sharedItem(value: unknown, target: SharedOutboxTarget, intent?: string)
   if (raw.state === "sending" && !raw.request_id) return null;
   return { id: raw.id, text: raw.text, session_incarnation: target.incarnation,
     ...(isPromptRequestId(raw.resend_of) ? { resend_of: raw.resend_of } : {}),
+    ...(raw.cancel_requested ? { cancel_requested: true as const } : {}),
     state: raw.state as SharedOutboxItem["state"], revision: raw.revision, created_at: raw.created_at, updated_at: raw.updated_at,
     request_id: raw.request_id as string | null, receipt, edit_hold: raw.edit_hold as string | null, error_code: raw.error_code as string | null };
 }
@@ -2420,13 +2422,16 @@ export async function resendUnconfirmedSharedOutbox(target: SharedOutboxTarget, 
   return linkedSuccessor(raw.item, target, item, item.request_id!);
 }
 
-/** Take back a reply the edge has not claimed. A claimed reply answers 409 and stays as it is. */
+/**
+ * Take back a reply the edge has not claimed. A reply claimed while Claude compacts keeps the request until its
+ * attempt settles. Any other claimed reply answers 409 and stays as it is.
+ */
 export async function cancelQueuedSharedOutbox(target: SharedOutboxTarget, item: SharedOutboxItem): Promise<SharedOutboxItem> {
   const raw = await sharedOutboxRequest(target, "PATCH", item.id, {
     operation: "cancel", base_revision: item.revision, expected_session_incarnation: target.incarnation, hold: item.edit_hold,
   });
   const result = sharedItem(raw.item, target, item.id);
-  if (!result || result.state !== "cancelled") throw new SharedOutboxRequestError(0, "outbox-response-unconfirmed");
+  if (!result || (result.state !== "cancelled" && !result.cancel_requested)) throw new SharedOutboxRequestError(0, "outbox-response-unconfirmed");
   return result;
 }
 

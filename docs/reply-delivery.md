@@ -63,24 +63,41 @@ defined in [the shared types](../packages/shared/src/sharedOutbox.ts):
 | `hold` | Puts an edit hold on an unclaimed item. A held head pauses later items. |
 | `release_hold` | Releases the hold without changing text. |
 | `edit` | Replaces the text under the caller's hold and releases it. |
-| `cancel` | Marks an unclaimed item `cancelled`. |
+| `cancel` | Marks an unclaimed item `cancelled`. While Claude compacts, it can also be [requested for a claimed item](#cancel-while-claude-compacts). |
 | `move_before` | Reorders an unclaimed item. It also checks the queue revision. |
 
 - Each operation checks the item revision.
 - A stale client gets a conflict and must refresh.
-- A claimed item can no longer be edited, cancelled or moved.
+- A claimed item can no longer be edited or moved. It accepts `cancel` only while Claude compacts.
 - Cancel keeps a tombstone, so a delayed admission retry cannot recreate the item.
 - Capacity limits apply, such as `SHARED_OUTBOX_MAX_ITEMS` and `SHARED_OUTBOX_MAX_TEXT_BYTES`.
 - The conversation uses `cancel` only, for both **Cancel** and **Edit**. It has no Move control.
 
+### Cancel while Claude compacts
+
+After its first `claude-compaction-in-progress` refusal a reply is claimed almost all the time, because the host
+holds each attempt for about a minute.
+
+- The edge accepts `cancel` for such a claimed item. It stores `cancel_requested` on the item, so a restart keeps it.
+- The open attempt decides. A definite refusal of any kind marks the item `cancelled` without a request ID.
+  It is not tried again.
+- If the attempt is accepted, the item is `submitted` and keeps `cancel_requested`.
+- While the result is unknown, the request waits. A later proven refusal still cancels the item.
+- A request ID conflict proves nothing, so the item stays `refused`.
+- Later items keep their order.
+
 ### Cancel and Edit in the conversation
 
 - **Cancel** and **Edit** show on this device's own reply while the edge holds it unclaimed in the current session.
-- A read-only session, a claimed reply and a reply that has not reached the edge do not show them.
+  They also show on a claimed reply that waits for a compaction, until one of them is pressed.
+- A read-only session, any other claimed reply and a reply that has not reached the edge do not show them.
 - The refreshed outbox decides the result, not the response to the request.
 - If the claim won, the reply keeps its real state and a note says that it was already being sent.
 - If the edge put the reply back in the queue meanwhile, the client tries once more on the new revision.
 - After a timeout the client only reads the outbox again. It never repeats the request.
+- A requested cancel shows a note until the attempt ends. If Claude accepted the reply first, a note says that it was
+  too late. Once the transcript shows the reply, **Dismiss** removes the note.
+- An unknown reply with a requested cancel offers **Check**, not a resend.
 - Uploaded files stay in the session's storage. After **Cancel** the browser drops its local previews.
 
 **Edit** does not use `hold`, because a hold never expires and a closed tab would block later replies.
@@ -90,6 +107,7 @@ defined in [the shared types](../packages/shared/src/sharedOutbox.ts):
 2. It cancels the reply.
 3. Only when the outbox shows `cancelled` without a request ID does the text go to the composer.
    It is added after any draft there.
+   If a held attempt delays that result, the conversation shows the copy with **Edit** and **Discard** instead.
 
 - The edited reply is a new admission, so it joins the end of the queue.
 - The saved copy goes when a draft that contains it is sent, or on **Discard**. It never sends itself.
@@ -283,6 +301,8 @@ Shown by [SharedOutgoingReplies](../packages/ui/src/SharedOutgoingReplies.tsx):
 | Unknown | **Check and resend** settles the original attempt and resends a proven refusal. |
 | Send again anyway | Resends without proof after a check that could not decide and a confirmation. |
 | Cancel | Takes back a reply that the edge has not claimed. It is never sent. |
+| Cancel requested, Edit requested | Claude is compacting and an attempt is open. The reply is taken back if that attempt is refused. |
+| Too late to take this reply back | Claude accepted the reply before the request took effect. |
 | Edit | Takes the reply back in the same way and puts its text in the composer. |
 | Taken back for editing | The reply was not sent. **Edit** opens it in the composer and **Discard** deletes it. |
 | Release hold | Releases an edit hold that pauses the queue. |

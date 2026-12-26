@@ -191,11 +191,19 @@ Only **Discard** is available in that case. Check the conversation before discar
 - **Edit** takes it back and puts its text and files in the composer, after anything you already typed.
 
 - The buttons show only on replies you sent from this device, and only until Salon starts to send them.
+  While Claude compacts, they stay after the first try.
 - If sending already started, the reply stays and a note says so. Its status shows what happens next.
 - If Salon cannot confirm the change, the reply may still be sent. Try again.
 - Cancelling removes the text from the conversation. To keep it, copy it first.
 - Files you attached stay in the session's storage, but nothing is sent to the agent.
   Attach them again if you still need them.
+
+While Claude compacts, Salon may be in the middle of a try when you press a button:
+
+- The reply shows **Cancel requested** or **Edit requested**. The result can take about a minute.
+- If Claude does not accept that try, the reply is taken back and never sent.
+  After **Edit**, its text shows in the conversation. Press **Edit** again to open it in the composer.
+- If Claude accepts it first, the reply is sent and a note says that it was too late.
 
 When you edit a reply:
 

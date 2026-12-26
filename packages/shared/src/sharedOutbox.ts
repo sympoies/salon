@@ -30,6 +30,8 @@ export interface SharedOutboxItem {
   readonly request_id: string | null;
   readonly receipt: PromptReceipt | null;
   readonly edit_hold: string | null;
+  /** The owner asked to cancel while an attempt was held. A refusal of that attempt cancels the reply. */
+  readonly cancel_requested?: true;
   /** Edge admission/identity failures are not fabricated daemon receipts. */
   readonly error_code: string | null;
 }

@@ -83,7 +83,7 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
   const state = { incarnation, settles: [] as string[], settleWaits: [] as Promise<void>[], settleCode: "composer-not-empty", proof: "", sessionPresent: true, sessionsAvailable: true, duplicateSessions: false, provider: "codex", phase: "working", startup: undefined as "starting" | "ready" | undefined, revision: 1, mode: "refused", boundary: crypto.randomUUID(), posts: [] as Record<string, unknown>[], shellPosts: [] as Record<string, unknown>[], deleteCalls: 0,
     lookups: [] as string[], receipts: new Map<string, unknown>(), submitted: 0, lookup: "normal", observation: undefined as string | undefined, lookupWait: undefined as Promise<void> | undefined, postWait: undefined as Promise<void> | undefined };
   const compactionKeys = new Set<string>();
-  const heldSettles: (() => void)[] = [];
+  const held: (() => void)[] = [];
   const daemon = createServer(async (req, res) => {
     res.setHeader("content-type", "application/json");
     if (req.url === "/sessions" && !state.sessionsAvailable) {
@@ -230,12 +230,18 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
     for (let n = 0; n < 150; n++) { if (await check()) return; await new Promise(resolve => setTimeout(resolve, 20)); }
     assert.fail("expected outbox transition did not occur");
   };
-  t.after(async () => { for (const release of heldSettles) release(); await stop(edge); await stop(daemon); rmSync(directory, { recursive: true, force: true }); });
+  t.after(async () => { for (const release of held) release(); await stop(edge); await stop(daemon); rmSync(directory, { recursive: true, force: true }); });
   return { state, request, admit, list, until, config, statePath,
     /** Make the next settle wait for the returned release; teardown releases any that a failure left held. */
     holdSettle: () => {
       const { promise, resolve } = Promise.withResolvers<void>();
-      state.settleWaits.push(promise); heldSettles.push(resolve);
+      state.settleWaits.push(promise); held.push(resolve);
+      return resolve;
+    },
+    /** Hold the answer to each prompt until the returned release; teardown releases it too. */
+    holdPosts: () => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      state.postWait = promise; held.push(resolve);
       return resolve;
     },
     check: (id: string, launch = incarnation, auth = cookie, origin = base, principal = multiUser ? "alice" : "legacy") =>
@@ -519,6 +525,92 @@ test("compaction reply expires as definitely refused when retried and still wait
   assert.equal(f.state.posts.length, 3);
   assert.equal(f.state.submitted, 1);
 });
+
+/** Two waiting replies. Claude refused the first once, and the daemon holds its second attempt until `release`. */
+async function heldCompactionAttempt(t: import("node:test").TestContext) {
+  const f = await fixture(t);
+  f.state.provider = "claude";
+  f.state.mode = "compaction";
+  await f.admit("intent-a", "First reply");
+  await f.until(async () => (await f.list()).items[0]?.error_code === "claude-compaction-in-progress");
+  await f.admit("intent-b", "Second reply");
+  const release = f.holdPosts();
+  f.advance();
+  await f.until(async () => f.state.posts.length === 2 && (await f.list()).items[0]?.state === "sending");
+  const cancel = async () => {
+    const { revision } = (await f.list()).items[0]!;
+    const response = await f.request("/intent-a", "PATCH",
+      { operation: "cancel", base_revision: revision, expected_session_incarnation: incarnation, hold: null });
+    assert.equal(response.status, 200, "a reply that waits for a compaction accepts a cancel while an attempt is held");
+    const { item } = (await response.json() as { data: { item: SharedOutboxItem } }).data;
+    assert.deepEqual([item.state, item.cancel_requested], ["sending", true], "the attempt still decides");
+  };
+  return { ...f, release, cancel };
+}
+
+for (const [refusal, mode] of [["compaction refusal", "compaction"], ["different refusal", "refused"], ["rejected request body", "unsupported-key"]] as const) {
+  test(`a cancel during a held compaction attempt takes effect on a ${refusal}`, async t => {
+    const f = await heldCompactionAttempt(t);
+    await f.cancel();
+    f.state.mode = mode;
+    f.release();
+    await f.until(async () => (await f.list()).items[0]?.state !== "sending");
+    const cancelled = (await f.list()).items[0]!;
+    assert.deepEqual([cancelled.state, cancelled.request_id], ["cancelled", null]);
+    f.state.mode = "submitted";
+    await f.until(async () => { f.advance(); return (await f.list()).items[1]?.state === "submitted"; });
+    assert.equal((await f.list()).items[0]?.state, "cancelled");
+    assert.deepEqual(f.state.posts.map(post => post.text), ["First reply", "First reply", "Second reply"]);
+    assert.equal(f.state.submitted, 1);
+  });
+}
+
+test("a cancel during a held compaction attempt that is then accepted leaves one delivery", async t => {
+  const f = await heldCompactionAttempt(t);
+  await f.cancel();
+  f.state.mode = "submitted";
+  f.release();
+  await f.until(async () => (await f.list()).items[1]?.state === "submitted");
+  const sent = (await f.list()).items[0]!;
+  assert.deepEqual([sent.state, sent.cancel_requested], ["submitted", true], "the reply is sent and the late request stays visible");
+  assert.deepEqual(f.state.posts.map(post => post.text), ["First reply", "First reply", "Second reply"]);
+  assert.equal(f.state.submitted, 2);
+});
+
+test("a request ID conflict proves nothing, so a requested cancel does not hide the reply", async t => {
+  const f = await heldCompactionAttempt(t);
+  await f.cancel();
+  f.state.mode = "conflict";
+  f.release();
+  await f.until(async () => (await f.list()).items[0]?.state !== "sending");
+  const conflicted = (await f.list()).items[0]!;
+  assert.deepEqual([conflicted.state, conflicted.error_code], ["refused", "request-id-conflict"]);
+});
+
+for (const [result, mode, lookup, state] of [["refused", "compaction", "normal", "cancelled"], ["accepted", "submitted", "normal", "submitted"],
+  ["found refused only after a missing receipt", "compaction", "missing", "cancelled"]] as const) {
+  test(`a cancel requested before an edge restart is kept when the attempt is ${result}`, async t => {
+    const f = await heldCompactionAttempt(t);
+    await f.cancel();
+    f.state.mode = mode;
+    f.state.lookup = lookup;
+    await f.restart(f.release);
+    const kept = (await f.list()).items[0]!;
+    assert.deepEqual([kept.state, kept.cancel_requested], ["sending", true]);
+    // The receipt lookup starts after the attempt's own deadline.
+    f.advance(80_000);
+    if (lookup === "missing") {
+      await f.until(async () => (await f.list()).items[0]?.state === "unknown");
+      f.state.lookup = "normal";
+    }
+    await f.until(async () => (await f.list()).items[0]?.state === state);
+    f.state.mode = "submitted";
+    await f.until(async () => { f.advance(); return (await f.list()).items[1]?.state === "submitted"; });
+    assert.equal((await f.list()).items[0]?.state, state);
+    assert.deepEqual(f.state.posts.map(post => post.text), ["First reply", "First reply", "Second reply"]);
+    assert.equal(f.state.submitted, state === "submitted" ? 2 : 1);
+  });
+}
 
 // Clients on v0.1.173 or earlier send no resend_of and list only the intents they created.
 for (const second of ["the same client", "a client that sends resend_of"] as const) {

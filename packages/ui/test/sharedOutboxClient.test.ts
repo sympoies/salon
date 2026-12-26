@@ -178,11 +178,13 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
         if (body.base_revision !== item.revision) return Response.json({ ok: false, error: { code: "outbox-revision-conflict" } }, { status: 409 });
         if (body.operation === "resend_unconfirmed" && (item.state !== "unknown" || body.confirm_duplicate !== true || body.resend_of !== item.request_id))
           return Response.json({ ok: false, error: { code: "outbox-not-unknown" } }, { status: 409 });
-        if (body.operation === "cancel" && (item.state !== "queued" || item.request_id !== null)) return Response.json({ ok: false, error: { code: "outbox-not-editable" } }, { status: 409 });
+        const waits = item.state === "sending" && item.error_code === "claude-compaction-in-progress";
+        if (body.operation === "cancel" && !waits && (item.state !== "queued" || item.request_id !== null)) return Response.json({ ok: false, error: { code: "outbox-not-editable" } }, { status: 409 });
         if (body.operation === "cancel" && body.hold !== item.edit_hold) return Response.json({ ok: false, error: { code: "outbox-edit-hold-conflict" } }, { status: 409 });
         if (body.operation === "retire_submitted" && item.state !== "submitted") return Response.json({ ok: false, error: { code: "outbox-not-submitted" } }, { status: 409 });
         const changed: SharedOutboxItem = { ...item, revision: item.revision + 1,
-          ...(body.operation === "discard_refused" || body.operation === "cancel" || body.operation === "retire_submitted" ? { state: "cancelled" as const } : {}),
+          ...(body.operation === "cancel" && waits ? { cancel_requested: true as const }
+            : body.operation === "discard_refused" || body.operation === "cancel" || body.operation === "retire_submitted" ? { state: "cancelled" as const } : {}),
           ...(body.operation === "retry_refused" || body.operation === "resend_unconfirmed" ? { ...(body.resend_of && { resend_of: body.resend_of, id: crypto.randomUUID() }), state: "queued" as const, receipt: null, request_id: null } : {}),
           ...(body.operation === "begin_edit" ? { edit_hold: body.hold_id } : {}),
           ...(body.operation === "release_edit" || body.operation === "save_edit" ? { edit_hold: null } : {}),
@@ -1305,7 +1307,8 @@ for (const state of ["queued", "sending", "refused"] as const) test(`compaction 
     const exhausted = state === "refused";
     const item: SharedOutboxItem = {
       id: "compacting-reply", text: "Wait for the context to compact", session_incarnation: "inc-1",
-      state, revision: 2, created_at: 1, updated_at: 2, request_id: requestId, edit_hold: null,
+      // The edge clears the request ID when it puts a refused reply back in the queue.
+      state, revision: 2, created_at: 1, updated_at: 2, request_id: state === "queued" ? null : requestId, edit_hold: null,
       error_code: exhausted ? "outbox-compaction-retry-exhausted" : "claude-compaction-in-progress",
       receipt: state === "sending" ? null : {
         request_id: requestId, session_id: session.id, session_incarnation: "inc-1",
@@ -1319,7 +1322,7 @@ for (const state of ["queued", "sending", "refused"] as const) test(`compaction 
     if (exhausted) assert.match(reply.querySelector('[role="alert"]')!.textContent!, /^Not delivered: Claude was still compacting/);
     else assert.equal(reply.querySelector('[role="status"]')?.textContent, "Waiting for Claude to finish compacting");
     const actions = [...reply.querySelectorAll("button")];
-    assert.deepEqual(actions.map(button => button.textContent), exhausted ? ["Discard", "Resend"] : []);
+    assert.deepEqual(actions.map(button => button.textContent), exhausted ? ["Discard", "Resend"] : ["Cancel"]);
     if (exhausted) {
       await act(async () => actions[1]!.click());
       await h.settle();
@@ -3801,5 +3804,102 @@ for (const [name, before] of [["a pending send", { text: "On its way", sending: 
     await press(h, button(h, "Edit"));
     assert.deepEqual(drafts.get(key), draft); assert.equal(outgoingText(h), item.text);
     assert.deepEqual(replyNotes(h), [TAKEN_BACK, "Send or clear the current draft first."]);
+  } finally { await h.close(); }
+});
+
+/** A reply that Claude refused while compacting, with its next attempt held by the host. */
+const heldAttempt = { state: "sending", request_id: "claim", error_code: "claude-compaction-in-progress" } as const;
+/** The edge settles that attempt; the view reads the result. */
+async function settleHeld(h: Awaited<ReturnType<typeof fixture>>, change: Partial<SharedOutboxItem>) {
+  const current = h.snapshot(), revision = current.revision + 1;
+  h.server({ ...current, revision, items: current.items.map(item => ({ ...item, ...change, revision: item.revision + 1 })) });
+  await act(async () => { await h.client.sync(h.target); }); await h.settle();
+}
+const taken = { state: "cancelled", request_id: null } as const;
+const accepted = { state: "submitted", error_code: null, receipt: { request_id: "claim", session_id: session.id,
+  session_incarnation: "inc-1", outcome: "submitted", code: null } } as const;
+
+test("#1494 Edit during a held attempt returns the text only after the refusal", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const item = await queuedReply(h, heldAttempt); await h.showPane(new Map());
+    assert.deepEqual(replyButtons(h), ["Cancel", "Edit"]);
+    await press(h, button(h, "Edit"));
+    assert.deepEqual(h.patches, [cancelBody(3)]);
+    assert.equal(h.editor().value, "", "the attempt may still deliver the text"); assert.equal(outgoingText(h), item.text);
+    assert.deepEqual(replyNotes(h), ["Edit requested. The text comes back here unless Claude accepts the reply first."]);
+    assert.deepEqual(replyButtons(h), [], "the request is already recorded");
+    await settleHeld(h, taken);
+    assert.deepEqual(replyNotes(h), [TAKEN_BACK]);
+    await press(h, button(h, "Edit"));
+    assert.equal(h.editor().value, item.text);
+  } finally { await h.close(); }
+});
+
+test("#1494 a read that began before the request cannot drop the text", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const item = await queuedReply(h, heldAttempt); await h.showPane(new Map());
+    const read = h.blockRead(), syncing = h.client.sync(h.target); await read.entered;
+    await press(h, button(h, "Edit"));
+    await act(async () => { read.release(); await syncing; }); await h.settle();
+    await settleHeld(h, taken);
+    assert.deepEqual(h.client.takenBack(session).map(({ copy }) => [copy.text, copy.status]), [[item.text, "ready"]]);
+  } finally { await h.close(); }
+});
+
+test("#1494 a reload while the request waits keeps the note and the text", async () => {
+  const factory = new IDBFactory();
+  let h = await fixture(factory, false), waiting: SharedOutboxSnapshot;
+  try {
+    await queuedReply(h, heldAttempt); await h.showPane(new Map());
+    await press(h, button(h, "Edit")); waiting = h.snapshot();
+  } finally { await h.close(); }
+  h = await fixture(factory, false);
+  try {
+    h.server(waiting); await h.client.ready; await h.showPane(new Map());
+    assert.deepEqual(replyNotes(h), ["Edit requested. The text comes back here unless Claude accepts the reply first."]);
+    await settleHeld(h, taken);
+    assert.deepEqual(replyNotes(h), [TAKEN_BACK]);
+  } finally { await h.close(); }
+});
+
+test("#1494 Cancel during a held attempt removes the reply once it is refused", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    await queuedReply(h, heldAttempt);
+    await press(h, button(h, "Cancel"));
+    assert.deepEqual(h.patches, [cancelBody(3)]);
+    assert.deepEqual(replyNotes(h), ["Cancel requested. The reply is cancelled unless Claude accepts it first."]);
+    await settleHeld(h, taken);
+    assertNoElement(h.container, ".history-outgoing-reply"); assert.deepEqual(h.client.takenBack(session), []);
+  } finally { await h.close(); }
+});
+
+for (const action of ["Cancel", "Edit"]) test(`#1494 ${action} that loses to the held attempt says so until it is dismissed`, async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const item = await queuedReply(h, heldAttempt); await h.showPane(new Map());
+    await press(h, button(h, action));
+    await settleHeld(h, accepted);
+    const late = "Too late to take this reply back. Claude already accepted it.";
+    assert.equal(outgoingText(h), item.text); assert.deepEqual(replyNotes(h), [late]); assert.deepEqual(replyButtons(h), []);
+    assert.equal(h.editor().value, ""); assert.deepEqual(h.client.state(h.target).takenBack ?? [], []);
+    const turn: HistoryMessage = { id: "turn", role: "user", text: item.text, timestamp: new Date().toISOString(),
+      prompt_request: { request_id: "claim", session_id: session.id, session_incarnation: "inc-1" } };
+    await h.showReplies(session, [turn]);
+    assertNoElement(h.container, ".history-outgoing-text", "the transcript shows the text"); assert.deepEqual(replyNotes(h), [late]);
+    await press(h, button(h, "Dismiss"));
+    assertNoElement(h.container, ".history-outgoing-reply");
+  } finally { await h.close(); }
+});
+
+test("#1494 an unknown reply with a requested cancel is checked but never resent", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    await queuedReply(h, heldAttempt); await press(h, button(h, "Cancel"));
+    await settleHeld(h, { state: "unknown", error_code: "structured-prompt-outcome-unknown" });
+    assert.deepEqual(replyNotes(h), ["You asked to take this reply back, but it may have been sent."]);
+    assert.ok(button(h, "Check")); assert.ok(!button(h, MAIN));
   } finally { await h.close(); }
 });

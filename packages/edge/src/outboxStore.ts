@@ -530,6 +530,10 @@ export class OutboxStore {
       const current = this.get(target, id);
       if (!current) throw new OutboxError("outbox-intent-not-found", 404);
       if (current.revision !== revision) throw new OutboxError("outbox-revision-conflict", 409);
+      // While Claude compacts, the reply is claimed almost all the time. The open attempt decides; settle applies the request.
+      if (current.state === "sending" && current.error_code === CLAUDE_COMPACTION_IN_PROGRESS) {
+        return this.#write(target, { ...current, cancel_requested: true }, this.#row(target, id)!.next_attempt_at);
+      }
       if (current.state !== "queued" || current.request_id !== null) throw new OutboxError("outbox-not-editable", 409);
       if (current.edit_hold !== hold) throw new OutboxError("outbox-edit-hold-conflict", 409);
       return this.#write(target, { ...current, state: "cancelled", edit_hold: null });
@@ -1093,6 +1097,11 @@ export class OutboxStore {
       this.#db.prepare("UPDATE outbox_attempts SET receipt=? WHERE request_id=?").run(JSON.stringify(receipt), identity.request_id);
       if (receipt.outcome === "unknown") this.#db.prepare("UPDATE outbox_attempts SET unknown_since=COALESCE(unknown_since,?) WHERE request_id=?")
         .run(Date.now(), identity.request_id);
+      // The attempt delivered nothing, so the reply is taken back like one that was never claimed.
+      if (receipt.outcome === "refused" && current.cancel_requested) {
+        this.#write(attempt.target, { ...current, state: "cancelled", request_id: null, receipt, error_code: receipt.code }, 0, 0);
+        return;
+      }
       const acknowledged = this.#db.prepare("SELECT 1 FROM outbox_queue_acknowledgements WHERE request_id=?").get(identity.request_id);
       const historical = attempt.idleBoundary === null && !attempt.observedIdleOnly && !idleWithoutBoundary;
       const lookupOnly = current.state === "unknown" || historical || Boolean(acknowledged) || storedAttempt?.obsolete === 1;
@@ -1148,7 +1157,13 @@ export class OutboxStore {
   refuse(attempt: Pick<OutboxAttempt, "target" | "item">, code: string): void {
     this.#transaction(() => {
       const current = this.get(attempt.target, attempt.item.id);
-      if (!current || current.revision !== attempt.item.revision) return;
+      // A cancel request changes the revision of a claimed reply, but not its attempt.
+      const requested = current?.cancel_requested && current.request_id === attempt.item.request_id;
+      if (!current || (current.revision !== attempt.item.revision && !requested)) return;
+      if (requested && code === "keyed-prompt-unsupported") {
+        this.#write(attempt.target, { ...current, state: "cancelled", request_id: null, error_code: code, receipt: null });
+        return;
+      }
       const reason = code === "outbox-reply-stale" && this.#hasUnacknowledgedAttempt(attempt.target)
         ? "outbox-reply-blocked" : code;
       this.#write(attempt.target, { ...current, state: "refused", error_code: reason, receipt: null, edit_hold: null });

@@ -1,5 +1,5 @@
 import { parseSessionNotice } from "@agent-console/shared";
-import { isShellReply } from "@agent-console/shared/shared-outbox";
+import { isShellReply, type SharedOutboxItem } from "@agent-console/shared/shared-outbox";
 import { normalizePromptReceipt, type PromptReceipt } from "@agent-console/shared/prompt-receipt";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import { lookupSessionPromptReceipt } from "./api.ts";
@@ -68,6 +68,9 @@ const PROVEN_TURNS_KEPT = 200;
 const transcriptText = (text: string) => text.replace(/\s+/g, " ").trim();
 /** The command a "! cmd" reply asks Codex or Claude Code to run. */
 const shellEscapeCommand = (text: string) => text.startsWith("!") ? transcriptText(text.slice(1)) || undefined : undefined;
+
+/** The reply was accepted before the requested cancel could take effect. */
+export const isLateCancel = (item: SharedOutboxItem) => item.state === "submitted" && item.cancel_requested === true;
 
 /**
  * Only its receipt settles an Antigravity shell reply. The daemon writes the
