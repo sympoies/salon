@@ -230,6 +230,43 @@ test("history message paging forwards only the bounded daemon query contract", a
   }
 });
 
+test("a browser create forwards session_mode unchanged and returns the mode the host started", async () => {
+  const seen: Record<string, unknown>[] = [];
+  const controls = { images: false, model_change: false, account_switch: false, interrupt: true, permission_answers: false, resume: true, restart: false, clear: true };
+  const daemon = createHttpServer(async (req, res) => {
+    const body = JSON.parse((await readRaw(req)).toString()) as Record<string, unknown>;
+    seen.push(body);
+    const structured = body.session_mode === "structured";
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ ok: true, data: { session: { id: "c1", agent: "claude", status: "running", session_mode: structured ? "structured" : "terminal",
+      ...(structured ? { terminal: "none", terminal_input: "read_only", session_controls: { ...controls, private_control: true } } : {}) } } }));
+  });
+  const { port } = await listenOnLoopback(daemon);
+  const edge = createEdgeServer({ ...config, machines: [{ name: "maple", url: `http://127.0.0.1:${port}`, token: "machine-secret" }] });
+  const { base: edgeBase } = await listenOnLoopback(edge);
+  try {
+    const cookie = await loginCookie(edgeBase);
+    const post = async (extra: Record<string, unknown>) => {
+      const response = await fetch(`${edgeBase}/api/sessions/maple`, { method: "POST", headers: { "content-type": "application/json", cookie }, body: JSON.stringify({ agent: "claude", ...extra }) });
+      return { status: response.status, session: ((await response.json()) as any).data?.session };
+    };
+    const structured = await post({ session_mode: "structured" });
+    assert.deepEqual([structured.session.session_mode, structured.session.terminal, structured.session.terminal_input], ["structured", "none", "read_only"]);
+    assert.deepEqual(structured.session.session_controls, controls);
+    // The host answers an unknown mode itself, so the edge passes the text on.
+    assert.equal((await post({ session_mode: "headless" })).status, 200);
+    const omitted = await post({});
+    assert.equal(omitted.session.session_mode, "terminal", "the host's default is visible");
+    assert.deepEqual(seen.map(body => body.session_mode), ["structured", "headless", undefined]);
+    assert.equal(Object.hasOwn(seen[2]!, "session_mode"), false, "the edge fills in no default");
+    for (const session_mode of [1, null, ["structured"], "x".repeat(65)]) assert.equal((await post({ session_mode })).status, 422);
+    assert.equal(seen.length, 3, "an invalid value never reaches the host");
+  } finally {
+    edge.close();
+    daemon.close();
+  }
+});
+
 test("create requests forward only safe, advertised launch profile ids", async () => {
   const seen: unknown[] = [];
   const daemon = createHttpServer(async (req, res) => {

@@ -229,3 +229,21 @@ test("create does not attach capacity proof to other error codes", () => {
     body: { ok: false, error: { code: "coordination-runtime-unverified", message: "session creation failed" } },
   });
 });
+
+test("create explains a mode refusal with only its validated reason code", () => {
+  const error = (code: string, details: unknown) => (forwardCreateError(code, details).body as { error: Record<string, unknown> }).error;
+  const refused = error("session-mode-unsupported", { reason_code: "provider-cli-missing", path: "/work/private", reason: "private-reason" });
+  assert.deepEqual(refused.details, { reason_code: "provider-cli-missing" });
+  assert.notEqual(refused.message, "session creation failed");
+  // A reason this version does not know still reaches the client, which has a general text for it.
+  assert.deepEqual(error("session-mode-unsupported", { reason_code: "future-reason" }).details, { reason_code: "future-reason" });
+  for (const reason_code of [undefined, null, 1, "Private path /work", "x".repeat(65)]) {
+    assert.equal(error("session-mode-unsupported", { reason_code }).details, undefined);
+  }
+  for (const code of ["invalid-session-mode", "session-mode-not-selectable", "session-mode-resume-unsupported", "session-mode-config-invalid"]) {
+    const other = error(code, { reason_code: "provider-cli-missing" });
+    assert.equal(other.code, code);
+    assert.equal(other.details, undefined);
+    assert.notEqual(other.message, "session creation failed", code);
+  }
+});

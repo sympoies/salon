@@ -90,6 +90,10 @@ The response includes the session identity and these fields under `data`.
   Set `lineage.parent` to null for a root or supply `machine`, `session_id` and `session_created_at`.
 - A session-scoped caller can name only itself, with its authenticated incarnation.
 - `session` may not set `id`, `resume`, `console_role`, `work` or `origin`.
+- `session.session_mode` is optional: `terminal` or `structured`. The edge passes it to the
+  destination unchanged. Without it, the destination uses its own default.
+- A 201 response names the `session_mode` that the destination reported. If the field is missing,
+  the destination did not confirm the mode.
 - The created session belongs to `owner` and has no launcher or dispatcher.
 - The current parent chain determines tree membership and depth.
 
@@ -101,6 +105,11 @@ The response includes the session identity and these fields under `data`.
 | `invalid-request`, `lineage-invalid` | 400 | malformed request or operation id |
 | `console-start-operation-conflict` | 409 | the operation id belongs to a different request |
 | `console-start-unavailable` | 409 | the operation has no confirmed session |
+| `invalid-session-mode`, `session-mode-not-selectable` | 400 | the destination does not know the mode, or the agent has no choice |
+| `session-mode-unsupported` | 422 | the destination cannot run that mode; `error.details.reason_code` says why |
+| `session-mode-config-invalid` | 422 | no mode was sent and the destination cannot read its default |
+
+A mode refusal creates no session, and the edge never tries the other mode.
 
 ## Idempotency
 
@@ -110,6 +119,7 @@ call, and keeps the record.
 - An identical request replays `{"ok": true, "data": {"session": {"id", "agent",
   "session_incarnation"}}}` with HTTP 201.
 - That replay never reaches the target daemon, including after a generation rotation.
+- The replay does not name the `session_mode`. Read it from the first response or the session row.
 - The role recorded by the first create stays.
 - An operation that failed is never recreated: submit a new operation id.
 - An operation whose outcome is unknown can leave a running session with no owner.

@@ -44,7 +44,7 @@ function daemon(token: string) {
       return;
     }
     await state.hold;
-    const session = { id: body.id, agent: body.agent, cwd: body.cwd, title: body.title ?? null, status: "running", ...(body.notice_kind ? { launch_notice: "written" } : {}), session_incarnation: `inc-${String(body.id)}` };
+    const session = { id: body.id, agent: body.agent, cwd: body.cwd, title: body.title ?? null, status: "running", ...(body.notice_kind ? { launch_notice: "written" } : {}), ...(body.session_mode ? { session_mode: body.session_mode } : {}), session_incarnation: `inc-${String(body.id)}` };
     sessions.push(session);
     res.writeHead(201);
     res.end(JSON.stringify({ ok: true, data: { session } }));
@@ -138,6 +138,20 @@ test("service create forwards optional launch notices and rejects invalid fields
       const result = await create(f.base, { ...SERVICE, session: { ...SESSION, [key]: value } }, "019a3560-0000-7000-8000-000000000003");
       assert.equal(result.status, 400);
     }
+    assert.equal(f.cedar.creates.length, 2);
+  } finally { await f.cleanup(); }
+});
+
+test("service create forwards session_mode unchanged and returns the confirmed mode", async () => {
+  const f = await fixture();
+  try {
+    const result = await create(f.base, { ...SERVICE, session: { ...SESSION, session_mode: "structured" } });
+    assert.equal(result.status, 201);
+    assert.equal(f.cedar.creates[0].session_mode, "structured");
+    assert.equal(result.body.data.session.session_mode, "structured");
+    assert.equal((await create(f.base, { ...SERVICE, session: SESSION }, "019a3560-0000-7000-8000-000000000002")).status, 201);
+    assert.equal(Object.hasOwn(f.cedar.creates[1], "session_mode"), false);
+    assert.equal((await create(f.base, { ...SERVICE, session: { ...SESSION, session_mode: 1 } }, "019a3560-0000-7000-8000-000000000003")).status, 400);
     assert.equal(f.cedar.creates.length, 2);
   } finally { await f.cleanup(); }
 });

@@ -121,6 +121,7 @@ function daemon(machine: string, operatorToken: string, sessions: Array<Record<s
         ...(Object.hasOwn(body, "workspace") ? { workspace: body.workspace } : {}),
         ...(Object.hasOwn(body, "launch_env") ? { launch_env: body.launch_env } : {}),
         ...(body.origin ? { origin: body.origin } : {}),
+        ...(body.session_mode ? { session_mode: body.session_mode } : {}),
       };
       if (state.createFailure === "drop-then-appear") {
         // The session shows up only on a later list, as one serve is still starting.
@@ -586,6 +587,24 @@ test("a definitive create refusal settles its pending claim", async () => {
   } finally { await f.cleanup(); }
 });
 
+for (const [code, status, details] of [
+  ["session-mode-unsupported", 422, { reason_code: "structured-not-available" }],
+  ["invalid-session-mode", 400], ["session-mode-not-selectable", 400],
+  ["session-mode-resume-unsupported", 422], ["session-mode-config-invalid", 422],
+] as const) test(`a ${code} refusal settles its pending claim after one create`, async () => {
+  const f = await fixture();
+  try {
+    f.other.state.createNothing = { status, code, details };
+    const result = await create(f.base, { ...caller, machine: "cedar", session: { agent: "claude", cwd: "/tmp", session_mode: "structured", lineage: childLineage } });
+    assert.equal(result.status, status);
+    assert.equal(result.body.error.code, code);
+    assert.deepEqual(result.body.error.details, details);
+    assert.equal(f.other.creates.length, 1, "no second create with another mode");
+    const store = new AccessStore(f.db);
+    try { assert.deepEqual(store.pendingSessionClaims(), []); } finally { store.close(); }
+  } finally { await f.cleanup(); }
+});
+
 test("a proven capacity refusal settles its pending claim", async () => {
   const f = await fixture();
   try {
@@ -686,6 +705,22 @@ test("the child session may start on another machine the owner is permitted", as
     assert.equal(f.source.creates.length, 0);
     assert.equal(f.other.creates.length, 1);
     assert.deepEqual(await listIds(f.base, "browser-tess", "cedar"), [result.body.data.session.id]);
+  } finally { await f.cleanup(); }
+});
+
+test("a coordinated create forwards session_mode unchanged and returns the confirmed mode", async () => {
+  const f = await fixture();
+  try {
+    const structured = await create(f.base, { ...caller, session: { agent: "claude", cwd: "/w", session_mode: "structured" } });
+    assert.equal(structured.status, 201);
+    assert.equal(structured.body.data.session.session_mode, "structured");
+    const omitted = await create(f.base, { ...caller, session: { agent: "claude", cwd: "/w" } });
+    assert.equal(omitted.status, 201);
+    assert.equal(Object.hasOwn(omitted.body.data.session, "session_mode"), false, "an unreported mode stays visible as missing");
+    assert.equal(f.source.creates[0]!.session_mode, "structured");
+    assert.equal(Object.hasOwn(f.source.creates[1]!, "session_mode"), false);
+    assert.equal((await create(f.base, { ...caller, session: { agent: "claude", cwd: "/w", session_mode: true } })).body.error.code, "invalid-request");
+    assert.equal(f.source.creates.length, 2);
   } finally { await f.cleanup(); }
 });
 

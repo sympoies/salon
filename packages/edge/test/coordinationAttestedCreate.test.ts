@@ -143,6 +143,7 @@ async function fixture(t: TestContext, enabled = true, extensions: readonly impo
       if (mode === "existing-conflict") return void reject(409, "session-exists");
       if (mode === "existing-drop") return void req.socket.destroy();
       const result = { id: mode === "wrong-id" ? "other" : value.id, agent: value.agent, status: "running", session_incarnation: stale,
+        ...(value.session_mode ? { session_mode: value.session_mode } : {}),
         role: mode === "wrong-role" ? "other" : "steward", lineage: { forge_context: mode === "wrong-context" ? { ...context, initiator: "other" } : mode === "context-role" ? { ...context, role: "other" } : mode === "context-attested" ? { ...context, attested_role: "other" } : context } };
       records.push(result);
       if (mode === "internal-after-create") return void reject(500, "internal");
@@ -340,6 +341,22 @@ test("destination fixture enforces attested admission in order", async t => {
   assert.equal(f.target.records.length, 0);
 });
 
+
+test("an attested create forwards session_mode unchanged and confirms it, also on replay", async t => {
+  const f = await fixture(t); const op = operation();
+  const structured = { ...input, session: { ...input.session, agent: "claude", session_mode: "structured" } };
+  for (const attempt of ["create", "replay"]) {
+    const result = await f.post(structured, op);
+    assert.equal(result.status, 201, attempt); assert.equal(result.body.data.session.session_mode, "structured", attempt);
+  }
+  assert.equal(f.target.seen.length, 1);
+  assert.equal(JSON.parse(f.target.seen[0]!.body).session_mode, "structured");
+  const omitted = { ...input, session: { ...input.session, id: "0194f350-aa43-7dbd-831e-ac16766f74c3" } };
+  assert.equal((await f.post(omitted)).status, 201);
+  assert.equal(Object.hasOwn(JSON.parse(f.target.seen[1]!.body), "session_mode"), false);
+  assert.equal((await f.post({ ...input, session: { ...input.session, id: "0194f350-aa43-7dbd-831e-ac16766f74c4", session_mode: {} } })).status, 400);
+  assert.equal(f.target.seen.length, 2);
+});
 
 test("typed destination refusals survive restart and exact replay without another create", async t => {
   const f = await fixture(t); f.target.mode = "capacity"; const op = operation();
