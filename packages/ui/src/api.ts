@@ -1627,6 +1627,8 @@ async function submitSessionPromptRequest(
     && code === "structured-prompt-unavailable") {
     return { ok: false, code: "structured-prompt-unavailable", error: STRUCTURED_PROMPT_UNAVAILABLE_MESSAGE };
   }
+  // The edge could not check a "!" prompt's session, so it sent nothing.
+  if (response.status === 503 && code === "outbox-target-unavailable") return result;
   if (response.status < 200 || response.status >= 300) {
     return response.status >= 500 && response.status !== 501
       ? { ...result, outcomeUnknown: true }

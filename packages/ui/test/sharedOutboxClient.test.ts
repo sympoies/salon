@@ -555,7 +555,7 @@ for (const recovery of ["online", "focus", "visibilitychange"] as const) test(`$
 });
 
 for (const [code, reason] of [["structured-prompt-unsupported", /cannot receive queued replies/],
-  ["outbox-shell-unavailable", /cannot run a shell command/],
+  ["outbox-shell-unavailable", /cannot run a shell command.*terminal view/],
   ["invalid-shell-command", /not a valid shell command/]] as const) test(`a reply refused with ${code} can be edited back into the composer`, async () => {
   const h = await fixture(new IDBFactory(), false);
   try {
@@ -1519,17 +1519,30 @@ const shellInput = (id: string, command: string, at: number): HistoryMessage => 
 const shellOutput = (id: string, stdout: string, at: number): HistoryMessage => ({ id, role: "user", text: "",
   row_class: "shell_command", shell_command: { phase: "output", stdout, stderr: "", truncated: false }, timestamp: new Date(at).toISOString() });
 
+for (const phase of ["idle", "working"] as const) {
+  test(`a Codex shell reply typed while ${phase} stays in the composer and is not sent`, async () => {
+    const h = await fixture(new IDBFactory(), true, phase === "working" ? session : idleSession);
+    try {
+      await h.send("! echo hello");
+      assert.deepEqual(h.admissions, []);
+      assert.ok(h.requests.every(method => method === "GET"));
+      assert.equal(h.client.state(h.target).admissions.length, 0);
+      assert.equal(h.container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply to session"]')!.value, "! echo hello");
+      assert.match(h.container.querySelector("[role=alert]")?.textContent ?? "", /shell commands.*terminal view/i);
+    } finally { await h.close(); }
+  });
+}
+
 // Provisional #991 fixture: the daemon projects one Codex user_shell execution
 // as adjacent input and output rows, with the combined stream in stdout.
 for (const phase of ["idle", "working"] as const) {
   test(`Codex shell reply sent while ${phase} hands over to one command block`, async () => {
     const active = phase === "working" ? session : idleSession;
-    const h = await fixture(new IDBFactory(), true, active);
+    const h = await fixture(new IDBFactory(), false, active);
     try {
-      await h.send("! echo hello");
-      assert.equal(h.admissions[0]?.text, "! echo hello");
-      const { id, text, created_at } = h.snapshot().items[0]!;
-      h.server({ revision: 3, compose_holds: [], items: [sharedItem(id, text, "submitted", created_at)] });
+      // An earlier version submitted this reply. The composer now refuses it.
+      const id = crypto.randomUUID(), created_at = Date.now();
+      await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(id, "! echo hello", "submitted", created_at)] });
       await act(async () => { await h.client.sync(h.target); });
       const prior: HistoryMessage[] = phase === "working"
         ? [{ id: "turn", role: "assistant", text: "Working", timestamp: new Date(created_at).toISOString() }] : [];
@@ -1545,7 +1558,7 @@ for (const phase of ["idle", "working"] as const) {
       assert.equal(blocks.length, 1);
       assert.equal(blocks[0]!.querySelector(".shell-command-input")?.textContent, "echo hello");
       assert.equal(blocks[0]!.querySelector(".shell-command-stdout")?.textContent, "hello\n");
-      assert.equal(h.admissions.length, 1);
+      assert.equal(h.admissions.length, 0);
     } finally { await h.close(); }
   });
 }

@@ -252,6 +252,11 @@ The command and its output appear as one **Shell command** block.
 - If Salon cannot confirm the result, the command may have run. Salon will not run it again.
   A command block without output does not show that the command ran.
 
+### Shell commands in Codex
+
+Salon refuses a Codex reply that starts with `!` and keeps your draft. Run the command in the terminal
+view instead. The conversation then shows it as a **Shell command** block.
+
 ### Check an unknown reply
 
 Press **Check and resend**. Salon asks the session about the original attempt first:

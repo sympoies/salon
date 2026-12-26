@@ -646,6 +646,7 @@ test("lost or malformed acknowledgement reconciles the original key without a se
 test("an unknown receipt stays unknown even for a slash command", async t => {
   for (const text of ["/status", "/compact keep focus", "!ls", "status"]) await t.test(text, async t => {
     const f = await fixture(t); f.state.mode = "unknown-receipt";
+    if (text === "!ls") f.state.provider = "claude"; // Codex shell replies are never sent.
     await f.admit("intent-a", text); f.advance();
     await f.until(async () => (await f.list()).items[0]?.state === "unknown");
     assert.equal((await f.list()).items[0]!.text, text);

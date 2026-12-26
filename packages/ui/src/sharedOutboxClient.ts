@@ -470,6 +470,9 @@ export class SharedOutboxClient {
     if (/[\u0000-\u0009\u000b-\u001f\u007f]/.test(text)) throw new Error("The reply contains unsupported control characters. Your draft has been kept.");
     if (new TextEncoder().encode(text).length > SHARED_OUTBOX_MAX_TEXT_BYTES) throw new Error("The reply exceeds the 16 KiB limit. Your draft has been kept.");
     if (!usesSharedOutbox(session) || !validOutboxText(text)) throw new Error("This reply cannot be queued. Keep the draft and check the target and text.");
+    if (replyProvider(session) === "codex" && isShellReply(text)) {
+      throw new Error("Codex cannot run shell commands from a reply. Shell commands are available in the terminal view. Your draft was kept.");
+    }
     if (replyProvider(session) === "agy") {
       if (attachments.length) throw new Error("Remove attachments before sending this reply.");
       if (isShellReply(text)) {

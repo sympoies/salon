@@ -3033,6 +3033,13 @@ test("submitSessionPrompt explains a definite control-unavailable refusal", asyn
   });
 });
 
+test("submitSessionPrompt reports a shell prompt the edge could not check as not sent", async () => {
+  const error = { code: "outbox-target-unavailable", message: "The session could not be checked, so nothing was sent." };
+  setFetchMock(async () => jsonResponse({ ok: false, error }, { status: 503 }));
+  assert.deepEqual(await submitSessionPrompt("maple", "s1", { text: "!ls", expected_session_incarnation: "launch-s1" }),
+    { ok: false, error: error.message });
+});
+
 test("submitSessionPrompt reports a prompt queued behind the running turn as sent", async () => {
   setFetchMock(async () => jsonResponse({
     ok: true,
