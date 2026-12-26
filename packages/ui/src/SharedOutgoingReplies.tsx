@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { CLAUDE_COMPACTION_IN_PROGRESS, OUTBOX_COMPACTION_RETRY_EXHAUSTED,
   deliveryState, isSlashCommandReply, resendPredecessor, type SharedOutboxItem } from "@agent-console/shared/shared-outbox";
 import { AUTH_QUARANTINED_CODE } from "./authQuarantine.ts";
@@ -138,7 +138,9 @@ export interface OlderHistory { readonly machine: string; readonly historyId: st
 
 interface OlderSearch { readonly key: string; readonly root: string | undefined; readonly messages: readonly HistoryMessage[]; readonly cursor: string | undefined; readonly pages: number; readonly failures: number }
 
-export function SharedOutgoingReplies({ session, messages: loaded = [], older, historyPending = false, replyDrafts, onEdit }: {
+export function SharedOutgoingReplies({ session, messages: loaded = [], older, historyPending = false, replyDrafts, onEdit, viewportRef }: {
+  /** The scrolling message list that shows these replies. */
+  readonly viewportRef?: RefObject<HTMLElement | null>;
   /** The composer's drafts, where a reply the session cannot receive can be edited. */
   readonly replyDrafts?: ConversationReplyDrafts;
   /** The composer now holds a taken-back reply, so the view can open and focus it. */
@@ -242,19 +244,30 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
   useLayoutEffect(() => {
     const viewport = section.current?.closest<HTMLElement>(".history-messages");
     if (!viewport) return;
-    const followBottom = () => { if (following.current) viewport.scrollTop = viewport.scrollHeight; };
-    followBottom();
-    // A refusal, a finished check or a Cancel button expands the existing row. Keep its actions
-    // visible when the composer grows and gives the message viewport less room.
-    const observer = newestHasActions && typeof ResizeObserver !== "undefined" ? new ResizeObserver(followBottom) : undefined;
-    observer?.observe(viewport);
-    const onScroll = () => { following.current = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 48; };
+    // A refusal, a finished check or a Cancel button expands the existing row.
+    if (following.current) viewport.scrollTop = viewport.scrollHeight;
+  }, [count, newestHasActions, checkedReplies, cancelRows]);
+  // Track the reader before the first reply is listed, so adding it does not move a reader who scrolled up.
+  useEffect(() => {
+    const viewport = viewportRef?.current;
+    if (!viewport) return;
+    const atBottom = (height: number) => viewport.scrollHeight - viewport.scrollTop - height < 48;
+    const onScroll = () => { following.current = atBottom(viewport.clientHeight); };
+    onScroll();
     viewport.addEventListener("scroll", onScroll);
+    // A growing composer gives the messages less room. That is not the reader leaving the bottom.
+    // Opening a block is, but it fires no scroll event, so compare with the height before the resize.
+    let height = viewport.clientHeight;
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => {
+      if (following.current && atBottom(height)) viewport.scrollTop = viewport.scrollHeight;
+      height = viewport.clientHeight;
+    });
+    observer?.observe(viewport);
     return () => {
       observer?.disconnect();
       viewport.removeEventListener("scroll", onScroll);
     };
-  }, [count, newestHasActions, checkedReplies, cancelRows]);
+  }, [viewportRef]);
   if (!usesSharedOutbox(session) || (count === 0 && blockers.length === 0 && !blockerError && retainedEdits.length === 0 && rows.every(row => !client.error(row.target)))) return null;
   return <section ref={section} className="history-outgoing history-shared-outgoing" aria-label="Shared replies">
     {blockerError ? <p role="status" className="history-outgoing-note">Queue status is unavailable. Reconnect to check it.</p> : null}
@@ -271,12 +284,6 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
     {visibleRows.map(row => <div key={row.key}>
       {client.error(row.target) ? <div><p role="alert" className="history-outgoing-note">{client.error(row.target)}</p>
         {row.unsent ? <button type="button" className="btn ghost" onClick={() => void client.sync(row.target)}>Retry now</button> : null}</div> : null}
-      {row.admissions.map(item => <article key={item.id} className="history-message is-user history-outgoing-reply" data-status="uploading">
-        <div className="history-outgoing-body">
-          <OutgoingBubble text={item.text} uploadSessionId={session.id} attachments={row.attachments?.[item.id]} />
-          {row.current ? <p role="status" className="history-outgoing-status">Sending…</p> : null}
-        </div>
-      </article>)}
       {row.missing?.map(item => <article key={`missing:${item.id}`} className="history-message is-user history-outgoing-reply" data-status="refused">
         <div className="history-outgoing-body">
           <OutgoingBubble uploadSessionId={session.id} text={item.text} attachments={row.attachments?.[item.id]} />
@@ -335,6 +342,13 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
           </div>
         </article>;
       })}
+      {/* An uploading reply is the newest one. Below the settled rows it keeps its place once it settles, so scroll anchoring does not move the view. */}
+      {row.admissions.map(item => <article key={item.id} className="history-message is-user history-outgoing-reply" data-status="uploading">
+        <div className="history-outgoing-body">
+          <OutgoingBubble text={item.text} uploadSessionId={session.id} attachments={row.attachments?.[item.id]} />
+          {row.current ? <p role="status" className="history-outgoing-status">Sending…</p> : null}
+        </div>
+      </article>)}
     </div>)}
     {takenBack.map(({ target, copy }) => <article key={`taken-back:${copy.id}`} className="history-message is-user history-outgoing-reply" data-status="taken-back">
       <div className="history-outgoing-body">
