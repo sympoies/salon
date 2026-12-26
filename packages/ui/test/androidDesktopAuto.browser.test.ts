@@ -240,7 +240,10 @@ test("Android Desktop Auto keeps six conversation tiles usable through width cha
     });
 
     await t.test("each manual pane count persists after reload at phone width", async () => {
-      await browser.evaluate("(window.viewportResized = new Promise(resolve => addEventListener('resize', resolve, { once: true })), true)");
+      // The previous width's resize event can still arrive here. Its layout puts the picker outside the 384px viewport.
+      await browser.evaluate(`(window.viewportResized = new Promise(resolve => addEventListener("resize", () => {
+        if (innerWidth === 384) resolve();
+      })), true)`);
       await browser.setViewport(384, viewportHeight, 1, true);
       await browser.evaluate("window.viewportResized");
       for (const count of [1, 2, 3, 4, 5, 6]) {
