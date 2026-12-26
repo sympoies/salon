@@ -9,6 +9,7 @@ import { AccessStore } from "../src/accessStore.ts";
 import type { BoardRecord } from "../src/board/record.ts";
 import { BoardStore } from "../src/board/store.ts";
 import { loadConfig, type ConsoleStartServiceConfig } from "../src/config.ts";
+import type { EdgeExtension } from "../src/extensions.ts";
 import { createEdgeServer } from "../src/server.ts";
 import { listenOnLoopback, makeEdgeConfig } from "./support.ts";
 
@@ -52,7 +53,7 @@ function daemon(token: string) {
   return { server, creates, state, sessions };
 }
 
-async function fixture(admissions: readonly ConsoleStartServiceConfig[] = [ADMISSION], crossOwnerMessaging: unknown[] = [], ownerGlobalRead = false) {
+async function fixture(admissions: readonly ConsoleStartServiceConfig[] = [ADMISSION], crossOwnerMessaging: unknown[] = [], ownerGlobalRead = false, extensions: EdgeExtension[] = []) {
   const dir = mkdtempSync(join(tmpdir(), "service-console-start-test-"));
   const db = join(dir, "access.sqlite");
   const boardDb = join(dir, "board.sqlite");
@@ -78,7 +79,7 @@ async function fixture(admissions: readonly ConsoleStartServiceConfig[] = [ADMIS
     consoleStartServices: admissions,
     ...{ crossOwnerMessaging },
     board: { dbPath: boardDb, retention: "3d" },
-  }), { board: { autoStart: false, now: () => NOW } });
+  }), { board: { autoStart: false, now: () => NOW }, extensions });
   const { base } = await listenOnLoopback(edge);
   return {
     base, db, boardDb, summit, cedar,
@@ -153,6 +154,26 @@ test("service create forwards session_mode unchanged and returns the confirmed m
     assert.equal(Object.hasOwn(f.cedar.creates[1], "session_mode"), false);
     assert.equal((await create(f.base, { ...SERVICE, session: { ...SESSION, session_mode: 1 } }, "019a3560-0000-7000-8000-000000000003")).status, 400);
     assert.equal(f.cedar.creates.length, 2);
+  } finally { await f.cleanup(); }
+});
+
+test("a service create the account check refuses never reaches the daemon", async () => {
+  const seen: unknown[] = [];
+  let refuse = true;
+  const f = await fixture(undefined, undefined, undefined, [{ id: "account-policy", checkSessionAccount: request => {
+    seen.push(request);
+    return refuse ? "account is not registered" : undefined;
+  } }]);
+  try {
+    for (const [index, account] of [{}, { claude_account: "gone" }].entries()) {
+      const refused = await create(f.base, { ...SERVICE, session: { ...SESSION, ...account } }, `019a3560-0000-7000-8000-00000000000${index + 1}`);
+      assert.equal(refused.status, 409);
+      assert.deepEqual(refused.body.error, { code: "account-refused", message: "account is not registered" });
+    }
+    assert.equal(f.cedar.creates.length, 0);
+    refuse = false;
+    assert.equal((await create(f.base, { ...SERVICE, session: SESSION }, "019a3560-0000-7000-8000-000000000003")).status, 201);
+    assert.deepEqual(seen, [null, "gone", null].map(account => ({ machine: "cedar", provider: "claude", account })));
   } finally { await f.cleanup(); }
 });
 

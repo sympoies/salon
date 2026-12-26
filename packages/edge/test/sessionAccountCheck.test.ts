@@ -157,7 +157,8 @@ test("resuming a stored session asks the check with the account the resume appli
     const stored = (fields: Record<string, unknown>) => {
       f.daemonState.sessions = [{ id: "s1", session_incarnation: "launch-s1", status: "stopped", ...fields }];
     };
-    for (const [path, body] of [["s1/resume", {}], ["s1/maintenance/actions", recover]] as const) {
+    for (const [path, body] of [["s1/resume", {}], ["s1/maintenance/actions", recover],
+      ["s1/maintenance/actions", { ...recover, action: "terminate_runtime_then_resume", confirmed: true }]] as const) {
       stored({ agent: "claude", claude_account: claude("gone") });
       const refused = await f.post(path, body);
       assert.equal(refused.status, 409, path);
