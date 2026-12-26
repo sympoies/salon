@@ -293,6 +293,31 @@ test("stop refuses malformed target identifiers and detects stored normalization
   assert.throws(() => store.stopReceipt({ ...validIssuer, principalId: "principal-\ud800" }, "operation-d"), /stop-operation-not-found/);
 });
 
+test("lifecycle fences detect stored normalization collisions", t => {
+  for (const field of ["machine", "sessionId", "incarnation"] as const) {
+    const dir = mkdtempSync(join(tmpdir(), "outbox-lifecycle-unicode-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const store = new OutboxStore(join(dir, "state.sqlite"));
+    t.after(() => store.close());
+    const begin = (id: string, operation: "archive" | "delete" | "maintenance-delete", anyIncarnation = false) => {
+      const requested = { ...target, [field]: id };
+      return store.beginLifecycle(requested.machine, requested.sessionId, anyIncarnation ? null : requested.incarnation, operation);
+    };
+    const stored = { ...target, [field]: "id-\ud800" };
+    const { item } = store.admit(stored, "intent-a", "message", "generation");
+    for (const operation of ["archive", "delete", "maintenance-delete"] as const) {
+      for (const id of ["id-\ufffd", "id-\ud801"]) {
+        assert.throws(() => begin(id, operation), /outbox-pending-replies/, `${field} ${operation}`);
+        assert.throws(() => begin(id, operation, true), /outbox-pending-replies/, `${field} ${operation} any incarnation`);
+      }
+      assert.equal(store.releaseLifecycle(begin("id-b", operation)), true, `${field} ${operation} other target`);
+    }
+    store.cancelQueueItem(stored, "intent-a", item.revision, null);
+    for (const id of ["id-\ufffd", "id-\ud801"])
+      assert.equal(store.releaseLifecycle(begin(id, "archive")), true, `${field} settled reply`);
+  }
+});
+
 test("constructor closes an opened database after initialization fails", t => {
   const dir = mkdtempSync(join(tmpdir(), "outbox-stop-close-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
