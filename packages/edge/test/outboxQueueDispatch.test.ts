@@ -1015,3 +1015,117 @@ test("a pruned legacy attempt rejects admission replay without recreating a send
     assert.equal(store.candidate(target), undefined);
   } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
 });
+
+test("owner retirement keeps the sender's lookup authority and a slow GET leaves the queue free", { timeout: 5000 }, async t => {
+  const directory = mkdtempSync(join(tmpdir(), "retired-authority-"));
+  const path = join(directory, "state.sqlite");
+  const store = new OutboxStore(path);
+  const sender = { ...target, principalId: "sender" };
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const rechecked = Promise.withResolvers<void>();
+  let authorized = true;
+  const posts: string[] = [];
+  const gets: string[] = [];
+  const daemon = createServer(async (req, res) => {
+    res.setHeader("content-type", "application/json");
+    if (req.url === "/sessions") return void res.end(JSON.stringify({ ok: true, data: { sessions: [{
+      id: target.sessionId, agent: "codex", status: "running", session_incarnation: target.incarnation,
+    }] } }));
+    let requestId: string;
+    if (req.method === "POST") {
+      let raw = "";
+      for await (const chunk of req) raw += String(chunk);
+      const body = JSON.parse(raw);
+      posts.push(body.text);
+      requestId = body.request_id;
+    } else {
+      requestId = req.url!.split("/receipts/")[1]!.split("?")[0]!;
+      gets.push(requestId);
+      started.resolve();
+      await release.promise;
+    }
+    res.end(JSON.stringify({ ok: true, data: { submitted: true, session_incarnation: target.incarnation,
+      receipt: { request_id: requestId, session_id: target.sessionId, session_incarnation: target.incarnation,
+        outcome: "submitted", code: null } } }));
+  });
+  const machine = { name: target.machine, url: (await listenOnLoopback(daemon)).base, token: "synthetic" };
+  const principal = (id: string) => ({ id, token: `synthetic-${id}`, machines: [target.machine], permissions: [] });
+  const dispatcher = new SharedOutboxDispatcher({ store, access: scoped => {
+    if (scoped.principalId === sender.principalId && !authorized) { rechecked.resolve(); return null; }
+    return { principal: principal(scoped.principalId), machine };
+  } });
+  t.after(() => {
+    release.resolve();
+    dispatcher.stop();
+    daemon.closeAllConnections();
+    daemon.close();
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  store.admit(sender, "old", "Old", outboxCredentialGeneration(principal(sender.principalId), machine));
+  const attempt = store.claim(store.candidate(sender)!, null)!;
+  store.settle(attempt, null);
+  const entry = store.queueRetirements(target, true)[0]!;
+  store.retireAttempt(target, entry.id, entry.revision, true);
+  await dispatcher.tick();
+  await started.promise;
+  const fence = store.beginLifecycle(target.machine, target.sessionId, target.incarnation, "archive");
+  store.releaseLifecycle(fence);
+  store.admit(target, "new", "New", outboxCredentialGeneration(principal(target.principalId), machine));
+  await dispatcher.tick();
+  assert.deepEqual(posts, ["New"]);
+  assert.deepEqual(gets, [attempt.item.request_id]);
+  authorized = false;
+  release.resolve();
+  await rechecked.promise;
+  await new Promise(resolve => setImmediate(resolve));
+  const db = new DatabaseSync(path, { readOnly: true });
+  t.after(() => db.close());
+  assert.equal(db.prepare("SELECT json_extract(receipt,'$.outcome') AS outcome FROM outbox_attempts WHERE request_id=?")
+    .get(attempt.item.request_id!)?.outcome, "unknown");
+});
+
+test("obsolete lookups reject changed credentials, inactive devices and mismatched receipt identity", { timeout: 5000 }, async t => {
+  const directory = mkdtempSync(join(tmpdir(), "retired-obsolete-"));
+  const store = new OutboxStore(join(directory, "state.sqlite"));
+  const gets: string[] = [];
+  const daemon = createServer((req, res) => {
+    gets.push(req.url!);
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ ok: true, data: { receipt: { request_id: "different", session_id: target.sessionId,
+      session_incarnation: target.incarnation, outcome: "submitted", code: null } } }));
+  });
+  const machine = { name: target.machine, url: (await listenOnLoopback(daemon)).base, token: "synthetic" };
+  const principal = { id: target.principalId, token: "synthetic", machines: [target.machine], permissions: [] };
+  const generation = outboxCredentialGeneration(principal, machine);
+  const checked = Promise.withResolvers<void>();
+  let count = 0;
+  const dispatcher = new SharedOutboxDispatcher({ store, deviceActive: () => false, access: () => {
+    if (++count === 4) checked.resolve();
+    return { machine, principal };
+  } });
+  t.after(() => {
+    dispatcher.stop();
+    daemon.closeAllConnections();
+    daemon.close();
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const requests = ["rotated", "inactive", "valid"].map(id => {
+    store.admit(target, id, "Example", id === "rotated" ? "prior" : generation, id === "inactive" ? "device" : null);
+    const attempt = store.claim(store.candidate(target)!, null)!;
+    store.settle(attempt, null);
+    store.cancelUnconfirmed(target, true);
+    const successor = { ...target, incarnation: "replacement" };
+    const entry = store.queueRetirements(successor, false)[0]!;
+    store.retireAttempt(successor, entry.id, entry.revision, false);
+    return attempt.item.request_id!;
+  });
+  const settle = t.mock.method(store, "settle");
+  await dispatcher.tick();
+  await checked.promise;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(gets, [`/sessions/session-a/prompt/v2/receipts/${requests[2]}?expected_session_incarnation=inc-a`]);
+  assert.equal(settle.mock.callCount(), 0);
+});

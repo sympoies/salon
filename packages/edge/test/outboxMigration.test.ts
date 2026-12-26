@@ -263,3 +263,45 @@ test("migration removes text from already-pruned deliveries without dropping rec
     assert.equal(store.candidate(target), undefined);
   } finally { store.close(); rmSync(directory, { recursive: true, force: true }); }
 });
+
+test("retirement upgrade keeps legacy receipts unscheduled and preserves new lookup metadata on reopen", t => {
+  const directory = mkdtempSync(join(tmpdir(), "retirement-upgrade-"));
+  const path = join(directory, "state.sqlite");
+  let store = new OutboxStore(path);
+  t.after(() => { store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const target = { principalId: "sender", machine: "fixture", sessionId: "session", incarnation: "inc" };
+  function retire(id: string, saveReceipt: boolean) {
+    store.admit(target, id, "! echo example", "generation", "device");
+    const attempt = store.claim(store.candidate(target)!, null)!;
+    if (saveReceipt) store.settle(attempt, null);
+    store.cancelUnconfirmed(target, true);
+    const entry = store.queueRetirements(target, false)[0]!;
+    store.retireAttempt(target, entry.id, entry.revision, false);
+    return attempt.item.request_id!;
+  }
+  const legacy = retire("legacy", true);
+  store.close();
+  const db = new DatabaseSync(path);
+  db.exec(`ALTER TABLE outbox_retired_attempts RENAME TO current_retirements;
+    CREATE TABLE outbox_retired_attempts (
+      request_id TEXT PRIMARY KEY, principal_id TEXT NOT NULL, retired_by TEXT NOT NULL, retired_at INTEGER NOT NULL
+    ) STRICT;
+    INSERT INTO outbox_retired_attempts SELECT request_id,principal_id,retired_by,retired_at FROM current_retirements;
+    DROP TABLE current_retirements;
+    CREATE INDEX outbox_retired_attempts_principal ON outbox_retired_attempts(principal_id);`);
+  db.close();
+  store = new OutboxStore(path);
+  retire("missing", false);
+  const fresh = retire("new", true);
+  store.close();
+  store = new OutboxStore(path);
+  assert.equal(store.intentForRequest(target, legacy), "legacy");
+  const read = new DatabaseSync(path, { readOnly: true });
+  t.after(() => read.close());
+  assert.equal(read.prepare("SELECT json_extract(receipt,'$.outcome') AS outcome FROM outbox_attempts WHERE request_id=?")
+    .get(legacy)?.outcome, "unknown");
+  assert.deepEqual(store.reserveRetiredLookups(Date.now(), 4), [{
+    target, item: { id: "new", request_id: fresh }, credentialGeneration: "generation", deviceId: "device",
+    shell: true, idleBoundary: null, observedIdleOnly: false,
+  }]);
+});

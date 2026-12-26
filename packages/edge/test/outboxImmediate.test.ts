@@ -37,6 +37,7 @@ async function fixture(t: TestContext, provider: "claude" | "codex" | "agy" = "c
     /** How the shell route answers: an outcome, a refusal code, or no answer at all. */
     shell: "command_dispatched" as string,
     paths: [] as string[],
+    receiptRequests: [] as string[],
     lookups: [] as string[],
     /** The receipt every lookup finds, when the daemon has one. */
     lookup: null as { outcome: string; code: string | null } | null,
@@ -66,6 +67,7 @@ async function fixture(t: TestContext, provider: "claude" | "codex" | "agy" = "c
     }
     if (req.url?.includes("/receipts/")) {
       const requestId = req.url.split("/receipts/")[1]!.split("?")[0]!;
+      daemon.receiptRequests.push(`${req.method} ${req.url}`);
       daemon.lookups.push(requestId);
       if (!daemon.lookup) { res.writeHead(404); return void res.end("{}"); }
       return void res.end(JSON.stringify({ ok: true, data: { receipt: { request_id: requestId, session_id: req.url.split("/")[2],
@@ -1104,4 +1106,32 @@ test("a reply held for editing does not expire while held", async t => {
   await f.dispatcher.tick();
   assert.equal(f.item("first").state, "queued");
   assert.deepEqual(f.daemon.posts, []);
+});
+
+test("a retired pending reply recovers its terminal receipt by GET alone", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const f = await fixture(t);
+  f.admit("first", "First reply");
+  const attempt = f.store.claim(f.store.candidate(target)!, null)!;
+  const requestId = attempt.item.request_id!;
+  f.store.settle(attempt, { request_id: requestId, session_id: target.sessionId,
+    session_incarnation: target.incarnation, outcome: "pending", code: null });
+  now += 30_001;
+  const blocker = f.store.queueBlockers(target)[0]!;
+  f.store.retireAttempt(target, blocker.id, blocker.item.revision, false);
+  f.daemon.lookup = { outcome: "submitted", code: null };
+  const db = new DatabaseSync(f.path, { readOnly: true });
+  t.after(() => db.close());
+  const receipt = db.prepare("SELECT json_extract(receipt,'$.outcome') AS outcome FROM outbox_attempts WHERE request_id=?");
+  await f.dispatcher.tick();
+  for (let n = 0; n < 100 && receipt.get(requestId)?.outcome !== "submitted"; n++)
+    await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(f.daemon.receiptRequests, [
+    `GET /sessions/session-a/prompt/v2/receipts/${requestId}?expected_session_incarnation=inc-a`,
+  ]);
+  assert.equal(receipt.get(requestId)?.outcome, "submitted");
+  assert.deepEqual(f.daemon.posts, []);
+  assert.equal(f.store.get(target, "first"), undefined);
+  assert.equal(f.store.candidate(target), undefined);
 });

@@ -83,12 +83,15 @@ interface RetirableAttempt {
   readonly requestId: string;
   readonly since: number;
 }
-export interface OutboxAttempt {
-  readonly target: OutboxTarget;
+export interface OutboxAttempt extends OutboxLookup {
   readonly item: SharedOutboxItem;
+  readonly extensionGrant?: ExtensionOutboxGrant;
+}
+export interface OutboxLookup {
+  readonly target: OutboxTarget;
+  readonly item: Pick<SharedOutboxItem, "id" | "request_id">;
   readonly credentialGeneration: string;
   readonly deviceId: string | null;
-  readonly extensionGrant?: ExtensionOutboxGrant;
   readonly idleBoundary: string | null;
   /** The daemon was not asked to gate this attempt; any boundary was only observed by the edge. */
   readonly observedIdleOnly: boolean;
@@ -209,6 +212,16 @@ export class OutboxStore {
           CREATE INDEX outbox_retired_attempts_principal ON outbox_retired_attempts(principal_id);
           CREATE INDEX outbox_attempts_intent ON outbox_attempts(scope,intent_id);
           UPDATE outbox_terminal_admissions SET value=json_remove(value,'$.text');`);
+        }
+        if (!this.#db.prepare("SELECT 1 FROM pragma_table_info('outbox_retired_attempts') WHERE name='lookup_count'").get()) {
+          // Old retirements lack the original authorization and shell classification. Leave them unscheduled.
+          this.#db.exec(`ALTER TABLE outbox_retired_attempts ADD COLUMN credential_generation TEXT;
+            ALTER TABLE outbox_retired_attempts ADD COLUMN device_id TEXT;
+            ALTER TABLE outbox_retired_attempts ADD COLUMN shell INTEGER;
+            ALTER TABLE outbox_retired_attempts ADD COLUMN lookup_count INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE outbox_retired_attempts ADD COLUMN next_lookup_at INTEGER;
+            CREATE INDEX outbox_retired_due ON outbox_retired_attempts(next_lookup_at,request_id)
+              WHERE next_lookup_at IS NOT NULL;`);
         }
         const columns = this.#db.prepare("PRAGMA table_info(outbox_items)").all() as { name: string }[];
         if (columns.some(column => column.name === "value")) {
@@ -949,15 +962,44 @@ export class OutboxStore {
         .get(attempt.target.principalId) as { total: number; sender: number };
       if (retired.total >= RETIRED_MAX_ITEMS || retired.sender >= RETIRED_PRINCIPAL_MAX_ITEMS)
         throw new OutboxError("outbox-retirement-capacity", 507);
-      this.#db.prepare("INSERT INTO outbox_retired_attempts(request_id,principal_id,retired_by,retired_at) VALUES(?,?,?,?)")
-        .run(attempt.requestId, attempt.target.principalId, target.principalId, Date.now());
-      const { text, edit_hold, ...retained } = item(this.#row(attempt.target, attempt.intentId)!);
+      const row = this.#row(attempt.target, attempt.intentId)!;
+      const current = item(row);
+      const lookup = this.#lookupAttempt(attempt.target, row, current, false);
+      const { text, edit_hold, ...retained } = current;
       if (retained.receipt) this.#db.prepare("UPDATE outbox_attempts SET receipt=COALESCE(receipt,?) WHERE request_id=?")
         .run(JSON.stringify(retained.receipt), attempt.requestId);
+      const now = Date.now();
+      this.#db.prepare(`INSERT INTO outbox_retired_attempts
+        (request_id,principal_id,retired_by,retired_at,credential_generation,device_id,shell,next_lookup_at)
+        SELECT request_id,?,?,?,?,?,?,CASE WHEN json_extract(receipt,'$.outcome') IN ('pending','unknown') THEN ? END
+        FROM outbox_attempts WHERE request_id=?`)
+        .run(attempt.target.principalId, target.principalId, now, row.credential_generation, row.device_id,
+          lookup ? Number(lookup.shell) : null, lookup ? now : null, attempt.requestId);
       this.#db.prepare("UPDATE outbox_extension_inputs SET retired_item=? WHERE scope=? AND intent_id=?")
         .run(JSON.stringify(retained), attempt.scope, retained.id);
       this.#db.prepare("DELETE FROM outbox_items WHERE scope=? AND id=?").run(attempt.scope, retained.id);
       this.#bump(attempt.target);
+    });
+  }
+  /** Charge the check before I/O so competing dispatchers and restarts share the same budget. */
+  reserveRetiredLookups(now: number, limit: number): OutboxLookup[] {
+    return this.#transaction(() => {
+      const due = this.#db.prepare(`SELECT r.request_id,r.credential_generation,r.device_id,r.shell,
+        a.intent_id,a.idle_boundary,a.observed_idle_only,t.target
+        FROM outbox_retired_attempts AS r JOIN outbox_attempts AS a USING(request_id)
+        JOIN outbox_targets AS t ON t.scope=a.scope
+        WHERE r.next_lookup_at<=? ORDER BY r.next_lookup_at,r.request_id LIMIT ?`).all(now, limit) as {
+          request_id: string; credential_generation: string; device_id: string | null; shell: number;
+          intent_id: string; idle_boundary: string | null; observed_idle_only: number; target: string;
+        }[];
+      const reserve = this.#db.prepare(`UPDATE outbox_retired_attempts SET lookup_count=lookup_count+1,
+        next_lookup_at=CASE WHEN lookup_count+1<10 THEN ? END WHERE request_id=?`);
+      return due.map(row => {
+        reserve.run(now + 60_000, row.request_id);
+        return { target: JSON.parse(row.target) as OutboxTarget, item: { id: row.intent_id, request_id: row.request_id },
+          credentialGeneration: row.credential_generation, deviceId: row.device_id, shell: row.shell === 1,
+          idleBoundary: row.idle_boundary, observedIdleOnly: row.observed_idle_only === 1 };
+      });
     });
   }
   /** Expire waiting rows even when the daemon is unavailable to observe. */
@@ -1054,7 +1096,7 @@ export class OutboxStore {
         shell: shellAttempt(idleWithoutBoundary, current.item.text), submitDeadlineAt };
     });
   }
-  settle(attempt: OutboxAttempt, value: unknown, retryCompaction = false): void {
+  settle(attempt: OutboxLookup, value: unknown, retryCompaction = false): void {
     this.#transaction(() => {
       const row = this.#row(attempt.target, attempt.item.id);
       if (!row) {
@@ -1069,7 +1111,9 @@ export class OutboxStore {
             AND EXISTS (SELECT 1 FROM outbox_retired_attempts WHERE request_id=outbox_attempts.request_id)
             AND COALESCE(json_extract(receipt,'$.outcome'),'unknown') IN ('pending','unknown')`)
             .run(value, requestId, scope, attempt.item.id);
-          if (updated.changes) this.#db.prepare(`UPDATE outbox_extension_inputs
+          if (!updated.changes) return;
+          this.#db.prepare("UPDATE outbox_retired_attempts SET next_lookup_at=NULL WHERE request_id=?").run(requestId);
+          this.#db.prepare(`UPDATE outbox_extension_inputs
             SET retired_item=json_set(retired_item,'$.state',?,'$.receipt',json(?),'$.error_code',?,'$.updated_at',?,
               '$.revision',json_extract(retired_item,'$.revision')+1)
             WHERE scope=? AND intent_id=?`).run(receipt.outcome, value, receipt.code, Date.now(), scope, attempt.item.id);

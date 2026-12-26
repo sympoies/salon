@@ -10,6 +10,7 @@ import { AccessStore } from "../src/accessStore.ts";
 import { credentialHash, DeviceCredentialStore } from "../src/deviceCredentials.ts";
 import type { EdgeOutboxInput, EdgeOutboxResult, EdgeOutboxTarget, EdgeExtension, EdgeRoute } from "../src/extensions.ts";
 import { OutboxStore } from "../src/outboxStore.ts";
+import { outboxCredentialGeneration, SharedOutboxDispatcher } from "../src/sharedOutbox.ts";
 import { createEdgeServer } from "../src/server.ts";
 import { listenOnLoopback, makeEdgeConfig } from "./support.ts";
 
@@ -588,4 +589,57 @@ test("a linked resend preserves the original extension input and the successor's
   assert.deepEqual(delivery(next.id), read);
   assert.equal(store.extensionInputForDelivery("other", identity.extensionId, { outboxIntentId: refused.id }), undefined);
   assert.equal(store.extensionInputForDelivery(identity.principalId, identity.extensionId, { receiptRequestId: refused.request_id! }), undefined);
+});
+
+test("a delayed retired lookup cannot revise an extension acknowledgement that won the race", { timeout: 5000 }, async t => {
+  const directory = mkdtempSync(join(tmpdir(), "extension-retired-race-"));
+  const path = join(directory, "state.sqlite");
+  let store = new OutboxStore(path);
+  const target = { principalId: "primary", machine: input.target.machine, sessionId: input.target.sessionId,
+    incarnation: input.target.sessionIncarnation };
+  const identity = { ...key, principalId: target.principalId, extensionId: "fixture" };
+  const principal = { id: target.principalId, token: "synthetic", machines: [target.machine], permissions: [] };
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const daemon = createServer(async (req, res) => {
+    started.resolve();
+    await release.promise;
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ ok: true, data: { receipt: { request_id: req.url!.split("/receipts/")[1]!.split("?")[0],
+      session_id: target.sessionId, session_incarnation: target.incarnation, outcome: "refused", code: "session-blocked" } } }));
+  });
+  const machine = { name: target.machine, url: (await listenOnLoopback(daemon)).base, token: "synthetic" };
+  const dispatcher = new SharedOutboxDispatcher({ store, access: () => ({ machine, principal }) });
+  t.after(() => {
+    release.resolve();
+    dispatcher.stop();
+    daemon.closeAllConnections();
+    daemon.close();
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const admission = { target, source: input.source, grant: { routeKey: "fixture:inputs", permission: "debug" } };
+  store.admitExtensionInput(identity, admission, input.text, outboxCredentialGeneration(principal, machine), null);
+  const attempt = store.claim(store.candidate(target)!, null)!;
+  store.settle(attempt, null);
+  const entry = store.queueRetirements(target, false)[0]!;
+  store.retireAttempt(target, entry.id, entry.revision, false);
+  await dispatcher.tick();
+  await started.promise;
+  const receiptRequestId = attempt.item.request_id!;
+  const read = () => store.extensionInputForDelivery(identity.principalId, identity.extensionId, { receiptRequestId })!.item;
+  store.settle(attempt, { request_id: receiptRequestId, session_id: target.sessionId,
+    session_incarnation: target.incarnation, outcome: "submitted", code: null });
+  const winner = read();
+  assert.equal(winner.state, "submitted");
+  assert.equal(Object.hasOwn(winner, "text"), false);
+  const delayed = t.mock.method(store, "settle");
+  release.resolve();
+  for (let n = 0; n < 100 && !delayed.mock.callCount(); n++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(delayed.mock.callCount(), 1);
+  dispatcher.stop();
+  store.close();
+  store = new OutboxStore(path);
+  assert.deepEqual(read(), winner);
+  assert.deepEqual(store.reserveRetiredLookups(Date.now() + 60_000, 4), []);
 });

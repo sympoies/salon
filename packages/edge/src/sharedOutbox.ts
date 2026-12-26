@@ -6,7 +6,7 @@ import { CLAUDE_COMPACTION_IN_PROGRESS, isShellReply, normalizeShellReply, type 
 import type { MachineConfig, PrincipalConfig } from "./config.ts";
 import { daemonFetch, type DaemonResult } from "./upstream.ts";
 import type { DeliveredSendRefusal } from "./outboxTestRefusal.ts";
-import { OutboxStore, type ExtensionOutboxGrant, type OutboxAttempt, type OutboxTarget } from "./outboxStore.ts";
+import { OutboxStore, type ExtensionOutboxGrant, type OutboxAttempt, type OutboxLookup, type OutboxTarget } from "./outboxStore.ts";
 
 export function outboxCredentialGeneration(principal: PrincipalConfig, machine: MachineConfig): string {
   // Never persist credentials. A reissued credential or repointed machine must
@@ -14,7 +14,7 @@ export function outboxCredentialGeneration(principal: PrincipalConfig, machine: 
   return createHash("sha256").update(JSON.stringify([principal.token, machine.url, machine.token])).digest("hex");
 }
 
-export function outboxReceipt(result: DaemonResult, attempt: OutboxAttempt, lookup: boolean): PromptReceipt | null {
+export function outboxReceipt(result: DaemonResult, attempt: OutboxLookup, lookup: boolean): PromptReceipt | null {
   const body = result.body as { ok?: unknown; data?: { receipt?: unknown; submitted?: unknown; command_dispatched?: unknown; pending?: unknown; session_incarnation?: unknown };
     error?: { details?: { receipt?: unknown } } } | undefined;
   const expected = { request_id: attempt.item.request_id!, session_id: attempt.target.sessionId,
@@ -107,6 +107,7 @@ export class SharedOutboxDispatcher {
   #timer: NodeJS.Timeout | undefined;
   #running = false;
   #reconciling = false;
+  #reconcilingRetired = false;
   #sweeping = false;
   #stopped = false;
   #round = 0;
@@ -119,7 +120,7 @@ export class SharedOutboxDispatcher {
   /** Only a recent observation of an active agy turn extends a queued reply's lifetime. */
   readonly #working = new Map<string, number>();
   constructor(options: OutboxDispatchOptions) { this.#options = options; }
-  #credentialActive(attempt: OutboxAttempt): boolean {
+  #credentialActive(attempt: OutboxLookup): boolean {
     return attempt.deviceId === null || this.#options.deviceActive?.(attempt.deviceId, attempt.target.principalId) === true;
   }
   #extensionGrantActive(attempt: OutboxAttempt, principal: PrincipalConfig): boolean {
@@ -286,6 +287,7 @@ export class SharedOutboxDispatcher {
       // Recovery I/O must never block a distinct new user input.
       if (this.#round % SWEEP_EVERY_ROUNDS === 1) void this.#sweep();
       void this.#reconcile();
+      void this.#reconcileRetired();
     }
     // A later round can already run while this one's held attempts finish.
     await Promise.all(submissions);
@@ -359,10 +361,60 @@ export class SharedOutboxDispatcher {
       // Failed cleanup leaves durable rows for a later successful observation.
     } finally { this.#sweeping = false; }
   }
+  async #reconcileRetired(): Promise<void> {
+    if (this.#reconcilingRetired || this.#stopped) return;
+    this.#reconcilingRetired = true;
+    try {
+      const observations = new Map<string, Array<Record<string, unknown>> | null>();
+      for (const attempt of this.#options.store.reserveRetiredLookups(Date.now(), 4)) {
+        if (this.#stopped) return;
+        const receipt = await this.#lookupReceipt(attempt, observations);
+        if (!this.#stopped && receipt && receipt.outcome !== "pending" && receipt.outcome !== "unknown")
+          this.#options.store.settle(attempt, receipt);
+      }
+    } catch {
+      // Leave unresolved evidence intact for the next scheduled check.
+    } finally { this.#reconcilingRetired = false; }
+  }
+  async #lookupReceipt(attempt: OutboxLookup, observations: Map<string, Array<Record<string, unknown>> | null>,
+    live?: { backOff(): void; charge(): void }): Promise<PromptReceipt | null | undefined> {
+    const { target } = attempt;
+    const { access } = this.#options;
+    let createdAt: string | undefined;
+    if (this.#options.accessNeedsObservation?.(target)) {
+      const observer = access(target, "observe");
+      if (!observer) return;
+      live?.backOff();
+      if (!observations.has(target.machine)) {
+        observations.set(target.machine, await queueSessions(observer.machine).catch(() => null));
+        if (this.#stopped) return;
+      }
+      const session = observations.get(target.machine)?.find(session => session.id === target.sessionId
+        && session.session_incarnation === target.incarnation);
+      if (!session && !live) return;
+      createdAt = observedCreatedAt(session);
+    }
+    const allowed = access(target, "dispatch", createdAt);
+    if (!allowed) return;
+    const generation = outboxCredentialGeneration(allowed.principal, allowed.machine);
+    if (attempt.credentialGeneration !== generation || !this.#credentialActive(attempt)) return null;
+    live?.charge();
+    live?.backOff();
+    let receipt: PromptReceipt | null = null;
+    try {
+      const result = await daemonFetch(allowed.machine,
+        `/sessions/${encodeURIComponent(target.sessionId)}/prompt/v2/receipts/${encodeURIComponent(attempt.item.request_id!)}?expected_session_incarnation=${encodeURIComponent(target.incarnation)}`);
+      receipt = outboxReceipt(result, attempt, true);
+    } catch { /* Missing/unavailable claims stay unknown, never replay. */ }
+    if (this.#stopped) return;
+    const current = access(target, "dispatch", createdAt);
+    if (current && outboxCredentialGeneration(current.principal, current.machine) === generation && this.#credentialActive(attempt))
+      return receipt;
+  }
   async #reconcile(): Promise<void> {
     if (this.#reconciling || this.#stopped) return;
     this.#reconciling = true;
-    const { store, access } = this.#options;
+    const { store } = this.#options;
     try {
       const pending: { attempt: OutboxAttempt; tries: number }[] = [];
       const open = new Set<string>();
@@ -381,40 +433,11 @@ export class SharedOutboxDispatcher {
       const observations = new Map<string, Array<Record<string, unknown>> | null>();
       for (const { attempt, tries } of pending) {
         if (this.#stopped || remaining === 0) return;
-        const { target } = attempt;
         const maxDelay = attempt.shell && attempt.item.receipt?.outcome === "pending"
           ? SHELL_PENDING_LOOKUP_MAX_DELAY_ROUNDS : LOOKUP_MAX_DELAY_ROUNDS;
         const backOff = () => this.#lookups.set(attempt.item.request_id!, { tries: tries + 1, due: this.#round + Math.min(2 ** tries, maxDelay) });
-        let createdAt: string | undefined;
-        if (this.#options.accessNeedsObservation?.(target)) {
-          const observer = access(target, "observe");
-          if (!observer) continue;
-          // Back off here too, so an item whose access ended does not read the session list every round.
-          backOff();
-          if (!observations.has(target.machine)) {
-            observations.set(target.machine, await queueSessions(observer.machine).catch(() => null));
-            if (this.#stopped) return;
-          }
-          createdAt = observedCreatedAt(observations.get(target.machine)?.find(session => session.id === target.sessionId
-            && session.session_incarnation === target.incarnation));
-        }
-        const allowed = access(target, "dispatch", createdAt);
-        if (!allowed) continue;
-        const generation = outboxCredentialGeneration(allowed.principal, allowed.machine);
-        if (attempt.credentialGeneration !== generation || !this.#credentialActive(attempt)) { store.settle(attempt, null); continue; }
-        remaining--;
-        backOff();
-        let receipt: PromptReceipt | null = null;
-        try {
-          const result = await daemonFetch(allowed.machine,
-            `/sessions/${encodeURIComponent(target.sessionId)}/prompt/v2/receipts/${encodeURIComponent(attempt.item.request_id!)}?expected_session_incarnation=${encodeURIComponent(target.incarnation)}`);
-          receipt = outboxReceipt(result, attempt, true);
-        } catch { /* Missing/unavailable claims stay unknown, never replay. */ }
-        if (this.#stopped) return;
-        const current = access(target, "dispatch", createdAt);
-        if (current && outboxCredentialGeneration(current.principal, current.machine) === generation && this.#credentialActive(attempt)) {
-          store.settle(attempt, receipt, true);
-        }
+        const receipt = await this.#lookupReceipt(attempt, observations, { backOff, charge: () => remaining-- });
+        if (!this.#stopped && receipt !== undefined) store.settle(attempt, receipt, true);
       }
     } catch {
       // A failed read cannot manufacture acknowledgement or another dispatch.
