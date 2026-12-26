@@ -38,12 +38,15 @@ test("adding a reply or older messages respects the reader's place in the conver
       }
       throw new Error("Conversation fixture did not settle");
     };
-    const send = async (text, whileDrafted = () => {}) => {
-      const shown = viewport().querySelectorAll(".history-outgoing-reply").length;
+    const draft = async text => {
       const input = document.querySelector(".conversation-composer textarea");
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input, text);
       input.dispatchEvent(new Event("input", { bubbles: true }));
       await afterLayout();
+    };
+    const send = async (text, whileDrafted = () => {}) => {
+      const shown = viewport().querySelectorAll(".history-outgoing-reply").length;
+      await draft(text);
       whileDrafted();
       await afterLayout();
       [...document.querySelectorAll(".conversation-composer button")]
@@ -82,6 +85,19 @@ test("adding a reply or older messages respects the reader's place in the conver
       const before = viewport().scrollTop;
       await send("Sample reply");
       return viewport().scrollTop - before;
+    };
+    window.draftAfterOpeningBlock = async text => {
+      viewport().scrollTop = viewport().scrollHeight;
+      await afterLayout();
+      const block = message("message-23").querySelector("details");
+      block.querySelector("summary").click();
+      await afterLayout();
+      if (!block.open) throw new Error("The block did not open");
+      const before = block.getBoundingClientRect().top;
+      const height = viewport().clientHeight;
+      await draft(text);
+      if (viewport().clientHeight >= height) throw new Error("The draft did not grow the composer");
+      return block.getBoundingClientRect().top - before;
     };
     window.loadOlderAbove = async () => {
       viewport().scrollTop = 40;
@@ -148,9 +164,13 @@ test("adding a reply or older messages respects the reader's place in the conver
           const page = (prefix, label) => Array.from({ length: 24 }, (_, index) => ({
             id: prefix + "-" + index, role: index % 2 ? "assistant" : "user", text: label + " " + (index + 1),
           }));
+          // Long enough to start collapsed and to fill more than the view once it is open.
+          const thinking = Array.from({ length: 60 }, (_, index) => "Sample thinking step " + (index + 1)).join("\\n\\n");
+          const newest = page("message", "Sample history message");
+          newest.push({ ...newest.pop(), text_parts: [{ text: thinking, presentation: "summary" }, { text: "Sample history message 24" }] });
           export const listHistoryMessages = async (_machine, _id, options) => options?.direction === "older"
             ? { ok: true, messages: page("older", "Older sample message") }
-            : { ok: true, olderCursor: "older-1", messages: page("message", "Sample history message") };
+            : { ok: true, olderCursor: "older-1", messages: newest };
         `;
         if (id === "\0fixture-resources") return `
           export const RESOURCE_RECONCILE_MS = 30000;
@@ -191,6 +211,11 @@ test("adding a reply or older messages respects the reader's place in the conver
       await t.test(`${view} at ${width}×${height}: a reader who scrolled up stays there`, async () => {
         await open();
         assert.equal(await page.evaluate<number>("window.sendWhileReadingOlder()"), 0, "adding a reply does not move the reader");
+      });
+      await t.test(`${view} at ${width}×${height}: a multi-line draft keeps a block that the reader just opened`, async () => {
+        await open();
+        const moved = await page.evaluate<number>(`window.draftAfterOpeningBlock(${JSON.stringify(MULTI_LINE)})`);
+        assert.ok(Math.abs(moved) <= 1, `the opened block stays in place, moved ${moved}px`);
       });
       await t.test(`${view} at ${width}×${height}: older messages load above the reader`, async () => {
         await open();

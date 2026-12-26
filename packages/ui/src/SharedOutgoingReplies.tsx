@@ -251,12 +251,17 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
   useEffect(() => {
     const viewport = viewportRef?.current;
     if (!viewport) return;
-    const onScroll = () => { following.current = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight < 48; };
+    const atBottom = (height: number) => viewport.scrollHeight - viewport.scrollTop - height < 48;
+    const onScroll = () => { following.current = atBottom(viewport.clientHeight); };
     onScroll();
     viewport.addEventListener("scroll", onScroll);
     // A growing composer gives the messages less room. That is not the reader leaving the bottom.
-    const observer = typeof ResizeObserver === "undefined" ? undefined
-      : new ResizeObserver(() => { if (following.current) viewport.scrollTop = viewport.scrollHeight; });
+    // Opening a block is, but it fires no scroll event, so compare with the height before the resize.
+    let height = viewport.clientHeight;
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => {
+      if (following.current && atBottom(height)) viewport.scrollTop = viewport.scrollHeight;
+      height = viewport.clientHeight;
+    });
     observer?.observe(viewport);
     return () => {
       observer?.disconnect();
