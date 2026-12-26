@@ -271,6 +271,14 @@ function fencedStructuredPromptBody(value: unknown): FencedStructuredPromptBody 
 
 class RequestAuthorizationError extends Error {}
 
+// The status of a request that throws, for both its response and its debug event.
+function failureStatus(err: unknown): number {
+  if (err instanceof RequestAuthorizationError) return 401;
+  if (err instanceof OutboxError) return err.status;
+  if (err instanceof DaemonUnreachableError) return err.timedOut ? 504 : 502;
+  return 500;
+}
+
 export interface EdgeServerOptions {
   readonly authNow?: () => number;
   readonly remoteImageFetch?: typeof fetchRemoteImage;
@@ -922,12 +930,12 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     res.once("close", () => clearRequestDeadline(req));
     handle(req, res).catch((err) => {
       if (err instanceof RequestAuthorizationError) {
-        if (!res.headersSent) sendJson(res, 401, { ok: false, error: { message: "unauthorized" } });
+        if (!res.headersSent) sendJson(res, failureStatus(err), { ok: false, error: { message: "unauthorized" } });
         else res.destroy();
         return;
       }
       if (err instanceof OutboxError && !res.headersSent) {
-        sendJson(res, err.status, { ok: false, error: { code: err.code, message: err.code } });
+        sendJson(res, failureStatus(err), { ok: false, error: { code: err.code, message: err.code } });
         return;
       }
       // The machine could not be answered at all: a gateway error, never the
@@ -937,7 +945,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       if (err instanceof DaemonUnreachableError) {
         reportDaemonUnreachable(err);
         if (!res.headersSent) {
-          sendJson(res, err.timedOut ? 504 : 502, {
+          sendJson(res, failureStatus(err), {
             ok: false,
             error: { code: "machine-unreachable", message: "the machine cannot be reached" },
           });
@@ -951,7 +959,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       // the log keeps its class.
       console.error("edge request error:", notedFailureClass(err) ?? (err as Error).message);
       if (!res.headersSent) {
-        sendJson(res, 500, { ok: false, error: { message: "internal error" } });
+        sendJson(res, failureStatus(err), { ok: false, error: { message: "internal error" } });
       } else {
         res.end();
       }
@@ -1285,7 +1293,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           request_id: requestId,
           method,
           route: path,
-          status: res.headersSent ? res.statusCode : 500,
+          status: res.headersSent ? res.statusCode : failureStatus(err),
           ok: false,
           duration_ms: performance.now() - started,
           error: debugFailureClass(err, "internal"),

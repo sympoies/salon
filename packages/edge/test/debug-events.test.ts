@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { createServer as createHttpServer, request as createHttpRequest } from "node:http";
 import { createEdgeServer } from "../src/server.ts";
 import { DebugEventBuffer, redactDebugPath } from "../src/debugEvents.ts";
+import { TestCredentialStore } from "../src/testCredentials.ts";
 import { cookieFrom, listenOnLoopback, makeEdgeConfig } from "./support.ts";
 
 const uiDir = mkdtempSync(join(tmpdir(), "ac-debug-ui-"));
@@ -198,7 +199,7 @@ for (const { failure, expected, status } of [
   { failure: "refused connection", expected: "ECONNREFUSED", status: 502 },
   { failure: "daemon timeout", expected: "timeout", status: 504 },
 ]) {
-  test(`a gateway error for a ${failure} keeps ${expected} in the edge event without the transport text`, async () => {
+  test(`a gateway error for a ${failure} keeps ${status} and ${expected} in the edge event without the transport text`, async () => {
     const daemon = createHttpServer(() => {}); // Never answers.
     const { base: daemonBase, port } = await listenOnLoopback(daemon);
     if (failure === "refused connection") await new Promise<void>((resolve) => daemon.close(() => resolve()));
@@ -211,8 +212,8 @@ for (const { failure, expected, status } of [
       assert.equal((await fetch(`${edgeBase}/api/sessions/maple/s1/glance`)).status, status);
       const body = await (await fetch(`${edgeBase}/api/debug/events`)).json();
       assert.deepEqual(
-        body.data.events.map(({ source, error }: Record<string, unknown>) => ({ source, error })),
-        [{ source: "daemon", error: expected }, { source: "edge", error: expected }],
+        body.data.events.map(({ source, status, error }: Record<string, unknown>) => ({ source, status, error })),
+        [{ source: "daemon", status: null, error: expected }, { source: "edge", status, error: expected }],
       );
       assert.doesNotMatch(JSON.stringify(body), new RegExp(`127\\.0\\.0\\.1|:${port}|http://|fetch failed|operation was aborted`));
     } finally {
@@ -272,7 +273,10 @@ test("an edge failure that is not a transport failure is recorded with a fixed v
   try {
     assert.equal((await fetch(`${edgeBase}/api/sessions/maple/s1/glance`)).status, 500);
     const body = await (await fetch(`${edgeBase}/api/debug/events`)).json();
-    assert.deepEqual(body.data.events.map((event: Record<string, unknown>) => event.error), ["internal"]);
+    assert.deepEqual(
+      body.data.events.map(({ status, error }: Record<string, unknown>) => ({ status, error })),
+      [{ status: 500, error: "internal" }],
+    );
     assert.deepEqual(
       logged.mock.calls.map((call) => call.arguments),
       [["edge request error:", "offline (test fixture host is never contacted)"]],
@@ -280,5 +284,70 @@ test("an edge failure that is not a transport failure is recorded with a fixed v
     );
   } finally {
     edge.close();
+  }
+});
+
+test("a reply queue refusal is recorded with the status of its response", async () => {
+  const edge = createEdgeServer(makeEdgeConfig({
+    machines: [{ name: "maple", url: "http://127.0.0.1:1", token: "machine-secret" }],
+    uiDir,
+  }));
+  const { base: edgeBase } = await listenOnLoopback(edge);
+  try {
+    const refused = await fetch(`${edgeBase}/api/sessions/maple/s1/outbox`);
+    assert.equal(refused.status, 503);
+    const code = "outbox-durability-unavailable";
+    assert.deepEqual(await refused.json(), { ok: false, error: { code, message: code } });
+    const body = await (await fetch(`${edgeBase}/api/debug/events`)).json();
+    assert.deepEqual(
+      body.data.events.map(({ source, status, error }: Record<string, unknown>) => ({ source, status, error })),
+      [{ source: "edge", status: 503, error: code }],
+    );
+  } finally {
+    edge.close();
+  }
+});
+
+test("a credential that ends during the request is recorded with the status of its response", async (t) => {
+  // The edge also polls for ended credentials; without that poll only the request itself can notice.
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const accessDbPath = join(uiDir, "ended-credential.sqlite");
+  const credentials = new TestCredentialStore(accessDbPath);
+  let token = "";
+  credentials.issue("tester-fixture", (value) => { token = value; });
+  const daemon = createHttpServer((_req, res) => {
+    credentials.revoke("tester-fixture");
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: true, data: { sessions: [] } }));
+  });
+  const { base: daemonBase } = await listenOnLoopback(daemon);
+  const edge = createEdgeServer(makeEdgeConfig({
+    machines: [{ name: "maple", url: daemonBase, token: "machine-secret" }],
+    principals: [
+      { id: "tester-fixture", token: "", managedCredential: true, machines: ["maple"], permissions: [] },
+      { id: "owner", token: "owner-secret", machines: ["maple"], permissions: ["debug"] },
+    ],
+    multiUser: true,
+    openAccess: false,
+    accessDbPath,
+    uiDir,
+  }));
+  let sentStatus = (): number => 0;
+  edge.on("request", (req, res) => { if (req.url === "/api/sessions") sentStatus = () => res.statusCode; });
+  const { base: edgeBase } = await listenOnLoopback(edge);
+  try {
+    // The edge answers 401, but it closes the connection of an ended credential before the answer leaves.
+    await assert.rejects(fetch(`${edgeBase}/api/sessions`, { headers: { authorization: `Bearer ${token}` } }), /fetch failed/);
+    const debug = await fetch(`${edgeBase}/api/debug/events`, { headers: { authorization: "Bearer owner-secret" } });
+    const events = (await debug.json()).data.events as Array<Record<string, unknown>>;
+    assert.equal(sentStatus(), 401);
+    assert.deepEqual(
+      events.filter((event) => event.source === "edge").map(({ status, error }) => ({ status, error })),
+      [{ status: 401, error: "internal" }],
+    );
+  } finally {
+    edge.close();
+    daemon.close();
+    credentials.close();
   }
 });
