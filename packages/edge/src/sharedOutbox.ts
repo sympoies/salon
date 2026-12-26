@@ -201,9 +201,9 @@ export class SharedOutboxDispatcher {
           || !this.#extensionGrantActive(candidate, allowed.principal)) {
           store.refuse(candidate, "outbox-authorization-changed"); continue;
         }
-        // One observation per machine per round.
+        // One observation per machine per round. A failed one holds back only that machine's replies.
         if (!observations.has(target.machine)) {
-          observations.set(target.machine, await queueSessions(allowed.machine));
+          observations.set(target.machine, await queueSessions(allowed.machine).catch(() => null));
         }
         const observed = observations.get(target.machine);
         if (this.#stopped) return;
@@ -272,7 +272,8 @@ export class SharedOutboxDispatcher {
         await Promise.race([submission, new Promise<void>(resolve => { timer = setTimeout(resolve, SEND_SHARED_WAIT_MS); })]);
         clearTimeout(timer);
         // A send can take long enough for any session to reach a prompt; list again.
-        observations.clear();
+        // A machine whose lookup failed waits for the next round.
+        for (const [machine, sessions] of observations) if (sessions) observations.delete(machine);
       }
     } catch {
       // Persistence/observation failure never acknowledges or retries a claim.

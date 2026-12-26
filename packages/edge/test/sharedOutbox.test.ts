@@ -1230,6 +1230,54 @@ for (const order of ["queued-before", "admitted-during"] as const) test(`#333 F1
   assert.equal(posts, 1);
 });
 
+test("an unreachable machine holds back only its own queued replies and is looked up once per round", async t => {
+  const directory = mkdtempSync(join(tmpdir(), "console-outbox-unreachable-"));
+  const store = new OutboxStore(join(directory, "state.sqlite"));
+  const unreachableRequests: string[] = [], posts: string[] = [];
+  const unreachable = createServer((req, _res) => { unreachableRequests.push(`${req.method} ${req.url}`); req.socket.destroy(); });
+  const healthy = createServer(async (req, res) => {
+    res.setHeader("content-type", "application/json");
+    if (req.url === "/sessions") return void res.end(JSON.stringify({ ok: true, data: { sessions: [
+      { id: "session-a", status: "running", agent: "codex", session_incarnation: incarnation },
+    ] } }));
+    let text = ""; for await (const chunk of req) text += String(chunk);
+    const body = JSON.parse(text); posts.push(body.text);
+    res.end(JSON.stringify({ ok: true, data: { submitted: true, session_incarnation: incarnation,
+      receipt: { request_id: body.request_id, session_id: "session-a", session_incarnation: incarnation, outcome: "submitted", code: null } } }));
+  });
+  const machines = [
+    { name: "a-unreachable", url: (await listenOnLoopback(unreachable)).base, token: "synthetic-unreachable" },
+    { name: "z-healthy", url: (await listenOnLoopback(healthy)).base, token: "synthetic-healthy" },
+  ];
+  const access = (target: { principalId: string; machine: string }) => ({
+    principal: { id: target.principalId, token: `synthetic-${target.principalId}`, machines: machines.map(machine => machine.name), permissions: [] },
+    machine: machines.find(machine => machine.name === target.machine)!,
+  });
+  const dispatcher = new SharedOutboxDispatcher({ store, access });
+  t.after(async () => {
+    dispatcher.stop(); await stop(unreachable); await stop(healthy);
+    store.close(); rmSync(directory, { recursive: true, force: true });
+  });
+  const admit = (principalId: string, machine: string, sessionId: string) => {
+    const scope = { principalId, machine, sessionId, incarnation };
+    const { principal, machine: config } = access(scope);
+    store.admit(scope, "reply", `Reply from ${principalId}`, outboxCredentialGeneration(principal, config));
+    return () => store.get(scope, "reply")!;
+  };
+  // Targets are served in this order, so the healthy send falls between two replies for the unreachable machine.
+  const before = admit("first", "a-unreachable", "session-a"), sent = admit("first", "z-healthy", "session-a"),
+    after = admit("second", "a-unreachable", "session-b");
+  for (const round of [1, 2]) {
+    await dispatcher.tick();
+    assert.equal(sent().state, "submitted", "the healthy machine's reply goes out in the first round");
+    for (const held of [before(), after()]) {
+      assert.deepEqual([held.state, held.request_id, held.error_code], ["queued", null, null], "a failed lookup decides nothing");
+    }
+    assert.deepEqual(unreachableRequests, Array(round).fill("GET /sessions"), "one lookup per round, and no send");
+  }
+  assert.deepEqual(posts, ["Reply from first"]);
+});
+
 // Exercise the lifecycle endpoint: replacing a daemon snapshot alone does not
 // acquire the durable archive fence that caused this regression.
 import { archiveResumeOutbox } from "./support/archiveResumeOutbox.ts";
