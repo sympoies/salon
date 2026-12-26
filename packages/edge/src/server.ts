@@ -13,10 +13,10 @@ import { normalizeSavedDraft } from "@agent-console/shared";
 import { forwardHistoryImage } from "./historyImages.ts";
 import {isPromptRequestId,isPromptIncarnation,type PromptRequestBinding} from "@agent-console/shared/prompt-receipt";
 import {forwardPromptReceipt} from "./promptReceipts.ts";
-import { SHARED_OUTBOX_MAX_ITEMS, SHARED_OUTBOX_MAX_TEXT_BYTES, normalizeOutboxAdmission, normalizeOutboxTransfer, normalizeQueueOutboxAction, normalizeRefusedOutboxAction, normalizeSubmittedOutboxAction, normalizeUnconfirmedResendAction } from "@agent-console/shared/shared-outbox";
+import { SHARED_OUTBOX_MAX_ITEMS, SHARED_OUTBOX_MAX_TEXT_BYTES, isShellReply, normalizeOutboxAdmission, normalizeOutboxTransfer, normalizeQueueOutboxAction, normalizeRefusedOutboxAction, normalizeSubmittedOutboxAction, normalizeUnconfirmedResendAction } from "@agent-console/shared/shared-outbox";
 import { OutboxError, OutboxStore, type ExtensionOutboxGrant, type OutboxTarget } from "./outboxStore.ts";
 import { DeliveredSendRefusal } from "./outboxTestRefusal.ts";
-import { outboxCredentialGeneration, outboxReceipt, SharedOutboxDispatcher } from "./sharedOutbox.ts";
+import { outboxCredentialGeneration, outboxReceipt, queueSessions, SharedOutboxDispatcher } from "./sharedOutbox.ts";
 import { TestCredentialStore, testCredentialHash } from "./testCredentials.ts";
 import { normalizeEmergencyShell } from "@agent-console/shared/shell";
 import { SharedActivityStreams } from "./sharedActivity.ts";
@@ -2932,6 +2932,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           return;
         }
         await withMachine(res, routeParam(route, "machine"), async (machine) => {
+          if (await refuseCodexShellPrompt(res, machine, sessionId, body.text)) return;
           const result=await daemonFetch(machine, `/sessions/${encodeURIComponent(sessionId)}/prompt/v2`, {
             method:"POST",body,debug:daemonDebug(requestId),
           });
@@ -2945,6 +2946,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         const sessionId = routeParam(route, "id");
         await withMachine(res, routeParam(route, "machine"), async (machine) => {
           const body = await readJsonBody(req).catch(() => undefined);
+          if (await refuseCodexShellPrompt(res, machine, sessionId, (body as { text?: unknown } | undefined)?.text)) return;
           forwardDaemon(
             res,
             await daemonFetch(machine, `/sessions/${encodeURIComponent(sessionId)}/prompt`, {
@@ -3789,6 +3791,21 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     return new Set((await currentOwnedSessions(principal, machineName, requestId, globalRead)).flatMap((session) => (
       typeof session.id === "string" ? [session.id] : []
     )));
+  }
+
+  /** The direct prompt routes skip the outbox, so they refuse a Codex "!" prompt here (#991). */
+  async function refuseCodexShellPrompt(res: ServerResponse, machine: MachineConfig, sessionId: string, text: unknown): Promise<boolean> {
+    if (typeof text !== "string" || !isShellReply(text)) return false;
+    const session = (await queueSessions(machine).catch(() => null))?.find(entry => entry.id === sessionId);
+    const provider = (session?.provider_resume as { provider?: unknown } | undefined)?.provider ?? session?.agent;
+    if (typeof provider !== "string" || !provider) {
+      sendJson(res, 503, { ok: false, error: { code: "outbox-target-unavailable", message: "The session could not be checked, so nothing was sent." } });
+      return true;
+    }
+    if (provider !== "codex") return false;
+    sendJson(res, 409, { ok: false, error: { code: "outbox-shell-unavailable",
+      message: "Codex cannot run shell commands from a reply. Shell commands are available in the terminal view." } });
+    return true;
   }
 
   async function currentSessionIncarnation(
