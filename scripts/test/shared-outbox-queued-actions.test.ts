@@ -10,6 +10,7 @@ const { IDBFactory } = uiRequire("fake-indexeddb");
 const { Window } = uiRequire("happy-dom");
 const { act, createElement } = uiRequire("react");
 const { createRoot } = uiRequire("react-dom/client");
+import type { ConversationReplyDrafts } from "../../packages/ui/src/ConversationComposer.tsx";
 import { createEdgeServer } from "../../packages/edge/src/server.ts";
 import { listenOnLoopback, loginCookie, makeEdgeConfig } from "../../packages/edge/test/support.ts";
 import { makeSession } from "../../packages/ui/test/support/fixtures.ts";
@@ -86,7 +87,8 @@ async function conversation(t: TestContext) {
   const client = module.sharedOutboxClient(), target = module.sharedOutboxTarget(session);
   cleanup.push(() => client.close());
   await client.ready;
-  await act(async () => root.render(createElement(SharedOutgoingReplies, { session, messages: [] })));
+  const drafts: ConversationReplyDrafts = new Map();
+  await act(async () => root.render(createElement(SharedOutgoingReplies, { session, messages: [], replyDrafts: drafts })));
   const until = async (condition: () => boolean | Promise<boolean>, message: string) => {
     for (let attempt = 0; attempt < 500; attempt++) {
       if (await condition()) return;
@@ -101,7 +103,7 @@ async function conversation(t: TestContext) {
     return (await response.json()).data.items;
   };
   return {
-    container, posts, server, until,
+    container, posts, server, until, client, session, draft: () => [...drafts.values()][0],
     text: () => container.textContent ?? "",
     bubbles: () => [...container.querySelectorAll(".history-outgoing-text")].map((node: { textContent: string }) => node.textContent),
     buttons: (label: string): { click(): void }[] => [...container.querySelectorAll("button")].filter((node: { textContent: string }) => node.textContent === label),
@@ -137,12 +139,12 @@ test("a cancelled reply is never sent after the session becomes available, and l
   assert.equal((await h.server())[0]?.state, "cancelled");
 });
 
-test("a claim that wins the race refuses Cancel, sends once and shows the real state", { timeout: 60_000 }, async t => {
+for (const action of ["Cancel", "Edit"]) test(`a claim that wins the race refuses ${action}, sends once and shows the real state`, { timeout: 60_000 }, async t => {
   const h = await conversation(t);
   const release = h.holdProvider();
   t.after(release);
   await h.queue("Claimed synthetic request");
-  const stale = h.buttons("Cancel")[0];
+  const stale = h.buttons(action)[0];
   assert.ok(stale);
   const refreshView = h.holdView();
   t.after(refreshView);
@@ -154,10 +156,30 @@ test("a claim that wins the race refuses Cancel, sends once and shows the real s
   await h.until(() => /already being sent/.test(h.text()), "the refused cancel was not explained");
   assert.deepEqual(h.bubbles(), ["Claimed synthetic request"]);
   assert.match(h.text(), /Sending…/);
-  assert.equal(h.buttons("Cancel").length, 0);
+  assert.equal(h.buttons("Cancel").length + h.buttons("Edit").length, 0);
+  assert.equal(h.draft(), undefined, "a claimed reply never reaches the composer");
+  assert.deepEqual(h.client.targets(h.session).flatMap(row => row.takenBack ?? []), []);
   release();
   await h.until(async () => (await h.server())[0]?.state === "submitted", "the claimed reply was not sent");
   await h.sync(); await h.rounds();
   assert.deepEqual(h.posts, ["Claimed synthetic request"]);
   assert.deepEqual(h.bubbles(), ["Claimed synthetic request"], "the text stays until the transcript has it");
+});
+
+test("an edited reply frees the queue, waits in the composer and is sent once at the end", { timeout: 60_000 }, async t => {
+  const h = await conversation(t);
+  await h.queue("Original synthetic request");
+  await h.queue("Later synthetic request");
+  await h.click(h.buttons("Edit")[0]);
+  await h.until(() => h.draft()?.text === "Original synthetic request", "the text did not reach the composer");
+  assert.deepEqual(h.bubbles(), ["Later synthetic request"]);
+  h.status("running");
+  await h.until(async () => (await h.server())[1]?.state === "submitted", "the edited reply blocked the later one");
+  await h.rounds();
+  assert.deepEqual(h.posts, ["Later synthetic request"], "nothing is sent while the user edits");
+  await act(async () => { await h.client.enqueue(h.session, "Edited synthetic request", [], h.draft()!.takenBack); });
+  await h.until(() => h.posts.length === 2, "the edited reply was not sent");
+  await h.rounds();
+  assert.deepEqual(h.posts, ["Later synthetic request", "Edited synthetic request"]);
+  assert.deepEqual(h.client.takenBack(h.session), []);
 });

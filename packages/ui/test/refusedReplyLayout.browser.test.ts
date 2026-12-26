@@ -22,7 +22,7 @@ test("the newest refused reply stays above the composer while following the conv
     import { LiveConversationPanel } from "/src/LiveConversationPanel.tsx";
     import { makeSession, makeSessionSlotProps } from "/test/support/fixtures.ts";
     import { syncPhoneTier } from "/src/phoneTier.ts";
-    import { setItems } from "fixture-outbox";
+    import { setCopies, setItems } from "fixture-outbox";
 
     const session = makeSession({ id: "sample", machine: "fixture", cwd: "/workspace", repo_name: "sample",
       session_incarnation: "sample-incarnation",
@@ -68,7 +68,8 @@ test("the newest refused reply stays above the composer while following the conv
           React.createElement(SessionSlot, { ...tile, view: { ...tile.view, sessionListDisplay: "conversation" } }),
           React.createElement(SessionSlot, makeSessionSlotProps({ index: 1, slot: null })))
         : React.createElement(component, props);
-      createRoot(document.querySelector("#root")).render(content);
+      const root = createRoot(document.querySelector("#root"));
+      root.render(content);
       await waitFor(() => viewport()?.querySelector('[data-history-message-id="message-23"]'));
       const initial = viewport().scrollTop;
       const items = [{ id: "first", text: "Earlier reply", state: "queued" }];
@@ -102,7 +103,26 @@ test("the newest refused reply stays above the composer while following the conv
       editor().focus();
       changeDraft("First line\\nSecond line\\nThird line");
       await afterLayout();
-      return { ordinary, queued, queuedGrown, claimed, refused, grown: measure(), viewportWidth: viewport().getBoundingClientRect().width };
+      const grown = measure();
+      setItems([]);
+      setCopies([{ target: {}, copy: { id: "copy", text: "Taken back reply", attachments: [], status: "ready" } }]);
+      await waitFor(() => viewport().querySelector('[data-status="taken-back"]'));
+      await afterLayout();
+      const takenBack = measure();
+      // A drawer can hide its composer; Edit must open it.
+      if (view === "drawer") {
+        root.render(React.createElement(component, { ...props, showComposer: false }));
+        await waitFor(() => document.querySelector(".conversation-reply-toggle") && !editor()?.offsetParent);
+      }
+      [...viewport().querySelectorAll('[data-status="taken-back"] button')].find(button => button.textContent === "Edit").click();
+      await waitFor(() => editor()?.offsetParent && document.activeElement === editor());
+      const edited = { text: editor().value, bubbles: viewport().querySelectorAll('[data-status="taken-back"]').length };
+      root.render(content);
+      setCopies([]);
+      setItems([...items, { ...reply, state: "refused", error_code: "busy" }]);
+      await waitFor(() => viewport().querySelector('[data-status="refused"]'));
+      await afterLayout();
+      return { ordinary, edited, takenBack, queued, queuedGrown, claimed, refused, grown, viewportWidth: viewport().getBoundingClientRect().width };
     };
     window.resizeWhileReadingOlder = async () => {
       viewport().scrollTop = 0;
@@ -133,7 +153,8 @@ test("the newest refused reply stays above the composer while following the conv
         if (id === "\0fixture-outbox") return `
           import { useSyncExternalStore } from "react";
           const listeners = new Set();
-          let items = [];
+          let items = [], copies = [];
+          export function setCopies(next) { copies = next; setItems([...items]); }
           export function setItems(next) {
             items = next;
             for (const listener of listeners) listener();
@@ -144,7 +165,7 @@ test("the newest refused reply stays above the composer while following the conv
             targets: session => [{ key: "sample", target: { incarnation: session.session_incarnation }, admissions: [], items }],
             retainedEdits: () => [], blockerError: () => false, retirements: () => [], blockers: () => [], submittedProof: () => ({}), outgoingItems: row => row.items,
             isDismissed: () => false, error: () => undefined, confirmSubmitted: async () => {}, canDismiss: () => false,
-            recovery: () => undefined, mayCancelQueued: (_session, _row, item) => item.state === "queued", cancelRunning: () => false, cancelNote: (_target, item) => item.cancelNote,
+            recovery: () => undefined, mayCancelQueued: (_session, _row, item) => item.state === "queued", cancelRunning: () => false, takenBack: () => copies, cancelNote: (_target, item) => item.cancelNote,
           };
           export function usesSharedOutbox() { return true; }
           export function sharedOutboxTarget(session) { return { machine: session.machine, id: session.id, incarnation: session.session_incarnation }; }
@@ -190,16 +211,20 @@ test("the newest refused reply stays above the composer while following the conv
         await page.navigate("about:blank");
         await page.evaluate(`document.body.innerHTML = ${JSON.stringify(markup)}`);
         await page.evaluate(code);
-        const result = await page.evaluate<{ ordinary: { advanced: boolean; bottom: boolean }; queued: Measurement; queuedGrown: Measurement; claimed: Measurement & { noteBottom: number }; refused: Measurement; grown: Measurement; viewportWidth: number }>(
+        const result = await page.evaluate<{ ordinary: { advanced: boolean; bottom: boolean }; edited: { text: string; bubbles: number }; takenBack: Measurement; queued: Measurement; queuedGrown: Measurement; claimed: Measurement & { noteBottom: number }; refused: Measurement; grown: Measurement; viewportWidth: number }>(
           `window.runRefusedReplyFixture("${view}", "${theme}")`);
         if (evidence) writeFileSync(join(evidence, `${view}-${width}-${theme}.png`), await page.screenshot());
         if (view === "tile") assert.ok(result.viewportWidth <= width / 2, "the conversation occupies one grid column");
         assert.deepEqual(result.ordinary, { advanced: true, bottom: true }, "ordinary replies still follow the bottom");
         for (const [stage, measured] of [["queued", result.queued], ["queued, composer growth", result.queuedGrown]] as const) {
-          assert.deepEqual(measured.buttons.map(button => button.label), ["Cancel"]);
+          assert.deepEqual(measured.buttons.map(button => button.label), ["Cancel", "Edit"]);
           assert.ok(measured.buttons.every(button => button.bottom <= measured.composer && button.hit && button.wide),
-            `${stage}: Cancel is above the composer and hit-testable: ${JSON.stringify(measured)}`);
+            `${stage}: both actions are above the composer and hit-testable: ${JSON.stringify(measured)}`);
         }
+        assert.deepEqual(result.takenBack.buttons.map(button => button.label), ["Discard", "Edit"]);
+        assert.ok(result.takenBack.buttons.every(button => button.bottom <= result.takenBack.composer && button.hit && button.wide),
+          `a taken-back reply keeps its actions above the composer: ${JSON.stringify(result.takenBack)}`);
+        assert.deepEqual(result.edited, { text: "First line\nSecond line\nThird line\n\nTaken back reply", bubbles: 0 }, "Edit opens and focuses the composer and keeps the draft");
         assert.deepEqual(result.claimed.buttons, [], "a claimed reply has no Cancel");
         assert.ok(result.claimed.noteBottom <= result.claimed.composer, "the note about the claim is visible");
         assert.ok(result.grown.composer < result.refused.composer, "multiline draft expands the composer");

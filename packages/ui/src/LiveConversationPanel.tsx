@@ -57,6 +57,10 @@ export function LiveConversationPanel({ session, onClose, machineReachable = tru
   // The Quote action and the composer share one draft map, even without an owner-supplied one.
   const localDrafts = useRef<ConversationReplyDrafts>(new Map()).current;
   const drafts = replyDrafts ?? localDrafts;
+  const openEditor = useCallback(() => {
+    setComposerOpen(true);
+    focusReplyDraftTextarea(panelRef.current);
+  }, []);
   const handleQuote = useCallback((quote: ReplyQuote) => {
     appendToReplyDraft(drafts, session, buildQuoteReply(quote));
     // A collapsed composer cannot take focus yet; opening it focuses the textarea with the caret at the end.
@@ -113,7 +117,7 @@ export function LiveConversationPanel({ session, onClose, machineReachable = tru
 
   useShortcutClose("conversation", close);
 
-  const outgoing = <><OutgoingReplies session={session} messages={conversation.messages} /><SharedOutgoingReplies replyDrafts={replyDrafts} key={proofGeneration} historyPending={proofGeneration !== 0 && !conversation.messagesLoaded} session={session} messages={conversation.messages} older={conversation.session ? { machine: conversation.session.machine, historyId: conversation.session.id, cursor: conversation.olderCursor } : undefined} /></>;
+  const outgoing = <><OutgoingReplies session={session} messages={conversation.messages} /><SharedOutgoingReplies replyDrafts={drafts} onEdit={openEditor} key={proofGeneration} historyPending={proofGeneration !== 0 && !conversation.messagesLoaded} session={session} messages={conversation.messages} older={conversation.session ? { machine: conversation.session.machine, historyId: conversation.session.id, cursor: conversation.olderCursor } : undefined} /></>;
   return (
     <div ref={panelRef} hidden={voiceOpen}>
     <Modal
