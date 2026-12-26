@@ -7,6 +7,14 @@ import { launchPage } from "./support/browserPage.ts";
 
 const MULTI_LINE = "First line\nSecond line\nThird line\nFourth line";
 
+const LONG = "A longer sample reply that wraps onto more lines. ".repeat(8).trim();
+
+interface Place {
+  readonly contentHeight: number;
+  readonly below: number;
+  readonly openedBlockVisible: boolean;
+}
+
 interface Sent {
   readonly rowTop: number;
   readonly rowBottom: number;
@@ -55,8 +63,8 @@ test("adding a reply or older messages respects the reader's place in the conver
       await waitFor(() => !viewport().querySelector('[data-status="uploading"]'));
       await afterLayout();
     };
-    window.openConversation = async (view, earlier) => {
-      addReplies(earlier);
+    window.openConversation = async (view, earlier, state) => {
+      addReplies(earlier, state);
       syncPhoneTier();
       const tile = makeSessionSlotProps({ session, slot: "fixture/sample", options: [session] });
       const content = view === "tile"
@@ -86,13 +94,35 @@ test("adding a reply or older messages respects the reader's place in the conver
       await send("Sample reply");
       return viewport().scrollTop - before;
     };
-    window.draftAfterOpeningBlock = async text => {
+    window.toBottom = async () => {
       viewport().scrollTop = viewport().scrollHeight;
       await afterLayout();
+    };
+    window.openBlock = async () => {
+      await window.toBottom();
       const block = message("message-23").querySelector("details");
       block.querySelector("summary").click();
       await afterLayout();
       if (!block.open) throw new Error("The block did not open");
+    };
+    // As when someone drags the window edge: one step between frames, so before the scroll event of the last step.
+    window.narrowInSteps = async (ratio, steps) => {
+      const width = viewport().offsetWidth;
+      for (let step = 1; step <= steps; step++) {
+        viewport().style.width = width * (1 - (1 - ratio) * step / steps) + "px";
+        await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve)));
+      }
+    };
+    window.place = async () => {
+      await afterLayout();
+      const list = viewport().getBoundingClientRect();
+      const summary = message("message-23").querySelector("summary").getBoundingClientRect();
+      return { contentHeight: viewport().scrollHeight, below: viewport().scrollHeight - viewport().scrollTop - viewport().clientHeight,
+        openedBlockVisible: summary.top >= list.top && summary.bottom <= list.bottom };
+    };
+    window.draftAfterOpeningBlock = async text => {
+      await window.openBlock();
+      const block = message("message-23").querySelector("details");
       const before = block.getBoundingClientRect().top;
       const height = viewport().clientHeight;
       await draft(text);
@@ -131,8 +161,8 @@ test("adding a reply or older messages respects the reader's place in the conver
           const listeners = new Set();
           let state = { admissions: [], items: [] };
           const change = next => { state = { ...state, ...next }; for (const listener of listeners) listener(); };
-          export function addReplies(texts) {
-            change({ items: texts.map((text, index) => ({ id: "earlier-" + index, text, state: "submitted", created_at: Date.now() })) });
+          export function addReplies(texts, replyState = "submitted") {
+            change({ items: texts.map((text, index) => ({ id: "earlier-" + index, text, state: replyState, created_at: Date.now() })) });
           }
           const subscribe = listener => { listeners.add(listener); return () => listeners.delete(listener); };
           const client = {
@@ -147,7 +177,8 @@ test("adding a reply or older messages respects the reader's place in the conver
             refreshConversation: async () => {}, transferAdmissions: async () => {}, confirmSubmitted: async () => {},
             retainedEdits: () => [], blockerError: () => false, retirements: () => [], blockers: () => [], submittedProof: () => ({}),
             outgoingItems: row => row.items, isDismissed: () => false, error: () => undefined, canDismiss: () => false,
-            recovery: () => undefined, mayCancelQueued: () => false, takenBack: () => [], cancelNote: () => undefined,
+            recovery: () => undefined, cancelRunning: () => false,
+            mayCancelQueued: (_session, _row, item) => item.state === "queued", takenBack: () => [], cancelNote: () => undefined,
           };
           export function usesSharedOutbox() { return true; }
           export function sharedOutboxTarget(session) { return { machine: session.machine, id: session.id, incarnation: session.session_incarnation }; }
@@ -191,12 +222,12 @@ test("adding a reply or older messages respects the reader's place in the conver
     for (const [view, width, height] of [
       ["modal", 320, 832], ["modal", 384, 832], ["modal", 600, 832], ["modal", 761, 832], ["phone", 384, 832], ["tile", 1440, 900],
     ] as const) {
-      const open = async (earlier: readonly string[] = []) => {
+      const open = async (earlier: readonly string[] = [], state = "submitted") => {
         await page.setViewport(width, height, 1);
         await page.navigate("about:blank");
         await page.evaluate(`document.body.innerHTML = ${JSON.stringify(markup)}`);
         await page.evaluate(code);
-        await page.evaluate(`window.openConversation("${view}", ${JSON.stringify(earlier)})`);
+        await page.evaluate(`window.openConversation("${view}", ${JSON.stringify(earlier)}, "${state}")`);
       };
       for (const [label, text, earlier] of [
         ["a sent reply", "Sample reply", []],
@@ -221,6 +252,39 @@ test("adding a reply or older messages respects the reader's place in the conver
         await open();
         const moved = await page.evaluate<number>("window.loadOlderAbove()");
         assert.ok(Math.abs(moved) <= 1, `the message being read stays in place, moved ${moved}px`);
+      });
+    }
+    // The reply has actions and wraps by more than the follow limit in one step.
+    for (const [view, width, narrow, height] of [["modal", 384, 320, 832], ["modal", 600, 384, 832], ["tile", 1440, 800, 900]] as const) {
+      const narrowAfter = async (action: "toBottom" | "openBlock", replies = 1, steps = 1) => {
+        await page.setViewport(width, height, 1);
+        await page.navigate("about:blank");
+        await page.evaluate(`document.body.innerHTML = ${JSON.stringify(markup)}`);
+        await page.evaluate(code);
+        await page.evaluate(`window.openConversation("${view}", ${JSON.stringify(Array<string>(replies).fill(LONG))}, "queued")`);
+        await page.evaluate(`window.${action}()`);
+        const before = await page.evaluate<Place>("window.place()");
+        if (steps > 1) await page.evaluate(`window.narrowInSteps(${narrow / width}, ${steps})`);
+        else await page.setViewport(narrow, height, 1);
+        const after = await page.evaluate<Place>("window.place()");
+        assert.ok(after.contentHeight - before.contentHeight >= 48, `the text wraps by more than the limit: ${JSON.stringify([before, after])}`);
+        return after;
+      };
+      await t.test(`${view} from ${width} to ${narrow}: a reader at the bottom stays there`, async () => {
+        const after = await narrowAfter("toBottom");
+        assert.ok(after.below <= 1, `the reader is still at the bottom: ${JSON.stringify(after)}`);
+      });
+      await t.test(`${view} from ${width} to ${narrow}: a block that the reader just opened stays in view`, async () => {
+        const after = await narrowAfter("openBlock");
+        assert.ok(after.openedBlockVisible, `the opened block is still in view: ${JSON.stringify(after)}`);
+      });
+      await t.test(`${view} from ${width} to ${narrow} in steps: a reader at the bottom stays there`, async () => {
+        const after = await narrowAfter("toBottom", 8, 5);
+        assert.ok(after.below <= 1, `the reader is still at the bottom: ${JSON.stringify(after)}`);
+      });
+      await t.test(`${view} from ${width} to ${narrow} in steps: a block that the reader just opened stays in view`, async () => {
+        const after = await narrowAfter("openBlock", 1, 5);
+        assert.ok(after.openedBlockVisible, `the opened block is still in view: ${JSON.stringify(after)}`);
       });
     }
   } finally {
