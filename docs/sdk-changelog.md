@@ -8,6 +8,9 @@ Changes in each Salon core SDK release, newest first.
 
 ## Unreleased
 
+- The edge waits up to 25 seconds, not 10, for a session delete, archive or maintenance delete
+  (issue #1501). If a delete or archive still times out, the UI says that the outcome is unknown and
+  reads the session list again. It does not send the request again.
 - The edge accepts `retry_refused` without `resend_of` when the stored receipt proves the refusal
   (issue #1488). Clients on v0.1.173 or earlier send this form. The reply keeps its intent and gets
   a new request ID. After a 409 on **Resend** or **Discard**, the UI reads the outbox again and

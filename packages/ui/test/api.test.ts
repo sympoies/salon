@@ -682,6 +682,25 @@ test("killSession requires a matching logical tombstone acknowledgement and pres
   });
 });
 
+test("a delete or archive that times out reports an unknown outcome and is sent once", async () => {
+  for (const [label, remove] of [
+    ["delete", () => killSession("summit", "worker-1")],
+    ["archive", () => archiveSession("summit", "worker-1", "launch-1")],
+  ] as const) {
+    let calls = 0;
+    setFetchMock(async () => {
+      calls += 1;
+      return jsonResponse({
+        ok: false, error: { code: "machine-unreachable", message: "the machine cannot be reached" },
+      }, { status: 504 });
+    });
+    const result = await remove();
+    assert.equal(result.outcomeUnknown, true, label);
+    assert.match(result.error ?? "", new RegExp(`Session ${label} timed out.*outcome is unknown`));
+    assert.equal(calls, 1, label);
+  }
+});
+
 test("listSessions ignores retired orchestration metadata", async () => {
   setFetchMock(async () => jsonResponse({
     ok: true,

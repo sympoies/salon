@@ -744,7 +744,7 @@ interface DashboardBehaviorApiMock {
     id: string,
     expectedSessionIncarnation: string,
     options?: { readonly starred?: boolean },
-  ) => Promise<{ readonly ok: boolean; readonly error?: string; readonly starredAt?: string }>;
+  ) => Promise<{ readonly ok: boolean; readonly error?: string; readonly starredAt?: string; readonly outcomeUnknown?: boolean }>;
   readonly createSession?: (
     machine: string,
     body: CreateBody,
@@ -764,6 +764,7 @@ interface DashboardBehaviorApiMock {
     readonly ok: boolean;
     readonly error?: string;
     readonly cleanupPending?: boolean;
+    readonly outcomeUnknown?: boolean;
   }>;
   readonly previewMainAgentGroupCleanup?: (
     machine: string,
@@ -6303,6 +6304,71 @@ test("Dashboard makes archive the single default action and locks its delete sel
   });
 });
 
+for (const operation of ["delete", "archive"] as const) {
+  for (const gone of [true, false]) {
+    test(`Dashboard reads the sessions again after a timed-out ${operation} when the session is ${gone ? "gone" : "still listed"}`, async () => {
+      const mounted = installDom();
+      cleanupStack.push(mounted.cleanup);
+      const ssr = createUiSsrHarness([dashboardApiMockPlugin(), terminalPaneMockPlugin(), asyncPollMockPlugin()]);
+      cleanupStack.push(ssr.close);
+      const session = makeSession({
+        id: "slow-removal",
+        machine: "summit",
+        title: "Slow removal",
+        status: "stopped",
+        session_incarnation: "launch-slow",
+        ...(operation === "archive" ? { provider_resume: { provider: "codex", session_id: "provider-slow" } } : {}),
+      });
+      let removalCalls = 0;
+      let listCallsAfterRemoval = 0;
+      const timedOut = async () => {
+        removalCalls += 1;
+        return { ok: false, error: `Session ${operation} timed out. The outcome is unknown.`, outcomeUnknown: true };
+      };
+      globalThis.__agentConsoleDashboardBehaviorApiMock = {
+        listSessions: async () => {
+          if (removalCalls > 0) listCallsAfterRemoval += 1;
+          return {
+            ok: true,
+            sessions: removalCalls > 0 && gone ? [] : [session],
+            machines: [{ name: "summit", ok: true, capabilities: { history: true, archive: true } }],
+          };
+        },
+        killSession: timedOut,
+        archiveSession: timedOut,
+      };
+
+      const { Dashboard } = await ssr.loadModule<typeof import("../src/Dashboard.tsx")>("/src/Dashboard.tsx");
+      await act(async () => {
+        mounted.root.render(createElement(Dashboard, {
+          active: true,
+          machines: ["summit"],
+          enabledMachines: ["summit"],
+          machineColors: {},
+          onDebug: () => {},
+          onUsage: () => {},
+          onSettings: () => {},
+        }));
+        await flushPromises();
+      });
+      await act(async () => {
+        mounted.container.querySelector<HTMLButtonElement>(".slot-action.danger")?.click();
+        await flushPromises();
+      });
+      await act(async () => {
+        findTextButton(mounted.container, `${operation === "delete" ? "Delete" : "Archive"} session`).click();
+        await flushPromises();
+      });
+
+      assert.equal(removalCalls, 1);
+      assert.ok(listCallsAfterRemoval > 0, "the session list is read again");
+      assert.match(mounted.container.textContent ?? "", /outcome is unknown/i);
+      assert.equal(mounted.container.textContent?.includes("Slow removal"), !gone);
+      assert.equal(mounted.container.querySelector(".close-session-modal") !== null, !gone);
+    });
+  }
+}
+
 test("Dashboard deletes an archive-capable session only after the explicit delete selection", async () => {
   const mounted = installDom();
   cleanupStack.push(mounted.cleanup);
@@ -6580,6 +6646,74 @@ for (const width of [390, 1200]) for (const entrypoint of ["menu", "icon"] as co
     assert.equal(mounted.container.querySelector<HTMLButtonElement>(".brand-title-mark-button")?.disabled, false);
   });
 }
+
+test("Dashboard drops the card when a maintenance delete times out and the session is gone", async () => {
+  const mounted = installDom();
+  cleanupStack.push(mounted.cleanup);
+  const ssr = createUiSsrHarness([dashboardApiMockPlugin(), terminalPaneMockPlugin(), asyncPollMockPlugin()]);
+  cleanupStack.push(ssr.close);
+  const session = makeSession({
+    id: "slow-maintenance",
+    machine: "summit",
+    title: "Slow maintenance",
+    status: "stopped",
+    session_incarnation: "launch-1",
+  });
+  let actionCalls = 0;
+  globalThis.__agentConsoleDashboardBehaviorApiMock = {
+    listSessions: async () => ({
+      ok: true,
+      sessions: actionCalls > 0 ? [] : [session],
+      machines: [{ name: "summit", ok: true }],
+    }),
+    killSession: async () => ({ ok: false, error: "session metadata was retained" }),
+    inspectSessionMaintenance: async () => actionCalls > 0
+      ? { ok: false, error: "Session was not found." }
+      : { ok: true, maintenance: maintenancePreview(session, "delete") },
+    executeSessionMaintenanceAction: async () => {
+      actionCalls += 1;
+      return { ok: false, error: "The maintenance outcome is unknown.", outcomeUnknown: true };
+    },
+  };
+  mounted.window.localStorage.setItem(SLOTS_STORAGE, JSON.stringify(["summit/slow-maintenance"]));
+
+  const { Dashboard } = await ssr.loadModule<typeof import("../src/Dashboard.tsx")>("/src/Dashboard.tsx");
+  await act(async () => {
+    mounted.root.render(createElement(Dashboard, {
+      active: true,
+      machines: ["summit"],
+      enabledMachines: ["summit"],
+      machineColors: {},
+      onDebug: () => {},
+      onUsage: () => {},
+      onSettings: () => {},
+    }));
+    await flushPromises();
+  });
+  await act(async () => {
+    mounted.container.querySelector<HTMLButtonElement>(".slot-action.danger")?.click();
+    await flushPromises();
+    findTextButton(mounted.container, "Delete session").click();
+    await flushPromises();
+  });
+  await act(async () => {
+    findTextButton(mounted.container, "Review recovery").click();
+    await flushPromises();
+  });
+  const retryRow = [...mounted.container.querySelectorAll<HTMLElement>(".maintenance-action-row")]
+    .find((row) => row.textContent?.includes("Retry delete"));
+  assert.ok(retryRow);
+  assert.ok(mounted.container.querySelector('.terminal-slot[data-slot-key="summit/slow-maintenance"]'));
+  await act(async () => {
+    retryRow.querySelector<HTMLInputElement>('input[type="checkbox"]')?.click();
+    retryRow.querySelector<HTMLButtonElement>("button.btn.danger")?.click();
+    await flushPromises();
+  });
+
+  assert.equal(actionCalls, 1);
+  assert.match(mounted.container.textContent ?? "", /outcome is unknown/i);
+  assertNoElement(mounted.container, '.terminal-slot[data-slot-key="summit/slow-maintenance"]');
+});
 
 test("Dashboard repair uses the machine selected when its delayed preview resolves", async () => {
   const mounted = installDom();

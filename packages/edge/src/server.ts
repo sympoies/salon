@@ -48,6 +48,7 @@ import {
   daemonFetchBytes,
   DaemonUnreachableError,
   DEFAULT_DAEMON_TIMEOUT_MS,
+  SESSION_REMOVAL_TIMEOUT_MS,
   listedProviderContinuity,
   machineAdvertisesAgentLaunchProfile,
   reportDaemonUnreachable,
@@ -3070,6 +3071,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
                 expected_session_incarnation: expected,
                 ...(starred === true ? { starred: true } : {}),
               },
+              timeoutMs: SESSION_REMOVAL_TIMEOUT_MS,
               debug: daemonDebug(requestId),
             }));
             if (config.multiUser && accessStore) {
@@ -3236,12 +3238,13 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             // Tracks what was actually sent, so the echoed contract is checked
             // against the negotiated one even after a fallback.
             let outgoing = body;
+            const timeoutMs = body.operation === "delete" ? SESSION_REMOVAL_TIMEOUT_MS : undefined;
             try {
               const perform = async (): Promise<DaemonResult> => {
                 let result = await daemonFetch(
                   machine,
                   `/sessions/${encodeURIComponent(sessionId)}/maintenance/actions`,
-                  { method: "POST", body: outgoing, debug: daemonDebug(requestId) },
+                  { method: "POST", body: outgoing, timeoutMs, debug: daemonDebug(requestId) },
                 );
                 if (
                   outgoing.schema_version !== undefined
@@ -3258,7 +3261,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
                   result = await daemonFetch(
                     machine,
                     `/sessions/${encodeURIComponent(sessionId)}/maintenance/actions`,
-                    { method: "POST", body: outgoing, debug: daemonDebug(requestId) },
+                    { method: "POST", body: outgoing, timeoutMs, debug: daemonDebug(requestId) },
                   );
                 }
                 return result;
@@ -3606,6 +3609,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
               res,
               await protectOutboxLifecycle(machine, sessionId, rootSessionIncarnation ?? null, "delete", () => daemonFetch(machine, `/sessions/${encodeURIComponent(sessionId)}`, {
                 method: "DELETE",
+                timeoutMs: SESSION_REMOVAL_TIMEOUT_MS,
                 debug: daemonDebug(requestId),
               })),
               sessionId,
