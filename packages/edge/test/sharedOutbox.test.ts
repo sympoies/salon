@@ -612,6 +612,24 @@ for (const [result, mode, lookup, state] of [["refused", "compaction", "normal",
   });
 }
 
+test("a restart that finds the held compaction attempt still pending keeps the reply cancellable", async t => {
+  const f = await heldCompactionAttempt(t);
+  const requestId = String(f.state.posts[1]!.request_id);
+  f.state.receipts.set(requestId, { request_id: requestId, session_id: "session-a", session_incarnation: incarnation,
+    outcome: "pending", code: null });
+  await f.restart();
+  f.advance(80_000);
+  await f.until(async () => (await f.list()).items[0]?.receipt?.outcome === "pending");
+  assert.equal((await f.list()).items[0]?.error_code, "claude-compaction-in-progress", "the reply still waits for the compaction");
+  await f.cancel();
+  f.release();
+  await f.until(async () => { f.advance(); return (await f.list()).items[0]?.state === "cancelled"; });
+  f.state.mode = "submitted";
+  await f.until(async () => { f.advance(); return (await f.list()).items[1]?.state === "submitted"; });
+  assert.deepEqual(f.state.posts.map(post => post.text), ["First reply", "First reply", "Second reply"]);
+  assert.equal(f.state.submitted, 1);
+});
+
 // Clients on v0.1.173 or earlier send no resend_of and list only the intents they created.
 for (const second of ["the same client", "a client that sends resend_of"] as const) {
   test(`a resend without resend_of delivers an exhausted compaction reply once when ${second} also presses`, async t => {

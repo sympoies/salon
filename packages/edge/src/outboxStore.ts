@@ -1146,7 +1146,9 @@ export class OutboxStore {
       // A v1.46.5 pending receipt remains eligible for same-key lookup.
       if (receipt.outcome === "pending") {
         this.#db.prepare("UPDATE outbox_attempts SET pending_since=COALESCE(pending_since,?) WHERE request_id=?").run(Date.now(), identity.request_id);
-        this.#write(attempt.target, { ...current, state: "sending", receipt, error_code: null });
+        // An attempt that is still open has not ended the wait for a compaction, so the reply stays cancellable.
+        this.#write(attempt.target, { ...current, state: "sending", receipt,
+          error_code: current.error_code === CLAUDE_COMPACTION_IN_PROGRESS ? current.error_code : null });
         return;
       }
       // Lookup can upgrade an unknown claim, never downgrade a terminal receipt.

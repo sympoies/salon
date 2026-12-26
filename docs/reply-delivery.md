@@ -79,6 +79,7 @@ After its first `claude-compaction-in-progress` refusal a reply is claimed almos
 holds each attempt for about a minute.
 
 - The edge accepts `cancel` for such a claimed item. It stores `cancel_requested` on the item, so a restart keeps it.
+- This also holds when a receipt lookup after a restart finds the attempt still pending.
 - The open attempt decides. A definite refusal of any kind marks the item `cancelled` without a request ID.
   It is not tried again.
 - If the attempt is accepted, the item is `submitted` and keeps `cancel_requested`.
