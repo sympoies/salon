@@ -8,6 +8,9 @@ Changes in each Salon core SDK release, newest first.
 
 ## Unreleased
 
+- A GitLab work reference on a session card or in a session title now opens its issue on the GitLab
+  host of the session's repository (issue #1518). If the reference names another repository or the
+  lookup fails, the UI opens nothing and shows "Repository link unavailable".
 - The edge waits up to 25 seconds, not 10, for a session delete, archive or maintenance delete
   (issue #1501). If a delete or archive still times out, the UI says that the outcome is unknown and
   reads the session list again. It does not send the request again.

@@ -24,9 +24,11 @@ const session = makeSession({ title: "Card interaction", model: "gpt-example", r
 });
 const accounts = [{ account: "alpha" }, { account: "beta" }];
 const key = sessionKey(session);
-async function mount(width: number, focused = false, stopped = false, noPrompt = false, sessionPatch?: Partial<Session>) {
+async function mount(width: number, focused = false, stopped = false, noPrompt = false, sessionPatch?: Partial<Session>,
+  repositoryUrl = "https://github.com/example/card-fixture") {
   const Mobile = (await ssr.loadModule<typeof import("../src/MobileSessionList.tsx")>("/src/MobileSessionList.tsx")).MobileSessionList;
   const Slot = (await ssr.loadModule<typeof import("../src/SessionSlot.tsx")>("/src/SessionSlot.tsx")).SessionSlot;
+  const { TransientNoticeContext } = await ssr.loadModule<typeof import("../src/transientNotice.ts")>("/src/transientNotice.ts");
   const window = new Window({ url: "http://localhost" });
   window.happyDOM.setWindowSize({ width, height: 800 });
   const globals = { window, document: window.document, Element: window.Element, HTMLElement: window.HTMLElement,
@@ -34,9 +36,9 @@ async function mount(width: number, focused = false, stopped = false, noPrompt =
   const previous = Object.fromEntries(Object.keys(globals).map(name => [name, Reflect.get(globalThis, name)]));
   Object.assign(globalThis, globals);
   const events: string[] = [], previousFetch = globalThis.fetch;
-  globalThis.fetch = async (input) => { assert.match(String(input), /\/repo-url\?cwd=/); return new Response(JSON.stringify({ data: { url: "https://github.com/example/card-fixture" } }), { status: 200 }); };
+  globalThis.fetch = async (input) => { assert.match(String(input), /\/repo-url\?cwd=/); return new Response(JSON.stringify({ data: { url: repositoryUrl } }), { status: repositoryUrl ? 200 : 404 }); };
   const openedUrls: string[] = [];
-  window.open = ((url: string) => { openedUrls.push(url); return { opener: null, location: { replace: (repoUrl: string) => events.push(`repo:${repoUrl}`) }, close() {} }; }) as never;
+  window.open = ((url: string) => { openedUrls.push(url); return { opener: null, location: { replace: (repoUrl: string) => events.push(`repo:${repoUrl}`) }, close() { events.push("closed"); } }; }) as never;
   const container = window.document.createElement("div"); window.document.body.append(container);
   const root = createRoot(container);
   cleanup = async () => { await act(async () => root.unmount()); await window.happyDOM.abort(); Object.assign(globalThis, previous); globalThis.fetch = previousFetch; };
@@ -68,7 +70,8 @@ async function mount(width: number, focused = false, stopped = false, noPrompt =
     props.terminal.onReconnect = () => events.push("refresh");
     return createElement(Slot, props);
   }
-  await act(async () => root.render(createElement(Harness)));
+  const notices = { show: (notice: { readonly message: string }) => { events.push(`notice:${notice.message}`); } };
+  await act(async () => root.render(createElement(TransientNoticeContext.Provider, { value: notices }, createElement(Harness))));
   const click = async (selector: string) => {
     const element = container.querySelector(selector); assert.ok(element, `${width}px renders ${selector}`);
     await act(async () => { element.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true })); await new Promise(resolve => setTimeout(resolve, 0)); });
@@ -150,6 +153,47 @@ for (const width of [360, 384, 412, 1280]) {
     assert.ok(!dom.container.querySelector(".slot-menu-session"), "the title link click does not open the session menu");
     assert.deepEqual(dom.openedUrls, ["https://github.com/example/project/issues/7"], "the title link opens exactly the issue");
   });
+  const gitlabWork = { program: null, issues: [{ provider: "gitlab", repository: "example/project", number: 7 }], inherited: false };
+  for (const [surface, sessionTitle, selector] of [
+    ["chip", "Review", '.session-work-refs [role="link"]'],
+    ["title reference", "fix example/project#7 now", `${mobile ? ".mobile-session-card-title" : ".slot-title-label"} [role="link"]`],
+  ] as const) {
+    const activate = async (repositoryUrl: string, key?: string, repository = "example/project") => {
+      const work = { ...gitlabWork, issues: [{ ...gitlabWork.issues[0]!, repository }] };
+      const dom = await mount(width, false, false, false, { title: sessionTitle.replace("example/project", repository), work }, repositoryUrl);
+      const link = dom.container.querySelector<HTMLElement>(selector);
+      assert.ok(link, `the GitLab ${surface} is a link`);
+      assert.equal(link.tabIndex, 0, "the keyboard can reach the reference");
+      assert.deepEqual(dom.openedUrls, [], "nothing is looked up or opened before activation");
+      const init = { bubbles: true, cancelable: true };
+      const event = key ? new dom.window.KeyboardEvent("keydown", { ...init, key }) : new dom.window.MouseEvent("click", init);
+      await act(async () => { link.dispatchEvent(event as never); await new Promise(resolve => setTimeout(resolve, 0)); });
+      assert.ok(event.defaultPrevented, "the activation is canceled so the title menu stays shut");
+      assert.ok(!dom.container.querySelector(".slot-menu-session"), "the activation does not open the title menu");
+      assert.deepEqual(dom.openedUrls, ["about:blank"], "only the pre-opened tab is used");
+      return dom.events;
+    };
+    for (const key of [undefined, "Enter", " "]) {
+      test(`${width}px: GitLab ${surface} opens its issue on the session's host by ${key === undefined ? "pointer" : JSON.stringify(key)}`, async () => {
+        assert.deepEqual(await activate("https://gitlab.example.invalid/Example/Project", key),
+          ["repo:https://gitlab.example.invalid/Example/Project/-/issues/7"]);
+      });
+    }
+    test(`${width}px: GitLab ${surface} in a nested group opens the full path`, async () => {
+      assert.deepEqual(await activate("https://gitlab.example.invalid/example/team/project", undefined, "example/team/project"),
+        ["repo:https://gitlab.example.invalid/example/team/project/-/issues/7"]);
+    });
+    for (const [reason, repositoryUrl] of [
+      ["another repository", "https://gitlab.example.invalid/example/other"],
+      ["a longer path", "https://gitlab.example.invalid/group/example/project"],
+      ["a GitHub remote with the same path", "https://github.com/example/project"],
+      ["a failed lookup", ""],
+    ] as const) {
+      test(`${width}px: GitLab ${surface} opens nothing and shows the notice for ${reason}`, async () => {
+        assert.deepEqual(await activate(repositoryUrl), ["closed", "notice:Repository link unavailable"]);
+      });
+    }
+  }
   test(`${width}px: account badge pins usage and switches accounts without opening the session`, async () => {
     const dom = await mount(width); await dom.click(".account-status"); assert.ok(dom.container.querySelector(".account-usage-popover.is-pinned")); assert.deepEqual(dom.events, []);
     await dom.click('.account-usage-popover button[aria-label*="beta"]'); assert.deepEqual(dom.events, ["account:beta"]);
