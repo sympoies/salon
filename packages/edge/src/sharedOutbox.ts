@@ -55,6 +55,11 @@ const SEND_MAX_WAIT_MS = 5 * 60_000;
 /** The same limit for a reply that has waited behind a permission prompt. */
 const PROMPT_MAX_WAIT_MS = 15 * 60_000;
 
+/** How long a round waits for one send before it goes on to other sessions. */
+const SEND_SHARED_WAIT_MS = 1_000;
+/** Attempts that may be open at once, each in its own session. A further session waits for a later round. */
+const MAX_OPEN_SENDS = 8;
+
 // Cleanup of old rows is spread over rounds so it can never occupy the event loop.
 const SWEEP_EVERY_ROUNDS = 15;
 const SWEEP_TARGETS = 32;
@@ -164,6 +169,7 @@ export class SharedOutboxDispatcher {
     if (this.#running || this.#stopped) return;
     this.#running = true;
     const { store, access } = this.#options;
+    const submissions: Promise<void>[] = [];
     try {
       const now = Date.now();
       store.expireCompactionRetries(now);
@@ -254,39 +260,19 @@ export class SharedOutboxDispatcher {
             store.refuse(candidate, "outbox-authorization-changed"); continue;
           }
         }
+        if (this.#active.size >= MAX_OPEN_SENDS) continue;
         const attempt = store.claim(candidate, null, undefined, !requireIdle);
         if (!attempt) continue;
-        this.#active.add(attempt.item.request_id!);
-        try {
-          const timeoutMs = attempt.submitDeadlineAt - Date.now();
-          if (timeoutMs <= 0) { store.settle(attempt, null); continue; }
-          const identity = { expected_session_incarnation: target.incarnation, request_id: attempt.item.request_id };
-          const result = await daemonFetch(current.machine,
-            `/sessions/${encodeURIComponent(target.sessionId)}/${shell ? "shell/v1" : "prompt/v2"}`, {
-              method: "POST", timeoutMs,
-              body: shell ? { text: shellText, ...identity } : { text: attempt.item.text, ...identity, require_idle: requireIdle },
-            });
-          if (this.#stopped) return;
-          const after = access(target, "dispatch", createdAt);
-          if (!after || outboxCredentialGeneration(after.principal, after.machine) !== generation
-            || !this.#credentialActive(attempt) || !this.#extensionGrantActive(attempt, after.principal)) {
-            store.settle(attempt, null); continue;
-          }
-          const observed = this.#options.deliveredSendRefusal?.convert(result, attempt) ?? result;
-          const envelope = observed.body as { ok?: unknown; error?: { code?: unknown } } | undefined;
-          const errorCode = envelope?.error?.code;
-          if (observed.status === 409 && errorCode === "request-id-conflict") store.refuse(attempt, "request-id-conflict");
-          else if (observed.status === 400 && errorCode === "invalid-json-body") store.refuse(attempt, "keyed-prompt-unsupported");
-          else store.settle(attempt, outboxReceipt(observed, attempt, false),
-            observed.status === 409 && envelope?.ok === false && errorCode === CLAUDE_COMPACTION_IN_PROGRESS);
-        } catch {
-          if (!this.#stopped) store.settle(attempt, null);
-        } finally {
-          this.#active.delete(attempt.item.request_id!);
-          // A send can take long enough for any session to reach a prompt; list again.
-          observations.clear();
-          if (!this.#stopped && store.get(target, attempt.item.id)?.error_code === "agent-blocked") this.#notePrompt(target);
-        }
+        // Nothing awaits a held attempt until the round ends, so a store error must not become an unhandled rejection.
+        const submission = this.#submit(attempt, current.machine, generation, createdAt, shellText, requireIdle).catch(() => {});
+        submissions.push(submission);
+        // The daemon can hold one attempt for its whole deadline, for example while Claude compacts. Other sessions
+        // go on after a short wait; the claim keeps this session's later replies in the queue.
+        let timer: NodeJS.Timeout | undefined;
+        await Promise.race([submission, new Promise<void>(resolve => { timer = setTimeout(resolve, SEND_SHARED_WAIT_MS); })]);
+        clearTimeout(timer);
+        // A send can take long enough for any session to reach a prompt; list again.
+        observations.clear();
       }
     } catch {
       // Persistence/observation failure never acknowledges or retries a claim.
@@ -297,6 +283,43 @@ export class SharedOutboxDispatcher {
       // Recovery I/O must never block a distinct new user input.
       if (this.#round % SWEEP_EVERY_ROUNDS === 1) void this.#sweep();
       void this.#reconcile();
+    }
+    // A later round can already run while this one's held attempts finish.
+    await Promise.all(submissions);
+  }
+  /** Post one claimed attempt and settle it from the daemon's answer. */
+  async #submit(attempt: OutboxAttempt & { readonly submitDeadlineAt: number }, machine: MachineConfig, generation: string,
+    createdAt: string | undefined, shellText: string | null, requireIdle: boolean): Promise<void> {
+    const { store, access } = this.#options;
+    const { target } = attempt;
+    this.#active.add(attempt.item.request_id!);
+    try {
+      const timeoutMs = attempt.submitDeadlineAt - Date.now();
+      if (timeoutMs <= 0) { store.settle(attempt, null); return; }
+      const identity = { expected_session_incarnation: target.incarnation, request_id: attempt.item.request_id };
+      const result = await daemonFetch(machine,
+        `/sessions/${encodeURIComponent(target.sessionId)}/${shellText !== null ? "shell/v1" : "prompt/v2"}`, {
+          method: "POST", timeoutMs,
+          body: shellText !== null ? { text: shellText, ...identity } : { text: attempt.item.text, ...identity, require_idle: requireIdle },
+        });
+      if (this.#stopped) return;
+      const after = access(target, "dispatch", createdAt);
+      if (!after || outboxCredentialGeneration(after.principal, after.machine) !== generation
+        || !this.#credentialActive(attempt) || !this.#extensionGrantActive(attempt, after.principal)) {
+        store.settle(attempt, null); return;
+      }
+      const observed = this.#options.deliveredSendRefusal?.convert(result, attempt) ?? result;
+      const envelope = observed.body as { ok?: unknown; error?: { code?: unknown } } | undefined;
+      const errorCode = envelope?.error?.code;
+      if (observed.status === 409 && errorCode === "request-id-conflict") store.refuse(attempt, "request-id-conflict");
+      else if (observed.status === 400 && errorCode === "invalid-json-body") store.refuse(attempt, "keyed-prompt-unsupported");
+      else store.settle(attempt, outboxReceipt(observed, attempt, false),
+        observed.status === 409 && envelope?.ok === false && errorCode === CLAUDE_COMPACTION_IN_PROGRESS);
+    } catch {
+      if (!this.#stopped) store.settle(attempt, null);
+    } finally {
+      this.#active.delete(attempt.item.request_id!);
+      if (!this.#stopped && store.get(target, attempt.item.id)?.error_code === "agent-blocked") this.#notePrompt(target);
     }
   }
   /** Historical cleanup has its own bounded probes and never holds the dispatch guard. */

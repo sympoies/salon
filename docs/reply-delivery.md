@@ -171,6 +171,19 @@ Busy terminal draft or blocked agent:
 - A backlog from an outage or upgrade is therefore not delivered on its own.
 - A reply held for editing does not expire while held.
 
+While Claude compacts:
+
+- Each `claude-compaction-in-progress` refusal restarts the 5-minute deadline for the session's queue.
+  This survives an edge restart.
+- The refused reply is retried for up to 30 minutes from its first such refusal. An edge restart does not
+  extend this. Past it, the reply is refused as `outbox-compaction-retry-exhausted`.
+- Later replies keep their order. Their deadline stops restarting 30 minutes after admission or their last
+  explicit resend.
+- The host can hold one attempt for about a minute. After 1 second the edge goes on to other sessions, so
+  only the compacting session waits.
+- At most 8 attempts are open at once. A reply for a further session goes out when one ends.
+- If the host stops answering, the 5-minute deadline applies again.
+
 ## Check and resend
 
 The outbox keeps the text and maps the keyed receipt to a delivery state.
@@ -264,7 +277,7 @@ Shown by [SharedOutgoingReplies](../packages/ui/src/SharedOutgoingReplies.tsx):
 | Label or action | Meaning |
 | --- | --- |
 | Sending… | The reply is waiting or in flight. |
-| Waiting for Claude to finish compacting | The edge retries while Claude compacts. |
+| Waiting for Claude to finish compacting | The edge retries while Claude compacts, for up to 30 minutes. |
 | No badge | The session accepted the reply. Its transcript turn replaces the bubble. |
 | Not delivered | A reason and recovery actions follow. |
 | Unknown | **Check and resend** settles the original attempt and resends a proven refusal. |

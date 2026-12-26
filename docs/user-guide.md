@@ -216,6 +216,8 @@ When you edit a reply:
 - Replies normally expire after 5 minutes and wait for you to press **Resend**.
   Each time the server sees Antigravity still starting up or working, it refreshes the 5-minute window.
   A reply held at a permission prompt gets 15 minutes.
+- A reply sent while Claude compacts waits for up to 30 minutes and is sent when compaction ends.
+  Later replies keep their order.
 
 ### Switch an unavailable model
 

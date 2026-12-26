@@ -124,7 +124,8 @@ const TRANSFER_SHARE_MAX_BYTES = 2 * 1024 * 1024;
 const SHARED_PROMPT_SUBMIT_TIMEOUT_MS = 80_000;
 const COMPACTION_RETRY_DELAY_MS = 2_000;
 const DRAFT_RETRY_MAX_DELAY_MS = 60_000;
-const COMPACTION_RETRY_WINDOW_MS = 170_000;
+// Longer than every recorded compaction; the longest took 1,351 seconds.
+const COMPACTION_RETRY_WINDOW_MS = 30 * 60_000;
 const PENDING_RELEASE_GRACE_MS = 30_000;
 // Give an in-flight submit its full window and leave time for later replies to dispatch.
 const UNCONFIRMED_QUEUE_MAX_WAIT_MS = 2 * 60_000;
@@ -328,6 +329,9 @@ export class OutboxStore {
         ) STRICT`);
         if (!columns.some(column => column.name === "retried_at")) {
           this.#db.exec("ALTER TABLE outbox_items ADD COLUMN retried_at INTEGER NOT NULL DEFAULT 0");
+        }
+        if (!columns.some(column => column.name === "compaction_seen_at")) {
+          this.#db.exec("ALTER TABLE outbox_items ADD COLUMN compaction_seen_at INTEGER NOT NULL DEFAULT 0");
         }
         if (!this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE name='outbox_gateable_sessions'").get()) {
           // An earlier attempt that carried an idle boundary proves its session was gateable.
@@ -1011,11 +1015,11 @@ export class OutboxStore {
     return { target, item: value, credentialGeneration: row.credential_generation, deviceId: row.device_id, idleBoundary: null, observedIdleOnly: false, shell: false,
       ...(extension && { extensionGrant: (JSON.parse(extension.admission) as ExtensionOutboxInput).grant }) };
   }
-  /** When this reply was admitted, or last explicitly retried. */
+  /** When this reply was admitted, last explicitly retried, or last known to wait for a compaction. */
   waitingSince(attempt: Pick<OutboxAttempt, "target" | "item">): number {
-    const row = this.#db.prepare("SELECT retried_at FROM outbox_items WHERE scope=? AND id=?")
-      .get(key(attempt.target), attempt.item.id) as { retried_at: number } | undefined;
-    return row?.retried_at || attempt.item.created_at;
+    const row = this.#db.prepare("SELECT MAX(retried_at,compaction_seen_at) AS since FROM outbox_items WHERE scope=? AND id=?")
+      .get(key(attempt.target), attempt.item.id) as { since: number } | undefined;
+    return row?.since || attempt.item.created_at;
   }
   claim(candidate: OutboxAttempt, boundary: string | null, now?: number, observedIdleOnly = false): (OutboxAttempt & { readonly submitDeadlineAt: number }) | undefined {
     return this.#transaction(() => {
@@ -1116,6 +1120,15 @@ export class OutboxStore {
         const nextAttemptAt = now + COMPACTION_RETRY_DELAY_MS;
         if (nextAttemptAt + SHARED_PROMPT_SUBMIT_TIMEOUT_MS <= retryUntil) {
           this.#write(attempt.target, { ...current, state: "queued", request_id: null, receipt, error_code: receipt.code }, nextAttemptAt, retryUntil);
+          // The compaction holds the whole session queue, so no reply in it goes stale meanwhile.
+          // A later reply gets this only for one window after admission or its last explicit resend, so a stuck
+          // session cannot hold it forever.
+          this.#db.prepare(`UPDATE outbox_items SET compaction_seen_at=? WHERE json_extract(intent_json,'$.state')='queued'
+            AND ((scope=? AND id=?) OR MAX(retried_at,json_extract(intent_json,'$.created_at'))>?)
+            AND scope IN (SELECT scope FROM outbox_targets WHERE json_extract(target,'$.machine')=?
+              AND json_extract(target,'$.sessionId')=? AND json_extract(target,'$.incarnation')=?)`)
+            .run(now, key(attempt.target), current.id, now - COMPACTION_RETRY_WINDOW_MS,
+              attempt.target.machine, attempt.target.sessionId, attempt.target.incarnation);
         } else {
           this.#write(attempt.target, { ...current, state: "refused", receipt, error_code: OUTBOX_COMPACTION_RETRY_EXHAUSTED }, 0, 0);
         }
