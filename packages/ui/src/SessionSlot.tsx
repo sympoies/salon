@@ -5,14 +5,12 @@ import { useTooltip } from "./useTooltip.tsx";
 import { SessionModelBadge } from "./SessionModelBadge.tsx";
 import {
   useCallback,
-  useContext,
   useId,
   useRef,
   useState,
   type Dispatch,
   type DragEvent,
   type ReactNode,
-  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type SetStateAction,
@@ -21,7 +19,6 @@ import type { AccountSummary } from "@agent-console/shared/api";
 import { AgentBadge } from "./AgentBadge.tsx";
 import { providerCommands } from "./providerCommands.ts";
 import { AsyncButton } from "./AsyncButton.tsx";
-import { fetchRepoRemoteUrl } from "./api.ts";
 import {
   isSessionResumeAvailable,
   sessionCopyAction,
@@ -41,18 +38,16 @@ import { PhoneConversationPane } from "./PhoneConversationPane.tsx";
 import type { SessionListDisplay } from "./sessionListDisplay.ts";
 import type { MachineColorMap } from "./machineColors.ts";
 import { RepoBadge } from "./RepoBadge.tsx";
+import { useRepositoryLink } from "./repositoryLink.ts";
 import { DASHBOARD_ATTENTION_REASON } from "./types.ts";
 import { SessionActivityPopover, type SessionOpener } from "./SessionActivityPopover.tsx";
 import { SessionActions, SessionBadges, useUiExtensions, type SessionBadgeNavigation } from "./extensions.tsx";
 import { groupNavigableSessionKeys } from "./sessionNavigator.ts";
 import type { ActivityDeliveryState } from "./activityStream.ts";
-import { isTauri } from "./runtime.ts";
 import {
   shouldTerminalPaneAcceptInteraction,
 } from "./terminalFocus.ts";
 import type { TerminalRenderMode } from "./terminalRenderMode.ts";
-import { openExternalTerminalUrl } from "./terminalLinks.ts";
-import { TransientNoticeContext } from "./transientNotice.ts";
 import type { DashboardSession, Session } from "./types.ts";
 import { useDismissOnOutside } from "./useDismissOnOutside.ts";
 import { useMenuFocus } from "./useMenuFocus.ts";
@@ -70,21 +65,6 @@ import { SessionCopyMenu } from "./SessionCopyMenu.tsx";
 import { ATTACH_LABEL, sessionCardCopyActions, type SessionCardCopyAction } from "./sessionCardCopy.ts";
 import "./sessionCardRows.css";
 
-function preopenBrowserRepoTab(): Window | null {
-  if (typeof window === "undefined" || isTauri()) {
-    return null;
-  }
-  const opened = window.open("about:blank", "_blank");
-  if (opened) {
-    try {
-      opened.opener = null;
-    } catch {
-      /* ignore cross-browser opener assignment failures */
-    }
-  }
-  return opened;
-}
-
 export function RepoBadgeLink({
   label,
   session,
@@ -96,44 +76,13 @@ export function RepoBadgeLink({
   readonly machineColors: MachineColorMap;
   readonly singleLine?: boolean;
 }) {
-  const { show } = useContext(TransientNoticeContext);
+  const repositoryLink = useRepositoryLink(session);
   const openLabel = `Open ${label} repository`;
   const repoTip = useTooltip(session.cwd?.trim() ? openLabel : null);
   if (!session.cwd?.trim()) {
     return <RepoBadge label={label} machine={session.machine} machineColors={machineColors} singleLine={singleLine} />;
   }
 
-  const openRepository = async () => {
-    const preopened = preopenBrowserRepoTab();
-    const url = await fetchRepoRemoteUrl(session.machine, session.cwd);
-    if (!url) {
-      preopened?.close();
-      show({ kind: "repository-unavailable", message: "Repository link unavailable" });
-      return;
-    }
-    if (preopened) {
-      try {
-        preopened.location.replace(url);
-        return;
-      } catch {
-        preopened.close();
-      }
-    }
-    void openExternalTerminalUrl(url);
-  };
-  const open = (event: ReactMouseEvent<HTMLSpanElement>) => {
-    event.preventDefault();
-    event.stopPropagation();
-    void openRepository();
-  };
-  const keyOpen = (event: ReactKeyboardEvent<HTMLSpanElement>) => {
-    if (event.key !== "Enter" && event.key !== " ") {
-      return;
-    }
-    event.preventDefault();
-    event.stopPropagation();
-    void openRepository();
-  };
   return (
     <>
     <span
@@ -142,8 +91,7 @@ export function RepoBadgeLink({
       tabIndex={0}
       {...repoTip.triggerProps}
       aria-label={openLabel}
-      onClick={open}
-      onKeyDown={keyOpen}
+      {...repositoryLink}
     >
       <RepoBadge label={label} machine={session.machine} machineColors={machineColors} singleLine={singleLine} ownTooltip={false} />
     </span>
@@ -703,7 +651,7 @@ export function SessionSlot({
           onMoveHere={onMoveSessionHere && slot ? (key) => onMoveSessionHere(slot, key) : undefined}
           onNewSession={() => onSlotSelect(slotAssignmentIndex, slot, newSessionValue)}
         />
-        {!focused ? <SessionWorkRefs title={s.title} work={s.work} /> : null}
+        {!focused ? <SessionWorkRefs title={s.title} work={s.work} session={s} /> : null}
       </div>
     ) : (
       <details

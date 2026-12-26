@@ -165,7 +165,7 @@ export function MobileSessionList({
                       onNewSession={() => onNewSession(session)} mobile descriptionId={promptPreview ? promptId : undefined}
                     />
                   )}
-                  <SessionWorkRefs title={session.title} work={session.work} />
+                  <SessionWorkRefs title={session.title} work={session.work} session={session} />
                   {isReadOnlySession(session) ? <span className="badge read-only-badge">{READ_ONLY_LABEL}</span> : null}
                 </div>
                 <div className="mobile-session-card-row-two">

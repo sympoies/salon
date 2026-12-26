@@ -1,5 +1,6 @@
 import type { SessionWork, SessionWorkRef } from "@agent-console/shared/lineage";
 import type { ReactNode } from "react";
+import { useRepositoryLink, type RepositorySession } from "./repositoryLink.ts";
 import { openExternalTerminalUrl } from "./terminalLinks.ts";
 
 const SAFE_REPOSITORY_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
@@ -8,12 +9,32 @@ function refKey(ref: SessionWorkRef): string {
   return JSON.stringify([ref.provider, ref.repository, ref.number]);
 }
 
-function isLinkableRef(ref: SessionWorkRef): boolean {
-  return ref.provider === "github" && SAFE_REPOSITORY_RE.test(ref.repository);
+/** A GitLab reference names no host, so it also needs a session directory to look the host up from. */
+function isLinkableRef(ref: SessionWorkRef, session: RepositorySession | undefined): boolean {
+  return SAFE_REPOSITORY_RE.test(ref.repository) &&
+    (ref.provider === "github" || (ref.provider === "gitlab" && Boolean(session?.cwd?.trim())));
 }
 
 function refIssueUrl(ref: SessionWorkRef): string {
   return `https://github.com/${ref.repository}/issues/${ref.number}`;
+}
+
+/**
+ * The issue page under the session's repository URL, or null when that URL is
+ * not this reference's repository. An inherited reference can name another
+ * repository, whose host is unknown.
+ */
+function gitlabIssueUrl(ref: SessionWorkRef, repositoryUrl: string): string | null {
+  const { hostname, origin, pathname } = new URL(repositoryUrl);
+  if (hostname === "github.com" || pathname.toLowerCase() !== `/${ref.repository.toLowerCase()}`) return null;
+  return `${origin}${pathname}/-/issues/${ref.number}`;
+}
+
+function GitLabWorkRef({ target, session, className = "", children }: {
+  readonly target: SessionWorkRef; readonly session: RepositorySession; readonly className?: string; readonly children: ReactNode;
+}) {
+  const link = useRepositoryLink(session, repositoryUrl => gitlabIssueUrl(target, repositoryUrl));
+  return <span className={`gitlab-work-ref ${className}`.trim()} role="link" tabIndex={0} {...link}>{children}</span>;
 }
 
 function escapeRegExp(value: string): string {
@@ -96,10 +117,10 @@ function matchWorkRefsInTitle(title: string | null | undefined, work: SessionWor
  * is linkable so the caller keeps the plain label. A link click opens the
  * issue and never reaches the title's menu handler.
  */
-export function workRefTitleNodes(title: string | null | undefined, work: SessionWork | null | undefined): ReactNode {
+export function workRefTitleNodes(title: string | null | undefined, work: SessionWork | null | undefined, session?: RepositorySession): ReactNode {
   if (!title || !work) return null;
   const linkable = matchWorkRefsInTitle(title, work).matches
-    .filter(match => isLinkableRef(match.ref))
+    .filter(match => isLinkableRef(match.ref, session))
     .sort((left, right) => left.start - right.start);
   if (linkable.length === 0) return null;
   const nodes: ReactNode[] = [];
@@ -107,18 +128,24 @@ export function workRefTitleNodes(title: string | null | undefined, work: Sessio
   for (const match of linkable) {
     if (match.start < cursor) continue; // an emitted match already covers this text
     if (match.start > cursor) nodes.push(title.slice(cursor, match.start));
+    cursor = match.end;
+    if (session && match.ref.provider === "gitlab") {
+      nodes.push(<GitLabWorkRef key={match.start} target={match.ref} session={session}>{title.slice(match.start, match.end)}</GitLabWorkRef>);
+      continue;
+    }
     const url = refIssueUrl(match.ref);
     nodes.push(<a key={match.start} href={url} target="_blank" rel="noopener noreferrer"
       onClick={event => { event.preventDefault(); event.stopPropagation(); void openExternalTerminalUrl(url); }}>
       {title.slice(match.start, match.end)}
     </a>);
-    cursor = match.end;
   }
   if (cursor < title.length) nodes.push(title.slice(cursor));
   return <>{nodes}</>;
 }
 
-export function SessionWorkRefs({ title, work }: { readonly title?: string | null; readonly work?: SessionWork | null }) {
+export function SessionWorkRefs({ title, work, session }: {
+  readonly title?: string | null; readonly work?: SessionWork | null; readonly session?: RepositorySession;
+}) {
   if (!work) return null;
   const { linkedKeys } = matchWorkRefsInTitle(title, work);
   const program = work.program && !linkedKeys.has(refKey(work.program)) ? [work.program] : [];
@@ -129,10 +156,12 @@ export function SessionWorkRefs({ title, work }: { readonly title?: string | nul
   return <span className="session-work-refs" onClick={event => event.stopPropagation()}>
     {refs.map((ref, index) => {
       const label = `${ref.repository.split("/").at(-1)}#${ref.number}`;
+      if (!isLinkableRef(ref, session)) return <span key={index} className="control-reference">{label}</span>;
+      if (session && ref.provider === "gitlab") {
+        return <GitLabWorkRef key={index} className="control-reference" target={ref} session={session}>{label}</GitLabWorkRef>;
+      }
       const url = refIssueUrl(ref);
-      return isLinkableRef(ref)
-        ? <a key={index} className="control-reference" href={url} target="_blank" rel="noopener noreferrer" onClick={event => { event.preventDefault(); void openExternalTerminalUrl(url); }}>{label}</a>
-        : <span key={index} className="control-reference">{label}</span>;
+      return <a key={index} className="control-reference" href={url} target="_blank" rel="noopener noreferrer" onClick={event => { event.preventDefault(); void openExternalTerminalUrl(url); }}>{label}</a>;
     })}
     {remaining ? <span>+{remaining}</span> : null}
   </span>;

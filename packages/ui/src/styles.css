@@ -4146,7 +4146,8 @@ textarea {
   white-space: nowrap;
 }
 /* A work reference carried by the title links to its issue like the card chips do. */
-.slot-title-label a, .mobile-session-card-title a { color: var(--accent); }
+.slot-title-label a, .mobile-session-card-title a, .gitlab-work-ref { color: var(--accent); }
+.gitlab-work-ref { cursor: pointer; text-decoration: underline; }
 .slot-title-text,
 .slot-menu-main {
   min-width: 0;

@@ -133,7 +133,7 @@ export function SessionTitleMenu({ session, options, machineColors, accounts, ac
     <span className="slot-title-text">
       {/* A work reference carried by the title links to its issue; the
           plain label stays the fallback when nothing is linkable. */}
-      <span className={mobile ? "mobile-session-card-title" : "slot-title-label"}>{workRefTitleNodes(session.title, session.work) ?? sessionLabel(session)}</span>
+      <span className={mobile ? "mobile-session-card-title" : "slot-title-label"}>{workRefTitleNodes(session.title, session.work, session) ?? sessionLabel(session)}</span>
       {session.unowned && <span className="unowned-badge">Unowned</span>}
       {savedDraftLabel ? <Tooltipped as="span" className="saved-draft-marker" tooltip={savedDraftLabel}>{savedDraftLabel}</Tooltipped> : null}
     </span>
