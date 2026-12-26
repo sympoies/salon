@@ -8,6 +8,13 @@ Changes in each Salon core SDK release, newest first.
 
 ## Unreleased
 
+- History messages keep `audio` descriptors, and the edge serves the files from
+  `GET /api/history/sessions/:machine/:id/audio/:audio` (issues #1178 and #1345). Audio on a user
+  message is open to anyone who can read the history. Audio on an assistant message is only for root
+  and the session's owner. `./conversation-audio` is a new export of the shared package. The daemon
+  must support audio, and the UI has no player yet. See
+  [conversation audio](../packages/edge/README.md#conversation-audio).
+- Refused history image reads now send `cache-control: private, no-store`, as successful ones do.
 - `checkSessionAccount` now covers every account a session starts on (issue #1339).
   `SessionAccountRequest.account` is `string | null`, and `null` means the machine's default
   account. An extension that implements the hook must handle `null`. An implementation typed

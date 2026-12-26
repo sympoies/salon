@@ -10,6 +10,7 @@ import { acceptsAgentArgs } from "./agentArgs.ts";
 import { accountConflict, accountRefusal, projectAccount, refusedAccount, refusedStoredAccount, translateAccount } from "./createAccount.ts";
 import { sanitizeAttachmentName } from "@agent-console/shared/conversation-images";
 import { normalizeSavedDraft } from "@agent-console/shared";
+import { forwardHistoryAudio, historyNotFound, setHistoryAudioHeaders } from "./historyAudio.ts";
 import { forwardHistoryImage } from "./historyImages.ts";
 import {isPromptRequestId,isPromptIncarnation,type PromptRequestBinding} from "@agent-console/shared/prompt-receipt";
 import {forwardPromptReceipt} from "./promptReceipts.ts";
@@ -1246,6 +1247,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
 
     // Everything below /api requires auth.
     if (path.startsWith("/api/")) {
+      if (matchApiRoute(path, method)?.id === "history-audio") setHistoryAudioHeaders(res);
       const principal = principalForRequest(req);
       if (!principal) {
         sendJson(res, 401, { ok: false, error: { message: "unauthorized" } });
@@ -1469,9 +1471,11 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     // Managed testers and senders have no ordinary-principal base powers. These
     // allowlists fail closed for new routes, including GET endpoints for shells/settings.
     if (isSendOnlyPrincipal(_principal) ? !SEND_ONLY_ROUTES.has(`${method} ${route.id}`) : _principal.managedCredential && (method !== "GET" || ![
-      "machines", "sessions", "board", "history-sessions", "history-messages", "history-image", "remote-image",
+      "machines", "sessions", "board", "history-sessions", "history-messages", "history-image", "history-audio", "remote-image",
       "resource-events", "activity-events", "glance", "buffer", "saved-drafts", "saved-draft",
     ].includes(route.id))) {
+      // Only a sender can be here with an audio read: it learns no more than any other excluded caller.
+      if (route.id === "history-audio") return historyNotFound(res);
       sendJson(res, 403, { ok: false, error: { message: "forbidden" } });
       return;
     }
@@ -1489,7 +1493,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     }
 
     let rootSessionIncarnation: string | undefined;
-    const isHistoryItem = ["history-messages", "history-star", "history-resume", "history-image", "remote-image"].includes(route.id);
+    const isHistoryItem = ["history-messages", "history-star", "history-resume", "history-image", "history-audio", "remote-image"].includes(route.id);
     if (config.multiUser && route.params.machine && route.params.id && !isHistoryItem) {
       const machine = routeParam(route, "machine");
       const sessionId = routeParam(route, "id");
@@ -1519,11 +1523,10 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     if (config.multiUser && isHistoryItem) {
       const machine = routeParam(route, "machine");
       const historyId = routeParam(route, "id");
-      if (["history-messages", "history-image", "remote-image"].includes(route.id)
+      if (["history-messages", "history-image", "history-audio", "remote-image"].includes(route.id)
         ? !canReadHistory(_principal, machine, historyId) && !(route.id === "history-messages" && canReadHistoryText(_principal, machine, historyId))
         : historyActor(_principal, machine, historyId) === undefined) {
-        sendJson(res, 404, { ok: false, error: { message: "history session not found" } });
-        return;
+        return historyNotFound(res);
       }
     }
     const permissionByRoute: Readonly<Record<string, PrincipalPermission | undefined>> = {
@@ -2210,6 +2213,13 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       case "history-image": {
         await withReadMachine(res, routeParam(route, "machine"), (machine) =>
           forwardHistoryImage(res, machine, routeParam(route, "id"), routeParam(route, "image")));
+        return;
+      }
+
+      case "history-audio": {
+        await withReadMachine(res, routeParam(route, "machine"), (machine) =>
+          forwardHistoryAudio(res, machine, routeParam(route, "id"), routeParam(route, "audio"),
+            () => canReadOwnerHistory(_principal, machine.name, routeParam(route, "id"))));
         return;
       }
 

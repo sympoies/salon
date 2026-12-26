@@ -644,7 +644,7 @@
     },
     "packages/shared/package.json": {
       "upstreamSha256": "cc30b019d2887dddab4ada98dda0ac791444f55f81fb7dde56d469d897191b61",
-      "importedSha256": "727c8dabcf4f25cac604686c3dd4c6f113fb0c6f561e3eefecb71217c229ae14"
+      "importedSha256": "7e8c006b1b9bb85e8bfa5447209df63699ca76bf7b4bf98ec72b898f42267774"
     },
     "packages/shared/src/sse.ts": {
       "upstreamSha256": "f9076276454f584749e895df9049cd1d24e181bec46c9bda2a2b4d851f9752ac",
