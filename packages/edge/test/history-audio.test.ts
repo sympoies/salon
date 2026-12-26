@@ -1,8 +1,9 @@
 import { strict as assert } from "node:assert";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { AccessStore } from "../src/accessStore.ts";
 import type { PrincipalConfig } from "../src/config.ts";
@@ -14,6 +15,7 @@ const MAX_BYTES = 16 * 1024 * 1024;
 const NOT_FOUND = { ok: false, error: { message: "history session not found" } };
 const PRIVATE = "/private/voices/note.ogg";
 const ogg = Buffer.from("OggS synthetic audio");
+const rows = JSON.parse(readFileSync(new URL("../../shared/test/fixtures/history-audio-v1.json", import.meta.url), "utf8")).messages;
 const managed = ["tester-owner", "tester-observer", "tester-plain", "sender-fixture"];
 
 /** `owner` owns the history `voices`. `viewer` reads it through a cross-owner rule and `observer` through the global view. */
@@ -36,7 +38,16 @@ async function fixture(t: TestContext) {
 
   const answers = new Map<string, (res: ServerResponse) => void>();
   const seen: string[] = [];
+  /** The daemon's answer to one read of the history rows. */
+  const history = { page: (_url: URL): object => ({ messages: rows }) };
   const daemon = createServer((req, res) => {
+    const url = new URL(req.url!, "http://fixture");
+    // The fixture daemon has no history change stream, so the edge polls.
+    if (url.pathname.endsWith("/events/v1")) { res.writeHead(422).end(); return; }
+    if (url.pathname.endsWith("/messages")) {
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ ok: true, data: history.page(url) }));
+      return;
+    }
     seen.push(`${req.method} ${req.url} ${req.headers.authorization}`);
     answers.get(req.url!.split("/").at(-1)!)!(res);
   });
@@ -51,8 +62,9 @@ async function fixture(t: TestContext) {
   ];
   const edge = createEdgeServer(makeEdgeConfig({ openAccess: false, multiUser: true, accessDbPath, principals,
     machines: [{ name: "fixture", url, token: "daemon-secret" }],
-    crossOwnerSessionAccess: [{ owner: "owner", viewer: "viewer",
-      services: [{ relay_machine: "fixture", service_id: "resident-service", machine: "fixture" }] }] }));
+    // Both ways, so that `owner` can still read after its session moves to `viewer`.
+    crossOwnerSessionAccess: [["owner", "viewer"], ["viewer", "owner"]].map(([owner, viewer]) => ({ owner: owner!, viewer: viewer!,
+      services: [{ relay_machine: "fixture", service_id: "resident-service", machine: "fixture" }] })) }));
   const { base } = await listenOnLoopback(edge);
   t.after(async () => {
     for (const server of [edge, daemon]) {
@@ -62,7 +74,37 @@ async function fixture(t: TestContext) {
     rmSync(dir, { recursive: true, force: true });
   });
   let nextId = 0;
-  return { base, seen,
+  const call = (principal: string, path: string) =>
+    fetch(`${base}${path}`, { headers: { authorization: `Bearer ${tokens[principal] ?? `${principal}-token`}` } });
+  return { base, seen, history,
+    moveToViewer() {
+      const db = new DatabaseSync(accessDbPath);
+      for (const table of ["session_ownership", "history_ownership", "provider_ownership", "service_start_confirmation"]) {
+        db.prepare(`UPDATE ${table} SET principal_id = 'viewer' WHERE principal_id = 'owner'`).run();
+      }
+      db.close();
+    },
+    async messages(principal: string, query: string) {
+      const response = await call(principal, `/api/history/sessions/fixture/voices/messages${query}`);
+      assert.equal(response.status, 200, `${principal} ${query}`);
+      return (await response.json() as { data: { messages: object[] } }).data.messages;
+    },
+    /** The first conversation snapshot of the resource event stream. */
+    async snapshot(principal: string) {
+      const query = new URLSearchParams({ conversations: JSON.stringify([{ machine: "fixture", id: "voices" }]), conversation_snapshots: "1" });
+      const response = await call(principal, `/api/resources/events?${query}`);
+      assert.equal(response.status, 200, principal);
+      const reader = response.body!.getReader();
+      const decoder = new TextDecoder();
+      let text = "";
+      for (;;) {
+        const line = text.split("\n").slice(0, -1).find(entry => entry.startsWith("data:") && entry.includes('"conversation":'));
+        if (line) { await reader.cancel(); return JSON.parse(line.slice(5)).conversation.messages as object[]; }
+        const chunk = await reader.read();
+        assert.equal(chunk.done, false, principal);
+        text += decoder.decode(chunk.value, { stream: true });
+      }
+    },
     /** Registers one daemon answer and returns its audio id. */
     answer(send: (res: ServerResponse) => void): string {
       const id = `${"a".repeat(16)}.${nextId++}.0.${"b".repeat(32)}`;
@@ -167,6 +209,36 @@ test("only root and the exact owner may fetch audio unless the daemon says the r
     }
   }
 });
+
+const { audio: _hidden, ...assistantRow } = rows[1];
+const reads = ["", "?direction=latest", "?direction=older&cursor=before"];
+
+test("only root and the exact owner see the audio of an assistant row, on every path that delivers messages", { timeout: 15_000 }, async t => {
+  const f = await fixture(t);
+  for (const principal of ["root", "owner", "viewer", "observer", "tester-observer"]) {
+    const expected = principal === "root" || principal === "owner" ? rows : [rows[0], assistantRow];
+    for (const query of reads) assert.deepEqual(await f.messages(principal, query), expected, `${principal} ${query}`);
+    assert.deepEqual(await f.snapshot(principal), expected, `${principal} events`);
+  }
+});
+
+for (const [path, read] of [
+  ["a message window", (f: Awaited<ReturnType<typeof fixture>>) => f.messages("owner", "?direction=latest")],
+  ["the event stream", (f: Awaited<ReturnType<typeof fixture>>) => f.snapshot("owner")],
+] as const) {
+  test(`assistant audio is dropped from ${path} when ownership ends during the read`, { timeout: 15_000 }, async t => {
+    const f = await fixture(t);
+    let pages = 0;
+    f.history.page = () => {
+      pages += 1;
+      if (pages === 1) return { messages: rows, older_cursor: "older" };
+      f.moveToViewer();
+      return { messages: [] };
+    };
+    assert.deepEqual(await read(f), [rows[0], assistantRow]);
+    assert.ok(pages >= 2, "ownership ended after the first page was projected");
+  });
+}
 
 test("an invalid audio id never reaches the daemon", async t => {
   const f = await fixture(t);

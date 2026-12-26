@@ -128,7 +128,8 @@ Audio descriptors:
   validator and the normalizer.
 - User and assistant messages can carry `audio`, with at most 16 entries of `id`, `original_name`,
   and optional `bytes` and `mime`. An entry without `bytes` and `mime` did not pass the daemon's checks.
-- Entries on assistant messages also have `ref`, the exact reference in the message text.
+- Entries on assistant messages also have `ref`, the exact reference in the message text. Only root
+  and the session's owner receive these entries. Other readers see the reference as plain text.
 - Descriptors contain no paths or bytes. Fetch the file by `id` through the
   [audio route](../packages/edge/README.md#conversation-audio).
 - The UI package does not play audio yet.

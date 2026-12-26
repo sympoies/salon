@@ -744,7 +744,7 @@ The flag widens reads only. These read the same way they do for root:
 - the activity and resource event streams
 - history lists
 - history messages and images
-- audio on user messages. Audio on an assistant message is only for root and the session's owner.
+- audio on user messages. Only root and the session's owner see and fetch audio on assistant messages.
 - usage scope
 - the board
 

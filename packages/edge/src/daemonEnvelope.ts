@@ -165,7 +165,8 @@ function projectHistoryMessage(value: unknown, resolveIntent?: (binding: PromptR
       ? projectHistoryToolParts(raw.parts, includeOwner).filter(part => part.kind === "tool_result") : [];
   if (role === "user" && toolParts.length) role = "assistant";
   const textParts = role === "assistant" ? projectHistoryTextParts(raw.parts) : [];
-  const audio = normalizeConversationAudio(raw.audio, role);
+  // Only root and the exact owner may fetch audio on an assistant row, so no other reader sees its entry.
+  const audio = role === "assistant" && !includeOwner ? [] : normalizeConversationAudio(raw.audio, role);
   const compaction = normalizeHistoryCompaction(raw.compaction, rowClass);
   // A shell-escape row carries its command or output in the closed object only.
   const shellCommand = normalizeHistoryShellCommand(raw);
@@ -337,7 +338,8 @@ export function projectHistorySessionsDaemonData(
 export function stripOwnerHistoryFields(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(stripOwnerHistoryFields);
   if (!value || typeof value !== "object") return value;
-  return Object.fromEntries(Object.entries(value).filter(([key]) => !key.startsWith("owner_"))
+  const assistantRow = (value as { role?: unknown }).role === "assistant";
+  return Object.fromEntries(Object.entries(value).filter(([key]) => !key.startsWith("owner_") && !(assistantRow && key === "audio"))
     .map(([key, child]) => [key, stripOwnerHistoryFields(child)]));
 }
 
