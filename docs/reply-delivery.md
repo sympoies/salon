@@ -181,6 +181,7 @@ While Claude compacts:
   explicit resend.
 - The host can hold one attempt for about a minute. After 1 second the edge goes on to other sessions, so
   only the compacting session waits.
+- At most 8 attempts are open at once. A reply for a further session goes out when one ends.
 - If the host stops answering, the 5-minute deadline applies again.
 
 ## Check and resend

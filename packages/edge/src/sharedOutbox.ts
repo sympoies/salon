@@ -57,6 +57,8 @@ const PROMPT_MAX_WAIT_MS = 15 * 60_000;
 
 /** How long a round waits for one send before it goes on to other sessions. */
 const SEND_SHARED_WAIT_MS = 1_000;
+/** Attempts that may be open at once, each in its own session. A further session waits for a later round. */
+const MAX_OPEN_SENDS = 8;
 
 // Cleanup of old rows is spread over rounds so it can never occupy the event loop.
 const SWEEP_EVERY_ROUNDS = 15;
@@ -258,6 +260,7 @@ export class SharedOutboxDispatcher {
             store.refuse(candidate, "outbox-authorization-changed"); continue;
           }
         }
+        if (this.#active.size >= MAX_OPEN_SENDS) continue;
         const attempt = store.claim(candidate, null, undefined, !requireIdle);
         if (!attempt) continue;
         // Nothing awaits a held attempt until the round ends, so a store error must not become an unhandled rejection.
