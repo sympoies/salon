@@ -317,8 +317,8 @@ test("history projection retains frozen file descriptors without extra producer 
 test("history projection passes the frozen audio descriptors through without paths or unknown fields", () => {
   const audio = JSON.parse(readFileSync(new URL("../../shared/test/fixtures/history-audio-v1.json", import.meta.url), "utf8"));
   const withPrivateFields = audio.messages.map((row: { audio: object[] }) => ({ ...row, audio: row.audio.map(entry => ({ ...entry, path: "/private/voice.ogg" })) }));
-  assert.deepEqual(projectHistoryMessagesDaemonData({ messages: withPrivateFields }), audio);
-  assert.deepEqual(projectHistoryMessagesDaemonData({ messages: [{ ...audio.messages[1], role: "goal" }] }),
+  assert.deepEqual(projectHistoryMessagesDaemonData({ messages: withPrivateFields }, undefined, true), audio);
+  assert.deepEqual(projectHistoryMessagesDaemonData({ messages: [{ ...audio.messages[1], role: "goal" }] }, undefined, true),
     { messages: [{ id: "assistant-row", role: "goal", text: audio.messages[1].text }] });
 });
 

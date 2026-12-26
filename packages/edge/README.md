@@ -13,9 +13,9 @@ server-version response.
 `GET /api/history/sessions/:machine/:id/audio/:audio` serves one audio file from a history row.
 `:audio` is the opaque `id` of an `audio` descriptor, never a path.
 
-Who can fetch depends on the row:
+Access depends on the row:
 
-| Row | Who can fetch |
+| Row | Who sees the descriptor and can fetch |
 | --- | --- |
 | User row | Anyone who can read the history |
 | Assistant row | Root, or the exact owner of the session |
@@ -23,6 +23,7 @@ Who can fetch depends on the row:
 - The daemon names the row in its `x-history-audio-role` response header. Any value other than
   `user`, or no header, applies the assistant rule.
 - An excluded caller gets the same 404 as for a session it cannot read.
+- An excluded reader gets the assistant message without its `audio`. The reference in the text stays.
 - The route returns the whole file, up to 16 MiB, and ignores `Range`.
 - The type is `audio/ogg`, `audio/mpeg`, `audio/mp4` or `audio/wav`.
 - Every response, refusals included, sends `cache-control: private, no-store` and
