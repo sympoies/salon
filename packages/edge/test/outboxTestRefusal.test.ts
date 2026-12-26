@@ -9,15 +9,18 @@ import { createEdgeServer } from "../src/server.ts";
 import { listenOnLoopback, makeEdgeConfig } from "./support.ts";
 
 const CODE = "test-refused-after-delivery";
+const FIRED = '{"code":"test-refused-after-delivery","count":1}';
 const principalId = "open-access", incarnation = "inc-a";
 
-interface Daemon { posts: { request_id: string; text: string }[]; lookups: number; failNext: string | null }
+interface Daemon { posts: { request_id: string; text: string }[]; lookups: number; failNext: string | null; unknownNext: boolean }
 
 /** An edge in front of a loopback daemon that counts submits and receipt lookups and serves History. */
 async function fixture(t: TestContext, selector: { machine: string; session_id: string } | null, sessions = ["session-a"]) {
+  const logged: unknown[][] = [];
+  for (const method of ["debug", "error", "info", "log", "warn"] as const) t.mock.method(console, method, (...args: unknown[]) => { logged.push(args); });
   const directory = mkdtempSync(join(tmpdir(), "outbox-test-refusal-"));
   const path = join(directory, "state.sqlite");
-  const daemon: Daemon = { posts: [], lookups: 0, failNext: null };
+  const daemon: Daemon = { posts: [], lookups: 0, failNext: null, unknownNext: false };
   const upstream = createServer(async (req, res) => {
     res.setHeader("content-type", "application/json");
     const url = req.url ?? "";
@@ -34,6 +37,10 @@ async function fixture(t: TestContext, selector: { machine: string; session_id: 
     if (daemon.failNext) {
       const code = daemon.failNext; daemon.failNext = null;
       res.writeHead(409); return void res.end(JSON.stringify({ ok: false, error: { code, details: { receipt: receipt("refused", code) } } }));
+    }
+    if (daemon.unknownNext) {
+      daemon.unknownNext = false;
+      res.writeHead(503); return void res.end(JSON.stringify({ ok: false, error: { code: "prompt-unknown", details: { receipt: receipt("unknown", "prompt-unknown") } } }));
     }
     daemon.posts.push({ request_id: body.request_id, text: body.text });
     res.end(JSON.stringify({ ok: true, data: { receipt: receipt("submitted", null), submitted: true, session_incarnation: incarnation } }));
@@ -59,7 +66,7 @@ async function fixture(t: TestContext, selector: { machine: string; session_id: 
   const settled = async (sessionId: string, id: string) => {
     for (let i = 0; i < 200; i++) {
       const state = item(sessionId, id)?.state;
-      if (state === "refused" || state === "submitted") return state;
+      if (state === "refused" || state === "submitted" || state === "unknown") return state;
       await new Promise(r => setTimeout(r, 20));
     }
     throw new Error("item did not settle");
@@ -68,7 +75,7 @@ async function fixture(t: TestContext, selector: { machine: string; session_id: 
     const response = await fetch(`${base}/api/history/sessions/fixture/${sessionId}/messages`);
     return (await response.json() as { data: { messages: { prompt_request?: { request_id: string; outbox_intent_id?: string } }[] } }).data.messages;
   };
-  return { daemon, put, item, settled, history, quiet: () => new Promise(r => setTimeout(r, 300)) };
+  return { daemon, logged, put, item, settled, history, quiet: () => new Promise(r => setTimeout(r, 300)) };
 }
 
 const selector = { machine: "fixture", session_id: "session-a" };
@@ -85,6 +92,7 @@ test("a refused-after-delivery send is submitted once, stays refused, and Histor
   assert.equal(f.daemon.lookups, 0, "a definite refusal never triggers a receipt lookup");
   const rows = await f.history();
   assert.equal(rows[0]?.prompt_request?.outbox_intent_id, "intent-a", "History binds the refused item through the existing projection");
+  assert.deepEqual(f.logged, [[FIRED]], "one fixed line, with no ids, names or message text");
 });
 
 test("without the switch the same send is submitted", async t => {
@@ -92,6 +100,7 @@ test("without the switch the same send is submitted", async t => {
   await f.put("session-a", "intent-a", "Synthetic reply");
   assert.equal(await f.settled("session-a", "intent-a"), "submitted");
   assert.equal(f.daemon.posts.length, 1);
+  assert.deepEqual(f.logged, []);
 });
 
 test("the switch is spent after one conversion", async t => {
@@ -101,6 +110,7 @@ test("the switch is spent after one conversion", async t => {
   await f.put("session-a", "second", "Second");
   assert.equal(await f.settled("session-a", "second"), "submitted");
   assert.equal(f.daemon.posts.length, 2);
+  assert.deepEqual(f.logged, [[FIRED]], "the later send writes no second line");
 });
 
 test("a real refusal passes through and does not spend the switch", async t => {
@@ -109,15 +119,27 @@ test("a real refusal passes through and does not spend the switch", async t => {
   await f.put("session-a", "real", "Real");
   assert.equal(await f.settled("session-a", "real"), "refused");
   assert.equal(f.item("session-a", "real")!.error_code, "structured-prompt-unsupported");
+  assert.deepEqual(f.logged, []);
   await f.put("session-a", "later", "Later");
   assert.equal(await f.settled("session-a", "later"), "refused");
   assert.equal(f.item("session-a", "later")!.error_code, CODE);
+});
+
+test("an unknown result passes through and writes nothing", async t => {
+  const f = await fixture(t, selector);
+  f.daemon.unknownNext = true;
+  await f.put("session-a", "unclear", "Unclear");
+  assert.equal(await f.settled("session-a", "unclear"), "unknown");
+  await f.quiet();
+  assert.notEqual(f.item("session-a", "unclear")!.error_code, CODE);
+  assert.deepEqual(f.logged, []);
 });
 
 test("a send to another session is not converted", async t => {
   const f = await fixture(t, selector, ["session-a", "session-b"]);
   await f.put("session-b", "other", "Other");
   assert.equal(await f.settled("session-b", "other"), "submitted");
+  assert.deepEqual(f.logged, []);
 });
 
 import { loadConfig } from "../src/config.ts";

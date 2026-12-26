@@ -21,6 +21,8 @@ export class DeliveredSendRefusal {
     if (this.#spent || attempt.target.machine !== this.#selector.machine || attempt.target.sessionId !== this.#selector.session_id
       || outboxReceipt(result, attempt, false)?.outcome !== "submitted") return result;
     this.#spent = true;
+    // Lets a tester tell a fired switch from one that never matched. Fixed text only: no names, ids or message text.
+    console.warn(JSON.stringify({ code: TEST_REFUSED_AFTER_DELIVERY, count: 1 }));
     const receipt = { request_id: attempt.item.request_id, session_id: attempt.target.sessionId,
       session_incarnation: attempt.target.incarnation, outcome: "refused", code: TEST_REFUSED_AFTER_DELIVERY };
     // 422 has no special handling in the dispatcher, so the refusal reaches `settle` unchanged.
