@@ -1260,8 +1260,10 @@ export class OutboxStore {
   /** Uncertain unguarded deletion cannot be retired by an incarnation change. */
   beginLifecycle(machine: string, sessionId: string, incarnation: string | null, operation: Exclude<OutboxLifecycle["operation"], null | "stop">): OutboxLifecycle {
     return this.#transaction(() => {
-      for (const target of this.targets().filter(target => target.machine === machine && target.sessionId === sessionId
-        && (incarnation === null || target.incarnation === incarnation))) {
+      // The fence is stored as SQLite text, so compare targets in that form.
+      for (const target of this.targets().filter(target => sqliteText(target.machine) === sqliteText(machine)
+        && sqliteText(target.sessionId) === sqliteText(sessionId)
+        && (incarnation === null || sqliteText(target.incarnation) === sqliteText(incarnation)))) {
         if (this.#rows(target).some(row => this.#mayReachProvider(row))) throw new OutboxError("outbox-pending-replies", 409);
       }
       // Only the operation that acquires this fence may reach upstream and
