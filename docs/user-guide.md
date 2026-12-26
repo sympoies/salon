@@ -25,6 +25,18 @@ See the [device sign-in guide](device-sign-in-guide.md) for the full flow.
 - If the default is not available on the chosen machine, the first listed agent is preselected.
 - The choice is saved on this device.
 
+### Choose how the session runs
+
+- When the machine offers a choice for the agent, the dialog shows **Runs as**: **Terminal** or
+  **Structured**.
+- In a structured session you talk to the agent in the message box, and it has no terminal.
+- The machine's default is preselected. If it has no usable default, pick a mode before you create
+  the session.
+- A mode that is not available is disabled, with the reason below it.
+- A launch profile has its own modes. They can differ from the agent's modes.
+- **Resume by ID** offers no choice.
+- If the machine refuses the mode, the dialog shows the reason. Salon does not try the other mode.
+
 ## Customize the Settings display
 
 Settings opens on **Display** the first time.

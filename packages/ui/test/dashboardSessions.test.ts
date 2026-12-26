@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   applySessionListResult,
   reconcileAgentProfilesByMachine,
+  reconcileSessionModesByMachine,
   dashboardActivityObservation,
   unavailableSessionList,
   withDashboardActivityObservation,
@@ -35,6 +36,19 @@ function setValues<T>() {
     setter: (value: T) => values.push(value),
   };
 }
+
+test("session modes follow the newest successful poll and survive a failed one", () => {
+  const modes = (preset: "terminal" | "structured") => ({ claude: { default: preset, modes: [{ id: "terminal", supported: true }, { id: "structured", supported: true }] } }) as const;
+  const poll = (observed_at: string, session_modes?: ReturnType<typeof modes>) => [{ name: "summit", ok: true, observed_at, capabilities: { ...(session_modes ? { session_modes } : {}) } }];
+  const first = reconcileSessionModesByMachine({}, new Map(), poll("2026-07-17T15:00:20Z", modes("structured")));
+  const next = (machines: Parameters<typeof reconcileSessionModesByMachine>[2]) => reconcileSessionModesByMachine(first.modes, first.observations, machines).modes.summit;
+  assert.deepEqual(first.modes.summit, modes("structured"));
+  assert.deepEqual(next(poll("2026-07-17T15:00:19Z", modes("terminal"))), modes("structured"), "an older poll");
+  assert.deepEqual(next(poll("2026-07-17T15:00:21Z", modes("terminal"))), modes("terminal"), "a changed default");
+  assert.deepEqual(next([{ name: "summit", ok: false, error: "offline" }]), modes("structured"), "a failed poll");
+  assert.equal(next(poll("2026-07-17T15:00:21Z")), undefined, "a host that stopped reporting modes");
+  assert.equal(next([{ name: "summit", ok: false, active: false }]), undefined, "an inactive machine");
+});
 
 test("applySessionListResult updates session refs, reachability, known machines, and error state", () => {
   const alpha = makeSession({ machine: "alpha", id: "a" });

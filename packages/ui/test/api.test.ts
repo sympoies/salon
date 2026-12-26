@@ -3715,6 +3715,25 @@ test("createSession exposes a typed startup refusal as a definite failure", asyn
   assert.equal(result.runtimeRefusal, result.error);
 });
 
+test("createSession explains a refused session mode by its reason and never repeats the request", async () => {
+  for (const [details, expected] of [
+    [{ reason_code: "provider-cli-missing" }, "The agent's command-line tool was not found on this machine."],
+    [{ reason_code: "future-reason" }, "This mode is not available on this machine."],
+    [undefined, "This mode is not available on this machine."],
+  ] as const) {
+    const bodies: unknown[] = [];
+    setFetchMock(async (_input, init) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return jsonResponse({ ok: false, error: { code: "session-mode-unsupported", message: "this machine cannot run the session in that mode", details } }, { status: 422 });
+    });
+    const result = await createSession("fixture", { agent: "claude", session_mode: "structured" });
+    assert.equal(result.ok, false);
+    assert.equal(result.error, expected);
+    assert.equal(result.outcomeUnknown, undefined);
+    assert.deepEqual(bodies, [{ agent: "claude", session_mode: "structured" }]);
+  }
+});
+
 test("createSession explains a host session limit as a definite, retryable refusal", async () => {
   const proof = { max_active_sessions: 2, active_sessions: 2, retryable: true, recovery: { safe_to_retry: true } };
   setFetchMock(async () => jsonResponse({ ok: false, error: {

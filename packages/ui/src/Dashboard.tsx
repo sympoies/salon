@@ -51,6 +51,7 @@ import {
 import {
   applySessionListResult,
   reconcileAgentProfilesByMachine,
+  reconcileSessionModesByMachine,
   unavailableSessionList,
   retainKnownInactiveMachines,
 } from "./dashboardSessions.ts";
@@ -184,6 +185,7 @@ import { useSlotDrag } from "./useSlotDrag.ts";
 import { CloseIcon, PlusIcon, StarIcon, TrashIcon } from "./icons.tsx";
 import { MachineFilter } from "./MachineFilter.tsx";
 import { isReadOnlySession, READ_ONLY_HINT } from "./readOnlySession.ts";
+import type { SessionModesByAgent } from "./sessionModes.ts";
 import { hasTerminalView } from "./sessionTerminalView.ts";
 import { HeaderMenu } from "./HeaderMenu.tsx";
 import { HistoryPanel } from "./HistoryPanel.tsx";
@@ -753,6 +755,7 @@ export function Dashboard({
   const [agentProfilesByMachine, setAgentProfilesByMachine] = useState<
     Readonly<Record<string, readonly AgentLaunchProfileSummary[]>>
   >({});
+  const [sessionModesByMachine, setSessionModesByMachine] = useState<Readonly<Record<string, SessionModesByAgent>>>({});
   const { value: copiedCommandKey, show: showCopiedCommandKey, clear: clearCopiedCommandKey } = useExpiringValue<string>(1600);
   const {
     value: copiedStartupDiagnosticsKey,
@@ -864,6 +867,7 @@ export function Dashboard({
   const knownMachineNamesRef = useRef<ReadonlySet<string>>(new Set(machines));
   const activityStreamCursorsRef = useRef(createActivityStreamCursorState());
   const agentProfileObservationsRef = useRef<ReadonlyMap<string, string>>(new Map());
+  const sessionModeObservationsRef = useRef<ReadonlyMap<string, string>>(new Map());
   // A reply in flight keeps its mounted surface: the phone tier only changes
   // once it is accepted.
   const [conversationBusy, setConversationBusy] = useState(false);
@@ -967,6 +971,11 @@ export function Dashboard({
         );
         agentProfileObservationsRef.current = reconciled.observations;
         return reconciled.profiles;
+      });
+      setSessionModesByMachine((current) => {
+        const reconciled = reconcileSessionModesByMachine(current, sessionModeObservationsRef.current, machines);
+        sessionModeObservationsRef.current = reconciled.observations;
+        return reconciled.modes;
       });
       return applySessionListResult(res, {
         sessionsRef,
@@ -1562,6 +1571,11 @@ export function Dashboard({
   useEffect(() => {
     refreshRef.current = refresh;
   }, [refresh]);
+
+  // A host can change its default mode without a release, so read it each time the form opens.
+  useEffect(() => {
+    if (showCreate) void refresh();
+  }, [showCreate, refresh]);
 
   // Resuming from History is a request to work in that session, so route focus
   // to it the same way a fresh create does: arm the pending-focus key and let
@@ -3459,6 +3473,7 @@ export function Dashboard({
           defaultMachine={defaultCreateMachine}
           machineColors={machineColors}
           agentProfilesByMachine={agentProfilesByMachine}
+          sessionModesByMachine={sessionModesByMachine}
           agyCreateMachines={agyCreateMachineNames}
           accountsByProvider={accountsByProvider}
           busy={creating}

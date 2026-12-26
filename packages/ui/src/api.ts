@@ -94,6 +94,7 @@ import { createDebugRequestId, recordDebugEvent } from "./debugLog.ts";
 import { ANDROID_STARTUP_RECOVERY_DEADLINE_MS } from "./startupDeadline.ts";
 import { loadPerformanceCapture } from "./performanceSummary.ts";
 import { READ_ONLY_REFUSAL } from "./readOnlySession.ts";
+import { sessionModeReason } from "./sessionModes.ts";
 
 import type { SpeechEngineList, SpeechProviderSummary, SpeechTranscription } from "@agent-console/shared/speech";
 
@@ -1164,7 +1165,7 @@ export async function createSession(
       ? { id: error.session_id, ...(typeof error.session_incarnation === "string" && error.session_incarnation
         ? { sessionIncarnation: error.session_incarnation } : {}) }
       : {};
-    const details = (r.body as { error?: { details?: { code?: unknown; reason?: unknown; message?: unknown } } } | undefined)?.error?.details;
+    const details = (r.body as { error?: { details?: { code?: unknown; reason?: unknown; reason_code?: unknown; message?: unknown } } } | undefined)?.error?.details;
     const runtimeCode = errorCode === "create-outcome-unknown" ? details?.code : errorCode;
     const refusal = runtimeCode === "start-failed"
       && typeof details?.reason === "string" && details.reason
@@ -1184,6 +1185,7 @@ export async function createSession(
       ...identity,
       ...(refusalMessage ? { error: refusalMessage, runtimeRefusal: refusalMessage } : {}),
       ...(capacityMessage ? { error: capacityMessage } : {}),
+      ...(errorCode === "session-mode-unsupported" ? { error: sessionModeReason(details?.reason_code) } : {}),
     };
     return r.status >= 500 && !definiteRefusal && !DETERMINATE_CREATE_FAILURE_CODES.has(errorCode ?? "")
       ? { ...failure, outcomeUnknown: true }

@@ -19,6 +19,10 @@ Changes in each Salon core SDK release, newest first.
   browser, for owned and attested relay creates, and for service creates (issue #1370). The response
   names the mode that the host reported. A `session-mode-unsupported` refusal keeps
   `error.details.reason_code`. See [service creates](service-console-starts.md#create).
+- The **New** session dialog offers **Runs as** when the host reports `session_modes` (issue #1370).
+  Machine capabilities and launch profiles carry `session_modes`, and
+  `normalizeSessionModeChoice` is a new export. The dialog reads the session list again each time it
+  opens. See [choosing how a session runs](user-guide.md#choose-how-the-session-runs).
 - `import-owner --cleanup-deleted` only reports by default (issue #1460). To remove grants, save a
   plan with `--plan-file` and apply it with `--apply`. `--check` is no longer accepted in this mode.
   The machine's session board must be enabled. `cleanupDeletedOwnership` takes `planFile` and

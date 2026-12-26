@@ -176,6 +176,8 @@ export interface AgentSessionCapabilities {
   readonly claude_account_switch?: boolean;
   /** An Agy session can be launched on this machine; absent means it cannot. */
   readonly agy_create?: boolean;
+  /** The modes each harness can start in; a harness without an entry offers no choice. */
+  readonly session_modes?: Readonly<Partial<Record<AgentProvider, SessionModeChoice>>>;
 }
 
 // Daemons that predate the Codex flag always serve the Codex switch, so only an
@@ -197,6 +199,8 @@ export interface AgentLaunchProfileSummary {
   readonly label: string;
   readonly agent: AgentProvider;
   readonly provider_resume_import_supported?: boolean;
+  /** The profile's own modes. They replace the harness entry, also when absent. */
+  readonly session_modes?: SessionModeChoice;
 }
 
 export const MAX_AGENT_LAUNCH_PROFILES = 16;
@@ -219,6 +223,11 @@ export function normalizeAgentLaunchProfileId(value: unknown): string | undefine
 export function normalizeAgentSessionCapabilities(value: unknown): AgentSessionCapabilities {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   const raw = value as Record<string, unknown>;
+  const modes = raw.session_modes && typeof raw.session_modes === "object" ? raw.session_modes as Record<string, unknown> : {};
+  const sessionModes = AGENT_PROVIDERS.flatMap(provider => {
+    const choice = normalizeSessionModeChoice(modes[provider]);
+    return choice ? [[provider, choice] as const] : [];
+  });
   return {
     ...(raw.profile_resume_import === true ? { profile_resume_import: true } : {}),
     ...(raw.managed_resume_command === true ? { managed_resume_command: true } : {}),
@@ -232,6 +241,7 @@ export function normalizeAgentSessionCapabilities(value: unknown): AgentSessionC
     ...(typeof raw.codex_account_switch === "boolean" ? { codex_account_switch: raw.codex_account_switch } : {}),
     ...(typeof raw.claude_account_switch === "boolean" ? { claude_account_switch: raw.claude_account_switch } : {}),
     ...(raw.agy_create === true ? { agy_create: true } : {}),
+    ...(sessionModes.length > 0 ? { session_modes: Object.fromEntries(sessionModes) } : {}),
   };
 }
 
@@ -254,6 +264,7 @@ export function normalizeAgentLaunchProfiles(value: unknown): AgentLaunchProfile
       || !isAgentProvider(agent)
     ) continue;
     seen.add(id);
+    const sessionModes = normalizeSessionModeChoice(raw.session_modes);
     profiles.push({
       id,
       label,
@@ -261,6 +272,7 @@ export function normalizeAgentLaunchProfiles(value: unknown): AgentLaunchProfile
       ...(raw.provider_resume_import_supported === true
         ? { provider_resume_import_supported: true }
         : {}),
+      ...(sessionModes ? { session_modes: sessionModes } : {}),
     });
   }
   return profiles;
@@ -544,6 +556,37 @@ export type SessionMode = (typeof SESSION_MODES)[number];
 
 export function isSessionMode(value: unknown): value is SessionMode {
   return SESSION_MODES.includes(value as SessionMode);
+}
+
+export interface SessionModeOption {
+  readonly id: SessionMode;
+  readonly supported: boolean;
+  /** Why the mode is unsupported; a host can send a code this version does not know. */
+  readonly reason_code?: string;
+}
+
+export interface SessionModeChoice {
+  /** The mode to preselect; null when the user must choose one. */
+  readonly default: SessionMode | null;
+  readonly modes: readonly SessionModeOption[];
+}
+
+/** The host's modes for one harness or launch profile; undefined when it reports none that are known. */
+export function normalizeSessionModeChoice(value: unknown): SessionModeChoice | undefined {
+  if (!value || typeof value !== "object" || !Array.isArray((value as { modes?: unknown }).modes)) return undefined;
+  const raw = value as { readonly default?: unknown; readonly modes: readonly unknown[] };
+  const modes: SessionModeOption[] = [];
+  for (const entry of raw.modes) {
+    const { id, supported, reason_code } = (entry ?? {}) as Record<string, unknown>;
+    if (!isSessionMode(id) || modes.some(mode => mode.id === id)) continue;
+    modes.push({
+      id,
+      supported: supported === true,
+      ...(supported !== true && typeof reason_code === "string" && /^[a-z0-9._-]{1,64}$/.test(reason_code) ? { reason_code } : {}),
+    });
+  }
+  if (modes.length === 0) return undefined;
+  return { default: modes.find(mode => mode.supported && mode.id === raw.default)?.id ?? null, modes };
 }
 
 const SESSION_CONTROLS = [
