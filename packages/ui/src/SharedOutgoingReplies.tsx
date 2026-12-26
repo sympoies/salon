@@ -279,7 +279,10 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
     // click, because a resize can come first, and check on the next frame.
     let opened = false;
     let height = viewport.clientHeight, width = viewport.clientWidth, scrollTop = viewport.scrollTop;
-    const scrolledUp = () => viewport.scrollTop < scrollTop - 1 && !atBottom(viewport.clientHeight);
+    // Widening can unwrap text above the view so browser scroll anchoring lowers scrollTop; compare
+    // against the height before the resize in that case so rotation or corner drags keep following.
+    const scrolledUp = () => viewport.scrollTop < scrollTop - 1
+      && !atBottom(viewport.clientWidth > width ? height : viewport.clientHeight);
     const onScroll = () => {
       // While the window edge is dragged, the event of the last step can arrive after the next one has
       // resized the view. The observer has yet to handle that size, so ignore it unless the reader scrolled up.

@@ -122,6 +122,17 @@ test("adding a reply or older messages respects the reader's place in the conver
         await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve)));
       }
     };
+    window.resizeInSteps = async (widthDelta, heightDelta, steps) => {
+      const list = viewport();
+      const width = list.offsetWidth;
+      const height = list.clientHeight;
+      list.style.flex = "none";
+      for (let step = 1; step <= steps; step++) {
+        list.style.width = (width + widthDelta * step / steps) + "px";
+        list.style.height = (height + heightDelta * step / steps) + "px";
+        await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve)));
+      }
+    };
     window.scrollUp = async delta => {
       const list = viewport();
       list.scrollTop = Math.max(0, list.scrollTop - delta);
@@ -351,6 +362,46 @@ test("adding a reply or older messages respects the reader's place in the conver
         await page.evaluate("window.shrinkHeightInSteps(60, 5)");
         const after = await page.evaluate<number>("document.querySelector('.history-messages').scrollTop");
         assert.equal(after, before, `the opened block stayed at ${before}, moved to ${after}`);
+      });
+    }
+    // Getting wider and shorter at the same time (rotation or corner drag) with long wrapping messages above.
+    for (const view of ["modal", "phone"] as const) {
+      const openWideShort = async () => {
+        await page.setViewport(384, 832, 1);
+        await page.navigate("about:blank");
+        await page.evaluate(`document.body.innerHTML = ${JSON.stringify(markup)}`);
+        await page.evaluate(code);
+        await page.evaluate(`window.openConversation("${view}", ${JSON.stringify(Array<string>(8).fill(LONG))}, "queued")`);
+      };
+      await t.test(`${view} from 384×832 to 832×384: a reader at the bottom stays there`, async () => {
+        await openWideShort();
+        await page.evaluate("window.toBottom()");
+        await page.setViewport(832, 384, 1);
+        const after = await page.evaluate<Place>("window.place()");
+        assert.ok(after.below <= 1, `the reader is still at the bottom: ${JSON.stringify(after)}`);
+      });
+      await t.test(`${view} from 384×832 to 832×384: a reader who scrolled up is not pulled to the bottom`, async () => {
+        await openWideShort();
+        await page.evaluate("window.toBottom()");
+        await page.evaluate("window.scrollUp(1500)");
+        await page.setViewport(832, 384, 1);
+        const after = await page.evaluate<Place>("window.place()");
+        assert.ok(after.below >= 100, `the reader stays scrolled up: ${JSON.stringify(after)}`);
+      });
+      await t.test(`${view} from 384×832 wider and shorter in steps: a reader at the bottom stays there`, async () => {
+        await openWideShort();
+        await page.evaluate("window.toBottom()");
+        await page.evaluate("window.resizeInSteps(448, -300, 5)");
+        const after = await page.evaluate<Place>("window.place()");
+        assert.ok(after.below <= 1, `the reader is still at the bottom: ${JSON.stringify(after)}`);
+      });
+      await t.test(`${view} from 384×832 wider and shorter in steps: a reader who scrolled up is not pulled to the bottom`, async () => {
+        await openWideShort();
+        await page.evaluate("window.toBottom()");
+        await page.evaluate("window.scrollUp(1500)");
+        await page.evaluate("window.resizeInSteps(448, -300, 5)");
+        const after = await page.evaluate<Place>("window.place()");
+        assert.ok(after.below >= 100, `the reader stays scrolled up: ${JSON.stringify(after)}`);
       });
     }
   } finally {
