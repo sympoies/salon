@@ -736,7 +736,7 @@ export interface StarredResult extends ApiResult {
 }
 
 export type HistoryStarResult = StarredResult;
-export interface ArchiveSessionResult extends StarredResult {
+export interface ArchiveSessionResult extends StarredResult, IndeterminateApiResult {
   readonly errorCode?: string;
 }
 
@@ -987,7 +987,7 @@ export interface ApiResult {
   readonly error?: string;
 }
 
-export interface DeleteSessionResult extends ApiResult {
+export interface DeleteSessionResult extends IndeterminateApiResult {
   readonly cleanupPending?: boolean;
 }
 
@@ -1688,10 +1688,21 @@ async function queuedReplyRemovalError(machine: string, id: string): Promise<str
   }
 }
 
+// After a gateway timeout the machine may still finish the removal.
+function removalTimedOut(response: Json, operation: "delete" | "archive"): IndeterminateApiResult | undefined {
+  return response.status === 504 ? {
+    ok: false,
+    error: `Session ${operation} timed out. The outcome is unknown, and the machine may still finish it.`,
+    outcomeUnknown: true,
+  } : undefined;
+}
+
 export async function killSession(machine: string, id: string): Promise<DeleteSessionResult> {
   const queuedReplyError = await queuedReplyRemovalError(machine,id);
   if (queuedReplyError) return {ok:false,error:queuedReplyError};
   const response = await req(`/api/sessions/${encodeURIComponent(machine)}/${encodeURIComponent(id)}`, { method: "DELETE" });
+  const timedOut = removalTimedOut(response, "delete");
+  if (timedOut) return timedOut;
   const base = resultOf(response);
   if (!base.ok) return base;
   const body = response.body as { data?: { deleted?: unknown } } | undefined;
@@ -1715,6 +1726,8 @@ export async function archiveSession(
       ...(options.starred ? { starred: true } : {}),
     },
   );
+  const timedOut = removalTimedOut(response, "archive");
+  if (timedOut) return timedOut;
   const base = resultOf(response);
   if (!base.ok) {
     const code = (response.body as { error?: { code?: unknown } } | undefined)?.error?.code;

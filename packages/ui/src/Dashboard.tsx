@@ -2311,6 +2311,20 @@ export function Dashboard({
     removeSessionsLocally([session]);
   }, [removeSessionsLocally]);
 
+  // A timed-out delete or archive may still have finished. Read the list again
+  // instead of repeating the request, and close the card if the session is gone.
+  const settleTimedOutRemoval = useCallback(async (session: Session, operation: "delete" | "archive"): Promise<boolean> => {
+    await refresh();
+    if (sessionsRef.current.some((current) => sessionKey(current) === sessionKey(session))) return false;
+    removeSessionsLocally([session], false);
+    setRepairMessage({
+      text: `Session ${operation} timed out and its outcome is unknown. The session is no longer listed.`,
+      intent: "attention",
+      actions: ["dismiss"],
+    });
+    return true;
+  }, [refresh, removeSessionsLocally]);
+
   const closeSession = useCallback(async (session: Session): Promise<boolean> => {
     // Keep the confirmation dialog present when the mutation fails. The user
     // can inspect producer-owned recovery facts from that same decision point.
@@ -2325,6 +2339,7 @@ export function Dashboard({
       return false;
     }
     if (!result.ok) {
+      if (result.outcomeUnknown && await settleTimedOutRemoval(session, "delete")) return true;
       const message = result.error ?? "session delete failed";
       setError(message);
       setCloseDeleteError(message);
@@ -2349,7 +2364,7 @@ export function Dashboard({
     }
     removeSessionLocally(session);
     return true;
-  }, [inspectFailedSession, removeSessionLocally, storeMaintenanceIncident]);
+  }, [inspectFailedSession, removeSessionLocally, settleTimedOutRemoval, storeMaintenanceIncident]);
 
   const confirmCloseSessionDelete = useCallback(async () => {
     const session = closeConfirmSession;
@@ -2380,6 +2395,10 @@ export function Dashboard({
       result = { ok: false, error: (error as Error)?.message ?? "session archive failed" };
     }
     if (!result.ok) {
+      if (result.outcomeUnknown && await settleTimedOutRemoval(session, "archive")) {
+        setCloseConfirmSession(null);
+        return;
+      }
       const message = result.error ?? "session archive failed";
       setError(message);
       setCloseDeleteError(message);
@@ -2400,6 +2419,7 @@ export function Dashboard({
     refresh,
     removeSessionLocally,
     removeSessionsLocally,
+    settleTimedOutRemoval,
   ]);
 
   const refreshMaintenanceIncident = useCallback(async (incident: SessionMaintenanceIncident) => {
@@ -2457,6 +2477,7 @@ export function Dashboard({
       );
       if (maintenancePendingRef.current !== pending) return;
       if (!response.ok || !response.result) {
+        if (response.outcomeUnknown && incident.operation === "delete") await refresh();
         const message = response.error ?? "session maintenance failed";
         setError(message);
         if (response.maintenance) {

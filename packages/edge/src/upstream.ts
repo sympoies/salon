@@ -21,6 +21,9 @@ export interface DaemonResult {
 }
 
 export const DEFAULT_DAEMON_TIMEOUT_MS = 10_000;
+// A session delete or archive can wait 5 s for a conversation-archive job, then
+// take 8 s to stop the runtime and 1 s to verify that it ended.
+export const SESSION_REMOVAL_TIMEOUT_MS = 25_000;
 // The session-list poll runs on a short interval and fans out to every machine
 // at once, so it uses a tighter deadline than one-shot control calls: a sleeping
 // spoke should trip its breaker fast, not hold the whole poll for 10s.
