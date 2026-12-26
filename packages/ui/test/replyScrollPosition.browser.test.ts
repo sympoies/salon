@@ -149,6 +149,17 @@ test("adding a reply or older messages respects the reader's place in the conver
       list.style.width = width * ratio + "px";
       await afterLayout();
     };
+    // Two sizes before the next frame, so the list handles only the second one. The first one is laid out.
+    window.widenTallerThenShorter = async () => {
+      const list = viewport();
+      const height = list.clientHeight;
+      list.style.flex = "none";
+      list.style.width = list.offsetWidth + 100 + "px";
+      list.style.height = height + 200 + "px";
+      if (list.clientHeight !== height + 200) throw new Error("The list did not get taller");
+      list.style.height = height + 100 + "px";
+      await afterLayout();
+    };
     window.place = async () => {
       await afterLayout();
       const list = viewport().getBoundingClientRect();
@@ -397,6 +408,37 @@ test("adding a reply or older messages respects the reader's place in the conver
         assert.ok(sent.below > resized.below, `the next reply is added below the reader: ${JSON.stringify({ resized, sent })}`);
       });
     }
+    // Only the width grows, by one pixel and by a large step.
+    for (const [view, width, wide, height] of [["modal", 384, 761, 832], ["modal", 600, 1400, 832], ["tile", 1440, 2400, 900]] as const) {
+      for (const [step, ratio] of [["by 1 px", undefined], [`to ${wide}`, wide / width]] as const) {
+        const widenAfterScrollingUp = async (delta: number) => {
+          await page.setViewport(width, height, 1);
+          await page.navigate("about:blank");
+          await page.evaluate(`document.body.innerHTML = ${JSON.stringify(markup)}`);
+          await page.evaluate(code);
+          await page.evaluate(`window.openConversation("${view}", ${JSON.stringify([LONG])}, "queued")`);
+          await page.evaluate("window.toBottom()");
+          const listWidth = "document.querySelector('.history-messages').offsetWidth";
+          const before = await page.evaluate<number>(listWidth);
+          await page.evaluate(`window.scrollUpWithWidthChange(${delta}, ${ratio ?? (before + 1) / before})`);
+          const widened = await page.evaluate<number>(listWidth) - before;
+          assert.ok(ratio === undefined ? widened === 1 : widened > 100, `the view got wider by ${widened}px`);
+        };
+        await t.test(`${view} at ${width}×${height} wider ${step}: scrolling up in the same frame is not pulled back`, async () => {
+          await widenAfterScrollingUp(400);
+          const after = await page.evaluate<Place>("window.place()");
+          assert.ok(after.below >= 100, `the reader stays scrolled up: ${JSON.stringify(after)}`);
+        });
+        await t.test(`${view} at ${width}×${height} wider ${step}: a reader at the bottom still follows afterward`, async () => {
+          await widenAfterScrollingUp(0);
+          const widened = await page.evaluate<Place>("window.place()");
+          await page.evaluate("window.sendReply()");
+          const sent = await page.evaluate<Place>("window.place()");
+          assert.ok(widened.below <= 1 && sent.below <= 1,
+            `the reader is at the bottom after the resize and after the next reply: ${JSON.stringify({ widened, sent })}`);
+        });
+      }
+    }
     // Getting wider and shorter at the same time (rotation or corner drag) with long wrapping messages above.
     for (const view of ["modal", "phone"] as const) {
       const openWideShort = async () => {
@@ -453,6 +495,13 @@ test("adding a reply or older messages respects the reader's place in the conver
         await page.evaluate("window.shrinkHeightInSteps(60, 2)");
         const after = await page.evaluate<Place>("window.place()");
         assert.ok(after.below <= 1, `the reader still follows the bottom after wider+taller: ${JSON.stringify(after)}`);
+      });
+      await t.test("modal at 600×700 wider and taller, then shorter before the next frame: a reader at the bottom stays there", async () => {
+        await openWideTall();
+        await page.evaluate("window.toBottom()");
+        await page.evaluate("window.widenTallerThenShorter()");
+        const after = await page.evaluate<Place>("window.place()");
+        assert.ok(after.below <= 1, `the reader is still at the bottom: ${JSON.stringify(after)}`);
       });
       await t.test("modal from 600×700 to 1400×1000: a reader who scrolled up is not pulled to the bottom", async () => {
         await openWideTall();
