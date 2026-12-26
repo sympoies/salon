@@ -8,6 +8,10 @@ Changes in each Salon core SDK release, newest first.
 
 ## Unreleased
 
+- Session board records keep three optional daemon fields (issue #1476):
+  `turn_state.last_turn.provider_failure_kind`, `auth_incident` and `auth_detection_health`. The
+  incident has only its identity, runtime, source, status and recovery state. Account names, provider
+  session ids and message ids stay out. `BoardAuthIncident` is a new export of `./board-record`.
 - `projectPublicAgentSession` keeps `session_mode`, `session_controls` and `terminal: "none"`
   (issue #1370). A session with `terminal: "none"` has no Terminal view in the UI, whichever agent
   it runs. `SESSION_MODES`, `isSessionMode`, `SessionMode` and `SessionControls` are new exports.

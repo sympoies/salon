@@ -48,10 +48,33 @@ export interface BoardTurnState {
       readonly certainty?: "exact" | "conservative";
     } | null;
   } | null;
-  readonly last_turn: { readonly outcome: string | null } | null;
+  readonly last_turn: {
+    readonly outcome: string | null;
+    /** Why the turn failed, for example `authentication` (#1476). Optional. */
+    readonly provider_failure_kind?: string;
+  } | null;
   readonly source: { readonly confidence: string };
   /** Why the state is uncertain and the last evidence time (#873). Optional. */
   readonly diagnostic?: { readonly reason: string; readonly quiet_since?: string };
+}
+
+/**
+ * The daemon's current sign-in incident (#1476), without its account name,
+ * provider session ids and message ids. `session_id`, `runtime_incarnation` and
+ * `provider` name the runtime that failed, which can be an earlier one.
+ */
+export interface BoardAuthIncident {
+  readonly incident_id: string;
+  readonly session_id: string;
+  readonly runtime_incarnation: string;
+  readonly provider: string;
+  readonly status: string;
+  readonly observed_at: string;
+  readonly source: string;
+  readonly confidence: string;
+  /** Null before a final result; absent when the daemon's value is malformed. */
+  readonly recovery_result?: string | null;
+  readonly same_account_recovery?: { readonly state: string; readonly deadline_epoch: number };
 }
 
 // lineage.v2 and work.v1 record members (session-board-v1 "Extensions").
@@ -101,6 +124,9 @@ export interface BoardRecord {
   readonly title: string | null;
   readonly title_state: { readonly activity: string | null } | null;
   readonly turn_state: BoardTurnState | null;
+  readonly auth_incident?: BoardAuthIncident;
+  /** Tells "no incident" from "detection is degraded" (#1476). Optional. */
+  readonly auth_detection_health?: string;
   readonly state: BoardState;
   readonly runtime_status: string | null;
   readonly created_at: string;
@@ -184,7 +210,8 @@ function turnState(value: unknown): Checked<BoardTurnState | null> {
     const last = object(raw.last_turn);
     const outcome = nullableStr(last?.outcome ?? null, MAX_CODE);
     if (!last || outcome === INVALID) return INVALID;
-    lastTurn = { outcome };
+    const failureKind = str(last.provider_failure_kind, MAX_CODE);
+    lastTurn = { outcome, ...(failureKind === INVALID ? {} : { provider_failure_kind: failureKind }) };
   }
   const rawDiagnostic = object(raw.diagnostic);
   const reason = rawDiagnostic ? str(rawDiagnostic.reason, MAX_CODE) : INVALID;
@@ -196,6 +223,34 @@ function turnState(value: unknown): Checked<BoardTurnState | null> {
     last_turn: lastTurn,
     source: { confidence },
     ...(reason === INVALID ? {} : { diagnostic: { reason, ...(quietSince === undefined || quietSince === INVALID ? {} : { quiet_since: quietSince }) } }),
+  };
+}
+
+// A reader treats an incident without its identity, source or confidence as no
+// incident, so one malformed required member drops the whole incident.
+function authIncident(value: unknown): Checked<BoardAuthIncident> {
+  const raw = object(value);
+  const incidentId = str(raw?.incident_id, MAX_ID);
+  const sessionId = str(raw?.session_id, MAX_ID);
+  const incarnation = str(raw?.runtime_incarnation, MAX_ID);
+  const provider = str(raw?.provider, MAX_CODE);
+  const status = str(raw?.status, MAX_CODE);
+  const observedAt = time(raw?.observed_at);
+  const source = str(raw?.source, MAX_CODE);
+  const confidence = str(raw?.confidence, MAX_CODE);
+  if (
+    incidentId === INVALID || sessionId === INVALID || incarnation === INVALID || provider === INVALID
+    || status === INVALID || observedAt === INVALID || source === INVALID || confidence === INVALID
+  ) return INVALID;
+  const result = nullableStr(raw?.recovery_result, MAX_CODE);
+  const recovery = object(raw?.same_account_recovery);
+  const state = str(recovery?.state, MAX_CODE);
+  const deadline = recovery?.deadline_epoch;
+  return {
+    incident_id: incidentId, session_id: sessionId, runtime_incarnation: incarnation, provider, status,
+    observed_at: observedAt, source, confidence,
+    ...(result === INVALID ? {} : { recovery_result: result }),
+    ...(state === INVALID || !Number.isSafeInteger(deadline) ? {} : { same_account_recovery: { state, deadline_epoch: deadline as number } }),
   };
 }
 
@@ -301,6 +356,8 @@ export function projectBoardRecord(
   const updatedAt = time(raw.updated_at);
   const lastTerminalActivityAt = nullableTime(raw.last_terminal_activity_at ?? null);
   const turn = turnState(raw.turn_state);
+  const incident = authIncident(raw.auth_incident);
+  const detectionHealth = str(raw.auth_detection_health, MAX_CODE);
   // lineage.v2 / work.v1: absent from a daemon that predates them, so null.
   const role = normalizeSessionRole(raw.role) ?? null;
   const recordLineage = lineage(raw.lineage);
@@ -332,6 +389,8 @@ export function projectBoardRecord(
     title,
     title_state: titleState,
     turn_state: turn,
+    ...(incident === INVALID ? {} : { auth_incident: incident }),
+    ...(detectionHealth === INVALID ? {} : { auth_detection_health: detectionHealth }),
     created_at: createdAt,
     updated_at: updatedAt,
     last_terminal_activity_at: lastTerminalActivityAt,

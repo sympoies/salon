@@ -894,3 +894,131 @@ test("board turn_state keeps bounded attention and diagnostic detail when presen
   assert.equal(malformed?.turn_state?.diagnostic, undefined);
   assert.deepEqual(malformed?.turn_state?.current_turn?.attention, { kind: "approval", requested_at: "2030-01-01T00:05:00Z" });
 });
+
+// #1476: what `agent-session` serializes for an open Claude incident with a
+// same-account recovery in progress (session-board-v1 `auth_incident`).
+const INCIDENT_PRIVATE = "synthetic-private-incident-detail";
+const failedTurnState = {
+  phase: "waiting",
+  phase_changed_at: "2030-01-09T23:00:00Z",
+  current_turn: null,
+  last_turn: { provider_turn_id: INCIDENT_PRIVATE, completed_at: "2030-01-09T23:00:00Z", outcome: "failed", provider_failure_kind: "authentication" },
+  source: { confidence: "authoritative" },
+};
+const daemonIncident = {
+  incident_id: "a1".repeat(32),
+  session_id: "s1",
+  runtime_incarnation: "s1-inc",
+  runtime_generation: 3,
+  provider: "claude",
+  account_nickname: INCIDENT_PRIVATE,
+  observed_at: "2030-01-09T23:00:00.123456789Z",
+  source: "claude_stop_failure",
+  confidence: "authoritative",
+  oauth_revoked: true,
+  status: "auth_failed",
+  recovery_result: null,
+  recovery_observed_at: null,
+  same_account_recovery: {
+    schema_version: "agent-session.claude-auth-recovery.v1",
+    operation_id: INCIDENT_PRIVATE,
+    state: "waiting_generation",
+    started_at_epoch: 1_894_230_000,
+    deadline_epoch: 1_894_230_120,
+    polls: 2,
+    last_reason: null,
+    provider_session_id: INCIDENT_PRIVATE,
+    baseline: { host_id: INCIDENT_PRIVATE, account: INCIDENT_PRIVATE, version: 1, snapshot_id: INCIDENT_PRIVATE },
+    replacement: null,
+    new_runtime_incarnation: null,
+    new_runtime_generation: null,
+    reread: "unsupported",
+    unknown_in_flight_effects: [],
+    unknown_operation_count: 0,
+    untracked_effects: "unknown",
+    replayed: false,
+  },
+  notification: {
+    submission_started_at: "2030-01-09T23:00:01Z", delivered_at: "2030-01-09T23:00:02Z",
+    message_id: INCIDENT_PRIVATE, degraded_reason: null,
+  },
+  recovery_notification: { submission_started_at: null, delivered_at: null, message_id: null, degraded_reason: null },
+};
+const boardIncident = {
+  incident_id: "a1".repeat(32),
+  session_id: "s1",
+  runtime_incarnation: "s1-inc",
+  provider: "claude",
+  status: "auth_failed",
+  observed_at: "2030-01-09T23:00:00.123456789Z",
+  source: "claude_stop_failure",
+  confidence: "authoritative",
+  recovery_result: null,
+  same_account_recovery: { state: "waiting_generation", deadline_epoch: 1_894_230_120 },
+};
+
+test("the board route carries an open sign-in incident and clears it with the daemon", async () => {
+  const a = await fakeDaemon("host-a");
+  const dbPath = freshDb();
+  const store = new BoardStore(dbPath);
+  const agg = aggregator(store, [a], { now: T0 });
+  const edge = createEdgeServer(makeEdgeConfig({
+    machines: [{ name: "host-a", url: a.url, token: "operator" }], board: { dbPath, retention: "3d" },
+  }), { board: { autoStart: false, now: () => T0 } });
+  try {
+    const { base } = await listenOnLoopback(edge);
+    const served = async (daemonRecord: Record<string, unknown>) => {
+      a.records = [daemonRecord];
+      await agg.ingestAll();
+      const text = await (await fetch(`${base}/api/board`)).text();
+      const [row] = (JSON.parse(text) as { data: { board: { records: Record<string, unknown>[] } } }).data.board.records;
+      return { text, row };
+    };
+    const healthy = record("host-a", "s1");
+    const before = await served(healthy);
+    for (const field of ["auth_incident", "auth_detection_health"]) assert.equal(field in before.row!, false, field);
+    assert.deepEqual((before.row!.turn_state as typeof failedTurnState).last_turn, { outcome: "completed" });
+
+    const open = await served({
+      ...healthy, turn_state: failedTurnState, auth_incident: daemonIncident, auth_detection_health: "structured",
+    });
+    assert.deepEqual(open.row, {
+      ...before.row,
+      turn_state: { ...failedTurnState, last_turn: { outcome: "failed", provider_failure_kind: "authentication" } },
+      auth_incident: boardIncident,
+      auth_detection_health: "structured",
+    });
+    assert.equal(open.text.includes(INCIDENT_PRIVATE), false, "account names, provider session ids and message ids stay out");
+
+    assert.deepEqual((await served(healthy)).row, before.row, "a cleared incident leaves the board");
+  } finally {
+    store.close();
+    await closeAll(a.server, edge);
+  }
+});
+
+test("a malformed incident, failure kind or detection health is dropped and the record is kept", () => {
+  const project = (overrides: Record<string, unknown>) => {
+    const projected = projectBoardRecord(record("host-a", "s1", overrides), "host-a", "snapshot");
+    assert.ok(projected, `the record is kept: ${JSON.stringify(overrides)}`);
+    return projected;
+  };
+  const required = ["incident_id", "session_id", "runtime_incarnation", "provider", "status", "observed_at", "source", "confidence"] as const;
+  for (const field of required) {
+    const { [field]: _missing, ...partial } = daemonIncident;
+    assert.equal("auth_incident" in project({ auth_incident: partial }), false, `no incident without ${field}`);
+    assert.equal("auth_incident" in project({ auth_incident: { ...daemonIncident, [field]: 7 } }), false, `no incident with a bad ${field}`);
+  }
+  const { same_account_recovery: _recovery, ...withoutRecovery } = boardIncident;
+  for (const recovery of [undefined, null, { state: "waiting_generation" }, { state: 7, deadline_epoch: 1 }, { state: "verifying", deadline_epoch: "soon" }]) {
+    assert.deepEqual(project({ auth_incident: { ...daemonIncident, same_account_recovery: recovery } }).auth_incident, withoutRecovery);
+  }
+  const { recovery_result: _result, ...withoutResult } = boardIncident;
+  assert.deepEqual(project({ auth_incident: { ...daemonIncident, recovery_result: 7 } }).auth_incident, withoutResult,
+    "a malformed result is not reported as no result");
+  for (const bad of ["x".repeat(65), "", 7, null]) {
+    assert.equal("auth_detection_health" in project({ auth_detection_health: bad }), false);
+    assert.deepEqual(project({ turn_state: { ...failedTurnState, last_turn: { ...failedTurnState.last_turn, provider_failure_kind: bad } } })
+      .turn_state?.last_turn, { outcome: "failed" });
+  }
+});
