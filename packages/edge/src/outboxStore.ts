@@ -809,11 +809,14 @@ export class OutboxStore {
       if (this.#lifecycleBlocked(target)) throw new OutboxError("outbox-lifecycle-pending", 409);
       const predecessor = resendPredecessor(current);
       if (current.request_id || current.receipt || action.resend_of) {
-        if (!predecessor || action.resend_of !== predecessor || this.intentForRequest(target, predecessor) !== id)
+        // Salon v0.1.173 and earlier send no resend_of. A stored refused receipt is then the only accepted proof.
+        const proven = action.resend_of ? action.resend_of === predecessor : current.receipt?.outcome === "refused";
+        if (!predecessor || !proven || this.intentForRequest(target, predecessor) !== id)
           throw new OutboxError("outbox-not-refused", 409);
-        return this.#supersede(target, current, predecessor, credentialGeneration, deviceId);
+        if (action.resend_of) return this.#supersede(target, current, predecessor, credentialGeneration, deviceId);
       }
-      // A local refusal before claim has no daemon request to supersede.
+      // A local refusal before claim has no daemon request to supersede. A client that sent no resend_of
+      // lists only the intents it created, so its reply keeps its intent instead of getting a successor.
       this.#db.prepare("UPDATE outbox_items SET credential_generation=?,device_id=?,queue_eligible=1,compaction_retry_until=0,retried_at=? WHERE scope=? AND id=?")
         .run(credentialGeneration, deviceId, Date.now(), key(target), id);
       // Prior attempt receipts remain in outbox_attempts. Claim allocates a new

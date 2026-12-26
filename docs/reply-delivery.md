@@ -206,7 +206,17 @@ For an attempted reply, `resend_of` must identify the refused request, including
 A runtime that rejects the keyed body before dispatch provides proof through `keyed-prompt-unsupported`.
 A request ID conflict provides no such proof and permits only **Discard**.
 
-The edge consumes the refusal and admits a new intent in one transaction.
+Clients on Salon v0.1.173 or earlier send no `resend_of`:
+
+- The edge accepts the request only when the stored receipt has the outcome `refused`.
+- It queues the same intent again, because those clients list only the intents that they created.
+- The new attempt still gets a new request ID.
+- A `resend_of` that is present and wrong is refused.
+
+After a 409 on **Resend** or **Discard**, the browser reads the outbox again.
+A reply that changed shows its new state. An unchanged reply shows the reason for the refusal.
+
+For a request with `resend_of`, the edge consumes the refusal and admits a new intent in one transaction.
 The extension input key and prior intent IDs follow the successor. Each receipt ID still identifies one request.
 The dispatcher assigns a new request ID. No unkeyed send follows a failed check or resend.
 A reply refused before its first claim has no request ID and can return to the queue directly.
