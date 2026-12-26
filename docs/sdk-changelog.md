@@ -19,6 +19,10 @@ Changes in each Salon core SDK release, newest first.
   Neither it nor the replies queued behind it hit the 5-minute limit while the host still reports the
   compaction. An attempt that the host holds no longer delays replies to other sessions. See
   [stale limits](reply-delivery.md#stale-limits).
+- A reply that waits while Claude compacts can be cancelled or edited at any time after the first refusal
+  (issue #1494). If an attempt is open, the edge accepts `cancel`, answers with the item still `sending` and sets the
+  new optional field `cancel_requested` on `SharedOutboxItem`. A refusal then cancels the reply. An accepted reply
+  keeps the field. See [cancel while Claude compacts](reply-delivery.md#cancel-while-claude-compacts).
 - `checkSessionAccount` now covers every account a session starts on (issue #1339).
   `SessionAccountRequest.account` is `string | null`, and `null` means the machine's default
   account. An extension that implements the hook must handle `null`. An implementation typed

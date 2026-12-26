@@ -28,15 +28,15 @@ function pause() {
 }
 
 /** Real edge HTTP, durable outbox, dispatcher, UI client and rendered rows. Only the provider endpoint is synthetic. */
-async function conversation(t: TestContext) {
+async function conversation(t: TestContext, provider: "codex" | "claude" = "codex") {
   // Undo in reverse order, also when a later setup step fails.
   const cleanup: (() => unknown)[] = [];
   t.after(async () => { for (const step of cleanup.reverse()) await step(); });
   const directory = mkdtempSync(join(tmpdir(), "salon-queued-actions-"));
   cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
-  const session = makeSession({ machine: "fixture", id: "session-a", agent: "codex", session_incarnation: "inc-a",
-    provider_resume: { provider: "codex", session_id: "provider-a" } });
-  let status = "starting", gate: Promise<void> | undefined, staleView: Promise<void> | undefined;
+  const session = makeSession({ machine: "fixture", id: "session-a", agent: provider, session_incarnation: "inc-a",
+    provider_resume: { provider, session_id: "provider-a" } });
+  let status = "starting", compacting = false, gate: Promise<void> | undefined, staleView: Promise<void> | undefined;
   const posts: string[] = [];
   const daemon = createServer(async (request, response) => {
     response.setHeader("content-type", "application/json");
@@ -47,7 +47,11 @@ async function conversation(t: TestContext) {
       posts.push(body.text);
       await gate;
       const receipt = { request_id: body.request_id, session_id: session.id, session_incarnation: session.session_incarnation,
-        outcome: "submitted", code: null };
+        outcome: compacting ? "refused" : "submitted", code: compacting ? "claude-compaction-in-progress" : null };
+      if (compacting) {
+        response.writeHead(409);
+        return void response.end(JSON.stringify({ ok: false, error: { code: receipt.code, details: { receipt } } }));
+      }
       return void response.end(JSON.stringify({ ok: true, data: { receipt, submitted: true, session_incarnation: session.session_incarnation } }));
     }
     response.writeHead(404); response.end(JSON.stringify({ ok: false, error: { code: "not-found" } }));
@@ -108,6 +112,7 @@ async function conversation(t: TestContext) {
     bubbles: () => [...container.querySelectorAll(".history-outgoing-text")].map((node: { textContent: string }) => node.textContent),
     buttons: (label: string): { click(): void }[] => [...container.querySelectorAll("button")].filter((node: { textContent: string }) => node.textContent === label),
     status(value: string) { status = value; },
+    compacting(value: boolean) { compacting = value; },
     /** Give the dispatcher several of its 20 ms rounds to send something it should not. */
     async rounds() { await act(async () => { await new Promise(resolve => setTimeout(resolve, 300)); }); },
     /** The view's reads wait until released, so it keeps showing its last snapshot. */
@@ -117,6 +122,7 @@ async function conversation(t: TestContext) {
       await act(async () => { await client.enqueue(session, text); await client.sync(target); await client.sync(target); });
       await until(() => client.state(target).snapshot.items.some(item => item.text === text), "the edge did not admit the reply");
     },
+    running: () => client.state(target).snapshot.items.some(item => client.cancelRunning(target, item.id)),
     async sync() { await act(async () => { await client.sync(target); }); },
     async click(node: { click(): void } | undefined) { assert.ok(node); await act(async () => node.click()); },
   };
@@ -183,3 +189,36 @@ test("an edited reply frees the queue, waits in the composer and is sent once at
   assert.deepEqual(h.posts, ["Later synthetic request", "Edited synthetic request"]);
   assert.deepEqual(h.client.takenBack(h.session), []);
 });
+
+for (const action of ["Cancel", "Edit"]) for (const ends of ["refused", "accepted"]) {
+  test(`${action} while Claude compacts and an attempt is held follows the attempt that is ${ends}`, { timeout: 60_000 }, async t => {
+    const h = await conversation(t, "claude");
+    h.compacting(true); h.status("running");
+    await h.queue("Waiting synthetic request");
+    await h.until(async () => { await h.sync(); return /Waiting for Claude to finish compacting/.test(h.text()); }, "no compaction refusal");
+    const release = h.holdProvider();
+    t.after(release);
+    await h.until(() => h.posts.length === 2, "the edge did not try again");
+    await h.sync(); await h.queue("Later synthetic request");
+    await h.click(h.buttons(action)[0]);
+    await h.until(() => /requested\./.test(h.text()), "the request was not accepted");
+    // Pressing Edit opens the composer itself if the result arrives before its own refresh ends.
+    await h.until(() => !h.running(), "the press did not finish");
+    assert.equal(h.draft(), undefined, "the attempt may still deliver the text");
+    if (ends === "accepted") h.compacting(false);
+    release();
+    const state = ends === "accepted" ? "submitted" : "cancelled";
+    await h.until(async () => { await h.sync(); return (await h.server())[0]?.state === state; }, `the reply did not end as ${state}`);
+    h.compacting(false);
+    await h.until(async () => (await h.server())[1]?.state === "submitted", "the later reply was not sent");
+    await h.sync(); await h.rounds();
+    assert.deepEqual(h.posts.filter(text => text !== "Later synthetic request"), Array(2).fill("Waiting synthetic request"), "no further attempt");
+    if (ends === "accepted") assert.match(h.text(), /Too late to take this reply back/);
+    else if (action === "Cancel") assert.deepEqual(h.bubbles(), ["Later synthetic request"]);
+    else {
+      assert.match(h.text(), /Taken back for editing\. It has not been sent\./);
+      await h.click(h.buttons("Edit").at(-1));
+      assert.equal(h.draft()?.text, "Waiting synthetic request");
+    }
+  });
+}

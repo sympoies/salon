@@ -3,7 +3,7 @@ import { CLAUDE_COMPACTION_IN_PROGRESS, OUTBOX_COMPACTION_RETRY_EXHAUSTED,
   deliveryState, isSlashCommandReply, resendPredecessor, type SharedOutboxItem } from "@agent-console/shared/shared-outbox";
 import { AUTH_QUARANTINED_CODE } from "./authQuarantine.ts";
 import { listHistoryMessages, type SharedOutboxTarget } from "./api.ts";
-import { provenByReceiptOnly, TRANSCRIPT_CLOCK_SKEW_MS } from "./conversationOutbox.ts";
+import { isLateCancel, provenByReceiptOnly, TRANSCRIPT_CLOCK_SKEW_MS } from "./conversationOutbox.ts";
 import { OutgoingBubble } from "./OutgoingBubble.tsx";
 import { STRUCTURED_PROMPT_UNAVAILABLE_MESSAGE } from "./promptDelivery.ts";
 import { sharedOutboxTarget, useSharedOutbox, usesSharedOutbox, type SharedClientTarget, type SharedOutboxClient, type TakenBackReply, type UnknownRecovery } from "./sharedOutboxClient.ts";
@@ -216,12 +216,12 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
       && (item.state === "unknown" && current || !client.isDismissed(row, item))
       && (item.state !== "submitted" || current)
       && !inHistory.has(item.id)
-      && (item.state === "unknown" || !Object.hasOwn(proven, item.id))) };
+      && (item.state === "unknown" || isLateCancel(item) || !Object.hasOwn(proven, item.id))) };
   });
   // A reply no loaded page can prove needs history back to its admission time. Until that search
   // ends (a page reaches before the reply, or no older page remains), nothing is known about it.
   const pendingSince = visibleRows.reduce((oldest, row) => row.current
-    ? row.items.reduce((at, item) => ["submitted", "unknown", "refused"].includes(item.state) && !provenByReceiptOnly(session, item.text) ? Math.min(at, item.created_at) : at, oldest) : oldest, Infinity);
+    ? row.items.reduce((at, item) => ["submitted", "unknown", "refused"].includes(item.state) && !(isLateCancel(item) && Object.hasOwn(row.proven, item.id)) && !provenByReceiptOnly(session, item.text) ? Math.min(at, item.created_at) : at, oldest) : oldest, Infinity);
   const earliestOf = (rows: readonly HistoryMessage[]) => rows.reduce((at, message) => Math.min(at, Date.parse(message.timestamp ?? "") || Infinity), Infinity);
   const searching = historyPending || (older !== undefined && paged.cursor !== undefined && pendingSince !== Infinity
     && earliestOf(messages) > pendingSince - TRANSCRIPT_CLOCK_SKEW_MS);
@@ -367,6 +367,9 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
             {!client.isDismissed(row, item) && !Object.hasOwn(row.proven, item.id) ? <OutgoingBubble uploadSessionId={session.id} text={item.text} attachments={row.attachments?.[item.id]} onDismiss={client.canDismiss(row, item) ? () => { void client.dismiss(row.target, item.id).catch(() => {}); } : undefined} /> : null}
             {label ? <p role="status" className="history-outgoing-status">{label}</p> : null}
             {cancelNote ? <p role="status" className="history-outgoing-note">{cancelNote}</p> : null}
+            {isLateCancel(item) && client.canDismiss(row, item) ? <div className="history-outgoing-actions">
+              <button type="button" className="btn ghost" onClick={() => void client.dismiss(row.target, item.id).catch(() => {})}>Dismiss</button>
+            </div> : null}
             {client.mayCancelQueued(session, row, item) ? <div className="history-outgoing-actions">
               <button type="button" className="btn ghost" disabled={client.cancelRunning(row.target, item.id)}
                 onClick={() => void client.cancelQueued(session, row.target, item.id)}>Cancel</button>

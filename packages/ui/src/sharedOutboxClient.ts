@@ -1,11 +1,11 @@
 import { AGY_SHELL_CAPABILITY, isOutboxProvider } from "@agent-console/shared/api";
 import { extractUploadedFiles, imageUploadPaths, uploadedFilePaths, type OutgoingAttachment } from "./attachmentPaths.ts";
 import { useEffect, useSyncExternalStore } from "react";
-import { isShellReply, normalizeShellReply, resendPredecessor, SHARED_OUTBOX_MAX_TEXT_BYTES, validOutboxText, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot, type SharedQueueBlocker, type SharedQueueRetirement, type SharedQueueStatus } from "@agent-console/shared/shared-outbox";
+import { CLAUDE_COMPACTION_IN_PROGRESS, isShellReply, normalizeShellReply, resendPredecessor, SHARED_OUTBOX_MAX_TEXT_BYTES, validOutboxText, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot, type SharedQueueBlocker, type SharedQueueRetirement, type SharedQueueStatus } from "@agent-console/shared/shared-outbox";
 import { cancelQueuedSharedOutbox, settleSharedReply, readQueueStatus, releaseQueueBlocker, retireQueueAttempt, retireSubmittedSharedOutbox, transferSharedOutbox, actOnRefusedSharedOutbox, resendUnconfirmedSharedOutbox, admitSharedOutbox, readSharedOutbox, SharedOutboxRequestError, type SharedOutboxTarget } from "./api.ts";
 import { apiBase, nativeConnectionConfigGeneration, nativePrincipalIsActive } from "./runtime.ts";
 import { getPrincipalStorageNamespace } from "./storage.ts";
-import { provenByReceiptOnly, TRANSCRIPT_CLOCK_SKEW_MS, transcriptProof } from "./conversationOutbox.ts";
+import { isLateCancel, provenByReceiptOnly, TRANSCRIPT_CLOCK_SKEW_MS, transcriptProof } from "./conversationOutbox.ts";
 import type { HistoryMessage, Session } from "./types.ts";
 import { isReadOnlySession } from "./readOnlySession.ts";
 import { stripPasteWrappers } from "./pastedContent.ts";
@@ -133,7 +133,9 @@ function reconcileTakenBack(row: SharedClientTarget, newer: boolean): SharedClie
     if (copy.status === "ready") return [copy];
     const item = row.snapshot.items.find(other => other.id === copy.id);
     if (!item) return !newer ? [copy] : row.missing?.some(other => other.id === copy.id) ? [] : [{ ...copy, status: "unconfirmed" }];
-    if (item.revision < copy.revision) return [copy];
+    // At the same revision a held attempt has not seen the request yet.
+    if (item.revision < copy.revision || (item.revision === copy.revision && item.state === "sending")) return [copy];
+    if (item.cancel_requested && (item.state === "sending" || item.state === "unknown")) return [{ ...copy, status: "pending" }];
     if (item.request_id !== null) return [];
     return item.state === "cancelled" ? [{ ...copy, status: "ready" }] : item.state === "queued" ? [{ ...copy, status: "pending" }] : [];
   }) };
@@ -291,9 +293,10 @@ export class SharedOutboxClient {
     return row.snapshot.items.filter(item => localIntentIds.includes(item.id)
       || (unattributedIntentIds.includes(item.id) && item.state !== "submitted"));
   }
-  /** Allow local dismissal when the reply's delivery outcome is unknown. */
+  /** Allow local dismissal when the delivery outcome is unknown, or of the late-cancel note once the transcript has the text. */
   canDismiss(row: SharedClientTarget, item: SharedOutboxItem): boolean {
-    return item.state === "unknown" && !row.dismissedIds?.includes(item.id);
+    return (item.state === "unknown" || (isLateCancel(item) && Object.hasOwn(row.submittedProofs ?? {}, item.id)))
+      && !row.dismissedIds?.includes(item.id);
   }
   isDismissed(row: SharedClientTarget, item: SharedOutboxItem): boolean { return Boolean(row.dismissedIds?.includes(item.id)); }
   /** Hide this device's echo of a reply. Never sends, cancels or edits the server row. */
@@ -542,12 +545,21 @@ export class SharedOutboxClient {
   cancelRunning(target: SharedOutboxTarget, id: string): boolean { return this.cancels.get(this.cancelKey(target, id))?.running === true; }
   /** Why the last Cancel did not take the reply back, while the reply is still as that Cancel left it. */
   cancelNote(target: SharedOutboxTarget, item: SharedOutboxItem): string | undefined {
+    // The edge keeps this request, so the note survives a reload.
+    if (item.cancel_requested) switch (item.state) {
+      case "sending": return this.state(target).takenBack?.some(copy => copy.id === item.id)
+        ? "Edit requested. The text comes back here unless Claude accepts the reply first."
+        : "Cancel requested. The reply is cancelled unless Claude accepts it first.";
+      case "submitted": return "Too late to take this reply back. Claude already accepted it.";
+      case "unknown": return "You asked to take this reply back, but it may have been sent.";
+    }
     const cancel = this.cancels.get(this.cancelKey(target, item.id));
     return item.state !== "refused" && cancel?.subject === cancelSubject(item) ? cancel.note : undefined;
   }
-  /** Only an unclaimed reply of the current session can be taken back. The edge decides again. */
+  /** An unclaimed reply of the current session, or one that waits for a compaction, can be taken back. The edge decides again. */
   mayCancelQueued(session: Session, row: SharedClientTarget, item: SharedOutboxItem): boolean {
-    return item.state === "queued" && item.request_id === null
+    return (item.state === "queued" ? item.request_id === null
+      : item.state === "sending" && item.error_code === CLAUDE_COMPACTION_IN_PROGRESS && !item.cancel_requested)
       && row.target.incarnation === session.session_incarnation && !isReadOnlySession(session);
   }
   /** Replies taken back for editing, in every incarnation of the session. A pending one still shows as queued. */
@@ -557,12 +569,12 @@ export class SharedOutboxClient {
   async discardTakenBack(target: SharedOutboxTarget, id: string): Promise<void> {
     await this.update(target, row => withoutTakenBack(row, [id]));
   }
-  /** Cancel a reply to edit it. Returns its copy only when the edge confirmed that the reply was never claimed. */
+  /** Cancel a reply to edit it. Returns its copy only when the edge already confirmed that the reply was not sent. */
   async takeBack(session: Session, target: SharedOutboxTarget, id: string): Promise<TakenBackReply | undefined> {
     await this.cancelQueued(session, target, id, true);
     return this.state(target).takenBack?.find(copy => copy.id === id && copy.status === "ready");
   }
-  /** Cancel a reply before the edge claims it. The refreshed reply, not the error, says who won. */
+  /** Cancel a reply that waits, or ask for it while an attempt is held. The refreshed reply, not the error, says who won. */
   async cancelQueued(session: Session, target: SharedOutboxTarget, id: string, edit = false): Promise<void> {
     const key = this.cancelKey(target, id);
     if (this.cancels.get(key)?.running) return;
@@ -602,7 +614,7 @@ export class SharedOutboxClient {
       }
     } catch { /* Without the saved copy this attempt requested nothing; the note says so. */ } finally {
       const item = find();
-      if (!item || item.state === "cancelled" || item.state === "refused") this.cancels.delete(key);
+      if (!item || item.cancel_requested || item.state === "cancelled" || item.state === "refused") this.cancels.delete(key);
       else this.cancels.set(key, { running: false, subject: cancelSubject(item),
         note: !saved ? "Could not save the text on this device, so the reply was not changed."
           : item.state !== "queued" ? `This reply was already being sent, so it ${edit ? "cannot be edited" : "was not cancelled"}.`
@@ -708,9 +720,9 @@ export class SharedOutboxClient {
   }
   private recoveryKey(target: SharedOutboxTarget, requestId: string) { return JSON.stringify([this.key(target), requestId]); }
   recovery(target: SharedOutboxTarget, requestId: string): UnknownRecovery | undefined { return this.recoveries.get(this.recoveryKey(target, requestId)); }
-  /** A shell command may have run, and a hidden or proven reply no longer shows its text, so none of them is resent. */
+  /** A shell command may have run, a hidden or proven reply no longer shows its text, and a cancelled one is unwanted, so none of them is resent. */
   mayResendUnknown(session: ReplySession, row: SharedClientTarget, item: SharedOutboxItem): boolean {
-    return row.target.incarnation === session.session_incarnation && !provenByReceiptOnly(session, item.text)
+    return row.target.incarnation === session.session_incarnation && !item.cancel_requested && !provenByReceiptOnly(session, item.text)
       && !this.isDismissed(row, item) && !Object.hasOwn(row.submittedProofs ?? {}, item.id);
   }
   /** One recovery of a reply runs at a time, whichever pane started it. */
