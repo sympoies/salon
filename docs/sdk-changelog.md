@@ -13,7 +13,8 @@ Changes in each Salon core SDK release, newest first.
   reads the session list again. It does not send the request again.
 - A Codex reply that starts with `!` is no longer sent as a prompt (issue #991). The composer keeps the
   draft, and the edge refuses a queued one as `outbox-shell-unavailable`. The direct routes `prompt` and
-  `prompt/v2` refuse it with 409 and the same code, or with 503 if the session list cannot be read. See
+  `prompt/v2` refuse it with 409 and the same code. They answer 503 to any `!` prompt if the session list
+  cannot be read or does not show the session and its provider. See
   [Codex shell replies](reply-delivery.md#codex-shell-replies).
 - The edge accepts `retry_refused` without `resend_of` when the stored receipt proves the refusal
   (issue #1488). Clients on v0.1.173 or earlier send this form. The reply keeps its intent and gets

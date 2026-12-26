@@ -3796,13 +3796,13 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
   /** The direct prompt routes skip the outbox, so they refuse a Codex "!" prompt here (#991). */
   async function refuseCodexShellPrompt(res: ServerResponse, machine: MachineConfig, sessionId: string, text: unknown): Promise<boolean> {
     if (typeof text !== "string" || !isShellReply(text)) return false;
-    const sessions = await queueSessions(machine);
-    if (!sessions) {
+    const session = (await queueSessions(machine).catch(() => null))?.find(entry => entry.id === sessionId);
+    const provider = (session?.provider_resume as { provider?: unknown } | undefined)?.provider ?? session?.agent;
+    if (typeof provider !== "string" || !provider) {
       sendJson(res, 503, { ok: false, error: { code: "outbox-target-unavailable", message: "The session could not be checked, so nothing was sent." } });
       return true;
     }
-    const session = sessions.find(entry => entry.id === sessionId);
-    if (((session?.provider_resume as { provider?: unknown } | undefined)?.provider ?? session?.agent) !== "codex") return false;
+    if (provider !== "codex") return false;
     sendJson(res, 409, { ok: false, error: { code: "outbox-shell-unavailable",
       message: "Codex cannot run shell commands from a reply. Shell commands are available in the terminal view." } });
     return true;

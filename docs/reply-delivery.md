@@ -166,7 +166,8 @@ The [dispatcher](../packages/edge/src/sharedOutbox.ts) runs on the edge.
   a reply queued before an upgrade, a resend and another attempt after an edge restart.
 - The refused reply offers **Edit**, **Discard** and **Resend**, and does not block later replies.
 - The direct routes `prompt` and `prompt/v2` give the same refusal. For text that starts with `!` they read
-  the session list first. If they cannot read it, they answer 503 and send nothing.
+  the session list first. If the list cannot be read, or does not show the session and its provider,
+  they answer 503 and send nothing.
 - Commands typed in the terminal view still show as command blocks.
 
 ## What holds a reply back
