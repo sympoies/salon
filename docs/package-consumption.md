@@ -112,7 +112,7 @@ The first two:
 - Fail before opening a store when invoked with invalid or empty arguments.
   The package-consumer smoke test probes this without a database.
 
-## Display conversation images and file attachments
+## Display conversation images, audio and file attachments
 
 Image descriptors:
 
@@ -121,6 +121,17 @@ Image descriptors:
 - Descriptors keep an optional sanitized `original_name` when the runtime supplies upload metadata
   ([runtime contract work][runtime-image-names]). Without it, the neutral image label is used.
 - Descriptors contain no paths or bytes. Unsupported URLs are not fetched.
+
+Audio descriptors:
+
+- `@agent-console/shared/conversation-audio` exports the size limit, the allowed types, the id
+  validator and the normalizer.
+- User and assistant messages can carry `audio`, with at most 16 entries of `id`, `original_name`,
+  and optional `bytes` and `mime`. An entry without `bytes` and `mime` did not pass the daemon's checks.
+- Entries on assistant messages also have `ref`, the exact reference in the message text.
+- Descriptors contain no paths or bytes. Fetch the file by `id` through the
+  [audio route](../packages/edge/README.md#conversation-audio).
+- The UI package does not play audio yet.
 
 Uploads:
 

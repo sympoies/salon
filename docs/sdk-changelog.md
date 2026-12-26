@@ -8,6 +8,13 @@ Changes in each Salon core SDK release, newest first.
 
 ## Unreleased
 
+- History messages keep `audio` descriptors, and the edge serves the files from
+  `GET /api/history/sessions/:machine/:id/audio/:audio` (issues #1178 and #1345). Audio on a user
+  message is open to anyone who can read the history. Audio on an assistant message is only for root
+  and the session's owner. `./conversation-audio` is a new export of the shared package. The daemon
+  must support audio, and the UI has no player yet. See
+  [conversation audio](../packages/edge/README.md#conversation-audio).
+- Refused history image reads now send `cache-control: private, no-store`, as successful ones do.
 - **Reconnect** on the Shell page now says "Shell is unreachable. Check the network connection." after
   3 seconds without a result (issue #1523). It no longer needs the browser to report that it is offline.
   The message goes away when the terminal opens again. Any Shell request without a response shows the same text.

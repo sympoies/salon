@@ -53,6 +53,7 @@ const API_ROUTES = [
   },
   { id: "remote-image", pattern: "/api/history/sessions/:machine/:id/remote-image/:image", methods: ["GET"], params: ["machine", "id", "image"] },
   { id: "history-image", pattern: "/api/history/sessions/:machine/:id/images/:image", methods: ["GET"], params: ["machine", "id", "image"] },
+  { id: "history-audio", pattern: "/api/history/sessions/:machine/:id/audio/:audio", methods: ["GET"], params: ["machine", "id", "audio"] },
   { id: "resource-events", pattern: "/api/resources/events", methods: ["GET"], params: [] },
   { id: "activity-events", pattern: "/api/activity/events", methods: ["GET"], params: [] },
   { id: "usage", pattern: "/api/usage", methods: ["GET"], params: [] },

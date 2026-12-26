@@ -314,6 +314,14 @@ test("history projection retains frozen file descriptors without extra producer 
   ] }] }), { messages: [{ ...row, files: [file] }] });
 });
 
+test("history projection passes the frozen audio descriptors through without paths or unknown fields", () => {
+  const audio = JSON.parse(readFileSync(new URL("../../shared/test/fixtures/history-audio-v1.json", import.meta.url), "utf8"));
+  const withPrivateFields = audio.messages.map((row: { audio: object[] }) => ({ ...row, audio: row.audio.map(entry => ({ ...entry, path: "/private/voice.ogg" })) }));
+  assert.deepEqual(projectHistoryMessagesDaemonData({ messages: withPrivateFields }), audio);
+  assert.deepEqual(projectHistoryMessagesDaemonData({ messages: [{ ...audio.messages[1], role: "goal" }] }),
+    { messages: [{ id: "assistant-row", role: "goal", text: audio.messages[1].text }] });
+});
+
 test("history projection preserves the frozen owned image path and ignores extra part fields", () => {
   const image = {id:`${"a".repeat(16)}.0.0.${"b".repeat(32)}`, origin:"user_attachment",
     attachment_ref:"upload-opaque", original_name:"photo 1.png",
