@@ -225,6 +225,35 @@ test("a globalRead principal reads any session's conversation, including compact
   } finally { await f.cleanup(); }
 });
 
+test("a globalRead principal reads the info of a session it does not own, on any machine", async () => {
+  const createdAt = "2030-01-01T00:00:00Z";
+  const ref = (id: string) => ({ machine: "cedar", session_id: id, session_created_at: createdAt, session_incarnation: `${id}-inc` });
+  const f = await fixture({ sessions: [{
+    id: "child-session", session_incarnation: "child-inc", created_at: createdAt, role: "reviewer",
+    lineage: { schema_version: "agent-session.session-lineage.v2", parent: ref("lead-session"), parent_revision: 1, opener: ref("dana-session"),
+      starter: { kind: "session", via: "console" } },
+  }] });
+  try {
+    const info = async (id: string, path: string) => {
+      const response = await fetch(`${f.base}/api/sessions/${path}`, { headers: auth(f.tokens[id]!) });
+      return { status: response.status, data: (await response.json() as any).data };
+    };
+    for (const machine of ["cedar", "maple"]) {
+      const { status, data } = await info("observer", `${machine}/child-session/info?created_at=${createdAt}`);
+      assert.equal(status, 200, machine);
+      assert.equal(data.machine, machine);
+      assert.equal(data.parent.session_id, "lead-session", machine);
+      assert.equal(data.opener.session_id, "dana-session", machine);
+      assert.deepEqual(data.badge_source, { kind: "role", role: "reviewer" }, machine);
+      assert.equal((await info("observer", `${machine}/absent-session/info`)).status, 404, `${machine}: unknown session`);
+      assert.equal((await info("observer", `${machine}/child-session/info?created_at=2030-01-02T00:00:00Z`)).status, 404,
+        `${machine}: another creation of the same id`);
+      assert.equal((await info("plain", `${machine}/child-session/info`)).status, 404, `${machine}: an ordinary principal`);
+    }
+    assert.equal((await info("tester-observer", "cedar/child-session/info")).status, 403, "a managed credential gains no route");
+  } finally { await f.cleanup(); }
+});
+
 // Every write or control route that `isRootPrincipal` (or an ownership check
 // root bypasses) guards today. Read routes of a single live session (glance,
 // buffer, drafts, outbox) stay owner-only as well.

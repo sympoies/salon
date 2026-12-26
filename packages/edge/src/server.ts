@@ -1509,8 +1509,10 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         if (isRootPrincipal(_principal)) {
           rootSessionIncarnation = await currentSessionIncarnation(_principal, machine, sessionId, requestId);
         }
+        // The session-info handler looks the session up in a global reader's own list.
+        const handlerDecides = route.id === "session-info" && principalHasGlobalRead(_principal);
         if (isRootPrincipal(_principal) ? !rootSessionIncarnation
-          : !await ownsCurrentSession(_principal, machine, sessionId, requestId,
+          : !handlerDecides && !await ownsCurrentSession(_principal, machine, sessionId, requestId,
             method === "GET" ? readAccessFor : viewerAccessFor)) {
           sendJson(res, 404, { ok: false, error: { message: "session not found" } });
           return;

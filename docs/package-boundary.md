@@ -741,6 +741,7 @@ sees what the root principal sees without gaining any control.
 The flag widens reads only. These read the same way they do for root:
 
 - session and machine lists
+- session info: the parent, opener and badge source (`GET /api/sessions/:machine/:id/info`)
 - the activity and resource event streams
 - history lists
 - history messages and images
