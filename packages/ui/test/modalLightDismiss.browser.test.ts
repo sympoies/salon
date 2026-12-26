@@ -87,6 +87,7 @@ test("light-dismiss requires a backdrop press and release and respects busy stat
       await evaluate("window.pointerEvents = []");
       await send("Input.dispatchTouchEvent", {type:"touchStart",touchPoints:[{x:10,y:10}]});
       await send("Input.dispatchTouchEvent", {type:"touchCancel",touchPoints:[]});
+      await waitFor("window.pointerEvents.includes('pointercancel')");
       await send("Emulation.setTouchEmulationEnabled", {enabled:false});
       assert.deepEqual(await evaluate("window.pointerEvents"), ["pointerdown", "pointercancel"], "touch cancellation reaches backdrop");
       await evaluate("document.querySelector('.modal-backdrop').dispatchEvent(new PointerEvent('pointerup', {bubbles:true})); document.querySelector('.modal-backdrop').click()");
