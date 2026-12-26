@@ -38,7 +38,7 @@ export function outboxReceipt(result: DaemonResult, attempt: OutboxAttempt, look
   return success && body?.data?.submitted === true && body.data.session_incarnation === expected.session_incarnation ? receipt : null;
 }
 
-async function queueSessions(machine: MachineConfig): Promise<Array<Record<string, unknown>> | null> {
+export async function queueSessions(machine: MachineConfig): Promise<Array<Record<string, unknown>> | null> {
   const response = await daemonFetch(machine, "/sessions", { timeoutMs: 3_000 });
   const body = response.body as { ok?: unknown; data?: { sessions?: unknown } } | undefined;
   if (response.status !== 200 || body?.ok !== true || !Array.isArray(body.data?.sessions)) return null;
@@ -225,6 +225,8 @@ export class SharedOutboxDispatcher {
         if (!isOutboxProvider(provider)) { store.refuse(candidate, "outbox-provider-changed"); continue; }
         if (session.status !== "running") continue;
         const requireIdle = provider === "agy";
+        // Codex reads a "!" prompt as plain input, which starts or joins a model turn.
+        if (provider === "codex" && isShellReply(candidate.item.text)) { store.refuse(candidate, "outbox-shell-unavailable"); continue; }
         // agy "!" text goes to the daemon's shell route or nowhere: it is never sent as a prompt.
         const shell = requireIdle && isShellReply(candidate.item.text);
         const shellText = shell && !candidate.extensionGrant && sessionCapabilities(session.capabilities).includes(AGY_SHELL_CAPABILITY)
