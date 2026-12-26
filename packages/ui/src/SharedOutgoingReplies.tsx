@@ -255,7 +255,14 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
     // Opening a block takes the reader off the bottom without a scroll event. Expect that from any
     // click, because a resize can come first, and check on the next frame.
     let opened = false;
-    const onScroll = () => { following.current = atBottom(viewport.clientHeight); opened = false; };
+    let height = viewport.clientHeight, width = viewport.clientWidth;
+    const onScroll = () => {
+      // While the window edge is dragged, the event of the last step can arrive after the next one has
+      // wrapped the text again. The observer has yet to handle that width, so this says nothing about the reader.
+      if (viewport.clientWidth !== width) return;
+      following.current = atBottom(viewport.clientHeight);
+      opened = false;
+    };
     const onClick = () => {
       opened = true;
       requestAnimationFrame(() => { opened = !atBottom(viewport.clientHeight); });
@@ -266,7 +273,6 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
     // A growing composer gives the messages less room. That is not the reader leaving the bottom.
     // Compare with the height before the resize. A new width also wraps the text again and changes the
     // content height, so only an opened block counts then.
-    let height = viewport.clientHeight, width = viewport.clientWidth;
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => {
       const stays = viewport.clientWidth === width ? atBottom(height) : !opened;
       if (following.current && stays) viewport.scrollTop = viewport.scrollHeight;

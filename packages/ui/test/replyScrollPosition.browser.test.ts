@@ -105,6 +105,14 @@ test("adding a reply or older messages respects the reader's place in the conver
       await afterLayout();
       if (!block.open) throw new Error("The block did not open");
     };
+    // As when someone drags the window edge: one step between frames, so before the scroll event of the last step.
+    window.narrowInSteps = async (ratio, steps) => {
+      const width = viewport().offsetWidth;
+      for (let step = 1; step <= steps; step++) {
+        viewport().style.width = width * (1 - (1 - ratio) * step / steps) + "px";
+        await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve)));
+      }
+    };
     window.place = async () => {
       await afterLayout();
       const list = viewport().getBoundingClientRect();
@@ -248,15 +256,16 @@ test("adding a reply or older messages respects the reader's place in the conver
     }
     // The reply has actions and wraps by more than the follow limit in one step.
     for (const [view, width, narrow, height] of [["modal", 384, 320, 832], ["modal", 600, 384, 832], ["tile", 1440, 800, 900]] as const) {
-      const narrowAfter = async (action: "toBottom" | "openBlock") => {
+      const narrowAfter = async (action: "toBottom" | "openBlock", replies = 1, steps = 1) => {
         await page.setViewport(width, height, 1);
         await page.navigate("about:blank");
         await page.evaluate(`document.body.innerHTML = ${JSON.stringify(markup)}`);
         await page.evaluate(code);
-        await page.evaluate(`window.openConversation("${view}", ${JSON.stringify([LONG])}, "queued")`);
+        await page.evaluate(`window.openConversation("${view}", ${JSON.stringify(Array<string>(replies).fill(LONG))}, "queued")`);
         await page.evaluate(`window.${action}()`);
         const before = await page.evaluate<Place>("window.place()");
-        await page.setViewport(narrow, height, 1);
+        if (steps > 1) await page.evaluate(`window.narrowInSteps(${narrow / width}, ${steps})`);
+        else await page.setViewport(narrow, height, 1);
         const after = await page.evaluate<Place>("window.place()");
         assert.ok(after.contentHeight - before.contentHeight >= 48, `the text wraps by more than the limit: ${JSON.stringify([before, after])}`);
         return after;
@@ -267,6 +276,14 @@ test("adding a reply or older messages respects the reader's place in the conver
       });
       await t.test(`${view} from ${width} to ${narrow}: a block that the reader just opened stays in view`, async () => {
         const after = await narrowAfter("openBlock");
+        assert.ok(after.openedBlockVisible, `the opened block is still in view: ${JSON.stringify(after)}`);
+      });
+      await t.test(`${view} from ${width} to ${narrow} in steps: a reader at the bottom stays there`, async () => {
+        const after = await narrowAfter("toBottom", 8, 5);
+        assert.ok(after.below <= 1, `the reader is still at the bottom: ${JSON.stringify(after)}`);
+      });
+      await t.test(`${view} from ${width} to ${narrow} in steps: a block that the reader just opened stays in view`, async () => {
+        const after = await narrowAfter("openBlock", 1, 5);
         assert.ok(after.openedBlockVisible, `the opened block is still in view: ${JSON.stringify(after)}`);
       });
     }
