@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { Window } from "happy-dom";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
@@ -32,13 +32,17 @@ const fixture: Plugin = {
   },
 };
 
+// A timed-out case keeps running. Let it clean up before the next case starts,
+// or they share globals and its open module server keeps the process alive.
+function runToCleanup(t: TestContext, body: () => Promise<void>): Promise<void> {
+  const run = body();
+  t.after(() => run.catch(() => {}));
+  return run;
+}
+
 for (const scenario of ["success", "http-failure", "unreachable", "stalled", "browser", "adapter", "adapter-failure", "adapter-revoke-failure"] as const) {
   test(scenario === "browser" ? "browser Sign out keeps cookie login behavior and leaves device storage untouched"
-    : `${scenario} Sign out clears the native token and stays signed out after App reload`, { timeout: 15_000 }, async (t) => {
-    // Each scenario is a fresh document; earlier tests must not spend its boot budget.
-    const processNow = performance.now.bind(performance);
-    const documentStartedAt = processNow();
-    t.mock.method(performance, "now", () => processNow() - documentStartedAt);
+    : `${scenario} Sign out clears the native token and stays signed out after App reload`, { timeout: 15_000 }, (t) => runToCleanup(t, async () => {
     const native = scenario !== "browser";
     const window = new Window({ url: "http://localhost" });
     if (native) Object.assign(window, { __TAURI_INTERNALS__: {} });
@@ -94,11 +98,13 @@ for (const scenario of ["success", "http-failure", "unreachable", "stalled", "br
     globalThis.__signOutHttp = http;
     globalThis.fetch = http;
     const waitFor = async (condition: () => boolean) => {
-      for (let attempt = 0; attempt < 200; attempt++) {
-        if (condition()) return;
+      while (!condition()) {
+        if (t.signal.aborted) {
+          t.diagnostic(`Sign out fixture did not reach the expected screen (auth requests: ${authRequests}, logout requests: ${logoutRequests.length})`);
+          throw t.signal.reason;
+        }
         await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
       }
-      assert.fail(`Sign out fixture did not reach the expected screen (auth requests: ${authRequests}, logout requests: ${logoutRequests.length})`);
     };
     let persisted = { serverUrl: "https://console.example.test:8791", token: "synthetic-signout-token-1075" };
     try {
@@ -112,6 +118,11 @@ for (const scenario of ["success", "http-failure", "unreachable", "stalled", "br
         runtime.saveToken("synthetic-signout-token-1075");
       }
       const { default: App } = await ssr.loadModule<typeof import("../src/App.tsx")>("/src/App.tsx");
+      // Each scenario is a fresh document; earlier tests and loading the modules
+      // must not spend its boot budget.
+      const processNow = performance.now.bind(performance);
+      const documentStartedAt = processNow();
+      t.mock.method(performance, "now", () => processNow() - documentStartedAt);
       await act(async () => root.render(createElement(App)));
       await waitFor(() => container.querySelector('[aria-label="Open Settings"]') !== null);
       const { conversationImageCache } = await ssr.loadModule<typeof import("../src/conversationImageCache.ts")>("/src/conversationImageCache.ts");
@@ -188,5 +199,5 @@ for (const scenario of ["success", "http-failure", "unreachable", "stalled", "br
       Object.assign(globalThis, previous);
       await window.happyDOM.close();
     }
-  });
+  }));
 }
