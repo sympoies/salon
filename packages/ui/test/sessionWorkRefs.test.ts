@@ -114,6 +114,18 @@ test("unsafe repositories and GitLab references without a session directory stay
   assert.deepEqual(isLink(gitlab, " "), { title: false, chip: false }, "no directory to look the host up from");
   const unsafeGitlab: WorkFixture = { program: null, issues: [{ provider: "gitlab", repository: "example", number: 7 }], inherited: false };
   assert.deepEqual(isLink(unsafeGitlab, "/synthetic/project"), { title: false, chip: false });
+  const nestedGithub: WorkFixture = { program: null, issues: [{ provider: "github", repository: "example/team/project", number: 7 }], inherited: false };
+  assert.equal(workRefTitleNodes("fix example/team/project#7 now", nestedGithub), null);
+  assert.doesNotMatch(renderToStaticMarkup(createElement(SessionWorkRefs, { title: "Review", work: nestedGithub })), /<a /);
+});
+
+test("a GitLab reference does not match the end of a longer nested path", async () => {
+  const { workRefTitleNodes, SessionWorkRefs } = await ssr.loadModule<typeof import("../src/SessionWorkRefs.tsx")>("/src/SessionWorkRefs.tsx");
+  const work: WorkFixture = { program: null, issues: [{ provider: "gitlab", repository: "team/project", number: 7 }], inherited: false };
+  const session = { machine: "fixture", cwd: "/synthetic/project" };
+  const title = "example/team/project#7 triage";
+  assert.equal(workRefTitleNodes(title, work, session), null, "the title names a repository in another group");
+  assert.match(renderToStaticMarkup(createElement(SessionWorkRefs, { title, work, session })), /project#7/, "the unlinked reference keeps its chip");
   const unsafe: WorkFixture = { program: null, issues: [{ provider: "github", repository: "example", number: 7 }], inherited: false };
   assert.equal(workRefTitleNodes("fix example#7 now", unsafe), null);
   const unsafeChips = renderToStaticMarkup(createElement(SessionWorkRefs, { title: "Review", work: unsafe }));

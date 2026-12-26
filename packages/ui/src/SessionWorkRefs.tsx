@@ -4,6 +4,8 @@ import { useRepositoryLink, type RepositorySession } from "./repositoryLink.ts";
 import { openExternalTerminalUrl } from "./terminalLinks.ts";
 
 const SAFE_REPOSITORY_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+/** GitLab groups nest, so a project path can have more than two components. */
+const SAFE_GITLAB_REPOSITORY_RE = /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+$/;
 
 function refKey(ref: SessionWorkRef): string {
   return JSON.stringify([ref.provider, ref.repository, ref.number]);
@@ -11,8 +13,8 @@ function refKey(ref: SessionWorkRef): string {
 
 /** A GitLab reference names no host, so it also needs a session directory to look the host up from. */
 function isLinkableRef(ref: SessionWorkRef, session: RepositorySession | undefined): boolean {
-  return SAFE_REPOSITORY_RE.test(ref.repository) &&
-    (ref.provider === "github" || (ref.provider === "gitlab" && Boolean(session?.cwd?.trim())));
+  if (ref.provider === "gitlab") return SAFE_GITLAB_REPOSITORY_RE.test(ref.repository) && Boolean(session?.cwd?.trim());
+  return ref.provider === "github" && SAFE_REPOSITORY_RE.test(ref.repository);
 }
 
 function refIssueUrl(ref: SessionWorkRef): string {
@@ -42,6 +44,7 @@ function escapeRegExp(value: string): string {
 }
 
 const REPO_TOKEN_RE = /[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)?$/;
+const GITLAB_REPO_TOKEN_RE = /[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/;
 
 /**
  * Whether a bare `#n` occurrence starting at `hashIndex` may link to `ref`. A
@@ -51,7 +54,7 @@ const REPO_TOKEN_RE = /[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)?$/;
  * including a same-number issue in a different repository, keeps the chip.
  */
 function bareOccurrenceIsLinkable(title: string, hashIndex: number, ref: SessionWorkRef): boolean {
-  const token = title.slice(0, hashIndex).match(REPO_TOKEN_RE)?.[0];
+  const token = title.slice(0, hashIndex).match(ref.provider === "gitlab" ? GITLAB_REPO_TOKEN_RE : REPO_TOKEN_RE)?.[0];
   if (token === undefined) return true;
   return token === ref.repository || token === ref.repository.split("/").at(-1);
 }

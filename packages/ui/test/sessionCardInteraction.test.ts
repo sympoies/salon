@@ -158,8 +158,9 @@ for (const width of [360, 384, 412, 1280]) {
     ["chip", "Review", '.session-work-refs [role="link"]'],
     ["title reference", "fix example/project#7 now", `${mobile ? ".mobile-session-card-title" : ".slot-title-label"} [role="link"]`],
   ] as const) {
-    const activate = async (repositoryUrl: string, key?: string) => {
-      const dom = await mount(width, false, false, false, { title: sessionTitle, work: gitlabWork }, repositoryUrl);
+    const activate = async (repositoryUrl: string, key?: string, repository = "example/project") => {
+      const work = { ...gitlabWork, issues: [{ ...gitlabWork.issues[0]!, repository }] };
+      const dom = await mount(width, false, false, false, { title: sessionTitle.replace("example/project", repository), work }, repositoryUrl);
       const link = dom.container.querySelector<HTMLElement>(selector);
       assert.ok(link, `the GitLab ${surface} is a link`);
       assert.equal(link.tabIndex, 0, "the keyboard can reach the reference");
@@ -178,6 +179,10 @@ for (const width of [360, 384, 412, 1280]) {
           ["repo:https://gitlab.example.invalid/Example/Project/-/issues/7"]);
       });
     }
+    test(`${width}px: GitLab ${surface} in a nested group opens the full path`, async () => {
+      assert.deepEqual(await activate("https://gitlab.example.invalid/example/team/project", undefined, "example/team/project"),
+        ["repo:https://gitlab.example.invalid/example/team/project/-/issues/7"]);
+    });
     for (const [reason, repositoryUrl] of [
       ["another repository", "https://gitlab.example.invalid/example/other"],
       ["a longer path", "https://gitlab.example.invalid/group/example/project"],
