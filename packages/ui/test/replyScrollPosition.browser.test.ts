@@ -9,6 +9,9 @@ const MULTI_LINE = "First line\nSecond line\nThird line\nFourth line";
 
 const LONG = "A longer sample reply that wraps onto more lines. ".repeat(8).trim();
 
+// Narrowing must add well over 48 px of text on every browser version.
+const NARROWING = "A longer sample reply that wraps onto more lines. ".repeat(24).trim();
+
 interface Place {
   readonly contentHeight: number;
   readonly below: number;
@@ -302,13 +305,14 @@ test("adding a reply or older messages respects the reader's place in the conver
       });
     }
     // The reply has actions and wraps by more than the follow limit in one step.
-    for (const [view, width, narrow, height] of [["modal", 384, 320, 832], ["modal", 600, 384, 832], ["tile", 1440, 800, 900]] as const) {
+    // The modal views are tall so that a just opened block above the long reply is in view before the narrowing.
+    for (const [view, width, narrow, height] of [["modal", 384, 320, 1200], ["modal", 600, 384, 1200], ["tile", 1440, 800, 900]] as const) {
       const narrowAfter = async (action: "toBottom" | "openBlock", replies = 1, steps = 1) => {
         await page.setViewport(width, height, 1);
         await page.navigate("about:blank");
         await page.evaluate(`document.body.innerHTML = ${JSON.stringify(markup)}`);
         await page.evaluate(code);
-        await page.evaluate(`window.openConversation("${view}", ${JSON.stringify(Array<string>(replies).fill(LONG))}, "queued")`);
+        await page.evaluate(`window.openConversation("${view}", ${JSON.stringify(Array<string>(replies).fill(NARROWING))}, "queued")`);
         await page.evaluate(`window.${action}()`);
         const before = await page.evaluate<Place>("window.place()");
         if (steps > 1) await page.evaluate(`window.narrowInSteps(${narrow / width}, ${steps})`);
