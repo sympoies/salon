@@ -103,7 +103,7 @@ export function PhoneConversationPane({ session, machineReachable, historyUnavai
     },
   } : {};
 
-  const outgoing = <><OutgoingReplies session={session} messages={conversation.messages} /><SharedOutgoingReplies replyDrafts={drafts} onEdit={openEditor} key={proofGeneration} historyPending={proofGeneration !== 0 && !conversation.messagesLoaded} session={session} messages={conversation.messages} older={conversation.session ? { machine: conversation.session.machine, historyId: conversation.session.id, cursor: conversation.olderCursor } : undefined} /></>;
+  const outgoing = <><OutgoingReplies session={session} messages={conversation.messages} /><SharedOutgoingReplies viewportRef={conversation.viewportRef} replyDrafts={drafts} onEdit={openEditor} key={proofGeneration} historyPending={proofGeneration !== 0 && !conversation.messagesLoaded} session={session} messages={conversation.messages} older={conversation.session ? { machine: conversation.session.machine, historyId: conversation.session.id, cursor: conversation.olderCursor } : undefined} /></>;
   return (
     // A double-click selects history text; it never toggles the focused session.
     <div ref={rootRef} className="phone-conversation-pane" onDoubleClick={(event) => event.stopPropagation()}>

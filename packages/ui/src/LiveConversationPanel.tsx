@@ -117,7 +117,7 @@ export function LiveConversationPanel({ session, onClose, machineReachable = tru
 
   useShortcutClose("conversation", close);
 
-  const outgoing = <><OutgoingReplies session={session} messages={conversation.messages} /><SharedOutgoingReplies replyDrafts={drafts} onEdit={openEditor} key={proofGeneration} historyPending={proofGeneration !== 0 && !conversation.messagesLoaded} session={session} messages={conversation.messages} older={conversation.session ? { machine: conversation.session.machine, historyId: conversation.session.id, cursor: conversation.olderCursor } : undefined} /></>;
+  const outgoing = <><OutgoingReplies session={session} messages={conversation.messages} /><SharedOutgoingReplies viewportRef={conversation.viewportRef} replyDrafts={drafts} onEdit={openEditor} key={proofGeneration} historyPending={proofGeneration !== 0 && !conversation.messagesLoaded} session={session} messages={conversation.messages} older={conversation.session ? { machine: conversation.session.machine, historyId: conversation.session.id, cursor: conversation.olderCursor } : undefined} /></>;
   return (
     <div ref={panelRef} hidden={voiceOpen}>
     <Modal

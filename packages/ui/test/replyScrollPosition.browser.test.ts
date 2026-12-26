@@ -1,0 +1,204 @@
+import { strict as assert } from "node:assert";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import react from "@vitejs/plugin-react";
+import { build } from "vite";
+import { launchPage } from "./support/browserPage.ts";
+
+const MULTI_LINE = "First line\nSecond line\nThird line\nFourth line";
+
+interface Sent {
+  readonly rowTop: number;
+  readonly rowBottom: number;
+  readonly viewportTop: number;
+  readonly viewportBottom: number;
+}
+
+test("adding a reply or older messages respects the reader's place in the conversation", async t => {
+  const fixture = `
+    import React from "react";
+    import { createRoot } from "react-dom/client";
+    import { PhoneConversationPane } from "/src/PhoneConversationPane.tsx";
+    import { SessionSlot } from "/src/SessionSlot.tsx";
+    import { LiveConversationPanel } from "/src/LiveConversationPanel.tsx";
+    import { makeSession, makeSessionSlotProps } from "/test/support/fixtures.ts";
+    import { syncPhoneTier } from "/src/phoneTier.ts";
+    import { addReplies } from "fixture-outbox";
+
+    const session = makeSession({ id: "sample", machine: "fixture", cwd: "/workspace", repo_name: "sample",
+      session_incarnation: "sample-incarnation",
+      title: "Sample conversation", provider_resume: { provider: "codex", session_id: "sample-thread" } });
+    const viewport = () => document.querySelector(".history-messages");
+    const message = id => viewport().querySelector('[data-history-message-id="' + id + '"]');
+    const afterLayout = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const waitFor = async condition => {
+      for (let attempt = 0; attempt < 100; attempt++) {
+        if (condition()) return;
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      throw new Error("Conversation fixture did not settle");
+    };
+    const send = async (text, whileDrafted = () => {}) => {
+      const shown = viewport().querySelectorAll(".history-outgoing-reply").length;
+      const input = document.querySelector(".conversation-composer textarea");
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(input, text);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await afterLayout();
+      whileDrafted();
+      await afterLayout();
+      [...document.querySelectorAll(".conversation-composer button")]
+        .find(button => /^send/i.test(button.getAttribute("aria-label") ?? button.textContent)).click();
+      await waitFor(() => viewport().querySelectorAll(".history-outgoing-reply").length > shown);
+      await waitFor(() => !viewport().querySelector('[data-status="uploading"]'));
+      await afterLayout();
+    };
+    window.openConversation = async (view, earlier) => {
+      addReplies(earlier);
+      syncPhoneTier();
+      const tile = makeSessionSlotProps({ session, slot: "fixture/sample", options: [session] });
+      const content = view === "tile"
+        ? React.createElement("ol", { className: "session-workspace desktop mode-2 slots-2" },
+          React.createElement(SessionSlot, { ...tile, view: { ...tile.view, sessionListDisplay: "conversation" } }),
+          React.createElement(SessionSlot, makeSessionSlotProps({ index: 1, slot: null })))
+        : React.createElement(view === "phone" ? PhoneConversationPane : LiveConversationPanel, { session,
+          machineReachable: true, swipeEnabled: false, onSwipe() {}, refreshRef: { current: null }, onClose() {},
+          showComposer: true, docked: false });
+      createRoot(document.querySelector("#root")).render(content);
+      await waitFor(() => viewport() && message("message-23"));
+      await afterLayout();
+    };
+    window.sendAtBottom = async text => {
+      viewport().scrollTop = viewport().scrollHeight;
+      await afterLayout();
+      // The composer has grown for a wrapped draft; a small scroll must not count as leaving the bottom.
+      await send(text, () => { viewport().scrollTop -= 1; });
+      const row = [...viewport().querySelectorAll(".history-outgoing-reply")].at(-1).getBoundingClientRect();
+      const box = viewport().getBoundingClientRect();
+      return { rowTop: row.top, rowBottom: row.bottom, viewportTop: box.top, viewportBottom: box.bottom };
+    };
+    window.sendWhileReadingOlder = async () => {
+      viewport().scrollTop = viewport().scrollHeight - viewport().clientHeight - 300;
+      await afterLayout();
+      const before = viewport().scrollTop;
+      await send("Sample reply");
+      return viewport().scrollTop - before;
+    };
+    window.loadOlderAbove = async () => {
+      viewport().scrollTop = 40;
+      await afterLayout();
+      const before = message("message-2").getBoundingClientRect().top;
+      viewport().querySelector(".history-load-older").click();
+      await waitFor(() => message("older-0"));
+      await afterLayout();
+      return message("message-2").getBoundingClientRect().top - before;
+    };
+  `;
+  const bundled = await build({
+    configFile: false,
+    logLevel: "silent",
+    resolve: { conditions: ["source"] },
+    define: { "process.env.NODE_ENV": JSON.stringify("production") },
+    plugins: [react(), {
+      name: "reply-scroll-fixture",
+      enforce: "pre",
+      resolveId(id) {
+        if (id.endsWith("reply-scroll-fixture")) return "\0reply-scroll-fixture";
+        if (id === "fixture-outbox" || id === "./sharedOutboxClient.ts") return "\0fixture-outbox";
+        if (id === "./api.ts") return "\0fixture-history";
+        if (id === "./resourceEvents.ts") return "\0fixture-resources";
+        if (id === "./TerminalPane.tsx") return "\0fixture-terminal";
+      },
+      load(id) {
+        if (id === "\0reply-scroll-fixture") return fixture;
+        if (id === "\0fixture-outbox") return `
+          import { useSyncExternalStore } from "react";
+          const listeners = new Set();
+          let state = { admissions: [], items: [] };
+          const change = next => { state = { ...state, ...next }; for (const listener of listeners) listener(); };
+          export function addReplies(texts) {
+            change({ items: texts.map((text, index) => ({ id: "earlier-" + index, text, state: "submitted", created_at: Date.now() })) });
+          }
+          const subscribe = listener => { listeners.add(listener); return () => listeners.delete(listener); };
+          const client = {
+            targets: session => [{ key: "sample", target: { incarnation: session.session_incarnation }, ...state }],
+            enqueue: async (_session, text) => {
+              // As in the real client: a local upload row first, then the server's row for the same reply.
+              const reply = { id: "reply", text, created_at: Date.now() };
+              change({ admissions: [reply] });
+              setTimeout(() => change({ admissions: [], items: [...state.items, { ...reply, state: "sending" }] }), 50);
+              return reply.id;
+            },
+            refreshConversation: async () => {}, transferAdmissions: async () => {}, confirmSubmitted: async () => {},
+            retainedEdits: () => [], blockerError: () => false, retirements: () => [], blockers: () => [], submittedProof: () => ({}),
+            outgoingItems: row => row.items, isDismissed: () => false, error: () => undefined, canDismiss: () => false,
+            recovery: () => undefined, mayCancelQueued: () => false, takenBack: () => [], cancelNote: () => undefined,
+          };
+          export function usesSharedOutbox() { return true; }
+          export function sharedOutboxTarget(session) { return { machine: session.machine, id: session.id, incarnation: session.session_incarnation }; }
+          export function useSentAttachmentName() { return () => undefined; }
+          export function useSharedOutbox() { useSyncExternalStore(subscribe, () => state); return client; }
+          export function sharedOutboxClient() { return client; }
+        `;
+        if (id === "\0fixture-history") return `
+          export * from "/src/api.ts?original";
+          export const listHistorySessions = async machine => ({
+            ok: true, latestMessagePaging: true,
+            sessions: [{ id: "sample-history", machine, provider: "codex", provider_session_id: "sample-thread" }],
+          });
+          const page = (prefix, label) => Array.from({ length: 24 }, (_, index) => ({
+            id: prefix + "-" + index, role: index % 2 ? "assistant" : "user", text: label + " " + (index + 1),
+          }));
+          export const listHistoryMessages = async (_machine, _id, options) => options?.direction === "older"
+            ? { ok: true, messages: page("older", "Older sample message") }
+            : { ok: true, olderCursor: "older-1", messages: page("message", "Sample history message") };
+        `;
+        if (id === "\0fixture-resources") return `
+          export const RESOURCE_RECONCILE_MS = 30000;
+          export const resourceEvents = { subscribe() { return () => {}; } };
+        `;
+        if (id === "\0fixture-terminal") return 'export function TerminalPane() { throw Error("Fixture opened a terminal"); }';
+      },
+    }],
+    build: { write: false, minify: false, lib: { entry: "reply-scroll-fixture", name: "ReplyScrollFixture", formats: ["iife"] } },
+  });
+  const output = Array.isArray(bundled) ? bundled[0] : bundled;
+  assert.ok(output && "output" in output);
+  const code = output.output.filter(item => item.type === "chunk").map(item => item.code).join("\n");
+  const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
+  const markup = `<style>${css} html,body{margin:0}#root{display:flex;height:100vh}</style><div id="root"></div>`;
+  const page = await launchPage();
+  try {
+    for (const [view, width, height] of [
+      ["modal", 320, 832], ["modal", 384, 832], ["modal", 600, 832], ["modal", 761, 832], ["phone", 384, 832], ["tile", 1440, 900],
+    ] as const) {
+      const open = async (earlier: readonly string[] = []) => {
+        await page.setViewport(width, height, 1);
+        await page.navigate("about:blank");
+        await page.evaluate(`document.body.innerHTML = ${JSON.stringify(markup)}`);
+        await page.evaluate(code);
+        await page.evaluate(`window.openConversation("${view}", ${JSON.stringify(earlier)})`);
+      };
+      for (const [label, text, earlier] of [
+        ["a sent reply", "Sample reply", []],
+        ["a reply sent from a multi-line draft", MULTI_LINE, []],
+        ["a reply sent from a multi-line draft after an earlier reply", MULTI_LINE, ["Earlier reply"]],
+        ["a reply sent after earlier replies that fill the view", "Sample reply", Array.from({ length: 24 }, (_, index) => `Earlier reply ${index + 1}`)],
+      ] as const) await t.test(`${view} at ${width}×${height}: a reader at the bottom sees ${label}`, async () => {
+        await open(earlier);
+        const sent = await page.evaluate<Sent>(`window.sendAtBottom(${JSON.stringify(text)})`);
+        assert.ok(sent.rowTop >= sent.viewportTop && sent.rowBottom <= sent.viewportBottom, `the whole row is visible: ${JSON.stringify(sent)}`);
+      });
+      await t.test(`${view} at ${width}×${height}: a reader who scrolled up stays there`, async () => {
+        await open();
+        assert.equal(await page.evaluate<number>("window.sendWhileReadingOlder()"), 0, "adding a reply does not move the reader");
+      });
+      await t.test(`${view} at ${width}×${height}: older messages load above the reader`, async () => {
+        await open();
+        const moved = await page.evaluate<number>("window.loadOlderAbove()");
+        assert.ok(Math.abs(moved) <= 1, `the message being read stays in place, moved ${moved}px`);
+      });
+    }
+  } finally {
+    await page.close();
+  }
+});
