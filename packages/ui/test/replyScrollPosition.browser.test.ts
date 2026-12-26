@@ -404,6 +404,48 @@ test("adding a reply or older messages respects the reader's place in the conver
         assert.ok(after.below >= 100, `the reader stays scrolled up: ${JSON.stringify(after)}`);
       });
     }
+    // Getting wider and taller at the same time (maximizing or dragging a corner outward).
+    {
+      const openWideTall = async () => {
+        await page.setViewport(600, 700, 1);
+        await page.navigate("about:blank");
+        await page.evaluate(`document.body.innerHTML = ${JSON.stringify(markup)}`);
+        await page.evaluate(code);
+        await page.evaluate(`window.openConversation("modal", ${JSON.stringify(Array<string>(8).fill(LONG))}, "queued")`);
+      };
+      await t.test("modal from 600×700 to 1400×1000: a reader at the bottom still follows afterward", async () => {
+        await openWideTall();
+        await page.evaluate("window.toBottom()");
+        await page.setViewport(1400, 1000, 1);
+        await page.evaluate("window.shrinkHeightInSteps(60, 2)");
+        const after = await page.evaluate<Place>("window.place()");
+        assert.ok(after.below <= 1, `the reader still follows the bottom after wider+taller: ${JSON.stringify(after)}`);
+      });
+      await t.test("modal from 600×700 to 1400×1000: a reader who scrolled up is not pulled to the bottom", async () => {
+        await openWideTall();
+        await page.evaluate("window.toBottom()");
+        await page.evaluate("window.scrollUp(1500)");
+        await page.setViewport(1400, 1000, 1);
+        const after = await page.evaluate<Place>("window.place()");
+        assert.ok(after.below >= 100, `the reader stays scrolled up: ${JSON.stringify(after)}`);
+      });
+      await t.test("modal from 600×700 wider and taller in steps: a reader at the bottom still follows afterward", async () => {
+        await openWideTall();
+        await page.evaluate("window.toBottom()");
+        await page.evaluate("window.resizeInSteps(800, 300, 5)");
+        await page.evaluate("window.shrinkHeightInSteps(60, 2)");
+        const after = await page.evaluate<Place>("window.place()");
+        assert.ok(after.below <= 1, `the reader still follows the bottom after wider+taller in steps: ${JSON.stringify(after)}`);
+      });
+      await t.test("modal from 600×700 wider and taller in steps: a reader who scrolled up is not pulled to the bottom", async () => {
+        await openWideTall();
+        await page.evaluate("window.toBottom()");
+        await page.evaluate("window.scrollUp(1500)");
+        await page.evaluate("window.resizeInSteps(800, 300, 5)");
+        const after = await page.evaluate<Place>("window.place()");
+        assert.ok(after.below >= 100, `the reader stays scrolled up: ${JSON.stringify(after)}`);
+      });
+    }
   } finally {
     await page.close();
   }
