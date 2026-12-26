@@ -278,12 +278,21 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
     // Opening a block takes the reader off the bottom without a scroll event. Expect that from any
     // click, because a resize can come first, and check on the next frame.
     let opened = false;
-    let height = viewport.clientHeight, width = viewport.clientWidth;
+    let height = viewport.clientHeight, width = viewport.clientWidth, scrollTop = viewport.scrollTop;
+    // Widening unwraps text above the view so browser scroll anchoring can lower scrollTop on its own;
+    // only treat a scrollTop drop as the reader scrolling up when the view did not get wider.
+    const scrolledUp = () => viewport.clientWidth <= width && viewport.scrollTop < scrollTop - 1 && !atBottom(viewport.clientHeight);
     const onScroll = () => {
       // While the window edge is dragged, the event of the last step can arrive after the next one has
-      // wrapped the text again. The observer has yet to handle that width, so this says nothing about the reader.
-      if (viewport.clientWidth !== width) return;
+      // resized the view. The observer has yet to handle that size, so ignore it unless the reader scrolled up,
+      // or down to the bottom as it was before the resize.
+      if (viewport.clientWidth !== width || viewport.clientHeight !== height) {
+        if (scrolledUp()) following.current = false;
+        else if (viewport.scrollTop > scrollTop + 1 && atBottom(height)) following.current = true;
+        return;
+      }
       following.current = atBottom(viewport.clientHeight);
+      scrollTop = viewport.scrollTop;
       opened = false;
     };
     const onClick = () => {
@@ -297,10 +306,12 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
     // Compare with the height before the resize. A new width also wraps the text again and changes the
     // content height, so only an opened block counts then.
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => {
+      if (scrolledUp()) following.current = false;
       const stays = viewport.clientWidth === width ? atBottom(height) : !opened;
       if (following.current && stays) viewport.scrollTop = viewport.scrollHeight;
       height = viewport.clientHeight;
       width = viewport.clientWidth;
+      scrollTop = viewport.scrollTop;
     });
     observer?.observe(viewport);
     return () => {
