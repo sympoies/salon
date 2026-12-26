@@ -34,6 +34,7 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
   const patches: unknown[] = [];
   const checks: string[] = [];
   let checkCode = "structured-prompt-outcome-unknown";
+  let patchConflict: string | undefined;
   let checkGate: Promise<void> | undefined;
   const blockerReleases: unknown[] = [];
   let foreignBlockers: { id: string; kind: "hold" | "unconfirmed"; since: number; revision: number; own: boolean; can_release: boolean }[] = [];
@@ -172,6 +173,7 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
           items: snapshot.items.map(item => item.id === intent ? { ...item, revision: item.revision + 1 } : item) };
         if (mode === "failed-patch") throw new TypeError("Synthetic unreachable edge");
         const item = snapshot.items.find(item => item.id === intent)!;
+        if (patchConflict) return Response.json({ ok: false, error: { code: patchConflict } }, { status: 409 });
         if (mode === "denied-patch") return Response.json({ ok: false, error: { code: "outbox-authorization-changed" } }, { status: 403 });
         if (body.base_revision !== item.revision) return Response.json({ ok: false, error: { code: "outbox-revision-conflict" } }, { status: 409 });
         if (body.operation === "resend_unconfirmed" && (item.state !== "unknown" || body.confirm_duplicate !== true || body.resend_of !== item.request_id))
@@ -265,6 +267,8 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
       }))); await settle();
     },
     mode(value: typeof mode) { mode = value; },
+    /** The server refuses each reply action with this code and changes nothing. */
+    patchConflict(code: string | undefined) { patchConflict = code; },
     /** The server keeps earlier rows when it admits another one. */
     keepRows() { keepRows = true; },
     online(value: boolean) { Object.defineProperty(window.navigator, "onLine", { value, configurable: true }); },
@@ -1884,6 +1888,47 @@ test("a lost resend response recovers the linked echo from the snapshot without 
     assert.equal(h.container.querySelector(".history-outgoing-text")?.textContent, refused.text);
     assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Sending…");
     assert.deepEqual(h.requests.filter(method => method !== "GET"), ["PATCH"]);
+  } finally { await h.close(); }
+});
+
+for (const label of ["Resend", "Discard"]) test(`${label} on a reply that another client resent shows the server state`, async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const refused = sharedItem("original", "Keep this reply", "refused", Date.now());
+    await h.ownServer({ revision: 3, compose_holds: [], items: [refused] });
+    await h.client.sync(h.target); await h.showReplies();
+    h.server({ revision: 4, compose_holds: [], items: [{ ...refused, state: "queued", revision: refused.revision + 1,
+      request_id: null, receipt: null, error_code: null }] });
+    await act(async () => button(h, label)!.click()); await h.settle();
+    assert.equal(h.patches.length, 1);
+    assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Sending…");
+    assert.equal(h.container.querySelector(".history-outgoing-text")?.textContent, refused.text);
+    assertNoElement(h.container, '[role="alert"]', "the reply shows its current state, not an error");
+  } finally { await h.close(); }
+});
+
+for (const [code, reason] of [
+  ["outbox-lifecycle-pending", "This session is being stopped, archived or deleted. Try again after that finishes."],
+  ["outbox-not-refused", "The server has no proof that this reply was not delivered, so it was not sent again."],
+] as const) test(`a Resend refused as ${code} keeps the reply and shows that reason until the next action`, async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const refused = sharedItem("original", "Keep this reply", "refused", Date.now());
+    await h.ownServer({ revision: 3, compose_holds: [], items: [refused] });
+    await h.client.sync(h.target); await h.showReplies();
+    h.patchConflict(code);
+    const reads = h.requests.filter(method => method === "GET").length;
+    await act(async () => button(h, "Resend")!.click()); await h.settle();
+    assert.ok(h.requests.filter(method => method === "GET").length > reads, "the server state is read again");
+    const alerts = () => [...h.container.querySelectorAll('[role="alert"]')].map(node => node.textContent);
+    assert.equal(alerts()[0], reason);
+    assert.deepEqual(replyButtons(h), ["Discard", "Resend"]);
+    await act(async () => h.client.sync(h.target)); await h.settle();
+    assert.equal(alerts()[0], reason, "a background read does not remove the reason");
+    h.patchConflict(undefined);
+    await act(async () => button(h, "Resend")!.click()); await h.settle();
+    assert.equal(h.container.querySelector(".history-outgoing-status")?.textContent, "Sending…");
+    assertNoElement(h.container, '[role="alert"]');
   } finally { await h.close(); }
 });
 

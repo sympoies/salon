@@ -8,6 +8,10 @@ Changes in each Salon core SDK release, newest first.
 
 ## Unreleased
 
+- The edge accepts `retry_refused` without `resend_of` when the stored receipt proves the refusal
+  (issue #1488). Clients on v0.1.173 or earlier send this form. The reply keeps its intent and gets
+  a new request ID. After a 409 on **Resend** or **Discard**, the UI reads the outbox again and
+  shows the current state or the reason. See [check and resend](reply-delivery.md#check-and-resend).
 - `checkSessionAccount` now covers every account a session starts on (issue #1339).
   `SessionAccountRequest.account` is `string | null`, and `null` means the machine's default
   account. An extension that implements the hook must handle `null`. An implementation typed

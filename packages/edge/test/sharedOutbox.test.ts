@@ -470,6 +470,35 @@ test("compaction reply expires as definitely refused when retried and still wait
   assert.equal(f.state.submitted, 1);
 });
 
+// Clients on v0.1.173 or earlier send no resend_of and list only the intents they created.
+for (const second of ["the same client", "a client that sends resend_of"] as const) {
+  test(`a resend without resend_of delivers an exhausted compaction reply once when ${second} also presses`, async t => {
+    const f = await fixture(t);
+    f.state.provider = "claude";
+    f.state.mode = "compaction";
+    await f.admit();
+    await f.until(async () => (await f.list()).items[0]?.receipt?.code === "claude-compaction-in-progress");
+    f.advance(180_000);
+    await f.until(async () => (await f.list()).items[0]?.error_code === "outbox-compaction-retry-exhausted");
+    const exhausted = (await f.list()).items[0]!;
+    const refusedPosts = f.state.posts.map(post => post.request_id);
+    f.state.mode = "submitted";
+    const action = { operation: "retry_refused", base_revision: exhausted.revision, expected_session_incarnation: incarnation };
+    const response = await f.request("/intent-a", "PATCH", action);
+    assert.equal(response.status, 200);
+    const { item } = (await response.json() as { data: { item: SharedOutboxItem } }).data;
+    assert.deepEqual([item.id, item.state, item.text], ["intent-a", "queued", exhausted.text]);
+    const again = await f.request("/intent-a", "PATCH",
+      second === "the same client" ? action : { ...action, resend_of: exhausted.receipt!.request_id });
+    assert.equal(again.status, 409);
+    await f.until(async () => (await f.list()).items[0]?.state === "submitted");
+    assert.deepEqual((await f.list()).items.map(row => row.id), ["intent-a"]);
+    assert.equal(f.state.posts.length, refusedPosts.length + 1);
+    assert.ok(!refusedPosts.includes(f.state.posts.at(-1)!.request_id), "the new attempt has a new request id");
+    assert.equal(f.state.submitted, 1);
+  });
+}
+
 test("an unknown attempt blocks a follow-up until an authorized acknowledgement", async t => {
   const f = await fixture(t);
   f.state.mode = "lost"; f.state.lookup = "missing";
@@ -613,6 +642,8 @@ test("request-ID conflict is retained without looking up another payload's recei
   const item = (await f.list()).items[0]!;
   assert.equal((await f.request("/intent-a", "PATCH", { expected_session_incarnation: incarnation,
     operation: "retry_refused", base_revision: item.revision, resend_of: item.request_id })).status, 409);
+  assert.equal((await f.request("/intent-a", "PATCH", { expected_session_incarnation: incarnation,
+    operation: "retry_refused", base_revision: item.revision })).status, 409, "a conflict does not prove a refusal");
   assert.equal(f.state.posts.length, 1); assert.equal(f.state.lookups.length, 0);
 });
 
@@ -1280,8 +1311,6 @@ test("conversation delivery only permits one linked resend after a repeated chec
   assert.equal(refused.state, "refused");
   assert.equal(refused.text, original.text);
   assert.equal((await resend(refused, "other-request")).status, 409);
-  assert.equal((await f.request("/intent-a", "PATCH", { operation: "retry_refused",
-    base_revision: refused.revision, expected_session_incarnation: incarnation })).status, 409);
   f.state.mode = "submitted";
   assert.equal((await resend(refused)).status, 200);
   assert.equal((await resend(refused)).status, 409);
@@ -1295,6 +1324,24 @@ test("conversation delivery only permits one linked resend after a repeated chec
   assert.deepEqual(f.state.posts.map(post => post.request_id), [id, sent.request_id]);
   assert.deepEqual(resendRecord(f, id), { outcome: "refused", code: "prompt-not-delivered", confirmations: [] },
     "a proven resend is recorded by its refused receipt alone");
+});
+
+test("a resend without resend_of needs a check that proves the refusal", async t => {
+  const f = await fixture(t);
+  f.state.mode = "unknown-receipt";
+  await f.admit();
+  await f.until(async () => (await f.list()).items[0]?.state === "unknown");
+  const unknown = (await f.list()).items[0]!;
+  const resend = (item: SharedOutboxItem) => f.request("/intent-a", "PATCH", {
+    operation: "retry_refused", base_revision: item.revision, expected_session_incarnation: incarnation });
+  assert.equal((await resend(unknown)).status, 409);
+  f.state.settleCode = "prompt-not-delivered";
+  assert.equal((await f.check(unknown.request_id!)).status, 409);
+  f.state.mode = "submitted";
+  assert.equal((await resend((await f.list()).items[0]!)).status, 200);
+  await f.until(async () => (await f.list()).items[0]?.state === "submitted");
+  assert.equal(f.state.posts.length, 2);
+  assert.equal(f.state.submitted, 1);
 });
 
 test("a missing receipt on Check leaves the claim unknown without disabling settlement", async t => {

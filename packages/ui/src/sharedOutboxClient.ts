@@ -199,7 +199,11 @@ function errorText(error: unknown): string {
     if (error.code === "outbox-session-changed") return "This session restarted. The original reply has not been confirmed.";
     if (error.code === "outbox-retirement-capacity") return "The server has reached its limit for retired attempts. This reply is still in the queue history.";
     if (error.status === 507) return "The server reply queue is full. Your local text is kept.";
-    if (error.status === 409) return "The reply changed on the server. Refresh before taking another action.";
+    if (error.code === "outbox-lifecycle-pending") return "This session is being stopped, archived or deleted. Try again after that finishes.";
+    if (error.code === "outbox-not-refused") return "The server has no proof that this reply was not delivered, so it was not sent again.";
+    if (error.code === "outbox-provider-unsupported") return "The session's current provider does not support replies.";
+    if (error.code === "outbox-revision-conflict") return "The reply changed on the server. Refresh before taking another action.";
+    if (error.status === 409) return "The server did not accept this action. Your text is kept.";
   }
   return "Sync unconfirmed. Your text is kept; reconnect to check the same reply.";
 }
@@ -212,6 +216,8 @@ export class SharedOutboxClient {
   private readonly db: Promise<IDBDatabase>;
   private rows = new Map<string, SharedClientTarget>();
   private errors = new Map<string, string>();
+  /** Why the server refused the last Resend or Discard. It applies while the reply keeps that revision. */
+  private refusals = new Map<string, { readonly id: string; readonly revision: number; readonly text: string }>();
   private queueStatuses = new Map<string, SharedQueueStatus>();
   private blockerErrors = new Set<string>();
   private recoveries = new Map<string, UnknownRecovery>();
@@ -243,7 +249,11 @@ export class SharedOutboxClient {
     return { key: this.key(target), namespace: this.namespace, target, snapshot: emptySnapshot, admissions: [], localIntentIds: [], unattributedIntentIds: [] };
   }
   state(target: SharedOutboxTarget): SharedClientTarget { return this.rows.get(this.key(target)) ?? this.initial(target); }
-  error(target: SharedOutboxTarget): string | undefined { return this.errors.get(this.key(target)); }
+  error(target: SharedOutboxTarget): string | undefined {
+    const refusal = this.refusals.get(this.key(target));
+    return this.errors.get(this.key(target)) ?? (refusal && this.state(target).snapshot.items
+      .some(item => item.id === refusal.id && item.revision === refusal.revision) ? refusal.text : undefined);
+  }
   blockers(target: SharedOutboxTarget): readonly SharedQueueBlocker[] { return this.queueStatuses.get(this.key(target))?.blockers ?? []; }
   retirements(target: SharedOutboxTarget): readonly SharedQueueRetirement[] { return this.queueStatuses.get(this.key(target))?.retirements ?? []; }
   blockerError(target: SharedOutboxTarget): boolean { return this.blockerErrors.has(this.key(target)); }
@@ -505,6 +515,7 @@ export class SharedOutboxClient {
   async actOnRefused(session: Session, target: SharedOutboxTarget, item: SharedOutboxItem,
     operation: RefusedOutboxAction["operation"]): Promise<void> {
     const key = this.key(target);
+    this.refusals.delete(key);
     try {
       this.requireActive();
       if (item.state !== "refused" || target.machine !== session.machine || target.id !== session.id
@@ -518,7 +529,13 @@ export class SharedOutboxClient {
       await this.working.get(key)?.catch(() => {});
       await this.sync(target);
     } catch (error) {
-      if (this.active()) { this.errors.set(key, errorText(error)); this.changed(); }
+      if (!this.active()) return;
+      if (!(error instanceof SharedOutboxRequestError && error.status === 409)) { this.errors.set(key, errorText(error)); this.changed(); return; }
+      // The reply itself shows a changed state. An unchanged reply needs the reason.
+      this.refusals.set(key, { id: item.id, revision: item.revision, text: errorText(error) });
+      await this.working.get(key)?.catch(() => {});
+      await this.sync(target);
+      this.changed();
     }
   }
   private cancelKey(target: SharedOutboxTarget, id: string) { return JSON.stringify([this.key(target), id]); }
