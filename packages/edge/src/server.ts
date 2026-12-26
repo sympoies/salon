@@ -7,7 +7,7 @@ import { DeviceCredentialStore, credentialHash, type DeviceIdentity } from "./de
 import { handleDeviceAuth, deviceCookie } from "./deviceAuthRoutes.ts";
 import { join } from "node:path";
 import { acceptsAgentArgs } from "./agentArgs.ts";
-import { accountConflict, accountRefusal, projectAccount, refusedAccount, translateAccount } from "./createAccount.ts";
+import { accountConflict, accountRefusal, projectAccount, refusedAccount, refusedStoredAccount, translateAccount } from "./createAccount.ts";
 import { sanitizeAttachmentName } from "@agent-console/shared/conversation-images";
 import { normalizeSavedDraft } from "@agent-console/shared";
 import { forwardHistoryImage } from "./historyImages.ts";
@@ -140,7 +140,7 @@ import {
   type PendingSessionClaim,
 } from "./accessStore.ts";
 import { startSuccessionStopReconciler } from "./successionStop.ts";
-import { handleCompanionIngress, handleCoordinationRelay, isCoordinationRoute, assertResumeOwnership, continuityConversation, resumeFailure, resumeRefusal } from "./coordinationRelay.ts";
+import { handleCompanionIngress, handleCoordinationRelay, isCoordinationRoute, assertResumeOwnership, continuityConversation, resumeFailure, resumePreflight, resumeRefusal } from "./coordinationRelay.ts";
 import { COMPANION_INGRESS_PATH, handleDeviceInbox, handleInboxRequest, isDeviceInboxRoute } from "./companionInbox.ts";
 import { CompanionInboxStore } from "./companionInboxStore.ts";
 import { BoardQueryError } from "./board/query.ts";
@@ -2953,6 +2953,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         const sessionId = routeParam(route, "id");
         await withMachine(res, routeParam(route, "machine"), async (machine) => {
           await serializeSessionMutation(`${machine.name}\u0000${sessionId}`, async () => {
+            if (await refuseStoredAccount(res, machine, sessionId)) return;
             const previousIncarnation = await currentSessionIncarnation(_principal, machine.name, sessionId, requestId);
             if (config.multiUser && accessStore) {
               const previewResult = await daemonFetch(
@@ -3212,10 +3213,12 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         }
         await withMachine(res, routeParam(route, "machine"), async (machine) => {
           await serializeSessionMutation(`${machine.name}\u0000${sessionId}`, async () => {
+            const resumes = body.action === "retry_resume" || body.action === "terminate_runtime_then_resume";
+            if (resumes && await refuseStoredAccount(res, machine, sessionId)) return;
             const previousIncarnation = await currentSessionIncarnation(_principal, machine.name, sessionId, requestId);
             if (
               config.multiUser && accessStore
-              && (body.action === "retry_resume" || body.action === "terminate_runtime_then_resume")
+              && resumes
               && (body.expected_session_incarnation !== previousIncarnation
                 || body.expected_session_generation === null)
             ) {
@@ -3808,6 +3811,14 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     return sessions.some(session => session.id === sessionId);
   }
 
+  async function refuseStoredAccount(res: ServerResponse, machine: MachineConfig, sessionId: string): Promise<boolean> {
+    if (!extensions.checksSessionAccount) return false;
+    const refusal = await refusedStoredAccount(extensions.checkSessionAccount, machine, sessionId);
+    if (refusal === undefined) return false;
+    sendJson(res, 409, accountRefusal(refusal));
+    return true;
+  }
+
   // Creates a session on a machine the principal may use and, in multi-user
   // mode, claims it for that principal before answering. The coordination relay
   // passes no request id, so its creates stay out of the browser debug ring.
@@ -3825,7 +3836,22 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
   ): Promise<void> {
     const debug = requestId ? daemonDebug(requestId) : undefined;
     const requestBody = projectedBody;
-    const accountRefused = await refusedAccount(extensions.checkSessionAccount, machine, requestBody);
+    const { agent, resume, cwd, agent_profile, agent_args } = requestBody;
+    let checkedBody = requestBody;
+    if (extensions.checksSessionAccount && typeof resume === "string" && isAccountProvider(agent)
+      && requestBody[`${agent}_account`] === undefined) {
+      // Only the daemon knows the account the conversation is stored with. Its refusal here is the one the resume would get.
+      const stored = await resumePreflight(machine, { agent, resume, cwd, agent_profile, agent_args });
+      const body = objectProp(stored.body);
+      const account = objectProp(body?.data)?.account;
+      if (typeof account !== "string") {
+        await startMark;
+        sendJson(res, stored.status, { ok: false, error: body?.error });
+        return;
+      }
+      checkedBody = { ...requestBody, [`${agent}_account`]: account };
+    }
+    const accountRefused = await refusedAccount(extensions.checkSessionAccount, machine, checkedBody);
     if (accountRefused !== undefined) {
       await startMark;
       sendJson(res, 409, accountRefusal(accountRefused));

@@ -620,7 +620,7 @@ export function resumeRefusal(value: unknown): Record<string, unknown> | null {
 export function resumeFailure(code: string): Record<string, unknown> {
   return { code, message: RESUME_ERRORS[code], details: { session_created: false, safe_to_retry: false } };
 }
-async function resumePreflight(machine: MachineConfig, session: Record<string, unknown>): Promise<{ status: number; body: unknown }> {
+export async function resumePreflight(machine: MachineConfig, session: Record<string, unknown>): Promise<{ status: number; body: unknown }> {
   let result: { status: number; body: unknown };
   try { result = await requestJson(machine, "/resume-preflight/v1", session); }
   catch { return { status: 503, body: { schema_version: RESUME_SCHEMA, ok: false, error: resumeFailure("resume-preflight-unavailable") } }; }
@@ -1284,6 +1284,14 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
       assertResumeOwnership(store, principal, machine, session);
       await translateAccount(machine, forwarded);
       const result = await resumePreflight(machine, forwarded);
+      const account = object(object(result.body)?.data)?.account;
+      const refusal = checkSessionAccount && isAccountProvider(session.agent) && typeof account === "string"
+        ? await checkSessionAccount({ machine: machine.name, provider: session.agent, account }) : undefined;
+      if (refusal !== undefined) {
+        // Callers accept a closed set of resume codes, so the refusal uses the account one, as a resume move does.
+        sendJson(res, 409, { schema_version: RESUME_SCHEMA, ok: false, error: { ...resumeFailure("resume-account-mismatch"), message: refusal } });
+        return;
+      }
       sendJson(res, result.status, result.body);
       return;
     }

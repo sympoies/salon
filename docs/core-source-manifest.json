@@ -628,7 +628,7 @@
     },
     "packages/edge/src/extensions.ts": {
       "upstreamSha256": "d531a65a12da2fa814a95ac41a78cf19e4e59179be55793278d0541bf6eff205",
-      "importedSha256": "ff40a2237b25807adaefa7c411b7ff8a2732f1b30c9d2913a5e7fe94241ea9f0"
+      "importedSha256": "6316e610f498f7c709bfd3a4821ced52b5999ac3f5e3e58147fdd1f1a6db2f6c"
     },
     "packages/edge/src/machinePreferencesCli.ts": {
       "upstreamSha256": "ab5b8c75d32d6194299f7dc43fc2b98686980fd27b3e8b93171a8c76d4e753a0",

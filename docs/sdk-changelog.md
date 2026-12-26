@@ -8,6 +8,14 @@ Changes in each Salon core SDK release, newest first.
 
 ## Unreleased
 
+- `checkSessionAccount` now covers every account a session starts on (issue #1339).
+  `SessionAccountRequest.account` is `string | null`, and `null` means the machine's default
+  account. An extension that implements the hook must handle `null`. An implementation typed
+  `account: string` can still compile, so check it before you update.
+  Core also asks for a create without an account, a provider-history import, a resume of a stored
+  session and a relayed resume. See [session account check](package-boundary.md#session-account-check).
+- A Claude account that the host's broker rejects at create now answers 422 with
+  `claude-account-broker-rejected` and the cause, not a generic 500 (issue #1339).
 - Session board records keep three optional daemon fields (issue #1476):
   `turn_state.last_turn.provider_failure_kind`, `auth_incident` and `auth_detection_health`. The
   incident has only its identity, runtime, source, status and recovery state. Account names, provider

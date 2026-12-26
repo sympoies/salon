@@ -1001,7 +1001,9 @@ export function forwardCreateDaemon(res: ServerResponse, requestBody: unknown, r
           recovery: { safe_to_retry: true },
         }
       : undefined;
-    sendJson(res, ok2xx ? 502 : r.status, {
+    // The broker rejecting the account is a refused request, as it is for an account switch, not a server failure.
+    const status = error.code === "claude-account-broker-rejected" ? 422 : r.status;
+    sendJson(res, ok2xx ? 502 : status, {
       ok: false,
       error: { ...error, ...(capacityProof || refusal ? { details: capacityProof ?? refusal } : {}) },
     });
@@ -1162,6 +1164,7 @@ const SAFE_DAEMON_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "claude-account-profile-conflict": "Claude account selection cannot be combined with a launch profile",
   "claude-account-switch-refused": "the new Claude account could not be prepared; the running session was left unchanged",
   "claude-account-dir-unsafe": "the Claude account directory failed its safety check",
+  "claude-account-broker-rejected": "the Claude account broker rejected the account",
   "codex-app-server-capability-unavailable": "Installed Codex does not support account selection; update Codex or use the default account",
   "session-termination-failed": "the recorded session runtime could not be stopped safely; inspect Maintenance before retrying",
 };

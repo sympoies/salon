@@ -62,6 +62,8 @@ Errors:
 - That includes account-transition recovery refusal.
 - Unsupported, malformed or missing target capability is `resume-unsupported`.
 - Unavailable transport is `resume-preflight-unavailable`.
+- An account the edge's [session account check](package-boundary.md#session-account-check) refuses is
+  `409 resume-account-mismatch`.
 - Authentication and ownership failures keep their own codes.
 - No check creates an operation, session, prompt or receipt.
 

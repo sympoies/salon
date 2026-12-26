@@ -226,7 +226,8 @@ export interface EdgeDecorationContext {
 export interface SessionAccountRequest {
   readonly machine: string;
   readonly provider: AccountProvider;
-  readonly account: string;
+  /** `null` when the session starts on the machine's default account. */
+  readonly account: string | null;
 }
 
 export interface EdgeExtension {
@@ -243,9 +244,10 @@ export interface EdgeExtension {
   /** Declared permissions the distribution exposes in authenticated client identity. */
   readonly clientPermissions?: readonly string[];
   /**
-   * Refuse the provider account a session create selected. Core calls it after the
-   * request is projected and before any daemon call; a returned string refuses the
-   * create with that reason (a bounded message the extension owns), `undefined`
+   * Refuse the provider account a session starts on: the one a create or switch
+   * selects, the one a stored session resumes with, or the machine's default. Core
+   * calls it before the daemon starts or changes the session; a returned string
+   * refuses with that reason (a bounded message the extension owns), `undefined`
    * allows it. A throw or rejection refuses without exposing its text.
    */
   checkSessionAccount?(request: SessionAccountRequest): string | undefined | Promise<string | undefined>;
@@ -297,7 +299,7 @@ export interface EdgeExtensionRegistry {
   match(path: string, method: string): EdgeRouteMatch | null;
   /** The extensions' session list capabilities, in registration order; an earlier one keeps its key. */
   sessionCapabilities(ctx: EdgeCapabilityContext): Readonly<Record<string, unknown>>;
-  /** The first extension refusal for a create's selected account, or `undefined` when none refuses. */
+  /** The first extension refusal for the account a session starts on, or `undefined` when none refuses. */
   checkSessionAccount(request: SessionAccountRequest): Promise<string | undefined>;
   /** Whether any extension implements `checkSessionAccount`. */
   readonly checksSessionAccount: boolean;

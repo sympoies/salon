@@ -182,9 +182,26 @@ usage reader's providers before the read starts.
 ### Session account check
 
 An edge extension may implement `checkSessionAccount({ machine, provider, account })`.
-Core calls it wherever a request binds a provider account to a session, before any
-daemon call: a session create (browser, coordination relay or attested create), an
-account switch of a running session, and a cross-machine resume move.
+Core calls it before the daemon starts a session or changes its account:
+
+- a session create (browser, coordination relay or attested create);
+- an account switch of a running session;
+- a resume of a stored session, including the maintenance actions that resume it;
+- a relayed resume check or resume create;
+- a cross-machine resume move.
+
+`account` is the nickname the session starts on:
+
+- A create or switch passes the selected account.
+- A stored session passes its bound account. A queued switch replaces it for Claude, and for Codex
+  when the binding failed. Any other queued Codex switch is asked about as well, after the bound account.
+  The session list does not say who queued a Codex switch, so an automatic failover is asked about like
+  an explicit switch.
+- A relayed resume without an account passes the one the daemon resolves.
+- `null` means the machine's default account. A create without an account, a provider-history
+  import and a stored session with no bound account pass it. The extension decides what the default is.
+
+The result:
 
 - Return `undefined` to allow the account.
 - Return a short reason to refuse it. The edge answers `409` with error code
@@ -195,7 +212,13 @@ account switch of a running session, and a cross-machine resume move.
   implements the hook and the session cannot be read, the switch is refused.
 - A resume move refuses with `409 resume-account-mismatch` and creates nothing. The check runs
   before the first start only, so an exact retry still returns its stored outcome.
-- A create that selects no account, or an edge without the hook, is unchanged.
+- A relayed resume check also refuses with `409 resume-account-mismatch`, with the extension's reason
+  as its message, because its callers accept only the resume codes.
+- A stored session is refused when its machine, its account binding or its queued switch cannot be read,
+  or when the machine does not list that exact session id.
+- A session under a launch profile that owns the provider login does not ask about the default.
+- A History resume is not checked. It binds no account, and the edge does not know its provider.
+- An edge without the hook sends the same daemon requests as before.
 
 ### Managed session access
 
