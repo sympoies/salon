@@ -831,6 +831,27 @@ test("composer-draft retries end with a stale refusal after five minutes", async
   assert.equal(f.item("first").error_code, "outbox-reply-stale");
 });
 
+test("only a compaction refusal restarts the five minutes, so a later draft still ends the queue", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const f = await fixture(t);
+  f.admit("first", "First");
+  f.admit("second", "Second");
+  const minutes = async (count: number) => {
+    for (let minute = 0; minute < count; minute++) { await f.dispatcher.tick(); now += 60_000; }
+    return [f.item("first").state, f.item("second").state];
+  };
+  f.daemon.refusal = "claude-compaction-in-progress";
+  assert.deepEqual(await minutes(10), ["queued", "queued"]);
+  f.daemon.refusal = "composer-not-empty";
+  assert.deepEqual(await minutes(4), ["queued", "queued"]);
+  assert.ok(f.daemon.posts.length > 12, "the draft refused several attempts");
+  assert.deepEqual(await minutes(3), ["refused", "refused"]);
+  assert.equal(f.item("first").error_code, "outbox-reply-stale");
+  assert.equal(f.item("second").error_code, "outbox-reply-stale");
+  assert.deepEqual(f.daemon.delivered, []);
+});
+
 for (const provider of ["claude", "codex"] as const) {
   test(`a reply to a ${provider} session on a permission prompt waits, then goes out when it clears`, async t => {
     let now = Date.now();
