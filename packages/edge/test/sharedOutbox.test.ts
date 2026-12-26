@@ -441,6 +441,56 @@ test("compaction reply survives two definite refusals and restart under one outb
   assert.equal(f.state.submitted, 1);
 });
 
+/** Let the daemon answer each minute of a compaction, and return the first reply's state after every answer. */
+async function compactFor(f: Awaited<ReturnType<typeof fixture>>, minutes: number, restartAt: number) {
+  const states: string[] = [];
+  for (let minute = 1; minute <= minutes; minute++) {
+    const posts = f.state.posts.length;
+    f.advance(60_000);
+    if (minute === restartAt) await f.restart();
+    await f.until(async () => {
+      const items = (await f.list()).items;
+      return items.every(item => item.state !== "sending") && (f.state.posts.length > posts || items.every(item => item.state === "refused"));
+    });
+    states.push((await f.list()).items[0]!.state);
+  }
+  return states;
+}
+
+test("a compaction longer than every other wait limit delivers each waiting reply once and in order", async t => {
+  const f = await fixture(t);
+  f.state.provider = "claude";
+  f.state.mode = "compaction";
+  await f.admit("intent-a", "First reply");
+  await f.until(async () => (await f.list()).items[0]?.error_code === "claude-compaction-in-progress");
+  await f.admit("intent-b", "Second reply");
+  // The longest compaction in the issue took 1,351 seconds.
+  const states = await compactFor(f, 23, 12);
+  assert.deepEqual(states, Array(23).fill("queued"));
+  const refused = f.state.posts.length;
+  assert.ok(f.state.posts.every(post => post.text === "First reply"), "the later reply keeps its place");
+  f.state.mode = "submitted";
+  f.advance();
+  await f.until(async () => (await f.list()).items.every(item => item.state === "submitted" || item.state === "refused"));
+  assert.deepEqual((await f.list()).items.map(item => [item.id, item.state]), [["intent-a", "submitted"], ["intent-b", "submitted"]]);
+  assert.deepEqual(f.state.posts.slice(refused).map(post => post.text), ["First reply", "Second reply"]);
+  assert.equal(f.state.submitted, 2);
+});
+
+test("a compaction that never ends refuses every waiting reply, and a restart does not extend the bound", async t => {
+  const f = await fixture(t);
+  f.state.provider = "claude";
+  f.state.mode = "compaction";
+  for (const id of ["intent-a", "intent-b", "intent-c"]) await f.admit(id, `Reply ${id}`);
+  await f.until(async () => (await f.list()).items[0]?.error_code === "claude-compaction-in-progress");
+  const states = await compactFor(f, 65, 15);
+  assert.equal(states.indexOf("refused") + 1, 29, "the last attempt must fit in the 30 minutes");
+  const items = (await f.list()).items;
+  assert.equal(items[0]!.error_code, "outbox-compaction-retry-exhausted");
+  assert.deepEqual(items.map(item => item.state), ["refused", "refused", "refused"]);
+  assert.equal(f.state.submitted, 0);
+});
+
 test("compaction reply expires as definitely refused when retried and still waiting past the bound", async t => {
   const f = await fixture(t);
   f.state.provider = "claude";
@@ -451,7 +501,7 @@ test("compaction reply expires as definitely refused when retried and still wait
   f.advance();
   await f.until(async () => f.state.posts.length === 2 && (await f.list()).items[0]?.state === "queued");
   f.state.sessionsAvailable = false;
-  f.advance(170_000);
+  f.advance(30 * 60_000);
   await f.until(async () => (await f.list()).items[0]?.state === "refused");
   const exhausted = (await f.list()).items[0]!;
   assert.equal(exhausted.error_code, "outbox-compaction-retry-exhausted");
@@ -478,7 +528,7 @@ for (const second of ["the same client", "a client that sends resend_of"] as con
     f.state.mode = "compaction";
     await f.admit();
     await f.until(async () => (await f.list()).items[0]?.receipt?.code === "claude-compaction-in-progress");
-    f.advance(180_000);
+    f.advance(31 * 60_000);
     await f.until(async () => (await f.list()).items[0]?.error_code === "outbox-compaction-retry-exhausted");
     const exhausted = (await f.list()).items[0]!;
     const refusedPosts = f.state.posts.map(post => post.request_id);
