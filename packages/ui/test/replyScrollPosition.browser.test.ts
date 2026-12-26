@@ -113,6 +113,28 @@ test("adding a reply or older messages respects the reader's place in the conver
         await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve)));
       }
     };
+    window.shrinkHeightInSteps = async (stepPx, steps) => {
+      const list = viewport();
+      const height = list.clientHeight;
+      list.style.flex = "none";
+      for (let step = 1; step <= steps; step++) {
+        list.style.height = (height - stepPx * step) + "px";
+        await new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve)));
+      }
+    };
+    window.scrollUp = async delta => {
+      const list = viewport();
+      list.scrollTop = Math.max(0, list.scrollTop - delta);
+      await afterLayout();
+      return list.scrollTop;
+    };
+    window.scrollUpWithWidthChange = async (delta, ratio) => {
+      const list = viewport();
+      const width = list.offsetWidth;
+      list.scrollTop = Math.max(0, list.scrollTop - delta);
+      list.style.width = width * ratio + "px";
+      await afterLayout();
+    };
     window.place = async () => {
       await afterLayout();
       const list = viewport().getBoundingClientRect();
@@ -285,6 +307,50 @@ test("adding a reply or older messages respects the reader's place in the conver
       await t.test(`${view} from ${width} to ${narrow} in steps: a block that the reader just opened stays in view`, async () => {
         const after = await narrowAfter("openBlock", 1, 5);
         assert.ok(after.openedBlockVisible, `the opened block is still in view: ${JSON.stringify(after)}`);
+      });
+      await t.test(`${view} from ${width} to ${narrow}: scrolling up in the same frame as a width change is not pulled back`, async () => {
+        await page.setViewport(width, height, 1);
+        await page.navigate("about:blank");
+        await page.evaluate(`document.body.innerHTML = ${JSON.stringify(markup)}`);
+        await page.evaluate(code);
+        await page.evaluate(`window.openConversation("${view}", ${JSON.stringify([LONG])}, "queued")`);
+        await page.evaluate("window.toBottom()");
+        await page.evaluate(`window.scrollUpWithWidthChange(200, ${narrow / width})`);
+        const after = await page.evaluate<Place>("window.place()");
+        assert.ok(after.below >= 200, `the reader stays scrolled up: ${JSON.stringify(after)}`);
+      });
+    }
+    // Shrinking only the height by more than the follow limit per frame over several frames.
+    for (const [view, width, height] of [["modal", 384, 832], ["modal", 600, 832], ["tile", 1440, 900]] as const) {
+      const openForHeightShrink = async () => {
+        await page.setViewport(width, height, 1);
+        await page.navigate("about:blank");
+        await page.evaluate(`document.body.innerHTML = ${JSON.stringify(markup)}`);
+        await page.evaluate(code);
+        await page.evaluate(`window.openConversation("${view}", ${JSON.stringify([LONG])}, "queued")`);
+      };
+      await t.test(`${view} at ${width}×${height}: height shrink in steps keeps a reader at the bottom`, async () => {
+        await openForHeightShrink();
+        await page.evaluate("window.toBottom()");
+        await page.evaluate("window.shrinkHeightInSteps(60, 5)");
+        const after = await page.evaluate<Place>("window.place()");
+        assert.ok(after.below <= 1, `the reader is still at the bottom: ${JSON.stringify(after)}`);
+      });
+      await t.test(`${view} at ${width}×${height}: height shrink in steps leaves a scrolled-up reader in place`, async () => {
+        await openForHeightShrink();
+        await page.evaluate("window.toBottom()");
+        const before = await page.evaluate<number>("window.scrollUp(300)");
+        await page.evaluate("window.shrinkHeightInSteps(60, 5)");
+        const after = await page.evaluate<number>("document.querySelector('.history-messages').scrollTop");
+        assert.equal(after, before, `the scrolled-up reader stayed at ${before}, moved to ${after}`);
+      });
+      await t.test(`${view} at ${width}×${height}: height shrink in steps keeps an opened block in place`, async () => {
+        await openForHeightShrink();
+        await page.evaluate("window.openBlock()");
+        const before = await page.evaluate<number>("document.querySelector('.history-messages').scrollTop");
+        await page.evaluate("window.shrinkHeightInSteps(60, 5)");
+        const after = await page.evaluate<number>("document.querySelector('.history-messages').scrollTop");
+        assert.equal(after, before, `the opened block stayed at ${before}, moved to ${after}`);
       });
     }
   } finally {
