@@ -1279,6 +1279,41 @@ test("an unreachable machine holds back only its own queued replies and is looke
   assert.deepEqual(posts, ["Reply from first"]);
 });
 
+test("cleanup skips only the unreachable machine's replies and still cancels obsolete ones on other machines", async t => {
+  const directory = mkdtempSync(join(tmpdir(), "console-outbox-sweep-unreachable-"));
+  const store = new OutboxStore(join(directory, "state.sqlite"));
+  let failedLookups = 0;
+  const unreachable = createServer(req => { failedLookups++; req.socket.destroy(); });
+  const healthy = createServer((_req, res) => {
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ ok: true, data: { sessions: [] } }));
+  });
+  const machines = [
+    { name: "a-unreachable", url: (await listenOnLoopback(unreachable)).base, token: "synthetic-unreachable" },
+    { name: "z-healthy", url: (await listenOnLoopback(healthy)).base, token: "synthetic-healthy" },
+  ];
+  const principal = { id: "owner", token: "synthetic-principal", machines: machines.map(machine => machine.name), permissions: [] };
+  const dispatcher = new SharedOutboxDispatcher({ store, access: target => ({ principal, machine: machines.find(machine => machine.name === target.machine)! }) });
+  t.after(async () => {
+    dispatcher.stop(); await stop(unreachable); await stop(healthy);
+    store.close(); rmSync(directory, { recursive: true, force: true });
+  });
+  // Refused replies are not dispatched, so only cleanup looks up these machines. It visits them in this order.
+  const [kept, obsolete] = machines.map(machine => {
+    const scope = { principalId: principal.id, machine: machine.name, sessionId: "earlier", incarnation };
+    store.admit(scope, "reply", "Earlier refused reply", outboxCredentialGeneration(principal, machine));
+    store.refuse(store.candidate(scope)!, "busy");
+    return () => store.get(scope, "reply")!;
+  });
+  const before = kept!();
+  await dispatcher.tick();
+  const deadline = Date.now() + 2_000;
+  while (obsolete!().state !== "cancelled" && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(failedLookups, 1, "the unreachable machine was looked up first");
+  assert.equal(obsolete!().state, "cancelled", "the healthy machine's obsolete reply is cleaned up in the same pass");
+  assert.deepEqual(kept!(), before, "a failed lookup changes nothing on the unreachable machine");
+});
+
 // Exercise the lifecycle endpoint: replacing a daemon snapshot alone does not
 // acquire the durable archive fence that caused this regression.
 import { archiveResumeOutbox } from "./support/archiveResumeOutbox.ts";

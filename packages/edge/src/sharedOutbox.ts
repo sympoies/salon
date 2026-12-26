@@ -341,7 +341,10 @@ export class SharedOutboxDispatcher {
         const allowed = access(target, "observe");
         if (!allowed) continue;
         const generation = outboxCredentialGeneration(allowed.principal, allowed.machine);
-        if (!observations.has(target.machine)) observations.set(target.machine, await queueSessions(allowed.machine));
+        // A failed lookup skips only that machine's targets in this pass.
+        if (!observations.has(target.machine)) {
+          observations.set(target.machine, await queueSessions(allowed.machine).catch(() => null));
+        }
         const observed = observations.get(target.machine);
         if (this.#stopped) return;
         const current = access(target, "observe");
