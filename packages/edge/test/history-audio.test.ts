@@ -49,7 +49,9 @@ async function fixture(t: TestContext) {
       return;
     }
     seen.push(`${req.method} ${req.url} ${req.headers.authorization}`);
-    answers.get(req.url!.split("/").at(-1)!)!(res);
+    const answer = answers.get(req.url!.split("/").at(-1)!);
+    if (typeof answer !== "function") { res.writeHead(404).end(); return; }
+    answer(res);
   });
   const { base: url } = await listenOnLoopback(daemon);
   const principals: PrincipalConfig[] = [
