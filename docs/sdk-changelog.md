@@ -14,7 +14,8 @@ Changes in each Salon core SDK release, newest first.
   shows the current state or the reason. See [check and resend](reply-delivery.md#check-and-resend).
 - A reply sent while Claude compacts now waits for up to 30 minutes, not 170 seconds (issue #1489).
   Neither it nor the replies queued behind it hit the 5-minute limit while the host still reports the
-  compaction. See [stale limits](reply-delivery.md#stale-limits).
+  compaction. An attempt that the host holds no longer delays replies to other sessions. See
+  [stale limits](reply-delivery.md#stale-limits).
 - `checkSessionAccount` now covers every account a session starts on (issue #1339).
   `SessionAccountRequest.account` is `string | null`, and `null` means the machine's default
   account. An extension that implements the hook must handle `null`. An implementation typed

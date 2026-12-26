@@ -29,7 +29,8 @@ async function fixture(t: TestContext, provider: "claude" | "codex" | "agy" = "c
     dropListing: false,
     /** A second session on the same machine, when set. */
     otherPhase: null as string | null,
-    onPost: (_sessionId: string) => {},
+    /** A returned promise holds the answer to that session until it settles. */
+    onPost: (_sessionId: string): void | Promise<void> => {},
     capabilities: ["agent-session.reply-delivery.idle-boundary.v1"],
     /** How the shell route answers: an outcome, a refusal code, or no answer at all. */
     shell: "command_dispatched" as string,
@@ -72,7 +73,7 @@ async function fixture(t: TestContext, provider: "claude" | "codex" | "agy" = "c
     const sessionId = req.url!.split("/")[2]!;
     daemon.posts.push(body);
     daemon.paths.push(req.url!);
-    daemon.onPost(sessionId);
+    await daemon.onPost(sessionId);
     if (req.url!.endsWith("/shell/v1")) {
       const mode = daemon.shell;
       if (mode === "hang") return;
@@ -850,6 +851,53 @@ test("only a compaction refusal restarts the five minutes, so a later draft stil
   assert.equal(f.item("first").error_code, "outbox-reply-stale");
   assert.equal(f.item("second").error_code, "outbox-reply-stale");
   assert.deepEqual(f.daemon.delivered, []);
+});
+
+test("a held attempt does not delay another session, and its own later reply still waits", async t => {
+  const f = await fixture(t);
+  f.daemon.otherPhase = "waiting";
+  const held = Promise.withResolvers<void>();
+  f.daemon.onPost = sessionId => sessionId === target.sessionId ? held.promise : undefined;
+  f.admit("first", "Held");
+  f.admit("second", "Later");
+  const rounds = [f.dispatcher.tick()];
+  try {
+    while (f.daemon.posts.length === 0) await new Promise(resolve => setTimeout(resolve, 10));
+    f.admit("first", "For the other", other);
+    for (let n = 0; n < 40 && f.item("first", other).state === "queued"; n++) {
+      rounds.push(f.dispatcher.tick());
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.equal(f.item("first").state, "sending", "the attempt is still held");
+    assert.equal(f.item("first", other).state, "submitted");
+    assert.deepEqual(f.daemon.posts.map(post => post.text), ["Held", "For the other"]);
+  } finally { held.resolve(); await Promise.all(rounds); }
+  await f.dispatcher.tick();
+  assert.deepEqual(f.daemon.delivered, ["For the other", "Held", "Later"]);
+});
+
+test("a later reply resent long after admission also waits through a compaction", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const f = await fixture(t);
+  f.admit("first", "First");
+  f.admit("second", "Second");
+  f.daemon.listing = false;
+  now += 40 * 60_000;
+  await f.dispatcher.tick();
+  f.daemon.listing = true;
+  f.daemon.refusal = "claude-compaction-in-progress";
+  for (const id of ["first", "second"]) {
+    assert.equal(f.item(id).error_code, "outbox-reply-stale");
+    f.store.actOnRefused(target, id, { operation: "retry_refused", base_revision: f.item(id).revision,
+      expected_session_incarnation: target.incarnation }, f.generation);
+  }
+  for (let minute = 0; minute < 20; minute++) { await f.dispatcher.tick(); now += 60_000; }
+  assert.deepEqual([f.item("first").state, f.item("second").state], ["queued", "queued"]);
+  f.daemon.refusal = null;
+  await f.dispatcher.tick();
+  await f.dispatcher.tick();
+  assert.deepEqual(f.daemon.delivered, ["First", "Second"]);
 });
 
 for (const provider of ["claude", "codex"] as const) {

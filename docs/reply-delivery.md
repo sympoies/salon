@@ -177,7 +177,10 @@ While Claude compacts:
   This survives an edge restart.
 - The refused reply is retried for up to 30 minutes from its first such refusal. An edge restart does not
   extend this. Past it, the reply is refused as `outbox-compaction-retry-exhausted`.
-- Later replies keep their order. Their deadline stops restarting 30 minutes after admission.
+- Later replies keep their order. Their deadline stops restarting 30 minutes after admission or their last
+  explicit resend.
+- The host can hold one attempt for about a minute. After 1 second the edge goes on to other sessions, so
+  only the compacting session waits.
 - If the host stops answering, the 5-minute deadline applies again.
 
 ## Check and resend

@@ -330,6 +330,9 @@ export class OutboxStore {
         if (!columns.some(column => column.name === "retried_at")) {
           this.#db.exec("ALTER TABLE outbox_items ADD COLUMN retried_at INTEGER NOT NULL DEFAULT 0");
         }
+        if (!columns.some(column => column.name === "compaction_seen_at")) {
+          this.#db.exec("ALTER TABLE outbox_items ADD COLUMN compaction_seen_at INTEGER NOT NULL DEFAULT 0");
+        }
         if (!this.#db.prepare("SELECT 1 FROM sqlite_schema WHERE name='outbox_gateable_sessions'").get()) {
           // An earlier attempt that carried an idle boundary proves its session was gateable.
           this.#db.exec(`CREATE TABLE outbox_gateable_sessions (
@@ -1014,9 +1017,9 @@ export class OutboxStore {
   }
   /** When this reply was admitted, last explicitly retried, or last known to wait for a compaction. */
   waitingSince(attempt: Pick<OutboxAttempt, "target" | "item">): number {
-    const row = this.#db.prepare("SELECT retried_at FROM outbox_items WHERE scope=? AND id=?")
-      .get(key(attempt.target), attempt.item.id) as { retried_at: number } | undefined;
-    return row?.retried_at || attempt.item.created_at;
+    const row = this.#db.prepare("SELECT MAX(retried_at,compaction_seen_at) AS since FROM outbox_items WHERE scope=? AND id=?")
+      .get(key(attempt.target), attempt.item.id) as { since: number } | undefined;
+    return row?.since || attempt.item.created_at;
   }
   claim(candidate: OutboxAttempt, boundary: string | null, now?: number, observedIdleOnly = false): (OutboxAttempt & { readonly submitDeadlineAt: number }) | undefined {
     return this.#transaction(() => {
@@ -1118,9 +1121,10 @@ export class OutboxStore {
         if (nextAttemptAt + SHARED_PROMPT_SUBMIT_TIMEOUT_MS <= retryUntil) {
           this.#write(attempt.target, { ...current, state: "queued", request_id: null, receipt, error_code: receipt.code }, nextAttemptAt, retryUntil);
           // The compaction holds the whole session queue, so no reply in it goes stale meanwhile.
-          // A later reply gets this only for one window after admission, so a stuck session cannot hold it forever.
-          this.#db.prepare(`UPDATE outbox_items SET retried_at=? WHERE json_extract(intent_json,'$.state')='queued'
-            AND ((scope=? AND id=?) OR json_extract(intent_json,'$.created_at')>?)
+          // A later reply gets this only for one window after admission or its last explicit resend, so a stuck
+          // session cannot hold it forever.
+          this.#db.prepare(`UPDATE outbox_items SET compaction_seen_at=? WHERE json_extract(intent_json,'$.state')='queued'
+            AND ((scope=? AND id=?) OR MAX(retried_at,json_extract(intent_json,'$.created_at'))>?)
             AND scope IN (SELECT scope FROM outbox_targets WHERE json_extract(target,'$.machine')=?
               AND json_extract(target,'$.sessionId')=? AND json_extract(target,'$.incarnation')=?)`)
             .run(now, key(attempt.target), current.id, now - COMPACTION_RETRY_WINDOW_MS,
