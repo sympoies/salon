@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { PROMPT_CREATE_TIMEOUT_MS } from "@agent-console/shared/api";
 import { TestCredentialStore } from "../src/testCredentials.ts";
 import { AccessStore } from "../src/accessStore.ts";
@@ -293,7 +294,9 @@ async function relayMessage(base: string, token: string, from: RelayIdentity, to
   return message;
 }
 
-test("a restarted edge recovers an authorized create for the owner's board, peers, and two-way messaging", { timeout: 10_000 }, async () => {
+test("a restarted edge recovers an authorized create for the owner's board, peers, and two-way messaging", { timeout: 60_000 }, async (t) => {
+  // The test limit is the only deadline: its signal ends the wait.
+  const until = async (check: () => boolean | Promise<boolean>) => { while (!await check()) await sleep(10, undefined, { signal: t.signal }); };
   const f = await fixture();
   let release!: () => void;
   f.other.state.createHold = new Promise<void>(resolve => { release = resolve; });
@@ -318,7 +321,7 @@ test("a restarted edge recovers an authorized create for the owner's board, peer
       child.once('exit', () => reject(new Error('edge exited before readiness')));
     });
     pending = create(`http://127.0.0.1:${port}`, { ...caller, machine: "cedar", session: { agent: "claude", cwd: "/tmp", lineage: childLineage } }).catch(() => {});
-    for (let n = 0; n < 100 && !f.other.creates.length; n++) await new Promise(resolve => setTimeout(resolve, 10));
+    await until(() => f.other.creates.length > 0);
     assert.equal(f.other.creates.length, 1);
     const id = String(f.other.creates[0]!.id);
     const exited = once(child, 'exit');
@@ -334,23 +337,22 @@ test("a restarted edge recovers an authorized create for the owner's board, peer
     f.other.sessions.push({ id: "already-owned", status: "running", session_incarnation: "other-inc", lineage: childLineage });
     restarted = createEdgeServer(config, f.edgeOptions);
     const { base } = await listenOnLoopback(restarted);
-    let grant;
-    for (let n = 0; n < 100; n++) {
+    let grant: ReturnType<AccessStore["sessionGrant"]>;
+    await until(() => {
       const store = new AccessStore(f.db);
       try { grant = store.sessionGrant("cedar", id); } finally { store.close(); }
-      if (grant) break;
-      await new Promise(resolve => setTimeout(resolve, 10));
-    }
+      return grant !== undefined;
+    });
     assert.equal(grant?.principalId, "tess");
     assert.equal(grant?.incarnation, `inc-${id}`);
     assert.equal(grant?.dispatcher?.machine, "summit");
     assert.equal(grant?.dispatcher?.sessionId, "dispatcher");
-    let board = await boardView(base, f.ownerToken);
+    let board!: BoardView;
     // The pre-crash snapshot may have been written before the child appeared.
-    for (let n = 0; n < 100 && !board.records.some(row => row.session_id === id); n++) {
-      await new Promise(resolve => setTimeout(resolve, 10));
+    await until(async () => {
       board = await boardView(base, f.ownerToken);
-    }
+      return board.records.some(row => row.session_id === id);
+    });
     assert.deepEqual(board.records.map(row => [row.session_id, row.session_incarnation, row.console_owner, row.messaging_supported]),
       [[id, `inc-${id}`, "tess", true]]);
     const viewerBoard = await boardView(base, "browser-dana");

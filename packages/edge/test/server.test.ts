@@ -1026,7 +1026,7 @@ for (const failure of ["connection drop", "timeout", "missing provider"] as cons
   });
 }
 
-test("a daemon timeout terminates an attachment upload before client EOF", async () => {
+test("a daemon timeout terminates an attachment upload before client EOF", async (t) => {
   let markFirstChunk: (() => void) | undefined;
   let markDaemonClosed: (() => void) | undefined;
   const firstChunk = new Promise<void>((resolve) => {
@@ -1050,6 +1050,8 @@ test("a daemon timeout terminates an attachment upload before client EOF", async
   let upload: ClientRequest | undefined;
   try {
     const cookie = await loginCookie(edgeBase);
+    // The same limit covers the session lookup, so it only expires once the upload has arrived.
+    t.mock.timers.enable({ apis: ["setTimeout"] });
     const response = new Promise<{ status: number; body: string }>((resolve, reject) => {
       upload = createHttpRequest(
         `${edgeBase}/api/sessions/maple/s1/attachments?filename=timed-out.mp4`,
@@ -1064,6 +1066,8 @@ test("a daemon timeout terminates an attachment upload before client EOF", async
     });
     upload.write("first chunk");
     await firstChunk;
+    t.mock.timers.tick(50);
+    t.mock.timers.reset();
     const result = await Promise.race([
       response,
       new Promise<never>((_, reject) => {
