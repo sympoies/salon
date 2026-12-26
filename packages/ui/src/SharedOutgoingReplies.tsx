@@ -6,7 +6,7 @@ import { listHistoryMessages, type SharedOutboxTarget } from "./api.ts";
 import { provenByReceiptOnly, TRANSCRIPT_CLOCK_SKEW_MS } from "./conversationOutbox.ts";
 import { OutgoingBubble } from "./OutgoingBubble.tsx";
 import { STRUCTURED_PROMPT_UNAVAILABLE_MESSAGE } from "./promptDelivery.ts";
-import { sharedOutboxTarget, useSharedOutbox, usesSharedOutbox, type SharedOutboxClient, type TakenBackReply, type UnknownRecovery } from "./sharedOutboxClient.ts";
+import { sharedOutboxTarget, useSharedOutbox, usesSharedOutbox, type SharedClientTarget, type SharedOutboxClient, type TakenBackReply, type UnknownRecovery } from "./sharedOutboxClient.ts";
 import { isReadOnlySession } from "./readOnlySession.ts";
 import type { HistoryMessage, Session } from "./types.ts";
 import { useConfirmation } from "./useConfirmation.tsx";
@@ -138,6 +138,27 @@ export interface OlderHistory { readonly machine: string; readonly historyId: st
 
 interface OlderSearch { readonly key: string; readonly root: string | undefined; readonly messages: readonly HistoryMessage[]; readonly cursor: string | undefined; readonly pages: number; readonly failures: number }
 
+/**
+ * Sending Claude replies that one new history turn already shows. Claude can write the turn before the
+ * send is acknowledged, and that turn may name no request (#23). This only hides the row: nothing is
+ * stored, so a reply that ends refused or unknown shows again with its text, files and actions.
+ */
+function sendingInHistory(client: SharedOutboxClient, session: Session, row: SharedClientTarget,
+  proven: Readonly<Record<string, string>>, messages: readonly HistoryMessage[]): ReadonlySet<string> {
+  const open = client.outgoingItems(row).filter(item => !Object.hasOwn(proven, item.id)
+    && (item.state === "sending" || item.state === "submitted" || item.state === "unknown"));
+  if ((session.provider_resume?.provider ?? session.agent) !== "claude" || !open.some(item => item.state === "sending")) return new Set();
+  const turns = messages.filter(message => message.role === "user" && !message.row_class && !message.prompt_request);
+  // Would this turn prove the reply if it were submitted? Turns spent on other replies stay spent.
+  const matches = (item: SharedOutboxItem, turn: HistoryMessage) => Object.hasOwn(client.submittedProof(session,
+    { ...row, submittedProofs: proven, snapshot: { ...row.snapshot, items: [{ ...item, state: "submitted" }] } }, [turn]), item.id);
+  return new Set(open.filter(item => {
+    if (item.state !== "sending") return false;
+    const [turn, another] = turns.filter(candidate => matches(item, candidate));
+    return turn && !another && !open.some(other => other !== item && matches(other, turn));
+  }).map(item => item.id));
+}
+
 export function SharedOutgoingReplies({ session, messages: loaded = [], older, historyPending = false, replyDrafts, onEdit, viewportRef }: {
   /** The scrolling message list that shows these replies. */
   readonly viewportRef?: RefObject<HTMLElement | null>;
@@ -186,6 +207,7 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
     const current = row.target.incarnation === session.session_incarnation;
     const ambiguous = new Set<string>();
     const proven = current ? client.submittedProof(session, row, messages, ambiguous) : {};
+    const inHistory = current ? sendingInHistory(client, session, row, proven, messages) : new Set<string>();
     const unproven = row.admissions.filter(item => !Object.hasOwn(proven, item.id));
     // Hidden slash admissions still need the sync retry when their upload fails (#952).
     return { ...row, current, ambiguous, proven, unsent: unproven.length > 0, admissions: unproven.filter(item => !isSlashCommandReply(item.text)), items: client.outgoingItems(row).filter(item => item.state !== "cancelled" && item.state !== "command_dispatched"
@@ -193,6 +215,7 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
       && (item.state === "refused" || item.state === "unknown" || !isSlashCommandReply(item.text))
       && (item.state === "unknown" && current || !client.isDismissed(row, item))
       && (item.state !== "submitted" || current)
+      && !inHistory.has(item.id)
       && (item.state === "unknown" || !Object.hasOwn(proven, item.id))) };
   });
   // A reply no loaded page can prove needs history back to its admission time. Until that search

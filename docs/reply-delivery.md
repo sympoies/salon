@@ -265,5 +265,10 @@ Shown by [SharedOutgoingReplies](../packages/ui/src/SharedOutgoingReplies.tsx):
 | Release hold | Releases an edit hold that pauses the queue. |
 | Continue queue | Releases the pause behind an unconfirmed attempt. |
 
+Claude can write a reply's transcript turn before the send is acknowledged. While the reply is still
+sending, its row is hidden when exactly one new user turn that names no request matches it, and no other
+open reply could own that turn. This changes the display only. If the reply ends **Not delivered** or
+**Unknown**, its row returns with its text and actions.
+
 [prompt]: https://github.com/sympoies/nils-cli/blob/afe628975aec397c39f9b8024763e384736a8d52/crates/agent-session/docs/specs/serve-prompt-v1.md
 [lifecycle]: outbox-lifecycle-recovery.md
