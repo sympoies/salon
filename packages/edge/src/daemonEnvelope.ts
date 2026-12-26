@@ -1,4 +1,5 @@
 import { normalizePromptObservation, normalizePromptRequestBinding, type PromptRequestBinding } from "@agent-console/shared/prompt-receipt";
+import { normalizeConversationAudio } from "@agent-console/shared/conversation-audio";
 import { normalizeConversationImages, normalizeConversationFiles } from "@agent-console/shared/conversation-images";
 import { normalizeHistoryRowClass, normalizeHistoryCompaction, normalizeHistoryShellCommand, normalizeHistoryToolParts, normalizeHistoryTextParts, normalizeMailboxEvent, parseSessionNotice, type HistoryTextPart, type HistoryToolPart } from "@agent-console/shared";
 import type { ServerResponse } from "node:http";
@@ -164,13 +165,15 @@ function projectHistoryMessage(value: unknown, resolveIntent?: (binding: PromptR
       ? projectHistoryToolParts(raw.parts, includeOwner).filter(part => part.kind === "tool_result") : [];
   if (role === "user" && toolParts.length) role = "assistant";
   const textParts = role === "assistant" ? projectHistoryTextParts(raw.parts) : [];
+  // Only root and the exact owner may fetch audio on an assistant row, so no other reader sees its entry.
+  const audio = role === "assistant" && !includeOwner ? [] : normalizeConversationAudio(raw.audio, role);
   const compaction = normalizeHistoryCompaction(raw.compaction, rowClass);
   // A shell-escape row carries its command or output in the closed object only.
   const shellCommand = normalizeHistoryShellCommand(raw);
   if (rowClass === "shell_command" && !shellCommand) return null;
   if (!id || !role || text === undefined || (!text && !images.length && !toolParts.length && rowClass !== "compaction" && !shellCommand)) return null;
   if (role === "notice" && (images.length || (!rowClass && !parseSessionNotice(text)))) return null;
-  const projected: Record<string, unknown> = { id, role, text: repeatsToolCalls(text, toolParts, textParts) ? "" : text, ...(rowClass ? { row_class: rowClass } : {}), ...(shellCommand ? { shell_command: shellCommand } : {}), ...(compaction ? { compaction } : {}), ...(images.length ? { images } : {}), ...(files.length ? { files } : {}), ...(toolParts.length ? { tool_parts: toolParts } : {}), ...(textParts.length ? { text_parts: textParts } : {}) };
+  const projected: Record<string, unknown> = { id, role, text: repeatsToolCalls(text, toolParts, textParts) ? "" : text, ...(rowClass ? { row_class: rowClass } : {}), ...(shellCommand ? { shell_command: shellCommand } : {}), ...(compaction ? { compaction } : {}), ...(images.length ? { images } : {}), ...(files.length ? { files } : {}), ...(audio.length ? { audio } : {}), ...(toolParts.length ? { tool_parts: toolParts } : {}), ...(textParts.length ? { text_parts: textParts } : {}) };
   const binding = role === "user" && !rowClass ? normalizePromptRequestBinding(raw.prompt_request) : undefined;
   if (binding) {
     // Never trust a producer-supplied local intent ID. Only the scoped durable
@@ -335,7 +338,8 @@ export function projectHistorySessionsDaemonData(
 export function stripOwnerHistoryFields(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(stripOwnerHistoryFields);
   if (!value || typeof value !== "object") return value;
-  return Object.fromEntries(Object.entries(value).filter(([key]) => !key.startsWith("owner_"))
+  const assistantRow = (value as { role?: unknown }).role === "assistant";
+  return Object.fromEntries(Object.entries(value).filter(([key]) => !key.startsWith("owner_") && !(assistantRow && key === "audio"))
     .map(([key, child]) => [key, stripOwnerHistoryFields(child)]));
 }
 

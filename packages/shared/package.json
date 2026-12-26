@@ -84,6 +84,11 @@
       "source": "./src/conversationImages.ts",
       "types": "./dist-package/conversationImages.d.ts",
       "default": "./dist-package/conversationImages.js"
+    },
+    "./conversation-audio": {
+      "source": "./src/conversationAudio.ts",
+      "types": "./dist-package/conversationAudio.d.ts",
+      "default": "./dist-package/conversationAudio.js"
     }
   },
   "scripts": {

@@ -134,7 +134,8 @@ export function sendJson(res: ServerResponse, status: number, body: unknown): vo
   }
   res.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
-    "cache-control": "no-store",
+    // A route may have set a stricter policy for all its responses.
+    ...(res.hasHeader("cache-control") ? {} : { "cache-control": "no-store" }),
   });
   res.end(payload);
 }

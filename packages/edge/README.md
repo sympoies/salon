@@ -8,6 +8,35 @@ Consumers may set these to identify the running server in Settings:
 Both are optional. Unset or blank values are omitted from the authenticated
 server-version response.
 
+## Conversation audio
+
+`GET /api/history/sessions/:machine/:id/audio/:audio` serves one audio file from a history row.
+`:audio` is the opaque `id` of an `audio` descriptor, never a path.
+
+Access depends on the row:
+
+| Row | Who sees the descriptor and can fetch |
+| --- | --- |
+| User row | Anyone who can read the history |
+| Assistant row | Root, or the exact owner of the session |
+
+- The daemon names the row in its `x-history-audio-role` response header. Any value other than
+  `user`, or no header, applies the assistant rule.
+- An excluded caller gets the same 404 as for a session it cannot read.
+- An excluded reader gets the assistant message without its `audio`. The reference in the text stays.
+- The route returns the whole file, up to 16 MiB, and ignores `Range`.
+- The type is `audio/ogg`, `audio/mpeg`, `audio/mp4` or `audio/wav`.
+- Every response, refusals included, sends `cache-control: private, no-store` and
+  `x-content-type-options: nosniff`.
+
+| Status | `error.code` | Meaning |
+| --- | --- | --- |
+| 404 | `history-audio-deleted` | The file no longer exists. |
+| 404 | `history-audio-not-found` | The id is malformed, or no audio in this history matches it. |
+| 422 | `history-audio-unavailable` | The file cannot be served. `error.reason` is `outside-allowed-roots`, `unsupported-type`, `too-large` or `source-changed`. |
+| 422 | `history-audio-unavailable` without a reason | The daemon does not support audio, or gave an unknown reason. |
+| 502 | `history-audio-read-failed` | The daemon could not be reached or failed. A later request may work. |
+
 ## Remote conversation images
 
 The authenticated `GET /api/history/sessions/:machine/:id/remote-image/:image` route

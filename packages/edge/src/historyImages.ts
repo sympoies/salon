@@ -3,14 +3,15 @@ import { CONVERSATION_IMAGE_MAX_BYTES, CONVERSATION_IMAGE_TYPES, conversationIma
 import type { MachineConfig } from "./config.ts";
 import { authedFetch, sendJson } from "./http.ts";
 
-class ImageUnavailableError extends Error {}
+/** The body passed the limit given to `readBounded`. */
+export class BodyTooLargeError extends Error {}
 
-function encodeFilename(filename: string): string {
+export function encodeFilename(filename: string): string {
   return encodeURIComponent(filename).replace(/[!'()*]/g, character => `%${character.charCodeAt(0).toString(16).toUpperCase()}`);
 }
 
-async function readBounded(response: Response, limit: number): Promise<Buffer> {
-  if (Number(response.headers.get("content-length")) > limit) { await response.body?.cancel(); throw new ImageUnavailableError("Image unavailable"); }
+export async function readBounded(response: Response, limit: number): Promise<Buffer> {
+  if (Number(response.headers.get("content-length")) > limit) { await response.body?.cancel(); throw new BodyTooLargeError("Body too large"); }
   const chunks: Buffer[] = [];
   let bytes = 0;
   const reader = response.body?.getReader();
@@ -20,7 +21,7 @@ async function readBounded(response: Response, limit: number): Promise<Buffer> {
       const next = await reader.read();
       if (next.done) break;
       bytes += next.value.byteLength;
-      if (bytes > limit) throw new ImageUnavailableError("Image unavailable");
+      if (bytes > limit) throw new BodyTooLargeError("Body too large");
       chunks.push(Buffer.from(next.value));
     }
   } finally { await reader.cancel(); }
@@ -62,6 +63,6 @@ export async function forwardHistoryImage(res: ServerResponse, machine: MachineC
       res.end(bytes);
     },{token:machine.token,timeoutMs:10_000,redirect:"error",signal:controller.signal});
   } catch (error) {
-    if (!res.destroyed && !res.headersSent) { if (error instanceof ImageUnavailableError) unavailable("too-large"); else failed(); }
+    if (!res.destroyed && !res.headersSent) { if (error instanceof BodyTooLargeError) unavailable("too-large"); else failed(); }
   } finally { res.off("close",onClose); }
 }

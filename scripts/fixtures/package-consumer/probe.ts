@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { startEdge } from "@agent-console/edge/start";
 import type { EdgeExtension, EdgeFirstReplyResult, EdgeOutboxInput, EdgeOutboxResult } from "@agent-console/edge/extensions";
 import { normalizeOrder, projectPublicAgentSession } from "@agent-console/shared/api";
+import { normalizeConversationAudio, type ConversationAudio } from "@agent-console/shared/conversation-audio";
 import { normalizeConversationImages, type ConversationImage } from "@agent-console/shared/conversation-images";
 import { normalizeRefusedOutboxAction, type RefusedOutboxAction } from "@agent-console/shared/shared-outbox";
 import * as nativeConnectionApi from "@agent-console/ui/native-connection";
@@ -76,6 +77,8 @@ assert.equal(normalizeRefusedOutboxAction({ ...refusedAction, base_revision: 0 }
 assert.equal(normalizeRefusedOutboxAction({ ...refusedAction, operation: "cancel" }), null);
 const image: ConversationImage = { id: `${"a".repeat(16)}.0.u0-0.${"b".repeat(32)}` };
 assert.deepEqual(normalizeConversationImages([{ ...image, path: "/workspace/image.png" }, { id: "https://example.invalid/image.png" }]), [image]);
+const audio: ConversationAudio = { id: image.id, original_name: "note.ogg", mime: "audio/ogg" };
+assert.deepEqual(normalizeConversationAudio([{ ...audio, path: "/workspace/note.ogg" }], "user"), [audio]);
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
 const imageCredentials: Array<string | undefined> = [];
 const outboxInput: EdgeOutboxInput = {
