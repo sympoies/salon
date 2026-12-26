@@ -2632,6 +2632,74 @@ test("#807 ambiguous attachment candidates remain waiting past grace", async () 
   } finally { await h.close(); }
 });
 
+// #23: Claude can write the user turn before the send is acknowledged, and that turn names no request.
+const sendingFiles = { document: { path: stored("notes.txt"), original_name: "Review notes.txt" }, image: { path: stored("chart.png"), original_name: "Review chart.png" } };
+for (const [shape, text, files, projected] of [
+  ["text", "Check the sample report", [], "Check the sample report"],
+  ["image-only", `'${sendingFiles.image.path}'`, [sendingFiles.image], "[Image #1]"],
+  ["document-and-image", `'${sendingFiles.document.path}'\n'${sendingFiles.image.path}'`, [sendingFiles.document, sendingFiles.image], `[Image #1]'${sendingFiles.document.path}'`],
+] as const) for (const outcome of ["submitted", "refused", "unknown"] as const) {
+  test(`#23 a sending Claude ${shape} reply shows once when its turn arrives first, then ${outcome}`, async () => {
+    const h = await fixture(new IDBFactory(), false, claudeSession);
+    try {
+      const id = await h.client.enqueue(claudeSession, text, files);
+      await h.client.sync(h.target);
+      const settle = async (state: "sending" | typeof outcome) => {
+        const current = h.snapshot();
+        h.server({ ...current, revision: current.revision + 1, items: current.items.map(item => ({ ...sharedItem(id, text, state, item.created_at), revision: item.revision + 1 })) });
+        await act(async () => { await h.client.sync(h.target); }); await h.settle();
+      };
+      const outgoing = () => h.container.querySelectorAll(".history-outgoing-reply").length;
+      await settle("sending"); await h.showReplies(claudeSession, []);
+      assert.equal(h.container.querySelector('[role="status"]')?.textContent, "Sending…");
+      const shown = h.container.querySelector(".history-bubble")!.textContent!;
+      const turn: HistoryMessage = { id: "early-turn", role: "user", text: projected, timestamp: new Date(Date.now() + 1000).toISOString(),
+        ...(files.length ? { images: [{ id: imageId(0), ...attachment }] } : {}) };
+      await h.showReplies(claudeSession, [turn]);
+      assert.equal(outgoing(), 0, "the history turn is the only copy while the reply is sending");
+      assert.deepEqual(h.client.state(h.target).submittedProofs ?? {}, {}, "nothing is recorded as delivered");
+      await settle(outcome);
+      if (outcome === "submitted") assert.equal(outgoing(), 0, "the acknowledgement does not bring the second copy back");
+      else {
+        assert.equal(outgoing(), 1, "the reply needs the user again");
+        assert.equal(h.container.querySelector(".history-bubble")?.textContent, shown, "its text and files are kept");
+        assert.deepEqual(replyButtons(h).filter(label => label === "Resend" || label === MAIN || label === "Discard"),
+          outcome === "refused" ? ["Discard", "Resend"] : [MAIN, "Discard"]);
+      }
+    } finally { await h.close(); }
+  });
+}
+
+const early = (id: string, at: number, extra: Partial<HistoryMessage> = {}): HistoryMessage =>
+  ({ id, role: "user", text: "Same words", timestamp: new Date(at).toISOString(), ...extra });
+for (const [name, others, turns, shown] of [
+  ["an older identical turn", [], (at: number) => [early("older", at - 60_000)], ["sending"]],
+  ["two matching turns", [], (at: number) => [early("one", at + 1000), early("two", at + 2000)], ["sending"]],
+  ["incoming mail with the same text", [], (at: number) => [early("mail", at + 1000, { row_class: "notice" })], ["sending"]],
+  ["a turn bound to another request", [], (at: number) => [early("bound", at + 1000, { prompt_request: { request_id: "other-request", session_id: session.id, session_incarnation: "inc-1" } })], ["sending"]],
+  ["an identical unknown reply", ["unknown"], (at: number) => [early("one", at + 1000)], ["unknown", "sending"]],
+  ["an identical submitted reply that owns the turn", ["submitted"], (at: number) => [early("one", at + 1000)], ["sending"]],
+  ["an identical reply still in the queue", ["queued"], (at: number) => [early("one", at + 1000)], ["queued"]],
+] as const) test(`#23 ${name} leaves every unmatched Claude reply visible`, async () => {
+  const h = await fixture(new IDBFactory(), false, claudeSession);
+  try {
+    const at = Date.now();
+    await h.ownServer({ revision: 3, compose_holds: [], items: [...others, "sending" as const].map(state => sharedItem(crypto.randomUUID(), "Same words", state, at)) });
+    await h.client.sync(h.target); await h.showReplies(claudeSession, turns(at));
+    assert.deepEqual([...h.container.querySelectorAll(".history-outgoing-reply")].map(row => row.getAttribute("data-status")), shown);
+  } finally { await h.close(); }
+});
+
+test("#23 an unbound turn does not hide a sending Codex reply", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    const at = Date.now();
+    await h.ownServer({ revision: 3, compose_holds: [], items: [sharedItem(crypto.randomUUID(), "Same words", "sending", at)] });
+    await h.client.sync(h.target); await h.showReplies(session, [early("one", at + 1000)]);
+    assert.equal(h.container.querySelectorAll(".history-outgoing-reply").length, 1, "Codex names the request on its own turn");
+  } finally { await h.close(); }
+});
+
 test("#784 an opaque Claude attachment turn leaves both plausible replies pending", async () => {
   const claude = { ...session, agent: "claude" as const, provider_resume: { provider: "claude" as const, session_id: "fixture-thread" } };
   const document = { path: stored("notes.txt"), original_name: "Review notes.txt" };
