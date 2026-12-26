@@ -3894,6 +3894,19 @@ for (const action of ["Cancel", "Edit"]) test(`#1494 ${action} that loses to the
   } finally { await h.close(); }
 });
 
+test("#1494 a held attempt that a receipt lookup finds pending keeps Cancel and Edit", async () => {
+  const h = await fixture(new IDBFactory(), false);
+  try {
+    await queuedReply(h, heldAttempt); await h.showPane(new Map());
+    await settleHeld(h, { receipt: { request_id: "claim", session_id: session.id, session_incarnation: "inc-1", outcome: "pending", code: null } });
+    assert.deepEqual(replyButtons(h), ["Cancel", "Edit"]);
+    await press(h, button(h, "Cancel"));
+    assert.deepEqual(replyNotes(h), ["Cancel requested. The reply is cancelled unless Claude accepts it first."]);
+    await settleHeld(h, accepted);
+    assert.deepEqual(replyNotes(h), ["Too late to take this reply back. Claude already accepted it."]);
+  } finally { await h.close(); }
+});
+
 test("#1494 an unknown reply with a requested cancel is checked but never resent", async () => {
   const h = await fixture(new IDBFactory(), false);
   try {

@@ -612,22 +612,48 @@ for (const [result, mode, lookup, state] of [["refused", "compaction", "normal",
   });
 }
 
-test("a restart that finds the held compaction attempt still pending keeps the reply cancellable", async t => {
-  const f = await heldCompactionAttempt(t);
-  const requestId = String(f.state.posts[1]!.request_id);
+/** Restart the edge while the daemon holds an attempt, and let the receipt lookup find that attempt still pending. */
+async function restartWhilePending(f: Awaited<ReturnType<typeof fixture>>) {
+  const requestId = String(f.state.posts.at(-1)!.request_id);
   f.state.receipts.set(requestId, { request_id: requestId, session_id: "session-a", session_incarnation: incarnation,
     outcome: "pending", code: null });
   await f.restart();
   f.advance(80_000);
   await f.until(async () => (await f.list()).items[0]?.receipt?.outcome === "pending");
-  assert.equal((await f.list()).items[0]?.error_code, "claude-compaction-in-progress", "the reply still waits for the compaction");
-  await f.cancel();
-  f.release();
-  await f.until(async () => { f.advance(); return (await f.list()).items[0]?.state === "cancelled"; });
+}
+
+for (const [result, mode, state] of [["refused", "compaction", "cancelled"], ["accepted", "submitted", "submitted"]] as const) {
+  test(`a restart that finds the held compaction attempt still pending keeps the reply cancellable until it is ${result}`, async t => {
+    const f = await heldCompactionAttempt(t);
+    await restartWhilePending(f);
+    assert.equal((await f.list()).items[0]?.error_code, "claude-compaction-in-progress", "the reply still waits for the compaction");
+    await f.cancel();
+    f.state.mode = mode;
+    f.release();
+    await f.until(async () => { f.advance(); return (await f.list()).items[0]?.state === state; });
+    f.state.mode = "submitted";
+    await f.until(async () => { f.advance(); return (await f.list()).items[1]?.state === "submitted"; });
+    const ended = (await f.list()).items[0]!;
+    assert.deepEqual([ended.state, ended.cancel_requested], [state, true]);
+    // The first post was refused, so the held one is the only possible delivery.
+    assert.deepEqual(f.state.posts.map(post => post.text), ["First reply", "First reply", "Second reply"]);
+  });
+}
+
+test("a pending attempt that never met a compaction refusal still refuses a cancel", async t => {
+  const f = await fixture(t);
+  f.state.provider = "claude";
   f.state.mode = "submitted";
-  await f.until(async () => { f.advance(); return (await f.list()).items[1]?.state === "submitted"; });
-  assert.deepEqual(f.state.posts.map(post => post.text), ["First reply", "First reply", "Second reply"]);
-  assert.equal(f.state.submitted, 1);
+  f.holdPosts();
+  await f.admit();
+  await f.until(() => f.state.posts.length === 1);
+  await restartWhilePending(f);
+  const pending = (await f.list()).items[0]!;
+  assert.deepEqual([pending.state, pending.error_code], ["sending", null]);
+  const response = await f.request("/intent-a", "PATCH",
+    { operation: "cancel", base_revision: pending.revision, expected_session_incarnation: incarnation, hold: null });
+  assert.equal(response.status, 409);
+  assert.equal((await f.list()).items[0]?.cancel_requested, undefined);
 });
 
 // Clients on v0.1.173 or earlier send no resend_of and list only the intents they created.
