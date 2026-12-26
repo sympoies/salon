@@ -871,7 +871,7 @@ for (const [route, provider, held] of [["prompt", "claude", "Held"], ["shell", "
     try {
       for (let n = 0; n < 200 && f.daemon.posts.length === 0; n++) await new Promise(resolve => setTimeout(resolve, 10));
       f.admit("first", "For the other", other);
-      for (let n = 0; n < 40 && f.item("first", other).state === "queued"; n++) {
+      for (let n = 0; n < 40 && ["queued", "sending"].includes(f.item("first", other).state); n++) {
         rounds.push(f.dispatcher.tick());
         await new Promise(resolve => setTimeout(resolve, 100));
       }
