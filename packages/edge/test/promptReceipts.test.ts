@@ -76,3 +76,34 @@ test("edge forwards pending and command-dispatched lookup receipts", async () =>
     assert.deepEqual(await response.json(), { ok: true, data: { receipt: value } });
   }
 });
+
+// A new session's first prompt and older clients use the direct routes, which skip the outbox (#991).
+for (const route of ["prompt", "prompt/v2"]) test(`the ${route} route never forwards a Codex shell reply`, async () => {
+  const send = async (text: string) => {
+    calls.length = 0;
+    const response = await fetch(`${base}/api/sessions/host-a/s1/${route}`, { method: "POST",
+      headers: { cookie, origin: base, "content-type": "application/json" },
+      body: JSON.stringify({ text, ...(route === "prompt/v2" ? { expected_session_incarnation: "inc-1" } : {}) }) });
+    const { error } = await response.json() as { error?: { code: string; message: string } };
+    return { status: response.status, error, urls: calls.map(call => call.url) };
+  };
+  const listed = (session: object) => {
+    status = 200; payload = { ok: true, data: { sessions: [{ id: "s1", ...session }], submitted: true, session_incarnation: "inc-1" } };
+  };
+  for (const codex of [{ agent: "codex" }, { agent: "claude", provider_resume: { provider: "codex", session_id: "thread" } }]) {
+    listed(codex);
+    const refused = await send("  !ls");
+    assert.deepEqual([refused.status, refused.error?.code, refused.urls], [409, "outbox-shell-unavailable", ["/sessions"]]);
+    assert.match(refused.error!.message, /terminal view/);
+  }
+  assert.deepEqual((await send("List the files!")).urls, [`/sessions/s1/${route}`], "other text needs no session list");
+  for (const agent of ["claude", "agy"]) {
+    listed({ agent });
+    const forwarded = await send("!ls");
+    assert.deepEqual([forwarded.status, forwarded.urls], [200, ["/sessions", `/sessions/s1/${route}`]], agent);
+  }
+  status = 503; payload = { ok: false };
+  const unread = await send("!ls");
+  assert.deepEqual([unread.status, unread.error?.code, unread.urls], [503, "outbox-target-unavailable", ["/sessions"]]);
+  assert.match(unread.error!.message, /nothing was sent/);
+});

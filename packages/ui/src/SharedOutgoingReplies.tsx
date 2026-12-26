@@ -12,7 +12,7 @@ import type { HistoryMessage, Session } from "./types.ts";
 import { useConfirmation } from "./useConfirmation.tsx";
 import { appendToReplyDraft, restoreTakenBack, useDraftTakenBack, type ConversationReplyDrafts } from "./ConversationComposer.tsx";
 
-function refusalReason(item: SharedOutboxItem): string {
+function refusalReason(item: SharedOutboxItem, session: Session): string {
   switch (item.error_code ?? item.receipt?.code) {
     case "prompt-not-delivered":
       return "The session did not receive this reply.";
@@ -46,7 +46,8 @@ function refusalReason(item: SharedOutboxItem): string {
       return "This session cannot receive queued replies.";
     case "outbox-shell-unavailable":
     case "agy-shell-unsupported":
-      return "This session cannot run a shell command from a reply.";
+      return `This session cannot run a shell command from a reply.${(session.provider_resume?.provider ?? session.agent) === "codex"
+        ? " Shell commands are available in the terminal view." : ""}`;
     case "invalid-shell-command":
       return "This is not a valid shell command.";
     case "agy-shell-input-blocked":
@@ -377,7 +378,7 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
                 resend={client.mayResendUnknown(session, row, item) && !Object.hasOwn(row.proven, item.id)} recovery={recovery} discard={discard} />
               : <div className="history-outgoing-actions">{discard}</div> : null}
             {status === "refused" ? <>
-              <p role="alert" className="history-outgoing-note">Not delivered: {refusalReason(item)}</p>
+              <p role="alert" className="history-outgoing-note">Not delivered: {refusalReason(item, session)}</p>
               <div className="history-outgoing-actions">
                 <button type="button" className="btn ghost" onClick={() => void client.actOnRefused(session, row.target, item, "discard_refused")}>Discard</button>
                 {row.current && replyDrafts && ["structured-prompt-unsupported", "outbox-shell-unavailable", "invalid-shell-command"].includes(item.error_code ?? item.receipt?.code ?? "")

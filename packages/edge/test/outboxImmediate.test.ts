@@ -329,6 +329,47 @@ test("agy refuses a leading bang before dispatch, including after a queue edit",
   assert.deepEqual(f.daemon.posts, []);
 });
 
+// Codex reads a pasted "!" as plain input, so as a prompt it would start or join a model turn (#991).
+for (const phase of ["idle", "working"] as const) {
+  test(`a queued Codex shell reply is refused while ${phase}, and a later reply still goes out`, async t => {
+    const f = await fixture(t, "codex");
+    f.daemon.phase = phase;
+    f.admit("shell", "  !echo hello");
+    f.admit("later", "Is this done!");
+    await f.dispatcher.tick();
+    await f.dispatcher.tick();
+    assert.deepEqual(f.daemon.delivered, ["Is this done!"]);
+    assert.deepEqual(f.daemon.paths, [`/sessions/${target.sessionId}/prompt/v2`]);
+    const { state, error_code, text, revision } = f.item("shell");
+    assert.deepEqual([state, error_code, text], ["refused", "outbox-shell-unavailable", "  !echo hello"]);
+    f.store.actOnRefused(target, "shell", { operation: "discard_refused", expected_session_incarnation: target.incarnation,
+      base_revision: revision }, f.generation);
+    assert.equal(f.item("shell").state, "cancelled");
+  });
+}
+
+test("a Codex shell reply waiting for another attempt is not sent after an edge restart or a resend", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const f = await fixture(t, "codex");
+  f.admit("first", "! echo hello");
+  // An earlier edge version claimed it, and the daemon refused it behind a terminal draft.
+  const claimed = f.store.claim(f.store.candidate(target)!, null, undefined, true)!;
+  f.store.settle(claimed, { request_id: claimed.item.request_id!, session_id: target.sessionId,
+    session_incarnation: target.incarnation, outcome: "refused", code: "composer-not-empty" });
+  assert.equal(f.item("first").state, "queued");
+  f.restart();
+  now += 60_000;
+  await f.dispatcher.tick();
+  assert.deepEqual([f.item("first").state, f.item("first").error_code], ["refused", "outbox-shell-unavailable"]);
+  f.store.actOnRefused(target, "first", { operation: "retry_refused", expected_session_incarnation: target.incarnation,
+    base_revision: f.item("first").revision }, f.generation);
+  assert.equal(f.item("first").state, "queued");
+  await f.dispatcher.tick();
+  assert.deepEqual([f.item("first").state, f.item("first").error_code], ["refused", "outbox-shell-unavailable"]);
+  assert.deepEqual(f.daemon.paths, []);
+});
+
 const SHELL = "agy_shell_v1";
 const SHELL_PATH = `/sessions/${target.sessionId}/shell/v1`;
 type Fixture = Awaited<ReturnType<typeof fixture>>;

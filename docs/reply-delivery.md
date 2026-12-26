@@ -22,6 +22,8 @@ The unshipped steering proposal lives in [Reply steering](design/reply-steering.
 - Antigravity accepts text only. Attachments are refused.
 - A reply starting with `!` is admitted for Antigravity only when the session lists `agy_shell_v1`.
   See [Antigravity shell replies](#antigravity-shell-replies).
+- A Codex reply starting with `!` is refused and the draft stays in the composer.
+  See [Codex shell replies](#codex-shell-replies).
 - Desktop Enter submits.
 - Shift+Enter inserts a newline.
 - On a phone, Enter inserts a newline.
@@ -137,6 +139,16 @@ The [dispatcher](../packages/edge/src/sharedOutbox.ts) runs on the edge.
 - The transcript shows a command before it runs, so a transcript row never confirms delivery.
 - The command and its output are separate transcript rows. The conversation joins them in one block
   when they are adjacent, or when no other command is waiting for output.
+
+## Codex shell replies
+
+- Codex reads a `!` prompt as plain text, which starts or joins a model turn. Salon never sends one.
+- The edge refuses a queued one as `outbox-shell-unavailable` before it claims the reply. This also covers
+  a reply queued before an upgrade, a resend and another attempt after an edge restart.
+- The refused reply offers **Edit**, **Discard** and **Resend**, and does not block later replies.
+- The direct routes `prompt` and `prompt/v2` give the same refusal. For text that starts with `!` they read
+  the session list first. If they cannot read it, they answer 503 and send nothing.
+- Commands typed in the terminal view still show as command blocks.
 
 ## What holds a reply back
 
