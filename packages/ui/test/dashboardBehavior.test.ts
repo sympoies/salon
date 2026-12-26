@@ -2048,6 +2048,54 @@ test("Dashboard lists agy in New session only for a machine that reports agy_cre
   assert.deepEqual(optionLabels(), ["Claude", "Codex"]);
 });
 
+test("an open New session form keeps the selected launch profile across a failed poll and creates with it", async () => {
+  const mounted = installDom();
+  cleanupStack.push(mounted.cleanup);
+  const ssr = createUiSsrHarness([dashboardApiMockPlugin(), asyncPollMockPlugin(), terminalPaneMockPlugin()]);
+  cleanupStack.push(ssr.close);
+  let offline = false;
+  const creates: unknown[] = [];
+  globalThis.__agentConsoleDashboardBehaviorApiMock = {
+    listSessions: async () => ({
+      ok: true,
+      sessions: [makeSession({ id: "one", machine: "summit", title: "Existing session" })],
+      machines: [offline
+        ? { name: "summit", ok: false, error: "offline" }
+        : { name: "summit", ok: true, agent_profiles: [{ id: "work", label: "Work profile", agent: "claude" }] }],
+    }),
+    createSession: async (machine: string, body: unknown) => {
+      creates.push({ machine, body });
+      return { ok: false, error: "create refused" };
+    },
+  };
+  const { Dashboard } = await ssr.loadModule<typeof import("../src/Dashboard.tsx")>("/src/Dashboard.tsx");
+  await act(async () => {
+    mounted.root.render(createElement(Dashboard, {
+      active: true, machines: ["summit"], enabledMachines: ["summit"], machineColors: {}, defaultAutoResume: false,
+      terminalRenderMode: "fit", terminalSelectedPaneRealtime: false, onDebug: () => {}, onUsage: () => {}, onSettings: () => {},
+    }));
+    await flushPromises();
+  });
+  const click = async (element: Element | null | undefined) => {
+    assert.ok(element);
+    await act(async () => {
+      element.dispatchEvent(new mounted.window.MouseEvent("click", { bubbles: true, cancelable: true }));
+      await flushPromises();
+    });
+  };
+  const agent = () => mounted.container.querySelector('button[role="combobox"][aria-label^="Agent:"]');
+  await click(findTextButton(mounted.container, "New"));
+  await click(agent());
+  await click([...mounted.container.querySelectorAll('button[role="option"]')].find(option => option.textContent?.trim() === "Work profile"));
+  assert.equal(agent()?.getAttribute("aria-label"), "Agent: Work profile");
+  offline = true;
+  await act(async () => { await globalThis.__agentConsoleDashboardPollTask?.(); await flushPromises(); });
+  assert.match(mounted.container.textContent ?? "", /summit.*offline/s, "the failed poll reached the dashboard");
+  assert.equal(agent()?.getAttribute("aria-label"), "Agent: Work profile");
+  await click(findTextButton(mounted.container, "Create"));
+  assert.deepEqual(creates, [{ machine: "summit", body: { agent: "claude", agent_profile: "work" } }]);
+});
+
 test("Dashboard reads the modes again each time New session opens, and a refused mode stays in the form", async () => {
   const mounted = installDom();
   cleanupStack.push(mounted.cleanup);

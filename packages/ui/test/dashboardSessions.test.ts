@@ -50,6 +50,18 @@ test("session modes follow the newest successful poll and survive a failed one",
   assert.equal(next([{ name: "summit", ok: false, active: false }]), undefined, "an inactive machine");
 });
 
+test("launch profiles follow the newest successful poll and survive a failed one", () => {
+  const work = { id: "work", label: "Work profile", agent: "claude" } as const;
+  const other = { id: "other", label: "Other profile", agent: "claude" } as const;
+  const first = reconcileAgentProfilesByMachine({}, new Map(), [{ name: "summit", ok: true, observed_at: "2026-07-17T15:00:20Z", agent_profiles: [work, other] }]);
+  const next = (machine: Omit<Parameters<typeof reconcileAgentProfilesByMachine>[2][number], "name">) =>
+    reconcileAgentProfilesByMachine(first.profiles, first.observations, [{ name: "summit", ...machine }]).profiles.summit;
+  assert.deepEqual(next({ ok: false, error: "offline" }), [work, other], "a failed poll");
+  assert.deepEqual(next({ ok: true, observed_at: "2026-07-17T15:00:21Z", agent_profiles: [other] }), [other], "a removed profile");
+  assert.equal(next({ ok: true, observed_at: "2026-07-17T15:00:21Z" }), undefined, "a host that stopped reporting profiles");
+  assert.equal(next({ ok: false, active: false }), undefined, "an inactive machine");
+});
+
 test("applySessionListResult updates session refs, reachability, known machines, and error state", () => {
   const alpha = makeSession({ machine: "alpha", id: "a" });
   const beta = makeSession({ machine: "beta", id: "b" });

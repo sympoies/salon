@@ -96,12 +96,16 @@ interface ReconciledByMachine<T> {
   readonly observations: ReadonlyMap<string, string>;
 }
 
-/** Applies each machine's reported value unless the poll is older than the one already applied. */
+/**
+ * Applies each machine's reported value unless the poll is older than the one already applied.
+ * A failed poll keeps the last known value, so an open create form does not lose its choice and
+ * send a create that differs from what the user sees. An inactive machine loses its value.
+ */
 function reconcileByObservation<T>(
   current: Readonly<Record<string, T>>,
   previousObservations: ReadonlyMap<string, string>,
   machines: readonly MachineStatus[],
-  read: (machine: MachineStatus, retained: T | undefined) => T | undefined,
+  read: (machine: MachineStatus) => T | undefined,
 ): ReconciledByMachine<T> {
   const values: Record<string, T> = {};
   const observations = new Map<string, string>();
@@ -117,7 +121,7 @@ function reconcileByObservation<T>(
     }
     if (machine.observed_at && incoming) observations.set(machine.name, machine.observed_at);
     else if (previousValue) observations.set(machine.name, previousValue);
-    const value = read(machine, retained);
+    const value = machine.ok ? read(machine) : machine.active === false ? undefined : retained;
     if (value) values[machine.name] = value;
   }
   return { values, observations };
@@ -134,7 +138,7 @@ export function reconcileAgentProfilesByMachine(
   machines: readonly MachineStatus[],
 ): AgentProfilesByMachineResult {
   const { values, observations } = reconcileByObservation(current, previousObservations, machines,
-    machine => machine.ok ? machine.agent_profiles : undefined);
+    machine => machine.agent_profiles);
   return { profiles: values, observations };
 }
 
@@ -143,17 +147,13 @@ export interface SessionModesByMachineResult {
   readonly observations: ReadonlyMap<string, string>;
 }
 
-/**
- * A failed poll keeps the last known modes, so an open create form does not
- * lose its choice and send a create without the mode the user sees.
- */
 export function reconcileSessionModesByMachine(
   current: Readonly<Record<string, SessionModesByAgent>>,
   previousObservations: ReadonlyMap<string, string>,
   machines: readonly MachineStatus[],
 ): SessionModesByMachineResult {
-  const { values, observations } = reconcileByObservation(current, previousObservations, machines, (machine, retained) =>
-    machine.ok ? machine.capabilities?.session_modes : machine.active === false ? undefined : retained);
+  const { values, observations } = reconcileByObservation(current, previousObservations, machines,
+    machine => machine.capabilities?.session_modes);
   return { modes: values, observations };
 }
 
