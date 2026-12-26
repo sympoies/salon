@@ -252,20 +252,32 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
     const viewport = viewportRef?.current;
     if (!viewport) return;
     const atBottom = (height: number) => viewport.scrollHeight - viewport.scrollTop - height < 48;
-    const onScroll = () => { following.current = atBottom(viewport.clientHeight); };
+    // Opening a block takes the reader off the bottom without a scroll event. Expect that from any
+    // click, because a resize can come first, and check on the next frame.
+    let opened = false;
+    const onScroll = () => { following.current = atBottom(viewport.clientHeight); opened = false; };
+    const onClick = () => {
+      opened = true;
+      requestAnimationFrame(() => { opened = !atBottom(viewport.clientHeight); });
+    };
     onScroll();
     viewport.addEventListener("scroll", onScroll);
+    viewport.addEventListener("click", onClick);
     // A growing composer gives the messages less room. That is not the reader leaving the bottom.
-    // Opening a block is, but it fires no scroll event, so compare with the height before the resize.
-    let height = viewport.clientHeight;
+    // Compare with the height before the resize. A new width also wraps the text again and changes the
+    // content height, so only an opened block counts then.
+    let height = viewport.clientHeight, width = viewport.clientWidth;
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => {
-      if (following.current && atBottom(height)) viewport.scrollTop = viewport.scrollHeight;
+      const stays = viewport.clientWidth === width ? atBottom(height) : !opened;
+      if (following.current && stays) viewport.scrollTop = viewport.scrollHeight;
       height = viewport.clientHeight;
+      width = viewport.clientWidth;
     });
     observer?.observe(viewport);
     return () => {
       observer?.disconnect();
       viewport.removeEventListener("scroll", onScroll);
+      viewport.removeEventListener("click", onClick);
     };
   }, [viewportRef]);
   if (!usesSharedOutbox(session) || (count === 0 && blockers.length === 0 && !blockerError && retainedEdits.length === 0 && rows.every(row => !client.error(row.target)))) return null;
