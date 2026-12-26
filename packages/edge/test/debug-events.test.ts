@@ -145,8 +145,14 @@ for (const { failure, expected } of [
 ]) {
   test(`an attachment upload that ends in a ${failure} is recorded as ${expected} without the machine address`, async (t) => {
     const logged = t.mock.method(console, "error", () => {});
+    const attachmentUploadTimeoutMs = 60_000;
+    // The same limit covers the session lookup, so it only expires once the upload has arrived.
+    if (failure === "daemon timeout") t.mock.timers.enable({ apis: ["setTimeout"] });
     const daemon = createHttpServer((req, res) => {
-      if (req.url !== "/sessions") return; // Leaves the upload unanswered.
+      if (req.url !== "/sessions") { // Leaves the upload unanswered.
+        t.mock.timers.tick(attachmentUploadTimeoutMs);
+        return;
+      }
       if (failure === "refused connection") daemon.close();
       res.writeHead(200, { "content-type": "application/json", connection: "close" });
       res.end(JSON.stringify({ ok: true, data: { sessions: [{ id: "s1", agent: "codex", status: "running" }] } }));
@@ -155,7 +161,7 @@ for (const { failure, expected } of [
     const edge = createEdgeServer(makeEdgeConfig({
       machines: [{ name: "maple", url: daemonBase, token: "machine-secret" }],
       uiDir,
-    }), { attachmentUploadTimeoutMs: 200 });
+    }), { attachmentUploadTimeoutMs });
     const { base: edgeBase } = await listenOnLoopback(edge);
 
     try {
@@ -163,6 +169,7 @@ for (const { failure, expected } of [
         method: "POST",
         headers: { origin: edgeBase, "content-type": "text/plain" },
         body: "hello",
+        signal: AbortSignal.timeout(30_000),
       });
       assert.equal(upload.status, 500);
       assert.deepEqual(await upload.json(), { ok: false, error: { message: "internal error" } });

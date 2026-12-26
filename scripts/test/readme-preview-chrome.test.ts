@@ -222,9 +222,13 @@ for (const method of ["Page.navigate", "Runtime.evaluate", "Page.loadEventFired"
     Object.assign(process.env, { CHROME_BIN: fake, FAKE_MODE: "devtools", FAKE_RECORD: record, FAKE_PORT: String(devtools.port) });
     let page: chrome.Page | undefined;
     try {
-      page = await chrome.launchPage({ portWaitMs: 3000, protocolWaitMs: 150 });
+      // The page reads the limit on every call, so only the stalled call gets the short one.
+      const options = { portWaitMs: 3000, protocolWaitMs: 10_000 };
+      page = await chrome.launchPage(options);
+      options.protocolWaitMs = 150;
       const operation = method === "Runtime.evaluate" ? page.evaluate("1") : page.navigate("http://example.test/");
-      await assert.rejects(operation, /timed out/);
+      const waiting = new Promise<string>(resolve => { setTimeout(() => resolve("still waiting after 5 s"), 5000).unref(); });
+      await assert.rejects(Promise.race([operation, waiting]), /timed out/);
     } finally { await page?.close(); await devtools.close(); }
   });
 }

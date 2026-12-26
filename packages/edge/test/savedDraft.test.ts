@@ -66,7 +66,10 @@ test("the session list attaches only matching board draft metadata", async () =>
 });
 
 test("a slow board never delays session lists and refreshes are shared and cached", async t => {
-  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-11-01T12:00:00Z") });
+  // The edge gets mocked timers, so it never gives up on an unanswered board: a list that waits for one never returns.
+  // This test's own waits keep the real timer.
+  const { setTimeout } = globalThis;
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: Date.parse("2026-11-01T12:00:00Z") });
   let boardHits = 0;
   const pending: import("node:http").ServerResponse[] = [];
   const daemon = createServer((req, res) => {
@@ -82,7 +85,7 @@ test("a slow board never delays session lists and refreshes are shared and cache
   const base = (await listenOnLoopback(edge)).base;
   const list = async () => (await (await fetch(`${base}/api/sessions`)).json() as any).data.sessions[0];
   try {
-    const first = await Promise.race([list(), new Promise<never>((_, reject) => setTimeout(() => reject(new Error("session list waited for board")), 400))]);
+    const first = await Promise.race([list(), new Promise<never>((_, reject) => setTimeout(() => reject(new Error("session list waited for board")), 30_000).unref())]);
     assert.equal(first.stale_draft, undefined);
     const second = await list();
     assert.equal(second.stale_draft, undefined);
