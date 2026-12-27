@@ -8,6 +8,10 @@ Changes in each Salon core SDK release, newest first.
 
 ## Unreleased
 
+- `displayDefaults` can name a session's model by exact model id with `models`, a record of
+  `{ label, detail? }`. The badge, the activity details and the context usage detail show the
+  label, and the popover and activity details also show `detail`. The session data and the model
+  switch keep the real id. See [package boundary](package-boundary.md#display-defaults).
 - **Reconnect** on the Shell page now says "Shell is unreachable. Check the network connection." after
   3 seconds without a result (issue #1523). It no longer needs the browser to report that it is offline.
   The message goes away when the terminal opens again. Any Shell request without a response shows the same text.

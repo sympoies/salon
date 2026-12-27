@@ -19,6 +19,20 @@ test("context usage renders compact counts, rounded percent, and exact context d
   });
 });
 
+test("context usage detail names the display label for an exact model id", () => {
+  const usage = normalizeContextUsage({
+    used_tokens: 244000,
+    window_tokens: 1000000,
+    source: "codex-rollout",
+    observed_at: "2026-10-14T00:00:00Z",
+    model: "gpt-example",
+  });
+  const labels = new Map([["gpt-example", "Example GPT"]]);
+  assert.match(formatContextUsage(usage, 0, false, (model) => labels.get(model))?.detail ?? "", /· Example GPT$/);
+  assert.match(formatContextUsage(usage, 0)?.detail ?? "", /· gpt-example$/, "without a lookup the id stays");
+  assert.match(formatContextUsage(usage, 0, false, (model) => (model === "gpt" ? "Example GPT" : undefined))?.detail ?? "", /· gpt-example$/, "a prefix is not a match");
+});
+
 test("context usage rounds counts below ten thousand to whole k, half up", () => {
   const format = (used_tokens: number, window_tokens: number) => formatContextUsage({
     used_tokens, window_tokens, source: "codex-rollout", observed_at: null, model: null,

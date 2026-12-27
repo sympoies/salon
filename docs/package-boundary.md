@@ -128,8 +128,8 @@ If a resolver throws, only its machine gets that warning. Other rows still rende
 
 ### Display defaults
 
-One UI extension can supply `displayDefaults`, a live source of workspace names, host order
-and host colors. Use it for values the page learns after sign-in.
+One UI extension can supply `displayDefaults`, a live source of workspace names, host order,
+host colors and model display names. Use it for values the page learns after sign-in.
 
 ```ts
 let current: DisplayDefaults = {};
@@ -156,10 +156,19 @@ Return the same object from `snapshot` until the values change. The UI updates i
 | `workspaceLabels` | Names the Workspace filter's slugs and sets their order | The slug, in list order |
 | `machineOrder` | Orders the Machines list and the Session filter | Server order |
 | `machineColors` | Colors host badges, as `#rrggbb` | One core color |
+| `models` | Names a session's model by exact model id: `{ label, detail? }` | The model id |
 
-- A label never adds a workspace option. An order or color never adds a host.
+`models` matches the normalized model id exactly; a prefix or a pattern never matches. `label`
+replaces the id in the model badge, its accessible label and popover, the activity details and
+the context usage detail. The popover and the activity details also show `detail` when present.
+The session data, the model switch and the context numbers keep the real id.
+
+- A label never adds a workspace option. An order, color or model name never adds a host or a model.
 - A host order or color the user saved on the device wins over these values.
 - A malformed slug, an empty label or an invalid color is ignored. Other entries still apply.
+- A model entry is ignored when its id is not a valid model id, its `label` is empty or not a
+  string, or its `label` or `detail` is over 64 or 120 characters. Other entries still apply.
+  A label or detail is shown as text, never as markup.
 - A second extension with `displayDefaults` fails registry creation.
 
 ## Edge extensions
