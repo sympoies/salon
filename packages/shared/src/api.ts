@@ -646,9 +646,7 @@ export function conversationSwitchExplanation(reason: ConversationSwitchReason):
   return CONVERSATION_SWITCH_TEXT[reason].explanation;
 }
 
-/** A stopped provider shows nothing to resume or follow, so a resume of the session is the only way out. */
-export function conversationSwitchWaysOut(reason: ConversationSwitchReason, stopped: boolean): string {
-  if (stopped) return "Recover opens the bound conversation.";
+export function conversationSwitchWaysOut(reason: ConversationSwitchReason): string {
   return `Resume the previous conversation in the provider, or ${CONVERSATION_SWITCH_TEXT[reason].follow}.`;
 }
 

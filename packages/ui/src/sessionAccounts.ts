@@ -293,8 +293,11 @@ function claudeAccountView(
         next: {
           account: next.account,
           copy: next.blocking_reason === "conversation_switch_unfollowed"
-            ? "Queued. It waits because the provider is in another conversation than the one this session is bound to. "
-              + conversationSwitchWaysOut(session.conversation_switch?.reason ?? "unknown", session.status === "stopped")
+            ? session.status === "stopped"
+              ? "Queued. Before it stopped, the provider was in another conversation than the one this session is bound to. "
+                + "Recover opens the bound conversation and applies this account."
+              : "Queued. It waits because the provider is in another conversation than the one this session is bound to. "
+                + conversationSwitchWaysOut(session.conversation_switch?.reason ?? "unknown")
             : next.state === "queued"
             ? "Queued. It applies when this session next restarts and resumes."
             : next.state === "failed"

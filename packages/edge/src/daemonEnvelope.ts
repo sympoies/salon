@@ -913,8 +913,6 @@ export function forwardSessionAccountDaemon(
   r: DaemonResult,
   requestedAccount: string,
   expectedSessionIncarnation: string,
-  /** Only read for a refusal because of an unfollowed conversation. */
-  stopped = false,
 ): void {
   const ok2xx = r.status >= 200 && r.status < 300;
   const body = r.body as {
@@ -935,10 +933,11 @@ export function forwardSessionAccountDaemon(
     if (!ok2xx && body?.error?.code === CONVERSATION_SWITCH_UNFOLLOWED_CODE) {
       // The daemon answers 500, which clients read as an unknown outcome, but it refuses before it
       // stops or writes anything. The ids in its details stay out; the session list has them.
+      // The details do not say whether the session is stopped, so the text covers both states.
       const details = body.error.details as { conversation_switch?: unknown } | null | undefined;
       const reason = normalizeConversationSwitch(details?.conversation_switch)?.reason ?? "unknown";
       sendJson(res, 409, { ok: false, error: { code: CONVERSATION_SWITCH_UNFOLLOWED_CODE,
-        message: `The provider is in another conversation than the one this session is bound to. ${conversationSwitchExplanation(reason)} ${conversationSwitchWaysOut(reason, stopped)}` } });
+        message: `The provider is in another conversation than the one this session is bound to. ${conversationSwitchExplanation(reason)} ${conversationSwitchWaysOut(reason)} If the session is stopped, use Recover instead; it opens the bound conversation.` } });
       return;
     }
     sendJson(res, ok2xx ? 502 : r.status, {

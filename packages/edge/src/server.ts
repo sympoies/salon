@@ -81,7 +81,7 @@ import {
   type UsageProvider,
 } from "@agent-console/shared/api";
 import { normalizeSessionTitleState } from "@agent-console/shared/title";
-import { CONVERSATION_SWITCH_UNFOLLOWED_CODE, projectPublicAgentSession, type SessionDispatchedBy, type StartupStatus } from "@agent-console/shared/api";
+import { projectPublicAgentSession, type SessionDispatchedBy, type StartupStatus } from "@agent-console/shared/api";
 import { SESSION_LINEAGE_SCHEMA, type SessionLineage, type SessionLineageRef } from "@agent-console/shared/lineage";
 import {
   MAINTENANCE_SCHEMA_VERSION,
@@ -3455,11 +3455,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
               });
               return;
             }
-              // The refusal does not say whether the session is stopped, which decides the way out.
-              const unfollowed = (daemonResult.body as { error?: { code?: unknown } } | undefined)?.error?.code === CONVERSATION_SWITCH_UNFOLLOWED_CODE;
-              const observed = unfollowed ? await aggregateSessions([machine]).catch(() => undefined) : undefined;
-              const stopped = observed?.sessions.find((session) => session.id === sessionId)?.status === "stopped";
-              forwardSessionAccountDaemon(res, daemonResult, account, expectedSessionIncarnation, stopped);
+              forwardSessionAccountDaemon(res, daemonResult, account, expectedSessionIncarnation);
             });
           } finally {
             accountSwitches.delete(mutationKey);

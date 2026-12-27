@@ -194,16 +194,8 @@ test("a refused account switch names the reason and the ways out, and is a defin
     assert.match(answer.body.error.message, reason);
     assert.match(answer.body.error.message, /resume the previous conversation in the provider/i);
     assert.match(answer.body.error.message, /agent-session rebind/);
+    // The refusal does not say whether the session is stopped, and only Recover works then.
+    assert.match(answer.body.error.message, /If the session is stopped, use Recover/);
     assert.doesNotMatch(answer.text, /private daemon text|theirs|synthetic-/);
   }
-});
-
-test("a refused account switch on a stopped session names Recover as the way out", async t => {
-  const f = await fixture(t);
-  f.set("mine", { status: "stopped", ...both("theirs") });
-  f.refuse(heldBy("theirs"));
-  const answer = await f.call("/api/sessions/fixture/mine/account", { method: "PUT", body: { account: "beta", expected_session_incarnation: "mine-inc" } });
-  assert.equal(answer.status, 409);
-  assert.match(answer.body.error.message, /another active session holds that conversation\. Recover opens the bound conversation\.$/i);
-  assert.doesNotMatch(answer.text, /rebind|theirs|synthetic-/);
 });

@@ -147,7 +147,7 @@ test("a queued Claude switch that waits for the conversation says so and stays q
       next: blocked ? { ...next, blocking_reason: "conversation_switch_unfollowed" } : next } }), [{ account: "alpha" }, { account: "beta" }])?.next;
   assert.deepEqual([view(true)?.account, view(true)?.confirmed], ["beta", true]);
   assert.match(view(true)!.copy, /^Queued\. It waits because the provider is in another conversation.*agent-session rebind/);
-  assert.match(view(true, "stopped")!.copy, /^Queued\. .* Recover opens the bound conversation\.$/);
+  assert.match(view(true, "stopped")!.copy, /^Queued\. Before it stopped, .* Recover opens the bound conversation and applies this account\.$/);
   assert.doesNotMatch(view(true, "stopped")!.copy, /rebind/);
   assert.equal(view(false)?.copy, "Queued. It applies when this session next restarts and resumes.");
 });
