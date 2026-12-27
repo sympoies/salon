@@ -52,8 +52,10 @@ export interface SharedClientTarget {
   readonly listed?: {
     readonly title: string;
     readonly current: boolean;
-    /** A later list lacks the session. The conversation had already shown the `told` replies as not delivered. */
-    readonly removed?: { readonly told: readonly string[] };
+    /** The replies already shown as not delivered when a list first lacked the session. Gone once it is listed again. */
+    readonly told?: readonly string[];
+    /** The outbox was read after that list. */
+    readonly removed?: true;
   };
 }
 /** A reply that nothing confirmed. `pending` until the edge decides about the removed session. */
@@ -169,7 +171,7 @@ function adopt(row: SharedClientTarget, snapshot: SharedOutboxSnapshot, newer: b
   const missing = row.missing?.filter(item => !snapshot.items.some(other => other.id === item.id));
   const kept = (id: string) => row.admissions.some(item => item.id === id) || Boolean(missing?.some(item => item.id === id));
   // The conversation showed these refusals. The edge cancels them after a removal, which is not news.
-  const shown = row.snapshot.items.filter(item => item.state === "refused" && (row.listed?.removed?.told.includes(item.id) ?? true)
+  const shown = row.snapshot.items.filter(item => item.state === "refused" && (row.listed?.told?.includes(item.id) ?? true)
     && snapshot.items.some(other => other.id === item.id && other.state === "cancelled")).map(item => item.id);
   return reconcileTakenBack({ ...row, snapshot, missing,
     localIntentIds: newer
@@ -417,7 +419,7 @@ export class SharedOutboxClient {
       ({ target: row.target, id, text, title: row.listed?.title ?? row.target.id, attachments: row.attachments?.[id] ?? [], outcome });
     return [
       ...this.outgoingItems(row).filter(item => !item.cancel_requested && !this.isDismissed(row, item)
-        && !row.listed?.removed?.told.includes(item.id) && !Object.hasOwn(row.submittedProofs ?? {}, item.id)).flatMap(item => {
+        && !row.listed?.told?.includes(item.id) && !Object.hasOwn(row.submittedProofs ?? {}, item.id)).flatMap(item => {
         switch (item.state) {
           case "queued": return [reply(item, "pending")];
           // The deletion also removes the receipt of an attempt that the daemon still held, so the edge never decides it.
@@ -458,16 +460,18 @@ export class SharedOutboxClient {
       const session = live.get(key(machine, id));
       if (session) {
         const listed = listing(session, incarnation);
-        if (row.listed?.title === listed.title && row.listed.current === listed.current && !row.listed.removed) continue;
+        if (row.listed?.title === listed.title && row.listed.current === listed.current && !row.listed.told) continue;
         await this.update(row.target, current => ({ ...current, listed })).catch(() => {});
       } else if (row.listed && !row.listed.removed && this.unconfirmed(row).length) {
-        // Another read can store a new refusal before this one ends, so `told` comes from the cache as it was.
-        // Of overlapping lists, the later one can already hold that refusal, so only what both hold counts.
         const told = row.snapshot.items.filter(item => item.state === "refused").map(item => item.id);
-        // The cache can predate the outcome. After a failed read, the next list tries again.
         try {
+          // Later lists and other reads can already hold a new refusal, so only the first list decides what was shown.
+          await this.update(row.target, current => ({ ...current,
+            listed: current.listed && { ...current.listed, told: current.listed.told ?? told } }));
+          // The cache can predate the outcome. After a failed read, the next list tries again.
+          // Without `told`, the session was listed again meanwhile.
           await this.acceptSnapshot(row.target, await readSharedOutbox(row.target), current => ({ ...current,
-            listed: current.listed && { ...current.listed, removed: { told: told.filter(id => current.listed?.removed?.told.includes(id) ?? true) } } }));
+            listed: current.listed?.told ? { ...current.listed, removed: true } : current.listed }));
         } catch { /* Not reported yet. */ }
       }
     }

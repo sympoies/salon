@@ -87,6 +87,7 @@ async function fixture() {
       items = items.map(item => id && item.id !== id ? item : { ...item, revision: item.revision + 1, ...change }); revision++;
     },
     sessionDeleted() { sessions = [other]; },
+    sessionListedAgain() { sessions = [session, other]; },
     admissionsFail() { admitting = false; },
     readsFail(value: boolean) { readsFail = value; },
     reads: () => reads,
@@ -248,7 +249,7 @@ for (const path of ["/outbox", "/outbox-blockers"]) test(`#1526 a second list wh
   } finally { await h.close(); }
 });
 
-for (const swept of [false, true]) test(`#1526 a refusal that another read stores during the removal check is reported${swept ? " after the edge cancels it" : ""}`, async () => {
+for (const [cancelled, ending] of ["", " after the edge cancels it", " after another read stores its cancel too"].entries()) test(`#1526 a refusal that another read stores during the removal check is reported${ending}`, async () => {
   const h = await fixture();
   try {
     await h.send("Refused afterwards");
@@ -257,10 +258,35 @@ for (const swept of [false, true]) test(`#1526 a refusal that another read store
     h.sessionDeleted(); await h.list();
     h.edge({ state: "refused", error_code: "outbox-reply-stale" });
     answerConversation(); await h.settle();
-    if (swept) h.edge(lost);
+    if (cancelled) h.edge(lost);
+    if (cancelled > 1) await h.readConversation();
     answerRemoval(); await h.settle();
     assert.deepEqual(h.text(), ["Refused afterwards"]);
     assert.match(h.notice()[0]!, /Not delivered/);
+  } finally { await h.close(); }
+});
+
+test("#1526 a refusal that another read stores after a failed removal check is reported", async () => {
+  const h = await fixture();
+  try {
+    await h.send("Refused afterwards");
+    h.readsFail(true); h.sessionDeleted(); await h.list();
+    h.readsFail(false); h.edge({ state: "refused", error_code: "outbox-reply-stale" }); await h.readConversation();
+    await h.list();
+    assert.deepEqual(h.text(), ["Refused afterwards"]);
+  } finally { await h.close(); }
+});
+
+test("#1526 a session that is listed again during the removal check is not reported", async () => {
+  const h = await fixture();
+  try {
+    const id = await h.send("Unknown text");
+    h.edge({ state: "unknown", request_id: id });
+    const answer = h.hold("/outbox");
+    h.sessionDeleted(); await h.list();
+    h.sessionListedAgain(); await h.list();
+    answer(); await h.settle();
+    assert.deepEqual(h.text(), []);
   } finally { await h.close(); }
 });
 
