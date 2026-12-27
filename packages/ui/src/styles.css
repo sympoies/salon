@@ -7929,6 +7929,23 @@ button.session-activity-trigger:hover,
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.conversation-switch-notice {
+  flex: none;
+  padding: var(--space-xs) var(--space-md);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.conversation-switch-notice p { margin: 0; }
+.conversation-switch-notice p + p { margin-top: var(--space-2xs); }
+.conversation-switch-notice .control-reference {
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+.conversation-switch-notice .control-reference:hover { text-decoration: underline; }
+.conversation-switch-notice .control-reference:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .card-state-blocked { color: var(--status-blocked); }
 .card-state-unknown { color: var(--status-unknown); }
 @keyframes activity-pulse { 50% { opacity: .4; } }

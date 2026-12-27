@@ -125,6 +125,28 @@ Session cards show a preview line:
 - When the machine reports how a session runs, the session details show **Mode**: **Terminal** or
   **Structured**. A structured session has no terminal view.
 
+## When the provider is in another conversation
+
+If you type `/resume` in a Claude or Codex session, the provider can move to a conversation that the
+session does not follow. The session then shows a notice with the reason:
+
+- Another active session holds that conversation. If you may read that session, the notice names it
+  and you can open it from there.
+- The other session records could not be read.
+- The provider did not report the id of the conversation.
+- The session has not followed the switch. This reason appears only after it lasts for a few seconds.
+
+While the notice shows, the machine refuses restarts and account switches. A Claude account switch
+that is already queued stays queued, and the account details say why. To continue, do one of these:
+
+- Resume the previous conversation in the provider.
+- Make the current conversation one that the session can follow, as the notice describes, and run
+  `agent-session rebind` on the machine.
+
+A resume always opens the conversation that the session is bound to. If the provider showed another
+one before it stopped, the notice says that it was not opened. Use **Copy command** to copy the
+command that opens it. Salon does not run the command.
+
 ## Quote a reply
 
 - Select **Quote** under an assistant answer to append it to the reply composer as a Markdown

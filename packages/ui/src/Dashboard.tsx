@@ -134,6 +134,7 @@ import {
 } from "./sessionListNavigation.ts";
 import { MobileSessionList } from "./MobileSessionList.tsx";
 import type { SessionOpener } from "./SessionActivityPopover.tsx";
+import type { ConversationOwnerLookup } from "./ConversationSwitchNotice.tsx";
 import { SessionMaintenanceDrawer } from "./SessionMaintenanceDrawer.tsx";
 import { StatusNotice } from "./StatusNotice.tsx";
 import { useStatusNotice } from "./useStatusNotice.ts";
@@ -2654,6 +2655,13 @@ export function Dashboard({
     });
   }, [displaySessions, enterSession, focusedKey, openByPhonePreference]);
 
+  const conversationOwner = useCallback<ConversationOwnerLookup>((machine, id) => {
+    const target = displaySessions.find(session => session.machine === machine && session.id === id);
+    const open = target?.created_at === undefined ? undefined
+      : sessionOpener({ machine, session_id: id, session_created_at: target.created_at });
+    return target && { label: sessionLabel(target), open };
+  }, [displaySessions, sessionOpener]);
+
   const onOverviewSession = useCallback((key: string) => {
     const session = sessionsByKey.get(key);
     if (session && openByPhonePreference(session)) return;
@@ -3408,6 +3416,7 @@ export function Dashboard({
                   onConversationBusyChange: setConversationBusy,
                   onLineageMarker: (session, navigation) => { if (!phoneConversationLocked) followLineageMarker(session, navigation); },
                   sessionOpener,
+                  conversationOwner,
                 }}
                 terminal={{
                   terminalLayoutKey,

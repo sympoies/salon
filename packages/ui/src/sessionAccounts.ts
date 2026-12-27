@@ -1,5 +1,6 @@
 import {
   ACCOUNT_PROVIDER_LABELS,
+  conversationSwitchWaysOut,
   isAccountProvider,
   type AccountInventory,
   type AccountProvider,
@@ -291,7 +292,10 @@ function claudeAccountView(
       ? {
         next: {
           account: next.account,
-          copy: next.state === "queued"
+          copy: next.blocking_reason === "conversation_switch_unfollowed"
+            ? "Queued. It waits because the provider is in another conversation than the one this session is bound to. "
+              + conversationSwitchWaysOut(session.conversation_switch?.reason ?? "unknown")
+            : next.state === "queued"
             ? "Queued. It applies when this session next restarts and resumes."
             : next.state === "failed"
               ? "Next account state is invalid. Choose an account to replace it."

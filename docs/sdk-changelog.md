@@ -8,6 +8,15 @@ Changes in each Salon core SDK release, newest first.
 
 ## Unreleased
 
+- A session shows when its provider is in another conversation than the one it is bound to
+  (issue #1528). `projectPublicAgentSession` keeps the validated daemon fields `conversation_switch`
+  and `conversation_not_opened`. With several principals, the session list names the session that
+  holds the conversation only to a reader of that session. Answers about one session never name it.
+  An account switch that the daemon refuses with `conversation-switch-unfollowed` now answers 409
+  with the reason and the ways out, not 500. A queued Claude account keeps
+  `next.blocking_reason: "conversation_switch_unfollowed"`. The answers to a title update and to a
+  single-user resume now carry the public session projection, not the raw daemon record.
+  See [the user guide](user-guide.md#when-the-provider-is-in-another-conversation).
 - **Reconnect** on the Shell page now says "Shell is unreachable. Check the network connection." after
   3 seconds without a result (issue #1523). It no longer needs the browser to report that it is offline.
   The message goes away when the terminal opens again. Any Shell request without a response shows the same text.

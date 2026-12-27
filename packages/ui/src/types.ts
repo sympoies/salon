@@ -6,6 +6,8 @@ import type {
   PublicAuthIncident,
   MachineStatus,
   AgentSessionContextUsage,
+  ConversationNotOpened,
+  ConversationSwitch,
   SessionControls,
   SessionLastPromptState,
   SessionMode,
@@ -94,6 +96,10 @@ export interface Session {
   readonly claude_account?: ClaudeAccountStatus | null;
   /** Authentication incident status from the daemon; absent when none is recorded. */
   readonly auth_incident?: PublicAuthIncident;
+  /** The provider shows another conversation than the bound one; absent while they agree. */
+  readonly conversation_switch?: ConversationSwitch;
+  /** The last resume opened the bound conversation and not the one the provider had shown. */
+  readonly conversation_not_opened?: ConversationNotOpened;
   /** Edge-added daemon observation anchor; absent for old daemons. */
   readonly activity_observed_at?: string;
   /** Most-recent user prompt preview from the edge (capability-gated); absent for old daemons/edge. */
@@ -133,7 +139,11 @@ export interface DashboardActivityObservation {
 
 export const DASHBOARD_ATTENTION_REASON: unique symbol = Symbol("dashboard-attention-reason");
 
+/** The daemon time of the first list read that reported the current `conversation_switch`. */
+export const DASHBOARD_CONVERSATION_SWITCH_SINCE: unique symbol = Symbol("dashboard-conversation-switch-since");
+
 export type DashboardSession = Session & {
+  readonly [DASHBOARD_CONVERSATION_SWITCH_SINCE]?: string;
   readonly [DASHBOARD_ATTENTION_REASON]?: string;
   readonly [DASHBOARD_UNAVAILABLE_SINCE]?: string;
   readonly [DASHBOARD_ACTIVITY_OBSERVATION]?: DashboardActivityObservation;
