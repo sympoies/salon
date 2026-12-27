@@ -62,6 +62,7 @@ export interface ExtensionOutboxInput {
   readonly target: OutboxTarget;
   readonly source: EdgeOutboxSource;
   readonly grant: ExtensionOutboxGrant;
+  readonly telegramMessageId?: string;
 }
 interface ExtensionOutboxEntry extends ExtensionOutboxInput {
   readonly admissionHash: string;
@@ -603,6 +604,13 @@ export class OutboxStore {
     return row ? (JSON.parse(row.admission) as ExtensionOutboxInput).grant : undefined;
   }
 
+  /** The archive label of an extension-owned item. Browser reads never include it. */
+  telegramMessageIdFor(target: OutboxTarget, intentId: string): string | undefined {
+    const row = this.#db.prepare("SELECT admission FROM outbox_extension_inputs WHERE scope=? AND intent_id=?")
+      .get(key(target), intentId) as { admission: string } | undefined;
+    return row ? (JSON.parse(row.admission) as ExtensionOutboxInput).telegramMessageId : undefined;
+  }
+
   #extensionInput(where: string, ...parameters: string[]): ExtensionOutboxEntry | undefined {
     const row = this.#db.prepare(`SELECT admission, extension.admission_hash, COALESCE(json_remove(items.intent_json,'$.text','$.edit_hold'),retired_item) AS item
       FROM outbox_extension_inputs AS extension LEFT JOIN outbox_items AS items
@@ -614,8 +622,10 @@ export class OutboxStore {
   }
   admitExtensionInput(input: ExtensionOutboxKey, admission: ExtensionOutboxInput, originalText: string,
     credentialGeneration: string, deviceId: string | null): { created: boolean; entry: ExtensionOutboxEntry } {
-    const { target, source } = admission;
-    const admissionHash = fingerprint(JSON.stringify([key(target), originalText, source.label, source.prefix]));
+    const { target, source, telegramMessageId } = admission;
+    // Without an id the hash is the one that stored rows already have.
+    const admissionHash = fingerprint(JSON.stringify([key(target), originalText, source.label, source.prefix,
+      ...(telegramMessageId === undefined ? [] : [telegramMessageId])]));
     return this.#transaction(() => {
       const existing = this.extensionInput(input);
       if (existing) {

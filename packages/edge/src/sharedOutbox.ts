@@ -38,15 +38,23 @@ export function outboxReceipt(result: DaemonResult, attempt: OutboxAttempt, look
   return success && body?.data?.submitted === true && body.data.session_incarnation === expected.session_incarnation ? receipt : null;
 }
 
-export async function queueSessions(machine: MachineConfig): Promise<Array<Record<string, unknown>> | null> {
+interface QueueObservation {
+  readonly sessions: Array<Record<string, unknown>>;
+  /** The daemon accepts `telegram_message_id` on a prompt. */
+  readonly telegramMessageId: boolean;
+}
+async function observeQueue(machine: MachineConfig): Promise<QueueObservation | null> {
   const response = await daemonFetch(machine, "/sessions", { timeoutMs: 3_000 });
-  const body = response.body as { ok?: unknown; data?: { sessions?: unknown } } | undefined;
+  const body = response.body as { ok?: unknown; data?: { sessions?: unknown; capabilities?: { telegram_message_id?: unknown } | null } } | undefined;
   if (response.status !== 200 || body?.ok !== true || !Array.isArray(body.data?.sessions)) return null;
   const sessions = body.data.sessions;
   if (!sessions.every((value): value is Record<string, unknown> => value !== null && typeof value === "object"
     && !Array.isArray(value) && typeof (value as Record<string, unknown>).id === "string")) return null;
   if (new Set(sessions.map(session => session.id)).size !== sessions.length) return null;
-  return sessions;
+  return { sessions, telegramMessageId: body.data?.capabilities?.telegram_message_id === true };
+}
+export async function queueSessions(machine: MachineConfig): Promise<Array<Record<string, unknown>> | null> {
+  return (await observeQueue(machine))?.sessions ?? null;
 }
 const observedCreatedAt = (session: Record<string, unknown> | undefined): string | undefined =>
   typeof session?.created_at === "string" ? session.created_at : undefined;
@@ -182,7 +190,7 @@ export class SharedOutboxDispatcher {
       store.acknowledgeExpiredBlockers(now);
       // One observation per machine per round; every target still checks its
       // current ownership/generation again after each asynchronous boundary.
-      const observations = new Map<string, Array<Record<string, unknown>> | null>();
+      const observations = new Map<string, QueueObservation | null>();
       for (const target of store.targetsWith(["queued", "sending", "unknown"])) {
         if (this.#stopped) return;
         this.sweepHolds(target);
@@ -203,14 +211,14 @@ export class SharedOutboxDispatcher {
         }
         // One observation per machine per round. A failed one holds back only that machine's replies.
         if (!observations.has(target.machine)) {
-          observations.set(target.machine, await queueSessions(allowed.machine).catch(() => null));
+          observations.set(target.machine, await observeQueue(allowed.machine).catch(() => null));
         }
         const observed = observations.get(target.machine);
         if (this.#stopped) return;
         const observer = access(target, "observe");
         if (!observer || outboxCredentialGeneration(observer.principal, observer.machine) !== generation) continue;
         if (!observed) continue;
-        const session = observed.find(session => session.id === target.sessionId);
+        const session = observed.sessions.find(session => session.id === target.sessionId);
         if (!session) { store.cancelUnconfirmed(target); continue; }
         if (typeof session.session_incarnation !== "string" || !session.session_incarnation) continue;
         if (session.session_incarnation !== target.incarnation) { store.cancelUnconfirmed(target, true); continue; }
@@ -262,11 +270,12 @@ export class SharedOutboxDispatcher {
             store.refuse(candidate, "outbox-authorization-changed"); continue;
           }
         }
+        const telegramMessageId = observed.telegramMessageId ? store.telegramMessageIdFor(target, candidate.item.id) : undefined;
         if (this.#active.size >= MAX_OPEN_SENDS) continue;
         const attempt = store.claim(candidate, null, undefined, !requireIdle);
         if (!attempt) continue;
         // Nothing awaits a held attempt until the round ends, so a store error must not become an unhandled rejection.
-        const submission = this.#submit(attempt, current.machine, generation, createdAt, shellText, requireIdle).catch(() => {});
+        const submission = this.#submit(attempt, current.machine, generation, createdAt, shellText, requireIdle, telegramMessageId).catch(() => {});
         submissions.push(submission);
         // The daemon can hold one attempt for its whole deadline, for example while Claude compacts. Other sessions
         // go on after a short wait; the claim keeps this session's later replies in the queue.
@@ -292,7 +301,7 @@ export class SharedOutboxDispatcher {
   }
   /** Post one claimed attempt and settle it from the daemon's answer. */
   async #submit(attempt: OutboxAttempt & { readonly submitDeadlineAt: number }, machine: MachineConfig, generation: string,
-    createdAt: string | undefined, shellText: string | null, requireIdle: boolean): Promise<void> {
+    createdAt: string | undefined, shellText: string | null, requireIdle: boolean, telegramMessageId: string | undefined): Promise<void> {
     const { store, access } = this.#options;
     const { target } = attempt;
     this.#active.add(attempt.item.request_id!);
@@ -303,7 +312,8 @@ export class SharedOutboxDispatcher {
       const result = await daemonFetch(machine,
         `/sessions/${encodeURIComponent(target.sessionId)}/${shellText !== null ? "shell/v1" : "prompt/v2"}`, {
           method: "POST", timeoutMs,
-          body: shellText !== null ? { text: shellText, ...identity } : { text: attempt.item.text, ...identity, require_idle: requireIdle },
+          body: shellText !== null ? { text: shellText, ...identity } : { text: attempt.item.text, ...identity, require_idle: requireIdle,
+            ...(telegramMessageId !== undefined && { telegram_message_id: telegramMessageId }) },
         });
       if (this.#stopped) return;
       const after = access(target, "dispatch", createdAt);

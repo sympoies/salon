@@ -8,6 +8,10 @@ Changes in each Salon core SDK release, newest first.
 
 ## Unreleased
 
+- `ctx.outbox.admit` accepts an optional `telegramMessageId` (issue #1529). The daemon can then record
+  which Telegram message a prompt came from. The edge sends the ID only to a daemon that advertises
+  `telegram_message_id`. A replay with a different, missing or added ID returns `409 input-id-conflict`.
+  See [Extension outbox](package-boundary.md#extension-outbox).
 - **Reconnect** on the Shell page now says "Shell is unreachable. Check the network connection." after
   3 seconds without a result (issue #1523). It no longer needs the browser to report that it is offline.
   The message goes away when the terminal opens again. Any Shell request without a response shows the same text.

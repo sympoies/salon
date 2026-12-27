@@ -366,7 +366,7 @@ Admission results:
 
 - A new input returns `201`.
 - The same ID, exact target, text and source return the existing record with `200`.
-- Changing the target, text, label or prefix for an existing key returns
+- Changing the target, text, label, prefix or Telegram message ID for an existing key returns
   `409 input-id-conflict`.
 
 Source fields:
@@ -376,6 +376,20 @@ Source fields:
 - The user bubble then includes the prefix from that prompt.
 - Supply the label and prefix from trusted adapter metadata, independent of the user text.
 - The complete prompt is limited to 16 KiB of UTF-8.
+
+Telegram message ID:
+
+- An adapter can pass the optional `telegramMessageId` of the message that the input came from.
+- It is a string of 1–19 decimal digits without leading zeros. Any other value returns
+  `400 invalid-request`, and nothing is stored.
+- The ID is only an archive label. It has no effect on authorization or routing.
+- An ID is unique only within one chat. Do not use it as a key.
+- The edge stores the ID with the input. It is kept across an edge restart and a resend.
+- A replay must pass the same ID. A different, missing or added ID returns `409 input-id-conflict`,
+  and the stored ID does not change.
+- The edge sends the ID only if the target daemon advertises `telegram_message_id` when the edge
+  sends the prompt. Otherwise the prompt goes out without it.
+- The record and the browser's reply queue do not contain the ID.
 
 Reading a record:
 
