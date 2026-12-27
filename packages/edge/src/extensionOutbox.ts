@@ -36,6 +36,8 @@ export interface ExtensionOutboxOptions {
   dispatch(): void;
 }
 
+/** The daemon's own rule for `telegram_message_id`. */
+const telegramMessage = (value: unknown): value is string => typeof value === "string" && /^[1-9][0-9]{0,18}$/.test(value);
 const inputChannel = (value: unknown): value is string => typeof value === "string" && /^[a-z][a-z0-9-]{0,63}$/.test(value);
 
 function record(inputId: string, admission: ExtensionOutboxInput, item: Omit<SharedOutboxItem, "text" | "edit_hold">): EdgeOutboxRecord {
@@ -118,14 +120,15 @@ export function createExtensionOutbox(options: ExtensionOutboxOptions): EdgeOutb
       const requestError = options.authorizeRequest(true);
       if (requestError) return failure(requestError);
       if (!store) return failure(unavailable);
-      const { inputId, target, text, source, ownerPrincipalId } = input ?? {};
+      const { inputId, target, text, source, ownerPrincipalId, telegramMessageId } = input ?? {};
       // Without the capability an asserted owner is refused, never ignored; with it the owner is mandatory.
       if (!ownerDispatch && ownerPrincipalId !== undefined) return failure({ status: 403, code: "forbidden" });
       if (ownerDispatch && (typeof ownerPrincipalId !== "string" || !ownerPrincipalId)) return failure(invalid);
       if (!isPromptRequestId(inputId) || !validTarget(target)
         || typeof text !== "string" || !source || !inputChannel(source.channel)
         || typeof source.label !== "string" || !source.label.trim() || source.label.length > 128
-        || typeof source.prefix !== "string" || /[\u0000-\u001f\u007f]/.test(source.label + source.prefix)) return failure(invalid);
+        || typeof source.prefix !== "string" || /[\u0000-\u001f\u007f]/.test(source.label + source.prefix)
+        || (telegramMessageId !== undefined && !telegramMessage(telegramMessageId))) return failure(invalid);
       if (Buffer.byteLength(source.prefix + text) > SHARED_OUTBOX_MAX_TEXT_BYTES) {
         return failure({ status: 413, code: "input-too-large" });
       }
@@ -137,6 +140,7 @@ export function createExtensionOutbox(options: ExtensionOutboxOptions): EdgeOutb
           principalId: ownerDispatch ? ownerPrincipalId! : principalId },
         source: { channel: source.channel, label: source.label, prefix: source.prefix },
         grant: ownerDispatch ? { ...options.grant, callerPrincipalId: principalId } : options.grant,
+        ...(telegramMessageId !== undefined && { telegramMessageId }),
       };
       const existing = store.extensionInput(identity);
       const observedTarget = existing?.target ?? admission.target;
