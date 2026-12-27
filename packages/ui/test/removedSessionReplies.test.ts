@@ -99,6 +99,8 @@ async function fixture() {
     async round() { await act(async () => { window.dispatchEvent(new window.Event("focus")); }); await settle(); },
     /** An open conversation reads the outbox. */
     async readConversation() { await act(async () => { for (const row of page!.client.targets(session)) await page!.client.sync(row.target); }); await settle(); },
+    /** The same read, still without its answer. Awaiting it inside `act` would block the next `act`. */
+    async startConversationRead() { for (const row of page!.client.targets(session)) void page!.client.sync(row.target); await settle(); },
     async close() {
       await page?.close();
       for (const [key, value] of saved) value ? Object.defineProperty(globalThis, key, value) : Reflect.deleteProperty(globalThis, key);
@@ -243,6 +245,22 @@ for (const path of ["/outbox", "/outbox-blockers"]) test(`#1526 a second list wh
     h.sessionDeleted(); await h.list(); await h.list();
     release(); await h.settle();
     assert.deepEqual(h.text(), ["Refused afterwards"]);
+  } finally { await h.close(); }
+});
+
+for (const swept of [false, true]) test(`#1526 a refusal that another read stores during the removal check is reported${swept ? " after the edge cancels it" : ""}`, async () => {
+  const h = await fixture();
+  try {
+    await h.send("Refused afterwards");
+    const answerConversation = h.hold("/outbox"); await h.startConversationRead();
+    const answerRemoval = h.hold("/outbox");
+    h.sessionDeleted(); await h.list();
+    h.edge({ state: "refused", error_code: "outbox-reply-stale" });
+    answerConversation(); await h.settle();
+    if (swept) h.edge(lost);
+    answerRemoval(); await h.settle();
+    assert.deepEqual(h.text(), ["Refused afterwards"]);
+    assert.match(h.notice()[0]!, /Not delivered/);
   } finally { await h.close(); }
 });
 

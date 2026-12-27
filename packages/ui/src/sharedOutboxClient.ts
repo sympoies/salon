@@ -461,11 +461,12 @@ export class SharedOutboxClient {
         if (row.listed?.title === listed.title && row.listed.current === listed.current && !row.listed.removed) continue;
         await this.update(row.target, current => ({ ...current, listed })).catch(() => {});
       } else if (row.listed && !row.listed.removed && this.unconfirmed(row).length) {
+        // Another read can store a new refusal before this one ends, so `told` comes from the cache as it was.
+        const told = row.snapshot.items.filter(item => item.state === "refused").map(item => item.id);
         // The cache can predate the outcome. After a failed read, the next list tries again.
         try {
-          await this.acceptSnapshot(row.target, await readSharedOutbox(row.target), (next, previous) => ({ ...next,
-            listed: previous.listed && { ...previous.listed, removed: previous.listed.removed
-              ?? { told: previous.snapshot.items.filter(item => item.state === "refused").map(item => item.id) } } }));
+          await this.acceptSnapshot(row.target, await readSharedOutbox(row.target), current => ({ ...current,
+            listed: current.listed && { ...current.listed, removed: current.listed.removed ?? { told } } }));
         } catch { /* Not reported yet. */ }
       }
     }
@@ -522,11 +523,13 @@ export class SharedOutboxClient {
     return value;
   }
   private async acceptSnapshot(target: SharedOutboxTarget, snapshot: SharedOutboxSnapshot,
-    change = (next: SharedClientTarget, _previous: SharedClientTarget): SharedClientTarget => next) {
+    before = (row: SharedClientTarget): SharedClientTarget => row) {
     // PUT can acknowledge an item before the local snapshot revision advances.
     // An equal-revision delayed read cannot revoke that known ownership.
-    const row = await this.update(target, row => change(snapshot.revision < row.snapshot.revision ? row
-      : adopt(row, snapshot, snapshot.revision > row.snapshot.revision), row));
+    const row = await this.update(target, current => {
+      const row = before(current);
+      return snapshot.revision < row.snapshot.revision ? row : adopt(row, snapshot, snapshot.revision > row.snapshot.revision);
+    });
     if (snapshot.revision >= row.snapshot.revision) this.behind.delete(this.key(target));
     return row;
   }
