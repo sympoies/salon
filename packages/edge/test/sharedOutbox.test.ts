@@ -82,6 +82,8 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
   const statePath = join(directory, "state.sqlite");
   const state = { incarnation, settles: [] as string[], settleWaits: [] as Promise<void>[], settleCode: "composer-not-empty", proof: "", sessionPresent: true, sessionsAvailable: true, duplicateSessions: false, provider: "codex", phase: "working", startup: undefined as "starting" | "ready" | undefined, revision: 1, mode: "refused", boundary: crypto.randomUUID(), posts: [] as Record<string, unknown>[], shellPosts: [] as Record<string, unknown>[], deleteCalls: 0,
     lookups: [] as string[], receipts: new Map<string, unknown>(), submitted: 0, lookup: "normal", observation: undefined as string | undefined, lookupWait: undefined as Promise<void> | undefined, postWait: undefined as Promise<void> | undefined };
+  /** Overrides `state.mode` for the reply with this text, so its answer does not depend on when the edge posts it. */
+  const replyModes = new Map<string, string>();
   const compactionKeys = new Set<string>();
   const held: (() => void)[] = [];
   const daemon = createServer(async (req, res) => {
@@ -150,20 +152,21 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
       const body = JSON.parse(text) as Record<string, unknown>; state.posts.push(body); state.boundary = crypto.randomUUID();
       await state.postWait;
       if (res.destroyed) return;
+      const mode = replyModes.get(String(body.text)) ?? state.mode;
       if (state.provider === "agy" && !body.request_id) {
         res.writeHead(409); return void res.end(JSON.stringify({ ok: false, error: { code: "structured-prompt-unsupported" } }));
       }
       const requestId = String(body.request_id);
-      const compacting = state.mode === "compaction" || compactionKeys.has(requestId);
-      const code = compacting ? "claude-compaction-in-progress" : state.mode.startsWith("prompt-attempt") ? state.mode : state.mode === "refused"
+      const compacting = mode === "compaction" || compactionKeys.has(requestId);
+      const code = compacting ? "claude-compaction-in-progress" : mode.startsWith("prompt-attempt") ? mode : mode === "refused"
         ? (state.observation ? "composer-unobservable" : "structured-prompt-unsupported") : null;
       const receipt = { request_id: body.request_id, session_id: "session-a", session_incarnation: body.expected_session_incarnation,
-        outcome: code ? "refused" : state.mode.startsWith("command") ? "command_dispatched" : "submitted",
+        outcome: code ? "refused" : mode.startsWith("command") ? "command_dispatched" : "submitted",
         code, ...(state.proof ? { delivery_proof: state.proof } : {}),
-        ...(!code && !state.mode.startsWith("command") ? { delivery_kind: "idle_boundary" } : {}),
+        ...(!code && !mode.startsWith("command") ? { delivery_kind: "idle_boundary" } : {}),
         ...(state.observation ? { observation: state.observation } : {}) };
-      if (state.mode === "unknown-receipt" || state.mode === "send-native-unconfirmed") {
-        if (state.mode === "send-native-unconfirmed") state.submitted++;
+      if (mode === "unknown-receipt" || mode === "send-native-unconfirmed") {
+        if (mode === "send-native-unconfirmed") state.submitted++;
         const unknown = { ...receipt, outcome: "unknown", code: "structured-prompt-outcome-unknown", confirmation_diagnostic: "acceptance_unobservable" };
         state.receipts.set(requestId, unknown);
         res.writeHead(409); return void res.end(JSON.stringify({ ok: false, error: { code: "structured-prompt-outcome-unknown", details: { receipt: unknown } } }));
@@ -173,19 +176,19 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
         state.receipts.set(requestId, receipt);
         res.writeHead(code === "prompt-attempts-saturated" ? 429 : 409); return void res.end(JSON.stringify({ ok: false, error: { code, details: { receipt } } }));
       }
-      if (state.mode === "unsupported-key") {
+      if (mode === "unsupported-key") {
         res.writeHead(400); return void res.end(JSON.stringify({ ok: false, error: { code: "invalid-json-body" } }));
       }
-      if (state.mode === "conflict") {
+      if (mode === "conflict") {
         res.writeHead(409); return void res.end(JSON.stringify({ ok: false, error: { code: "request-id-conflict" } }));
       }
       if (!state.receipts.has(String(body.request_id))) state.submitted++;
       state.receipts.set(String(body.request_id), receipt);
-      if (state.mode === "pending-lost") { state.receipts.set(requestId, { ...receipt, outcome: "pending", code: null }); return void req.socket.destroy(); }
-      if (state.mode === "pending-post") { state.receipts.set(requestId, { ...receipt, outcome: "pending", code: null }); res.writeHead(202); return void res.end(JSON.stringify({ ok: true, data: { pending: true, receipt: { ...receipt, outcome: "pending", code: null } } })); }
-      if (state.mode === "lost" || state.mode === "command-lost") return void req.socket.destroy();
-      if (state.mode === "command") return void res.end(JSON.stringify({ ok: true, data: { receipt, submitted: false, command_dispatched: true, session_incarnation: state.incarnation } }));
-      if (state.mode === "malformed") return void res.end(JSON.stringify({ ok: true, data: { receipt } }));
+      if (mode === "pending-lost") { state.receipts.set(requestId, { ...receipt, outcome: "pending", code: null }); return void req.socket.destroy(); }
+      if (mode === "pending-post") { state.receipts.set(requestId, { ...receipt, outcome: "pending", code: null }); res.writeHead(202); return void res.end(JSON.stringify({ ok: true, data: { pending: true, receipt: { ...receipt, outcome: "pending", code: null } } })); }
+      if (mode === "lost" || mode === "command-lost") return void req.socket.destroy();
+      if (mode === "command") return void res.end(JSON.stringify({ ok: true, data: { receipt, submitted: false, command_dispatched: true, session_incarnation: state.incarnation } }));
+      if (mode === "malformed") return void res.end(JSON.stringify({ ok: true, data: { receipt } }));
       return void res.end(JSON.stringify({ ok: true, data: { receipt, submitted: true, queued: state.proof === "queue_sighting", session_incarnation: state.incarnation } }));
     }
     if (req.url?.startsWith("/sessions/session-a/prompt/v2/receipts/")) {
@@ -231,7 +234,7 @@ async function fixture(t: import("node:test").TestContext, multiUser = false) {
     assert.fail("expected outbox transition did not occur");
   };
   t.after(async () => { for (const release of held) release(); await stop(edge); await stop(daemon); rmSync(directory, { recursive: true, force: true }); });
-  return { state, request, admit, list, until, config, statePath,
+  return { state, replyModes, request, admit, list, until, config, statePath,
     /** Make the next settle wait for the returned release; teardown releases any that a failure left held. */
     holdSettle: () => {
       const { promise, resolve } = Promise.withResolvers<void>();
@@ -533,6 +536,8 @@ async function heldCompactionAttempt(t: import("node:test").TestContext) {
   f.state.mode = "compaction";
   await f.admit("intent-a", "First reply");
   await f.until(async () => (await f.list()).items[0]?.error_code === "claude-compaction-in-progress");
+  // The edge may post the second reply as soon as the first one ends, so its answer is fixed from the start.
+  f.replyModes.set("Second reply", "submitted");
   await f.admit("intent-b", "Second reply");
   const release = f.holdPosts();
   f.advance();
@@ -557,7 +562,6 @@ for (const [refusal, mode] of [["compaction refusal", "compaction"], ["different
     await f.until(async () => (await f.list()).items[0]?.state !== "sending");
     const cancelled = (await f.list()).items[0]!;
     assert.deepEqual([cancelled.state, cancelled.request_id], ["cancelled", null]);
-    f.state.mode = "submitted";
     await f.until(async () => { f.advance(); return (await f.list()).items[1]?.state === "submitted"; });
     assert.equal((await f.list()).items[0]?.state, "cancelled");
     assert.deepEqual(f.state.posts.map(post => post.text), ["First reply", "First reply", "Second reply"]);
@@ -604,7 +608,6 @@ for (const [result, mode, lookup, state] of [["refused", "compaction", "normal",
       f.state.lookup = "normal";
     }
     await f.until(async () => (await f.list()).items[0]?.state === state);
-    f.state.mode = "submitted";
     await f.until(async () => { f.advance(); return (await f.list()).items[1]?.state === "submitted"; });
     assert.equal((await f.list()).items[0]?.state, state);
     assert.deepEqual(f.state.posts.map(post => post.text), ["First reply", "First reply", "Second reply"]);
@@ -631,7 +634,6 @@ for (const [result, mode, state] of [["refused", "compaction", "cancelled"], ["a
     f.state.mode = mode;
     f.release();
     await f.until(async () => { f.advance(); return (await f.list()).items[0]?.state === state; });
-    f.state.mode = "submitted";
     await f.until(async () => { f.advance(); return (await f.list()).items[1]?.state === "submitted"; });
     const ended = (await f.list()).items[0]!;
     assert.deepEqual([ended.state, ended.cancel_requested], [state, true]);
