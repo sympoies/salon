@@ -20,15 +20,19 @@ async function fixture() {
   let reachable = true, admitting = true;
   let items: SharedOutboxItem[] = [];
   let revision = 0;
+  let readsFail = false, reads = 0;
+  let held: { readonly path: string; readonly released: Promise<void> } | undefined;
   const writes: string[] = [];
   const copied: string[] = [];
   const fetch = async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input), "http://localhost"), method = init?.method ?? "GET";
     if (url.pathname === "/api/sessions") return Response.json({ ok: reachable, data: {
       sessions: reachable ? sessions : [], machines: [{ name: "fixture", ok: reachable }] } });
+    if (method === "GET" && held && url.pathname.endsWith(held.path)) await held.released;
     if (url.pathname.endsWith("/outbox-blockers")) return Response.json({ ok: true, data: { blockers: [], retirements: [] } });
     if (!url.pathname.includes("/outbox")) return Response.json({ ok: false }, { status: 404 });
     const owned = url.pathname.includes(`/${session.id}/`);
+    if (method === "GET" && owned) { reads++; if (readsFail) throw new TypeError("Synthetic failed read"); }
     if (method === "GET") return Response.json({ ok: true, data: { revision: owned ? revision : 0, items: owned ? items : [], compose_holds: [] } });
     const id = url.pathname.split("/").at(-1)!, body = JSON.parse(String(init?.body));
     writes.push(`${method} ${body.operation ?? body.text}`);
@@ -84,6 +88,10 @@ async function fixture() {
     },
     sessionDeleted() { sessions = [other]; },
     admissionsFail() { admitting = false; },
+    readsFail(value: boolean) { readsFail = value; },
+    reads: () => reads,
+    /** Reads of this path get no answer until the returned function runs. */
+    hold(path: string) { let release = () => {}; held = { path, released: new Promise(resolve => { release = resolve; }) }; return () => { held = undefined; release(); }; },
     machineReachable(value: boolean) { reachable = value; },
     /** The next session list. */
     async list() { await act(async () => { window.document.dispatchEvent(new window.Event("visibilitychange")); }); await settle(); },
@@ -98,6 +106,8 @@ async function fixture() {
     },
   };
 }
+const receipt = (id: string, outcome: "pending" | "submitted") =>
+  ({ request_id: id, session_id: session.id, session_incarnation: "inc-1", outcome, code: null });
 const lost = { state: "cancelled", error_code: "outbox-session-changed" } as const;
 
 test("#1526 a queued reply to a deleted session is reported as not delivered until it is dismissed", async () => {
@@ -144,7 +154,7 @@ test("#1526 a reply that arrived before the deletion is not reported from a stal
   const h = await fixture();
   try {
     const id = await h.send("Delivered text");
-    h.edge({ state: "submitted", request_id: id, receipt: { request_id: id, session_id: session.id, session_incarnation: "inc-1", outcome: "submitted", code: null } });
+    h.edge({ state: "submitted", request_id: id, receipt: receipt(id, "submitted") });
     h.sessionDeleted(); await h.list(); await h.round();
     assert.deepEqual(h.notice(), []);
   } finally { await h.close(); }
@@ -175,6 +185,8 @@ test("#1526 a refusal is reported only when the conversation did not show it bef
     h.sessionDeleted(); await h.list();
     assert.deepEqual(h.text(), ["Refused afterwards"]);
     assert.match(h.notice()[0]!, /Not delivered/);
+    h.edge(lost); await h.readConversation();
+    assert.deepEqual(h.text(), ["Refused afterwards"], "the edge's later cancel changes nothing");
   } finally { await h.close(); }
 });
 
@@ -189,5 +201,58 @@ test("#1526 a reply the server never confirmed receiving is reported, and dismis
     await h.press("Dismiss"); await h.open(); await h.round();
     assert.deepEqual(h.notice(), []);
     assert.equal(h.writes.length, before);
+  } finally { await h.close(); }
+});
+
+test("#1526 a reply that the daemon still held may have arrived, and its outbox is not read forever", async () => {
+  const h = await fixture();
+  try {
+    const id = await h.send("Held text");
+    h.edge({ state: "sending", request_id: id, receipt: receipt(id, "pending") });
+    h.sessionDeleted(); await h.list();
+    assert.equal(h.notice().length, 1, "the edge can no longer decide this reply");
+    assert.match(h.notice()[0]!, /may have arrived/);
+    const before = h.reads();
+    await h.round();
+    assert.equal(h.reads(), before);
+    // A receipt lookup that was answered before the deletion can still settle.
+    h.edge({ state: "submitted", receipt: receipt(id, "submitted") }); await h.readConversation();
+    assert.deepEqual(h.notice(), [], "a later result removes the notice");
+  } finally { await h.close(); }
+});
+
+test("#1526 a removal is reported only after the outbox was read", async () => {
+  const h = await fixture();
+  try {
+    const arrived = await h.send("Delivered text"), unknown = await h.send("Unknown text");
+    h.edge({ state: "unknown", request_id: arrived }, arrived); h.edge({ state: "unknown", request_id: unknown }, unknown);
+    await h.readConversation();
+    h.edge({ state: "submitted", receipt: receipt(arrived, "submitted") }, arrived);
+    h.readsFail(true); h.sessionDeleted(); await h.list();
+    h.readsFail(false); await h.list();
+    assert.deepEqual(h.text(), ["Unknown text"], "the stale cache reports nothing, and the next list checks again");
+  } finally { await h.close(); }
+});
+
+for (const path of ["/outbox", "/outbox-blockers"]) test(`#1526 a second list while ${path} is being read keeps the notice`, async () => {
+  const h = await fixture();
+  try {
+    await h.send("Refused afterwards");
+    h.edge({ state: "refused", error_code: "outbox-reply-stale" });
+    const release = h.hold(path);
+    h.sessionDeleted(); await h.list(); await h.list();
+    release(); await h.settle();
+    assert.deepEqual(h.text(), ["Refused afterwards"]);
+  } finally { await h.close(); }
+});
+
+test("#1526 a refusal that the conversation showed is not reported after the edge cancels it", async () => {
+  const h = await fixture();
+  try {
+    await h.send("Refused earlier");
+    h.edge({ state: "refused", error_code: "outbox-reply-stale" }); await h.readConversation();
+    h.edge(lost); await h.readConversation();
+    h.sessionDeleted(); await h.list();
+    assert.deepEqual(h.text(), []);
   } finally { await h.close(); }
 });

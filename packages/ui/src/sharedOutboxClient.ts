@@ -168,6 +168,9 @@ function adopt(row: SharedClientTarget, snapshot: SharedOutboxSnapshot, newer: b
   }
   const missing = row.missing?.filter(item => !snapshot.items.some(other => other.id === item.id));
   const kept = (id: string) => row.admissions.some(item => item.id === id) || Boolean(missing?.some(item => item.id === id));
+  // The conversation showed these refusals. The edge cancels them after a removal, which is not news.
+  const shown = row.snapshot.items.filter(item => item.state === "refused" && (row.listed?.removed?.told.includes(item.id) ?? true)
+    && snapshot.items.some(other => other.id === item.id && other.state === "cancelled")).map(item => item.id);
   return reconcileTakenBack({ ...row, snapshot, missing,
     localIntentIds: newer
       ? row.localIntentIds!.filter(id => kept(id) || snapshot.items.some(item => item.id === id)) : row.localIntentIds,
@@ -178,7 +181,7 @@ function adopt(row: SharedClientTarget, snapshot: SharedOutboxSnapshot, newer: b
       ? Object.fromEntries(Object.entries(row.attachments ?? {}).filter(([id]) =>
         kept(id) || snapshot.items.some(item => item.id === id && item.state !== "cancelled" && item.state !== "command_dispatched"))) : row.attachments,
     submittedProofs: Object.fromEntries(Object.entries(row.submittedProofs ?? {}).filter(([id]) => snapshot.items.some(item => item.id === id) || row.admissions.some(item => item.id === id))),
-    dismissedIds: row.dismissedIds?.filter(id => snapshot.items.some(item => item.id === id)) }, newer);
+    dismissedIds: [...(row.dismissedIds ?? []), ...shown].filter(id => snapshot.items.some(item => item.id === id)) }, newer);
 }
 function withoutTakenBack(row: SharedClientTarget, ids: readonly string[]): SharedClientTarget {
   return row.takenBack?.some(copy => ids.includes(copy.id)) ? { ...row, takenBack: row.takenBack.filter(copy => !ids.includes(copy.id)) } : row;
@@ -416,7 +419,9 @@ export class SharedOutboxClient {
       ...this.outgoingItems(row).filter(item => !item.cancel_requested && !this.isDismissed(row, item)
         && !row.listed?.removed?.told.includes(item.id) && !Object.hasOwn(row.submittedProofs ?? {}, item.id)).flatMap(item => {
         switch (item.state) {
-          case "queued": case "sending": return [reply(item, "pending")];
+          case "queued": return [reply(item, "pending")];
+          // The deletion also removes the receipt of an attempt that the daemon still held, so the edge never decides it.
+          case "sending": return [reply(item, item.receipt?.outcome === "pending" ? "unknown" : "pending")];
           case "unknown": return [reply(item, "unknown")];
           case "refused": return [reply(item, "not-delivered")];
           // The edge uses this code only when it cancels the reply itself. A restart also does that, before any removal.
@@ -442,7 +447,7 @@ export class SharedOutboxClient {
    * A session must have been listed before: a list requested before its creation also lacks it.
    */
   async observeList(sessions: readonly Session[], machines: ReadonlySet<string>): Promise<void> {
-    // The sync below must not upload to a session that this list lacks.
+    // A round during the reads below must not upload to a session that this list lacks.
     this.observe(sessions);
     const key = (machine: string, id: string) => JSON.stringify([machine, id]);
     const live = new Map(sessions.map(session => [key(session.machine, session.id), session]));
@@ -451,16 +456,18 @@ export class SharedOutboxClient {
       const { machine, id, incarnation } = row.target;
       if (!this.active() || !machines.has(machine)) continue;
       const session = live.get(key(machine, id));
-      let listed: SharedClientTarget["listed"] = session && listing(session, incarnation);
-      if (listed) {
+      if (session) {
+        const listed = listing(session, incarnation);
         if (row.listed?.title === listed.title && row.listed.current === listed.current && !row.listed.removed) continue;
-      } else {
-        if (!row.listed || row.listed.removed || !this.unconfirmed(row).length) continue;
-        listed = { ...row.listed, removed: { told: row.snapshot.items.filter(item => item.state === "refused").map(item => item.id) } };
-        // The cache can predate the outcome.
-        await this.sync(row.target);
+        await this.update(row.target, current => ({ ...current, listed })).catch(() => {});
+      } else if (row.listed && !row.listed.removed && this.unconfirmed(row).length) {
+        // The cache can predate the outcome. After a failed read, the next list tries again.
+        try {
+          await this.acceptSnapshot(row.target, await readSharedOutbox(row.target), (next, previous) => ({ ...next,
+            listed: previous.listed && { ...previous.listed, removed: previous.listed.removed
+              ?? { told: previous.snapshot.items.filter(item => item.state === "refused").map(item => item.id) } } }));
+        } catch { /* Not reported yet. */ }
       }
-      await this.update(row.target, current => ({ ...current, listed })).catch(() => {});
     }
   }
   /** Read-only recovery of text left by the retired editor. Never replay it. */
@@ -514,11 +521,12 @@ export class SharedOutboxClient {
     });
     return value;
   }
-  private async acceptSnapshot(target: SharedOutboxTarget, snapshot: SharedOutboxSnapshot) {
+  private async acceptSnapshot(target: SharedOutboxTarget, snapshot: SharedOutboxSnapshot,
+    change = (next: SharedClientTarget, _previous: SharedClientTarget): SharedClientTarget => next) {
     // PUT can acknowledge an item before the local snapshot revision advances.
     // An equal-revision delayed read cannot revoke that known ownership.
-    const row = await this.update(target, row => snapshot.revision < row.snapshot.revision ? row
-      : adopt(row, snapshot, snapshot.revision > row.snapshot.revision));
+    const row = await this.update(target, row => change(snapshot.revision < row.snapshot.revision ? row
+      : adopt(row, snapshot, snapshot.revision > row.snapshot.revision), row));
     if (snapshot.revision >= row.snapshot.revision) this.behind.delete(this.key(target));
     return row;
   }
