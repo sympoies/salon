@@ -7,6 +7,7 @@ import { StatusNotice } from "./StatusNotice.tsx";
 import { useStatusNotice } from "./useStatusNotice.ts";
 import { AppSelect } from "./AppSelect.tsx";
 import { useConfirmation } from "./useConfirmation.tsx";
+import { SHELL_RECONNECT_NOTICE_MS, SHELL_UNREACHABLE } from "./shellReconnect.ts";
 
 const OFFLINE_RECONNECT = "Offline. Reconnect when the network returns.";
 
@@ -27,6 +28,9 @@ export function ShellPage({ machines, onExit }: {
   const epoch = useRef(0);
   const operation = useRef(false);
   const closedCheck = useRef<string | null>(null);
+  const openCount = useRef(0);
+  // The current error came from Reconnect, so a return to "open" clears it.
+  const reconnectError = useRef(false);
   const selectedMachine = machines.includes(machine) ? machine : machines[0] ?? "";
 
   useEffect(() => {
@@ -42,10 +46,16 @@ export function ShellPage({ machines, onExit }: {
   }, [selectedMachine]);
   useLayoutEffect(dismissConfirmation, [dismissConfirmation, selectedMachine, shell?.incarnation]);
 
+  // Only on the change to "open": an error raised while the status still says open must stay.
+  useEffect(() => {
+    if (connection !== "open") return;
+    openCount.current += 1;
+    if (reconnectError.current) setError(null);
+  }, [connection]);
+
   useEffect(() => {
     if (connection === "open") {
       closedCheck.current = null;
-      setError((current) => current === OFFLINE_RECONNECT ? null : current);
       return;
     }
     if (connection !== "closed" || shell?.status !== "running" || !shell.incarnation
@@ -63,7 +73,7 @@ export function ShellPage({ machines, onExit }: {
 
   const act = async (method: "GET" | "POST" | "DELETE") => {
     if (method === "GET" && window.navigator.onLine === false) {
-      setError(OFFLINE_RECONNECT);
+      reconnectError.current = true; setError(OFFLINE_RECONNECT);
       return;
     }
     if (operation.current || !selectedMachine) return;
@@ -79,12 +89,20 @@ export function ShellPage({ machines, onExit }: {
       if (!confirmed || current !== epoch.current || operation.current) return;
     }
     operation.current = true; setBusy(true); setError(null);
+    reconnectError.current = method === "GET";
+    const opened = openCount.current;
+    // The terminal can recover by itself while a Reconnect request still hangs.
+    const recovered = () => method === "GET" && openCount.current !== opened;
+    const unanswered = method === "GET" ? setTimeout(() => {
+      if (current === epoch.current && !recovered()) setError(SHELL_UNREACHABLE);
+    }, SHELL_RECONNECT_NOTICE_MS) : undefined;
     try {
-      const result = await readEmergencyShell(selectedMachine, method, shell?.incarnation ?? undefined);
-      if (current === epoch.current) { setShell(result); if (method === "GET") setReconnect((v) => v + 1); }
+      const result = await readEmergencyShell(selectedMachine, method, shell?.incarnation ?? undefined)
+        .finally(() => clearTimeout(unanswered));
+      if (current === epoch.current) { setShell(result); if (method === "GET") { setError(null); setReconnect((v) => v + 1); } }
     } catch (failure) {
       if (current === epoch.current) {
-        setError(failure instanceof Error ? failure.message : "Shell request failed.");
+        if (!recovered()) setError(failure instanceof Error ? failure.message : "Shell request failed.");
         // Ensure is idempotent, but never retry a lifecycle mutation automatically.
         try { const state = await readEmergencyShell(selectedMachine); if (current === epoch.current) setShell(state); } catch { /* retain the error */ }
       }
