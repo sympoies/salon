@@ -462,11 +462,12 @@ export class SharedOutboxClient {
         await this.update(row.target, current => ({ ...current, listed })).catch(() => {});
       } else if (row.listed && !row.listed.removed && this.unconfirmed(row).length) {
         // Another read can store a new refusal before this one ends, so `told` comes from the cache as it was.
+        // Of overlapping lists, the later one can already hold that refusal, so only what both hold counts.
         const told = row.snapshot.items.filter(item => item.state === "refused").map(item => item.id);
         // The cache can predate the outcome. After a failed read, the next list tries again.
         try {
           await this.acceptSnapshot(row.target, await readSharedOutbox(row.target), current => ({ ...current,
-            listed: current.listed && { ...current.listed, removed: current.listed.removed ?? { told } } }));
+            listed: current.listed && { ...current.listed, removed: { told: told.filter(id => current.listed?.removed?.told.includes(id) ?? true) } } }));
         } catch { /* Not reported yet. */ }
       }
     }

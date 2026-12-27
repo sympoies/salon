@@ -264,6 +264,21 @@ for (const swept of [false, true]) test(`#1526 a refusal that another read store
   } finally { await h.close(); }
 });
 
+test("#1526 a second list that starts after another read stored a refusal, and ends first, keeps the notice", async () => {
+  const h = await fixture();
+  try {
+    await h.send("Refused afterwards");
+    const answerConversation = h.hold("/outbox"); await h.startConversationRead();
+    const answerFirstList = h.hold("/outbox");
+    h.sessionDeleted(); await h.list();
+    h.edge({ state: "refused", error_code: "outbox-reply-stale" });
+    answerConversation(); await h.settle();
+    await h.list();
+    answerFirstList(); await h.settle();
+    assert.deepEqual(h.text(), ["Refused afterwards"]);
+  } finally { await h.close(); }
+});
+
 test("#1526 a refusal that the conversation showed is not reported after the edge cancels it", async () => {
   const h = await fixture();
   try {
