@@ -290,6 +290,16 @@ Later replies wait up to 2 minutes. **Continue queue** lets them proceed sooner.
 It leaves the original reply and its status alone. **Discard** removes the saved reply.
 Neither action recalls a message that already arrived.
 
+### When a session is deleted
+
+If a session is deleted outside Salon while your reply is pending, a notice appears above the sessions.
+It shows the session title and your text.
+
+- **Not delivered** means that the session never received the reply.
+- If Salon could not confirm the reply, the notice says that it may have arrived.
+- Press **Copy** to keep the text, or **Dismiss** to remove the notice. Salon does not send the reply again.
+- The notice appears on the device that sent the reply and stays after a reload.
+
 ### Other actions
 
 - **Refresh conversation** reloads this session's history on this device.

@@ -3733,6 +3733,12 @@ textarea {
   justify-content: flex-end;
   gap: var(--space-sm);
 }
+/* Several lost replies scroll, so they cannot push the sessions off a phone screen. */
+.lost-replies {
+  flex: none;
+  max-height: 40dvh;
+  overflow-y: auto;
+}
 .repair-toast-layer {
   position: absolute;
   top: calc(100% + 0.35rem);

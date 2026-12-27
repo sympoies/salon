@@ -8,6 +8,9 @@ Changes in each Salon core SDK release, newest first.
 
 ## Unreleased
 
+- If a session is deleted outside Salon, the UI now shows a notice for each reply from this device that was
+  not confirmed (issue #1526). It says **Not delivered** or that the reply may have arrived, and offers
+  **Copy** and **Dismiss**. See [replies of a removed session](reply-delivery.md#replies-of-a-removed-session).
 - **Reconnect** on the Shell page now says "Shell is unreachable. Check the network connection." after
   3 seconds without a result (issue #1523). It no longer needs the browser to report that it is offline.
   The message goes away when the terminal opens again. Any Shell request without a response shows the same text.
