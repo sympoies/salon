@@ -92,7 +92,7 @@ export interface OutboxAttempt {
   readonly idleBoundary: string | null;
   /** The daemon was not asked to gate this attempt; any boundary was only observed by the edge. */
   readonly observedIdleOnly: boolean;
-  /** Claimed for the agy shell route, so only a shell outcome can settle it. */
+  /** Claimed for the daemon's shell route, so only a shell outcome can settle it. */
   readonly shell: boolean;
 }
 interface ItemRow {
@@ -129,7 +129,7 @@ const COMPACTION_RETRY_WINDOW_MS = 30 * 60_000;
 const PENDING_RELEASE_GRACE_MS = 30_000;
 // Give an in-flight submit its full window and leave time for later replies to dispatch.
 const UNCONFIRMED_QUEUE_MAX_WAIT_MS = 2 * 60_000;
-/** Only agy attempts are gated without a boundary, and agy "!" text is only ever claimed for the shell route. */
+/** Only agy attempts and Codex shell attempts are claimed this way, and agy "!" text is only ever claimed for the shell route. */
 const shellAttempt = (idleWithoutBoundary: boolean, text: string) => idleWithoutBoundary && isShellReply(text);
 const item = (row: ItemRow): SharedOutboxItem => JSON.parse(row.intent_json) as SharedOutboxItem;
 export class OutboxError extends Error {
@@ -1087,7 +1087,7 @@ export class OutboxStore {
       const idleWithoutBoundary = storedAttempt?.idle_without_boundary === 1;
       const shell = shellAttempt(idleWithoutBoundary, current.text);
       // Only a shell outcome resolves a shell attempt; its refusal proves that no command started.
-      // For any other agy reply, a busy response after an unconfirmed native write cannot disprove that write.
+      // For an ordinary agy reply, a busy response after an unconfirmed native write cannot disprove that write.
       if (idleWithoutBoundary && current.state === "unknown" && (shell
         ? reported?.outcome !== "command_dispatched" && reported?.outcome !== "refused"
         : reported?.code === "busy")) return;

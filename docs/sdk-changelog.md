@@ -8,6 +8,10 @@ Changes in each Salon core SDK release, newest first.
 
 ## Unreleased
 
+- A `!` reply runs as a shell command in a Codex session that lists `codex_shell_v1` (issue #991).
+  Codex runs it outside its sandbox with full access, and the composer says so before you send it.
+  Only root or the session's exact owner can run one. The session projection now includes this capability.
+  See [Codex shell replies](reply-delivery.md#codex-shell-replies).
 - **Reconnect** on the Shell page now says "Shell is unreachable. Check the network connection." after
   3 seconds without a result (issue #1523). It no longer needs the browser to report that it is offline.
   The message goes away when the terminal opens again. Any Shell request without a response shows the same text.
@@ -17,10 +21,10 @@ Changes in each Salon core SDK release, newest first.
 - The edge waits up to 25 seconds, not 10, for a session delete, archive or maintenance delete
   (issue #1501). If a delete or archive still times out, the UI says that the outcome is unknown and
   reads the session list again. It does not send the request again.
-- A Codex reply that starts with `!` is no longer sent as a prompt (issue #991). The composer keeps the
-  draft, and the edge refuses a queued one as `outbox-shell-unavailable`. The direct routes `prompt` and
-  `prompt/v2` refuse it with 409 and the same code. They answer 503 to any `!` prompt if the session list
-  cannot be read or does not show the session and its provider. See
+- A Codex reply that starts with `!` is no longer sent as a prompt (issue #991). Without the capability
+  above, the composer keeps the draft and the edge refuses a queued one as `outbox-shell-unavailable`.
+  The direct routes `prompt` and `prompt/v2` refuse it with 409 and the same code. They answer 503 to any
+  `!` prompt if the session list cannot be read or does not show the session and its provider. See
   [Codex shell replies](reply-delivery.md#codex-shell-replies).
 - The edge accepts `retry_refused` without `resend_of` when the stored receipt proves the refusal
   (issue #1488). Clients on v0.1.173 or earlier send this form. The reply keeps its intent and gets
