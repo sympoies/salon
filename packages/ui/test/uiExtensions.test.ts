@@ -87,6 +87,7 @@ test("model display defaults resolve by exact id and drop invalid entries one at
     "number-label": { label: 7 },
     "long-label": { label: "L".repeat(65) },
     "long-detail": { label: "Fine", detail: "D".repeat(121) },
+    "multi-line-label": { label: "first\nsecond" },
     "multi-line-detail": { label: "Fine", detail: "first\nsecond" },
     "number-detail": { label: "Fine", detail: 7 },
     "not-an-entry": "Example Model",

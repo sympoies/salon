@@ -274,7 +274,7 @@ function resolveModelDisplays(models: DisplayDefaults["models"]): Map<string, Mo
     if (normalizeSessionModelSettings({ model: id }).model !== id) continue;
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
     const { label, detail } = entry as { readonly label?: unknown; readonly detail?: unknown };
-    if (typeof label !== "string" || !label.trim() || label.length > MODEL_DISPLAY_LABEL_MAX_LENGTH) continue;
+    if (typeof label !== "string" || !label.trim() || label.length > MODEL_DISPLAY_LABEL_MAX_LENGTH || /[\r\n]/.test(label)) continue;
     if (detail !== undefined && detail !== "" && (typeof detail !== "string" || !detail.trim()
       || detail.length > MODEL_DISPLAY_DETAIL_MAX_LENGTH || /[\r\n]/.test(detail))) continue;
     resolved.set(id, Object.freeze(detail ? { label, detail } : { label }));

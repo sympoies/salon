@@ -167,7 +167,8 @@ The session data, the model switch and the context numbers keep the real id.
 - A host order or color the user saved on the device wins over these values.
 - A malformed slug, an empty label or an invalid color is ignored. Other entries still apply.
 - A model entry is ignored when its id is not a valid model id, its `label` is empty or not a
-  string, or its `label` or `detail` is over 64 or 120 characters. Other entries still apply.
+  string, or its `label` or `detail` contains a line break or is over 64 or 120 characters.
+  Other entries still apply.
   A label or detail is shown as text, never as markup.
 - A second extension with `displayDefaults` fails registry creation.
 
