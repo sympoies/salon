@@ -1107,10 +1107,15 @@ export class OutboxStore {
         if (receipt && receipt.outcome !== "unknown" && receipt.outcome !== "pending") {
           const scope = key(attempt.target);
           const value = JSON.stringify(receipt);
+          // As on the live path, busy cannot rule out an earlier native write.
+          // Only a missing receipt needs unknown_since to distinguish unknown from sending.
+          const nativeBusy = !attempt.shell && receipt.code === "busy";
           const updated = this.#db.prepare(`UPDATE outbox_attempts SET receipt=? WHERE request_id=? AND scope=? AND intent_id=?
             AND EXISTS (SELECT 1 FROM outbox_retired_attempts WHERE request_id=outbox_attempts.request_id)
-            AND COALESCE(json_extract(receipt,'$.outcome'),'unknown') IN ('pending','unknown')`)
-            .run(value, requestId, scope, attempt.item.id);
+            AND COALESCE(json_extract(receipt,'$.outcome'),'unknown') IN ('pending','unknown')
+            AND (?=0 OR idle_without_boundary=0 OR json_extract(receipt,'$.outcome')='pending'
+              OR (receipt IS NULL AND unknown_since IS NULL))`)
+            .run(value, requestId, scope, attempt.item.id, Number(nativeBusy));
           if (!updated.changes) return;
           this.#db.prepare("UPDATE outbox_retired_attempts SET next_lookup_at=NULL WHERE request_id=?").run(requestId);
           this.#db.prepare(`UPDATE outbox_extension_inputs

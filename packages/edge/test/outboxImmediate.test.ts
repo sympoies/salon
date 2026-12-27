@@ -1135,3 +1135,27 @@ test("a retired pending reply recovers its terminal receipt by GET alone", async
   assert.equal(f.store.get(target, "first"), undefined);
   assert.equal(f.store.candidate(target), undefined);
 });
+
+test("a retired unknown native reply survives busy until a later check confirms submission", async t => {
+  const f = await fixture(t, "agy");
+  f.admit("first", "First reply");
+  const attempt = f.store.claim(f.store.candidate(target)!, null)!;
+  const requestId = attempt.item.request_id!;
+  const identity = { request_id: requestId, session_id: target.sessionId, session_incarnation: target.incarnation };
+  f.store.settle(attempt, null);
+  const entry = f.store.queueRetirements(target, false)[0]!;
+  f.store.retireAttempt(target, entry.id, entry.revision, false);
+  const db = new DatabaseSync(f.path, { readOnly: true });
+  t.after(() => db.close());
+  const receipt = db.prepare("SELECT json_extract(receipt,'$.outcome') AS outcome FROM outbox_attempts WHERE request_id=?");
+  const now = Date.now();
+  const first = f.store.reserveRetiredLookups(now, 1)[0]!;
+  f.store.settle(first, { ...identity, outcome: "refused", code: "busy" });
+  assert.equal(receipt.get(requestId)?.outcome, "unknown");
+  const next = f.store.reserveRetiredLookups(now + 60_000, 1)[0];
+  assert.equal(next?.item.request_id, requestId);
+  f.store.settle(next!, { ...identity, outcome: "submitted", code: null });
+  assert.equal(receipt.get(requestId)?.outcome, "submitted");
+  assert.deepEqual(f.store.reserveRetiredLookups(now + 120_000, 1), []);
+  assert.equal(f.store.get(target, "first"), undefined);
+});

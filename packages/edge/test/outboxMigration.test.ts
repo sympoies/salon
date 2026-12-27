@@ -305,3 +305,34 @@ test("retirement upgrade keeps legacy receipts unscheduled and preserves new loo
     shell: true, idleBoundary: null, observedIdleOnly: false,
   }]);
 });
+
+test("retired busy uses the saved receipt before the earlier unknown timestamp", t => {
+  const directory = mkdtempSync(join(tmpdir(), "retired-busy-"));
+  const path = join(directory, "state.sqlite");
+  let store = new OutboxStore(path);
+  const db = new DatabaseSync(path);
+  t.after(() => { db.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const target = { principalId: "sender", machine: "fixture", sessionId: "session", incarnation: "inc" };
+  const read = db.prepare("SELECT json_extract(receipt,'$.outcome') AS outcome FROM outbox_attempts WHERE request_id=?");
+  for (const scenario of ["sending", "pending", "shell", "migrated"] as const) {
+    store.admit(target, scenario, scenario === "shell" ? "! echo example" : "Example", "generation");
+    const attempt = store.claim(store.candidate(target)!, null)!;
+    const requestId = attempt.item.request_id!;
+    const identity = { request_id: requestId, session_id: target.sessionId, session_incarnation: target.incarnation };
+    if (scenario === "migrated") {
+      // The queue upgrade marks a sending attempt unknown without creating a receipt.
+      store.close();
+      db.exec("DROP TABLE outbox_queue_acknowledgements");
+      store = new OutboxStore(path);
+    } else {
+      if (scenario === "pending" || scenario === "shell") store.settle(attempt, null);
+      if (scenario === "pending") store.settle(attempt, { ...identity, outcome: "pending", code: null });
+      store.cancelUnconfirmed(target, true);
+    }
+    const entry = store.queueRetirements(target, false)[0]!;
+    store.retireAttempt(target, entry.id, entry.revision, false);
+    if (scenario === "sending" || scenario === "migrated") assert.deepEqual(store.reserveRetiredLookups(Date.now(), 1), []);
+    store.settle(attempt, { ...identity, outcome: "refused", code: "busy" });
+    assert.equal(read.get(requestId)?.outcome, scenario === "migrated" ? null : "refused", scenario);
+  }
+});
