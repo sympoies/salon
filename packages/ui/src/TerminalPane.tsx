@@ -47,6 +47,7 @@ import {
   type TerminalUploadStatus,
 } from "./terminalUploadStatus.ts";
 import { TERMINAL_KEY_BAR } from "./terminalKeyBar.ts";
+import { SHELL_RECONNECT_NOTICE_MS, SHELL_UNREACHABLE } from "./shellReconnect.ts";
 import { ProviderCommandBar } from "./ProviderCommandBar.tsx";
 import { providerCommands } from "./providerCommands.ts";
 import { backgroundReconnectOffsetMs, type TerminalTransportController } from "./terminalTransport.ts";
@@ -246,6 +247,19 @@ export function TerminalPane({
   useEffect(() => {
     onStatusChangeRef.current?.(status);
   }, [status]);
+
+  // Runs from a pressed Shell Reconnect until the terminal opens or the time is up.
+  const reconnectNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelReconnectNotice = () => {
+    if (reconnectNoticeTimerRef.current !== null) clearTimeout(reconnectNoticeTimerRef.current);
+    reconnectNoticeTimerRef.current = null;
+  };
+  useEffect(() => {
+    if (status !== "open") return;
+    cancelReconnectNotice();
+    setUploadStatus((current) => current?.message === SHELL_UNREACHABLE ? null : current);
+  }, [status]);
+  useEffect(() => cancelReconnectNotice, []);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -696,6 +710,12 @@ export function TerminalPane({
           if (agent === "shell" && window.navigator.onLine === false) {
             statusController.failStandalone("Offline. Reconnect when the network returns.");
             return;
+          }
+          if (agent === "shell") {
+            reconnectNoticeTimerRef.current ??= setTimeout(() => {
+              reconnectNoticeTimerRef.current = null;
+              statusController.failStandalone(SHELL_UNREACHABLE);
+            }, SHELL_RECONNECT_NOTICE_MS);
           }
           setLocalReconnect((e) => e + 1);
         }}>

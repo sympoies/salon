@@ -2966,6 +2966,38 @@ test("offline Shell Reconnect keeps cached scrollback available", async () => {
   assert.deepEqual(transport.sentInputs, []);
 });
 
+test("Shell Reconnect in the pane reports an unreachable machine while the browser says online", async (t) => {
+  const mounted = await mountTerminalPane({ agent: "shell" });
+  Object.defineProperty(mounted.window.navigator, "onLine", { configurable: true, value: true });
+  const status = (state: "open" | "connecting" | "closed") => act(async () => {
+    mounted.harness.transports.at(-1)!.options.setStatus(state);
+  });
+  const unreachable = /Shell is unreachable\. Check the network connection\./;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const tick = (ms: number) => act(async () => { t.mock.timers.tick(ms); });
+  const pressReconnect = () => act(async () => { buttonNamed(mounted.container, "Reconnect").click(); });
+
+  try {
+    await status("closed");
+    await pressReconnect();
+    await status("connecting");
+    await tick(2_999);
+    assert.doesNotMatch(mounted.container.textContent!, unreachable);
+    await tick(1);
+    assert.match(mounted.container.textContent!, unreachable);
+    await status("open");
+    assert.doesNotMatch(mounted.container.textContent!, unreachable);
+
+    await status("closed");
+    await pressReconnect();
+    await status("open");
+    await tick(3_000);
+    assert.doesNotMatch(mounted.container.textContent!, unreachable, "a Reconnect that opens in time stays quiet");
+  } finally {
+    t.mock.timers.reset(); // pane cleanup waits on a real timer
+  }
+});
+
 test("Shell terminal uses shell attach and local clipboard without agent fallback or model processing", async () => {
   const mounted = await mountTerminalPane({agent:"shell",id:"shell-one"}); enableMacTauri(mounted);
   const terminal = mounted.harness.terminals[0]; const transport = mounted.harness.transports[0];

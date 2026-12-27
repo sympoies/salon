@@ -8,6 +8,9 @@ Changes in each Salon core SDK release, newest first.
 
 ## Unreleased
 
+- **Reconnect** on the Shell page now says "Shell is unreachable. Check the network connection." after
+  3 seconds without a result (issue #1523). It no longer needs the browser to report that it is offline.
+  The message goes away when the terminal opens again. Any Shell request without a response shows the same text.
 - A GitLab work reference on a session card or in a session title now opens its issue on the GitLab
   host of the session's repository (issue #1518). If the reference names another repository or the
   lookup fails, the UI opens nothing and shows "Repository link unavailable".

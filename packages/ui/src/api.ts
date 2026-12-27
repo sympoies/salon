@@ -86,6 +86,7 @@ import type {
   Session,
   SessionsResponse,
 } from "./types.ts";
+import { SHELL_UNREACHABLE } from "./shellReconnect.ts";
 import { appBootElapsedMs, appFetch, isAndroidTauri, isTauri, nativeConnectionConfigGeneration, recordNativeAuthentication, wsProtocols, wsUrl } from "./runtime.ts";
 import { createBoundedSingleFlight } from "./singleFlightRequest.ts";
 import { createBoundedRequestGate } from "./boundedRequestGate.ts";
@@ -2143,7 +2144,7 @@ export async function readEmergencyShell(machine: string, method: "GET" | "POST"
   const response = await req(path, method === "GET" ? undefined : {
     method, headers: { "content-type": "application/json" },
     body: JSON.stringify(method === "DELETE" ? { incarnation } : {}),
-  });
+  }).catch(() => { throw new Error(SHELL_UNREACHABLE); });
   const result = resultOf(response);
   if (!result.ok) throw new Error(response.status === 404 ? "Shell is unavailable on this machine." : result.error ?? "Shell request failed.");
   const shell = normalizeEmergencyShell((response.body as { data?: { shell?: unknown } })?.data?.shell);

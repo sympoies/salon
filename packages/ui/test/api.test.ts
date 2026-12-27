@@ -11,6 +11,7 @@ import {
   createSession,
   fetchRepoRemoteUrl,
   fetchSessionBuffer,
+  readEmergencyShell,
   fetchSavedDraftText,
   discardSavedDraft,
   killSession,
@@ -54,6 +55,13 @@ import { saveServerUrl, saveToken } from "../src/runtime.ts";
 import { clearDebugEvents, debugEvents } from "../src/debugLog.ts";
 import { startPerformanceCapture, stopPerformanceCapture } from "../src/performanceSummary.ts";
 import { jsonResponse, restoreFetch, setFetchMock } from "./fetchHelper.ts";
+
+test("a shell request that gets no response names the network, and a refusal keeps its reason", async () => {
+  setFetchMock(async () => { throw new TypeError("Failed to fetch"); });
+  await assert.rejects(readEmergencyShell("fixture-host"), { message: "Shell is unreachable. Check the network connection." });
+  setFetchMock(async () => jsonResponse({ ok: false, error: { message: "Shell host is busy." } }, { status: 503 }));
+  await assert.rejects(readEmergencyShell("fixture-host"), { message: "Shell host is busy." });
+});
 
 test("host preference client projects safe account values and sends an explicit reason", async () => {
   const row = { name: "fixture-host", enabled: false, active: false, last_change: { actor: "principal:fixture", reason: "Maintenance", at: "2026-10-13T00:00:00Z", revision: 1 } };
