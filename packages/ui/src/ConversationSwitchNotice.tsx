@@ -40,7 +40,7 @@ export function ConversationSwitchNotice({ session, conversationOwner }: {
           : "The provider is in another conversation than the one this session is bound to. "}
         {explanation(shown)}
         {" Until this is settled, restarts and account switches are refused. "}
-        {session.status === "stopped" ? "Recover opens the bound conversation." : conversationSwitchWaysOut(shown.reason)}
+        {conversationSwitchWaysOut(shown.reason, session.status === "stopped")}
       </p> : null}
       {notOpened ? <p>
         {"The session resumed in the conversation it is bound to. The conversation that the provider showed before was not opened. "}

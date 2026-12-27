@@ -142,6 +142,8 @@ that is already queued stays queued, and the account details say why. To continu
 - Resume the previous conversation in the provider.
 - Make the current conversation one that the session can follow, as the notice describes, and run
   `agent-session rebind` on the machine.
+- If the session is stopped, select **Recover**. It opens the conversation that the session is
+  bound to.
 
 A resume always opens the conversation that the session is bound to. If the provider showed another
 one before it stopped, the notice says that it was not opened. Use **Copy command** to copy the

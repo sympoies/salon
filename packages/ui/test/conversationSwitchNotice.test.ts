@@ -141,11 +141,13 @@ test("a resume that did not open the shown conversation warns and offers its com
 
 test("a queued Claude switch that waits for the conversation says so and stays queued", () => {
   const next = { account: "beta", revision: 3, state: "queued" } as const;
-  const view = (blocked: boolean) => sessionAccountView(makeSession({ agent: "claude",
+  const view = (blocked: boolean, status = "running") => sessionAccountView(makeSession({ agent: "claude", status,
     conversation_switch: { reason: "conversation-live-elsewhere" }, claude_account: { schema_version: "agent-session.claude-account.v1",
       supported: true, state: "bound", selected_account: "alpha", selection_source: "explicit", revision: 2, applied_runtime_id: "launch-hs-1",
       next: blocked ? { ...next, blocking_reason: "conversation_switch_unfollowed" } : next } }), [{ account: "alpha" }, { account: "beta" }])?.next;
   assert.deepEqual([view(true)?.account, view(true)?.confirmed], ["beta", true]);
   assert.match(view(true)!.copy, /^Queued\. It waits because the provider is in another conversation.*agent-session rebind/);
+  assert.match(view(true, "stopped")!.copy, /^Queued\. .* Recover opens the bound conversation\.$/);
+  assert.doesNotMatch(view(true, "stopped")!.copy, /rebind/);
   assert.equal(view(false)?.copy, "Queued. It applies when this session next restarts and resumes.");
 });
