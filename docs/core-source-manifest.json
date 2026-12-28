@@ -396,7 +396,6 @@
     "packages/ui/test/createdSessionInitialization.test.ts": "3046237045d42d3821be52cafc850f579792fd36e102d748f46323ad48b9006b",
     "packages/ui/test/crossDeviceSessionOrder.test.ts": "ccce642dc455ff3279a31a71c3264e0e4337aa7ac0e224d10d85075dc9e41379",
     "packages/ui/test/dashboard.test.ts": "35d72c934b9e1bdc761cc20d1c6c11934720a0330a57fcdb58504b32890d2a27",
-    "packages/ui/test/dashboardBehavior.test.ts": "401c289694a388fcfffd075e5e0e2d36ee9dddf8fd0b305105c95555e5818fa0",
     "packages/ui/test/dashboardHooks.test.ts": "13a62ac00095bab331be66519352a9e256d00c938344fd967a54a368a5171f12",
     "packages/ui/test/dashboardSessions.test.ts": "67cbd662aeebcb465a8c7b8318e723fcca769f36d429069e89379248952e1815",
     "packages/ui/test/dashboardShortcuts.test.ts": "f512677a7ea4d6b5c53f2a82f8be1629f072052134550a9d7c1d3aab2533ccb9",

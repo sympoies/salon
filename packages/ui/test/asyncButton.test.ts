@@ -233,7 +233,7 @@ test("close-session keeps the dialog open during pending and failed delete attem
   // immediate timings so `deleting` also locks Cancel/backdrop the instant Delete
   // is pressed (the anti-flicker show-delay would otherwise leave them briefly active).
   // Only the timings are pinned here; which handler the button runs is behavior that
-  // dashboardBehavior.test.ts owns, so a rename or reflow must not fail this test.
+  // dashboardBehaviorSessionActions.test.ts owns, so a rename or reflow must not fail this test.
   assert.match(dashboard, /\{ showDelayMs: 0, minVisibleMs: 0 \}/);
   assert.match(dashboard, /pending=\{deleting\}/);
   // Ordering: the kill is awaited BEFORE the dialog is dismissed. Reverting this
