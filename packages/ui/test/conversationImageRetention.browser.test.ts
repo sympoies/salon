@@ -68,6 +68,11 @@ async function launchImageFixture(profile: string) {
   } catch (error) { await close(); throw error; }
 }
 
+// One failing image per input. Use the lowest one first: its recovered image then
+// grows below the others, so it cannot move the next Retry button.
+const retryInputs = [["mouse",4],["touch",3],["Enter",2],["Space",0]] as const;
+const failingImages = retryInputs.map(([,index]) => index);
+
 // A real scroll through thirteen synthetic image messages; production component,
 // observer and CSS. Only image HTTP is substituted, with a recoverable 503.
 test("conversation images retain loaded previews and Retry works through real browser input",async t => {
@@ -90,16 +95,17 @@ test("conversation images retain loaded previews and Retry works through real br
           window.fetch=async path=>{
             const index=Number(path.split('/').pop().split('.')[2]);
             window.imageRequests[index]=(window.imageRequests[index]||0)+1;
-            if(index===0&&!window.recoverImage)return new Response('',{status:503});
+            const failing=${JSON.stringify(failingImages)}.includes(index);
+            if(failing&&!window.recoverImage)return new Response('',{status:503});
             // Hold any redundant read so the regression's loading flash is observable.
-            if(index!==0&&window.imageRequests[index]>1)return new Promise(()=>{});
+            if(!failing&&window.imageRequests[index]>1)return new Promise(()=>{});
             return new Response(blob,{headers:{'content-type':'image/png'}});
           };
           const image=i=>({id:'a'.repeat(16)+'.0.'+i+'.'+'b'.repeat(32)});
           createRoot(document.querySelector('#root')).render(React.createElement(React.Fragment,null,
             ...Array.from({length:13},(_,i)=>React.createElement('article',{key:i,className:'history-message is-user','data-image-index':i},
               React.createElement('div',{className:'history-bubble'},React.createElement('div',{className:'message-markdown'},
-                i===0?'An attachment with a temporary load failure':'Synthetic attachment '+(i+1)),
+                ${JSON.stringify(failingImages)}.includes(i)?'An attachment with a temporary load failure':'Synthetic attachment '+(i+1)),
                 React.createElement(ConversationImages,{machine:'fixture',history:'sample',images:[image(i)]}))))));`;
       },
     }],build:{write:false,minify:false,target:"esnext",lib:{entry:"image-retention-fixture",name:"ImageRetentionFixture",formats:["iife"]}},
@@ -151,14 +157,14 @@ test("conversation images retain loaded previews and Retry works through real br
         assert.equal(measured.requests,1,"scrolling does not refetch the image");
         assert.match(measured.error,/Couldn't load/);
       });
-      for (const input of ["mouse","touch","Enter","Space"] as const) {
+      await page.navigate(`file://${file}`);
+      // Exhaust automatic backoff before recovery so it cannot mask a lost click.
+      await until(`${JSON.stringify(failingImages)}.every(index => window.imageRequests[index]===3 && !!document.querySelector('[data-image-index="'+index+'"] .conversation-image-retry'))`);
+      await page.evaluate("window.recoverImage=true");
+      for (const [input,index] of retryInputs) {
         await t.test(`${width}px${reducedMotion ? " reduced motion" : ""} Retry via ${input}`,async () => {
-          await page.navigate(`file://${file}`);
-          // Exhaust automatic backoff before recovery so it cannot mask a lost click.
-          await until(`window.imageRequests[0]===3 && !!document.querySelector('[data-image-index="0"] .conversation-image-retry')`);
-          const before = await page.evaluate<number>("window.imageRequests[0]");
-          await page.evaluate("window.recoverImage=true");
-          const selector = '[data-image-index="0"] .conversation-image-retry';
+          const before = await page.evaluate<number>(`window.imageRequests[${index}]`);
+          const selector = `[data-image-index="${index}"] .conversation-image-retry`;
           const point = await page.evaluate<{x:number;y:number}>(`(() => {
             const r=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
             return {x:r.x+r.width/2,y:r.y+r.height/2};
@@ -184,10 +190,10 @@ test("conversation images retain loaded previews and Retry works through real br
             await page.send("Input.dispatchKeyEvent",{type:"keyDown",...key,text:input === "Enter" ? "\r" : " "});
             await page.send("Input.dispatchKeyEvent",{type:"keyUp",...key});
           }
-          await until(`document.querySelector('[data-image-index="0"] img')?.naturalWidth>0`);
+          await until(`document.querySelector('[data-image-index="${index}"] img')?.naturalWidth>0`);
           const recovered = await page.evaluate<{requests:number;ready:boolean;viewer:boolean}>(`({
-            requests:window.imageRequests[0],
-            ready:!!document.querySelector('[data-image-index="0"] img')?.naturalWidth,
+            requests:window.imageRequests[${index}],
+            ready:!!document.querySelector('[data-image-index="${index}"] img')?.naturalWidth,
             viewer:!!document.querySelector('[role="dialog"]')})`);
           if (evidence && input === "mouse") {
             writeFileSync(join(evidence,`image-retry-${scenario}-after.png`),await page.screenshot());
@@ -196,13 +202,15 @@ test("conversation images retain loaded previews and Retry works through real br
           assert.equal(recovered.ready,true,"the recovered image renders");
           assert.equal(recovered.viewer,false,"Retry does not open the viewer");
           const imagePoint = await page.evaluate<{x:number;y:number}>(`(() => {
-            const r=document.querySelector('[data-image-index="0"] img').getBoundingClientRect();
+            const r=document.querySelector('[data-image-index="${index}"] img').getBoundingClientRect();
             return {x:r.x+r.width/2,y:r.y+r.height/2};
           })()`);
           await page.send("Input.dispatchMouseEvent",{type:"mousePressed",...imagePoint,button:"left",clickCount:1});
           await page.send("Input.dispatchMouseEvent",{type:"mouseReleased",...imagePoint,button:"left",clickCount:1});
           await until(`document.querySelector('.conversation-image-canvas img')?.naturalWidth>0`);
-          assert.equal(await page.evaluate<number>("window.imageRequests[0]"),before+1,"opening the viewer reuses the loaded image");
+          assert.equal(await page.evaluate<number>(`window.imageRequests[${index}]`),before+1,"opening the viewer reuses the loaded image");
+          await page.evaluate(`document.querySelector('[aria-label="Close image viewer"]').click()`);
+          await until(`!document.querySelector('[role="dialog"]')`);
         });
       }
     }

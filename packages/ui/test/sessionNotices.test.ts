@@ -6,20 +6,20 @@ import { createRoot } from "react-dom/client";
 import { parseSessionNotice } from "@agent-console/shared";
 import { ordinaryMessages, validNotices, wrappedNonNotices, header } from "./support/sessionNoticeFixtures.ts";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createUiSsrHarness } from "./support/ssr.ts";
+import { createUiSsrHarness, type UiSsrHarness } from "./support/ssr.ts";
 
 const raw = '<!-- agent-notice:v1 kind=mailbox source=fixture id=sample-1 -->\n\nSynthetic update\n\n**Full body**';
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { while (cleanups.length) await cleanups.pop()?.(); });
 
-async function mount(text: string, latestMessagePaging = true, role = "user", rowClass?: string, extension?: import("../src/extensions.tsx").UiExtension) {
+async function mount(text: string, latestMessagePaging = true, role = "user", rowClass?: string, extension?: import("../src/extensions.tsx").UiExtension,
+  ssr = createUiSsrHarness({ ssr: { noExternal: ["markdown-to-jsx"] } })) {
   const window = new Window({ url: "http://localhost" });
   const previous = { window: globalThis.window, document: globalThis.document, IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT };
   Object.assign(globalThis, { window, document: window.document, IS_REACT_ACT_ENVIRONMENT: true });
   const container = window.document.createElement("div");
   window.document.body.append(container);
   const root = createRoot(container);
-  const ssr = createUiSsrHarness({ ssr: { noExternal: ["markdown-to-jsx"] } });
   cleanups.push(async () => { await act(async () => root.unmount()); await ssr.close(); Object.assign(globalThis, previous); window.close(); });
   const { HistoryConversationView } = await ssr.loadModule<typeof import("../src/HistoryConversation.tsx")>("/src/HistoryConversation.tsx");
   const conversation = {
@@ -90,8 +90,10 @@ test("a long notice in a Claude paste wrapper parses like the unwrapped one", ()
 });
 
 test("non-notices keep the exact existing Markdown and paste-unwrapping display", async () => {
+  let server: UiSsrHarness | undefined;
   for (const fixture of ordinaryMessages) {
-    const { container, ssr } = await mount(fixture.raw);
+    const { container, ssr } = await mount(fixture.raw, true, "user", undefined, undefined, server);
+    server = ssr;
     const { MessageMarkdown } = await ssr.loadModule<typeof import("../src/MessageMarkdown.tsx")>("/src/MessageMarkdown.tsx");
     const { unwrapPastedContent } = await ssr.loadModule<typeof import("../src/pastedContent.ts")>("/src/pastedContent.ts");
     assert.equal(Boolean(container.querySelector(".session-notice")), false, fixture.name);

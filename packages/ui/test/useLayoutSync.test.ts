@@ -4,6 +4,7 @@ import { Window } from "happy-dom";
 import { act, createElement, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { Plugin } from "vite";
+import type { PutLayoutOrderOptions } from "../src/api.ts";
 import type { SlotKey } from "../src/layout.ts";
 import type { UseLayoutSyncResult } from "../src/useLayoutSync.ts";
 import { makeSession } from "./support/fixtures.ts";
@@ -13,9 +14,10 @@ const cleanupStack: Array<() => Promise<void>> = [];
 
 declare global {
   // eslint-disable-next-line no-var
-  var __agentConsoleLayoutResourceCallbacks: { change(): void; health(healthy: boolean): void } | undefined;
-  var __agentConsoleLayoutSyncPut: ((order: readonly string[]) => Promise<{
+  var __agentConsoleLayoutResourceCallbacks: Array<{ change(): void; health(healthy: boolean): void }> | undefined;
+  var __agentConsoleLayoutSyncPut: ((order: readonly string[], options?: PutLayoutOrderOptions) => Promise<{
     readonly reachable: boolean;
+    readonly conflict?: boolean;
     readonly order: readonly string[];
     readonly revision: number;
   }>) | undefined;
@@ -53,7 +55,7 @@ function layoutApiMockPlugin(): Plugin {
       if (id === "\0layout-resource-mock") return `
         export const RESOURCE_RECONCILE_MS = 30000;
         export const resourceEvents = { subscribe(_subscription, change, health) {
-          globalThis.__agentConsoleLayoutResourceCallbacks = { change, health }; health(false);
+          (globalThis.__agentConsoleLayoutResourceCallbacks ??= []).push({ change, health }); health(false);
           return () => {};
         }};
       `;
@@ -65,7 +67,7 @@ function layoutApiMockPlugin(): Plugin {
           order: ["summit/a", "summit/b", "summit/c", "summit/d"],
           revision: 1,
         });
-        export const putLayoutOrder = (order) => globalThis.__agentConsoleLayoutSyncPut(order);
+        export const putLayoutOrder = (order, options) => globalThis.__agentConsoleLayoutSyncPut(order, options);
       `;
     },
   };
@@ -356,6 +358,64 @@ test("two mounted clients converge after either client explicitly reorders", asy
   });
 
   assert.deepEqual(second?.orderedSessionKeys, ["summit/c", "summit/a", "summit/b"]);
+});
+
+test("clients with different visible sessions settle without idle layout writes", async t => {
+  const mounted = installDom(); cleanupStack.push(mounted.cleanup);
+  const ssr = createUiSsrHarness([layoutApiMockPlugin()]); cleanupStack.push(ssr.close);
+  const { useLayoutSync } = await ssr.loadModule<typeof import("../src/useLayoutSync.ts")>("/src/useLayoutSync.ts");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  Reflect.set(mounted.window, "setTimeout", setTimeout);
+  Reflect.set(mounted.window, "clearTimeout", clearTimeout);
+  // One store holds the most keys it can, and each client sees a session that the other does not.
+  let store = { reachable: true, conflict: false, order: Array.from({ length: 256 }, (_, i) => `retired/s${i}`), revision: 1 };
+  let writes = 0;
+  const notify = () => globalThis.__agentConsoleLayoutResourceCallbacks!.forEach(client => client.change());
+  globalThis.__agentConsoleLayoutSyncFetch = async () => ({ ...store });
+  globalThis.__agentConsoleLayoutSyncPut = async (order, options) => {
+    writes += 1;
+    if (options?.baseRevision !== store.revision) return { ...store, conflict: true };
+    store = { ...store, order: order.slice(0, 256), revision: store.revision + 1 };
+    setTimeout(notify, 0);
+    return { ...store };
+  };
+  const shared = [makeSession({ machine: "common", id: "s0" }), makeSession({ machine: "common", id: "s1" })];
+  const visible = ["alpha", "beta"].map(machine => ({ machine, sessions: [...shared, makeSession({ machine, id: "extra" })] }));
+  const clients: UseLayoutSyncResult[] = [];
+  function Client({ index }: { readonly index: number }) {
+    const [, setSlots] = useState<SlotKey[]>([]);
+    const { machine, sessions } = visible[index]!;
+    clients[index] = useLayoutSync({ sessions, visible: sessions, slotCount: 2,
+      reachableMachineNames: new Set(["common", machine]), getKnownMachineNames: () => new Set(["common", machine]), setSlots });
+    return createElement("div");
+  }
+  const advance = async (ms: number) => {
+    for (let elapsed = 0; elapsed < ms; elapsed += 100) {
+      await act(async () => { t.mock.timers.tick(100); await flushPromises(); });
+    }
+  };
+  await act(async () => {
+    mounted.root.render(createElement("div", null, createElement(Client, { index: 0 }), createElement(Client, { index: 1 })));
+    await flushPromises();
+  });
+  await act(async () => { globalThis.__agentConsoleLayoutResourceCallbacks!.forEach(client => client.health(true)); });
+
+  await advance(300_000);
+  assert.equal(writes, 0, "idle clients do not write");
+
+  store = { ...store, order: [], revision: store.revision + 1 };
+  await act(async () => { notify(); await flushPromises(); });
+  await advance(7_000);
+  const settled = writes;
+  assert.ok(store.order.includes("alpha/extra"), "a new live session enters the ranking after cleanup");
+  await advance(5_000);
+  assert.equal(writes, settled, "clients stay quiet after cleanup");
+
+  await act(async () => { void clients[0]!.applyLayoutLocalOrder(["common/s1", "common/s0"], "overview-reorder"); });
+  await advance(2_000);
+  assert.ok(writes > settled && writes <= settled + 3, `reorder writes: ${writes - settled}`);
+  assert.deepEqual(clients.map(client => client.orderedSessionKeys.slice(0, 2)),
+    [["common/s1", "common/s0"], ["common/s1", "common/s0"]], "the reorder reaches the second client");
 });
 
 test("an overview reorder is optimistic and preserves sessions outside the visible slots", async () => {
@@ -883,12 +943,12 @@ test("layout notifications trigger reads and healthy reconciliation restores fal
   }
   await act(async () => { mounted.root.render(createElement(Probe)); await flushPromises(); });
   assert.equal(delay, 5000);
-  await act(async () => { globalThis.__agentConsoleLayoutResourceCallbacks!.health(true); tick?.(); await flushPromises(); });
+  await act(async () => { globalThis.__agentConsoleLayoutResourceCallbacks![0]!.health(true); tick?.(); await flushPromises(); });
   assert.equal(delay, 30000);
   const before = reads; revision += 1;
-  await act(async () => { globalThis.__agentConsoleLayoutResourceCallbacks!.change(); await flushPromises(); });
+  await act(async () => { globalThis.__agentConsoleLayoutResourceCallbacks![0]!.change(); await flushPromises(); });
   assert.equal(reads, before + 1);
-  await act(async () => { globalThis.__agentConsoleLayoutResourceCallbacks!.health(false); await flushPromises(); });
+  await act(async () => { globalThis.__agentConsoleLayoutResourceCallbacks![0]!.health(false); await flushPromises(); });
   assert.equal(delay, 5000);
 });
 

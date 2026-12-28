@@ -400,18 +400,27 @@ test("unguarded delete keeps an uncertain attempt after failed or ambiguous obse
   finally { db.close(); }
 });
 
-test("compaction reply delivers when the daemon answers after 30 seconds", { timeout: 40_000 }, async t => {
+test("compaction reply delivers when the daemon answers after 30 seconds", async t => {
   const f = await fixture(t);
   f.state.provider = "claude";
   f.state.mode = "submitted";
-  let release!: () => void;
-  f.state.postWait = new Promise<void>(resolve => { release = resolve; });
-  try {
-    await f.admit();
-    await f.until(() => f.state.posts.length === 1);
-    await new Promise(resolve => setTimeout(resolve, 30_000));
-  } finally { release(); }
-  await f.until(async () => (await f.list()).items[0]?.state !== "sending");
+  const release = f.holdPosts();
+  const realSetTimeout = setTimeout;
+  const until = async (check: () => Promise<boolean> | boolean) => {
+    for (let n = 0; n < 150; n++) { if (await check()) return; await new Promise(resolve => realSetTimeout(resolve, 20)); }
+    assert.fail("expected outbox transition did not occur");
+  };
+  // Mock the edge's request deadline too, so the 30 seconds count against it.
+  const now = Date.now();
+  t.mock.timers.reset();
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now });
+  await f.admit();
+  await until(() => f.state.posts.length === 1);
+  f.advance(30_000);
+  // Let the edge run some delivery rounds (20 ms apart) while the answer is still outstanding.
+  await new Promise(resolve => realSetTimeout(resolve, 100));
+  release();
+  await until(async () => (await f.list()).items[0]?.state !== "sending");
   assert.equal((await f.list()).items[0]?.state, "submitted");
   assert.equal(f.state.posts.length, 1);
   assert.equal(f.state.submitted, 1);
