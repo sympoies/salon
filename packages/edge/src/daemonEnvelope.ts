@@ -428,7 +428,7 @@ export function forwardHistoryResumeDaemon(res: ServerResponse, r: DaemonResult)
   const ok2xx = r.status >= 200 && r.status < 300;
   const body = r.body as {
     ok?: unknown;
-    data?: { session?: unknown };
+    data?: { session?: unknown; original_account_known?: unknown };
     error?: { code?: unknown; details?: { reason?: unknown; id?: unknown } };
   } | undefined;
   if (!ok2xx || body?.ok === false) {
@@ -451,7 +451,17 @@ export function forwardHistoryResumeDaemon(res: ServerResponse, r: DaemonResult)
     sendJson(res, 502, { ok: false, error: { message: "invalid history resume daemon response" } });
     return;
   }
-  sendJson(res, r.status, { ok: true, data: { session } });
+  sendJson(res, r.status, {
+    ok: true,
+    data: {
+      session,
+      // Only a boolean carries meaning: an older daemon omits the field and
+      // anything else cannot be trusted as "the original account is unknown".
+      ...(typeof body?.data?.original_account_known === "boolean"
+        ? { original_account_known: body.data.original_account_known }
+        : {}),
+    },
+  });
 }
 
 export function projectArchiveDaemonData(
@@ -1142,6 +1152,9 @@ const SAFE_DAEMON_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "history-resume-not-supported": "this history session cannot be resumed",
   "history-resume-identity-mismatch": "session history identity changed; refresh History and try again",
   "history-resume-profile-unavailable": "history resume profile is unavailable; refresh History and try again",
+  "history-resume-account-unavailable": "the account saved with this conversation is not available on this machine; no session was started",
+  "claude-account-binding-invalid": "the session's account record is invalid; the session was not archived",
+  "codex-account-binding-invalid": "the session's account record is invalid; the session was not archived",
   "provider-session-already-running": "this provider session is already running",
   "history-session-live": "this conversation is already open; switching to its live session",
   "history-read-failed": "session history could not be read; refresh History and try again",

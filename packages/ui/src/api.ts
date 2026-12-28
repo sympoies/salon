@@ -747,6 +747,7 @@ const DETERMINATE_HISTORY_RESUME_FAILURE_CODES = new Set([
   "history-resume-identity-mismatch",
   "agent-profile-unavailable",
   "history-resume-profile-unavailable",
+  "history-resume-account-unavailable",
   "provider-session-already-running",
   "history-read-failed",
 ]);
@@ -800,10 +801,8 @@ export async function resumeHistorySession(
         : {}),
     };
   }
-  const rawSession = (
-    response.body as { data?: { session?: Record<string, unknown> } } | undefined
-  )?.data?.session;
-  const session = normalizeCreatedSession(rawSession, machine);
+  const data = (response.body as { data?: { session?: Record<string, unknown>; original_account_known?: unknown } } | undefined)?.data;
+  const session = normalizeCreatedSession(data?.session, machine);
   if (!session) {
     return {
       ok: false,
@@ -815,6 +814,7 @@ export async function resumeHistorySession(
     ok: true,
     id: session.id,
     session,
+    ...(data?.original_account_known === false ? { originalAccountUnknown: true as const } : {}),
   };
 }
 
@@ -1049,6 +1049,8 @@ export interface CreateSessionResult extends IndeterminateApiResult {
   readonly id?: string;
   /** History resume found the conversation already live under `id`. */
   readonly alreadyLive?: true;
+  /** The resumed conversation's original account is unknown, so the host login was used. */
+  readonly originalAccountUnknown?: true;
   readonly session?: CreatedSessionSnapshot;
   readonly errorCode?: string;
   readonly sessionIncarnation?: string;

@@ -36,6 +36,7 @@ interface HistoryApiMock {
     readonly error?: string;
     readonly errorCode?: string;
     readonly outcomeUnknown?: boolean;
+    readonly originalAccountUnknown?: true;
   }>;
   lookupLiveHistorySession?(machine: string, provider: string, providerSessionId: string): Promise<string | undefined>;
 }
@@ -726,7 +727,63 @@ test("resuming from History hands the live session up and closes the panel", asy
   assert.equal(closeCalls, 1, "History closes so the resumed session is what the user lands on");
 });
 
-for (const errorCode of ["history-resume-profile-unavailable", undefined]) {
+test("a resume with an unknown original account still opens the session and reports the flag", async () => {
+  const mounted = installDom();
+  cleanups.push(mounted.cleanup);
+  const ssr = createUiSsrHarness([historyApiMockPlugin()]);
+  cleanups.push(ssr.close);
+  const resumed: unknown[] = [];
+  globalThis.__agentConsoleHistoryApiMock = {
+    listHistorySessions: async () => ({
+      ok: true,
+      sessions: [{
+        id: "history-1",
+        machine: "maple",
+        provider: "codex" as const,
+        provider_session_id: "provider-1",
+        title: "Resume me",
+        cwd: "/repo",
+        created_at: "2026-08-31T00:00:00Z",
+        updated_at: "2026-08-31T00:00:01Z",
+        resumable: true,
+      }],
+      truncated: false,
+      resumeAvailable: true,
+    }),
+    listHistoryMessages: async () => ({ ok: true, messages: [] }),
+    resumeHistorySession: async () => ({ ok: true, id: "live-9", originalAccountUnknown: true }),
+  };
+
+  const { HistoryPanel } = await ssr.loadModule<typeof import("../src/HistoryPanel.tsx")>("/src/HistoryPanel.tsx");
+  await act(async () => {
+    mounted.root.render(createElement(HistoryPanel, {
+      machines: ["maple"],
+      onClose: () => {},
+      onResumed: (session: unknown) => { resumed.push(session); },
+    }));
+    await flush();
+  });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 220));
+    await flush();
+  });
+  await act(async () => {
+    mounted.container.querySelector<HTMLButtonElement>(".history-row")?.click();
+    await flush();
+  });
+  await act(async () => {
+    findButton(mounted.container, "Resume").click();
+    await flush();
+  });
+
+  assert.deepEqual(resumed, [{ machine: "maple", id: "live-9", originalAccountUnknown: true }]);
+});
+
+for (const { errorCode, message } of [
+  { errorCode: "history-resume-profile-unavailable", message: "history resume profile is unavailable; refresh History and try again" },
+  { errorCode: "history-resume-account-unavailable", message: "the account saved with this conversation is not available on this machine; no session was started" },
+  { errorCode: undefined, message: "history resume profile is unavailable; refresh History and try again" },
+]) {
   test(`a failed resume keeps History open: ${errorCode ?? "legacy message only"}`, async () => {
     const mounted = installDom();
     cleanups.push(mounted.cleanup);
@@ -755,7 +812,7 @@ for (const errorCode of ["history-resume-profile-unavailable", undefined]) {
       resumeHistorySession: async () => ({
         ok: false,
         errorCode,
-        error: "history resume profile is unavailable; refresh History and try again",
+        error: message,
       }),
     };
 
@@ -785,9 +842,8 @@ for (const errorCode of ["history-resume-profile-unavailable", undefined]) {
     assert.equal(closeCalls, 0);
     const error = mounted.container.querySelector('[role="alert"]');
     assert.ok(error);
-    assert.equal(error.textContent, errorCode
-      ? "history-resume-profile-unavailable: history resume profile is unavailable; refresh History and try again"
-      : "history resume profile is unavailable; refresh History and try again");
+    assert.equal(error.textContent, errorCode ? `${errorCode}: ${message}` : message);
+    assert.equal(findButton(mounted.container, "Resume").disabled, false);
   });
 }
 

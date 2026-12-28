@@ -40,7 +40,7 @@ export interface HistoryPanelProps {
    * The live session the resume created. The Dashboard uses it to land the user
    * on that session; History closes itself once this returns.
    */
-  readonly onResumed: (resumed: { readonly machine: string; readonly id: string }) => void | Promise<void>;
+  readonly onResumed: (resumed: { readonly machine: string; readonly id: string; readonly originalAccountUnknown?: true }) => void | Promise<void>;
 }
 
 function sessionTitle(session: HistorySession): string {
@@ -355,7 +355,11 @@ export function HistoryPanel({ machines, liveSessions = [], onClose, onResumed }
     // have changed meanwhile — returning to the session list mid-await would
     // leave the panel waiting for an unwind that already happened.
     closeHistory();
-    await onResumed({ machine: selected.machine, id: result.id });
+    await onResumed({
+      machine: selected.machine,
+      id: result.id,
+      ...(result.originalAccountUnknown ? { originalAccountUnknown: true as const } : {}),
+    });
   }, [closeHistory, onResumed, resumeAvailable, resumeOutcomeUnknown, resuming, selected]);
 
   return (

@@ -3403,6 +3403,55 @@ test("resumeHistorySession preserves safe typed failures and determinate daemon 
   });
 });
 
+test("resumeHistorySession treats a stored account unavailable on this machine as a definite failure", async () => {
+  setFetchMock(async () => jsonResponse({
+    ok: false,
+    error: { code: "history-resume-account-unavailable", message: "the account saved with this conversation is not available on this machine; no session was started" },
+  }, { status: 503 }));
+  assert.deepEqual(await resumeHistorySession("summit", "h-123"), {
+    ok: false,
+    error: "the account saved with this conversation is not available on this machine; no session was started",
+    errorCode: "history-resume-account-unavailable",
+  });
+});
+
+test("resumeHistorySession flags an unknown original account only when original_account_known is false", async () => {
+  const session = { id: "live-9", agent: "claude" };
+  setFetchMock(async () => jsonResponse({ ok: true, data: { session, original_account_known: false } }));
+  assert.deepEqual(await resumeHistorySession("summit", "h-123"), {
+    ok: true,
+    id: "live-9",
+    session: { id: "live-9", agent: "claude", machine: "summit" },
+    originalAccountUnknown: true,
+  });
+  for (const data of [
+    { session, original_account_known: true },
+    { session },
+    { session, original_account_known: "false" },
+  ]) {
+    setFetchMock(async () => jsonResponse({ ok: true, data }));
+    assert.deepEqual(await resumeHistorySession("summit", "h-123"), {
+      ok: true,
+      id: "live-9",
+      session: { id: "live-9", agent: "claude", machine: "summit" },
+    });
+  }
+});
+
+test("archiveSession surfaces an invalid account binding refusal with its code", async () => {
+  for (const code of ["claude-account-binding-invalid", "codex-account-binding-invalid"]) {
+    setFetchMock(async () => jsonResponse({
+      ok: false,
+      error: { code, message: "the session's account record is invalid; the session was not archived" },
+    }, { status: 422 }));
+    assert.deepEqual(await archiveSession("summit", "live-1", "launch-1"), {
+      ok: false,
+      error: "the session's account record is invalid; the session was not archived",
+      errorCode: code,
+    });
+  }
+});
+
 test("archiveSession forwards a requested star and reports the star it landed with", async () => {
   let seenBody: unknown;
   setFetchMock(async (_input, init) => {
