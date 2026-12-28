@@ -34,6 +34,7 @@ function daemon(machine: string, operatorToken: string, sessions: Array<Record<s
     listDelayMs?: number;
     stallList?: boolean;
     agyAccount?: boolean;
+    snapshot?: unknown;
     createFailure?: { status: number; code: string } | "drop" | "drop-then-appear";
     createNothing?: { status: number; code: string; details?: unknown };
     createHold?: Promise<void>;
@@ -60,7 +61,7 @@ function daemon(machine: string, operatorToken: string, sessions: Array<Record<s
         sessions.push(pendingSession);
         pendingSession = undefined;
       }
-      res.end(JSON.stringify({ ok: true, data: { capabilities: { agy_create_account: state.agyAccount }, coordination: { remote_messaging_supported: true }, sessions } }));
+      res.end(JSON.stringify(state.snapshot ?? { ok: true, data: { capabilities: { agy_create_account: state.agyAccount }, coordination: { remote_messaging_supported: true }, sessions } }));
       return;
     }
     if (req.method === "GET" && req.url?.startsWith("/history/sessions")) {
@@ -1548,6 +1549,35 @@ test("attested create capability requires the authenticated origin and operator 
     assert.deepEqual(await response.json(), { schema_version: "agent-session.console-attested-create-capability.v1", ok: true, data: { machine: "summit", capability: "console-attested-create/v1" } });
   } finally { await f.cleanup(); }
 });
+
+for (const [reason, ok, sessions] of [
+  ["failed envelope", false, [{ id: "listed", agent: "agy", status: "running", session_incarnation: "listed-inc" }]],
+  ["missing sessions", true, undefined],
+  ["non-array sessions", true, {}],
+] as const) {
+  test(`agy account selection rejects a snapshot with ${reason}`, async () => {
+    const f = await fixture();
+    try {
+      const capabilities = { agy_create_account: true, session_account_field: true };
+      const access = new AccessStore(f.db);
+      access.claimSession({ principalId: "tess", machine: f.otherMachine, sessionId: "listed", incarnation: "listed-inc" });
+      access.close();
+      f.other.state.snapshot = { ok, data: { capabilities, sessions } };
+      const listing = await fetch(`${f.base}/api/sessions`, { headers: { authorization: `Bearer ${f.ownerToken}` } });
+      const data = (await listing.json() as any).data;
+      const target = data.machines.find((m: any) => m.name === f.otherMachine);
+      const result = await create(f.base, { ...caller, machine: f.otherMachine, session: { agent: "agy", account: "example" } });
+      assert.deepEqual({
+        status: result.status, code: result.body.error?.code, posts: f.other.creates.length,
+        advertised: target.capabilities?.agy_create_account,
+      }, { status: 409, code: "agy-account-unsupported", posts: 0, advertised: undefined });
+      assert.equal(target.ok, true);
+      assert.equal(target.capabilities.session_account_field, true);
+      assert.deepEqual(data.sessions.filter((s: any) => s.machine === f.otherMachine).map((s: any) => s.id),
+        Array.isArray(sessions) ? ["listed"] : []);
+    } finally { await f.cleanup(); }
+  });
+}
 
 test("relay checks the target agy capability again after discovery", async () => {
   const f = await fixture();

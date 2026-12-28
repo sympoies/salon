@@ -421,7 +421,11 @@ export async function aggregateSessions(
         const list = Array.isArray(data?.sessions) ? (data.sessions as Array<Record<string, unknown>>) : [];
         const observation = observedAt(data?.observed_at);
         const agentProfiles = normalizeAgentLaunchProfiles(data?.agent_profiles);
-        const capabilities = normalizeAgentSessionCapabilities(data?.capabilities);
+        const capabilities = { ...normalizeAgentSessionCapabilities(data?.capabilities) };
+        // Reachability alone cannot authorize an explicit agy account.
+        if ((res.body as { ok?: unknown } | null)?.ok !== true || !Array.isArray(data?.sessions)) {
+          delete capabilities.agy_create_account;
+        }
         // Reachable (the daemon answered), so the breaker resets even on a
         // non-200 — that error is fast and informative, not a stall.
         health?.recordSuccess(m.name);
