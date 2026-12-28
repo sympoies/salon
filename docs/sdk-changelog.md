@@ -8,6 +8,8 @@ Changes in each Salon core SDK release, newest first.
 
 ## Unreleased
 
+- Tooltips in the image viewer now appear above its backdrop (issue #1535). The macOS image menu closes
+  when keyboard focus leaves it, so it no longer stays open behind the viewer.
 - **Reconnect** on the Shell page now says "Shell is unreachable. Check the network connection." after
   3 seconds without a result (issue #1523). It no longer needs the browser to report that it is offline.
   The message goes away when the terminal opens again. Any Shell request without a response shows the same text.

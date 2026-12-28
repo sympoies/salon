@@ -72,9 +72,11 @@ function ImageMenu({menu,paths,uploadPath,onOpen,onClose,onError}: {
     const away = (event: Event) => { if (!ref.current?.contains(event.target as Node)) onClose(); };
     const key = (event: KeyboardEvent) => { if (event.key === "Escape") { event.stopPropagation(); onClose(); } };
     document.addEventListener("pointerdown",away,true);
+    // Keyboard focus can leave without a press and open the viewer over this menu.
+    document.addEventListener("focusin",away,true);
     document.addEventListener("keydown",key,true);
     window.addEventListener("blur",onClose);
-    return () => { document.removeEventListener("pointerdown",away,true); document.removeEventListener("keydown",key,true); window.removeEventListener("blur",onClose); };
+    return () => { document.removeEventListener("pointerdown",away,true); document.removeEventListener("focusin",away,true); document.removeEventListener("keydown",key,true); window.removeEventListener("blur",onClose); };
   },[onClose]);
   // Run the action inside the click itself: the clipboard needs the user gesture.
   const run = (action: () => Promise<void> | void, failure: string) => () => {
