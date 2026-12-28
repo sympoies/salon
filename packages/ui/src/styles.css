@@ -8638,10 +8638,11 @@ button.session-activity-trigger:hover,
   overflow-wrap: anywhere;
 }
 
-/* Shared themed tooltip (useTooltip). Portalled to body and never takes pointer input. */
+/* Shared themed tooltip (useTooltip). Portalled to body and never takes pointer input.
+   Above every other layer, including the image viewer's backdrop (10000). */
 .ui-tooltip {
   position: fixed;
-  z-index: 1100;
+  z-index: 10001;
   box-sizing: border-box;
   max-width: min(28rem, calc(100vw - 16px));
   padding: var(--space-2xs) var(--space-sm);
