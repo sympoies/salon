@@ -877,7 +877,7 @@ function confirmedAttested(value: unknown, id: string): Record<string, unknown> 
 }
 async function attestedCreate(config: EdgeConfig, store: AccessStore, source: MachineConfig, relay: CoordinationRelayConfig,
   request: Record<string, unknown>, req: IncomingMessage, res: ServerResponse, disabledMachines: (principal: PrincipalConfig) => ReadonlySet<string>,
-  project: ((body: unknown) => Record<string, unknown> | null) | undefined, checkSessionAccount?: SessionAccountCheck): Promise<void> {
+  project: ((body: unknown) => Record<string, unknown> | string) | undefined, checkSessionAccount?: SessionAccountCheck): Promise<void> {
   if (!config.attestedCreateEnabled) return attestedUnavailable();
   if (ATTESTED_HEADERS.some(name => req.headers[name] !== undefined)) return fail(400, "identity_session_binding_untrusted", "caller attestation is untrusted");
   const session = object(request.session);
@@ -887,7 +887,8 @@ async function attestedCreate(config: EdgeConfig, store: AccessStore, source: Ma
   if (request.no_parent !== true || (session.lineage != null && (!object(session.lineage) || Object.keys(object(session.lineage)!).length > 0))) return fail(400, "role-requires-root", "attested create requires a root");
   if (["resume", "resume_id", "provider_resume_id", "resume_account_explicit"].some(key => Object.hasOwn(session, key))) return fail(400, "resume-unsupported", "attested create cannot resume");
   if (accountConflict(session)) return fail(400, "account-conflict", "conflicting account fields");
-  const body = project(session); if (!body) return attestedInvalid();
+  const body = project(session);
+  if (typeof body === "string") return fail(400, "console-create-invalid-body", `invalid create-session field: ${body}`);
   if (session.work !== undefined && session.work !== null) { if (!object(session.work)) return attestedInvalid(); body.work = session.work; }
   if (session.title_mode !== undefined) { if (session.title_mode !== "auto" && session.title_mode !== "pinned") return attestedInvalid(); body.title_mode = session.title_mode; }
   const caller = identity({ machine: relay.machine, session_id: request.source_session_id, session_incarnation: request.source_incarnation });
@@ -1083,7 +1084,7 @@ async function handleWakeStatus(config: EdgeConfig, store: AccessStore, source: 
 }
 
 export function isCoordinationRoute(path: string): boolean { return path.startsWith("/api/coordination/"); }
-export async function handleCoordinationRelay(config: EdgeConfig, store: AccessStore | null, req: IncomingMessage, res: ServerResponse, url: URL, board: BoardService | null = null, createSession: OwnedSessionCreator | null = null, disabledMachines: (principal: PrincipalConfig) => ReadonlySet<string> = () => new Set(), decorateBoard: (principal: PrincipalConfig, view: import("./board/query.ts").BoardView) => import("./board/query.ts").BoardView = (_principal, view) => view, projectCreate?: (body: unknown) => Record<string, unknown> | null, outbox: OutboxStore | null = null, sweepHolds?: (machine: string, sessionId: string) => void, checkSessionAccount?: SessionAccountCheck, callerListTimeoutMs = 1_000): Promise<void> {
+export async function handleCoordinationRelay(config: EdgeConfig, store: AccessStore | null, req: IncomingMessage, res: ServerResponse, url: URL, board: BoardService | null = null, createSession: OwnedSessionCreator | null = null, disabledMachines: (principal: PrincipalConfig) => ReadonlySet<string> = () => new Set(), decorateBoard: (principal: PrincipalConfig, view: import("./board/query.ts").BoardView) => import("./board/query.ts").BoardView = (_principal, view) => view, projectCreate?: (body: unknown) => Record<string, unknown> | string, outbox: OutboxStore | null = null, sweepHolds?: (machine: string, sessionId: string) => void, checkSessionAccount?: SessionAccountCheck, callerListTimeoutMs = 1_000): Promise<void> {
   try {
     const successionStop = { config, store, outbox, disabledMachines, sweepHolds };
     // The grant routes authenticate their own service credential, never a relay or machine one.
@@ -1329,7 +1330,9 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
       const caller = identity({ machine: relay.machine, session_id: request.source_session_id, session_incarnation: request.source_incarnation });
       if (!caller) return fail(400, "invalid-request", "source identity required");
       const session = object(request.session);
-      if (!session || RESUME_OR_IDENTITY_KEYS.some(key => Object.hasOwn(session, key))
+      const forbidden = session && RESUME_OR_IDENTITY_KEYS.find(key => Object.hasOwn(session, key));
+      if (forbidden) return fail(400, "invalid-request", `invalid create-session field: ${forbidden}`);
+      if (!session
         || (request.machine !== undefined && (typeof request.machine !== "string" || request.machine.length === 0))) return fail(400, "invalid-request", "invalid session create request");
       const lineage = relayedLineage(session, caller);
       const principal = principalFor(config, store, caller);

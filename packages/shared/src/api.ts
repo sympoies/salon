@@ -1264,6 +1264,8 @@ export function createSessionTimeoutMs(body: {
   const account = ACCOUNT_PROVIDERS.find((provider) => body[`${provider}_account`] !== undefined || (body.account !== undefined && body.agent === provider))
     ?? (body.agent === "codex" ? "codex" : undefined);
   const prompt = typeof body.prompt === "string" && body.prompt.trim() ? PROMPT_CREATE_TIMEOUT_MS : 0;
+  // Allow for the daemon's 20-second usage probe before starting Antigravity.
+  if (body.agent === "agy" && body.account !== undefined) return 30_000 + prompt;
   // The daemon binds the account before it starts the pane and pastes the prompt.
   const total = (account ? ACCOUNT_CREATE_TIMEOUT_MS[account] : 0) + prompt;
   return total > 0 ? total : undefined;

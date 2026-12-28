@@ -1166,6 +1166,12 @@ const SAFE_DAEMON_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   "agent-profile-metadata-unavailable": "agent launch profile resume metadata is unavailable",
   "agent-profile-context-mismatch": "agent launch profile resume context changed",
   // One code covers every refused setting, so the text names no single cause.
+  "agy-account-invalid": "Antigravity account nickname is invalid",
+  "agy-account-unavailable": "Antigravity account is unavailable",
+  "agy-account-exhausted": "Antigravity account has no remaining quota",
+  "agy-account-usage-unverified": "Antigravity account usage could not be verified",
+  "agy-account-root-unset": "Antigravity account directory is not configured",
+  "agy-account-root-invalid": "Antigravity account directory is invalid",
   "agy-autonomous-config-unverified": "Antigravity can't start here. Use a folder inside a Git checkout, and check that no hooks, plugins or MCP servers are configured for it.",
   // A Codex switch applies live, between turns, to the running app-server.
   "codex-account-session-busy": "wait for the current Codex turn to finish before switching accounts",

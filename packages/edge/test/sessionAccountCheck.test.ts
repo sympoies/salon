@@ -281,3 +281,16 @@ test("a switch of a session whose provider cannot be read is refused when a chec
     assert.equal(plain.switches.length, 1);
   } finally { plain.close(); }
 });
+
+test("browser create diagnostics name only the rejected field", async () => {
+  const f = await fixture([]);
+  try {
+    for (const field of ["account", "cwd", "agent_profile", "session_mode", "agent_args", "provider_resume_id", "resume_id"]) {
+      const response = await f.create({ agent: "agy", [field]: { private: true } });
+      assert.equal(response.status, 422);
+      const body = await response.json() as { error: { message: string } };
+      assert.equal(body.error.message, "invalid create-session field: " + field);
+    }
+    assert.equal(f.creates.length, 0);
+  } finally { f.close(); }
+});
