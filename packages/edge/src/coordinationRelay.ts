@@ -1061,6 +1061,7 @@ async function admitDelivery(config: EdgeConfig, store: AccessStore, source: Mac
   } catch (error) {
     // A grant conflict can precede the cross-owner selector check.
     if (operation !== "wake" && "principal" in sender && error instanceof RelayError
+      && store.ownsSession(sender.principal.id, sender.from.machine, sender.from.session_id, sender.from.session_incarnation)
       && store.sessionGrant(to.machine, to.session_id)?.principalId === sender.principal.id) {
       const reason = error.code === "message-not-found" ? RECIPIENT_UNKNOWN
         : error.code === "session-incarnation-conflict" ? RECIPIENT_RESTARTED

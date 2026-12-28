@@ -1720,6 +1720,36 @@ test("exclusion distinguishes an older destination from a lost response or timeo
   } finally { await f.cleanup(); }
 });
 
+for (const change of ["principal_id = 'dana'", "incarnation = 'replacement'"]) {
+  for (const recipient of ["retired", "unknown", "restarted"]) {
+    test(`send omits recipient-${recipient} details when the source changes to ${change} during lookup`, async () => {
+      const f = await fixture();
+      try {
+        const { from, to, message_id } = f.envelope;
+        if (recipient === "retired") {
+          f.state.destinationStatus = "stopped";
+          f.state.destinationAvailable = false;
+        } else if (recipient === "unknown") {
+          to.session_id = "absent";
+          const access = new AccessStore(f.db);
+          try { access.claimSession({ principalId: "tess", machine: to.machine, sessionId: to.session_id, incarnation: to.session_incarnation }); }
+          finally { access.close(); }
+        } else f.state.destinationIncarnation = "replacement";
+
+        const refusal = await wakeStatus(f.base, { message_id, from, to });
+        assert.equal(refusal.status, recipient === "retired" ? 422 : recipient === "unknown" ? 404 : 409);
+        f.state.beforeDestinationSnapshot = () => {
+          const db = new DatabaseSync(f.db);
+          try { assert.equal(db.prepare(`UPDATE session_ownership SET ${change} WHERE session_id = 'source'`).run().changes, 1); }
+          finally { db.close(); }
+        };
+        assert.deepEqual(await send(f.base, f.envelope), refusal);
+        assert.equal(f.state.writes, 0);
+      } finally { await f.cleanup(); }
+    });
+  }
+}
+
 test("send distinguishes a stopped recipient from other unsupported and cross-owner recipients", async () => {
   const f = await fixture();
   try {
