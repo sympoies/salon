@@ -284,7 +284,7 @@ test("in a row only slightly wider than the preview, the hover follows the point
   } finally { await page?.close(); rmSync(temp, { recursive: true, force: true }); }
 });
 
-test("in a scrolling pane, a row near the bottom opens the preview above itself and a row with room below opens it below", { skip: !hasHeadlessChrome(), timeout: 60000 }, async () => {
+test("in a scrolling pane, a row near the bottom opens the preview above itself and a row with room below opens it below", { skip: !hasHeadlessChrome(), timeout: 60000 }, async t => {
   const temp = mkdtempSync(join(tmpdir(), "mailbox-hover-bottom-"));
   let page: Awaited<ReturnType<typeof launch>> | undefined;
   try {
@@ -378,5 +378,30 @@ test("in a scrolling pane, a row near the bottom opens the preview above itself 
     const focused = await measure("middle");
     assertAbove(focused, "keyboard focus near the bottom");
     assert.ok(Math.abs(focused.left - focused.summaryLeft) <= 1, `keyboard focus keeps the left placement: ${JSON.stringify(focused)}`);
+
+    await t.test("in a short pane where the preview fits on neither side, it stays inside the pane with its header visible", async () => {
+      const full = await hoverAt("middle", 60);
+      const setPaneHeight = (height: number) => page!.evaluate<void>(`document.querySelector('#pane').style.height = '${height}px'`);
+      const head = () => page!.evaluate<{ top: number; bottom: number }>(`(() => { const h = document.querySelector('#middle .mailbox-event-hover-head').getBoundingClientRect(); return { top: h.top, bottom: h.bottom }; })()`);
+      const assertHeader = async (box: Awaited<ReturnType<typeof measure>>, label: string) => {
+        const line = await head();
+        assert.ok(line.bottom - line.top > 10 && line.top >= box.top && line.bottom <= box.bottom, `${label}: header line is visible: ${JSON.stringify({ line, box })}`);
+      };
+      const height = 200, rowHeight = full.summaryBottom - full.summaryTop, centered = (height - rowHeight) / 2;
+      assert.ok(full.bottom - full.top > centered + 10, `the full preview fits on neither side: ${JSON.stringify(full)}`);
+      await setPaneHeight(height);
+      const above = await hoverAt("middle", Math.round(centered) + 5);
+      assertAbove(above, "more room above");
+      await assertHeader(above, "more room above");
+      const below = await hoverAt("middle", Math.round(centered) - 5);
+      assertBelow(below, "more room below");
+      await assertHeader(below, "more room below");
+
+      // The limit ends when the pane has room again.
+      await setPaneHeight(420);
+      const again = await hoverAt("middle", 60);
+      assertBelow(again, "room below again");
+      assert.equal(again.bottom - again.top, full.bottom - full.top, "keeps its full size when one side has room");
+    });
   } finally { await page?.close(); rmSync(temp, { recursive: true, force: true }); }
 });

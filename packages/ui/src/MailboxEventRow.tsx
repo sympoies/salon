@@ -34,12 +34,17 @@ export function MailboxEventRow({ event, body, time, resolveSenderTitle }: { rea
   const hoverRef = useRef<HTMLSpanElement>(null);
   const pointerX = useRef<number | null>(null);
   // Open the preview above the row when it would cross the conversation pane's bottom edge and there is more room above.
+  // A preview that does not fit below is limited to the room on its side, so it stays inside a short pane.
   const placeVertically = () => {
     const hover = hoverRef.current, pane = hover?.closest(".history-messages")?.getBoundingClientRect();
     if (!hover?.parentElement || !pane) return;
     hover.classList.remove("is-above");
-    const row = hover.parentElement.getBoundingClientRect();
-    hover.classList.toggle("is-above", hover.getBoundingClientRect().bottom > pane.bottom && row.top - pane.top > pane.bottom - row.bottom);
+    hover.style.maxHeight = "";
+    const row = hover.parentElement.getBoundingClientRect(), box = hover.getBoundingClientRect();
+    if (box.bottom <= pane.bottom) return;
+    const above = row.top - pane.top, below = pane.bottom - row.bottom, gap = box.top - row.bottom;
+    hover.classList.toggle("is-above", above > below);
+    hover.style.maxHeight = `${Math.max(above, below) - gap}px`;
   };
   // Open the hover preview under the pointer: its left edge at the pointer, or its right edge when the row has no room
   // on the right; when the preview is wide enough that neither side fits, centered on the pointer and clamped inside the row.
