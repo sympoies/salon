@@ -43,9 +43,17 @@ function assertSupportedSchema(db: DatabaseSync): void {
 }
 
 /** Read-only per-incarnation reply counts across all principals; runs no migration and emits no text or identities. */
-export function readOutboxSessionCounts(dbPath: string, machine: string, sessionId: string): OutboxSessionCounts {
+export function readOutboxSessionCounts(
+  dbPath: string,
+  machine: string,
+  sessionId: string,
+  afterItemsRead?: () => void,
+): OutboxSessionCounts {
   const db = new DatabaseSync(dbPath, { readOnly: true, timeout: 5000 });
+  let inTransaction = false;
   try {
+    db.exec("BEGIN");
+    inTransaction = true;
     assertSupportedSchema(db);
     const wantedMachine = sqliteText(machine);
     const wantedSession = sqliteText(sessionId);
@@ -72,6 +80,7 @@ export function readOutboxSessionCounts(dbPath: string, machine: string, session
       let blocksRemoval = 0;
       for (const scope of scopesByIncarnation.get(incarnation)!) {
         const rows = itemsByScope.all(scope) as { queue_eligible: number; intent_json: string }[];
+        afterItemsRead?.();
         for (const row of rows) {
           const current = JSON.parse(row.intent_json) as Partial<SharedOutboxItem>;
           if (typeof current.state !== "string" || !VALID_STATES.has(current.state)
@@ -104,8 +113,13 @@ export function readOutboxSessionCounts(dbPath: string, machine: string, session
       incarnations.push({ incarnation, blocks_removal: blocksRemoval, states });
     }
 
+    db.exec("COMMIT");
+    inTransaction = false;
     return { blocks_removal: totalBlocksRemoval, incarnations };
   } finally {
+    if (inTransaction) {
+      try { db.exec("ROLLBACK"); } catch { /* ignore */ }
+    }
     db.close();
   }
 }

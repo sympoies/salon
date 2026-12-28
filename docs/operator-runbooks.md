@@ -541,7 +541,8 @@ Before you start:
 
 2. Read `blocks_removal`:
    - `blocks_removal` uses the same rule as the edge lifecycle fence.
-   - If `blocks_removal` is `0`, no edge-admitted reply can still reach the session.
+   - If `blocks_removal` is `0`, no edge-admitted reply can still reach the session at the time
+     of the check. A new reply can still arrive afterwards.
    - If `blocks_removal` is greater than `0`, removing the session directly on its host can
      cancel waiting replies. Wait for them to settle or remove the session through the edge.
    - If the command exits non-zero, the database could not be read or its schema is unsupported.

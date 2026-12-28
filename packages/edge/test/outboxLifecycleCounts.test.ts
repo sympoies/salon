@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { OutboxStore, type OutboxTarget } from "../src/outboxStore.ts";
+import { readOutboxSessionCounts } from "../src/outboxLifecycleCounts.ts";
 
 const cli = fileURLToPath(new URL("../scripts/outbox-lifecycle.ts", import.meta.url));
 
@@ -345,4 +346,60 @@ test("--counts prints zero counts for a session without replies and exits non-ze
   assert.equal(legacyErr.status, 1);
   assert.equal(legacyErr.stdout, "");
   assert.equal(statSync(legacyDbPath).mtimeMs, legacyBefore.mtimeMs, "unsupported schema must not be migrated");
+});
+
+test("readOutboxSessionCounts reads one consistent snapshot across items and attempt lookups", t => {
+  const runInterleaved = (wal: boolean) => {
+    const { path, store } = makeDb(t);
+    const target: OutboxTarget = { principalId: "owner", machine: "host-a", sessionId: "sess-tx", incarnation: "inc-1" };
+    store.admit(target, "r1", "first reply", "gen");
+    const claimed = store.claim(store.candidate(target)!, "b1")!;
+    store.settle(claimed, null);
+    store.close();
+
+    if (wal) {
+      const setup = new DatabaseSync(path);
+      try { setup.exec("PRAGMA journal_mode=WAL"); } finally { setup.close(); }
+    }
+
+    let writerBusy = false;
+    let writerCommitted = false;
+    const counts = readOutboxSessionCounts(path, "host-a", "sess-tx", () => {
+      const writer = new DatabaseSync(path, { timeout: 0 });
+      try {
+        writer.exec("BEGIN IMMEDIATE");
+        writer.prepare("INSERT INTO outbox_queue_acknowledgements(request_id,intent_id,principal_id,reason,acknowledged_at) VALUES(?,?,?,'ack',1)")
+          .run(claimed.item.request_id!, "r1", target.principalId);
+        const scope = JSON.stringify([target.principalId, target.machine, target.sessionId, target.incarnation]);
+        const successor = JSON.stringify({
+          id: "r2", text: "second reply", session_incarnation: target.incarnation, state: "queued", revision: 1,
+          created_at: 2000, updated_at: 2000, request_id: null, receipt: null, edit_hold: null, error_code: null,
+        });
+        writer.prepare(`INSERT INTO outbox_items(scope,id,admission_hash,credential_generation,next_attempt_at,intent_json,queue_eligible,device_id,queue_position)
+          VALUES(?,?,'h2','gen',0,?,1,NULL,2)`).run(scope, "r2", successor);
+        writer.exec("COMMIT");
+        writerCommitted = true;
+      } catch (error) {
+        try { writer.exec("ROLLBACK"); } catch { /* not in tx */ }
+        assert.match(String(error), /database is locked/);
+        writerBusy = true;
+      } finally {
+        writer.close();
+      }
+    });
+
+    assert.equal(counts.blocks_removal, 1, `${wal ? "WAL" : "rollback"}: counts must never observe torn zero`);
+    if (wal) {
+      assert.equal(writerCommitted, true, "WAL writer commits concurrently while reader keeps its snapshot");
+      const after = readOutboxSessionCounts(path, "host-a", "sess-tx");
+      assert.equal(after.blocks_removal, 1, "subsequent read sees the committed successor");
+      assert.equal(after.incarnations[0]?.states.queued?.count, 1);
+      assert.equal(after.incarnations[0]?.states.unknown?.count, 1);
+    } else {
+      assert.equal(writerBusy, true, "rollback-journal writer fails with database is locked during read transaction");
+    }
+  };
+
+  runInterleaved(false);
+  runInterleaved(true);
 });
