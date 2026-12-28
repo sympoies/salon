@@ -235,6 +235,58 @@ A maintainer can repair the binding with the `import-owner` command:
 [move-start]: https://github.com/sympoies/nils-cli/blob/77a6e22bd3a524716f24d81b243f95b0f8bf11f0/crates/agent-session/docs/specs/console-resume-move-v1.md
 [move-transport]: https://github.com/sympoies/nils-cli/blob/77a6e22bd3a524716f24d81b243f95b0f8bf11f0/crates/agent-session/docs/specs/console-resume-move-transport-v1.md
 
+## Exclude a rejected message
+
+A rejection alone cannot prove that a delayed copy will never arrive.
+For same-owner sends to `POST /api/coordination/relay/v1`, the relay keeps the send error code.
+When the recipient check fails before ingress, it adds
+`error.details.stage` set to `pre-ingress` and a reason.
+
+| Send error | `error.details.reason` |
+| --- | --- |
+| `message-not-found` | `recipient-unknown` |
+| `session-incarnation-conflict` | `recipient-restarted` |
+| `remote-messaging-unsupported` for the exact stopped incarnation | `recipient-retired` |
+
+Source failures, cross-owner sends and wake-status checks carry no recipient details.
+The original sender's daemon can request proof with `POST /api/coordination/exclude/v1`
+using its relay bearer. It sends only the following fields.
+
+- `schema_version` is `agent-session.remote-exclusion.v1`.
+- `message_id`, `created_at_epoch` and `expires_at_epoch` come from the original envelope.
+- `from` and `to` each contain the original `machine`, `session_id` and `session_incarnation`.
+- `envelope_sha256` is the original envelope digest in 64 lowercase hexadecimal characters.
+
+The relay requires a live sender on the authenticated machine.
+Both stored grants must match the original incarnations and name the same owner with access to both machines.
+The relay rechecks both grants after looking up the sender and never advances either grant.
+A missing row, a different owner, a changed incarnation or lost access stops the request before forwarding.
+
+The original recipient can be absent from the session list.
+The relay forwards the unchanged request to `POST /coordination/messages/exclude/v1` on the original machine
+with the machine bearer and ingress token.
+The receiver decides expiry so it can replay a saved result even after expiry.
+
+A 200 response can mean either exclusion or prior delivery.
+The relay checks the `agent-session.remote-exclusion-receipt.v1` schema, all six original binding fields
+and the persistence time (`persisted_at_epoch`).
+
+| State | Reason | `retain_until_epoch` |
+| --- | --- | --- |
+| `excluded` | `recipient-retired` or `recipient-unknown` | 24 hours after expiry |
+| `delivered` | `already-delivered` | `null` |
+
+Only `excluded` proves the original can no longer arrive.
+The relay never selects or sends to a successor.
+
+- For [known refusals][exclusion-contract], the relay preserves the status and code and supplies its own message.
+  For `remote-exclusion-ineligible` it also returns the reason, such as `coverage-gap` or `recipient-active`.
+- An older destination that answers 404 or 405 yields 422 `retarget-unsupported`.
+- A timeout, lost response, invalid receipt or unknown refusal yields 502 `exclusion-unknown`.
+  Repeat the identical request to recover a saved result.
+
+[exclusion-contract]: https://github.com/sympoies/nils-cli/issues/4355#issuecomment-8156562248
+
 ## Wake status
 
 After a message is delivered, its sender can ask whether the recipient was woken.

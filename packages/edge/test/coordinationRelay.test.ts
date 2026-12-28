@@ -21,9 +21,12 @@ async function fixture(allowedMachines?: string[], machineNames = { source: "sum
   const dir = mkdtempSync(join(tmpdir(), "relay-test-"));
   const db = join(dir, "access.sqlite");
   const state = { writes: 0, loseResponse: false, badReceipt: false, destinationMode: "advisory", destinationAvailable: true as boolean | undefined, destinationSupported: true, destinationStatus: "running" as unknown, destinationStartup: undefined as unknown, destinationContinuity: undefined as unknown, sourceExtra: [] as unknown[], sourceFields: {} as Record<string, unknown>, sourceSupported: true, sourceDown: false, beforeDestinationSnapshot: () => {}, destinationError: "", destinationErrorStatus: 409, destinationErrorDetails: undefined as unknown, destinationIncarnation: "dest-inc", sourceIncarnation: "src-inc", sourceResume: { provider: "codex", session_id: "source-provider" }, destinationResume: { provider: "codex", session_id: "destination-provider" }, seen: {} as Record<string, unknown>,
+    beforeSourceSnapshot: () => {}, destinationRequests: 0,
+    exclusionReply: null as null | { status: number; body: unknown } | "drop" | "timeout",
     destinationDown: false, wakeQueries: [] as Record<string, unknown>[], wakeReply: null as ((query: Record<string, unknown>) => { status: number; body: unknown } | "drop") | null };
   const source = createServer((req, res) => {
     assert.equal(req.headers.authorization, "Bearer source-operator");
+    state.beforeSourceSnapshot();
     if (state.sourceDown) { req.socket.destroy(); return; }
     res.setHeader("content-type", "application/json");
     res.end(JSON.stringify({ ok: true, data: { coordination: { remote_messaging_supported: state.sourceSupported }, sessions: [
@@ -35,6 +38,7 @@ async function fixture(allowedMachines?: string[], machineNames = { source: "sum
   const dest = createServer(async (req, res) => {
     assert.equal(req.headers.authorization, "Bearer dest-operator");
     res.setHeader("content-type", "application/json");
+    state.destinationRequests++;
     if (state.destinationDown) { req.socket.destroy(); return; }
     if (req.url === "/sessions") {
       state.beforeDestinationSnapshot();
@@ -47,6 +51,15 @@ async function fixture(allowedMachines?: string[], machineNames = { source: "sum
     assert.equal(req.headers["x-agent-session-relay-token"], "dest-ingress");
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    if (req.url === "/coordination/messages/exclude/v1") {
+      state.seen = JSON.parse(Buffer.concat(chunks).toString());
+      const reply = state.exclusionReply;
+      if (reply === "timeout") return;
+      if (reply === "drop") { req.socket.destroy(); return; }
+      res.writeHead(reply?.status ?? 404);
+      res.end(JSON.stringify(reply?.body));
+      return;
+    }
     if (state.wakeReply) {
       assert.equal(req.url, "/coordination/messages/wake-status/v1");
       const query = JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>;
@@ -1335,11 +1348,14 @@ test("wake status forwards only the exact query and returns only allowlisted cod
   } finally { await f.cleanup(); }
 });
 
-test("wake status refuses a sender or recipient exactly as a send does and asks no daemon", async () => {
+test("wake status keeps its original refusals without send-only recipient details and asks no daemon", async () => {
   const f = await fixture();
   try {
     const { from, to } = f.envelope;
     const foreign = { machine: "cedar", session_id: "other-user", session_incarnation: "other-inc" };
+    const access = new AccessStore(f.db);
+    try { access.claimSession({ principalId: "tess", machine: "cedar", sessionId: "absent", incarnation: "missing" }); }
+    finally { access.close(); }
     const cases: [name: string, change: Partial<Pick<typeof f.envelope, "from" | "to">>, status: number, token?: string][] = [
       ["unknown relay", {}, 401, "browser-tess"],
       ["sender on another machine", { from: { ...from, machine: "cedar" } }, 403],
@@ -1347,12 +1363,30 @@ test("wake status refuses a sender or recipient exactly as a send does and asks 
       ["sender owned by another principal", { from: foreign, to: from }, 403, "dest-relay"],
       ["recipient owned by another principal", { to: foreign }, 403],
       ["recipient on an unknown machine", { to: { ...to, machine: "unknown" } }, 403],
+      ["missing recipient", { to: { ...to, session_id: "absent", session_incarnation: "missing" } }, 404],
+      ["stopped recipient", {}, 422],
       ["replaced recipient", { to: { ...to, session_incarnation: "old-inc" } }, 409],
     ];
     for (const [name, change, status, token] of cases) {
+      f.state.destinationStatus = name === "stopped recipient" ? "stopped" : "running";
+      f.state.destinationAvailable = name !== "stopped recipient";
       const sent = await send(f.base, { ...f.envelope, ...change }, token);
       f.state.wakeReply = seen => ({ status: 200, body: { ...seen, wake: { state: "prompt_submitted", reason: "prompt-accepted", detail: null } } });
-      assert.deepEqual(await wakeStatus(f.base, { message_id: f.envelope.message_id, from, to, ...change }, token), sent, name);
+      const wake = await wakeStatus(f.base, { message_id: f.envelope.message_id, from, to, ...change }, token);
+      const rejection = name === "replaced recipient" ? {
+        code: "session-incarnation-conflict", reason: "recipient-restarted",
+        message: "session continuity is unproven; a board read, mailbox send or session refresh advances it once the machine reports provider continuity; otherwise ask the maintainer to recover session ownership with scoped import-owner --repair-session",
+      } : name === "missing recipient" ? {
+        code: "message-not-found", reason: "recipient-unknown", message: "session is unavailable",
+      } : name === "stopped recipient" ? {
+        code: "remote-messaging-unsupported", reason: "recipient-retired", message: "remote messaging is unsupported",
+      } : null;
+      if (rejection) {
+        const { reason, ...error } = rejection;
+        assert.deepEqual(wake, { status, body: { ok: false, error } });
+        assert.deepEqual(sent, { status, body: { ok: false, error: { ...error,
+          details: { stage: "pre-ingress", reason } } } });
+      } else assert.deepEqual(wake, sent, name);
       f.state.wakeReply = null;
       assert.equal(sent.status, status, name);
     }
@@ -1550,4 +1584,203 @@ test("a transfer is refused when the source grant changes during the destination
       assert.equal(f.state.writes, 0);
     } finally { await f.cleanup(); }
   }
+});
+
+test("only recipient failures before ingress identify the rejection stage and reason", async () => {
+  const f = await fixture();
+  try {
+    for (const side of ["from", "to"] as const) {
+      const address = f.envelope[side];
+      const field = side === "from" ? "sourceIncarnation" : "destinationIncarnation";
+      f.state[field] = "replacement";
+      const conflict = await send(f.base, f.envelope);
+      assert.equal(errorCode(conflict), "session-incarnation-conflict");
+      assert.deepEqual((conflict.body.error as { details?: unknown }).details,
+        side === "to" ? { stage: "pre-ingress", reason: "recipient-restarted" } : undefined);
+      f.state[field] = address.session_incarnation;
+      const access = new AccessStore(f.db);
+      try { access.claimSession({ principalId: "tess", machine: address.machine, sessionId: "absent", incarnation: "missing" }); }
+      finally { access.close(); }
+      const missing = await send(f.base, { ...f.envelope, [side]: { ...address, session_id: "absent", session_incarnation: "missing" } });
+      assert.equal(errorCode(missing), "message-not-found");
+      assert.deepEqual((missing.body.error as { details?: unknown }).details,
+        side === "to" ? { stage: "pre-ingress", reason: "recipient-unknown" } : undefined);
+    }
+    assert.equal(f.state.writes, 0);
+  } finally { await f.cleanup(); }
+});
+
+function exclusion(f: RelayFixture) {
+  const { message_id, from, to, created_at_epoch, expires_at_epoch } = f.envelope;
+  return { schema_version: "agent-session.remote-exclusion.v1", message_id, from, to,
+    envelope_sha256: createHash("sha256").update(JSON.stringify(f.envelope)).digest("hex"), created_at_epoch, expires_at_epoch };
+}
+
+function exclusionReceipt(f: RelayFixture) {
+  const request = exclusion(f);
+  return { ...request, schema_version: "agent-session.remote-exclusion-receipt.v1", state: "excluded", reason: "recipient-retired",
+    persisted_at_epoch: request.created_at_epoch, retain_until_epoch: request.expires_at_epoch + 86400 };
+}
+
+async function exclude(f: RelayFixture, request: unknown = exclusion(f), token = "source-relay") {
+  const response = await fetch(f.base + "/api/coordination/exclude/v1", { method: "POST",
+    headers: { authorization: "Bearer " + token, "content-type": "application/json" }, body: JSON.stringify(request) });
+  return { status: response.status, body: await response.json() as Record<string, unknown> };
+}
+
+test("exclusion reaches a retired recipient without discovery and returns only the bound receipt", async () => {
+  const f = await fixture();
+  try {
+    f.envelope.to.session_id = "retired";
+    const request = exclusion(f);
+    const access = new AccessStore(f.db);
+    try { access.claimSession({ principalId: "tess", machine: "cedar", sessionId: "retired", incarnation: "dest-inc" }); }
+    finally { access.close(); }
+    const receipt = exclusionReceipt(f);
+    f.state.exclusionReply = { status: 200, body: { ...receipt, diagnostic: "private" } };
+    assert.deepEqual(await exclude(f), { status: 200, body: receipt });
+    assert.deepEqual(f.state.seen, request);
+    assert.equal(f.state.destinationRequests, 1);
+  } finally { await f.cleanup(); }
+});
+
+test("exclusion requires authenticated live source and exact same-owner grants without advancing either", async () => {
+  const f = await fixture();
+  try {
+    const request = exclusion(f);
+    assert.equal((await exclude(f, request, "browser-tess")).status, 401);
+    assert.equal((await exclude(f, request, "dest-relay")).status, 403);
+    assert.equal((await exclude(f, { ...request, body: "unexpected" })).status, 400);
+    assert.equal((await exclude(f, { ...request, envelope_sha256: "A".repeat(64) })).status, 400);
+    assert.equal((await exclude(f, { ...request, to: { ...request.to, session_id: "missing" } })).status, 403);
+    const foreign = { ...request.to, session_id: "other-user", session_incarnation: "other-inc" };
+    assert.equal((await exclude(f, { ...request, to: foreign })).status, 403);
+    f.state.destinationIncarnation = "new";
+    assert.equal((await exclude(f, { ...request, to: { ...request.to, session_incarnation: "new" } })).status, 409);
+    assert.equal(readGrant(f.db, "cedar", "destination")?.incarnation, "dest-inc");
+    f.state.sourceIncarnation = "new";
+    assert.equal((await exclude(f, { ...request, from: { ...request.from, session_incarnation: "new" } })).status, 409);
+    assert.equal(readGrant(f.db, "summit", "source")?.incarnation, "src-inc");
+    assert.equal((await exclude(f)).status, 409);
+    f.state.sourceIncarnation = "src-inc";
+    for (const machines of [["summit"], ["cedar"]]) {
+      Object.assign(f.config.principals[0]!, { machines });
+      assert.equal((await exclude(f)).status, 403);
+    }
+    assert.equal(f.state.destinationRequests, 0);
+  } finally { await f.cleanup(); }
+});
+
+test("exclusion rechecks both grants after the live sender lookup", async () => {
+  for (const target of ["source", "destination"]) {
+    const f = await fixture();
+    try {
+      Object.assign(f.config.principals[1]!, { machines: ["summit", "cedar"] });
+      f.state.beforeSourceSnapshot = () => {
+        const db = new DatabaseSync(f.db);
+        try { assert.equal(db.prepare("UPDATE session_ownership SET principal_id = 'dana' WHERE session_id = ?").run(target).changes, 1); }
+        finally { db.close(); }
+      };
+      assert.equal((await exclude(f)).status, 403);
+      assert.equal(f.state.destinationRequests, 0);
+    } finally { await f.cleanup(); }
+  }
+});
+
+test("exclusion rejects altered bindings and incomplete evidence", async () => {
+  const f = await fixture();
+  try {
+    const receipt = exclusionReceipt(f);
+    for (const change of [
+      { message_id: "7f502746-1a36-45b6-83aa-484f370e280b" }, { from: receipt.to },
+      { to: { ...receipt.to, session_incarnation: "replacement" } }, { envelope_sha256: "a".repeat(64) },
+      { expires_at_epoch: receipt.expires_at_epoch + 1 }, { created_at_epoch: receipt.created_at_epoch - 1 },
+      { retain_until_epoch: receipt.retain_until_epoch - 1 }, { reason: "unknown" }, { state: "pending" },
+      { persisted_at_epoch: null }, { schema_version: "unknown" },
+    ]) {
+      f.state.exclusionReply = { status: 200, body: { ...receipt, ...change } };
+      assert.equal(errorCode(await exclude(f)), "exclusion-unknown");
+    }
+  } finally { await f.cleanup(); }
+});
+
+test("exclusion distinguishes an older destination from a lost response or timeout", async () => {
+  const f = await fixture();
+  try {
+    for (const status of [404, 405]) {
+      f.state.exclusionReply = { status, body: null };
+      const result = await exclude(f);
+      assert.equal(result.status, 422);
+      assert.equal(errorCode(result), "retarget-unsupported");
+    }
+    for (const failure of ["drop", "timeout"] as const) {
+      f.state.exclusionReply = failure;
+      assert.equal(errorCode(await exclude(f)), "exclusion-unknown");
+    }
+  } finally { await f.cleanup(); }
+});
+
+test("send distinguishes a stopped recipient from other unsupported and cross-owner recipients", async () => {
+  const f = await fixture();
+  try {
+    f.state.destinationAvailable = false;
+    const unavailable = await send(f.base, f.envelope);
+    assert.equal(unavailable.status, 422);
+    assert.equal(errorCode(unavailable), "remote-messaging-unsupported");
+    assert.equal(Object.hasOwn(unavailable.body.error as object, "details"), false);
+    f.state.destinationStatus = "stopped";
+    const retired = await send(f.base, f.envelope);
+    assert.equal(retired.status, 422);
+    assert.equal(errorCode(retired), "remote-messaging-unsupported");
+    assert.deepEqual((retired.body.error as { details: unknown }).details, { stage: "pre-ingress", reason: "recipient-retired" });
+    Object.assign(f.config, { crossOwnerMessaging: [{ from: "tess", to: "dana", recipients: [{ repo_name: "steward" }] }] });
+    const to = { ...f.envelope.to, session_id: "other-user", session_incarnation: "old" };
+    const foreign = await send(f.base, { ...f.envelope, to });
+    assert.equal(foreign.status, 409);
+    assert.equal(errorCode(foreign), "session-incarnation-conflict");
+    assert.equal(Object.hasOwn(foreign.body.error as object, "details"), false);
+    assert.equal(f.state.writes, 0);
+  } finally { await f.cleanup(); }
+});
+
+test("exclusion replays saved results after expiry and keeps prior delivery distinct", async () => {
+  const f = await fixture();
+  try {
+    f.envelope.created_at_epoch -= 7200;
+    f.envelope.expires_at_epoch -= 7200;
+    const receipt = exclusionReceipt(f);
+    const delivered = { ...receipt, state: "delivered", reason: "already-delivered", retain_until_epoch: null };
+    for (const body of [delivered, { ...receipt, reason: "recipient-unknown" }]) {
+      f.state.exclusionReply = { status: 200, body: { ...body, diagnostic: "private" } };
+      assert.deepEqual(await exclude(f), { status: 200, body });
+    }
+    f.state.exclusionReply = { status: 200, body: { ...delivered, retain_until_epoch: receipt.retain_until_epoch } };
+    assert.equal(errorCode(await exclude(f)), "exclusion-unknown");
+  } finally { await f.cleanup(); }
+});
+
+test("exclusion forwards only matching refusal statuses, codes and reasons", async () => {
+  const f = await fixture();
+  try {
+    const ineligible = "remote-exclusion-ineligible";
+    const refuse = async (status: number, code: string, reason: string) => {
+      f.state.exclusionReply = { status, body: { ok: false, error: { code, message: "private", details: { reason, extra: "private" } } } };
+      return exclude(f);
+    };
+    for (const [status, code, reason] of [
+      [409, ineligible, "coverage-gap"], [409, ineligible, "evidence-storage-full"], [409, ineligible, "expired"],
+      [409, ineligible, "recipient-active"], [409, ineligible, "recipient-restarted"], [409, "idempotency-key-conflict"],
+      [400, "invalid-json-body"], [422, "remote-message-invalid"], [401, "unauthorized"],
+      [401, "coordination-unauthorized"], [503, "remote-messaging-unavailable"],
+    ] as const) {
+      const result = await refuse(status, code, reason ?? "private");
+      assert.equal(result.status, status);
+      assert.deepEqual(result.body, { ok: false, error: { code, message: "destination refused exclusion", ...(reason ? { details: { reason } } : {}) } });
+    }
+    for (const [status, code, reason] of [[409, ineligible, "other"], [400, ineligible, "expired"], [409, "other", "expired"]] as const) {
+      const result = await refuse(status, code, reason);
+      assert.equal(result.status, 502);
+      assert.equal(errorCode(result), "exclusion-unknown");
+    }
+  } finally { await f.cleanup(); }
 });

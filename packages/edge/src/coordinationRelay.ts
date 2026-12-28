@@ -23,6 +23,18 @@ import {
   resumeMoveDigest, startDecision, uniqueKeys, type ResumeMoveReply, type ResumeMoveRequest, type ResumeMoveRoute,
 } from "./resumeMove.ts";
 
+const EXCLUSION_SCHEMA = "agent-session.remote-exclusion.v1";
+const EXCLUSION_RECEIPT_SCHEMA = "agent-session.remote-exclusion-receipt.v1";
+const EXCLUDED = "excluded";
+const RECIPIENT_RETIRED = "recipient-retired";
+const RECIPIENT_UNKNOWN = "recipient-unknown";
+const RECIPIENT_RESTARTED = "recipient-restarted";
+const PRE_INGRESS = "pre-ingress";
+const EXCLUSION_REFUSALS = new Map([
+  ["idempotency-key-conflict", 409], ["invalid-json-body", 400], ["remote-message-invalid", 422],
+  ["unauthorized", 401], ["coordination-unauthorized", 401], ["remote-messaging-unavailable", 503],
+]);
+const INELIGIBLE_REASONS = new Set(["coverage-gap", "evidence-storage-full", "expired", "recipient-active", RECIPIENT_RESTARTED]);
 const MESSAGE_SCHEMA_V1 = "agent-session.remote-message.v1";
 const MESSAGE_SCHEMA_V2 = "agent-session.remote-message.v2";
 const MESSAGE_SCHEMA_V3 = "agent-session.remote-message.v3";
@@ -997,7 +1009,8 @@ class DestinationUnavailable extends RelayError {}
 // The one admission for reaching an exact recipient. A send and a wake-status
 // lookup share it, so both refuse with the same status, code and message.
 // Only a transfer envelope replaces the sender's ready-broker check.
-async function admitDelivery(config: EdgeConfig, store: AccessStore, source: MachineConfig, from: Identity | ServiceOrigin, to: Identity, transfer = false): Promise<{ destination: MachineConfig; ingress: CoordinationRelayConfig }> {
+async function admitDelivery(config: EdgeConfig, store: AccessStore, source: MachineConfig, from: Identity | ServiceOrigin, to: Identity, operation: "send" | "transfer" | "wake"): Promise<{ destination: MachineConfig; ingress: CoordinationRelayConfig }> {
+  const transfer = operation === "transfer";
   const sender = "service_id" in from
     ? { admission: relayServiceAdmission(config, from) }
     : transfer ? await stoppedRelaySender(config, store, from, source)
@@ -1037,17 +1050,94 @@ async function admitDelivery(config: EdgeConfig, store: AccessStore, source: Mac
   // Reject a changed service target owner before inspecting its live identity.
   const currentOwner = "admission" in sender ? store.sessionGrant(to.machine, to.session_id)?.principalId : undefined;
   if (currentOwner && !recipientOwners.has(currentOwner)) return fail(403, "principal-forbidden", "recipient is not permitted");
-  const recipientPrincipal = principalFor(config, store, to, destinationState);
-  // Admit the recipient selector before exposing any foreign lifecycle
-  // diagnostics. An unselected repository stays hidden even when unavailable.
   const candidate = destinationState.sessions.find(s => s.id === to.session_id) ?? {};
-  if (!recipientAllowed(candidate)) return fail(403, "principal-forbidden", "recipient is not permitted");
-  const recipientSession = current(destinationState, to);
+  let recipientPrincipal: PrincipalConfig;
+  let recipientSession: Record<string, unknown>;
+  try {
+    recipientPrincipal = principalFor(config, store, to, destinationState);
+    // Check the selector before exposing foreign lifecycle diagnostics.
+    if (!recipientAllowed(candidate)) return fail(403, "principal-forbidden", "recipient is not permitted");
+    recipientSession = current(destinationState, to);
+  } catch (error) {
+    // A grant conflict can precede the cross-owner selector check.
+    if (operation !== "wake" && "principal" in sender && error instanceof RelayError
+      && store.sessionGrant(to.machine, to.session_id)?.principalId === sender.principal.id) {
+      const reason = error.code === "message-not-found" ? RECIPIENT_UNKNOWN
+        : error.code === "session-incarnation-conflict" ? RECIPIENT_RESTARTED
+        : error.code === "remote-messaging-unsupported" && candidate.status === "stopped" ? RECIPIENT_RETIRED : null;
+      if (reason) return fail(error.status, error.code, error.message, { stage: PRE_INGRESS, reason });
+    }
+    throw error;
+  }
   // Ownership can change during asynchronous probes. Recheck immediately
   // before submission; destination independently fences its live incarnation.
   if (!sourceStillOwned() || grant(store, to) !== recipientPrincipal.id
     || !recipientAllowed(recipientSession)) return fail(403, "principal-forbidden", "recipient is not permitted");
   return { destination, ingress };
+}
+
+async function handleExclusion(config: EdgeConfig, store: AccessStore, source: MachineConfig, req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const request = object(await readJsonBody(req, 8 * 1024).catch(() => null));
+  const from = identity(request?.from);
+  const to = identity(request?.to);
+  const now = Math.floor(Date.now() / 1000);
+  if (!request || !exactKeys(request, ["schema_version", "message_id", "from", "to", "envelope_sha256", "created_at_epoch", "expires_at_epoch"])
+    || request.schema_version !== EXCLUSION_SCHEMA || !from || !to
+    || typeof request.message_id !== "string" || !UUID.test(request.message_id)
+    || typeof request.envelope_sha256 !== "string" || !/^[a-f0-9]{64}$/.test(request.envelope_sha256)
+    || !epoch(request.created_at_epoch) || request.created_at_epoch < 0 || request.created_at_epoch > now + 60
+    || !epoch(request.expires_at_epoch) || request.expires_at_epoch <= request.created_at_epoch
+    || request.expires_at_epoch - request.created_at_epoch > MAX_TTL_SECONDS) {
+    return fail(400, "invalid-request", "invalid exclusion request");
+  }
+  if (from.machine !== source.name) return fail(403, "origin-forbidden", "source machine does not match relay identity");
+  const destination = config.machines.find(m => m.name === to.machine);
+  const ingress = config.coordinationRelays?.find(r => r.machine === to.machine);
+  if (!destination || !ingress) return fail(403, "machine-forbidden", "destination machine is not permitted");
+
+  // Never pass a snapshot to principalFor here. Neither grant may advance,
+  // and the original recipient may have disappeared from the session list.
+  const owner = principalFor(config, store, from).id;
+  const checkRecipient = () => {
+    if (principalFor(config, store, to).id !== owner) return fail(403, "principal-forbidden", "recipient is not permitted");
+  };
+  checkRecipient();
+  current(await snapshot(source), from);
+  if (principalFor(config, store, from).id !== owner) return fail(403, "principal-forbidden", "sender ownership changed");
+  checkRecipient();
+
+  // The receiver replays retained receipts before deciding expiry under its lock.
+  const unknown = () => fail(502, "exclusion-unknown", "remote exclusion result is unknown");
+  let result: { status: number; body: unknown };
+  try { result = await requestJson(destination, "/coordination/messages/exclude/v1", request, ingress.ingress_token); }
+  catch { return unknown(); }
+  const receipt = object(result.body);
+  if (result.status === 404 || result.status === 405) return fail(422, "retarget-unsupported", "destination does not support exclusion");
+  if (result.status !== 200) {
+    const error = object(receipt?.error);
+    const code = error?.code;
+    if (receipt?.ok !== false || typeof code !== "string") return unknown();
+    if (result.status === 409 && code === "remote-exclusion-ineligible") {
+      const reason = object(error?.details)?.reason;
+      if (typeof reason !== "string" || !INELIGIBLE_REASONS.has(reason)) return unknown();
+      return fail(result.status, code, "destination refused exclusion", { reason });
+    }
+    if (EXCLUSION_REFUSALS.get(code) !== result.status) return unknown();
+    return fail(result.status, code, "destination refused exclusion");
+  }
+  const sender = identity(receipt?.from);
+  const recipient = identity(receipt?.to);
+  if (receipt?.schema_version !== EXCLUSION_RECEIPT_SCHEMA
+    || receipt.message_id !== request.message_id || receipt.envelope_sha256 !== request.envelope_sha256
+    || !sender || !sameIdentity(sender, from) || !recipient || !sameIdentity(recipient, to)
+    || receipt.created_at_epoch !== request.created_at_epoch || receipt.expires_at_epoch !== request.expires_at_epoch
+    || !epoch(receipt.persisted_at_epoch) || receipt.persisted_at_epoch < 0 || receipt.persisted_at_epoch >= request.expires_at_epoch) return unknown();
+  const excluded = receipt.state === EXCLUDED && (receipt.reason === RECIPIENT_RETIRED || receipt.reason === RECIPIENT_UNKNOWN)
+    && receipt.retain_until_epoch === request.expires_at_epoch + 86400;
+  const delivered = receipt.state === "delivered" && receipt.reason === "already-delivered" && receipt.retain_until_epoch === null;
+  if (!excluded && !delivered) return unknown();
+  sendJson(res, 200, { ...request, schema_version: receipt.schema_version, state: receipt.state, reason: receipt.reason,
+    persisted_at_epoch: receipt.persisted_at_epoch, retain_until_epoch: receipt.retain_until_epoch });
 }
 
 const WAKE_STATUS_TIMEOUT_MS = 3_000;
@@ -1061,7 +1151,7 @@ async function handleWakeStatus(config: EdgeConfig, store: AccessStore, source: 
   if (from.machine !== source.name) return fail(403, "origin-forbidden", "source machine does not match relay identity");
   const reply = (wake: WakeStatus) => sendJson(res, 200, { message_id: messageId, from, to, wake });
   let target: Awaited<ReturnType<typeof admitDelivery>>;
-  try { target = await admitDelivery(config, store, source, from, to); }
+  try { target = await admitDelivery(config, store, source, from, to, "wake"); }
   catch (error) {
     if (error instanceof DestinationUnavailable) return reply(wakeUnavailable("wake-status-unavailable"));
     throw error;
@@ -1362,6 +1452,7 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
       if (!await createSession(principal, machine, session, startMark, lineage, undefined, recoverable ? { ...caller, operationId } : undefined)) return fail(400, "invalid-request", "invalid session create request");
       return;
     }
+    if (req.method === "POST" && url.pathname === "/api/coordination/exclude/v1") return await handleExclusion(config, store, source, req, res);
     if (req.method === "POST" && url.pathname === "/api/coordination/wake-status/v1") return await handleWakeStatus(config, store, source, req, res);
     if (req.method !== "POST" || url.pathname !== "/api/coordination/relay/v1") return fail(404, "route-not-found", "unknown coordination route");
     const payload = envelope(await readJsonBody(req, 128 * 1024).catch(() => null));
@@ -1370,7 +1461,7 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
     if (payload.expires_at_epoch <= Math.floor(Date.now() / 1000)) return fail(410, "message-expired", "remote message expired");
     const from = payload.from;
     const to = payload.to;
-    const { destination, ingress } = await admitDelivery(config, store, source, from, to, payload.schema_version === TRANSFER_SCHEMA_V1);
+    const { destination, ingress } = await admitDelivery(config, store, source, from, to, payload.schema_version === TRANSFER_SCHEMA_V1 ? "transfer" : "send");
     let result: { status: number; body: unknown };
     try { result = await requestJson(destination, "/coordination/messages/receive/v1", payload, ingress.ingress_token); }
     catch { return fail(502, "delivery-unknown", "remote delivery result is unknown"); }
