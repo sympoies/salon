@@ -1,6 +1,6 @@
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -28,9 +28,15 @@ function runCountsFailure(dbPath: string, machine: string, session: string, extr
   assert.fail("expected --counts invocation to exit non-zero");
 }
 
-function makeDb(t: TestContext): { dir: string; path: string; store: OutboxStore } {
+function makeDb(t: TestContext, wal = false): { dir: string; path: string; store: OutboxStore } {
   const dir = mkdtempSync(join(tmpdir(), "salon-outbox-counts-"));
   const path = join(dir, "state.sqlite");
+  if (wal) {
+    const db = new DatabaseSync(path);
+    try {
+      assert.equal(db.prepare("PRAGMA journal_mode=WAL").get()?.journal_mode, "wal");
+    } finally { db.close(); }
+  }
   const store = new OutboxStore(path);
   chmodSync(path, 0o600);
   t.after(() => {
@@ -119,6 +125,38 @@ test("--counts opens the database read-only, writes nothing and works while the 
   assert.equal(afterStat.mtimeMs, beforeStat.mtimeMs);
   assert.equal(afterStat.size, beforeStat.size);
 });
+
+for (const live of [true, false]) {
+  test(`--counts preserves the database file with a ${live ? "live" : "cleanly closed"} WAL store`, t => {
+    const { dir, path, store } = makeDb(t, true);
+    const target = { principalId: "owner", machine: "host-a", sessionId: "sess-wal", incarnation: "inc-1" };
+    const { item } = store.admit(target, "reply-1", "pending reply", "gen-1");
+    if (!live) store.close();
+
+    const before = readdirSync(dir).sort();
+    if (!live) assert.deepEqual(before, ["state.sqlite"]);
+    const bytes = readFileSync(path);
+    const mtime = statSync(path, { bigint: true }).mtimeNs;
+    const counts = JSON.parse(runCounts(path, target.machine, target.sessionId));
+    assert.equal(counts.blocks_removal, 1);
+    assert.deepEqual(readFileSync(path), bytes);
+    assert.equal(statSync(path, { bigint: true }).mtimeNs, mtime);
+
+    const after = readdirSync(dir).sort();
+    if (live) {
+      assert.deepEqual(after, before);
+      return;
+    }
+    const sidecars = ["state.sqlite-wal", "state.sqlite-shm"];
+    assert.deepEqual(after.filter(name => !sidecars.includes(name)), before);
+    if (after.includes("state.sqlite-wal")) assert.equal(statSync(path + "-wal").size, 0);
+
+    const reopened = new OutboxStore(path);
+    try {
+      assert.deepEqual(reopened.candidate(target)?.item, item);
+    } finally { reopened.close(); }
+  });
+}
 
 test("--counts blocks_removal agrees with the lifecycle fence for every state and attempt condition", t => {
   type Scenario = {

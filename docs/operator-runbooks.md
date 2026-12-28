@@ -532,8 +532,9 @@ Before you start:
    agent-console-outbox-lifecycle --db "$STATE_DB" --machine "$MACHINE" --session "$SESSION" --counts
    ```
 
-   - The command opens the database read-only, runs no migration, writes nothing and works while
-     the edge is running.
+   - The command opens the database read-only, runs no migration and never changes the database file.
+     It adds no files while the edge runs, but after shutdown SQLite may leave two harmless files
+     (an empty `-wal` and a `-shm`) beside the database.
    - For each session incarnation it prints reply counts by state, the oldest `created_at`, the
      newest `updated_at` and `blocks_removal`.
    - The counts cover every principal. The output omits reply text, reply IDs, principals and
