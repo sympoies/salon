@@ -20,8 +20,8 @@ test("image refusals and external links fit phone and desktop conversations",asy
         return `import React from 'react';import {createRoot} from 'react-dom/client';
           import {HistoryConversationView} from '/src/HistoryConversation.tsx';
           const requests=[];const scenario=window.scenario;const external=scenario ? scenario.source : window.externalImages;const count=scenario?1:external?6:1;
-          window.fetch=async path=>{requests.push(path);const remote=path.includes('/remote-image/') && scenario?.remoteReason;return new Response(JSON.stringify({ok:false,error:{
-            code:remote?'remote-image-unavailable':scenario?.status===404?'history-image-deleted':'history-image-unavailable',...(scenario?{reason:remote || scenario.reason}:external?{}:{reason:'outside-allowed-roots'})}}),{status:remote?422:scenario?.status ?? 422})};
+          window.fetch=async path=>{requests.push(path);const remote=path.includes('/remote-image/');return new Response(JSON.stringify({ok:false,error:{
+            code:remote?'remote-image-unavailable':'history-image-unavailable',...(scenario?{reason:remote?scenario.reason:'remote-url-not-fetched'}:external?{}:{reason:'outside-allowed-roots'})}}),{status:422})};
           window.IntersectionObserver=class{constructor(cb){this.cb=cb}observe(){this.cb([{isIntersecting:true}])}disconnect(){}};
           createRoot(document.querySelector('#root')).render(React.createElement(HistoryConversationView,{
             conversation:{session:{id:'sample',machine:'fixture',provider:'codex'},
@@ -66,17 +66,14 @@ test("image refusals and external links fit phone and desktop conversations",asy
       if (evidence) writeFileSync(join(evidence,`refusal-${external ? "remote" : "local"}-${width}.json`),JSON.stringify(measured,null,2));
       measurements.push(measured);
     }
-    for (const [reason,status,expected] of [
-      ["outside-allowed-roots",422,"outside the session folder"], ["unsupported-type",422,"Unsupported image type"],
-      ["too-large",422,"Image is too large"], ["remote-url-not-fetched",422,"External image, not loaded"],
-      ["unknown",422,"Image unavailable"], ["deleted",404,"Image deleted"], ["error",503,"Couldn't load"],
-      ["access-denied",422,"Access denied or authentication required"], ["invalid-url",422,"Invalid image URL"],
-      ["blocked-address",422,"Address blocked"], ["too-many-redirects",422,"Too many redirects"],
-      ["upstream-status",422,"Image server refused the request"], ["timeout",422,"Request timed out"],
-      ["not-image",422,"Response is not an image"], ["network",422,"Network error"], ["busy",422,"Image service is busy"],
-    ] as const) for (const source of [false,true]) for (const width of [390,1280]) {
-      const remote = ["access-denied","invalid-url","blocked-address","too-many-redirects","upstream-status","timeout","not-image","network","busy"].includes(reason);
-      const scenario = {reason:remote ? "remote-url-not-fetched" : reason,status,source,...(remote ? {remoteReason:reason} : {})};
+    // The longest text, and the tallest tile: a transient reason also has a Retry button.
+    // conversationImages.test.ts checks every reason.
+    for (const [reason,expected,source,width] of [
+      ["access-denied","Access denied or authentication required",false,390], ["access-denied","Access denied or authentication required",false,1280],
+      ["access-denied","Access denied or authentication required",true,390], ["access-denied","Access denied or authentication required",true,1280],
+      ["upstream-status","Image server refused the request",true,390],
+    ] as const) {
+      const scenario = {reason,source};
       const frame = `<!doctype html><html data-theme="dark"><style>${css}html,body{margin:0}#root{height:800px}</style><div id="root"></div><script>window.scenario=${JSON.stringify(scenario)};${code}</script></html>`;
       const file = join(temp,`case-${reason}-${source}-${width}.html`);
       writeFileSync(file,`<!doctype html><style>body{margin:0}iframe{border:0;display:block}</style><pre id="result" style="display:none"></pre>

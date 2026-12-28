@@ -38,6 +38,14 @@ async function mountImages(responseFor?: (path: string) => Response, nested = fa
   return {window,requests};
 }
 
+/** A refused image links to its source, but the page itself only asks the edge for it. */
+function assertRefusedSource(window: Window, requests: readonly string[], url?: string) {
+  const tile = window.document.querySelector(".conversation-image-thumbnail")!;
+  assert.deepEqual([...tile.querySelectorAll("a")].map(link => link.href),url ? [url] : []);
+  assertNoElement(tile,"img");
+  assert.ok(requests.length > 0 && requests.every(path => path.startsWith("/api/history/")),`requests: ${requests.join(", ")}`);
+}
+
 test("conversation UI requests images through the opaque quoted-upload selector",async () => {
   const id = `${"a".repeat(16)}.0.u0-0.${"b".repeat(32)}`;
   const {window,requests} = await mountImages(undefined,false,[{id}]);
@@ -689,7 +697,7 @@ for (const [reason,phrase] of [
   ["busy","Image service is busy"], ["future-reason","Image could not be loaded"],
 ] as const) for (const uploadSessionId of [undefined,"sample"]) for (const withUrl of [false,true]) test(`remote image refusal explains ${reason} (${uploadSessionId ?? "shared"}, source ${withUrl})`,async () => {
   const url = "https://images.example.invalid/chart.png";
-  const {window} = await mountImages(path => path.includes('/remote-image/')
+  const {window,requests} = await mountImages(path => path.includes('/remote-image/')
     ? new Response(JSON.stringify({error:{code:"remote-image-unavailable",reason}}),{status:reason === "busy" ? 429 : 422})
     : new Response(JSON.stringify({error:{code:"history-image-unavailable",reason:"remote-url-not-fetched",source_origin:"https://images.example.invalid"}}),{status:422}),false,[],
     [{id:"remote",role:"assistant",text:withUrl ? `![](${url})` : "Remote chart",images:[{id:imageId(0)}]}],uploadSessionId);
@@ -698,9 +706,9 @@ for (const [reason,phrase] of [
   if (["upstream-status","timeout","network","busy"].includes(reason)) {
     // Transient: retryable error with the reason, not a final external tile.
     assert.match(tile.textContent ?? "",/Couldn't load/);
-    if (withUrl) assert.equal(tile.querySelector("a")?.href,url); else assertNoElement(tile,"a");
     assert.ok([...window.document.querySelectorAll('button')].some(button => button.textContent === "Retry"));
-  } else if (withUrl) assert.equal(tile.querySelector('a')?.href,url); else assertNoElement(tile,"a");
+  }
+  assertRefusedSource(window,requests,withUrl ? url : undefined);
 });
 
 test("older edges keep the external image placeholder",async () => {
@@ -734,36 +742,36 @@ for (const [reason, expected] of [
   ["unknown-reason", "Image unavailable"],
 ] as const) for (const withUrl of [false,true]) test(`unavailable image reason ${reason} with source ${withUrl}`,async () => {
   const url = "https://images.example.invalid/a-long-image-name.png";
-  const {window} = await mountImages(() => new Response(JSON.stringify({error:{code:"history-image-unavailable",reason}}),{status:422}),false,[],
+  const {window,requests} = await mountImages(() => new Response(JSON.stringify({error:{code:"history-image-unavailable",reason}}),{status:422}),false,[],
     [{id:"reply",role:"assistant",text:withUrl ? `![](${url})` : "![](/restricted/mock.png)",images:[{id:imageId(0)}]}]);
   const tile = window.document.querySelector('.conversation-image-thumbnail')!;
   assert.match(tile.textContent ?? "",new RegExp(expected));
   if (withUrl) {
     assert.match(tile.textContent ?? "",/images\.example\.invalid/);
-    assert.equal(tile.querySelector('a')?.href,url);
     assert.match(tile.textContent ?? "",/Open in browser/);
-  } else assertNoElement(tile,'a');
+  }
+  assertRefusedSource(window,requests,withUrl ? url : undefined);
 });
 
 for (const withUrl of [false,true]) for (const [status,expected] of [[404,"Image deleted"],[503,"Couldn't load"]] as const) test(`image ${status} with source ${withUrl}`,async () => {
   const url = "https://images.example.invalid/chart.png";
-  const {window} = await mountImages(() => new Response(JSON.stringify({error:{code:status === 404 ? "history-image-deleted" : "history-image-read-failed"}}),{status}),false,[],
+  const {window,requests} = await mountImages(() => new Response(JSON.stringify({error:{code:status === 404 ? "history-image-deleted" : "history-image-read-failed"}}),{status}),false,[],
     [{id:"reply",role:"assistant",text:withUrl ? `![](${url})` : "![](/restricted/mock.png)",images:[{id:imageId(0)}]}]);
   const tile = window.document.querySelector('.conversation-image-thumbnail')!;
   assert.match(tile.textContent ?? "",new RegExp(expected));
-  if (withUrl) assert.equal(tile.querySelector('a')?.href,url); else assertNoElement(tile,'a');
+  assertRefusedSource(window,requests,withUrl ? url : undefined);
   if (status === 503) assert.ok(tile.querySelector('.conversation-image-retry')); else assertNoElement(tile,'.conversation-image-retry');
 });
 
 for (const withUrl of [false,true]) test(`remote access refusal explains authentication with source ${withUrl}`,async () => {
   const url = "https://images.example.invalid/chart.png";
-  const {window} = await mountImages(path => path.includes('/remote-image/')
+  const {window,requests} = await mountImages(path => path.includes('/remote-image/')
     ? new Response(JSON.stringify({error:{code:"remote-image-unavailable",reason:"access-denied"}}),{status:422})
     : new Response(JSON.stringify({error:{code:"history-image-unavailable",reason:"remote-url-not-fetched"}}),{status:422}),false,[],
     [{id:"reply",role:"assistant",text:withUrl ? `![](${url})` : "Remote chart",images:[{id:imageId(0)}]}]);
   const tile = window.document.querySelector('.conversation-image-thumbnail')!;
   assert.match(tile.textContent ?? "",/Access denied or authentication required/);
-  if (withUrl) assert.equal(tile.querySelector('a')?.href,url); else assertNoElement(tile,'a');
+  assertRefusedSource(window,requests,withUrl ? url : undefined);
 });
 
 for (const role of ["user","assistant"] as const) for (const tool of [false,true]) test(`unavailable source in ${role} ${tool ? "tool output" : "message"}`,async () => {
