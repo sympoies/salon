@@ -97,7 +97,7 @@ The host must:
 
 ## Run the installed owner commands
 
-The installed edge package exposes three owner-local commands:
+The installed edge package exposes four owner-local commands:
 
 - `agent-console-test-credential` creates, revokes and audits tester and sender credentials,
   and grants or removes a sender's session access.
