@@ -516,6 +516,40 @@ The edge reads the session board of every configured machine about every 30 seco
 - The edge keeps only the class, the status code and the times. It never stores or logs the
   token, the response body, the URL or the error text.
 
+## Check pending replies before removing a session
+
+Check for unresolved replies before you remove or replace a session, especially before running
+`agent-session delete` directly on its host.
+
+Before you start:
+
+- Run the command as the database owner, with the edge package installed.
+- The database must be a private regular file owned by that user (mode 0600 or 0400).
+
+1. Count replies for the session:
+
+   ```bash
+   agent-console-outbox-lifecycle --db "$STATE_DB" --machine "$MACHINE" --session "$SESSION" --counts
+   ```
+
+   - The command opens the database read-only, runs no migration, writes nothing and works while
+     the edge is running.
+   - For each session incarnation it prints reply counts by state, the oldest `created_at`, the
+     newest `updated_at` and `blocks_removal`.
+   - The counts cover every principal. The output omits reply text, reply IDs, principals and
+     devices.
+
+2. Read `blocks_removal`:
+   - `blocks_removal` uses the same rule as the edge lifecycle fence.
+   - If `blocks_removal` is `0`, no edge-admitted reply can still reach the session.
+   - If `blocks_removal` is greater than `0`, removing the session directly on its host can
+     cancel waiting replies. Wait for them to settle or remove the session through the edge.
+   - If the command exits non-zero, the database could not be read or its schema is unsupported.
+     Do not treat a failed check as zero pending replies.
+
+> [!NOTE]
+> Replies that never left the browser are not included in these counts.
+
 ## Repair one verified completed archive
 
 This repairs one legacy [outbox lifecycle fence](outbox-lifecycle-recovery.md).
