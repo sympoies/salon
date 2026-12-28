@@ -676,3 +676,84 @@ test("Dashboard lands on the session a History resume created", async () => {
     "the resumed session to receive focus once it is listed",
   );
 });
+
+async function resumeFromHistoryWithFlag(originalAccountUnknown: true | undefined): Promise<void> {
+  const mounted = installDom();
+  cleanupStack.push(mounted.cleanup);
+  const ssr = createUiSsrHarness([
+    dashboardApiMockPlugin(),
+    terminalPaneMockPlugin(),
+    asyncPollMockPlugin(),
+    historyPanelMockPlugin(originalAccountUnknown ? { originalAccountUnknown: true } : {}),
+  ]);
+  cleanupStack.push(ssr.close);
+  const existingSession = makeSession({ id: "existing", machine: "summit", title: "Existing" });
+  const resumedSession = makeSession({ id: "resumed-1", machine: "summit", title: "Resumed" });
+  let resumedIsLive = false;
+  globalThis.__agentConsoleDashboardBehaviorApiMock = {
+    listSessions: async () => ({
+      ok: true,
+      sessions: resumedIsLive ? [existingSession, resumedSession] : [existingSession],
+      machines: [{ name: "summit", ok: true, capabilities: { history: true } }],
+    }),
+  };
+
+  const { Dashboard } = await ssr.loadModule<typeof import("../src/Dashboard.tsx")>("/src/Dashboard.tsx");
+  await act(async () => {
+    mounted.root.render(createElement(Dashboard, {
+      active: true,
+      machines: ["summit"],
+      enabledMachines: ["summit"],
+      machineColors: {},
+      onDebug: () => {},
+      onUsage: () => {},
+      onSettings: () => {},
+    }));
+    await flushPromises();
+  });
+  await act(async () => {
+    await globalThis.__agentConsoleDashboardPollTask?.();
+    await flushPromises();
+  });
+  await act(async () => {
+    mounted.container.querySelector<HTMLElement>(".header-menu-trigger")
+      ?.dispatchEvent(new mounted.window.MouseEvent("click", { bubbles: true, cancelable: true }));
+    await flushPromises();
+    findTextButton(mounted.container, "History")
+      .dispatchEvent(new mounted.window.MouseEvent("click", { bubbles: true, cancelable: true }));
+    await flushPromises();
+  });
+  resumedIsLive = true;
+  await act(async () => {
+    findTextButton(mounted.container, "Resume from History")
+      .dispatchEvent(new mounted.window.MouseEvent("click", { bubbles: true, cancelable: true }));
+    await flushPromises();
+  });
+  await waitForCondition(
+    () => mounted.container.querySelector<HTMLElement>(
+      ".terminal-slot.is-grid-focus, .terminal-slot.is-focused",
+    )?.dataset.slotKey === "summit/resumed-1",
+    "the resumed session to receive focus once it is listed",
+  );
+  if (originalAccountUnknown) {
+    await waitForCondition(
+      () => mounted.container.querySelector(".connection-notice")?.getAttribute("role") === "status"
+        && (mounted.container.querySelector(".connection-notice")?.textContent ?? "").includes(
+          "The original account for this conversation is unknown; the host login is used."),
+      "the unknown-original-account notice to appear",
+    );
+    assert.ok(mounted.container.querySelector('.connection-notice[role="status"]'));
+  } else {
+    // original_account_known true, missing, and non-boolean all arrive here
+    // without the flag (covered by the api and panel tests), so no notice shows.
+    assertNoElement(mounted.container, ".connection-notice");
+  }
+}
+
+test("a History resume with an unknown original account focuses the session and notices the host login", async () => {
+  await resumeFromHistoryWithFlag(true);
+});
+
+test("a History resume without the unknown-account flag shows no notice", async () => {
+  await resumeFromHistoryWithFlag(undefined);
+});

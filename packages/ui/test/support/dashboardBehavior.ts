@@ -550,7 +550,7 @@ export async function setVisibleHosts(mounted: Awaited<ReturnType<typeof install
   });
 }
 
-export function historyPanelMockPlugin(): Plugin {
+export function historyPanelMockPlugin(options: { readonly originalAccountUnknown?: true } = {}): Plugin {
   const mockId = "\0dashboard-behavior-history-panel-mock";
   return {
     name: "dashboard-behavior-history-panel-mock",
@@ -561,7 +561,8 @@ export function historyPanelMockPlugin(): Plugin {
     load(id) {
       if (id !== mockId) return null;
       // Stands in for the real panel's resume: hand a live session up, then
-      // close, which is the order the panel itself uses.
+      // close, which is the order the panel itself uses. The flag mirrors the
+      // panel's handoff for a resume whose original account is unknown.
       return `
         import { createElement } from "react";
         export function HistoryPanel(props) {
@@ -571,7 +572,7 @@ export function historyPanelMockPlugin(): Plugin {
             className: "history-resume-stub",
             "data-machines": props.machines.join(","),
             onClick: () => {
-              void Promise.resolve(props.onResumed({ machine: "summit", id: "resumed-1" }));
+              void Promise.resolve(props.onResumed({ machine: "summit", id: "resumed-1"${options.originalAccountUnknown ? ", originalAccountUnknown: true" : ""} }));
               props.onClose();
             },
           }, "Resume from History"),
