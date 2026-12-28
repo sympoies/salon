@@ -3,21 +3,44 @@ import type { MachineConfig } from "./config.ts";
 import type { SessionAccountRequest } from "./extensions.ts";
 import { aggregateSessions } from "./upstream.ts";
 
-export function accountConflict(body: Record<string, unknown>): boolean {
-  return body.account !== undefined && ACCOUNT_PROVIDERS.map(provider => body[`${provider}_account`])
-    .some(value => value !== undefined && value !== body.account);
+export function accountConflict(body: Record<string, unknown>): string | undefined {
+  if (body.account === undefined) return;
+  return ACCOUNT_PROVIDERS.map(provider => `${provider}_account`)
+    .find(key => body[key] !== undefined && body[key] !== body.account);
 }
 
-export function projectAccount(body: Record<string, unknown>, output: Record<string, unknown>): boolean {
+/** Return the rejected field name on failure. Never use a request value as a diagnostic. */
+export function projectAccount(body: Record<string, unknown>, output: Record<string, unknown>): true | string {
   const provider = body.agent;
   const oldKey = isAccountProvider(provider) ? `${provider}_account` : null;
-  if (ACCOUNT_PROVIDERS.some(provider => { const key = `${provider}_account`; return key !== oldKey && body[key] !== undefined; })) return false;
+  for (const name of ACCOUNT_PROVIDERS) {
+    const key = `${name}_account`;
+    if (key !== oldKey && body[key] !== undefined) return key;
+  }
+  if (provider === "agy") {
+    if (body.agy_account !== undefined) return "agy_account";
+    if (body.account === undefined) return true;
+    for (const key of ["resume", "provider_resume_id", "resume_id"]) {
+      if (body[key] !== undefined) return key;
+    }
+    const account = normalizeAccountNickname(body.account);
+    if (account === null) return "account";
+    output.account = account;
+    return true;
+  }
   const value = body.account ?? (oldKey ? body[oldKey] : undefined);
   if (value === undefined) return true;
   const account = normalizeAccountNickname(value);
-  if (!oldKey || account === null) return false;
+  if (!oldKey || account === null) return body.account != null ? "account" : oldKey ?? "account";
   output[oldKey] = account;
   return true;
+}
+
+export async function unsupportedAgyAccount(machine: MachineConfig, body: Record<string, unknown>) {
+  if (body.agent !== "agy" || body.account === undefined) return;
+  const target = (await aggregateSessions([machine])).machines[0];
+  if (target?.ok && target.capabilities?.agy_create_account === true) return;
+  return { code: "agy-account-unsupported", message: "Antigravity account selection is unavailable on this machine" };
 }
 
 export async function translateAccount(machine: MachineConfig, body: Record<string, unknown>): Promise<void> {
@@ -35,7 +58,11 @@ export type SessionAccountCheck = (request: SessionAccountRequest) => Promise<st
 /** The extension refusal for the account a projected create body starts on; `undefined` when it is allowed. */
 export async function refusedAccount(check: SessionAccountCheck | undefined, machine: MachineConfig, body: Record<string, unknown>): Promise<string | undefined> {
   const provider = body.agent;
-  if (!check || !isAccountProvider(provider)) return undefined;
+  if (!check) return undefined;
+  if (provider === "agy" && typeof body.account === "string") {
+    return check({ machine: machine.name, provider, account: body.account });
+  }
+  if (!isAccountProvider(provider)) return undefined;
   const account = body[`${provider}_account`];
   if (typeof account === "string") return check({ machine: machine.name, provider, account });
   // A launch profile owns its provider login. Only a new Codex session still binds the default account under one.

@@ -747,3 +747,11 @@ test("a session mode choice drops unknown modes and preselects only a supported 
   assert.deepEqual(normalizeAgentLaunchProfiles([{ id: "work", label: "Work", agent: "claude", session_modes }, { id: "old", label: "Old", agent: "claude" }]),
     [{ id: "work", label: "Work", agent: "claude", session_modes }, { id: "old", label: "Old", agent: "claude" }]);
 });
+
+test("agy account selection requires a literal capability independent of generic account support", () => {
+  assert.deepEqual(normalizeAgentSessionCapabilities({ agy_create_account: true }), { agy_create_account: true });
+  for (const value of [false, undefined, "true", 1, null]) {
+    assert.deepEqual(normalizeAgentSessionCapabilities({ agy_create_account: value, session_account_field: true }),
+      { session_account_field: true });
+  }
+});

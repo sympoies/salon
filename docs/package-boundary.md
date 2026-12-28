@@ -182,7 +182,10 @@ usage reader's providers before the read starts.
 ### Session account check
 
 An edge extension may implement `checkSessionAccount({ machine, provider, account })`.
-Core calls it before the daemon starts a session or changes its account:
+For a fresh Antigravity session, the hook receives provider `agy` and the selected nickname.
+If the caller omits `account`, the daemon uses its default login and the edge skips the hook.
+
+For Codex and Claude, core calls it before the daemon starts a session or changes its account:
 
 - a session create (browser, coordination relay or attested create);
 - an account switch of a running session;

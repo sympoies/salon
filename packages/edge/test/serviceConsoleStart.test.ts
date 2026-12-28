@@ -26,13 +26,13 @@ const ADMISSION = { relay_machine: "summit", service_id: "integration", service_
 
 function daemon(token: string) {
   const creates: Array<Record<string, unknown>> = [];
-  const state: { refuse?: boolean; hold?: Promise<void> } = {};
+  const state: { agyAccount?: boolean; refuse?: boolean; hold?: Promise<void> } = {};
   const sessions: Array<Record<string, unknown>> = [];
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     assert.equal(req.headers.authorization, `Bearer ${token}`);
     res.setHeader("content-type", "application/json");
     if (req.method === "GET") {
-      res.end(JSON.stringify({ ok: true, data: { coordination: { remote_messaging_supported: true }, sessions } }));
+      res.end(JSON.stringify({ ok: true, data: { capabilities: { agy_create_account: state.agyAccount }, coordination: { remote_messaging_supported: true }, sessions } }));
       return;
     }
     const chunks: Buffer[] = [];
@@ -890,4 +890,16 @@ test("service admissions require explicit capabilities and configured relays, ow
     [{ ...entry, session_role: "worker" }], [{ ...entry, session_role: "" }], [{ ...entry, session_role: null }],
     [{ ...entry, console_role: "" }], [{ ...entry, console_role: null }], [{ ...entry, console_role: true }],
   ]) assert.throws(() => load(invalid), /CONSOLE_START_SERVICES/, JSON.stringify(invalid));
+});
+
+test("a service can start agy with an account only on a supporting destination", async () => {
+  const f = await fixture();
+  try {
+    const request = { ...SERVICE, session: { ...SESSION, agent: "agy", account: "example" } };
+    assert.equal((await create(f.base, request)).body.error.code, "agy-account-unsupported");
+    assert.equal(f.cedar.creates.length, 0);
+    f.cedar.state.agyAccount = true;
+    assert.equal((await create(f.base, request, "019a3560-0000-7000-8000-000000000003")).status, 201);
+    assert.equal(f.cedar.creates[0]!.account, "example");
+  } finally { await f.cleanup(); }
 });

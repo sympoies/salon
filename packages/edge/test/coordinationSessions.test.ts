@@ -33,6 +33,7 @@ function daemon(machine: string, operatorToken: string, sessions: Array<Record<s
     failList: boolean;
     listDelayMs?: number;
     stallList?: boolean;
+    agyAccount?: boolean;
     createFailure?: { status: number; code: string } | "drop" | "drop-then-appear";
     createNothing?: { status: number; code: string; details?: unknown };
     createHold?: Promise<void>;
@@ -59,7 +60,7 @@ function daemon(machine: string, operatorToken: string, sessions: Array<Record<s
         sessions.push(pendingSession);
         pendingSession = undefined;
       }
-      res.end(JSON.stringify({ ok: true, data: { coordination: { remote_messaging_supported: true }, sessions } }));
+      res.end(JSON.stringify({ ok: true, data: { capabilities: { agy_create_account: state.agyAccount }, coordination: { remote_messaging_supported: true }, sessions } }));
       return;
     }
     if (req.method === "GET" && req.url?.startsWith("/history/sessions")) {
@@ -1545,5 +1546,44 @@ test("attested create capability requires the authenticated origin and operator 
     const response = await fetch(endpoint, { headers: { authorization: "Bearer source-relay" } });
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { schema_version: "agent-session.console-attested-create-capability.v1", ok: true, data: { machine: "summit", capability: "console-attested-create/v1" } });
+  } finally { await f.cleanup(); }
+});
+
+test("relay checks the target agy capability again after discovery", async () => {
+  const f = await fixture();
+  try {
+    f.other.state.agyAccount = true;
+    const listing = await fetch(`${f.base}/api/sessions`, { headers: { authorization: `Bearer ${f.ownerToken}` } });
+    const { machines } = (await listing.json() as any).data;
+    assert.deepEqual(machines.filter((m: any) => m.capabilities?.agy_create_account).map((m: any) => m.name), [f.otherMachine]);
+    const session = { agent: "agy", account: "example" };
+    const request = { ...caller, machine: f.otherMachine, session };
+    assert.equal((await create(f.base, { ...caller, session })).body.error.code, "agy-account-unsupported");
+    assert.equal((await create(f.base, request)).status, 201);
+    f.other.state.agyAccount = false;
+    assert.equal((await create(f.base, request)).body.error.code, "agy-account-unsupported");
+    const conflict = await create(f.base, { ...request, session: { ...session, codex_account: "other" } });
+    assert.deepEqual(conflict.body.error, { code: "account-conflict", message: "account conflicts with codex_account" });
+    assert.equal(f.source.creates.length, 0);
+    assert.deepEqual(f.other.creates.map(({ id: _id, ...body }) => body), [session]);
+    for (const field of ["resume", "resume_id", "provider_resume_id", "codex_account", "claude_account"]) {
+      const result = await create(f.base, { ...request, session: { ...session, [field]: "example" } });
+      assert.equal(result.status, 400);
+      assert.match(result.body.error.message, new RegExp(field));
+      assert.doesNotMatch(result.body.error.message, /example/);
+    }
+  } finally { await f.cleanup(); }
+});
+
+test("an agy usage refusal settles the pending claim without retrying", async () => {
+  const f = await fixture();
+  try {
+    f.other.state.agyAccount = true;
+    f.other.state.createNothing = { status: 422, code: "agy-account-usage-unverified" };
+    const result = await create(f.base, { ...caller, machine: f.otherMachine, session: { agent: "agy", account: "example", lineage: childLineage } });
+    assert.equal(result.body.error.code, "agy-account-usage-unverified");
+    assert.equal(f.other.creates.length, 1);
+    const store = new AccessStore(f.db);
+    try { assert.deepEqual(store.pendingSessionClaims(), []); } finally { store.close(); }
   } finally { await f.cleanup(); }
 });

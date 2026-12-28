@@ -147,6 +147,9 @@ Changes in each Salon core SDK release, newest first.
 - `@agent-console/ui/api` adds `cancelQueuedSharedOutbox`, and the conversation shows **Cancel**
   and **Edit** on a reply that the edge has not claimed (issue #1458). See
   [cancel and edit](reply-delivery.md#cancel-and-edit-in-the-conversation).
+- `SessionAccountRequest.provider` now includes `agy` (issue #1549). Extensions receive
+  `checkSessionAccount` for an explicit Antigravity account on a fresh create. Omitting
+  `account` keeps the default login and skips the hook.
 
 ## SDK 0.1.175
 

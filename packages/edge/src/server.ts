@@ -7,7 +7,7 @@ import { DeviceCredentialStore, credentialHash, type DeviceIdentity } from "./de
 import { handleDeviceAuth, deviceCookie } from "./deviceAuthRoutes.ts";
 import { join } from "node:path";
 import { acceptsAgentArgs } from "./agentArgs.ts";
-import { accountConflict, accountRefusal, projectAccount, refusedAccount, refusedStoredAccount, translateAccount } from "./createAccount.ts";
+import { accountConflict, accountRefusal, projectAccount, refusedAccount, refusedStoredAccount, translateAccount, unsupportedAgyAccount } from "./createAccount.ts";
 import { sanitizeAttachmentName } from "@agent-console/shared/conversation-images";
 import { normalizeSavedDraft } from "@agent-console/shared";
 import { forwardHistoryImage } from "./historyImages.ts";
@@ -1129,18 +1129,20 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     // open-access mode. Relay traffic bypasses browser debug projections.
     if (isCoordinationRoute(path)) {
       await handleCoordinationRelay(config, accessStore, req, res, url, board, async (principal, machine, body, startMark, lineage, reserve, recovery, onClaimed) => {
-        if (accountConflict(body)) { sendJson(res, 400, { ok: false, error: { code: "account-conflict", message: "conflicting account fields" } }); return true; }
+        const conflict = accountConflict(body);
+        if (conflict) { sendJson(res, 400, { ok: false, error: { code: "account-conflict", message: `account conflicts with ${conflict}` } }); return true; }
         const projectedBody = projectCreateSessionBody(body);
-        if (typeof projectedBody === "string") {
-          sendJson(res, 400, { ok: false, error: { code: "invalid-request", message: `invalid create-session field: ${projectedBody}` } });
+        const invalidField = (field: string) => {
+          sendJson(res, 400, { ok: false, error: { code: "invalid-request", message: `invalid create-session field: ${field}` } });
           return true;
-        }
+        };
+        if (typeof projectedBody === "string") return invalidField(projectedBody);
         if (body.resume !== undefined) {
-          if (typeof body.resume !== "string" || !body.resume) return false;
+          if (typeof body.resume !== "string" || !body.resume) return invalidField("resume");
           projectedBody.resume = body.resume;
         }
         if (Object.hasOwn(body, "resume_account_explicit")) {
-          if (typeof body.resume_account_explicit !== "boolean" || typeof projectedBody.resume !== "string") return false;
+          if (typeof body.resume_account_explicit !== "boolean" || typeof projectedBody.resume !== "string") return invalidField("resume_account_explicit");
           // The resolved account pin is not evidence of explicit cancellation
           // consent. Carry the origin's original-request decision unchanged.
           projectedBody.resume_account_explicit = body.resume_account_explicit;
@@ -3679,8 +3681,9 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         if (!csrfExempt(req)) return forbidCrossOrigin(res);
         await withMachine(res, routeParam(route, "machine"), async (machine) => {
           const body = await readJsonBody(req).catch(() => undefined);
-          if (body && typeof body === "object" && !Array.isArray(body) && accountConflict(body as Record<string, unknown>)) {
-            sendJson(res, 400, { ok: false, error: { code: "account-conflict", message: "conflicting account fields" } }); return;
+          const conflict = body && typeof body === "object" && !Array.isArray(body) && accountConflict(body as Record<string, unknown>);
+          if (conflict) {
+            sendJson(res, 400, { ok: false, error: { code: "account-conflict", message: `account conflicts with ${conflict}` } }); return;
           }
           const projectedBody = projectCreateSessionBody(body);
           if (typeof projectedBody === "string") {
@@ -3889,6 +3892,12 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     if (accountRefused !== undefined) {
       await startMark;
       sendJson(res, 409, accountRefusal(accountRefused));
+      return;
+    }
+    const unsupported = await unsupportedAgyAccount(machine, requestBody);
+    if (unsupported) {
+      await startMark;
+      sendJson(res, 409, { ok: false, error: unsupported });
       return;
     }
     await translateAccount(machine, requestBody);
@@ -4472,6 +4481,8 @@ function advanceResumedSessionOwnership(
 
 // These daemon refusals occur before a create is started.
 const DEFINITIVE_CREATE_REFUSALS = new Set(["cwd-unavailable", "invalid-agent", "unsupported-agent", "invalid-account",
+  "agy-account-invalid", "agy-account-unavailable", "agy-account-exhausted", "agy-account-usage-unverified",
+  "agy-account-root-unset", "agy-account-root-invalid",
   "unknown-agent-profile", "agent-profile-agent-conflict", "agent-profile-unavailable", "provider-resume-cwd-conflict",
   "provider-resume-prompt-conflict", "agent-profile-provider-root-unavailable", "invalid-session-mode",
   "session-mode-not-selectable", "session-mode-unsupported", "session-mode-resume-unsupported", "session-mode-config-invalid"]);
@@ -4602,8 +4613,8 @@ function projectCreateSessionBody(value: unknown): Record<string, unknown> | str
     if (!titleState) return "title_state";
     body.title_state = titleState;
   }
-  if (!projectAccount(raw, body)) return "account";
-  return body;
+  const account = projectAccount(raw, body);
+  return account === true ? body : account;
 }
 
 // Keep only display labels, never the raw user agent.

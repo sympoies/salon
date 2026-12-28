@@ -102,7 +102,7 @@ async function fixture(t: TestContext, enabled = true, extensions: readonly impo
         reads++;
         notifyRead?.(); if (holdRead && !await waitForRelease(holdRead)) return void res.destroy(new Error("timed out waiting for held destination read"));
         if (listUnavailable) return void res.writeHead(503).end(JSON.stringify({ ok: false, error: { code: "unavailable" } }));
-        return void res.end(JSON.stringify({ ok: true, data: { sessions: records } }));
+        return void res.end(JSON.stringify({ ok: true, data: { capabilities: { agy_create_account: name === "target" }, sessions: records } }));
       }
       if (req.method !== "POST" || req.url !== "/sessions") return void res.writeHead(404).end();
       const chunks: Buffer[] = []; for await (const chunk of req) chunks.push(Buffer.from(chunk));
@@ -591,4 +591,14 @@ test("an attested create the account check refuses never reaches the destination
   assert.equal(refused.body.error.code, "account-refused");
   assert.equal(f.target.seen.length, 0);
   assert.deepEqual(seen, [{ machine: "target", provider: "codex", account: "example" }]);
+});
+
+test("attested agy creates sign the account only on a supporting destination", async t => {
+  const f = await fixture(t);
+  const request = { ...input, session: { ...input.session, agent: "agy", account: "example" } };
+  const refused = await f.post({ ...request, machine: "alternative" });
+  assert.equal(refused.body.error.code, "agy-account-unsupported");
+  assert.equal(f.alternative.seen.length, 0);
+  assert.equal((await f.post(request)).status, 201);
+  assert.equal(JSON.parse(f.target.seen[0]!.body).account, "example");
 });

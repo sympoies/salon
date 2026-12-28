@@ -77,6 +77,15 @@ Errors:
   mode, prompt and ordinary provider arguments.
 - The successful response must confirm the requested provider conversation before ownership is claimed.
 
+### Select an Antigravity account on a fresh create
+
+Check `data.machines[].capabilities.agy_create_account` in `GET /api/sessions` for the target.
+Only `true` indicates support. Send `{"agent":"agy","account":"example"}` as the session.
+Omit `account` to use the default login. Account selection excludes resume and provider-specific account fields.
+
+The edge checks the target again before dispatch. If support is absent, it returns
+`409 agy-account-unsupported` without starting a session. The daemon can still refuse a specific login.
+
 ### Preserve explicit account consent
 
 - A resumed create may include the optional boolean `session.resume_account_explicit`.
