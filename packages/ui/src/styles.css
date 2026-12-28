@@ -596,7 +596,8 @@
    collapsed row inside the row's width, never takes pointer input and never
    shifts layout; touch pointers and an expanded row never show it. A pointer
    hover places it at --hover-x; keyboard focus keeps the row's left edge.
-   A row near the pane's bottom opens it above instead. */
+   A row near the pane's bottom opens it above instead. In a short pane its
+   height is limited and the body is cut, never the header. */
 .mailbox-event > .mailbox-event-disclosure > summary { position: relative; }
 
 .mailbox-event-hover {
@@ -632,7 +633,10 @@
   margin: 0 0 var(--space-xs);
 }
 
-.mailbox-event-hover-head { color: var(--conversation-meta); }
+.mailbox-event-hover-head {
+  flex: none;
+  color: var(--conversation-meta);
+}
 
 .mailbox-event-hover-body {
   display: -webkit-box;
