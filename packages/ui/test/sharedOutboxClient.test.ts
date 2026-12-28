@@ -1924,6 +1924,7 @@ for (const label of ["Resend", "Discard"]) test(`${label} on a reply that anothe
 });
 
 for (const [code, reason] of [
+  ["outbox-maintenance", "The server is in maintenance. Your text is kept. Try again shortly."],
   ["outbox-lifecycle-pending", "This session is being stopped, archived or deleted. Try again after that finishes."],
   ["outbox-not-refused", "The server has no proof that this reply was not delivered, so it was not sent again."],
 ] as const) test(`a Resend refused as ${code} keeps the reply and shows that reason until the next action`, async () => {

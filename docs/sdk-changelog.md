@@ -8,6 +8,10 @@ Changes in each Salon core SDK release, newest first.
 
 ## Unreleased
 
+- An operator can pause new replies while an edge is replaced, with the new command `agent-console-outbox-pause`.
+  A paused edge answers 503 with `outbox-maintenance`, and an extension gets the new `EdgeOutboxError` code
+  `maintenance`. Queued replies stay queued, and the pause ends by itself after at most 15 minutes. See
+  [Reply maintenance pause](reply-maintenance-pause.md).
 - **Reconnect** on the Shell page now says "Shell is unreachable. Check the network connection." after
   3 seconds without a result (issue #1523). It no longer needs the browser to report that it is offline.
   The message goes away when the terminal opens again. Any Shell request without a response shows the same text.

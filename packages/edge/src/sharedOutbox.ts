@@ -134,6 +134,8 @@ export class SharedOutboxDispatcher {
     return JSON.stringify([target.machine, target.sessionId, target.incarnation]);
   }
   #overdue(target: OutboxTarget, item: SharedOutboxItem, now = Date.now()): boolean {
+    // Nothing can be claimed during a pause, so that time never makes a reply stale.
+    if (this.#options.store.paused(now)) return false;
     const { key, since } = this.#waiting(target, item);
     const lastWork = this.#working.get(this.#turnKey(target)) ?? 0;
     return now - Math.max(since, lastWork) > (this.#prompted.has(key) ? PROMPT_MAX_WAIT_MS : SEND_MAX_WAIT_MS);
@@ -180,6 +182,7 @@ export class SharedOutboxDispatcher {
         if (access(target, "observe")) this.#expire(target, now);
       }
       store.acknowledgeExpiredBlockers(now);
+      if (store.paused(now)) return;
       // One observation per machine per round; every target still checks its
       // current ownership/generation again after each asynchronous boundary.
       const observations = new Map<string, Array<Record<string, unknown>> | null>();
@@ -322,6 +325,7 @@ export class SharedOutboxDispatcher {
       if (!this.#stopped) store.settle(attempt, null);
     } finally {
       this.#active.delete(attempt.item.request_id!);
+      store.endSend(attempt.item.request_id!);
       if (!this.#stopped && store.get(target, attempt.item.id)?.error_code === "agent-blocked") this.#notePrompt(target);
     }
   }

@@ -589,3 +589,17 @@ test("a linked resend preserves the original extension input and the successor's
   assert.equal(store.extensionInputForDelivery("other", identity.extensionId, { outboxIntentId: refused.id }), undefined);
   assert.equal(store.extensionInputForDelivery(identity.principalId, identity.extensionId, { receiptRequestId: refused.request_id! }), undefined);
 });
+
+test("a paused edge refuses a new extension input, replays an existing one and admits the refused one once", async t => {
+  const f = await fixture(t);
+  const store = new OutboxStore(f.path);
+  t.after(() => store.close());
+  assert.equal((await f.call("PUT", primaryToken, input)).status, 201);
+  store.pause("deploy-a", 600_000);
+  const next = { ...input, inputId: "paused-input" };
+  await expectError(await f.call("PUT", primaryToken, next), 503, "maintenance");
+  assert.equal((await f.call("PUT", primaryToken, input)).status, 200);
+  store.resume("deploy-a");
+  assert.equal((await f.call("PUT", primaryToken, next)).status, 201);
+  assert.equal((await f.call("PUT", primaryToken, next)).status, 200);
+});

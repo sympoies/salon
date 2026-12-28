@@ -1857,3 +1857,59 @@ test("a confirmed resend never runs an unconfirmed agy shell reply again", async
   assert.deepEqual((await f.list()).items, [checked]);
   assert.equal(f.state.shellPosts.length, 1);
 });
+
+test("a pause refuses every reply route with one code, and each works once after the resume", async t => {
+  const f = await fixture(t);
+  f.state.mode = "submitted";
+  const operator = new OutboxStore(f.statePath);
+  t.after(() => operator.close());
+  await f.admit("before", "Before the pause");
+  await f.until(async () => (await f.list()).items[0]?.state === "submitted");
+  operator.pause("deploy-a", 600_000);
+  const posts = f.state.posts.length;
+  const during = () => f.request("/during", "PUT", { ...admission, text: "During the pause" });
+  const direct: [string, () => Promise<Response>][] = [
+    ["send", () => f.lifecycle("/send", "POST", { text: "Direct" })],
+    ["prompt", () => f.lifecycle("/prompt", "POST", { text: "Direct" })],
+    ["prompt/v2", () => f.lifecycle("/prompt/v2", "POST", { text: "Direct", expected_session_incarnation: incarnation })],
+  ];
+  for (const [name, call] of [["outbox item", during] as const, ...direct]) {
+    const response = await call();
+    assert.equal(response.status, 503, name);
+    assert.equal((await response.json() as { error: { code: string } }).error.code, "outbox-maintenance", name);
+  }
+  assert.equal(f.state.posts.length, posts);
+  assert.equal((await f.request("/before", "PUT", { ...admission, text: "Before the pause" })).status, 200, "an admitted reply still answers");
+
+  await f.restart();
+  assert.equal((await during()).status, 503, "a new edge starts paused");
+  operator.resume("deploy-a");
+  assert.equal((await during()).status, 201);
+  assert.equal((await during()).status, 200);
+  await f.until(async () => (await f.list()).items.every(item => item.state === "submitted"));
+  assert.deepEqual(f.state.posts.map(post => post.text), ["Before the pause", "During the pause"]);
+  // This host has no `send` and `prompt` routes: its 404 shows that the edge forwarded them again.
+  for (const [name, call] of direct) assert.equal((await call()).status, name === "prompt/v2" ? 200 : 404, name);
+  assert.equal(f.state.posts.length, 3);
+  assert.equal(operator.pauseStatus().in_flight, 0, "a direct send leaves no record behind");
+});
+
+test("a paused check keeps the earlier inconclusive result, so the confirmed resend still works", async t => {
+  const f = await fixture(t);
+  f.state.mode = "unknown-receipt";
+  const operator = new OutboxStore(f.statePath);
+  t.after(() => operator.close());
+  await f.admit();
+  await f.until(async () => (await f.list()).items[0]?.state === "unknown");
+  const unknown = (await f.list()).items[0]!;
+  assert.equal((await f.check(unknown.request_id!)).status, 409);
+  operator.pause("deploy-a", 600_000);
+  assert.equal((await f.check(unknown.request_id!)).status, 503);
+  assert.equal(f.state.settles.length, 1);
+  const current = (await f.list()).items[0]!;
+  const resend = () => f.request("/intent-a", "PATCH", { operation: "resend_unconfirmed", base_revision: current.revision,
+    resend_of: current.request_id, confirm_duplicate: true, expected_session_incarnation: incarnation });
+  assert.equal((await resend()).status, 503);
+  operator.resume("deploy-a");
+  assert.equal((await resend()).status, 200);
+});

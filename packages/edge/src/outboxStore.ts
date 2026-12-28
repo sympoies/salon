@@ -4,7 +4,7 @@ import { deliveryState, isShellReply, resendPredecessor, CLAUDE_COMPACTION_IN_PR
   validOutboxText, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot,
   type UnconfirmedResendAction } from "@agent-console/shared/shared-outbox";
 import type { EdgeOutboxInputKey, EdgeOutboxSource } from "./extensions.ts";
-import { normalizePromptReceipt, type PromptReceipt } from "@agent-console/shared/prompt-receipt";
+import { isPromptRequestId, normalizePromptReceipt, type PromptReceipt } from "@agent-console/shared/prompt-receipt";
 
 export interface OutboxTarget {
   readonly principalId: string;
@@ -121,7 +121,7 @@ const RETIRED_PRINCIPAL_MAX_ITEMS = 2_500;
 const TRANSFER_SHARE_MAX_BYTES = 2 * 1024 * 1024;
 // agent-session v1.46.1 serve-prompt-v1 allows 60 s for compaction.
 // Leave time for the pane to become ready and for acknowledgement after paste.
-const SHARED_PROMPT_SUBMIT_TIMEOUT_MS = 80_000;
+export const SHARED_PROMPT_SUBMIT_TIMEOUT_MS = 80_000;
 const COMPACTION_RETRY_DELAY_MS = 2_000;
 const DRAFT_RETRY_MAX_DELAY_MS = 60_000;
 // Longer than every recorded compaction; the longest took 1,351 seconds.
@@ -137,6 +137,26 @@ export class OutboxError extends Error {
   readonly status: number;
   constructor(code: string, status: number) { super(code); this.code = code; this.status = status; }
 }
+
+/** A caller that dies cannot keep the edge paused for longer than this. */
+export const OUTBOX_PAUSE_MAX_MS = 15 * 60_000;
+export const OUTBOX_MAINTENANCE = "outbox-maintenance";
+interface PauseRow { owner_token: string; started_at: number; expires_at: number; ended_at: number | null }
+export interface OutboxPauseStatus {
+  readonly paused: boolean;
+  readonly owner_token: string | null;
+  readonly expires_at: number | null;
+  readonly remaining_ms: number;
+  /** Posts to a host that may still be open: claimed replies and direct sends. */
+  readonly in_flight: number;
+  /** Replies that stay in the database and are carried over a restart. */
+  readonly queued: number;
+  readonly sending: number;
+  readonly unknown: number;
+}
+// A pause that seems to last longer than the maximum was started before the clock moved back.
+const pauseLive = (row: PauseRow, now: number): boolean =>
+  row.ended_at === null && now < row.expires_at && row.expires_at - now <= OUTBOX_PAUSE_MAX_MS;
 
 /** Owns only outbox tables in the configured state DB. Transactions never span network I/O. */
 export class OutboxStore {
@@ -186,6 +206,13 @@ export class OutboxStore {
         ) STRICT;
         CREATE TABLE IF NOT EXISTS outbox_lifecycle (
           machine TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY(machine,session_id)
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS outbox_pause (
+          id INTEGER PRIMARY KEY CHECK(id=1), owner_token TEXT NOT NULL,
+          started_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, ended_at INTEGER
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS outbox_open_sends (
+          id TEXT PRIMARY KEY, deadline_at INTEGER NOT NULL
         ) STRICT;
       `);
       // Upgrade queue metadata atomically while retaining existing attempt evidence.
@@ -391,6 +418,80 @@ export class OutboxStore {
     }
   }
   close(): void { this.#db.close(); }
+  #pauseRow(): PauseRow | undefined {
+    return this.#db.prepare("SELECT owner_token,started_at,expires_at,ended_at FROM outbox_pause WHERE id=1").get() as PauseRow | undefined;
+  }
+  paused(now = Date.now()): boolean {
+    const row = this.#pauseRow();
+    return row !== undefined && pauseLive(row, now);
+  }
+  /** Stop every new reply and claim until `resume` or the expiry. Repeating a live pause never extends it. */
+  pause(token: string, durationMs: number, now = Date.now()): { readonly expires_at: number } {
+    if (!isPromptRequestId(token) || !Number.isSafeInteger(durationMs) || durationMs < 1 || durationMs > OUTBOX_PAUSE_MAX_MS)
+      throw new OutboxError("outbox-invalid-request", 400);
+    return this.#transaction(() => {
+      const current = this.#pauseRow();
+      if (current && pauseLive(current, now)) {
+        if (current.owner_token !== token) throw new OutboxError("outbox-pause-busy", 409);
+        return { expires_at: current.expires_at };
+      }
+      // A late retry of a finished operation must not pause the edge again.
+      if (current?.owner_token === token) throw new OutboxError("outbox-pause-ended", 409);
+      this.#db.prepare("INSERT OR REPLACE INTO outbox_pause(id,owner_token,started_at,expires_at,ended_at) VALUES(1,?,?,?,NULL)")
+        .run(token, now, now + durationMs);
+      return { expires_at: now + durationMs };
+    });
+  }
+  /** End the caller's own pause. `false` means that it had already ended, so replies were accepted since. */
+  resume(token: string, now = Date.now()): boolean {
+    return this.#transaction(() => {
+      const current = this.#pauseRow();
+      if (current?.owner_token !== token) throw new OutboxError("outbox-pause-not-owner", 409);
+      if (!pauseLive(current, now)) return false;
+      this.#db.prepare("UPDATE outbox_pause SET ended_at=? WHERE id=1").run(now);
+      return true;
+    });
+  }
+  pauseStatus(now = Date.now()): OutboxPauseStatus {
+    return this.#transaction(() => {
+      const current = this.#pauseRow();
+      const live = current && pauseLive(current, now) ? current : undefined;
+      const { open } = this.#db.prepare("SELECT count(*) AS open FROM outbox_open_sends WHERE deadline_at>?").get(now) as { open: number };
+      const counts = new Map((this.#db.prepare(`SELECT json_extract(intent_json,'$.state') AS state, count(*) AS count FROM outbox_items
+        WHERE json_extract(intent_json,'$.state') IN ('queued','sending','unknown') GROUP BY 1`).all() as { state: string; count: number }[])
+        .map(row => [row.state, row.count]));
+      return { paused: live !== undefined, owner_token: live?.owner_token ?? null, expires_at: live?.expires_at ?? null,
+        remaining_ms: live ? live.expires_at - now : 0, in_flight: open,
+        queued: counts.get("queued") ?? 0, sending: counts.get("sending") ?? 0, unknown: counts.get("unknown") ?? 0 };
+    });
+  }
+  #requireUnpaused(now = Date.now()): void {
+    if (this.paused(now)) throw new OutboxError(OUTBOX_MAINTENANCE, 503);
+  }
+  /** Callers return an existing result first; only new work needs an open edge and session. */
+  #requireOpen(target: OutboxTarget): void {
+    this.#requireUnpaused();
+    if (this.#lifecycleBlocked(target)) throw new OutboxError("outbox-lifecycle-pending", 409);
+  }
+  #recordSend(id: string, deadlineAt: number, now: number): void {
+    this.#db.prepare("DELETE FROM outbox_open_sends WHERE deadline_at<=?").run(now);
+    // The request timer starts a little later than this record.
+    this.#db.prepare("INSERT INTO outbox_open_sends(id,deadline_at) VALUES(?,?)").run(id, deadlineAt + 1_000);
+  }
+  /** Admit one direct post to a host. A pause refuses it here or counts it until `endSend`. */
+  beginSend(timeoutMs: number): string {
+    return this.#transaction(() => {
+      const now = Date.now();
+      this.#requireUnpaused(now);
+      const id = randomUUID();
+      this.#recordSend(id, now + timeoutMs, now);
+      return id;
+    });
+  }
+  endSend(id: string): void {
+    // The post has its own result. A record that stays behind lapses at its deadline.
+    try { this.#db.prepare("DELETE FROM outbox_open_sends WHERE id=?").run(id); } catch { /* See above. */ }
+  }
   /** Read the attempt recorded before dispatch, even while its receipt is pending. */
   intentForRequest(target: OutboxTarget, requestId: string): string | undefined {
     const row = this.#db.prepare("SELECT intent_id FROM outbox_attempts WHERE request_id=? AND scope=?")
@@ -662,7 +763,7 @@ export class OutboxStore {
     const pruned = this.#db.prepare("SELECT 1 FROM outbox_attempts WHERE scope=? AND intent_id=? LIMIT 1")
       .get(key(target), id);
     if (pruned) throw new OutboxError("outbox-admission-replay-pruned", 409);
-    if (this.#lifecycleBlocked(target)) throw new OutboxError("outbox-lifecycle-pending", 409);
+    this.#requireOpen(target);
     if (!transfer) {
       const share = this.#share(target);
       if (share.count >= TRANSFER_SHARE_MAX_ITEMS || share.bytes + Buffer.byteLength(text, "utf8") > TRANSFER_SHARE_MAX_BYTES)
@@ -793,7 +894,7 @@ export class OutboxStore {
       // An unconfirmed command may have run, so it never runs again.
       if (attempt.shell) throw new OutboxError("outbox-shell-resend-unavailable", 409);
       if (!credentialGeneration) throw new OutboxError("outbox-authorization-changed", 403);
-      if (this.#lifecycleBlocked(target)) throw new OutboxError("outbox-lifecycle-pending", 409);
+      this.#requireOpen(target);
       const settled = this.#db.prepare("SELECT 1 FROM outbox_attempts WHERE request_id=? AND settle_inconclusive_at IS NOT NULL")
         .get(action.resend_of);
       if (!settled) throw new OutboxError("outbox-settle-required", 409);
@@ -814,7 +915,7 @@ export class OutboxStore {
         return this.#write(target, { ...current, state: "cancelled", edit_hold: null });
       }
       if (!credentialGeneration) throw new OutboxError("outbox-authorization-changed", 403);
-      if (this.#lifecycleBlocked(target)) throw new OutboxError("outbox-lifecycle-pending", 409);
+      this.#requireOpen(target);
       const predecessor = resendPredecessor(current);
       if (current.request_id || current.receipt || action.resend_of) {
         // Salon v0.1.173 and earlier send no resend_of. A stored refused receipt is then the only accepted proof.
@@ -1019,15 +1120,18 @@ export class OutboxStore {
     return { target, item: value, credentialGeneration: row.credential_generation, deviceId: row.device_id, idleBoundary: null, observedIdleOnly: false, shell: false,
       ...(extension && { extensionGrant: (JSON.parse(extension.admission) as ExtensionOutboxInput).grant }) };
   }
-  /** When this reply was admitted, last explicitly retried, or last known to wait for a compaction. */
-  waitingSince(attempt: Pick<OutboxAttempt, "target" | "item">): number {
+  /** When this reply was admitted, last explicitly retried, last known to wait for a compaction, or released by the end of a pause. */
+  waitingSince(attempt: Pick<OutboxAttempt, "target" | "item">, now = Date.now()): number {
     const row = this.#db.prepare("SELECT MAX(retried_at,compaction_seen_at) AS since FROM outbox_items WHERE scope=? AND id=?")
       .get(key(attempt.target), attempt.item.id) as { since: number } | undefined;
-    return row?.since || attempt.item.created_at;
+    const pause = this.#pauseRow();
+    const pauseEnd = pause && !pauseLive(pause, now) ? Math.min(pause.ended_at ?? pause.expires_at, now) : 0;
+    return Math.max(row?.since || attempt.item.created_at, pauseEnd);
   }
   claim(candidate: OutboxAttempt, boundary: string | null, now?: number, observedIdleOnly = false): (OutboxAttempt & { readonly submitDeadlineAt: number }) | undefined {
     return this.#transaction(() => {
       const claimedAt = now ?? Date.now();
+      if (this.paused(claimedAt)) return undefined;
       const current = this.candidate(candidate.target, claimedAt);
       if (!current || current.item.id !== candidate.item.id || current.item.revision !== candidate.item.revision) return undefined;
       // The daemon never spends a boundary on an ungated attempt, so a refused one, which
@@ -1048,6 +1152,7 @@ export class OutboxStore {
           fingerprint(JSON.stringify(payload)),
           boundary, randomBytes(32).toString("hex"), observedIdleOnly ? 1 : 0, idleWithoutBoundary ? 1 : 0);
       const submitDeadlineAt = claimedAt + SHARED_PROMPT_SUBMIT_TIMEOUT_MS;
+      this.#recordSend(requestId, submitDeadlineAt, claimedAt);
       const sending = this.#write(current.target, { ...current.item, state: "sending", request_id: requestId, receipt: null },
         submitDeadlineAt);
       return { ...current, item: sending, idleBoundary: boundary, observedIdleOnly,

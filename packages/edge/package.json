@@ -7,7 +7,8 @@
   "bin": {
     "agent-console-test-credential": "./dist-package/scripts/test-credential.js",
     "agent-console-machine-preferences": "./dist-package/src/machinePreferencesCli.js",
-    "agent-console-outbox-lifecycle": "./dist-package/scripts/outbox-lifecycle.js"
+    "agent-console-outbox-lifecycle": "./dist-package/scripts/outbox-lifecycle.js",
+    "agent-console-outbox-pause": "./dist-package/scripts/outbox-pause.js"
   },
   "exports": {
     "./extensions": {

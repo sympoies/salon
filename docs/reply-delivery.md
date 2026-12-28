@@ -202,6 +202,8 @@ Busy terminal draft or blocked agent:
 - This also applies while the session cannot be listed or claimed.
 - A backlog from an outage or upgrade is therefore not delivered on its own.
 - A reply held for editing does not expire while held.
+- A [maintenance pause](reply-maintenance-pause.md) does not make a reply stale.
+  Its deadline starts again when the pause ends.
 
 While Claude compacts:
 
