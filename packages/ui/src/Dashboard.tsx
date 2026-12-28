@@ -139,6 +139,7 @@ import { StatusNotice } from "./StatusNotice.tsx";
 import { useStatusNotice } from "./useStatusNotice.ts";
 import { TransientNoticeContext, type TransientNoticeControl } from "./transientNotice.ts";
 import { useResultNotices } from "./useResultNotices.ts";
+import { transientStatusNotice } from "./statusNoticeModel.ts";
 import {
   buildMaintenanceActionRequest,
   createSessionMaintenanceIncident,
@@ -1581,12 +1582,15 @@ export function Dashboard({
   // to it the same way a fresh create does: arm the pending-focus key and let
   // the list reconcile it, which also handles the machine filter and the
   // grid-slot versus full-session choice once the session actually appears.
-  const focusResumedSession = useCallback(async (resumed: { readonly machine: string; readonly id: string }) => {
+  const focusResumedSession = useCallback(async (resumed: { readonly machine: string; readonly id: string; readonly originalAccountUnknown?: true }) => {
     pendingCreatedFocusKeyRef.current = sessionKey(resumed);
     pendingCreatedGridPageRef.current = null;
     pendingCreatedFocusFulfilledRef.current = false;
+    if (resumed.originalAccountUnknown) {
+      showTransientNotice(transientStatusNotice("The original account for this conversation is unknown; the host login is used."));
+    }
     await refresh();
-  }, [refresh]);
+  }, [refresh, showTransientNotice]);
 
   // Keep the poll's machine allowlist current and refresh immediately when a
   // machine is toggled: enabling a spoke connects at once, disabling drops it

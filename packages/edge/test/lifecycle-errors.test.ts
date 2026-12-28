@@ -90,6 +90,77 @@ test("history resume forwards the live session that already owns the conversatio
   }
 });
 
+test("history resume account unavailable explains no session was started without daemon details", () => {
+  let status = 0;
+  let payload = "";
+  const response = {
+    writeHead(code: number) { status = code; },
+    end(value: string) { payload = value; },
+  } as unknown as ServerResponse;
+  forwardHistoryResumeDaemon(response, {
+    status: 503,
+    body: { ok: false, error: { code: "history-resume-account-unavailable", message: "account private-name at /private/home", details: { account: "private-name" } } },
+  });
+  assert.equal(status, 503);
+  assert.deepEqual(JSON.parse(payload), {
+    ok: false,
+    error: {
+      code: "history-resume-account-unavailable",
+      message: "the account saved with this conversation is not available on this machine; no session was started",
+    },
+  });
+  assert.doesNotMatch(payload, /private/);
+});
+
+test("archive refused for an invalid account binding explains the session was not archived", () => {
+  for (const code of ["claude-account-binding-invalid", "codex-account-binding-invalid"]) {
+    let status = 0;
+    let payload = "";
+    const response = {
+      writeHead(value: number) { status = value; },
+      end(value: string) { payload = value; },
+    } as unknown as ServerResponse;
+    forwardArchiveDaemon(response, {
+      status: 422,
+      body: { ok: false, error: { code, message: "binding for private-name at /private/home is corrupt", details: { account: "private-name" } } },
+    }, "s1");
+    assert.equal(status, 422, code);
+    assert.deepEqual(JSON.parse(payload), {
+      ok: false,
+      error: { code, message: "the session's account record is invalid; the session was not archived" },
+    }, code);
+    assert.doesNotMatch(payload, /private/, code);
+  }
+});
+
+test("history resume forwards original_account_known only when it is a boolean", () => {
+  const cases: Array<[unknown, Record<string, unknown> | undefined]> = [
+    [false, { original_account_known: false }],
+    [true, { original_account_known: true }],
+    ["false", undefined],
+    [undefined, undefined],
+  ];
+  for (const [value, expected] of cases) {
+    let payload = "";
+    const response = {
+      writeHead() {},
+      end(text: string) { payload = text; },
+    } as unknown as ServerResponse;
+    const data: Record<string, unknown> = { session: { id: "live-9", agent: "claude" } };
+    if (value !== undefined) data.original_account_known = value;
+    forwardHistoryResumeDaemon(response, { status: 200, body: { ok: true, data } });
+    const body = JSON.parse(payload);
+    assert.equal(body.ok, true);
+    assert.equal(body.data.session.id, "live-9");
+    assert.deepEqual(
+      expected ? { original_account_known: body.data.original_account_known } : {},
+      expected ?? {},
+      `original_account_known=${String(value)}`,
+    );
+    if (expected === undefined) assert.equal(Object.hasOwn(body.data, "original_account_known"), false);
+  }
+});
+
 // #712: an unlisted daemon code still names the cause in History; the daemon's
 // own message stays private.
 test("#712 history resume keeps an unlisted daemon error code without its private message", () => {
