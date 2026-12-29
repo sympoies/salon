@@ -201,7 +201,6 @@
     "packages/ui/src/InlineTitleEditor.tsx": "ef9dbd5809b99380c783fc879cf80bd291bf0dd3e8141121741f45433400302f",
     "packages/ui/src/LayoutIcons.tsx": "f820737df468c22fe0b3567c7053b63d1cc037479ce73acb24c347faae2cf379",
     "packages/ui/src/LayoutPicker.tsx": "1f1c3320f1578b4498ba89d3a89815877158c42b55a1478d59510ce10e1cbb8e",
-    "packages/ui/src/LiveConversationPanel.tsx": "a729da53c8a1b9a897ec1d77a0d9977afbd9668ccc0526f9980c51180f7b4a12",
     "packages/ui/src/Login.tsx": "aff59b07cfd387c0aec5a1ee7aa5031a58deec3e49fc447ccda5b9acd9089107",
     "packages/ui/src/MacTitleBar.tsx": "8271e163a80814a48b69b5f4bdf3e24b1dcf6ab026dae937b9445255a34c1c57",
     "packages/ui/src/MachineBadge.tsx": "4c2b9528f77d19df68d412a750ba0c59702631ee2bb7caff78ff0d2522bcd774",
@@ -448,7 +447,7 @@
     "packages/ui/test/layoutOrder.test.ts": "40a8803c0bef2e68e7d4d4b2c3111dcfe7e9d42d3a3db73ff00350d46c9e82e1",
     "packages/ui/test/layoutPersistence.test.ts": "f6b89d6f729653f49b89545a11530bc1b07ce1a0780943825a74923bd2c9c2e6",
     "packages/ui/test/layoutPicker.test.ts": "3cb26829f4fec490d395ff1055162a2e2e2e38886d34256b50a92185eb16b60e",
-    "packages/ui/test/liveConversationPanel.test.ts": "2c2959b447ac26d0d4e3826e66e8d5b165773486ce0ff6dd2630280849677d12",
+    "packages/ui/test/conversationPanes.test.ts": "2c2959b447ac26d0d4e3826e66e8d5b165773486ce0ff6dd2630280849677d12",
     "packages/ui/test/macTitleBar.test.ts": "cfb1cd3714dff18b1349ce563c1fd0612374555342ff5ff8b7d9c897ff54d336",
     "packages/ui/test/macTitleBarModal.browser.test.ts": "a03cc4ff82cf6eedcb22556bc310d6d61fc1408b1d85e08201b9b277ea52b069",
     "packages/ui/test/machineColors.test.ts": "dd95cdc54d81999caca8df0c38f1f39a372e81e9e541ef232fc2270d57add439",
@@ -651,7 +650,7 @@
     },
     "packages/ui/package.json": {
       "upstreamSha256": "879df3dda266feb2d41574e164b7846c5c44e2d4e5ac5f452925af6f3978538a",
-      "importedSha256": "72852d324e9a584f43697496f8ba4760f5d0a8788259db1d3b130ace91432eb6"
+      "importedSha256": "c1f3c66e5ce4a61fae09898ea79d5ced29370ec33b400b9c1ea0cf89b7aec971"
     },
     "packages/ui/src/extensions.tsx": {
       "upstreamSha256": "d74f36fb4a5dff7fd66f7f0c3a1ce739403fd36af2ab9a41ac9fc29ed193c1b1",
@@ -672,7 +671,6 @@
   },
   "acceptedChangeReviewedCommit": "112e886557533c44e9db50280ea32d37bc4fc2e8",
   "acceptedChangeFiles": [
-    "packages/ui/src/LiveConversationPanel.tsx",
     "packages/ui/src/PhoneConversationPane.tsx",
     "packages/ui/src/SessionConversationPane.tsx",
     "packages/ui/src/SharedOutgoingReplies.tsx",

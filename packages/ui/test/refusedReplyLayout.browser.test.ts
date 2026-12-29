@@ -19,7 +19,7 @@ test("the newest refused reply stays above the composer while following the conv
     import { createRoot } from "react-dom/client";
     import { PhoneConversationPane } from "/src/PhoneConversationPane.tsx";
     import { SessionSlot } from "/src/SessionSlot.tsx";
-    import { LiveConversationPanel } from "/src/LiveConversationPanel.tsx";
+    import { SessionConversationPane } from "/src/SessionConversationPane.tsx";
     import { makeSession, makeSessionSlotProps } from "/test/support/fixtures.ts";
     import { syncPhoneTier } from "/src/phoneTier.ts";
     import { setCopies, setItems } from "fixture-outbox";
@@ -59,9 +59,9 @@ test("the newest refused reply stays above the composer while following the conv
     window.runRefusedReplyFixture = async (view, theme) => {
       document.documentElement.setAttribute("data-theme", theme);
       syncPhoneTier();
-      const component = view === "phone" ? PhoneConversationPane : LiveConversationPanel;
+      const component = view === "phone" ? PhoneConversationPane : SessionConversationPane;
       const props = { session, machineReachable: true, swipeEnabled: false, onSwipe() {},
-        refreshRef: { current: null }, onClose() {}, showComposer: true, docked: view === "dock" };
+        refreshRef: { current: null } };
       const tile = makeSessionSlotProps({ session, slot: "fixture/sample", options: [session] });
       const content = view === "tile"
         ? React.createElement("ol", { className: "session-workspace desktop mode-2 slots-2" },
@@ -109,11 +109,6 @@ test("the newest refused reply stays above the composer while following the conv
       await waitFor(() => viewport().querySelector('[data-status="taken-back"]'));
       await afterLayout();
       const takenBack = measure();
-      // A drawer can hide its composer; Edit must open it.
-      if (view === "drawer") {
-        root.render(React.createElement(component, { ...props, showComposer: false }));
-        await waitFor(() => document.querySelector(".conversation-reply-toggle") && !editor()?.offsetParent);
-      }
       [...viewport().querySelectorAll('[data-status="taken-back"] button')].find(button => button.textContent === "Edit").click();
       await waitFor(() => editor()?.offsetParent && document.activeElement === editor());
       const edited = { text: editor().value, bubbles: viewport().querySelectorAll('[data-status="taken-back"]').length };

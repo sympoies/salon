@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { measureUiMarkup } from "./support/browserLayout.ts";
 
-for (const view of ["local", "shared"] as const) for (const [width, container] of [[360, "phone-conversation-pane"], [390, "phone-conversation-pane"], [412, "phone-conversation-pane"], [1280, "slot-conversation-pane"], [1280, "conversation-dock"], [1280, ""]] as const) {
+for (const view of ["local", "shared"] as const) for (const [width, container] of [[360, "phone-conversation-pane"], [390, "phone-conversation-pane"], [412, "phone-conversation-pane"], [1280, "slot-conversation-pane"], [1280, ""]] as const) {
   test(`refused ${view} reply aligns with history at ${width}px in ${container || "viewer"}`, () => {
     const shared = view === "shared";
     const markup = `<style>html,body{margin:0}.history-messages{height:500px;box-sizing:border-box}</style><div class="${container}"><div class="history-viewer"><div class="history-messages">

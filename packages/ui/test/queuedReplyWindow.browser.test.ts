@@ -18,7 +18,7 @@ test("a reply consumed before the newest history page is retired, and an unread 
     import React from "react";
     import { createRoot } from "react-dom/client";
     import { PhoneConversationPane } from "/src/PhoneConversationPane.tsx";
-    import { LiveConversationPanel } from "/src/LiveConversationPanel.tsx";
+    import { SessionConversationPane } from "/src/SessionConversationPane.tsx";
     import { SessionSlot } from "/src/SessionSlot.tsx";
     import { makeSession, makeSessionSlotProps } from "/test/support/fixtures.ts";
     import { syncPhoneTier } from "/src/phoneTier.ts";
@@ -45,7 +45,7 @@ test("a reply consumed before the newest history page is retired, and an unread 
           React.createElement(SessionSlot, { ...tile, view: { ...tile.view, sessionListDisplay: "conversation" } }),
           React.createElement(SessionSlot, makeSessionSlotProps({ index: 1, slot: null })))
         : React.createElement(PhoneConversationPane, { session, machineReachable: true, swipeEnabled: false, onSwipe() {},
-          refreshRef: { current: null }, onClose() {}, showComposer: true, docked: false });
+          refreshRef: { current: null } });
       createRoot(document.querySelector("#root")).render(content);
       await waitFor(() => viewport()?.querySelector('[data-history-message-id="recent-2"]'));
     };
@@ -57,15 +57,21 @@ test("a reply consumed before the newest history page is retired, and an unread 
         { id: "pending", text: "Pending example", state: "queued", created_at: Date.now() - 10000 },
       ]);
       const props = makeSessionSlotProps({ session, slot: "fixture/sample", options: [session], focused: true, viewport: { mobile: true }, phoneConversation: true });
+      const paneRefresh = { current: null };
       const content = view === "phone"
         ? React.createElement(SessionSlot, { ...props, view: { ...props.view, phoneConversation: true, sessionListDisplay: "conversation" } })
-        : React.createElement(LiveConversationPanel, { session, docked: true, onClose() {} });
+        : React.createElement(SessionConversationPane, { session, machineReachable: true, refreshRef: paneRefresh });
       createRoot(document.querySelector("#root")).render(content);
       await waitFor(() => viewport()?.querySelector('[data-history-message-id="recent-2"]'));
       window.freshHistory = true;
-      const button = document.querySelector(view === "phone" ? ".slot-refresh" : ".conversation-refresh");
-      if (!button || button.getAttribute("aria-label") !== "Refresh conversation") throw Error("Refresh button missing");
-      button.click();
+      if (view === "phone") {
+        const button = document.querySelector(".slot-refresh");
+        if (!button || button.getAttribute("aria-label") !== "Refresh conversation") throw Error("Refresh button missing");
+        button.click();
+      } else {
+        if (!paneRefresh.current) throw Error("Pane refresh action missing");
+        await paneRefresh.current();
+      }
       await waitFor(() => viewport()?.querySelector('[data-history-message-id="fresh"]'));
       await afterLayout();
       return [...viewport().querySelectorAll(".history-outgoing-reply")].map(node => node.textContent);
