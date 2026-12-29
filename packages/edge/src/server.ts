@@ -153,7 +153,7 @@ import { openBoardService, type BoardServiceOptions } from "./board/service.ts";
 import { normalizeActivityTurnState, type ActivityTurnState } from "@agent-console/shared/activity";
 import {
   listSpeechEngines, MAX_SPEECH_BYTES, MAX_SPEECH_DURATION_SECONDS, readSpeechAudio, readSpeechEngine,
-  logSpeechSynthesis, readSpeechSynthesis, SPEECH_SYNTHESIS_CAPABILITIES, SPEECH_SYNTHESIS_CONTENT_TYPE, SpeechRequestError,
+  logSpeechSynthesis, logSpeechTranscription, readSpeechSynthesis, SPEECH_SYNTHESIS_CAPABILITIES, SPEECH_SYNTHESIS_CONTENT_TYPE, SpeechRequestError,
   SpeechSynthesisError, synthesisAudioSeconds, synthesizeSpeech, transcribeSpeech,
 } from "./speech.ts";
 
@@ -1888,31 +1888,39 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
 
       case "speech-transcription": {
         if (!csrfExempt(req)) return forbidCrossOrigin(res);
+        const startedAt = performance.now();
         const provider = config.speechProviders.find((candidate) => candidate.id === routeParam(route, "provider"));
         if (!provider || !canAccessSpeechProvider(provider, _principal)) {
+          logSpeechTranscription({ provider: "unknown", status: 404, code: "speech-provider-not-found", audioBytes: null, latencyMs: performance.now() - startedAt });
           sendJson(res, 404, { ok: false, error: { message: "speech provider not found" } });
           return;
         }
-        armRequestDeadline(req, res, 15_000);
+        const disconnect = new AbortController();
+        const abortOnClose = () => {
+          if (!res.writableEnded) disconnect.abort();
+        };
+        res.once("close", abortOnClose);
+        let audioBytes: number | null = null;
         try {
+          armRequestDeadline(req, res, 15_000);
           const engine = readSpeechEngine(req);
           const { audio, contentType } = await readSpeechAudio(req);
+          audioBytes = audio.length;
           armRequestDeadline(req, res, 125_000);
-          const disconnect = new AbortController();
-          const abortOnClose = () => {
-            if (!res.writableEnded) disconnect.abort();
-          };
-          res.once("close", abortOnClose);
-          try {
-            assertRequestAuthorized();
-            const result = await transcribeSpeech(provider, audio, contentType, engine, disconnect.signal);
-            if (!res.destroyed) sendJson(res, 200, { ok: true, data: { ...result, provider: provider.id } });
-          } finally {
-            res.off("close", abortOnClose);
-          }
+          assertRequestAuthorized();
+          const result = await transcribeSpeech(provider, audio, contentType, engine, disconnect.signal);
+          logSpeechTranscription({ provider: provider.id, status: 200, code: null, audioBytes, latencyMs: performance.now() - startedAt });
+          if (!res.destroyed) sendJson(res, 200, { ok: true, data: { ...result, provider: provider.id } });
         } catch (error) {
           if (!(error instanceof SpeechRequestError)) throw error;
+          logSpeechTranscription({
+            provider: provider.id, status: error.status,
+            code: disconnect.signal.aborted ? "client-disconnected" : error.code,
+            audioBytes, latencyMs: performance.now() - startedAt,
+          });
           if (!res.destroyed) sendJson(res, error.status, { ok: false, error: { message: error.message } });
+        } finally {
+          res.off("close", abortOnClose);
         }
         return;
       }

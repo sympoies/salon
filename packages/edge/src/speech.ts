@@ -11,18 +11,21 @@ const CONTENT_TYPES = new Set(["audio/webm", "audio/mp4", "audio/wav", "audio/og
 
 export class SpeechRequestError extends Error {
   readonly status: number;
-  constructor(status: number, message: string) {
+  /** Stable machine-readable code for the log line; null when not set. */
+  readonly code: string | null;
+  constructor(status: number, message: string, code: string | null = null) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
 export async function readSpeechAudio(req: IncomingMessage): Promise<{ audio: Buffer; contentType: string }> {
   const contentType = String(req.headers["content-type"] ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
-  if (!CONTENT_TYPES.has(contentType)) throw new SpeechRequestError(415, "unsupported audio format");
+  if (!CONTENT_TYPES.has(contentType)) throw new SpeechRequestError(415, "unsupported audio format", "unsupported-audio-format");
   const declared = req.headers["content-length"];
   if (declared !== undefined && (!/^\d+$/.test(declared) || Number(declared) > MAX_SPEECH_BYTES)) {
-    throw new SpeechRequestError(413, "audio exceeds 8 MiB limit");
+    throw new SpeechRequestError(413, "audio exceeds 8 MiB limit", "audio-too-large");
   }
   const chunks: Buffer[] = [];
   let size = 0;
@@ -30,14 +33,14 @@ export async function readSpeechAudio(req: IncomingMessage): Promise<{ audio: Bu
     for await (const chunk of req) {
       const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       size += bytes.length;
-      if (size > MAX_SPEECH_BYTES) throw new SpeechRequestError(413, "audio exceeds 8 MiB limit");
+      if (size > MAX_SPEECH_BYTES) throw new SpeechRequestError(413, "audio exceeds 8 MiB limit", "audio-too-large");
       chunks.push(bytes);
     }
   } catch (error) {
     if (error instanceof SpeechRequestError) throw error;
-    throw new SpeechRequestError(400, "audio upload was interrupted");
+    throw new SpeechRequestError(400, "audio upload was interrupted", "audio-upload-interrupted");
   }
-  if (size === 0) throw new SpeechRequestError(422, "audio is empty");
+  if (size === 0) throw new SpeechRequestError(422, "audio is empty", "audio-empty");
   return { audio: Buffer.concat(chunks, size), contentType };
 }
 
@@ -47,7 +50,7 @@ const ENGINE_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 export function readSpeechEngine(req: IncomingMessage): string | undefined {
   const raw = req.headers["x-speech-engine"];
   if (raw === undefined) return undefined;
-  if (typeof raw !== "string" || !ENGINE_TOKEN.test(raw)) throw new SpeechRequestError(400, "invalid speech engine");
+  if (typeof raw !== "string" || !ENGINE_TOKEN.test(raw)) throw new SpeechRequestError(400, "invalid speech engine", "invalid-speech-engine");
   return raw;
 }
 
@@ -130,22 +133,22 @@ export async function transcribeSpeech(
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(120_000)]) : AbortSignal.timeout(120_000),
     });
   } catch {
-    throw new SpeechRequestError(503, "speech service unavailable");
+    throw new SpeechRequestError(503, "speech service unavailable", "speech-provider-unavailable");
   }
-  if (response.status === 429) throw new SpeechRequestError(429, "speech service is busy");
+  if (response.status === 429) throw new SpeechRequestError(429, "speech service is busy", "speech-provider-busy");
   if (response.status === 400 || response.status === 503) {
     let message = response.status === 400 ? "speech engine is not recognized" : "speech engine is unavailable";
     try {
       const failure = await readBoundedJson(response) as { error?: { message?: unknown } };
       if (typeof failure.error?.message === "string" && failure.error.message.trim()) message = failure.error.message.slice(0, 300);
     } catch { /* keep the generic message */ }
-    throw new SpeechRequestError(response.status, message);
+    throw new SpeechRequestError(response.status, message, response.status === 400 ? "speech-engine-not-recognized" : "speech-engine-unavailable");
   }
-  if (!response.ok) throw new SpeechRequestError(502, "speech service rejected audio");
+  if (!response.ok) throw new SpeechRequestError(502, "speech service rejected audio", "speech-provider-rejected");
   const declared = Number(response.headers.get("content-length") ?? "0");
-  if (declared > MAX_RESPONSE_BYTES) throw new SpeechRequestError(502, "speech service returned an invalid response");
+  if (declared > MAX_RESPONSE_BYTES) throw new SpeechRequestError(502, "speech service returned an invalid response", "invalid-provider-response");
   const reader = response.body?.getReader();
-  if (!reader) throw new SpeechRequestError(502, "speech service returned an invalid response");
+  if (!reader) throw new SpeechRequestError(502, "speech service returned an invalid response", "invalid-provider-response");
   const chunks: Uint8Array[] = [];
   let size = 0;
   while (true) {
@@ -154,7 +157,7 @@ export async function transcribeSpeech(
     size += value.byteLength;
     if (size > MAX_RESPONSE_BYTES) {
       await reader.cancel();
-      throw new SpeechRequestError(502, "speech service returned an invalid response");
+      throw new SpeechRequestError(502, "speech service returned an invalid response", "invalid-provider-response");
     }
     chunks.push(value);
   }
@@ -171,8 +174,30 @@ export async function transcribeSpeech(
       label: typeof parsed.label === "string" && parsed.label ? parsed.label : null,
     };
   } catch {
-    throw new SpeechRequestError(502, "speech service returned an invalid response");
+    throw new SpeechRequestError(502, "speech service returned an invalid response", "invalid-provider-response");
   }
+}
+
+export interface SpeechTranscriptionLogEntry {
+  readonly provider: string;
+  readonly status: number;
+  readonly code: string | null;
+  readonly audioBytes: number | null;
+  readonly latencyMs: number;
+}
+
+/** One line per transcription request. Sizes and timings only: never the audio, the text, or raw error text. */
+export function logSpeechTranscription(entry: SpeechTranscriptionLogEntry): void {
+  try {
+    console.info(JSON.stringify({
+      event: "speech-transcription",
+      provider: entry.provider,
+      status: entry.status,
+      code: entry.code,
+      audio_bytes: entry.audioBytes,
+      latency_ms: Math.round(entry.latencyMs),
+    }));
+  } catch { /* a failed log write must not fail the request */ }
 }
 
 const SYNTHESIS_FORMAT = "pcm_s16le";
