@@ -15,6 +15,7 @@ export interface Page {
   hover(x: number, y: number): Promise<void>;
   tap(x: number, y: number): Promise<void>;
   pressEnter(): Promise<void>;
+  pressSpace(): Promise<void>;
   pressTab(shift?: boolean): Promise<void>;
   accessibilityTextCount(value: string): Promise<number>;
   pressEscape(): Promise<void>;
@@ -137,6 +138,11 @@ export async function launchPage(options: LaunchOptions = {}): Promise<Page> {
       async pressTab(shift = false) {
         const key = { key: "Tab", code: "Tab", windowsVirtualKeyCode: 9, modifiers: shift ? 8 : 0 };
         await send("Input.dispatchKeyEvent", { type: "keyDown", ...key });
+        await send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+      },
+      async pressSpace() {
+        const key = { key: " ", code: "Space", windowsVirtualKeyCode: 32 };
+        await send("Input.dispatchKeyEvent", { type: "keyDown", ...key, text: " " });
         await send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
       },
       async pressEnter() {
