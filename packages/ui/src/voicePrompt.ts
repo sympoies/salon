@@ -75,11 +75,14 @@ function pastePreview(wrapper: string, id: string, inner: string): string {
   const cut = !wrapper.endsWith(closeTag.trimStart());
   const lastLine = inner.lastIndexOf("\n");
   const pasted = cut && lastLine >= 0 && closeTag.startsWith(inner.slice(lastLine)) ? inner.slice(0, lastLine) : inner;
-  const shown = cut ? `${pasted}…` : pasted;
+  return noticePreview(cut ? `${pasted}…` : pasted, cut);
+}
+
+function noticePreview(shown: string, cut: boolean): string {
   const line = parseSessionNotice(shown)?.body.split(/\r?\n/, 1)[0];
   if (line !== undefined) return line && line !== "…" ? `Notice: ${line}` : "Notice";
-  const cutHeader = cut && pasted.startsWith("<!-- agent-")
-    && startsMatch(pasted, "<!-- agent-notice:v1 kind=x source=x id=x -->\n\n", (text) => parseSessionNotice(text) !== null);
+  const cutHeader = cut && shown.startsWith("<!-- agent-")
+    && startsMatch(shown.slice(0, -1), "<!-- agent-notice:v1 kind=x source=x id=x -->\n\n", (text) => parseSessionNotice(text) !== null);
   return cutHeader ? "Notice" : shown;
 }
 
@@ -92,5 +95,6 @@ function dropCutOpenTag(text: string): string {
 
 /** A stored prompt as the Session list and History previews show it. */
 export function compactPromptPreview(text: string): string {
-  return shortenUploadedFiles(compactVoicePromptNote(dropCutOpenTag(text.replace(PREVIEW_PASTE, pastePreview))));
+  const preview = text.startsWith("<!-- agent-") ? noticePreview(text, text.endsWith("…")) : text;
+  return shortenUploadedFiles(compactVoicePromptNote(dropCutOpenTag(preview.replace(PREVIEW_PASTE, pastePreview))));
 }

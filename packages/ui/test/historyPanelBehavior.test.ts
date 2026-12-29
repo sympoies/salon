@@ -1322,6 +1322,24 @@ async function mountCatalogFixture(mock: HistoryApiMock) {
   return { ...mounted, clock };
 }
 
+test("History shows the first line of unwrapped notices in Start and Latest", async () => {
+  const header = "<!-- agent-notice:v1 kind=mailbox source=fixture -->";
+  const mounted = await mountCatalogFixture({
+    listHistorySessions: async () => ({
+      ok: true,
+      sessions: [{
+        ...newlyAvailableHistory,
+        first_user_prompt_preview: `${header}\n\nFirst update\nDetails`,
+        last_user_prompt_preview: `${header}\n\nLast update\nDetails`,
+      }],
+      truncated: false,
+    }),
+    listHistoryMessages: async () => ({ ok: true, messages: [] }),
+  });
+  const previews = [...mounted.container.querySelectorAll(".history-row-preview")];
+  assert.deepEqual(previews.map(row => row.textContent), ["StartNotice: First update", "LatestNotice: Last update"]);
+});
+
 test("History discovers newly available owned metadata after a cached empty result without changing filters", async () => {
   let available = false;
   const calls: Array<{ machine: string; q?: string; provider?: string; cursor?: string; limit?: number }> = [];
