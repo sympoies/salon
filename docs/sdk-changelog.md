@@ -8,6 +8,9 @@ Changes in each Salon core SDK release, newest first.
 
 ## Unreleased
 
+- The `./live-conversation-panel` export and `LiveConversationPanel` are removed (issue #1020).
+  Consumers use `./session-conversation-pane` or `./phone-conversation-pane` and refresh through
+  `refreshRef`.
 - The hover preview of a collapsed mailbox row stays inside a short conversation pane (issue #1539).
   If it fits neither below nor above the row, its body is cut and its header line stays visible.
 - Tooltips in the image viewer now appear above its backdrop (issue #1535). The macOS image menu closes
