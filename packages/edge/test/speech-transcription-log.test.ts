@@ -267,6 +267,16 @@ test("an unauthenticated transcription request logs one 401 line", async (t) => 
   assert.equal(lines().length, 1);
 });
 
+test("an unauthenticated GET on the transcription path logs no transcription line", async (t) => {
+  const lines = captureTranscriptionLines(t);
+  const response = await fetch(`${base}/api/speech/primary/transcriptions`, {
+    headers: { authorization: "Bearer wrong-token" },
+  });
+  assert.equal(response.status, 401);
+  await response.json();
+  assert.equal(lines().length, 0);
+});
+
 test("a cross-origin cookie transcription request logs one 403 line", async (t) => {
   const lines = captureTranscriptionLines(t);
   const login = await fetch(`${base}/api/auth/login`, {

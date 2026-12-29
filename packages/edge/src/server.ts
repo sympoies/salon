@@ -1253,7 +1253,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       const principal = principalForRequest(req);
       if (!principal) {
         const transcription = matchApiRoute(path, method);
-        if (transcription?.id === "speech-transcription") {
+        if (transcription?.id === "speech-transcription" && transcription.methodAllowed) {
           logSpeechTranscription({ provider: "unknown", status: 401, code: "unauthorized", audioBytes: null, latencyMs: 0 });
         }
         sendJson(res, 401, { ok: false, error: { message: "unauthorized" } });
