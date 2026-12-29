@@ -16,7 +16,6 @@ after(async () => {
 });
 
 interface ModalProps {
-  readonly modal?: boolean;
   readonly onClose: () => void;
   readonly busy?: boolean;
   readonly className?: string;
@@ -174,21 +173,19 @@ test("Modal restores its opener on close without stealing an intentional focus h
   assert.equal(window.document.activeElement === handoff, true, "a new session's focus must remain intact");
 });
 
-test("responsive modal and dock transitions preserve the focused conversation control", async () => {
+test("re-rendering a Modal preserves the focused control and closing restores the opener", async () => {
   const Modal = await loadModal();
   const { window, root, container } = installDom();
   const opener = window.document.createElement("button");
   window.document.body.append(opener);
   opener.focus();
-  const render = (modal: boolean) => createElement(Modal, { onClose: () => {}, modal }, createElement("textarea"));
-  await act(async () => root.render(render(true)));
+  const render = () => createElement(Modal, { onClose: () => {} }, createElement("textarea"));
+  await act(async () => root.render(render()));
   const input = container.querySelector("textarea");
   assert.ok(input);
   input.focus();
-  await act(async () => root.render(render(false)));
-  assert.equal(window.document.activeElement === input, true, "docking keeps input focus");
-  await act(async () => root.render(render(true)));
-  assert.equal(window.document.activeElement === input, true, "returning to modal keeps input focus");
+  await act(async () => root.render(render()));
+  assert.equal(window.document.activeElement === input, true, "re-render keeps input focus");
   await act(async () => root.render(null));
   assert.equal(window.document.activeElement === opener, true, "final close restores the opener");
 });
