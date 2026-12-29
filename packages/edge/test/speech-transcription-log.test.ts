@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { after, before, test } from "node:test";
 import { createServer } from "node:http";
+import { connect } from "node:net";
 import { createEdgeServer } from "../src/server.ts";
 import { listenOnLoopback, makeEdgeConfig } from "./support.ts";
 
@@ -12,11 +13,24 @@ const AUDIO_MARKER = "distinctive-audio-marker-1551";
 let upstreamStatus = 200;
 let upstreamDelayMs = 0;
 let upstreamSeen = false;
+let upstreamMode: "normal" | "cut-body" | "headers-then-hang" = "normal";
 const upstream = createServer((req, res) => {
   const chunks: Buffer[] = [];
   req.on("data", (chunk: Buffer) => chunks.push(chunk));
   req.on("end", () => {
     upstreamSeen = true;
+    if (upstreamMode === "cut-body") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.write('{"text":"partial');
+      // Drop after a beat so the fetch resolves and the body read is what fails.
+      setTimeout(() => res.socket?.destroy(), 50);
+      return;
+    }
+    if (upstreamMode === "headers-then-hang") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.write('{"text":"partial');
+      return;
+    }
     const respond = () => {
       res.writeHead(upstreamStatus, { "content-type": "application/json" });
       res.end(upstreamStatus === 200
@@ -30,9 +44,10 @@ const upstream = createServer((req, res) => {
 
 let edge: ReturnType<typeof createEdgeServer>;
 let base = "";
+let upstreamBase = "";
 
 before(async () => {
-  const upstreamBase = (await listenOnLoopback(upstream)).base;
+  upstreamBase = (await listenOnLoopback(upstream)).base;
   edge = createEdgeServer(makeEdgeConfig({
     openAccess: false,
     clientToken: CLIENT_TOKEN,
@@ -148,6 +163,87 @@ test("an early disconnect still logs one line with a distinct code", async (t) =
   assert.equal(line?.code, "client-disconnected");
   assert.equal(line?.provider, "primary");
   assert.equal(line?.audio_bytes, "disconnect-audio".length);
+  assert.equal(lines().length, 1);
+});
+
+test("a provider body cut after headers logs one line with the audio size", async (t) => {
+  const lines = captureTranscriptionLines(t);
+  upstreamMode = "cut-body";
+  try {
+    const audio = Buffer.from("cut-body-audio");
+    const response = await post("/api/speech/primary/transcriptions", audio);
+    assert.equal(response.status, 502);
+    await response.json();
+  } finally {
+    upstreamMode = "normal";
+  }
+  const [line] = lines();
+  assert.equal(line?.status, 502);
+  assert.equal(line?.code, "invalid-provider-response");
+  assert.equal(line?.audio_bytes, "cut-body-audio".length);
+  assert.equal(lines().length, 1);
+});
+
+test("a disconnect after provider headers logs one line with a distinct code", async (t) => {
+  const lines = captureTranscriptionLines(t);
+  upstreamMode = "headers-then-hang";
+  upstreamSeen = false;
+  try {
+    const controller = new AbortController();
+    const request = fetch(`${base}/api/speech/primary/transcriptions`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${CLIENT_TOKEN}`, "content-type": "audio/webm" },
+      body: Buffer.from("headers-disconnect-audio"),
+      signal: controller.signal,
+    });
+    // upstreamSeen is set after the provider has sent its headers and a partial body.
+    for (let waited = 0; waited < 2_000 && !upstreamSeen; waited += 25) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.equal(upstreamSeen, true, "the provider sent headers before the disconnect");
+    controller.abort();
+    request.catch(() => {});
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  } finally {
+    upstreamMode = "normal";
+  }
+  const [line] = lines();
+  assert.equal(line?.code, "client-disconnected");
+  assert.equal(line?.status, 502);
+  assert.equal(line?.audio_bytes, "headers-disconnect-audio".length);
+  assert.equal(lines().length, 1);
+});
+
+test("an upload past its deadline logs the 408 actually sent", async (t) => {
+  const deadlineEdge = createEdgeServer(makeEdgeConfig({
+    openAccess: false,
+    clientToken: CLIENT_TOKEN,
+    speechProviders: [{ id: "primary", label: "Summit", url: upstreamBase, token: PROVIDER_TOKEN }],
+  }), { speechTranscriptionUploadTimeoutMs: 50 });
+  const { port } = await listenOnLoopback(deadlineEdge);
+  const lines = captureTranscriptionLines(t);
+  try {
+    const status = await new Promise<number>((resolve) => {
+      const socket = connect(port, "127.0.0.1", () => {
+        socket.write(`POST /api/speech/primary/transcriptions HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${CLIENT_TOKEN}\r\nContent-Type: audio/webm\r\nContent-Length: 100\r\n\r\npartial`);
+      });
+      let buffer = "";
+      socket.on("data", (chunk: Buffer) => {
+        buffer += chunk.toString("latin1");
+        const match = /^HTTP\/1\.1 (\d{3})/.exec(buffer);
+        if (match) { socket.destroy(); resolve(Number(match[1])); }
+      });
+      socket.on("error", () => resolve(-1));
+    });
+    assert.equal(status, 408);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  } finally {
+    deadlineEdge.close();
+  }
+  const [line] = lines();
+  assert.equal(line?.status, 408);
+  assert.equal(line?.code, "request-timed-out");
+  assert.equal(line?.audio_bytes, null);
   assert.equal(lines().length, 1);
 });
 

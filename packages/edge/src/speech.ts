@@ -151,15 +151,22 @@ export async function transcribeSpeech(
   if (!reader) throw new SpeechRequestError(502, "speech service returned an invalid response", "invalid-provider-response");
   const chunks: Uint8Array[] = [];
   let size = 0;
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > MAX_RESPONSE_BYTES) {
-      await reader.cancel();
-      throw new SpeechRequestError(502, "speech service returned an invalid response", "invalid-provider-response");
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_RESPONSE_BYTES) {
+        await reader.cancel();
+        throw new SpeechRequestError(502, "speech service returned an invalid response", "invalid-provider-response");
+      }
+      chunks.push(value);
     }
-    chunks.push(value);
+  } catch (error) {
+    if (error instanceof SpeechRequestError) throw error;
+    // A dropped connection, timeout or client disconnect mid-body must reach
+    // the handler as a typed error so the request still gets its one log line.
+    throw new SpeechRequestError(502, "speech service returned an invalid response", "invalid-provider-response");
   }
   const body = Buffer.concat(chunks, size).toString("utf8");
   try {

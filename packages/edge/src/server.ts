@@ -287,6 +287,8 @@ export interface EdgeServerOptions {
   readonly successionStopReconcileIntervalMs?: number;
   readonly attachmentUploadTimeoutMs?: number;
   readonly ordinaryRequestTimeoutMs?: number;
+  /** Upload deadline for a transcription request before the provider call; default 15 seconds. */
+  readonly speechTranscriptionUploadTimeoutMs?: number;
   /** Default deadline for a daemon call whose route sets none. */
   readonly daemonTimeoutMs?: number;
   /** Limit on the caller's session list read that names a relayed create's repository. */
@@ -367,6 +369,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
   const remoteImage = createRemoteImageService(config.remoteImage ?? { ...remoteImageDefaults, stateDir: join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "salon") }, options.remoteImageFetch);
   const attachmentUploadTimeoutMs = options.attachmentUploadTimeoutMs ?? ATTACHMENT_UPLOAD_TIMEOUT_MS;
   const ordinaryRequestTimeoutMs = options.ordinaryRequestTimeoutMs ?? ORDINARY_REQUEST_TIMEOUT_MS;
+  const speechTranscriptionUploadTimeoutMs = options.speechTranscriptionUploadTimeoutMs ?? 15_000;
   const failedCreateLookupMs = options.failedCreateLookupMs ?? FAILED_CREATE_LOOKUP_MS;
   const failedCreateLookupIntervalMs = options.failedCreateLookupIntervalMs ?? FAILED_CREATE_LOOKUP_INTERVAL_MS;
   // Validated before anything starts, so a bad extension fails startup.
@@ -1902,7 +1905,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         res.once("close", abortOnClose);
         let audioBytes: number | null = null;
         try {
-          armRequestDeadline(req, res, 15_000);
+          armRequestDeadline(req, res, speechTranscriptionUploadTimeoutMs);
           const engine = readSpeechEngine(req);
           const { audio, contentType } = await readSpeechAudio(req);
           audioBytes = audio.length;
@@ -1912,13 +1915,26 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           logSpeechTranscription({ provider: provider.id, status: 200, code: null, audioBytes, latencyMs: performance.now() - startedAt });
           if (!res.destroyed) sendJson(res, 200, { ok: true, data: { ...result, provider: provider.id } });
         } catch (error) {
-          if (!(error instanceof SpeechRequestError)) throw error;
-          logSpeechTranscription({
-            provider: provider.id, status: error.status,
-            code: disconnect.signal.aborted ? "client-disconnected" : error.code,
-            audioBytes, latencyMs: performance.now() - startedAt,
-          });
-          if (!res.destroyed) sendJson(res, error.status, { ok: false, error: { message: error.message } });
+          // The deadline answers 408 itself; log the status actually sent.
+          if (res.headersSent) {
+            logSpeechTranscription({ provider: provider.id, status: 408, code: "request-timed-out", audioBytes, latencyMs: performance.now() - startedAt });
+            return;
+          }
+          if (error instanceof SpeechRequestError) {
+            logSpeechTranscription({
+              provider: provider.id, status: error.status,
+              code: disconnect.signal.aborted ? "client-disconnected" : error.code,
+              audioBytes, latencyMs: performance.now() - startedAt,
+            });
+            if (!res.destroyed) sendJson(res, error.status, { ok: false, error: { message: error.message } });
+          } else if (error instanceof RequestAuthorizationError) {
+            logSpeechTranscription({ provider: provider.id, status: 401, code: "unauthorized", audioBytes, latencyMs: performance.now() - startedAt });
+            throw error;
+          } else {
+            // Fixed code only: the error text never reaches the log.
+            logSpeechTranscription({ provider: provider.id, status: 500, code: "internal-error", audioBytes, latencyMs: performance.now() - startedAt });
+            throw error;
+          }
         } finally {
           res.off("close", abortOnClose);
         }
