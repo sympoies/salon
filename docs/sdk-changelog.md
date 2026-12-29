@@ -6,7 +6,23 @@ Changes in each Salon core SDK release, newest first.
 - To build or consume the packages, see [package consumption](package-consumption.md).
 - Entries are historical records. They describe each release as shipped.
 
-## Unreleased
+## SDK 0.1.176
+
+An unknown or waiting reply can be recovered from the conversation, a session shows and
+chooses its mode, and a main token change ends earlier sign-ins for good.
+
+Before you upgrade:
+
+- An extension that implements `checkSessionAccount` must handle `account: null`, which means the
+  machine's default account. Otherwise it can refuse every create without an account.
+- Back up the edge's databases first. The edge adds columns, tables and an index at startup.
+- Back up the new `.key` file next to the state database together with that database. Do not change a
+  main token in the same step as the upgrade.
+- Update the type of the ref you pass as `refreshRef`, and rename a `copyFormats` entry with the ID
+  `attach-local`.
+- `import-owner --cleanup-deleted` only reports by default. Update scripts that call it.
+
+All changes:
 
 - The hover preview of a collapsed mailbox row stays inside a short conversation pane (issue #1539).
   If it fits neither below nor above the row, its body is cut and its header line stays visible.
