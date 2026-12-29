@@ -223,10 +223,20 @@ test("relay board hides a web-Console-created session owned by another principal
   const f = await fixture([{ principalId: "tess", sessionId: "dispatcher", incarnation: "disp-inc" }]);
   try {
     await ingest(f);
-    // Created through the web route by dana; the relay reader is tess.
+    // Fixture: the web route is exercised as dana; the relay reader is tess
+    // (the dispatcher owner).
     const webId = await webCreate(f, "browser-dana", "Dana's web session");
     const cliId = await cliCreate(f);
     await ingest(f);
+    // Ingestion kept the web-created row, so the omission below is the
+    // relay scope, not a dropped record.
+    const board = new BoardStore(f.boardDb);
+    try {
+      assert.ok(
+        board.rows(MACHINE).some((row) => row.session_id === webId),
+        "ingestion stored the web-created row",
+      );
+    } finally { board.close(); }
     const grants = new AccessStore(f.accessDb);
     try {
       assert.equal(grants.sessionGrant(MACHINE, webId)?.principalId, "dana");
