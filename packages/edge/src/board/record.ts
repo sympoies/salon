@@ -272,10 +272,12 @@ function authIncident(value: unknown): Checked<BoardAuthIncident> {
 }
 
 // A reader treats an event without its identity, bound or timestamps as no
-// event, so one malformed required member drops the whole event.
-function paneResponse(value: unknown): Checked<BoardPaneResponse> {
+// event, so one malformed required member drops the whole event. The event
+// is bound to its own session by the producer; an event naming another
+// session is not this row's, and its metadata must not leak onto it.
+function paneResponse(value: unknown, rowSessionId: string): Checked<BoardPaneResponse> {
   const raw = object(value);
-  if (!raw) return INVALID;
+  if (!raw || raw.session_id !== rowSessionId) return INVALID;
   const event = raw.event === "pane_unresponsive" ? "pane_unresponsive" : INVALID;
   const operation = raw.operation === "submit" || raw.operation === "clear" ? raw.operation : INVALID;
   const sessionId = str(raw.session_id, MAX_ID);
@@ -399,7 +401,7 @@ export function projectBoardRecord(
   const turn = turnState(raw.turn_state);
   const incident = authIncident(raw.auth_incident);
   const detectionHealth = str(raw.auth_detection_health, MAX_CODE);
-  const pane = paneResponse(raw.pane_response);
+  const pane = sessionId === INVALID ? INVALID : paneResponse(raw.pane_response, sessionId);
   // lineage.v2 / work.v1: absent from a daemon that predates them, so null.
   const role = normalizeSessionRole(raw.role) ?? null;
   const recordLineage = lineage(raw.lineage);

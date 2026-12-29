@@ -1112,6 +1112,18 @@ test("a malformed pane_response is dropped and the record is kept", () => {
   assert.equal("pane_response" in project({ pane_response: null }), false);
 });
 
+test("a pane_response naming another session is dropped and the record is kept", () => {
+  // The producer binds the event to its own session. A daemon attaching
+  // another session's event must not leak that session's metadata onto
+  // this row, which a reader may be authorized for alone.
+  const projected = projectBoardRecord(
+    record("host-a", "s1", { pane_response: { ...daemonPaneEvent("submit"), session_id: "s2" } }),
+    "host-a", "snapshot",
+  );
+  assert.ok(projected, "the record is kept");
+  assert.equal("pane_response" in projected, false);
+});
+
 test("the board route carries a pane_response event through storage and keeps it after the phase clears", async () => {
   const a = await fakeDaemon("host-a");
   const dbPath = freshDb();
