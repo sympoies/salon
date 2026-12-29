@@ -14,8 +14,6 @@ const FOCUSABLE_SELECTOR =
   'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
 
 export interface ModalProps {
-  /** False for a docked complementary panel: no backdrop capture or Tab trap. */
-  readonly modal?: boolean;
   /** Called for an explicit dismissal: a Cancel/close button or the Escape key. */
   readonly onClose: () => void;
   /**
@@ -51,7 +49,6 @@ export interface ModalProps {
  * they stay light-dismissible via `useDismissOnOutside`.
  */
 export function Modal({
-  modal: isModal = true,
   onClose,
   busy = false,
   className,
@@ -69,8 +66,7 @@ export function Modal({
 }: ModalProps) {
   const modalRef = useRef<HTMLDivElement>(null);
   const backdropPressed = useRef(false);
-  const initiallyFocused = useRef(false);
-  useAndroidBackEntry(androidBackEntry, isModal, () => {
+  useAndroidBackEntry(androidBackEntry, true, () => {
     if (busy) return false;
     onClose();
   });
@@ -88,13 +84,12 @@ export function Modal({
     };
   }, []);
 
-  // Keep an active conversation control focused when switching to/from a dock.
+  // Focus the initial target when it changes and focus is outside the dialog.
   useEffect(() => {
-    if ((isModal || !initiallyFocused.current) && !modalRef.current?.contains(document.activeElement)) {
+    if (!modalRef.current?.contains(document.activeElement)) {
       (initialFocusRef?.current ?? modalRef.current)?.focus();
     }
-    initiallyFocused.current = true;
-  }, [initialFocusRef, isModal]);
+  }, [initialFocusRef]);
 
   const focusInside = useCallback(() => {
     const modal = modalRef.current;
@@ -106,7 +101,7 @@ export function Modal({
   const onBackdropClick = useCallback(() => {
     const pressed = backdropPressed.current;
     backdropPressed.current = false;
-    if (busy || !isModal) return;
+    if (busy) return;
     if (lightDismiss) {
       if (pressed) onClose();
       return;
@@ -120,7 +115,7 @@ export function Modal({
     void modal.offsetWidth;
     modal.classList.add("modal--attention");
     focusInside();
-  }, [busy, focusInside, isModal, lightDismiss, onClose]);
+  }, [busy, focusInside, lightDismiss, onClose]);
 
   const onAnimationEnd = useCallback((event: ReactAnimationEvent<HTMLDivElement>) => {
     // Ignore animations bubbling up from children (e.g. a button spinner).
@@ -137,7 +132,7 @@ export function Modal({
         if (!busy) onClose();
         return;
       }
-      if (!isModal || event.key !== "Tab" || !modalRef.current) return;
+      if (event.key !== "Tab" || !modalRef.current) return;
       // Collapsed sections stay mounted but hidden; Tab must wrap past them.
       const focusable = [...modalRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)]
         .filter((element) => !element.closest("[hidden]"));
@@ -163,7 +158,7 @@ export function Modal({
         first.focus();
       }
     },
-    [busy, isModal, onClose, onDialogKeyDown],
+    [busy, onClose, onDialogKeyDown],
   );
 
   return (
@@ -177,8 +172,8 @@ export function Modal({
       <div
         ref={modalRef}
         className={className ? `modal ${className}` : "modal"}
-        role={isModal ? "dialog" : "complementary"}
-        aria-modal={isModal ? true : undefined}
+        role="dialog"
+        aria-modal
         aria-busy={busy}
         aria-label={ariaLabel}
         aria-labelledby={ariaLabelledby}
