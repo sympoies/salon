@@ -13,10 +13,13 @@ export class SpeechRequestError extends Error {
   readonly status: number;
   /** Stable machine-readable code for the log line; null when not set. */
   readonly code: string | null;
-  constructor(status: number, message: string, code: string | null = null) {
+  /** Bytes read from the upload before it failed, when known; null otherwise. */
+  readonly receivedBytes: number | null;
+  constructor(status: number, message: string, code: string | null = null, receivedBytes: number | null = null) {
     super(message);
     this.status = status;
     this.code = code;
+    this.receivedBytes = receivedBytes;
   }
 }
 
@@ -38,9 +41,9 @@ export async function readSpeechAudio(req: IncomingMessage): Promise<{ audio: Bu
     }
   } catch (error) {
     if (error instanceof SpeechRequestError) throw error;
-    throw new SpeechRequestError(400, "audio upload was interrupted", "audio-upload-interrupted");
+    throw new SpeechRequestError(400, "audio upload was interrupted", "audio-upload-interrupted", size);
   }
-  if (size === 0) throw new SpeechRequestError(422, "audio is empty", "audio-empty");
+  if (size === 0) throw new SpeechRequestError(422, "audio is empty", "audio-empty", 0);
   return { audio: Buffer.concat(chunks, size), contentType };
 }
 

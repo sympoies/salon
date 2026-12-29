@@ -1252,6 +1252,10 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     if (path.startsWith("/api/")) {
       const principal = principalForRequest(req);
       if (!principal) {
+        const transcription = matchApiRoute(path, method);
+        if (transcription?.id === "speech-transcription") {
+          logSpeechTranscription({ provider: "unknown", status: 401, code: "unauthorized", audioBytes: null, latencyMs: 0 });
+        }
         sendJson(res, 401, { ok: false, error: { message: "unauthorized" } });
         if (!isDebugRoute(path)) {
           debugEvents.record({
@@ -1890,9 +1894,15 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       }
 
       case "speech-transcription": {
-        if (!csrfExempt(req)) return forbidCrossOrigin(res);
         const startedAt = performance.now();
         const provider = config.speechProviders.find((candidate) => candidate.id === routeParam(route, "provider"));
+        if (!csrfExempt(req)) {
+          logSpeechTranscription({
+            provider: provider && canAccessSpeechProvider(provider, _principal) ? provider.id : "unknown",
+            status: 403, code: "cross-origin-forbidden", audioBytes: null, latencyMs: performance.now() - startedAt,
+          });
+          return forbidCrossOrigin(res);
+        }
         if (!provider || !canAccessSpeechProvider(provider, _principal)) {
           logSpeechTranscription({ provider: "unknown", status: 404, code: "speech-provider-not-found", audioBytes: null, latencyMs: performance.now() - startedAt });
           sendJson(res, 404, { ok: false, error: { message: "speech provider not found" } });
@@ -1924,7 +1934,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             logSpeechTranscription({
               provider: provider.id, status: error.status,
               code: disconnect.signal.aborted ? "client-disconnected" : error.code,
-              audioBytes, latencyMs: performance.now() - startedAt,
+              audioBytes: error.receivedBytes ?? audioBytes, latencyMs: performance.now() - startedAt,
             });
             if (!res.destroyed) sendJson(res, error.status, { ok: false, error: { message: error.message } });
           } else if (error instanceof RequestAuthorizationError) {

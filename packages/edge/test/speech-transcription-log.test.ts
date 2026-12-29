@@ -251,6 +251,61 @@ test("an upload past its deadline logs the 408 actually sent", async (t) => {
   assert.equal(lines().length, 1);
 });
 
+test("an unauthenticated transcription request logs one 401 line", async (t) => {
+  const lines = captureTranscriptionLines(t);
+  const response = await fetch(`${base}/api/speech/primary/transcriptions`, {
+    method: "POST",
+    headers: { authorization: "Bearer wrong-token", "content-type": "audio/webm" },
+    body: Buffer.from("audio"),
+  });
+  assert.equal(response.status, 401);
+  await response.json();
+  const [line] = lines();
+  assert.equal(line?.status, 401);
+  assert.equal(line?.code, "unauthorized");
+  assert.equal(line?.provider, "unknown");
+  assert.equal(lines().length, 1);
+});
+
+test("a cross-origin cookie transcription request logs one 403 line", async (t) => {
+  const lines = captureTranscriptionLines(t);
+  const login = await fetch(`${base}/api/auth/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token: CLIENT_TOKEN }),
+  });
+  assert.equal(login.status, 200);
+  const cookie = login.headers.getSetCookie()[0]?.split(";")[0] ?? "";
+  assert.notEqual(cookie, "");
+  const response = await fetch(`${base}/api/speech/primary/transcriptions`, {
+    method: "POST",
+    headers: { cookie, "content-type": "audio/webm", origin: "https://cross-origin.example" },
+    body: Buffer.from("audio"),
+  });
+  assert.equal(response.status, 403);
+  await response.json();
+  const [line] = lines();
+  assert.equal(line?.status, 403);
+  assert.equal(line?.code, "cross-origin-forbidden");
+  assert.equal(line?.provider, "primary");
+  assert.equal(lines().length, 1);
+});
+
+test("an empty recording logs audio_bytes 0", async (t) => {
+  const lines = captureTranscriptionLines(t);
+  const response = await fetch(`${base}/api/speech/primary/transcriptions`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${CLIENT_TOKEN}`, "content-type": "audio/webm" },
+    body: Buffer.alloc(0),
+  });
+  assert.equal(response.status, 422);
+  await response.json();
+  const [line] = lines();
+  assert.equal(line?.status, 422);
+  assert.equal(line?.audio_bytes, 0);
+  assert.equal(lines().length, 1);
+});
+
 test("a failure to write the log line does not fail the request", async (t) => {
   t.mock.method(console, "info", () => { throw new Error("log sink unavailable"); });
   const response = await post("/api/speech/primary/transcriptions", Buffer.from("audio"));
