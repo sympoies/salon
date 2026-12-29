@@ -13,6 +13,7 @@ const AUDIO_MARKER = "distinctive-audio-marker-1551";
 let upstreamStatus = 200;
 let upstreamDelayMs = 0;
 let upstreamSeen = false;
+let upstreamBodyWritten = false;
 let upstreamMode: "normal" | "cut-body" | "headers-then-hang" = "normal";
 const upstream = createServer((req, res) => {
   const chunks: Buffer[] = [];
@@ -29,6 +30,7 @@ const upstream = createServer((req, res) => {
     if (upstreamMode === "headers-then-hang") {
       res.writeHead(200, { "content-type": "application/json" });
       res.write('{"text":"partial');
+      upstreamBodyWritten = true;
       return;
     }
     const respond = () => {
@@ -187,7 +189,7 @@ test("a provider body cut after headers logs one line with the audio size", asyn
 test("a disconnect after provider headers logs one line with a distinct code", async (t) => {
   const lines = captureTranscriptionLines(t);
   upstreamMode = "headers-then-hang";
-  upstreamSeen = false;
+  upstreamBodyWritten = false;
   try {
     const controller = new AbortController();
     const request = fetch(`${base}/api/speech/primary/transcriptions`, {
@@ -196,11 +198,13 @@ test("a disconnect after provider headers logs one line with a distinct code", a
       body: Buffer.from("headers-disconnect-audio"),
       signal: controller.signal,
     });
-    // upstreamSeen is set after the provider has sent its headers and a partial body.
-    for (let waited = 0; waited < 2_000 && !upstreamSeen; waited += 25) {
+    // Wait until the provider has written headers and a partial body, then
+    // give the edge time to receive them before aborting mid-body-read.
+    for (let waited = 0; waited < 2_000 && !upstreamBodyWritten; waited += 25) {
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
-    assert.equal(upstreamSeen, true, "the provider sent headers before the disconnect");
+    assert.equal(upstreamBodyWritten, true, "the provider sent headers before the disconnect");
+    await new Promise((resolve) => setTimeout(resolve, 100));
     controller.abort();
     request.catch(() => {});
     await new Promise((resolve) => setTimeout(resolve, 300));
