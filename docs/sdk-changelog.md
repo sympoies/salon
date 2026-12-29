@@ -6,6 +6,13 @@ Changes in each Salon core SDK release, newest first.
 - To build or consume the packages, see [package consumption](package-consumption.md).
 - Entries are historical records. They describe each release as shipped.
 
+## Unreleased
+
+- Session board records keep the latest metadata-only `pane_response` event (issue #1560):
+  `event`, `operation`, `session_id`, `session_incarnation`, `started_at`, `observed_at` and
+  `bound_seconds`. The event stays after the unresponsive status clears. Pane content and private
+  digests stay out. `BoardPaneResponse` is a new export of `./board-record`.
+
 ## SDK 0.1.176
 
 An unknown or waiting reply can be recovered from the conversation, a session shows and

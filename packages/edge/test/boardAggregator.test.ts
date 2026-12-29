@@ -1022,3 +1022,148 @@ test("a malformed incident, failure kind or detection health is dropped and the 
       .turn_state?.last_turn, { outcome: "failed" });
   }
 });
+
+// #1560: what `agent-session` serializes for a pane that missed the response
+// bound (session-board-v1 `pane_response`). The event is metadata only; the
+// private markers below stand in for pane content and digests a daemon must
+// not leak through the projection.
+const PANE_PRIVATE = "synthetic-private-pane-digest";
+const daemonPaneEvent = (operation: "submit" | "clear"): Record<string, unknown> => ({
+  schema_version: "agent-session.pane-response.v1",
+  event: "pane_unresponsive",
+  operation,
+  session_id: "s1",
+  session_incarnation: "s1-inc",
+  started_at: "2030-01-09T23:00:00Z",
+  observed_at: "2030-01-09T23:00:04Z",
+  bound_seconds: 4,
+  pane_digest: PANE_PRIVATE,
+  composer_text: "synthetic composer text",
+  pane_bytes: "synthetic pane bytes",
+});
+const boardPaneEvent = (operation: "submit" | "clear") => ({
+  event: "pane_unresponsive",
+  operation,
+  session_id: "s1",
+  session_incarnation: "s1-inc",
+  started_at: "2030-01-09T23:00:00Z",
+  observed_at: "2030-01-09T23:00:04Z",
+  bound_seconds: 4,
+});
+
+test("the board projection keeps a valid pane_response event for submit and clear", () => {
+  for (const operation of ["submit", "clear"] as const) {
+    const projected = projectBoardRecord(record("host-a", "s1", { pane_response: daemonPaneEvent(operation) }), "host-a", "snapshot");
+    assert.deepEqual(projected?.pane_response, boardPaneEvent(operation));
+    assert.equal(JSON.stringify(projected).includes(PANE_PRIVATE), false, "private digests stay out");
+  }
+  const legacy = projectBoardRecord(record("host-a", "legacy"), "host-a", "snapshot");
+  assert.ok(legacy, "a record without the event still projects");
+  assert.equal("pane_response" in legacy, false);
+});
+
+test("the board projection keeps the latest pane_response after the phase returns to waiting", () => {
+  const waiting = record("host-a", "s1", {
+    turn_state: {
+      phase: "waiting",
+      phase_changed_at: "2030-01-09T23:00:10Z",
+      current_turn: { last_progress_at: "2030-01-09T23:00:10Z", attention: null },
+      last_turn: { outcome: "completed" },
+      source: { confidence: "observed" },
+    },
+    pane_response: daemonPaneEvent("submit"),
+  });
+  const projected = projectBoardRecord(waiting, "host-a", "snapshot");
+  assert.equal(projected?.turn_state?.phase, "waiting");
+  assert.deepEqual(projected?.pane_response, boardPaneEvent("submit"), "the latest event is retained after the status clears");
+});
+
+test("a malformed pane_response is dropped and the record is kept", () => {
+  const project = (overrides: Record<string, unknown>) => {
+    const projected = projectBoardRecord(record("host-a", "s1", overrides), "host-a", "snapshot");
+    assert.ok(projected, `the record is kept: ${JSON.stringify(overrides)}`);
+    return projected;
+  };
+  const required = ["event", "operation", "session_id", "session_incarnation", "started_at", "observed_at", "bound_seconds"] as const;
+  for (const field of required) {
+    const { [field]: _missing, ...partial } = daemonPaneEvent("submit");
+    assert.equal("pane_response" in project({ pane_response: partial }), false, `no event without ${field}`);
+    // `7` is a valid bound, so the bound gets a non-positive replacement instead.
+    const bad = field === "bound_seconds" ? 0 : 7;
+    assert.equal("pane_response" in project({ pane_response: { ...daemonPaneEvent("submit"), [field]: bad } }), false, `no event with a bad ${field}`);
+  }
+  for (const bad of ["unresponsive", "", 7, null]) {
+    assert.equal("pane_response" in project({ pane_response: { ...daemonPaneEvent("submit"), event: bad } }), false, `no event with event ${JSON.stringify(bad)}`);
+  }
+  for (const bad of ["enter", "SUBMIT", "", 7, null]) {
+    assert.equal("pane_response" in project({ pane_response: { ...daemonPaneEvent("submit"), operation: bad } }), false, `no event with operation ${JSON.stringify(bad)}`);
+  }
+  for (const bad of [0, -1, 1.5, "4", null]) {
+    assert.equal("pane_response" in project({ pane_response: { ...daemonPaneEvent("submit"), bound_seconds: bad } }), false, `no event with bound_seconds ${JSON.stringify(bad)}`);
+  }
+  for (const bad of ["not-a-time", "2030-13-01T00:00:00Z", 7, null]) {
+    assert.equal("pane_response" in project({ pane_response: { ...daemonPaneEvent("submit"), started_at: bad } }), false, `no event with started_at ${JSON.stringify(bad)}`);
+    assert.equal("pane_response" in project({ pane_response: { ...daemonPaneEvent("submit"), observed_at: bad } }), false, `no event with observed_at ${JSON.stringify(bad)}`);
+  }
+  for (const bad of ["x".repeat(257), "", 7, null]) {
+    assert.equal("pane_response" in project({ pane_response: { ...daemonPaneEvent("submit"), session_id: bad } }), false, `no event with session_id ${JSON.stringify(bad)}`);
+  }
+  assert.equal("pane_response" in project({ pane_response: "pane_unresponsive" }), false);
+  assert.equal("pane_response" in project({ pane_response: null }), false);
+});
+
+test("the board route carries a pane_response event through storage and keeps it after the phase clears", async () => {
+  const a = await fakeDaemon("host-a");
+  const dbPath = freshDb();
+  const store = new BoardStore(dbPath);
+  const agg = aggregator(store, [a], { now: T0 });
+  const edge = createEdgeServer(makeEdgeConfig({
+    machines: [{ name: "host-a", url: a.url, token: "operator" }], board: { dbPath, retention: "3d" },
+  }), { board: { autoStart: false, now: () => T0 } });
+  try {
+    const { base } = await listenOnLoopback(edge);
+    const served = async (daemonRecord: Record<string, unknown>) => {
+      a.records = [daemonRecord];
+      await agg.ingestAll();
+      const text = await (await fetch(`${base}/api/board`)).text();
+      const [row] = (JSON.parse(text) as { data: { board: { records: Record<string, unknown>[] } } }).data.board.records;
+      return { text, row };
+    };
+    const healthy = record("host-a", "s1");
+    const before = await served(healthy);
+    assert.equal("pane_response" in before.row!, false);
+
+    const unresponsive = await served({
+      ...healthy,
+      turn_state: {
+        phase: "unresponsive",
+        phase_changed_at: "2030-01-09T23:00:04Z",
+        current_turn: { last_progress_at: "2030-01-09T23:00:00Z", attention: null },
+        last_turn: { outcome: "completed" },
+        source: { confidence: "observed" },
+      },
+      pane_response: daemonPaneEvent("clear"),
+    });
+    assert.deepEqual(unresponsive.row!.pane_response, boardPaneEvent("clear"));
+    assert.equal(unresponsive.text.includes(PANE_PRIVATE), false, "pane content and digests stay out of the served board");
+    assert.equal(unresponsive.text.includes("synthetic composer text"), false);
+
+    const waiting = await served({
+      ...healthy,
+      turn_state: {
+        phase: "waiting",
+        phase_changed_at: "2030-01-09T23:00:10Z",
+        current_turn: { last_progress_at: "2030-01-09T23:00:10Z", attention: null },
+        last_turn: { outcome: "completed" },
+        source: { confidence: "observed" },
+      },
+      pane_response: daemonPaneEvent("clear"),
+    });
+    assert.deepEqual(waiting.row!.pane_response, boardPaneEvent("clear"), "the event stays after the phase returns to waiting");
+
+    assert.deepEqual((await served(healthy)).row, before.row, "a record without the event is unchanged");
+  } finally {
+    store.close();
+    await closeAll(a.server, edge);
+  }
+});
