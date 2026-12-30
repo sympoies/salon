@@ -30,10 +30,11 @@ async function settingsFixture() {
           import { Modal } from '/src/Modal.tsx';
           import { Settings } from '/src/Settings.tsx';
           import { DashboardUsageContext } from '/src/HeaderUsage.tsx';
-          import { syncPhoneTier } from '/src/phoneTier.ts';
+          import { setAndroidTileGrid, syncPhoneTier } from '/src/phoneTier.ts';
           import '/src/styles.css';
           syncPhoneTier();
           if (location.search) window.__TAURI__ = {};
+          if (location.search === "?android-grid") setAndroidTileGrid(true);
           window.fetch = async () => Response.json({ ok: true, data: {
             providers: [{ id: 'sample', label: 'Sample', max_duration_seconds: 60, max_bytes: 1000 }],
             engines: [], default: 'sample', machines: [{ name: 'Sample', enabled: true, active: true, last_change: null, ok: true }], sessions: [], version: '1.0.0'
@@ -290,5 +291,46 @@ test("Desktop category changes reset content scroll and retain a draft and pendi
     await select("Sessions");
     await select("System");
     assert.equal(await page.evaluate(`${reason}.disabled`), true);
+  } finally { await page.close(); }
+});
+
+test("Android tile grid keeps Settings on the phone page with desktop session preferences", async () => {
+  const { page, settle, select, controls } = await launchSettings(390);
+  try {
+    await page.addInitScript("Object.defineProperty(navigator, 'userAgent', { value: 'Android' })");
+    await page.navigate(url + "?android-grid");
+    await settle();
+    assert.equal(await page.evaluate("document.documentElement.matches('[data-phone-header=true][data-phone-tier=false]')"), true);
+    assert.deepEqual(await page.evaluate("[...document.querySelectorAll('header button[aria-label]')].map(b => b.ariaLabel)"), ["Back to dashboard"]);
+    assert.equal(await page.evaluate(`(() => {
+      const rect = document.querySelector('[role=dialog]').getBoundingClientRect();
+      const tabs = [...document.querySelectorAll('nav button')].map(b => b.getBoundingClientRect());
+      return rect.left === 16 && rect.right === innerWidth - 16 && rect.top === 16 && rect.bottom === innerHeight - 16
+        && tabs.every((tab, i) => tab.top === tabs[0].top && (!i || tab.left >= tabs[i - 1].right));
+    })()`), true);
+    assert.ok(await page.evaluate<number>("(document.querySelector('.page-overlay').scrollTop = 200, document.querySelector('.page-overlay').scrollTop)") > 0);
+    await select("Sessions");
+    assert.deepEqual((await controls()).Sessions, [
+      "Default harness: Claude", "Card preview: Latest message", "Session list display: Terminal",
+      "Show page rail", "Default auto-resume", "Attention alerts",
+    ]);
+  } finally { await page.close(); }
+});
+
+test("Open Settings follows width and pointer changes", async () => {
+  const { page, settle } = await launchSettings(1280);
+  try {
+    await page.navigate(url);
+    await settle();
+    for (const [width, touch, label] of [
+      [390, false, "Back to dashboard"],
+      [900, false, "Close Settings"],
+      [900, true, "Back to dashboard"],
+      [900, false, "Close Settings"],
+    ] as const) {
+      await page.setViewport(width, 844, 1, touch);
+      await settle();
+      assert.equal(await page.evaluate("document.querySelector('header button').ariaLabel"), label);
+    }
   } finally { await page.close(); }
 });

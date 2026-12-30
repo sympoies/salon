@@ -2,6 +2,7 @@ import { DeviceSettings } from "./DeviceSettings.tsx";
 import { PairingRecipient } from "./PairingRecipient.tsx";
 import { ScanPairingLinkButton } from "./PairingLinkActions.tsx";
 import { getPrincipalStorageNamespace, localStorageGetItem, localStorageSetItem } from "./storage.ts";
+import { isPhoneHeader } from "./phoneTier.ts";
 import { usePhoneLayout } from "./usePhoneLayout.ts";
 import { ExtensionSettingsPanels } from "./extensions.tsx";
 import { MachineOrderList } from "./MachineOrderList.tsx";
@@ -153,6 +154,7 @@ export function Settings({
     return categories.find(name => name === saved) ?? categories[0];
   });
   const phone = usePhoneLayout();
+  const phoneHeader = usePhoneLayout(isPhoneHeader);
   const showPageRail = useShowPageRail();
   const defaultHarness = useDefaultHarness();
   const theme = useTheme();
@@ -427,9 +429,9 @@ export function Settings({
   };
 
   return (
-    <div className={phone ? "settings-page" : "settings-page settings-desktop"}>
+    <div className={phoneHeader ? "settings-page" : "settings-page settings-desktop"}>
       <header className="dash-head">
-        {phone ? (
+        {phoneHeader ? (
           <button className="btn ghost" onClick={onCancel} aria-label="Back to dashboard">
             ‹ Back
           </button>
@@ -450,7 +452,7 @@ export function Settings({
                 setCategory(name);
                 localStorageSetItem(categoryKey, name);
                 const panel = event.currentTarget.closest(".page-overlay");
-                const scroller = phone ? panel : panel?.querySelector(".settings-body:not([hidden])");
+                const scroller = phoneHeader ? panel : panel?.querySelector(".settings-body:not([hidden])");
                 scroller?.scrollTo(0, 0);
               }}
             >
