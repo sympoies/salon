@@ -268,6 +268,7 @@ export default function App() {
       cancel: handle => window.clearTimeout(handle as number),
       read: () => getAuthStatus({ initialStartup, startupRetry: retry }),
       onTimeout: () => {
+        if (generation !== nativeConnectionConfigGeneration()) return;
         activatePrincipalStorage(null);
         const elapsedMs = Math.round(appBootElapsedMs());
         setStartupTimeoutElapsedMs(elapsedMs);
@@ -280,7 +281,7 @@ export default function App() {
         });
       },
     });
-    if (status === null || (retry && generation !== nativeConnectionConfigGeneration())) return undefined;
+    if (status === null || generation !== nativeConnectionConfigGeneration()) return undefined;
     // Clearing the previous credential also cancels an incoming pairing link.
     if (canReject && status.connectFailure === "rejected" && !pendingPairingLink()) {
       await rejectNativeAuthentication();
