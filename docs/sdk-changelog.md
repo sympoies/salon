@@ -18,6 +18,9 @@ Changes in each Salon core SDK release, newest first.
   `event`, `operation`, `session_id`, `session_incarnation`, `started_at`, `observed_at` and
   `bound_seconds`. The event stays after the unresponsive status clears. Pane content and private
   digests stay out. `BoardPaneResponse` is a new export of `./board-record`.
+- If a session is deleted outside Salon, the UI now shows a notice for each reply from this device that was
+  not confirmed (issue #1526). It says **Not delivered** or that the reply may have arrived, and offers
+  **Copy** and **Dismiss**. See [replies of a removed session](reply-delivery.md#replies-of-a-removed-session).
 
 ## SDK 0.1.176
 
