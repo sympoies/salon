@@ -416,6 +416,7 @@ export async function getAuthStatus(options?: { initialStartup?: boolean }): Pro
     authenticated,
     openAccess: Boolean(b?.openAccess),
     principal,
+    ...(r.status >= 500 && r.status < 600 ? { startupFailure: "transport" as const } : {}),
     ...(authenticated ? {} : { connectFailure: rejected ? "rejected" as const : "unexpected" as const }),
   };
 }
