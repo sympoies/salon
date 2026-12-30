@@ -855,6 +855,7 @@ Create a session with `agent` and optional `cwd`, `title` and `prompt`. The edge
 The tester can queue text replies, see its own replies in every state and cancel them under the normal rules.
 Each reply belongs to one exact session incarnation. Retrying the same ID and text returns the same item,
 even after delivery. Changing the text for that ID returns a conflict.
+
 A replacement session requires fresh ownership. Shell commands, terminal access, uploads, settings,
 account changes, pairing, resume, archive and deletion are unavailable.
 Revocation blocks the next request and prevents delivery of replies still queued, even after reissue.
