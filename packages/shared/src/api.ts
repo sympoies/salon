@@ -1350,15 +1350,13 @@ export const PROMPT_CREATE_TIMEOUT_MS = 125_000;
 export const ACCOUNT_SWITCH_TIMEOUT_MS = 40_000;
 
 export function createSessionTimeoutMs(body: {
-  readonly codex_account?: unknown;
-  readonly claude_account?: unknown;
+  readonly account?: unknown;
   readonly prompt?: unknown;
   readonly [key: string]: unknown;
 }): number | undefined {
   // The daemon binds its default Codex account to a Codex create that names
   // none, so every Codex create carries the Codex binding budget.
-  const account = ACCOUNT_PROVIDERS.find((provider) => body[`${provider}_account`] !== undefined || (body.account !== undefined && body.agent === provider))
-    ?? (body.agent === "codex" ? "codex" : undefined);
+  const account = body.agent === "codex" || (body.agent === "claude" && body.account !== undefined) ? body.agent : undefined;
   const prompt = typeof body.prompt === "string" && body.prompt.trim() ? PROMPT_CREATE_TIMEOUT_MS : 0;
   // The daemon binds the account before it starts the pane and pastes the prompt.
   const total = (account ? ACCOUNT_CREATE_TIMEOUT_MS[account] : 0) + prompt;

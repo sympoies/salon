@@ -8,6 +8,9 @@ Changes in each Salon core SDK release, newest first.
 
 ## Unreleased
 
+- To select an account for create, resume or resume preflight, upgrade the target to
+  `agent-session` v1.40.14 or later and send `account`. The edge rejects the removed request
+  keys `claude_account` and `codex_account`. Both fields remain in session status.
 - An operator can pause new replies while an edge is replaced, with the new command `agent-console-outbox-pause`.
   A paused edge answers 503 with `outbox-maintenance`, and an extension gets the new `EdgeOutboxError` code
   `maintenance`. Queued replies stay queued, and the pause ends by itself after at most 15 minutes. See

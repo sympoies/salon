@@ -7,7 +7,7 @@ import { DeviceCredentialStore, credentialHash, type DeviceIdentity } from "./de
 import { handleDeviceAuth, deviceCookie } from "./deviceAuthRoutes.ts";
 import { join } from "node:path";
 import { acceptsAgentArgs } from "./agentArgs.ts";
-import { accountConflict, accountRefusal, projectAccount, refusedAccount, refusedStoredAccount, translateAccount } from "./createAccount.ts";
+import { ACCOUNT_UPDATE_MESSAGE, accountCapabilityError, hasLegacyAccount, accountRefusal, projectAccount, refusedAccount, refusedStoredAccount } from "./createAccount.ts";
 import { sanitizeAttachmentName } from "@agent-console/shared/conversation-images";
 import { normalizeSavedDraft } from "@agent-console/shared";
 import { forwardHistoryAudio, historyNotFound, setHistoryAudioHeaders } from "./historyAudio.ts";
@@ -1155,7 +1155,6 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     // open-access mode. Relay traffic bypasses browser debug projections.
     if (isCoordinationRoute(path)) {
       await handleCoordinationRelay(config, accessStore, req, res, url, board, async (principal, machine, body, startMark, lineage, reserve, recovery, onClaimed) => {
-        if (accountConflict(body)) { sendJson(res, 400, { ok: false, error: { code: "account-conflict", message: "conflicting account fields" } }); return true; }
         const projectedBody = projectCreateSessionBody(body);
         if (!projectedBody) return false;
         if (body.resume !== undefined) {
@@ -3746,8 +3745,8 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         if (!csrfExempt(req)) return forbidCrossOrigin(res);
         await withMachine(res, routeParam(route, "machine"), async (machine) => {
           const body = await readJsonBody(req).catch(() => undefined);
-          if (body && typeof body === "object" && !Array.isArray(body) && accountConflict(body as Record<string, unknown>)) {
-            sendJson(res, 400, { ok: false, error: { code: "account-conflict", message: "conflicting account fields" } }); return;
+          if (hasLegacyAccount(objectProp(body))) {
+            sendJson(res, 400, { ok: false, error: { code: "invalid-request", message: ACCOUNT_UPDATE_MESSAGE } }); return;
           }
           const projectedBody = projectCreateSessionBody(body);
           if (!projectedBody) {
@@ -3940,7 +3939,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     const { agent, resume, cwd, agent_profile, agent_args } = requestBody;
     let checkedBody = requestBody;
     if (extensions.checksSessionAccount && typeof resume === "string" && isAccountProvider(agent)
-      && requestBody[`${agent}_account`] === undefined) {
+      && requestBody.account === undefined) {
       // Only the daemon knows the account the conversation is stored with. Its refusal here is the one the resume would get.
       const stored = await resumePreflight(machine, { agent, resume, cwd, agent_profile, agent_args });
       const body = objectProp(stored.body);
@@ -3950,7 +3949,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         sendJson(res, stored.status, { ok: false, error: body?.error });
         return;
       }
-      checkedBody = { ...requestBody, [`${agent}_account`]: account };
+      checkedBody = { ...requestBody, account };
     }
     const accountRefused = await refusedAccount(extensions.checkSessionAccount, machine, checkedBody);
     if (accountRefused !== undefined) {
@@ -3958,7 +3957,13 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       sendJson(res, 409, accountRefusal(accountRefused));
       return;
     }
-    await translateAccount(machine, requestBody);
+    const unsupported = await accountCapabilityError(machine, requestBody);
+    if (unsupported) {
+      await startMark;
+      const { status, code, message } = unsupported;
+      sendJson(res, status, { ok: false, error: { ...(resume ? resumeFailure(code) : { code }), message } });
+      return;
+    }
     if (config.multiUser) requestBody.id = sessionId;
     const requestedAgentProfile = requestBody.agent_profile;
     if (typeof requestedAgentProfile === "string") {

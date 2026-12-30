@@ -70,7 +70,7 @@ test("a create budget adds the account binding and the prompt paste", () => {
   // the edge must still be waiting then, with a response margin.
   assert.ok(PROMPT_CREATE_TIMEOUT_MS > 120_000);
   for (const provider of ["codex", "claude"] as const) {
-    const body = { agent: provider, [`${provider}_account`]: "alpha" };
+    const body = { agent: provider, account: "alpha" };
     assert.equal(createSessionTimeoutMs(body), ACCOUNT_CREATE_TIMEOUT_MS[provider]);
     assert.equal(
       createSessionTimeoutMs({ ...body, prompt: "hi" }),
