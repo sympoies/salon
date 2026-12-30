@@ -303,10 +303,13 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
       Object.defineProperty(event, "clipboardData", { value: { files: [file], items: [], types: ["Files"], getData: () => "" } });
       await act(async () => { editor().dispatchEvent(event); }); await settle();
     },
-    async send(text: string) {
+    async writeDraft(text: string) {
       const node = editor(), key = Object.keys(node).find(key => key.startsWith("__reactProps$"))!;
       await act(async () => (node as unknown as Record<string, { onChange(e: { target: { value: string } }): void }>)[key]!.onChange({ target: { value: text } }));
       await settle();
+    },
+    async send(text?: string) {
+      if (text !== undefined) await this.writeDraft(text);
       const button = container.querySelector<HTMLButtonElement>('button[aria-label="Send reply"]');
       assert.ok(button); assert.equal(button.disabled, false);
       await act(async () => button.click()); await settle();
@@ -1620,7 +1623,11 @@ test("the composer rechecks a late Codex shell capability before refusing", asyn
   const h = await fixture();
   try {
     h.listSession({ ...session, ...CODEX_SHELL });
-    await h.send("! echo hello");
+    await h.writeDraft("! echo hello");
+    assert.match(h.container.querySelector(".conversation-composer")!.textContent,
+      /outside the Codex sandbox with full access, even if the session is read-only/);
+    assert.equal(h.admissions.length, 0);
+    await h.send();
     assert.deepEqual(h.admissions.map(item => item.text), ["! echo hello"]);
   } finally { await h.close(); }
 });

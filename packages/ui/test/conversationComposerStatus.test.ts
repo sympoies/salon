@@ -129,7 +129,7 @@ test("the composer says that a Codex shell command runs outside the sandbox befo
       await h.write(" ! ls"); assert.deepEqual(h.lines(), [warning]);
       assert.equal(h.sendButton().disabled, false);
     }
-    await h.render("idle", { capabilities: undefined }); assert.deepEqual(h.lines(), [], "the reply will be refused");
+    await h.render("idle", { capabilities: undefined }); assert.deepEqual(h.lines(), [warning]);
     assert.equal(h.calls(), 0);
   } finally { await h.close(); }
 });

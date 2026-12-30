@@ -1,4 +1,4 @@
-import { CODEX_SHELL_CAPABILITY, isOutboxProvider } from "@agent-console/shared/api";
+import { isOutboxProvider } from "@agent-console/shared/api";
 import { CONVERSATION_IMAGE_TYPES } from "@agent-console/shared/conversation-images";
 import { extractUploadedFiles, type OutgoingAttachment } from "./attachmentPaths.ts";
 import { sharedOutboxClient, useSharedOutbox, usesSharedOutbox, type TakenBackReply } from "./sharedOutboxClient.ts";
@@ -539,7 +539,7 @@ function EditableConversationComposer({ session, machineReachable, replyDrafts, 
         </Tooltipped> : null}
       </div>
       {status ? <p className={error ? "history-error" : "conversation-hint"} role={error ? "alert" : "status"}>{status}</p> : null}
-      {provider === "codex" && session.capabilities?.includes(CODEX_SHELL_CAPABILITY) && isShellReply(draft)
+      {provider === "codex" && isShellReply(draft)
         ? <p className="conversation-hint" role="status">This command runs outside the Codex sandbox with full access, even if the session is read-only.</p> : null}
       <div className="conversation-composer-actions">
         {restarted ? <button type="button" className="btn ghost" disabled={sending} onClick={() => {
