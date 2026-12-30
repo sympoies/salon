@@ -139,29 +139,51 @@ test("native startup recovers after cancelling a pending pairing link", async ()
   } finally { await f.close(); }
 });
 
-test("native startup retry from the previous server leaves the paired dashboard open", async () => {
+for (const outcome of ["retry", "502", "network error", "refusal", "success", "Android deadline"])
+test(`native startup ${outcome} from the previous server leaves the paired dashboard open`, async () => {
   let checks = 0;
-  let finish!: (response: Response) => void;
-  const retry = new Promise<Response>(resolve => { finish = resolve; });
+  const pending = Promise.withResolvers<Response>();
   const f = await fixture(url => {
     if (new URL(url).origin === new URL(link).origin) return signedIn();
-    if (++checks === 1) throw new TypeError("Offline");
-    return retry;
+    if (++checks === 1 && outcome === "retry") throw new TypeError("Offline");
+    return pending.promise;
   });
   try {
+    let deadline: (() => void) | undefined;
+    if (outcome === "Android deadline") {
+      Object.defineProperty(f.window.navigator, "userAgent", { value: "Android" });
+      const schedule = f.window.setTimeout.bind(f.window);
+      Object.assign(f.window, { setTimeout(callback: () => void, delay: number, ...args: unknown[]) {
+        if (delay === 5_500 && !deadline) deadline = callback;
+        return schedule(callback, delay, ...args);
+      } });
+    }
     const { default: App } = await f.harness.loadModule<typeof import("../src/App.tsx")>("/src/App.tsx");
     await act(async () => f.root.render(createElement(StrictMode, null, createElement(App))));
     const button = (label: string) => Array.from(f.container.querySelectorAll("button")).find(b => b.textContent === label);
-    await waitFor(() => Boolean(button("Retry")), "startup recovery");
-    await act(async () => button("Retry")!.click());
-    await waitFor(() => checks === 2, "pending retry");
+    if (outcome === "retry") {
+      await waitFor(() => Boolean(button("Retry")), "startup recovery");
+      await act(async () => button("Retry")!.click());
+      await waitFor(() => checks === 2, "pending retry");
+    } else {
+      await waitFor(() => checks === 1, "pending first check");
+    }
     await act(async () => f.runtime.importPairingLink(link));
     await waitFor(() => Boolean(button("Sign in as example-principal")), "pairing consent");
     await act(async () => { button("Sign in as example-principal")!.click(); await f.exchanged; f.release(); });
     await waitFor(() => f.container.textContent.includes("Paired dashboard"), "new dashboard");
-    await act(async () => finish(new Response("Unavailable", { status: 502 })));
+    await act(async () => {
+      if (outcome === "Android deadline") {
+        assert.ok(deadline);
+        deadline();
+      }
+      if (outcome === "network error") pending.reject(new TypeError("Offline"));
+      else if (outcome === "refusal") pending.resolve(Response.json({ ok: true, authenticated: false }));
+      else if (outcome === "success") pending.resolve(signedIn());
+      else pending.resolve(new Response("Unavailable", { status: 502 }));
+    });
     assert.equal(f.runtime.loadToken(), f.credential);
-    assert.match(f.container.textContent, /Paired dashboard/, "late retry preserves the dashboard");
+    assert.match(f.container.textContent, /Paired dashboard/, `late ${outcome} preserves the dashboard`);
   } finally { await f.close(); }
 });
 
