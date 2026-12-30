@@ -46,14 +46,19 @@ function refusalReason(item: SharedOutboxItem, session: Session): string {
       return "This session cannot receive queued replies.";
     case "outbox-shell-unavailable":
     case "agy-shell-unsupported":
+    case "codex-shell-unsupported":
       return `This session cannot run a shell command from a reply.${(session.provider_resume?.provider ?? session.agent) === "codex"
         ? " Shell commands are available in the terminal view." : ""}`;
     case "invalid-shell-command":
       return "This is not a valid shell command.";
     case "agy-shell-input-blocked":
+    case "codex-shell-input-blocked":
       return "This session is not accepting input, so the command did not run.";
     case "agy-shell-unavailable":
+    case "codex-shell-unavailable":
       return "The session was not ready, so the command did not run.";
+    case "codex-shell-rejected":
+      return "Codex refused the command, so it did not run.";
     case "agy-shell-workspace-unavailable":
       return "The session's working directory could not be checked, so the command did not run.";
     case "agy-shell-history-unavailable":
@@ -222,7 +227,7 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
   // A reply no loaded page can prove needs history back to its admission time. Until that search
   // ends (a page reaches before the reply, or no older page remains), nothing is known about it.
   const pendingSince = visibleRows.reduce((oldest, row) => row.current
-    ? row.items.reduce((at, item) => ["submitted", "unknown", "refused"].includes(item.state) && !(isLateCancel(item) && Object.hasOwn(row.proven, item.id)) && !provenByReceiptOnly(session, item.text) ? Math.min(at, item.created_at) : at, oldest) : oldest, Infinity);
+    ? row.items.reduce((at, item) => ["submitted", "unknown", "refused"].includes(item.state) && !(isLateCancel(item) && Object.hasOwn(row.proven, item.id)) && !provenByReceiptOnly(session, item) ? Math.min(at, item.created_at) : at, oldest) : oldest, Infinity);
   const earliestOf = (rows: readonly HistoryMessage[]) => rows.reduce((at, message) => Math.min(at, Date.parse(message.timestamp ?? "") || Infinity), Infinity);
   const searching = historyPending || (older !== undefined && paged.cursor !== undefined && pendingSince !== Infinity
     && earliestOf(messages) > pendingSince - TRANSCRIPT_CLOCK_SKEW_MS);
@@ -392,7 +397,7 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
               {replyDrafts ? <button type="button" className="btn ghost" disabled={client.cancelRunning(row.target, item.id)}
                 onClick={() => void client.takeBack(session, row.target, item.id).then(openCopy)}>Edit</button> : null}
             </div> : null}
-            {status === "unknown" && provenByReceiptOnly(session, item.text)
+            {status === "unknown" && provenByReceiptOnly(session, item)
               ? <p role="alert" className="history-outgoing-note">The command may have run. Salon will not run it again.</p> : null}
             {status === "unknown" && queueTarget ? row.current && item.request_id
               ? <UnknownReplyActions key={item.request_id} session={session} client={client} target={row.target} requestId={item.request_id}

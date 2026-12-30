@@ -118,6 +118,22 @@ test("busy composer keeps the plain placeholder and never submits merely because
   } finally { await h.close(); }
 });
 
+test("the composer says that a Codex shell command runs outside the sandbox before it is sent", async () => {
+  const h = await mount();
+  const codex: Partial<Session> = { agent: "codex", provider_resume: { provider: "codex", session_id: "fixture-thread" }, capabilities: ["codex_shell_v1"] };
+  const warning = "This command runs outside the Codex sandbox with full access, even if the session is read-only.";
+  try {
+    for (const phase of ["idle", "working"]) {
+      await h.render(phase, codex);
+      await h.write("List the files"); assert.deepEqual(h.lines(), []);
+      await h.write(" ! ls"); assert.deepEqual(h.lines(), [warning]);
+      assert.equal(h.sendButton().disabled, false);
+    }
+    await h.render("idle", { capabilities: undefined }); assert.deepEqual(h.lines(), [warning]);
+    assert.equal(h.calls(), 0);
+  } finally { await h.close(); }
+});
+
 // #969 (owner): a reply is its own bubble in the conversation, so the composer
 // shows no Sent line, and no timer is left running.
 for (const queued of [false, true]) test(`an acknowledged ${queued ? "queued" : "sent"} reply leaves no Sent line under the composer`, async () => {

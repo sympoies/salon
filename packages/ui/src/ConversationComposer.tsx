@@ -539,6 +539,8 @@ function EditableConversationComposer({ session, machineReachable, replyDrafts, 
         </Tooltipped> : null}
       </div>
       {status ? <p className={error ? "history-error" : "conversation-hint"} role={error ? "alert" : "status"}>{status}</p> : null}
+      {provider === "codex" && isShellReply(draft)
+        ? <p className="conversation-hint" role="status">This command runs outside the Codex sandbox with full access, even if the session is read-only.</p> : null}
       <div className="conversation-composer-actions">
         {restarted ? <button type="button" className="btn ghost" disabled={sending} onClick={() => {
           updateReply({ text: "", attachments: [], incarnation: session.session_incarnation, error: "" });

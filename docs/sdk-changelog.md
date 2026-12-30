@@ -8,6 +8,10 @@ Changes in each Salon core SDK release, newest first.
 
 ## Unreleased
 
+- A `!` reply runs as a shell command in a Codex session that lists `codex_shell_v1` (issue #991).
+  Codex runs it outside its sandbox with full access, and the composer says so before you send it.
+  Only root or the session's exact owner can run one. The session projection now includes this capability.
+  See [Codex shell replies](reply-delivery.md#codex-shell-replies).
 - The `./live-conversation-panel` export and `LiveConversationPanel` are removed (issue #1020).
   Consumers use `./session-conversation-pane` and refresh through its `refreshRef`.
 - Session board records keep the latest metadata-only `pane_response` event (issue #1560):

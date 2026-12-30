@@ -22,7 +22,8 @@ The unshipped steering proposal lives in [Reply steering](design/reply-steering.
 - Antigravity accepts text only. Attachments are refused.
 - A reply starting with `!` is admitted for Antigravity only when the session lists `agy_shell_v1`.
   See [Antigravity shell replies](#antigravity-shell-replies).
-- A Codex reply starting with `!` is refused and the draft stays in the composer.
+- A Codex reply starting with `!` is admitted only when the session lists `codex_shell_v1` and the reply
+  has no attachments. Otherwise the draft stays in the composer.
   See [Codex shell replies](#codex-shell-replies).
 - Desktop Enter submits.
 - Shift+Enter inserts a newline.
@@ -176,10 +177,18 @@ receipt. Direct receipt lookup and late acknowledgements remain available.
 ## Codex shell replies
 
 - Codex reads a `!` prompt as plain text, which starts or joins a model turn. Salon never sends one.
-- The edge refuses a queued one as `outbox-shell-unavailable` before it claims the reply. This also covers
-  a reply queued before an upgrade, a resend and another attempt after an edge restart.
-- The refused reply offers **Edit**, **Discard** and **Resend**, and does not block later replies.
-- The direct routes `prompt` and `prompt/v2` give the same refusal. For text that starts with `!` they read
+- When the session lists `codex_shell_v1`, the edge sends the reply to the daemon's shell route.
+  The text form, owner check and receipt rules are the same as for [Antigravity](#antigravity-shell-replies).
+- Codex runs the command outside its sandbox with the full access of its process, even if the session is read-only.
+  The composer says so while the draft starts with `!`.
+- The reply does not wait for the current turn to end. It keeps its place behind earlier replies.
+- `command_dispatched` means Codex accepted the command. It can still be running, and its output comes only
+  from the transcript.
+- A transcript row never confirms delivery, because the same command can come from the terminal view.
+- Without the capability, the edge refuses a queued reply as `outbox-shell-unavailable` before it claims it.
+  This also covers a reply queued before an upgrade, a resend and another attempt after an edge restart.
+- That refused reply offers **Edit**, **Discard** and **Resend**, and does not block later replies.
+- The direct routes `prompt` and `prompt/v2` always give the same refusal. For text that starts with `!` they read
   the session list first. If the list cannot be read, or does not show the session and its provider,
   they answer 503 and send nothing.
 - Commands typed in the terminal view still show as command blocks.

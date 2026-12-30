@@ -26,6 +26,7 @@ async function fixture(t: TestContext, provider: "claude" | "codex" | "agy" = "c
     refusal: null as string | null,
     status: "running",
     listing: true,
+    onListed: () => {},
     dropListing: false,
     /** A second session on the same machine, when set. */
     otherPhase: null as string | null,
@@ -61,9 +62,10 @@ async function fixture(t: TestContext, provider: "claude" | "codex" | "agy" = "c
     if (req.url === "/sessions") {
       if (daemon.dropListing) return void req.socket.destroy();
       if (!daemon.listing) { res.writeHead(503); return void res.end("{}"); }
-      return void res.end(JSON.stringify({ ok: true, data: { sessions: [listed(target.sessionId, daemon.phase),
+      res.end(JSON.stringify({ ok: true, data: { sessions: [listed(target.sessionId, daemon.phase),
         ...(daemon.otherPhase ? [listed(other.sessionId, daemon.otherPhase)] : []),
         ...daemon.extra.map(sessionId => listed(sessionId, "waiting"))] } }));
+      return daemon.onListed();
     }
     if (req.url?.includes("/receipts/")) {
       const requestId = req.url.split("/receipts/")[1]!.split("?")[0]!;
@@ -89,6 +91,9 @@ async function fixture(t: TestContext, provider: "claude" | "codex" | "agy" = "c
         return void res.end(JSON.stringify({ ok: true, data: { ...data, pending: true, receipt: { ...identity, outcome: "pending", code: null } } })); }
       if (mode === "command_dispatched") return void res.end(JSON.stringify({ ok: true,
         data: { ...data, command_dispatched: true, receipt: { ...identity, outcome: mode, code: null } } }));
+      if (mode === "unknown") { res.writeHead(500);
+        return void res.end(JSON.stringify({ ok: false, error: { code: "structured-prompt-outcome-unknown",
+          details: { receipt: { ...identity, outcome: mode, code: "structured-prompt-outcome-unknown" } } } })); }
       res.writeHead(409);
       return void res.end(JSON.stringify({ ok: false, error: { code: mode, details: { receipt: { ...identity, outcome: "refused", code: mode } } } }));
     }
@@ -531,6 +536,101 @@ for (const [reason, options, prepare] of [
     const [item] = f.store.snapshot(target).items;
     assert.deepEqual([item!.state, item!.error_code, item!.request_id], ["refused", "outbox-shell-unavailable", null]);
     assert.deepEqual(f.daemon.paths, []);
+  });
+}
+
+const CODEX_SHELL = "codex_shell_v1";
+test("the queue rechecks a late Codex shell capability before refusing", async t => {
+  const f = await fixture(t, "codex");
+  f.daemon.onListed = () => { f.daemon.capabilities.push(CODEX_SHELL); };
+  f.admit("shell", "! echo hello");
+  await round(f);
+  assert.deepEqual(f.daemon.paths, [SHELL_PATH]);
+});
+
+for (const phase of ["idle", "working"]) {
+  test(`a capable Codex session runs a shell reply at once while ${phase}, in its queue order`, async t => {
+    const f = await fixture(t, "codex");
+    f.daemon.capabilities.push(CODEX_SHELL);
+    f.daemon.phase = phase;
+    f.admit("before", "First prompt");
+    f.admit("shell", "  !echo hello");
+    f.admit("after", "Second prompt");
+    for (let n = 0; n < 4; n++) await round(f);
+    const prompt = `/sessions/${target.sessionId}/prompt/v2`;
+    assert.deepEqual(f.daemon.paths, [prompt, SHELL_PATH, prompt]);
+    assert.deepEqual(f.daemon.posts[1], { text: "! echo hello", expected_session_incarnation: target.incarnation,
+      request_id: f.item("shell").request_id });
+    assert.equal(f.item("shell").state, "command_dispatched");
+    assert.deepEqual(f.daemon.delivered, ["First prompt", "Second prompt"]);
+  });
+}
+
+for (const [reason, options, prepare] of [
+  ["the session lists only the agy capability", {}, f => { f.daemon.capabilities.splice(0, Infinity, SHELL); f.admit("first", "! echo hello"); }],
+  ["the owner check denies it", { shellAllowed: () => false }, f => { f.admit("first", "! echo hello"); }],
+  ["the command is blank", {}, f => { f.admit("first", "!  "); }],
+  ["an extension admitted it", { extensionGrantActive: () => true }, f => {
+    f.store.admitExtensionInput({ principalId: target.principalId, extensionId: "fixture", channel: "fixture", inputId: "first" },
+      { target, source: { channel: "fixture", label: "Fixture", prefix: "! " }, grant: { routeKey: "fixture:inputs", permission: "debug" } },
+      "echo hello", f.generation, null);
+  }],
+] as [string, Partial<OutboxDispatchOptions>, (f: Fixture) => void][]) {
+  test(`Codex refuses a shell reply before claiming it when ${reason}`, async t => {
+    const f = await fixture(t, "codex", undefined, options);
+    f.daemon.capabilities.push(CODEX_SHELL);
+    prepare(f);
+    await round(f);
+    const [item] = f.store.snapshot(target).items;
+    assert.deepEqual([item!.state, item!.error_code, item!.request_id], ["refused", "outbox-shell-unavailable", null]);
+    assert.deepEqual(f.daemon.paths, []);
+  });
+}
+
+// The last two codes make an ordinary Codex prompt wait and go out again by itself.
+for (const code of ["codex-shell-unsupported", "codex-shell-unavailable", "codex-shell-input-blocked", "codex-shell-rejected",
+  "composer-not-empty", "busy"]) {
+  test(`a Codex shell reply refused with ${code} keeps its text and is not sent again`, async t => {
+    let now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    const f = await fixture(t, "codex");
+    f.daemon.capabilities.push(CODEX_SHELL);
+    f.daemon.shell = code;
+    f.admit("first", "! echo hello");
+    for (let n = 0; n < 3; n++) { await round(f); now += 60_000; }
+    assert.deepEqual(f.daemon.paths, [SHELL_PATH]);
+    assert.deepEqual([f.item("first").state, f.item("first").error_code, f.item("first").text], ["refused", code, "! echo hello"]);
+  });
+}
+
+for (const interruption of ["lost", "restart", "unknown"] as const) {
+  test(`a Codex shell reply that ends ${interruption} makes exactly one shell request`, async t => {
+    let now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    const f = await fixture(t, "codex");
+    f.daemon.capabilities.push(CODEX_SHELL);
+    f.daemon.shell = interruption === "restart" ? "hang" : interruption;
+    // A prompt outcome proves nothing about a command.
+    f.daemon.lookup = { outcome: "submitted", code: null };
+    f.admit("first", "! echo hello");
+    if (interruption === "restart") {
+      const posted = new Promise<void>(resolve => { f.daemon.onPost = () => resolve(); });
+      await Promise.race([posted, f.dispatcher.tick()]);
+      f.restart();
+      now += 81_000;
+    }
+    for (let n = 0; n < 4; n++) await round(f);
+    const { state, request_id, revision } = f.item("first");
+    assert.equal(state, "unknown");
+    f.store.finishInconclusiveSettle(f.store.unknownAttempt(target, request_id!)!,
+      f.store.beginSettle(f.store.unknownAttempt(target, request_id!)!));
+    assert.throws(() => f.store.resendUnconfirmed(target, "first", { operation: "resend_unconfirmed", resend_of: request_id!,
+      expected_session_incarnation: target.incarnation, base_revision: revision }, f.generation), /outbox-shell-resend-unavailable/);
+    f.daemon.lookup = { outcome: "command_dispatched", code: null };
+    for (let n = 0; n < 40 && f.item("first").state === "unknown"; n++) await round(f);
+    assert.equal(f.item("first").state, "command_dispatched");
+    assert.deepEqual(f.daemon.paths, [SHELL_PATH]);
+    assert.ok(f.daemon.lookups.every(id => id === request_id));
   });
 }
 

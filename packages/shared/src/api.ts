@@ -543,7 +543,9 @@ function normalizeResumeMoveLineage(value: unknown): Record<string, unknown> | u
 
 /** The session runs owner shell replies through the daemon's agy shell route. */
 export const AGY_SHELL_CAPABILITY = "agy_shell_v1";
-const PUBLIC_SESSION_CAPABILITIES = [AGY_SHELL_CAPABILITY] as const;
+/** The session runs owner shell replies through the daemon's Codex shell route, outside the Codex sandbox. */
+export const CODEX_SHELL_CAPABILITY = "codex_shell_v1";
+const PUBLIC_SESSION_CAPABILITIES = [AGY_SHELL_CAPABILITY, CODEX_SHELL_CAPABILITY] as const;
 
 /** The known capabilities in a daemon session's own list; unknown entries are never made public. */
 export function sessionCapabilities(value: unknown): (typeof PUBLIC_SESSION_CAPABILITIES)[number][] {

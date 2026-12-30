@@ -1,8 +1,8 @@
-import { AGY_SHELL_CAPABILITY, isOutboxProvider } from "@agent-console/shared/api";
+import { AGY_SHELL_CAPABILITY, CODEX_SHELL_CAPABILITY, isOutboxProvider } from "@agent-console/shared/api";
 import { extractUploadedFiles, imageUploadPaths, uploadedFilePaths, type OutgoingAttachment } from "./attachmentPaths.ts";
 import { useEffect, useSyncExternalStore } from "react";
 import { CLAUDE_COMPACTION_IN_PROGRESS, isShellReply, normalizeShellReply, resendPredecessor, SHARED_OUTBOX_MAX_TEXT_BYTES, validOutboxText, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot, type SharedQueueBlocker, type SharedQueueRetirement, type SharedQueueStatus } from "@agent-console/shared/shared-outbox";
-import { cancelQueuedSharedOutbox, settleSharedReply, readQueueStatus, releaseQueueBlocker, retireQueueAttempt, retireSubmittedSharedOutbox, transferSharedOutbox, actOnRefusedSharedOutbox, resendUnconfirmedSharedOutbox, admitSharedOutbox, readSharedOutbox, SharedOutboxRequestError, type SharedOutboxTarget } from "./api.ts";
+import { listSessions, cancelQueuedSharedOutbox, settleSharedReply, readQueueStatus, releaseQueueBlocker, retireQueueAttempt, retireSubmittedSharedOutbox, transferSharedOutbox, actOnRefusedSharedOutbox, resendUnconfirmedSharedOutbox, admitSharedOutbox, readSharedOutbox, SharedOutboxRequestError, type SharedOutboxTarget } from "./api.ts";
 import { apiBase, nativeConnectionConfigGeneration, nativePrincipalIsActive } from "./runtime.ts";
 import { getPrincipalStorageNamespace } from "./storage.ts";
 import { isLateCancel, provenByReceiptOnly, TRANSCRIPT_CLOCK_SKEW_MS, transcriptProof } from "./conversationOutbox.ts";
@@ -316,7 +316,7 @@ export class SharedOutboxClient {
    * Incoming mail can contain the same text as an outstanding user reply. */
   submittedProof(session: ReplySession, row: SharedClientTarget, messages: readonly HistoryMessage[], ambiguous?: Set<string>): Readonly<Record<string, string>> {
     const settled = row.submittedProofs ?? {};
-    const outgoing = this.outgoingItems(row).filter(item => !Object.hasOwn(settled, item.id) && !provenByReceiptOnly(session, item.text));
+    const outgoing = this.outgoingItems(row).filter(item => !Object.hasOwn(settled, item.id) && !provenByReceiptOnly(session, item));
     const matches = new Map<string, string>();
     for (const message of messages) {
       const binding = message.prompt_request;
@@ -473,17 +473,27 @@ export class SharedOutboxClient {
     if (/[\u0000-\u0009\u000b-\u001f\u007f]/.test(text)) throw new Error("The reply contains unsupported control characters. Your draft has been kept.");
     if (new TextEncoder().encode(text).length > SHARED_OUTBOX_MAX_TEXT_BYTES) throw new Error("The reply exceeds the 16 KiB limit. Your draft has been kept.");
     if (!usesSharedOutbox(session) || !validOutboxText(text)) throw new Error("This reply cannot be queued. Keep the draft and check the target and text.");
-    if (replyProvider(session) === "codex" && isShellReply(text)) {
-      throw new Error("Codex cannot run shell commands from a reply. Shell commands are available in the terminal view. Your draft was kept.");
-    }
-    if (replyProvider(session) === "agy") {
-      if (attachments.length) throw new Error("Remove attachments before sending this reply.");
-      if (isShellReply(text)) {
-        if (!session.capabilities?.includes(AGY_SHELL_CAPABILITY)) throw new Error("Antigravity cannot run shell commands in this conversation. Your draft was kept.");
-        const shell = normalizeShellReply(text);
-        if (shell === null) throw new Error("This shell command is empty or too long. Your draft was kept.");
-        text = shell;
+    const provider = replyProvider(session);
+    // The composer puts attachment paths before the typed text.
+    const shellReply = provider !== "claude" && isShellReply(attachments.length ? extractUploadedFiles(text, session.id).text : text);
+    if (provider === "codex" && shellReply && !session.capabilities?.includes(CODEX_SHELL_CAPABILITY)) {
+      const fresh = attachments.length ? null : await listSessions([session.machine]).catch(() => null);
+      this.requireActive();
+      if (!fresh?.ok || !fresh.machines.some(machine => machine.name === session.machine && machine.ok)
+        || !fresh.sessions.some(row => row.machine === session.machine && row.id === session.id
+          && row.session_incarnation === session.session_incarnation && replyProvider(row) === "codex"
+          && row.status === "running" && row.capabilities?.includes(CODEX_SHELL_CAPABILITY))) {
+        throw new Error("Codex cannot run shell commands from a reply. Shell commands are available in the terminal view. Your draft was kept.");
       }
+    }
+    if (attachments.length && (provider === "agy" || shellReply)) throw new Error("Remove attachments before sending this reply.");
+    if (provider === "agy" && shellReply && !session.capabilities?.includes(AGY_SHELL_CAPABILITY)) {
+      throw new Error("Antigravity cannot run shell commands in this conversation. Your draft was kept.");
+    }
+    if (shellReply) {
+      const shell = normalizeShellReply(text);
+      if (shell === null) throw new Error("This shell command is empty or too long. Your draft was kept.");
+      text = shell;
     }
     const target = sharedOutboxTarget(session), id = crypto.randomUUID();
     const paths = uploadedFilePaths(text, session.id);
@@ -725,7 +735,7 @@ export class SharedOutboxClient {
   recovery(target: SharedOutboxTarget, requestId: string): UnknownRecovery | undefined { return this.recoveries.get(this.recoveryKey(target, requestId)); }
   /** A shell command may have run, a hidden or proven reply no longer shows its text, and a cancelled one is unwanted, so none of them is resent. */
   mayResendUnknown(session: ReplySession, row: SharedClientTarget, item: SharedOutboxItem): boolean {
-    return row.target.incarnation === session.session_incarnation && !item.cancel_requested && !provenByReceiptOnly(session, item.text)
+    return row.target.incarnation === session.session_incarnation && !item.cancel_requested && !provenByReceiptOnly(session, item)
       && !this.isDismissed(row, item) && !Object.hasOwn(row.submittedProofs ?? {}, item.id);
   }
   /** One recovery of a reply runs at a time, whichever pane started it. */

@@ -68,7 +68,7 @@ export function validOutboxText(value: unknown): value is string {
   return validStoredOutboxText(value) && new TextEncoder().encode(value).length <= SHARED_OUTBOX_MAX_TEXT_BYTES;
 }
 /**
- * The one form agent-session v1.47.15 accepts on its agy shell route: "!", one space, the command.
+ * The one form agent-session v1.47.15 accepts on its shell route: "!", one space, the command.
  * Null when there is no command to run or the result is not valid reply text.
  */
 export function normalizeShellReply(text: string): string | null {
