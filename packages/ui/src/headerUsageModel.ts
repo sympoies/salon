@@ -545,9 +545,9 @@ const UNUSABLE_USAGE_REASONS = new Set<ProviderUsageReason>([
 ]);
 
 // An account the host marks as paused, or whose reason code says it cannot be
-// used, sorts last within its provider. Both share one rank, so the moved
-// accounts keep the weekly-reset order among themselves.
-function deferredUsageRank(provider: ProviderUsage): number {
+// used, sorts last within its provider. Both share one rank, so the paused and
+// unusable accounts keep the weekly-reset order among themselves.
+function unusableUsageRank(provider: ProviderUsage): number {
   return provider.paused === true
     || (provider.reason_code !== null && UNUSABLE_USAGE_REASONS.has(provider.reason_code))
     ? 1
@@ -571,9 +571,9 @@ export function orderUsageProviders(providers: readonly ProviderUsage[]): Provid
     if (byRank !== 0) {
       return byRank;
     }
-    const byDeferred = deferredUsageRank(a) - deferredUsageRank(b);
-    if (byDeferred !== 0) {
-      return byDeferred;
+    const byUnusable = unusableUsageRank(a) - unusableUsageRank(b);
+    if (byUnusable !== 0) {
+      return byUnusable;
     }
     const resetA = weeklyResetAt(a);
     const resetB = weeklyResetAt(b);

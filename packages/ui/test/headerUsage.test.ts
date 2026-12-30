@@ -328,14 +328,15 @@ test("orderUsageProviders sorts paused accounts last within their provider", () 
   // window still carries the soonest reset. Paused accounts share the last
   // group with unusable reason codes and keep the weekly-reset order among
   // themselves; a working account without a known weekly reset stays ahead.
-  const working = provider({ account: "acct-working", windows: [weeklyWindow(5000)] });
-  const paused = provider({ account: "acct-paused", paused: true, windows: [weeklyWindow(1000)] });
+  const working = provider({ account: "acct-working", ok: true, windows: [weeklyWindow(5000)] });
+  const workingNoReset = provider({ account: "acct-working-no-reset", ok: true, windows: [] });
+  const paused = provider({ account: "acct-paused", ok: true, paused: true, windows: [weeklyWindow(1000)] });
   const authExpired = provider({ account: "acct-auth-expired", ok: false, reason_code: "auth_expired", windows: [weeklyWindow(2000)] });
   const pausedNoReset = provider({ account: "acct-paused-no-reset", paused: true, windows: [] });
-  const ordered = orderUsageProviders([paused, authExpired, pausedNoReset, working]);
+  const ordered = orderUsageProviders([paused, authExpired, pausedNoReset, workingNoReset, working]);
   assert.deepEqual(
     ordered.map((p) => p.account),
-    ["acct-working", "acct-paused", "acct-auth-expired", "acct-paused-no-reset"],
+    ["acct-working", "acct-working-no-reset", "acct-paused", "acct-auth-expired", "acct-paused-no-reset"],
   );
 });
 

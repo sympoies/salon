@@ -744,9 +744,9 @@ test("Claude ProviderCard marks the provider default and offers to switch by pro
 
 test("ProviderCard shows a Paused badge only when the host marks the account paused", async () => {
   const shown = await cardHtml({ provider: "codex", account: "team@example.test", paused: true });
-  assert.match(shown, /<span class="badge usage-paused-badge">Paused<\/span>/);
+  assert.match(shown, /<span class="badge">Paused<\/span>/);
   const unpaused = await cardHtml({ provider: "codex", account: "max@example.test" });
-  assert.doesNotMatch(unpaused, /usage-paused-badge/);
+  assert.doesNotMatch(unpaused, />Paused</);
 });
 
 test("Claude ProviderCard switches by profile and a card without one does nothing", async () => {
