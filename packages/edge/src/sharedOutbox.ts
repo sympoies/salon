@@ -290,7 +290,12 @@ export class SharedOutboxDispatcher {
         }
         const telegramMessageId = observed.telegramMessageId ? store.telegramMessageIdFor(target, candidate.item.id) : undefined;
         if (this.#active.size >= MAX_OPEN_SENDS) continue;
-        const attempt = store.claim(candidate, null, undefined, !requireIdle && !shell);
+        // Recheck inside the SQLite write transaction shared with credential revocation.
+        const authorized = current.principal.interactiveTest ? () => {
+          const active = access(target, "dispatch", createdAt);
+          return !!active && outboxCredentialGeneration(active.principal, active.machine) === generation;
+        } : undefined;
+        const attempt = store.claim(candidate, null, undefined, !requireIdle && !shell, authorized);
         if (!attempt) continue;
         // Nothing awaits a held attempt until the round ends, so a store error must not become an unhandled rejection.
         const submission = this.#submit(attempt, current.machine, generation, createdAt, shellText, requireIdle, telegramMessageId).catch(() => {});

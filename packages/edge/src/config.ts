@@ -103,8 +103,9 @@ export interface PrincipalConfig {
   readonly boardServiceGrants?: readonly BoardServiceGrant[];
   readonly id: string;
   readonly token: string;
-  /** A credential issued/revoked through the owner-local SQLite tool: a read-only tester, or a sender. */
+  /** A credential issued/revoked through the owner-local SQLite tool: a tester or a sender. */
   readonly managedCredential?: boolean;
+  readonly interactiveTest?: true;
   /**
    * A managed sender: it may only upload attachments, queue messages and read their status on
    * sessions a stored grant or an edge extension allows, and transcribe speech. Every other route is refused.
@@ -255,7 +256,7 @@ export function parseCrossOwnerMessaging(raw: string | undefined, principals: re
   let entries: unknown;
   try { entries = JSON.parse(raw); } catch { return invalid(); }
   if (!Array.isArray(entries)) return invalid();
-  const owners = new Set(principals.map(p => p.id));
+  const owners = new Set(principals.filter(p => !p.interactiveTest).map(p => p.id));
   const pairs = new Set<string>();
   return entries.map(entry => {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) return invalid();
@@ -303,7 +304,7 @@ export function parseCrossOwnerSessionAccess(
   let entries: unknown;
   try { entries = JSON.parse(raw); } catch { return invalid(); }
   if (!Array.isArray(entries)) return invalid();
-  const owners = new Set(principals.map(p => p.id));
+  const owners = new Set(principals.filter(p => !p.interactiveTest).map(p => p.id));
   // A send grant is the only session access a sender has; no rule can widen it or act for it.
   const senders = new Set(principals.filter(isSendOnlyPrincipal).map(p => p.id));
   const pairs = new Set<string>();
@@ -381,7 +382,7 @@ export function parseConsoleStartServices(raw: string | undefined, machines: rea
       || !Array.isArray(v.capabilities) || !v.capabilities.length
       || !v.capabilities.every(capability => capability === "message" || capability === "console-start")
       || !Array.isArray(v.owners) || !v.owners.length
-      || !v.owners.every(owner => principals.some(p => p.id === owner && !isRootPrincipal(p)))
+      || !v.owners.every(owner => principals.some(p => p.id === owner && !p.interactiveTest && !isRootPrincipal(p)))
       || !Array.isArray(v.machines) || !v.machines.length
       || !v.machines.every(name => machines.some(m => m.name === name))) return invalid();
     const key = JSON.stringify([v.relay_machine, v.service_id, v.service_generation]);
@@ -552,7 +553,7 @@ export function parsePrincipals(
       throw new Error(`AGENT_CONSOLE_PRINCIPALS[${index}] must be an object`);
     }
     const value = entry as Record<string, unknown>;
-    const allowedKeys = ["id", "token", "managedCredential", "sendOnly", "machines", "dispatchMachines", "permissions", "defaultVisibleMachines", "defaultCreateMachine", "boardServiceGrants", "globalRead"];
+    const allowedKeys = ["id", "token", "managedCredential", "interactiveTest", "sendOnly", "machines", "dispatchMachines", "permissions", "defaultVisibleMachines", "defaultCreateMachine", "boardServiceGrants", "globalRead"];
     if (Object.keys(value).some(key => !allowedKeys.includes(key))) {
       throw new Error(`AGENT_CONSOLE_PRINCIPALS[${index}] contains unknown fields`);
     }
@@ -565,6 +566,10 @@ export function parsePrincipals(
     const managed = value.managedCredential === true;
     if (value.sendOnly !== undefined && value.sendOnly !== true) throw new Error("sendOnly must be true when present");
     const sendOnly = value.sendOnly === true;
+    if (value.interactiveTest !== undefined && (value.interactiveTest !== true || !managed || sendOnly
+      || value.globalRead !== undefined || !Array.isArray(value.machines) || !value.machines.length)) {
+      throw new Error("interactiveTest requires a managed tester with machines and no globalRead");
+    }
     if (sendOnly && (!managed || value.globalRead !== undefined
       || !Array.isArray(value.machines) || value.machines.length === 0)) {
       throw new Error("send-only principals must be managed credentials with machines and no globalRead");
@@ -618,7 +623,8 @@ export function parsePrincipals(
     const allowedMachines = [...new Set(value.machines)];
     const permissions = [...new Set(value.permissions)];
     if (managed && permissions.length !== 0) {
-      throw new Error("managed tester and sender principals are read-only and require empty permissions");
+      throw new Error(value.interactiveTest ? "interactive testers require empty permissions"
+        : "managed tester and sender principals are read-only and require empty permissions");
     }
     if (allowedMachines.length !== value.machines.length) {
       throw new Error(`AGENT_CONSOLE_PRINCIPALS[${index}].machines contains duplicates`);
@@ -667,6 +673,7 @@ export function parsePrincipals(
       token,
       ...(value.boardServiceGrants === undefined ? {} : { boardServiceGrants: value.boardServiceGrants as BoardServiceGrant[] }),
       ...(managed ? { managedCredential: true } : {}),
+      ...(value.interactiveTest ? { interactiveTest: true as const } : {}),
       ...(sendOnly ? { sendOnly: true as const } : {}),
       ...(value.globalRead === true ? { globalRead: true as const } : {}),
       machines: allowedMachines,
@@ -812,7 +819,7 @@ export function loadConfig(env: Env, options: LoadConfigOptions = {}): EdgeConfi
   const consoleStartServices = parseConsoleStartServices(env.AGENT_CONSOLE_CONSOLE_START_SERVICES, machines, principals, coordinationRelays);
   const boardGrantKeys = new Set<string>();
   for (const principal of principals) for (const grant of principal.boardServiceGrants ?? []) {
-    if (!grant.owners.every(owner => principals.some(p => p.id === owner && !isRootPrincipal(p)))
+    if (!grant.owners.every(owner => principals.some(p => p.id === owner && !p.interactiveTest && !isRootPrincipal(p)))
       || !grant.source_machines.every(machine => coordinationRelays.some(relay => relay.machine === machine))) throw new Error("invalid boardServiceGrants scope");
     for (const machine of grant.source_machines) {
       const key = JSON.stringify([machine, grant.service_id, grant.service_generation]);

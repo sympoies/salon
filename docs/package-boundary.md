@@ -821,13 +821,50 @@ Deployment:
 - The root principal cannot configure the flag because it already has the global view.
 - A non-boolean value fails startup.
 
+### Interactive test credentials
+
+Use a fresh `tester-` ID for tests that create sessions and reply to them.
+Reusing a reader ID would give its current credential the new rights.
+Add an entry like this to `AGENT_CONSOLE_PRINCIPALS` and replace `fixture` with a configured machine.
+
+```json
+{
+  "id": "tester-interactive",
+  "managedCredential": true,
+  "interactiveTest": true,
+  "machines": ["fixture"],
+  "permissions": []
+}
+```
+
+Supply at least one machine. Omit the token, `sendOnly`, `globalRead`, dispatch and service grants,
+and cross-owner rules. Apply the configuration before issuing a credential.
+Run these commands as the database owner with absolute paths.
+Choose a new output file in a private directory and deliver it privately to the tester.
+
+```bash
+agent-console-test-credential create --db "$STATE_DB" --principal tester-interactive --out-file "$PRIVATE_FILE"
+agent-console-test-credential audit --db "$STATE_DB" --principal tester-interactive
+agent-console-test-credential revoke --db "$STATE_DB" --principal tester-interactive
+```
+
+The browser cookie and bearer token give the same access. The tester can read its own sessions
+on the listed machines. Stored grants, extension grants and history sharing cannot add other sessions.
+Create a session with `agent` and optional `cwd`, `title` and `prompt`. The edge assigns the ID and owner.
+
+The tester can queue text replies, inspect queued items and cancel them on the exact session incarnation.
+A replacement session requires fresh ownership. Shell commands, terminal access, uploads, settings,
+account changes, pairing, resume, archive and deletion are unavailable.
+Revocation blocks the next request and prevents delivery of replies still queued, even after reissue.
+It cannot recall a delivery already in progress.
+
 ### Per-session read grants
 
 A stored grant names one session. To let a distribution decide per live session instead, see
 [Managed session access](#managed-session-access).
 
 Use a managed `tester-` principal with `managedCredential: true`, empty `permissions`
-and no `sendOnly`. Include the target machine in its `machines` list. Leave
+and neither `sendOnly` nor `interactiveTest`. Include the target machine in its `machines` list. Leave
 `globalRead` unset to keep the session list scoped.
 
 Run the owner tool against the edge state database.

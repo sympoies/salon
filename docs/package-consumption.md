@@ -101,6 +101,8 @@ The installed edge package exposes four owner-local commands:
 
 - `agent-console-test-credential` creates, revokes and audits tester and sender credentials,
   and grants or removes a sender's session access.
+  See [Interactive test credentials](package-boundary.md#interactive-test-credentials) for tests
+  that create sessions and reply to them.
 - `agent-console-machine-preferences` enables or disables a machine preference.
 - `agent-console-outbox-lifecycle` performs the guarded one-row repair of a legacy
   outbox lifecycle fence. See [Outbox lifecycle recovery](outbox-lifecycle-recovery.md).

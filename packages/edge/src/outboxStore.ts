@@ -601,7 +601,7 @@ export class OutboxStore {
     });
   }
   /** Ordered queue view; its revision spans every principal for the incarnation. */
-  queueSnapshot(target: OutboxTarget): SharedOutboxSnapshot {
+  queueSnapshot(target: OutboxTarget, queuedOnly = false): SharedOutboxSnapshot {
     return this.#transaction(() => {
       const row = this.#target(target);
       const rows = this.#db.prepare("SELECT * FROM outbox_items WHERE scope=? ORDER BY queue_position,sequence")
@@ -610,6 +610,7 @@ export class OutboxStore {
         const value = item(row);
         return { ...value, delivery_state: deliveryState[value.state] };
       });
+      if (queuedOnly) return { revision: row?.revision ?? 0, items: items.filter(entry => entry.state === "queued"), compose_holds: [] };
       return { revision: this.#queueRevision(target), items, compose_holds: row ? JSON.parse(row.holds) as string[] : [] };
     });
   }
@@ -652,13 +653,13 @@ export class OutboxStore {
       return this.#write(target, { ...current, edit_hold: null }, this.#row(target, id)!.next_attempt_at);
     });
   }
-  cancelQueueItem(target: OutboxTarget, id: string, revision: number, hold: string | null): SharedOutboxItem {
+  cancelQueueItem(target: OutboxTarget, id: string, revision: number, hold: string | null, queuedOnly = false): SharedOutboxItem {
     return this.#transaction(() => {
       const current = this.get(target, id);
       if (!current) throw new OutboxError("outbox-intent-not-found", 404);
       if (current.revision !== revision) throw new OutboxError("outbox-revision-conflict", 409);
       // While Claude compacts, the reply is claimed almost all the time. The open attempt decides; settle applies the request.
-      if (current.state === "sending" && current.error_code === CLAUDE_COMPACTION_IN_PROGRESS) {
+      if (!queuedOnly && current.state === "sending" && current.error_code === CLAUDE_COMPACTION_IN_PROGRESS) {
         return this.#write(target, { ...current, cancel_requested: true }, this.#row(target, id)!.next_attempt_at);
       }
       if (current.state !== "queued" || current.request_id !== null) throw new OutboxError("outbox-not-editable", 409);
@@ -1192,10 +1193,10 @@ export class OutboxStore {
     const pauseEnd = pause && !pauseLive(pause, now) ? Math.min(pause.ended_at ?? pause.expires_at, now) : 0;
     return Math.max(row?.since || attempt.item.created_at, pauseEnd);
   }
-  claim(candidate: OutboxAttempt, boundary: string | null, now?: number, observedIdleOnly = false): (OutboxAttempt & { readonly submitDeadlineAt: number }) | undefined {
+  claim(candidate: OutboxAttempt, boundary: string | null, now?: number, observedIdleOnly = false, authorized?: () => boolean): (OutboxAttempt & { readonly submitDeadlineAt: number }) | undefined {
     return this.#transaction(() => {
       const claimedAt = now ?? Date.now();
-      if (this.paused(claimedAt)) return undefined;
+      if ((authorized && !authorized()) || this.paused(claimedAt)) return undefined;
       const current = this.candidate(candidate.target, claimedAt);
       if (!current || current.item.id !== candidate.item.id || current.item.revision !== candidate.item.revision) return undefined;
       // The daemon never spends a boundary on an ungated attempt, so a refused one, which

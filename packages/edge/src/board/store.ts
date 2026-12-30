@@ -388,13 +388,14 @@ export class BoardStore {
     // Applied before the limit, so rows the reader may not see never count
     // toward it, and before the root filter, so the number of checks does not
     // depend on how many hidden rows name the root.
-    readonly include?: (record: Pick<BoardRecord, "machine" | "session_id">) => boolean;
+    readonly include?: (record: Pick<BoardRecord, "machine" | "session_id" | "session_incarnation">) => boolean;
   }): BoardRecord[] {
     const root = query.root ?? null;
     const inTree = root === null ? null : this.#treeMembership(root, query.rootMachines);
     const include = query.include;
     const statement = this.#db.prepare(`
-      SELECT machine, session_id, created_at, record_json FROM board_record
+      SELECT machine, session_id, created_at, record_json,
+        json_extract(record_json, '$.session_incarnation') AS session_incarnation FROM board_record
       WHERE state IN (SELECT value FROM json_each(?))
         AND (? IS NULL OR repo_name = ?)
         AND (? IS NULL OR machine = ?)
@@ -423,7 +424,7 @@ export class BoardStore {
     }
     const records: BoardRecord[] = [];
     // LIMIT -1 is unbounded in SQLite; iteration stops at the limit instead.
-    for (const row of statement.iterate(...params, -1) as Iterable<{ machine: string; session_id: string; created_at: string; record_json: string }>) {
+    for (const row of statement.iterate(...params, -1) as Iterable<{ machine: string; session_id: string; session_incarnation: string | null; created_at: string; record_json: string }>) {
       // A hidden row, or one outside the root's tree, is skipped before its JSON is parsed.
       if (include && !include(row)) continue;
       if (inTree && !inTree.has(JSON.stringify([row.machine, row.session_id, row.created_at]))) continue;
