@@ -110,6 +110,13 @@ test("aggregateSessions tags each session with its machine", async () => {
   assert.deepEqual(out.machines, [{ name: "summit", ok: true }]);
 });
 
+test("aggregateSessions omits daemon-supplied sender identities", async () => {
+  globalThis.fetch = async () => new Response(envelope([{ id: "sample", agent: "codex", identity: { name: "editor" } }]));
+  const { sessions } = await aggregateSessions([m("fixture")]);
+  assert.equal(sessions[0]?.id, "sample");
+  assert.equal(Object.hasOwn(sessions[0]!, "identity"), false);
+});
+
 test("aggregateSessions drops retired orchestration and its private nested members", async () => {
   globalThis.fetch = (async () => new Response(envelope([{
     id: "worker-1",

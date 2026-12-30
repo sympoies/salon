@@ -3,6 +3,9 @@ import { afterEach, test } from "node:test";
 import { Window } from "happy-dom";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
+import { listSessions } from "../src/api.ts";
+import { mergeRefreshedSession } from "../src/sessionRefresh.ts";
+import { jsonResponse, restoreFetch, setFetchMock } from "./fetchHelper.ts";
 import { assertNoElement } from "./support/domAssert.ts";
 import { createUiSsrHarness } from "./support/ssr.ts";
 
@@ -242,4 +245,32 @@ test("collapsed messages from sessions sharing a role show distinct identities",
   assert.deepEqual([...container.querySelectorAll(".mailbox-event-from")].map(node => node.textContent), ["lead · alpha", "lead · beta", "lead · gamma"]);
   const label = container.querySelector("summary")?.getAttribute("aria-label") ?? "";
   assert.match(label, /Mailbox lead, session-alpha, fixture, handoff, Read, Update/);
+});
+
+test("session list identities survive refresh and label mailbox senders", async () => {
+  const rows = [
+    { id: "alpha", title: "First", identity: { name: " editor ", scope: " web " } },
+    { id: "beta", title: "Second", identity: { name: "writer" } },
+    { id: "gamma", title: "Third", identity: { name: 7 } },
+    { id: "delta", title: "Fourth" },
+  ].map(row => ({ ...row, machine: "fixture", agent: "codex" }));
+  setFetchMock(() => jsonResponse({ ok: true, data: { sessions: rows } }));
+  cleanups.push(restoreFetch);
+  const { sessions } = await listSessions();
+  const merged = mergeRefreshedSession(sessions, "fixture", { id: "alpha", title: "Updated" }, undefined);
+  assert.equal(merged.sessions[0]?.title, "Updated");
+
+  const ssr = createUiSsrHarness();
+  cleanups.push(() => ssr.close());
+  const { createSenderLabelResolver } = await ssr.loadModule<typeof import("../src/HistoryConversation.tsx")>("/src/HistoryConversation.tsx");
+  const resolve = createSenderLabelResolver(merged.sessions, () => "Reviewer");
+  const messages = rows.map(({ id, machine }) => ({
+    id, role: "notice", text: eventText("Update"), timestamp: "2026-11-02T01:02:03.456Z",
+    mailbox: mailbox({ sender: { kind: "session", machine, session_id: id } }),
+  }));
+  const { container } = await mount(messages, undefined, resolve);
+  assert.deepEqual([...container.querySelectorAll(".mailbox-event-from")].map(node => node.textContent),
+    ["editor", "writer", "Reviewer · Third", "Reviewer · Fourth"]);
+  assert.deepEqual(merged.sessions.map(row => row.identity),
+    [{ name: "editor", scope: "web" }, { name: "writer" }, undefined, undefined]);
 });
