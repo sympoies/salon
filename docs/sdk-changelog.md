@@ -8,6 +8,10 @@ Changes in each Salon core SDK release, newest first.
 
 ## Unreleased
 
+- `ctx.outbox.admit` accepts an optional `telegramMessageId` (issue #1529). The daemon can then record
+  which Telegram message a prompt came from. The edge sends the ID only to a daemon that advertises
+  `telegram_message_id`. A replay with a different, missing or added ID returns `409 input-id-conflict`.
+  See [Extension outbox](package-boundary.md#extension-outbox).
 - A session shows when its provider is in another conversation than the one it is bound to
   (issue #1528). `projectPublicAgentSession` keeps the validated daemon fields `conversation_switch`
   and `conversation_not_opened`. With several principals, the session list names the session that
