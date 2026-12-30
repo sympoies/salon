@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 import { Window } from "happy-dom";
-import { act, createElement } from "react";
+import { act, createElement, StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import type { Plugin } from "vite";
 import { assertNoElement } from "./support/domAssert.ts";
@@ -81,7 +81,7 @@ async function mountNative(saved = false) {
     const { default: App } = await ssr.loadModule<typeof import("../src/App.tsx")>("/src/App.tsx");
     const runtime = await ssr.loadModule<typeof import("../src/runtime.ts")>("/src/runtime.ts");
     if (saved) await runtime.saveConnectionValues("https://console.example.test", "saved-fixture");
-    await act(async () => root.render(createElement(App)));
+    await act(async () => root.render(createElement(StrictMode, null, createElement(App))));
     return { window, container, runtime, waitFor, cleanup };
   } catch (error) {
     await cleanup();

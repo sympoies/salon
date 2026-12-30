@@ -242,6 +242,7 @@ export default function App() {
   const recheck = useCallback(async (retry = false): Promise<ConnectFailure | undefined> => {
     // On device without a server URL + token, no request can succeed yet.
     const initialStartup = initialAuthCheck.current;
+    const startup = isTauri() && (initialStartup || retry) && !pendingPairingLink();
     initialAuthCheck.current = false;
     if (!retry) setStartupFailure(undefined);
     if (!initialStartup) {
@@ -278,8 +279,8 @@ export default function App() {
       },
     });
     if (status === null) return undefined;
-    const startup = isTauri() && (initialStartup || retry);
-    if (startup && status.connectFailure === "rejected") {
+    // Clearing the previous credential also cancels an incoming pairing link.
+    if (startup && status.connectFailure === "rejected" && !pendingPairingLink()) {
       await rejectNativeAuthentication();
       setStartupFailure(undefined);
       return "rejected";
@@ -311,7 +312,7 @@ export default function App() {
   }, [loadMachines]);
 
   useEffect(() => {
-    void recheck();
+    if (initialAuthCheck.current) void recheck();
   }, [recheck]);
 
   const retryStartup = useCallback(() => setRetrying(true), []);
