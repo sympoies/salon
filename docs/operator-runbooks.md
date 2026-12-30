@@ -6,7 +6,7 @@ and [Outbox lifecycle recovery](outbox-lifecycle-recovery.md).
 
 ## Before you start
 
-- These runbooks use the `import-owner` and `agent-console-outbox-lifecycle` commands.
+- These runbooks use the `import-owner`, `agent-console-outbox-lifecycle` and `agent-console-outbox-pause` commands.
 - Only a maintainer authorized to manage the edge's ownership database runs them.
 - Run `import-owner` from the repository root.
 - Use the deployment's private edge configuration.
@@ -649,3 +649,44 @@ Before you start:
    - Only then does it release the repaired fence, with another exact-row compare-and-swap.
    - Until that succeeds, admission stays fenced.
    - The repair command submits no reply.
+
+## Pause replies while you replace the edge
+
+This refuses new replies during a [maintenance pause](reply-maintenance-pause.md).
+
+Before you start:
+
+- Run the command as the database owner, in the environment of the running edge.
+- The database must be a private regular file owned by that user (mode 0600).
+- Choose a new token for each replacement, for example a deployment ID.
+- Measure how long the replacement and its checks take. The longest pause is 900 seconds.
+
+1. Start the pause. Repeating the command with the same token returns the same expiry:
+
+   ```bash
+   agent-console-outbox-pause pause --db "$STATE_DB" --token "$TOKEN" --seconds 900
+   ```
+
+2. Read the status until `in_flight` is 0:
+
+   ```bash
+   agent-console-outbox-pause status --db "$STATE_DB"
+   ```
+
+   - One send can stay open for 80 seconds, so allow more than that.
+   - If `in_flight` does not reach 0 in time, go to step 5 and keep the old edge.
+
+3. Check that `remaining_ms` covers the backup, the replacement and its checks.
+   If it does not, go to step 5 and keep the old edge. Otherwise replies can open on an unchecked edge.
+
+4. Back up the database, replace the edge and check it. The new edge starts paused.
+
+5. End the pause:
+
+   ```bash
+   agent-console-outbox-pause resume --db "$STATE_DB" --token "$TOKEN"
+   ```
+
+   - `"resumed": true` means that no new reply was accepted before this moment.
+   - `"resumed": false` means that the pause had already ended. Replies may have been accepted since,
+     so a restored backup could lose them.

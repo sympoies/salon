@@ -3081,6 +3081,16 @@ test("submitSessionPrompt reports a shell prompt the edge could not check as not
     { ok: false, error: error.message });
 });
 
+test("a reply refused during maintenance is reported as not sent by both direct routes", async () => {
+  // The edge sends the bare code as the message.
+  const error = { code: "outbox-maintenance", message: "outbox-maintenance" };
+  setFetchMock(async () => jsonResponse({ ok: false, error }, { status: 503 }));
+  const refused = { ok: false, code: error.code, error: "The server is in maintenance. Nothing was sent. Try again shortly." };
+  assert.deepEqual(await sendSessionInput("maple", "s1", { text: "y" }), refused);
+  assert.deepEqual(await submitSessionPrompt("maple", "s1", { text: "hello", expected_session_incarnation: "launch-s1" }), refused);
+  assert.deepEqual(await submitSessionPrompt("maple", "s1", { text: "hello" }), refused);
+});
+
 test("submitSessionPrompt reports a prompt queued behind the running turn as sent", async () => {
   setFetchMock(async () => jsonResponse({
     ok: true,

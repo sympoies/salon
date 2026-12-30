@@ -8,6 +8,10 @@ Changes in each Salon core SDK release, newest first.
 
 ## Unreleased
 
+- An operator can pause new replies while an edge is replaced, with the new command `agent-console-outbox-pause`.
+  A paused edge answers 503 with `outbox-maintenance`, and an extension gets the new `EdgeOutboxError` code
+  `maintenance`. Queued replies stay queued, and the pause ends by itself after at most 15 minutes. See
+  [Reply maintenance pause](reply-maintenance-pause.md).
 - History messages keep `audio` descriptors, and the edge serves the files from
   `GET /api/history/sessions/:machine/:id/audio/:audio` (issues #1178 and #1345). Audio on a user
   message is open to anyone who can read the history. Only root and the session's owner see and fetch

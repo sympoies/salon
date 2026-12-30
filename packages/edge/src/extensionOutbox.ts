@@ -5,7 +5,7 @@ import type {
   EdgeOutbox, EdgeOutboxError, EdgeOutboxInput, EdgeOutboxInputKey, EdgeOutboxPendingResult, EdgeOutboxRecord,
   EdgeOutboxResult, EdgeOutboxTarget,
 } from "./extensions.ts";
-import { OutboxError, type ExtensionOutboxGrant, type ExtensionOutboxInput, type OutboxStore, type OutboxTarget } from "./outboxStore.ts";
+import { OUTBOX_MAINTENANCE, OutboxError, type ExtensionOutboxGrant, type ExtensionOutboxInput, type OutboxStore, type OutboxTarget } from "./outboxStore.ts";
 import { aggregateSessions } from "./upstream.ts";
 
 interface TargetAccess {
@@ -62,6 +62,7 @@ async function run<Result>(action: () => Promise<Result>): Promise<Result | Fail
     if (error instanceof OutboxError) {
       if (error.code === "outbox-intent-conflict") return failure({ status: 409, code: "input-id-conflict" });
       if (error.code === "outbox-lifecycle-pending") return failure({ status: 409, code: "lifecycle-pending" });
+      if (error.code === OUTBOX_MAINTENANCE) return failure({ status: 503, code: "maintenance" });
       if (error.code === "outbox-capacity") return failure({ status: 507, code: "capacity-exceeded" });
     }
     if ((error as NodeJS.ErrnoException)?.code === "ERR_SQLITE_ERROR") return failure({ status: 503, code: "durability-unavailable" });

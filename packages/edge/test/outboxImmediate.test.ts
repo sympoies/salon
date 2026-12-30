@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
+import { OUTBOX_COMPACTION_RETRY_EXHAUSTED } from "@agent-console/shared/shared-outbox";
 import type { MachineConfig, PrincipalConfig } from "../src/config.ts";
 import { OutboxStore } from "../src/outboxStore.ts";
 import { outboxCredentialGeneration, SharedOutboxDispatcher, type OutboxDispatchOptions } from "../src/sharedOutbox.ts";
@@ -1258,4 +1259,62 @@ test("a retired unknown native reply survives busy until a later check confirms 
   assert.equal(receipt.get(requestId)?.outcome, "submitted");
   assert.deepEqual(f.store.reserveRetiredLookups(now + 120_000, 1), []);
   assert.equal(f.store.get(target, "first"), undefined);
+});
+
+for (const end of ["resume", "expiry"] as const) {
+  test(`a queued reply past the stale limit survives a pause and an edge restart, then is sent once after the ${end}`, async t => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    const f = await fixture(t);
+    f.admit("first", "Wait for the maintenance");
+    f.store.pause("deploy-a", 10 * 60_000);
+    t.mock.timers.tick(9 * 60_000);
+    await f.dispatcher.tick();
+    assert.equal(f.item("first").state, "queued");
+    f.restart();
+    await f.dispatcher.tick();
+    assert.equal(f.item("first").state, "queued");
+    assert.equal(f.daemon.posts.length, 0);
+    if (end === "resume") f.store.resume("deploy-a");
+    else t.mock.timers.tick(60_000);
+    // Still no host answer: the reply gets its full waiting time from the real end of the pause.
+    f.daemon.listing = false;
+    t.mock.timers.tick(4 * 60_000);
+    await f.dispatcher.tick();
+    assert.equal(f.item("first").state, "queued");
+    f.daemon.listing = true;
+    await f.dispatcher.tick();
+    await f.dispatcher.tick();
+    assert.deepEqual(f.daemon.delivered, ["Wait for the maintenance"]);
+  });
+}
+
+test("a pause leaves the compaction retry limit unchanged and keeps the refused text", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const f = await fixture(t);
+  f.daemon.refusal = "claude-compaction-in-progress";
+  f.admit("first", "Wait for the compaction");
+  await f.dispatcher.tick();
+  assert.equal(f.item("first").state, "queued");
+  t.mock.timers.tick(20 * 60_000);
+  f.store.pause("deploy-a", 15 * 60_000);
+  t.mock.timers.tick(11 * 60_000);
+  await f.dispatcher.tick();
+  assert.equal(f.item("first").state, "refused");
+  assert.equal(f.item("first").error_code, OUTBOX_COMPACTION_RETRY_EXHAUSTED);
+  assert.equal(f.item("first").text, "Wait for the compaction");
+});
+
+test("a send that is open when the pause starts still settles", async t => {
+  const f = await fixture(t);
+  const posted = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  f.daemon.onPost = () => { posted.resolve(); return release.promise; };
+  f.admit("first", "Already on its way");
+  const round = f.dispatcher.tick();
+  await posted.promise;
+  f.store.pause("deploy-a", 60_000);
+  assert.equal(f.store.pauseStatus().in_flight, 1);
+  release.resolve();
+  await round;
+  assert.equal(f.item("first").state, "submitted");
+  assert.equal(f.store.pauseStatus().in_flight, 0);
 });

@@ -222,6 +222,7 @@ function errorText(error: unknown): string {
     if (error.code === "outbox-principal-changed") return "Account changed. Sign in to the original account to reconcile this reply.";
     if (error.status === 401 || error.status === 403) return "Access changed. Sign in again to reconcile this reply.";
     if (error.code === "outbox-durability-unavailable") return "Shared replies are unavailable on this server. Your local text is kept.";
+    if (error.code === "outbox-maintenance") return "The server is in maintenance. Your text is kept. Try again shortly.";
     if (error.code === "outbox-session-changed") return "This session restarted. The original reply has not been confirmed.";
     if (error.code === "outbox-retirement-capacity") return "The server has reached its limit for retired attempts. This reply is still in the queue history.";
     if (error.status === 507) return "The server reply queue is full. Your local text is kept.";

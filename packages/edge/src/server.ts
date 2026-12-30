@@ -15,7 +15,7 @@ import { forwardHistoryImage } from "./historyImages.ts";
 import {isPromptRequestId,isPromptIncarnation,type PromptRequestBinding} from "@agent-console/shared/prompt-receipt";
 import {forwardPromptReceipt} from "./promptReceipts.ts";
 import { SHARED_OUTBOX_MAX_ITEMS, SHARED_OUTBOX_MAX_TEXT_BYTES, isShellReply, normalizeOutboxAdmission, normalizeOutboxTransfer, normalizeQueueOutboxAction, normalizeRefusedOutboxAction, normalizeSubmittedOutboxAction, normalizeUnconfirmedResendAction } from "@agent-console/shared/shared-outbox";
-import { OutboxError, OutboxStore, type ExtensionOutboxGrant, type OutboxTarget } from "./outboxStore.ts";
+import { OUTBOX_MAINTENANCE, OutboxError, OutboxStore, type ExtensionOutboxGrant, type OutboxTarget } from "./outboxStore.ts";
 import { DeliveredSendRefusal } from "./outboxTestRefusal.ts";
 import { outboxCredentialGeneration, outboxReceipt, queueSessions, SharedOutboxDispatcher } from "./sharedOutbox.ts";
 import { TestCredentialStore, testCredentialHash } from "./testCredentials.ts";
@@ -146,7 +146,7 @@ import {
 import { startSuccessionStopReconciler } from "./successionStop.ts";
 import { handleCompanionIngress, handleCoordinationRelay, isCoordinationRoute, assertResumeOwnership, continuityConversation, resumeFailure, resumePreflight, resumeRefusal } from "./coordinationRelay.ts";
 import { COMPANION_INGRESS_PATH, handleDeviceInbox, handleInboxRequest, isDeviceInboxRoute } from "./companionInbox.ts";
-import { CompanionInboxStore } from "./companionInboxStore.ts";
+import { CompanionInboxStore, InboxError } from "./companionInboxStore.ts";
 import { BoardQueryError } from "./board/query.ts";
 import { BoardTree, coordinatorTree, type BoardTreeNode } from "./board/tree.ts";
 import { BOARD_RETENTIONS, BOARD_RECORD_SCHEMA, BOARD_SNAPSHOT_SCHEMA } from "./board/record.ts";
@@ -653,6 +653,11 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       if (timer !== undefined) clearTimeout(timer);
     }
   };
+  // Reply posts that bypass the outbox. Without a durable store there is no pause to respect.
+  const directSend = async <T>(post: () => Promise<T>): Promise<T> => {
+    const id = outboxStore?.beginSend(DEFAULT_DAEMON_TIMEOUT_MS);
+    try { return await post(); } finally { if (id) outboxStore!.endSend(id); }
+  };
   const outboxDispatcher = outboxStore ? new SharedOutboxDispatcher({
     store: outboxStore, access: outboxAccess, accessNeedsObservation: outboxAccessNeedsObservation,
     shellAllowed: outboxShellAllowed, intervalMs: options.outboxPollIntervalMs,
@@ -1132,6 +1137,14 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
               return undefined;
             }
             return machine;
+          },
+          beginSend: timeoutMs => {
+            try {
+              const id = outboxStore?.beginSend(timeoutMs);
+              return () => { if (id) outboxStore!.endSend(id); };
+            } catch (error) {
+              throw error instanceof OutboxError && error.code === OUTBOX_MAINTENANCE ? new InboxError(OUTBOX_MAINTENANCE) : error;
+            }
           },
         });
       });
@@ -2908,11 +2921,11 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           const body = await readJsonBody(req).catch(() => undefined);
           forwardDaemon(
             res,
-            await daemonFetch(machine, `/sessions/${encodeURIComponent(sessionId)}/send`, {
+            await directSend(() => daemonFetch(machine, `/sessions/${encodeURIComponent(sessionId)}/send`, {
               method: "POST",
               body: body ?? {},
               debug: daemonDebug(requestId),
-            }),
+            })),
           );
         });
         return;
@@ -2945,10 +2958,13 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             };
             authorize();
             if (!attempt) throw new OutboxError("outbox-not-unknown", 409);
-            const check = outboxStore.beginSettle(attempt);
-            const result = await daemonFetch(machine,
-              `/sessions/${encodeURIComponent(sessionId)}/prompt/v2/${encodeURIComponent(promptRequestId)}/settle?expected_session_incarnation=${encodeURIComponent(incarnation)}`,
-              { method: "POST", debug: daemonDebug(requestId) });
+            // Settle can submit the prompt. A refusal here must keep the earlier inconclusive result.
+            const { check, result } = await directSend(async () => {
+              const check = outboxStore.beginSettle(attempt);
+              return { check, result: await daemonFetch(machine,
+                `/sessions/${encodeURIComponent(sessionId)}/prompt/v2/${encodeURIComponent(promptRequestId)}/settle?expected_session_incarnation=${encodeURIComponent(incarnation)}`,
+                { method: "POST", debug: daemonDebug(requestId) }) };
+            });
             authorize();
             const code = (result.body as { error?: { code?: unknown } } | undefined)?.error?.code;
             if (result.status === 404) {
@@ -2988,9 +3004,9 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         }
         await withMachine(res, routeParam(route, "machine"), async (machine) => {
           if (await refuseCodexShellPrompt(res, machine, sessionId, body.text)) return;
-          const result=await daemonFetch(machine, `/sessions/${encodeURIComponent(sessionId)}/prompt/v2`, {
+          const result=await directSend(() => daemonFetch(machine, `/sessions/${encodeURIComponent(sessionId)}/prompt/v2`, {
             method:"POST",body,debug:daemonDebug(requestId),
-          });
+          }));
           forwardFencedStructuredPromptDaemon(res, result, body.expected_session_incarnation, body.require_idle);
         });
         return;
@@ -3004,11 +3020,11 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           if (await refuseCodexShellPrompt(res, machine, sessionId, (body as { text?: unknown } | undefined)?.text)) return;
           forwardDaemon(
             res,
-            await daemonFetch(machine, `/sessions/${encodeURIComponent(sessionId)}/prompt`, {
+            await directSend(() => daemonFetch(machine, `/sessions/${encodeURIComponent(sessionId)}/prompt`, {
               method: "POST",
               body: body ?? {},
               debug: daemonDebug(requestId),
-            }),
+            })),
           );
         });
         return;
