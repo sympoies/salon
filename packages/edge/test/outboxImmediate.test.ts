@@ -26,6 +26,7 @@ async function fixture(t: TestContext, provider: "claude" | "codex" | "agy" = "c
     refusal: null as string | null,
     status: "running",
     listing: true,
+    onListed: () => {},
     dropListing: false,
     /** A second session on the same machine, when set. */
     otherPhase: null as string | null,
@@ -60,9 +61,10 @@ async function fixture(t: TestContext, provider: "claude" | "codex" | "agy" = "c
     if (req.url === "/sessions") {
       if (daemon.dropListing) return void req.socket.destroy();
       if (!daemon.listing) { res.writeHead(503); return void res.end("{}"); }
-      return void res.end(JSON.stringify({ ok: true, data: { sessions: [listed(target.sessionId, daemon.phase),
+      res.end(JSON.stringify({ ok: true, data: { sessions: [listed(target.sessionId, daemon.phase),
         ...(daemon.otherPhase ? [listed(other.sessionId, daemon.otherPhase)] : []),
         ...daemon.extra.map(sessionId => listed(sessionId, "waiting"))] } }));
+      return daemon.onListed();
     }
     if (req.url?.includes("/receipts/")) {
       const requestId = req.url.split("/receipts/")[1]!.split("?")[0]!;
@@ -536,6 +538,14 @@ for (const [reason, options, prepare] of [
 }
 
 const CODEX_SHELL = "codex_shell_v1";
+test("the queue rechecks a late Codex shell capability before refusing", async t => {
+  const f = await fixture(t, "codex");
+  f.daemon.onListed = () => { f.daemon.capabilities.push(CODEX_SHELL); };
+  f.admit("shell", "! echo hello");
+  await round(f);
+  assert.deepEqual(f.daemon.paths, [SHELL_PATH]);
+});
+
 for (const phase of ["idle", "working"]) {
   test(`a capable Codex session runs a shell reply at once while ${phase}, in its queue order`, async t => {
     const f = await fixture(t, "codex");

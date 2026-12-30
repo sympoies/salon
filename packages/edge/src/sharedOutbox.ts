@@ -48,6 +48,8 @@ export async function queueSessions(machine: MachineConfig): Promise<Array<Recor
   if (new Set(sessions.map(session => session.id)).size !== sessions.length) return null;
   return sessions;
 }
+const sessionProvider = (session: Record<string, unknown>) =>
+  (session.provider_resume as { provider?: unknown } | undefined)?.provider ?? session.agent;
 const observedCreatedAt = (session: Record<string, unknown> | undefined): string | undefined =>
   typeof session?.created_at === "string" ? session.created_at : undefined;
 /** A reply that could not be sent for this long goes out only after an explicit Retry. */
@@ -180,7 +182,7 @@ export class SharedOutboxDispatcher {
         if (access(target, "observe")) this.#expire(target, now);
       }
       store.acknowledgeExpiredBlockers(now);
-      // One observation per machine per round; every target still checks its
+      // Share the initial observation per machine; every target still checks its
       // current ownership/generation again after each asynchronous boundary.
       const observations = new Map<string, Array<Record<string, unknown>> | null>();
       for (const target of store.targetsWith(["queued", "sending", "unknown"])) {
@@ -201,7 +203,7 @@ export class SharedOutboxDispatcher {
           || !this.#extensionGrantActive(candidate, allowed.principal)) {
           store.refuse(candidate, "outbox-authorization-changed"); continue;
         }
-        // One observation per machine per round. A failed one holds back only that machine's replies.
+        // A failed observation holds back only that machine's replies.
         if (!observations.has(target.machine)) {
           observations.set(target.machine, await queueSessions(allowed.machine).catch(() => null));
         }
@@ -210,7 +212,20 @@ export class SharedOutboxDispatcher {
         const observer = access(target, "observe");
         if (!observer || outboxCredentialGeneration(observer.principal, observer.machine) !== generation) continue;
         if (!observed) continue;
-        const session = observed.find(session => session.id === target.sessionId);
+        let session = observed.find(session => session.id === target.sessionId);
+        // Codex may advertise its shell only after the control connection is ready.
+        if (session && session.session_incarnation === target.incarnation && session.status === "running"
+          && sessionProvider(session) === "codex" && isShellReply(candidate.item.text) && !candidate.extensionGrant
+          && !sessionCapabilities(session.capabilities).includes(CODEX_SHELL_CAPABILITY)) {
+          const fresh = await queueSessions(observer.machine).catch(() => null);
+          if (this.#stopped) return;
+          const rechecked = access(target, "observe");
+          if (!fresh || !rechecked || outboxCredentialGeneration(rechecked.principal, rechecked.machine) !== generation) continue;
+          session = fresh.find(row => row.id === target.sessionId);
+          if (session && sessionProvider(session) !== "codex") {
+            store.refuse(candidate, "outbox-provider-changed"); continue;
+          }
+        }
         if (!session) { store.cancelUnconfirmed(target); continue; }
         if (typeof session.session_incarnation !== "string" || !session.session_incarnation) continue;
         if (session.session_incarnation !== target.incarnation) { store.cancelUnconfirmed(target, true); continue; }
@@ -220,7 +235,7 @@ export class SharedOutboxDispatcher {
           || !this.#credentialActive(candidate) || !this.#extensionGrantActive(candidate, current.principal)) {
           store.refuse(candidate, "outbox-authorization-changed"); continue;
         }
-        const provider = (session.provider_resume as { provider?: unknown } | undefined)?.provider ?? session.agent;
+        const provider = sessionProvider(session);
         if (typeof provider !== "string" || !provider) continue;
         if (!isOutboxProvider(provider)) { store.refuse(candidate, "outbox-provider-changed"); continue; }
         if (session.status !== "running") continue;

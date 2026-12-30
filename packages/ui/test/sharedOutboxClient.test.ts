@@ -41,6 +41,7 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
   const requests: string[] = [];
   const principalHeaders: (string | null)[] = [];
   let remotePrincipal: string | undefined;
+  let listedSession = session;
   let nextRead: (() => Promise<Response>) | undefined;
   let keepRows = false;
   let transcript: readonly HistoryMessage[] = [];
@@ -57,6 +58,9 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
     }
     if (method === "GET" && nextRead) {
       const read = nextRead; nextRead = undefined; return read();
+    }
+    if (url.pathname === "/api/sessions" && method === "GET" && url.searchParams.get("machines") === session.machine) {
+      return Response.json({ ok: true, data: { sessions: [listedSession], machines: [{ name: session.machine, ok: true }] } });
     }
     if (url.pathname.endsWith("/attachments")) {
       return Response.json({ ok: true, data: { attachment: {
@@ -229,6 +233,7 @@ async function fixture(factory: IDBFactory | null = new IDBFactory(), renderComp
   client.observe([activeSession]);
   return { checks, checkCode(code: string) { checkCode = code; },
     holdCheck() { const { promise, resolve } = Promise.withResolvers<void>(); checkGate = promise; return () => { checkGate = undefined; resolve(); }; }, historyPages, historyReads, admissions, scopedAdmissions, scopedMode(value: typeof scopedMode) { scopedMode = value; }, patches, blockerReleases, requests, blockers(value: typeof foreignBlockers) { foreignBlockers = value; }, principalHeaders, remotePrincipal(value: string) { remotePrincipal = value; }, ssr, container, editor, snapshot: () => snapshot, settle, client, target, module,
+    listSession(value: typeof session) { listedSession = value; },
     failRead() { nextRead = async () => { throw new TypeError("Synthetic read failure"); }; },
     /** Only the next read returns this; later reads see the server again. */
     readOnce(value: SharedOutboxSnapshot) { nextRead = async () => Response.json({ ok: true, data: value }); },
@@ -1611,6 +1616,15 @@ for (const [state, code, reason] of [
 
 // Codex runs the command itself, so only the edge's receipt says whether it was accepted (#991).
 const CODEX_SHELL = { capabilities: ["codex_shell_v1"] };
+test("the composer rechecks a late Codex shell capability before refusing", async () => {
+  const h = await fixture();
+  try {
+    h.listSession({ ...session, ...CODEX_SHELL });
+    await h.send("! echo hello");
+    assert.deepEqual(h.admissions.map(item => item.text), ["! echo hello"]);
+  } finally { await h.close(); }
+});
+
 for (const phase of ["idle", "working"] as const) {
   test(`a capable Codex session runs a shell reply sent while ${phase} as one command block`, async () => {
     const active = { ...(phase === "working" ? session : idleSession), ...CODEX_SHELL };

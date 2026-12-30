@@ -2,7 +2,7 @@ import { AGY_SHELL_CAPABILITY, CODEX_SHELL_CAPABILITY, isOutboxProvider } from "
 import { extractUploadedFiles, imageUploadPaths, uploadedFilePaths, type OutgoingAttachment } from "./attachmentPaths.ts";
 import { useEffect, useSyncExternalStore } from "react";
 import { CLAUDE_COMPACTION_IN_PROGRESS, isShellReply, normalizeShellReply, resendPredecessor, SHARED_OUTBOX_MAX_TEXT_BYTES, validOutboxText, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot, type SharedQueueBlocker, type SharedQueueRetirement, type SharedQueueStatus } from "@agent-console/shared/shared-outbox";
-import { cancelQueuedSharedOutbox, settleSharedReply, readQueueStatus, releaseQueueBlocker, retireQueueAttempt, retireSubmittedSharedOutbox, transferSharedOutbox, actOnRefusedSharedOutbox, resendUnconfirmedSharedOutbox, admitSharedOutbox, readSharedOutbox, SharedOutboxRequestError, type SharedOutboxTarget } from "./api.ts";
+import { listSessions, cancelQueuedSharedOutbox, settleSharedReply, readQueueStatus, releaseQueueBlocker, retireQueueAttempt, retireSubmittedSharedOutbox, transferSharedOutbox, actOnRefusedSharedOutbox, resendUnconfirmedSharedOutbox, admitSharedOutbox, readSharedOutbox, SharedOutboxRequestError, type SharedOutboxTarget } from "./api.ts";
 import { apiBase, nativeConnectionConfigGeneration, nativePrincipalIsActive } from "./runtime.ts";
 import { getPrincipalStorageNamespace } from "./storage.ts";
 import { isLateCancel, provenByReceiptOnly, TRANSCRIPT_CLOCK_SKEW_MS, transcriptProof } from "./conversationOutbox.ts";
@@ -477,7 +477,14 @@ export class SharedOutboxClient {
     // The composer puts attachment paths before the typed text.
     const shellReply = provider !== "claude" && isShellReply(attachments.length ? extractUploadedFiles(text, session.id).text : text);
     if (provider === "codex" && shellReply && !session.capabilities?.includes(CODEX_SHELL_CAPABILITY)) {
-      throw new Error("Codex cannot run shell commands from a reply. Shell commands are available in the terminal view. Your draft was kept.");
+      const fresh = attachments.length ? null : await listSessions([session.machine]).catch(() => null);
+      this.requireActive();
+      if (!fresh?.ok || !fresh.machines.some(machine => machine.name === session.machine && machine.ok)
+        || !fresh.sessions.some(row => row.machine === session.machine && row.id === session.id
+          && row.session_incarnation === session.session_incarnation && replyProvider(row) === "codex"
+          && row.status === "running" && row.capabilities?.includes(CODEX_SHELL_CAPABILITY))) {
+        throw new Error("Codex cannot run shell commands from a reply. Shell commands are available in the terminal view. Your draft was kept.");
+      }
     }
     if (attachments.length && (provider === "agy" || shellReply)) throw new Error("Remove attachments before sending this reply.");
     if (provider === "agy" && shellReply && !session.capabilities?.includes(AGY_SHELL_CAPABILITY)) {
