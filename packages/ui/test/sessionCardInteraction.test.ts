@@ -216,3 +216,32 @@ for (const width of [360, 384, 412, 1280]) {
     const dom = await mount(width, true); await dom.click(".slot-refresh"); assert.deepEqual(dom.events, ["refresh"]);
   });
 }
+
+for (const width of [360, 1280]) {
+  for (const exhausted of [false, true]) {
+    test(`${width}px: capacity badge shows ${exhausted ? "exhaustion" : "retry progress"}`, async () => {
+      const { container } = await mount(width, false, false, false, {
+        auto_resume_control_available: true,
+        auto_resume: {
+          schema_version: "agent-session.auto-resume.v1", supported: true, enabled: !exhausted,
+          failure_class: "provider_capacity", attempts: exhausted ? 5 : 2,
+          state: exhausted ? "terminal_failure" : "scheduled",
+          ...(exhausted ? { failure_reason: "capacity_retry_exhausted" as const } : {}),
+        },
+      });
+      const detail = container.querySelector(".auto-resume-status-detail")?.textContent;
+      assert.match(detail ?? "", exhausted ? /automatic retries are used up/i : /Model at capacity, 2 of 5 retries used/);
+    });
+  }
+}
+
+test("an unknown failure class cannot enable auto-resume", async () => {
+  const { container } = await mount(1280, false, false, false, {
+    auto_resume_control_available: true,
+    auto_resume: {
+      schema_version: "agent-session.auto-resume.v1", supported: true, enabled: false,
+      state: "terminal_failure", failure_class: "unknown",
+    },
+  });
+  assert.ok(!container.querySelector(".auto-resume-status-button"));
+});

@@ -1168,6 +1168,9 @@ export type AutoResumeFailureReason =
   | "provider_unsupported"
   | "scheduler_error"
   | "no_account_available"
+  | "capacity_retry_exhausted"
+  | "control_unavailable"
+  | "account_changed"
   | "account_switch_failed"
   | "unknown";
 
@@ -1183,6 +1186,8 @@ export interface AutoResumeStatus {
   readonly recovery_policy?: AutoResumeRecoveryPolicy;
   readonly state: AutoResumeState;
   readonly scheduled_at?: string;
+  readonly attempts?: number;
+  readonly failure_class?: "usage_exhaustion" | "provider_capacity" | "unknown";
   readonly failure_reason?: AutoResumeFailureReason;
 }
 
@@ -1211,6 +1216,9 @@ const AUTO_RESUME_FAILURE_REASONS = new Set<AutoResumeFailureReason>([
   "provider_unsupported",
   "scheduler_error",
   "no_account_available",
+  "capacity_retry_exhausted",
+  "control_unavailable",
+  "account_changed",
   "account_switch_failed",
 ]);
 const AUTO_RESUME_RECOVERY_POLICIES = new Set<AutoResumeRecoveryPolicy>([
@@ -1269,6 +1277,12 @@ export function normalizeAutoResumeStatus(value: unknown): AutoResumeStatus | nu
         : "unknown"
       : null;
   if (recoveryPolicy === null) return null;
+  const attempts = raw.attempts;
+  const failureClass = typeof raw.failure_class !== "string"
+    ? undefined
+    : raw.failure_class === "usage_exhaustion" || raw.failure_class === "provider_capacity"
+      ? raw.failure_class
+      : "unknown";
   return {
     schema_version: AUTO_RESUME_SCHEMA_VERSION,
     supported: raw.supported,
@@ -1276,6 +1290,8 @@ export function normalizeAutoResumeStatus(value: unknown): AutoResumeStatus | nu
     ...(recoveryPolicy ? { recovery_policy: recoveryPolicy } : {}),
     state,
     ...(scheduledAt ? { scheduled_at: scheduledAt } : {}),
+    ...(typeof attempts === "number" && Number.isSafeInteger(attempts) && attempts >= 0 ? { attempts } : {}),
+    ...(failureClass ? { failure_class: failureClass } : {}),
     ...(failureReason ? { failure_reason: failureReason } : {}),
   };
 }

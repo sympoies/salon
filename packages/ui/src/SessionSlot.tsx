@@ -1151,7 +1151,9 @@ export function AutoResumeBadge({
   const descriptionId = useId();
   const [announcement, setAnnouncement] = useState({ message: "", revision: 0 });
   const status = session.auto_resume;
-  const contractUnknown = status?.state === "unknown" || status?.failure_reason === "unknown";
+  const contractUnknown = status?.state === "unknown"
+    || status?.failure_reason === "unknown"
+    || status?.failure_class === "unknown";
   const controlAvailable = session.auto_resume_control_available === true;
   const stateUnavailableReason = status === undefined
     ? "Unsupported runtime"
@@ -1206,6 +1208,12 @@ export function AutoResumeBadge({
       case "terminal_failure": label = "Auto-resume failed"; break;
     }
     statusDetail = autoResumeFailureLabel(status.failure_reason);
+    if (status.failure_class === "provider_capacity") {
+      const capacity = status.attempts === undefined
+        ? "Model at capacity"
+        : `Model at capacity, ${status.attempts} of 5 retries used`;
+      statusDetail = statusDetail ? `${capacity}. ${statusDetail}` : capacity;
+    }
   }
   const detailParts = [statusDetail, stateUnavailableReason, controlUnavailableReason]
     .filter((detail): detail is string => detail !== null)
@@ -1295,6 +1303,9 @@ function autoResumeFailureLabel(
     case "provider_unsupported": return "Provider unsupported";
     case "scheduler_error": return "Scheduler error";
     case "no_account_available": return "No other account has confirmed capacity; waiting for reset";
+    case "capacity_retry_exhausted": return "Automatic retries are used up";
+    case "control_unavailable": return "Controls unavailable";
+    case "account_changed": return "Account changed";
     case "account_switch_failed": return "Account switch failed";
     case "unknown": return "Unknown failure";
     case undefined: return null;

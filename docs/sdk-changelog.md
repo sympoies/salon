@@ -34,6 +34,10 @@ Changes in each Salon core SDK release, newest first.
 - If a session is deleted outside Salon, the UI now shows a notice for each reply from this device that was
   not confirmed (issue #1526). It says **Not delivered** or that the reply may have arrived, and offers
   **Copy** and **Dismiss**. See [replies of a removed session](reply-delivery.md#replies-of-a-removed-session).
+- The auto-resume badge shows how many retries a session has used when the model is at capacity
+  and when automatic retries are used up (issue #1583). `AutoResumeStatus` keeps the optional
+  `attempts` and `failure_class` fields. It accepts three more `failure_reason` values,
+  `capacity_retry_exhausted`, `control_unavailable` and `account_changed`.
 
 ## SDK 0.1.176
 
