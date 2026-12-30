@@ -262,8 +262,16 @@ The command and its output appear as one **Shell command** block.
 
 ### Shell commands in Codex
 
-Salon refuses a Codex reply that starts with `!` and keeps your draft. Run the command in the terminal
-view instead. The conversation then shows it as a **Shell command** block.
+Start a reply with `!` to run a shell command in a Codex session, for example `! ls`.
+The command and its output appear as one **Shell command** block.
+
+- The command runs outside the Codex sandbox with full access, even if the session is read-only.
+  The composer reminds you before you send it.
+- The session's machine must support it. Otherwise Salon refuses the reply and keeps your draft.
+  You can still run the command in the terminal view.
+- Only the session's owner or root can run one, and the reply cannot have attachments.
+- The command does not wait for the current turn to finish. It never becomes a prompt.
+- If Salon cannot confirm the result, the command may have run. Salon will not run it again.
 
 ### Check an unknown reply
 

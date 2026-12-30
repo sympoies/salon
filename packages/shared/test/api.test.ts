@@ -25,6 +25,7 @@ test("normalizeOrder reads the { order: [...] } envelope", () => {
 
 test("public session projection keeps only the known capabilities of the session itself", () => {
   assert.deepEqual(projectPublicAgentSession({ id: "s", capabilities: ["private", "agy_shell_v1"] }), { id: "s", capabilities: ["agy_shell_v1"] });
+  assert.deepEqual(projectPublicAgentSession({ id: "s", capabilities: ["private", "codex_shell_v1"] }), { id: "s", capabilities: ["codex_shell_v1"] });
   for (const capabilities of [undefined, null, "agy_shell_v1", {}, [], ["private"], [["agy_shell_v1"]]]) {
     assert.deepEqual(projectPublicAgentSession({ id: "s", capabilities }), { id: "s" });
   }

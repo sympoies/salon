@@ -1609,6 +1609,69 @@ for (const [state, code, reason] of [
   } finally { await h.close(); }
 });
 
+// Codex runs the command itself, so only the edge's receipt says whether it was accepted (#991).
+const CODEX_SHELL = { capabilities: ["codex_shell_v1"] };
+for (const phase of ["idle", "working"] as const) {
+  test(`a capable Codex session runs a shell reply sent while ${phase} as one command block`, async () => {
+    const active = { ...(phase === "working" ? session : idleSession), ...CODEX_SHELL };
+    const h = await fixture(new IDBFactory(), true, active);
+    try {
+      await h.send("!echo hello"); await h.settle();
+      assert.deepEqual(h.admissions.map(item => item.text), ["! echo hello"]);
+      assert.equal(h.container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply to session"]')!.value, "");
+      const at = Date.now();
+      const sent = sharedItem(h.admissions[0]!.id, "! echo hello", "submitted", at);
+      await h.ownServer({ revision: 3, compose_holds: [], items: [{ ...sent, state: "command_dispatched", receipt: { ...sent.receipt!, outcome: "command_dispatched" } }] });
+      await act(async () => { await h.client.sync(h.target); });
+      const rows = [shellInput("input", "echo hello", at + 100), shellOutput("output", "hello\n", at + 200)];
+      await h.showReplies(active, rows);
+      assertNoElement(h.container, ".history-outgoing-reply", "the receipt ends the outgoing bubble");
+      await h.showConversation(rows);
+      const blocks = [...h.container.querySelectorAll('article[aria-label="Shell command"]')];
+      assert.deepEqual(blocks.map(block => [block.querySelector(".shell-command-input")?.textContent,
+        block.querySelector(".shell-command-stdout")?.textContent]), [["echo hello", "hello\n"]]);
+    } finally { await h.close(); }
+  });
+}
+
+test("the Codex journal refuses a shell command that is blank, has attachments or lacks the capability", async () => {
+  const capable = { ...session, ...CODEX_SHELL };
+  const h = await fixture(new IDBFactory(), false, capable);
+  try {
+    const path = `/state/sessions/${session.id}/attachments/note.txt`;
+    // The composer puts attachment paths before the typed text.
+    const attached = `'${path}'\n! echo hello`;
+    await assert.rejects(h.client.enqueue(capable, "!  "), /empty or too long/i);
+    await assert.rejects(h.client.enqueue(capable, attached, [{ path }]), /remove attachments/i);
+    await assert.rejects(h.client.enqueue(session, attached, [{ path }]), /terminal view/i);
+    await assert.rejects(h.client.enqueue({ ...session, capabilities: ["agy_shell_v1"] }, "! echo hello"), /terminal view/i);
+    assert.equal(h.client.state(h.target).admissions.length, 0);
+    assert.deepEqual(h.admissions, []);
+  } finally { await h.close(); }
+});
+
+for (const [state, code, reason] of [
+  ["refused", "codex-shell-unsupported", /cannot run a shell command.*terminal view/],
+  ["refused", "codex-shell-unavailable", /session was not ready, so the command did not run/],
+  ["refused", "codex-shell-input-blocked", /not accepting input, so the command did not run/],
+  ["refused", "codex-shell-rejected", /Codex refused the command, so it did not run/],
+  ["unknown", "structured-prompt-outcome-unknown", /The command may have run\. Salon will not run it again\./],
+] as const) test(`a Codex shell reply that ends with ${code} says why and keeps its text`, async () => {
+  const active = { ...session, ...CODEX_SHELL };
+  const h = await fixture(new IDBFactory(), false, active);
+  try {
+    const at = Date.now() - 1000;
+    await h.ownServer({ revision: 3, compose_holds: [], items: [{ ...sharedItem("shell", "! echo hello", state, at), error_code: code }] });
+    await h.client.sync(h.target);
+    // The same command typed in the terminal view proves nothing about this reply.
+    await h.showReplies(active, [shellInput("input", "echo hello", at + 100)]);
+    const reply = h.container.querySelector(".history-outgoing-reply")!;
+    assert.match(reply.textContent ?? "", /! echo hello/);
+    assert.match(reply.textContent ?? "", reason);
+    assert.deepEqual([...reply.querySelectorAll("button")].map(button => button.textContent), state === "refused" ? ["Discard", "Resend"] : ["Check", "Discard"]);
+  } finally { await h.close(); }
+});
+
 test("#990 a plain turn with the command text does not deliver a shell-escape reply", async () => {
   const h = await fixture(new IDBFactory(), false);
   try {

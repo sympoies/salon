@@ -1,5 +1,5 @@
 import { isActivityTurnWaitingPhase, normalizeActivityTurnState } from "@agent-console/shared/activity";
-import { AGY_SHELL_CAPABILITY, isOutboxProvider, normalizeStartupStatus, sessionCapabilities } from "@agent-console/shared/api";
+import { AGY_SHELL_CAPABILITY, CODEX_SHELL_CAPABILITY, isOutboxProvider, normalizeStartupStatus, sessionCapabilities } from "@agent-console/shared/api";
 import { createHash } from "node:crypto";
 import { normalizePromptReceipt, type PromptReceipt } from "@agent-console/shared/prompt-receipt";
 import { CLAUDE_COMPACTION_IN_PROGRESS, isShellReply, normalizeShellReply, type SharedOutboxItem } from "@agent-console/shared/shared-outbox";
@@ -225,11 +225,10 @@ export class SharedOutboxDispatcher {
         if (!isOutboxProvider(provider)) { store.refuse(candidate, "outbox-provider-changed"); continue; }
         if (session.status !== "running") continue;
         const requireIdle = provider === "agy";
-        // Codex reads a "!" prompt as plain input, which starts or joins a model turn.
-        if (provider === "codex" && isShellReply(candidate.item.text)) { store.refuse(candidate, "outbox-shell-unavailable"); continue; }
-        // agy "!" text goes to the daemon's shell route or nowhere: it is never sent as a prompt.
-        const shell = requireIdle && isShellReply(candidate.item.text);
-        const shellText = shell && !candidate.extensionGrant && sessionCapabilities(session.capabilities).includes(AGY_SHELL_CAPABILITY)
+        // agy and Codex "!" text goes to the daemon's shell route or nowhere: as a prompt it would start or join a model turn.
+        const shell = provider !== "claude" && isShellReply(candidate.item.text);
+        const shellCapability = provider === "codex" ? CODEX_SHELL_CAPABILITY : AGY_SHELL_CAPABILITY;
+        const shellText = shell && !candidate.extensionGrant && sessionCapabilities(session.capabilities).includes(shellCapability)
           && this.#options.shellAllowed?.(target, current.principal) === true ? normalizeShellReply(candidate.item.text) : null;
         if (shell && shellText === null) { store.refuse(candidate, "outbox-shell-unavailable"); continue; }
         const phase = normalizeActivityTurnState(session.turn_state)?.phase;
@@ -263,7 +262,7 @@ export class SharedOutboxDispatcher {
           }
         }
         if (this.#active.size >= MAX_OPEN_SENDS) continue;
-        const attempt = store.claim(candidate, null, undefined, !requireIdle);
+        const attempt = store.claim(candidate, null, undefined, !requireIdle && !shell);
         if (!attempt) continue;
         // Nothing awaits a held attempt until the round ends, so a store error must not become an unhandled rejection.
         const submission = this.#submit(attempt, current.machine, generation, createdAt, shellText, requireIdle).catch(() => {});
