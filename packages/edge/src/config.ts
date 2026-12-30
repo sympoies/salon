@@ -819,7 +819,7 @@ export function loadConfig(env: Env, options: LoadConfigOptions = {}): EdgeConfi
   const consoleStartServices = parseConsoleStartServices(env.AGENT_CONSOLE_CONSOLE_START_SERVICES, machines, principals, coordinationRelays);
   const boardGrantKeys = new Set<string>();
   for (const principal of principals) for (const grant of principal.boardServiceGrants ?? []) {
-    if (!grant.owners.every(owner => principals.some(p => p.id === owner && !p.interactiveTest && !isRootPrincipal(p)))
+    if (!grant.owners.every(owner => principals.some(p => p.id === owner && !isRootPrincipal(p)))
       || !grant.source_machines.every(machine => coordinationRelays.some(relay => relay.machine === machine))) throw new Error("invalid boardServiceGrants scope");
     for (const machine of grant.source_machines) {
       const key = JSON.stringify([machine, grant.service_id, grant.service_generation]);

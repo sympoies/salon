@@ -15,12 +15,18 @@ import { TestCredentialStore } from "../src/testCredentials.ts";
 import { listenOnLoopback, loginCookie } from "./support.ts";
 
 const tester = { id: "tester-interactive", managedCredential: true, interactiveTest: true, machines: ["fixture"], permissions: [] };
-function config(path: string, url: string, changes = {}) {
+const relayToken = "synthetic-relay-credential-for-board";
+function config(path: string, url: string, changes = {}, serviceBoard = false) {
   return loadConfig({
     AGENT_CONSOLE_STATE_DB: path, AGENT_CONSOLE_BOARD_DB: path + ".board", AGENT_CONSOLE_INSECURE_COOKIE: "1",
     AGENT_CONSOLE_MACHINES: JSON.stringify(["fixture", "other"].map(name => ({ name, url, token: name + "-fixture" }))),
+    AGENT_CONSOLE_COORDINATION_RELAYS: serviceBoard ? JSON.stringify([
+      { machine: "fixture", token: relayToken, ingress_token: "synthetic-ingress-credential-for-board" },
+    ]) : undefined,
     AGENT_CONSOLE_PRINCIPALS: JSON.stringify([
-      { id: "owner", token: "owner-fixture", machines: ["fixture"], permissions: [] },
+      { id: "owner", token: "owner-fixture", machines: ["fixture"], permissions: [],
+        boardServiceGrants: serviceBoard ? [{ service_id: "reader", service_generation: "1",
+          source_machines: ["fixture"], owners: ["owner", tester.id], machines: ["fixture", "other"] }] : undefined },
       { ...tester, ...changes },
     ]),
   });
@@ -119,7 +125,7 @@ test("every API method and pattern has exactly one interactive tester classifica
   assert.deepEqual(API_ROUTES.flatMap(route => route.methods.map(method => method + " " + route.pattern)).sort(), expected.sort());
 });
 
-async function fixture(t: TestContext, cookie: boolean) {
+async function fixture(t: TestContext, cookie: boolean, serviceBoard = false) {
   const dir = mkdtempSync(join(tmpdir(), "interactive-"));
   const path = join(dir, "state.sqlite");
   const credentials = new TestCredentialStore(path);
@@ -174,7 +180,7 @@ async function fixture(t: TestContext, cookie: boolean) {
       res.end(JSON.stringify({ ok: true, data: { receipt, submitted: true, session_incarnation: body.expected_session_incarnation } }));
     } else res.writeHead(404).end("{}");
   });
-  const edge = createEdgeServer(config(path, (await listenOnLoopback(daemon)).base), {
+  const edge = createEdgeServer(config(path, (await listenOnLoopback(daemon)).base, {}, serviceBoard), {
     board: { autoStart: false, now: () => now }, outboxPollIntervalMs: 10, extensions: [{ id: "directory", managedSessionAccess: () => true }],
   });
   const { base } = await listenOnLoopback(edge);
@@ -199,7 +205,7 @@ async function fixture(t: TestContext, cookie: boolean) {
     req.once("error", reject);
     req.end();
   });
-  return { call, upgrade, access, credentials, calls, prompts, state, path };
+  return { base, call, upgrade, access, credentials, calls, prompts, state, path };
 }
 
 const sessions = "/api/sessions/fixture";
@@ -352,4 +358,17 @@ test("revocation immediately before the durable claim prevents the attempt", asy
   assert.equal(result, undefined);
   assert.equal((await f.call("/api/sessions")).status, 401);
   assert.deepEqual(f.prompts, []);
+});
+
+test("a service board grant can cover an interactive tester without granting it service access", async t => {
+  assert.doesNotThrow(() => config(join(tmpdir(), "state.sqlite"), "http://127.0.0.1:9000", {}, true));
+  const f = await fixture(t, false, true);
+  const path = "/api/coordination/board/service/v1?source_service_id=reader&source_service_generation=1";
+  const response = await fetch(f.base + path, { headers: { authorization: "Bearer " + relayToken } });
+  assert.equal(response.status, 200);
+  const view = await response.json();
+  assert.equal(view.grant_complete, true);
+  assert.equal(view.excluded_owner_count, 0);
+  assert.ok(view.records.some((row: BoardRecord) => row.session_id === "own"));
+  assert.equal((await f.call(path)).status, 401);
 });

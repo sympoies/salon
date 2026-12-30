@@ -1206,8 +1206,9 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
         messagingMachines: new Set((config.coordinationRelays ?? []).map(entry => entry.machine)), nowMs: board.now(),
       }, query);
       const visibleRef = (ref: BoardSessionRef | null): BoardSessionRef | null => ref && permitted(ref) ? ref : null;
-      // A managed credential (tester or sender) owns no sessions, so it is never an excluded owner.
-      const excludedOwnerCount = config.principals.filter(principal => principal.id !== "root" && !principal.managedCredential
+      // Among managed principals only interactive testers can own sessions.
+      const excludedOwnerCount = config.principals.filter(principal => principal.id !== "root"
+        && (!principal.managedCredential || principal.interactiveTest)
         && !grant.owners.includes(principal.id)).length;
       const grantComplete = excludedOwnerCount === 0 && config.machines.every(machine =>
         machine.active === false || grant.machines.includes(machine.name));

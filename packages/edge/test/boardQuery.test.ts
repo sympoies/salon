@@ -105,6 +105,7 @@ async function fixture(options: {
   serviceMachines?: string[];
   rootPrincipal?: boolean;
   managedPrincipal?: boolean;
+  interactiveOwner?: boolean;
   inactiveMachine?: string;
   secondRelay?: boolean;
   consoleAdmission?: boolean;
@@ -116,6 +117,9 @@ async function fixture(options: {
   const access = new AccessStore(accessDb);
   if (options.seedLayouts) access.writeLayout("dana", ["host-a/a-old-closed", "host-b/b-live"], 0);
   access.claimSession({ principalId: "dana", machine: "host-b", sessionId: "b-live", incarnation: "b-live-inc" });
+  if (options.interactiveOwner) access.claimSession({
+    principalId: "tester-interactive", machine: "host-a", sessionId: "interactive-live", incarnation: "interactive-live-inc",
+  });
   access.close();
   // One transaction keeps the bulk cases fast.
   const db = new DatabaseSync(accessDb);
@@ -143,6 +147,7 @@ async function fixture(options: {
     ], true, NOW - 2 * DAY);
     store.applyClosed("host-b", [closed("host-b", "b-closed", NOW - 3 * HOUR, "archived")], "L1:1");
     store.applySnapshot("host-a", [
+      ...(options.interactiveOwner ? [row("host-a", "interactive-live")] : []),
       row("host-a", "a-live", { updated_at: iso(NOW - 2 * HOUR) }),
       row("host-a", "a-newer", { updated_at: iso(NOW - HOUR), repo_name: "agent-console" }),
       row("host-a", "a-stopped", { state: "stopped", runtime_status: "missing", updated_at: iso(NOW - 2 * DAY) }),
@@ -163,6 +168,10 @@ async function fixture(options: {
       { id: "tess", token: "browser-tess", machines: ["host-a", "host-b"], permissions: ["debug"], ...(options.serviceGrant ? { boardServiceGrants: [{ service_id: "reader", service_generation: "1", source_machines: ["host-a"], owners: options.serviceOwners ?? ["tess", "dana"], machines: options.serviceMachines ?? ["host-a", "host-b"] }] } : {}) },
       { id: "dana", token: "browser-dana", machines: ["host-b"], permissions: [] },
       ...(options.rootPrincipal ? [{ id: "root", token: "root-token", machines: [], permissions: [] }] : []),
+      ...(options.interactiveOwner ? [
+        { id: "tester-interactive", token: "", managedCredential: true, interactiveTest: true as const, machines: ["host-a"], permissions: [] },
+        { id: "sender-fixture", token: "", managedCredential: true, sendOnly: true as const, machines: ["host-a"], permissions: [] },
+      ] : []),
       ...(options.managedPrincipal ? [{ id: "tester-reader", token: "", managedCredential: true, machines: ["host-a"], permissions: [] }] : []),
     ],
     machines: [
@@ -811,6 +820,20 @@ test("service board completeness does not count a managed reader with a session 
       assert.equal(body.excluded_owner_count, excluded, `owners=${owners.join(",")}`);
     } finally { await f.cleanup(); }
   }
+});
+
+test("service board completeness counts an interactive owner without revealing its session", async () => {
+  const f = await fixture({ serviceGrant: true, interactiveOwner: true, managedPrincipal: true });
+  try {
+    const response = await fetch(`${f.base}/api/coordination/board/service/v1?source_service_id=reader&source_service_generation=1`,
+      { headers: { authorization: "Bearer host-a-relay-token" } });
+    assert.equal(response.status, 200);
+    const body = await response.json() as View;
+    assert.equal(body.grant_complete, false);
+    assert.equal(body.excluded_owner_count, 1);
+    assert.ok(body.records.some(record => record.session_id === "a-live"));
+    assert.doesNotMatch(JSON.stringify(body), /tester-interactive|interactive-live/);
+  } finally { await f.cleanup(); }
 });
 
 test("service board refuses out-of-scope selectors and filters records by owner", async () => {
