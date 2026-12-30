@@ -8,6 +8,10 @@ Changes in each Salon core SDK release, newest first.
 
 ## Unreleased
 
+- `ProviderUsage` accepts an optional `paused: true`, from the usage reader or `decorateUsage`
+  (issue #1598). A paused account sorts last within its provider and shows a "Paused" label on the
+  Usage page. Accounts with an unusable reason code also sort last; temporary read failures keep
+  their place.
 - An operator can pause new replies while an edge is replaced, with the new command `agent-console-outbox-pause`.
   A paused edge answers 503 with `outbox-maintenance`, and an extension gets the new `EdgeOutboxError` code
   `maintenance`. Queued replies stay queued, and the pause ends by itself after at most 15 minutes. See
