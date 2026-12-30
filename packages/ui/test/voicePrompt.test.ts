@@ -103,7 +103,7 @@ test("a paste preview hides a session notice header, cut or complete", () => {
   const header = "<!-- agent-notice:v1 kind=mailbox source=fixture -->";
   assert.equal(compactPromptPreview(cutPreview(paste(`${header}\n\nSynthetic update\n${"detail ".repeat(60)}`))), "Notice: Synthetic update");
   assert.equal(compactPromptPreview(paste(`${header}\n\nSynthetic update`)), "Notice: Synthetic update");
-  assert.equal(compactPromptPreview(`${header}\n\nSynthetic update`), `${header}\n\nSynthetic update`);
+  assert.equal(compactPromptPreview(`${header}\n\nSynthetic update`), "Notice: Synthetic update");
 });
 
 test("a paste preview cut before the notice body shows only the notice marker", () => {
@@ -112,10 +112,21 @@ test("a paste preview cut before the notice body shows only the notice marker", 
   const cutNotice = (kind: number) => compactPromptPreview(cutPreview(paste(`${header(kind)}\n\n${"body ".repeat(60)}`)));
   for (let kind = 8; kind <= 48; kind += 1) assert.equal(cutNotice(kind), "Notice", `kind of ${kind} characters`);
   assert.equal(cutNotice(7), "Notice: b…");
-  const unwrapped = cutPreview(`${header(48)}\n\nbody`);
-  assert.equal(compactPromptPreview(unwrapped), unwrapped);
+  // Without the paste tag, a kind of 35 characters puts the cut just before the body.
+  for (let kind = 35; kind <= 48; kind += 1) {
+    assert.equal(compactPromptPreview(cutPreview(`${header(kind)}\n\nbody`)), "Notice", `unwrapped kind of ${kind} characters`);
+  }
+  assert.equal(compactPromptPreview(cutPreview(`${header(36)}\r\n\r\nbody`)), "Notice");
   const malformed = `<!-- agent-notice:v1 kind=Mailbox -->\n\n${"body ".repeat(20)}`;
   assert.equal(compactPromptPreview(cutPreview(paste(malformed + "body ".repeat(60)))).startsWith(malformed), true);
+});
+
+test("unwrapped previews keep malformed and unknown notice headers and ordinary text", () => {
+  for (const text of [
+    "<!-- agent-notice:v1 kind=Mailbox source=fixture -->\n\nUpdate",
+    "<!-- agent-notice:v2 kind=mailbox source=fixture -->\n\nUpdate",
+    "Ordinary prompt\nSecond line",
+  ]) assert.equal(compactPromptPreview(text), text);
 });
 
 test("a pasted notice is replaced in place and the text around it stays", () => {
