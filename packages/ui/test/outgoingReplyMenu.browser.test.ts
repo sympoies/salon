@@ -13,7 +13,6 @@ const fixture = `
   import { createRoot } from 'react-dom/client';
   import { PhoneConversationPane } from '/src/PhoneConversationPane.tsx';
   import { SessionConversationPane } from '/src/SessionConversationPane.tsx';
-  import { LiveConversationPanel } from '/src/LiveConversationPanel.tsx';
   import { makeSession } from '/test/support/fixtures.ts';
   import '/src/styles.css';
   const session = makeSession({
@@ -22,11 +21,9 @@ const fixture = `
   });
   const view = new URLSearchParams(location.search).get('view');
   const props = { session, machineReachable: true };
-  const Component = view === 'phone' ? PhoneConversationPane :
-    view === 'tile' ? SessionConversationPane : LiveConversationPanel;
+  const Component = view === 'phone' ? PhoneConversationPane : SessionConversationPane;
   createRoot(document.getElementById('root')).render(React.createElement(Component, {
     ...props, swipeEnabled: false, onSwipe() {}, refreshRef: { current: null },
-    docked: view === 'dock', showComposer: true, onClose() {},
   }));
 `;
 

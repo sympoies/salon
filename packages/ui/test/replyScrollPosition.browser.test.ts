@@ -31,7 +31,7 @@ test("adding a reply or older messages respects the reader's place in the conver
     import { createRoot } from "react-dom/client";
     import { PhoneConversationPane } from "/src/PhoneConversationPane.tsx";
     import { SessionSlot } from "/src/SessionSlot.tsx";
-    import { LiveConversationPanel } from "/src/LiveConversationPanel.tsx";
+    import { SessionConversationPane } from "/src/SessionConversationPane.tsx";
     import { makeSession, makeSessionSlotProps } from "/test/support/fixtures.ts";
     import { syncPhoneTier } from "/src/phoneTier.ts";
     import { addReplies } from "fixture-outbox";
@@ -74,9 +74,8 @@ test("adding a reply or older messages respects the reader's place in the conver
         ? React.createElement("ol", { className: "session-workspace desktop mode-2 slots-2" },
           React.createElement(SessionSlot, { ...tile, view: { ...tile.view, sessionListDisplay: "conversation" } }),
           React.createElement(SessionSlot, makeSessionSlotProps({ index: 1, slot: null })))
-        : React.createElement(view === "phone" ? PhoneConversationPane : LiveConversationPanel, { session,
-          machineReachable: true, swipeEnabled: false, onSwipe() {}, refreshRef: { current: null }, onClose() {},
-          showComposer: true, docked: false });
+        : React.createElement(view === "phone" ? PhoneConversationPane : SessionConversationPane, { session,
+          machineReachable: true, swipeEnabled: false, onSwipe() {}, refreshRef: { current: null } });
       createRoot(document.querySelector("#root")).render(content);
       await waitFor(() => viewport() && message("message-23"));
       await afterLayout();
@@ -270,7 +269,7 @@ test("adding a reply or older messages respects the reader's place in the conver
   const page = await launchPage();
   try {
     for (const [view, width, height] of [
-      ["modal", 320, 832], ["modal", 384, 832], ["modal", 600, 832], ["modal", 761, 832], ["phone", 384, 832], ["tile", 1440, 900],
+      ["pane", 320, 832], ["pane", 384, 832], ["pane", 600, 832], ["pane", 761, 832], ["phone", 384, 832], ["tile", 1440, 900],
     ] as const) {
       const open = async (earlier: readonly string[] = [], state = "submitted") => {
         await page.setViewport(width, height, 1);
@@ -305,8 +304,8 @@ test("adding a reply or older messages respects the reader's place in the conver
       });
     }
     // The reply has actions and wraps by more than the follow limit in one step.
-    // The modal views are tall so that a just opened block above the long reply is in view before the narrowing.
-    for (const [view, width, narrow, height] of [["modal", 384, 320, 1200], ["modal", 600, 384, 1200], ["tile", 1440, 800, 900]] as const) {
+    // The pane views are tall so that a just opened block above the long reply is in view before the narrowing.
+    for (const [view, width, narrow, height] of [["pane", 384, 320, 1200], ["pane", 600, 384, 1200], ["tile", 1440, 800, 900]] as const) {
       const narrowAfter = async (action: "toBottom" | "openBlock", replies = 1, steps = 1) => {
         await page.setViewport(width, height, 1);
         await page.navigate("about:blank");
@@ -350,7 +349,7 @@ test("adding a reply or older messages respects the reader's place in the conver
       });
     }
     // Shrinking only the height by more than the follow limit per frame over several frames.
-    for (const [view, width, height] of [["modal", 384, 832], ["modal", 600, 832], ["tile", 1440, 900]] as const) {
+    for (const [view, width, height] of [["pane", 384, 832], ["pane", 600, 832], ["tile", 1440, 900]] as const) {
       const openForHeightShrink = async () => {
         await page.setViewport(width, height, 1);
         await page.navigate("about:blank");
@@ -383,7 +382,7 @@ test("adding a reply or older messages respects the reader's place in the conver
       });
     }
     // Scrolling down while the height shrinks: back to the bottom, or to a place above it.
-    for (const [view, width, height] of [["modal", 384, 832], ["phone", 384, 832], ["tile", 1440, 900]] as const) {
+    for (const [view, width, height] of [["pane", 384, 832], ["phone", 384, 832], ["tile", 1440, 900]] as const) {
       const scrollDownWhileShrinking = async (stopAbove: number) => {
         await page.setViewport(width, height, 1);
         await page.navigate("about:blank");
@@ -413,7 +412,7 @@ test("adding a reply or older messages respects the reader's place in the conver
       });
     }
     // Only the width grows, by one pixel and by a large step.
-    for (const [view, width, wide, height] of [["modal", 384, 761, 832], ["modal", 600, 1400, 832], ["tile", 1440, 2400, 900]] as const) {
+    for (const [view, width, wide, height] of [["pane", 384, 761, 832], ["pane", 600, 1400, 832], ["tile", 1440, 2400, 900]] as const) {
       for (const [step, ratio] of [["by 1 px", undefined], [`to ${wide}`, wide / width]] as const) {
         const widenAfterScrollingUp = async (delta: number) => {
           await page.setViewport(width, height, 1);
@@ -444,7 +443,7 @@ test("adding a reply or older messages respects the reader's place in the conver
       }
     }
     // Getting wider and shorter at the same time (rotation or corner drag) with long wrapping messages above.
-    for (const view of ["modal", "phone"] as const) {
+    for (const view of ["pane", "phone"] as const) {
       const openWideShort = async () => {
         await page.setViewport(384, 832, 1);
         await page.navigate("about:blank");
@@ -490,9 +489,9 @@ test("adding a reply or older messages respects the reader's place in the conver
         await page.navigate("about:blank");
         await page.evaluate(`document.body.innerHTML = ${JSON.stringify(markup)}`);
         await page.evaluate(code);
-        await page.evaluate(`window.openConversation("modal", ${JSON.stringify(Array<string>(8).fill(LONG))}, "queued")`);
+        await page.evaluate(`window.openConversation("pane", ${JSON.stringify(Array<string>(8).fill(LONG))}, "queued")`);
       };
-      await t.test("modal from 600×700 to 1400×1000: a reader at the bottom still follows afterward", async () => {
+      await t.test("pane from 600×700 to 1400×1000: a reader at the bottom still follows afterward", async () => {
         await openWideTall();
         await page.evaluate("window.toBottom()");
         await page.setViewport(1400, 1000, 1);
@@ -500,14 +499,14 @@ test("adding a reply or older messages respects the reader's place in the conver
         const after = await page.evaluate<Place>("window.place()");
         assert.ok(after.below <= 1, `the reader still follows the bottom after wider+taller: ${JSON.stringify(after)}`);
       });
-      await t.test("modal at 600×700 wider and taller, then shorter before the next frame: a reader at the bottom stays there", async () => {
+      await t.test("pane at 600×700 wider and taller, then shorter before the next frame: a reader at the bottom stays there", async () => {
         await openWideTall();
         await page.evaluate("window.toBottom()");
         await page.evaluate("window.widenTallerThenShorter()");
         const after = await page.evaluate<Place>("window.place()");
         assert.ok(after.below <= 1, `the reader is still at the bottom: ${JSON.stringify(after)}`);
       });
-      await t.test("modal from 600×700 to 1400×1000: a reader who scrolled up is not pulled to the bottom", async () => {
+      await t.test("pane from 600×700 to 1400×1000: a reader who scrolled up is not pulled to the bottom", async () => {
         await openWideTall();
         await page.evaluate("window.toBottom()");
         await page.evaluate("window.scrollUp(1500)");
@@ -515,7 +514,7 @@ test("adding a reply or older messages respects the reader's place in the conver
         const after = await page.evaluate<Place>("window.place()");
         assert.ok(after.below >= 100, `the reader stays scrolled up: ${JSON.stringify(after)}`);
       });
-      await t.test("modal from 600×700 wider and taller in steps: a reader at the bottom still follows afterward", async () => {
+      await t.test("pane from 600×700 wider and taller in steps: a reader at the bottom still follows afterward", async () => {
         await openWideTall();
         await page.evaluate("window.toBottom()");
         await page.evaluate("window.resizeInSteps(800, 300, 5)");
@@ -523,7 +522,7 @@ test("adding a reply or older messages respects the reader's place in the conver
         const after = await page.evaluate<Place>("window.place()");
         assert.ok(after.below <= 1, `the reader still follows the bottom after wider+taller in steps: ${JSON.stringify(after)}`);
       });
-      await t.test("modal from 600×700 wider and taller in steps: a reader who scrolled up is not pulled to the bottom", async () => {
+      await t.test("pane from 600×700 wider and taller in steps: a reader who scrolled up is not pulled to the bottom", async () => {
         await openWideTall();
         await page.evaluate("window.toBottom()");
         await page.evaluate("window.scrollUp(1500)");

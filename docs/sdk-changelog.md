@@ -12,6 +12,8 @@ Changes in each Salon core SDK release, newest first.
   Codex runs it outside its sandbox with full access, and the composer says so before you send it.
   Only root or the session's exact owner can run one. The session projection now includes this capability.
   See [Codex shell replies](reply-delivery.md#codex-shell-replies).
+- The `./live-conversation-panel` export and `LiveConversationPanel` are removed (issue #1020).
+  Consumers use `./session-conversation-pane` and refresh through its `refreshRef`.
 - Session board records keep the latest metadata-only `pane_response` event (issue #1560):
   `event`, `operation`, `session_id`, `session_incarnation`, `started_at`, `observed_at` and
   `bound_seconds`. The event stays after the unresponsive status clears. Pane content and private

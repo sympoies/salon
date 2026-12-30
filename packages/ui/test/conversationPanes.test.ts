@@ -15,7 +15,6 @@ import type {
 import { assertActiveElement, assertNoElement } from "./support/domAssert.ts";
 import { makeSession } from "./support/fixtures.ts";
 import { bubbleText } from "./support/bubbleText.ts";
-import { uiSource, uiStyles } from "./support/source.ts";
 import { createUiSsrHarness } from "./support/ssr.ts";
 
 interface ConversationApiMock {
@@ -87,7 +86,7 @@ function historyEntry() {
   };
 }
 
-for (const view of ["panel", "tile", "phone"] as const) {
+for (const view of ["tile", "phone"] as const) {
   test(`${view} discovers the first transcript without remounting or losing the first user row`, async () => {
     const mounted = installDom();
     cleanups.push(mounted.cleanup);
@@ -133,9 +132,9 @@ for (const view of ["panel", "tile", "phone"] as const) {
     const { seedLegacyOutbox } = await import("./support/legacyOutbox.ts");
     await seedLegacyOutbox(conversationOutbox(), session, { id: "legacy", requestId: "legacy", text: "first user request", incarnation: undefined as unknown as string, state: "delivered", queuedAt: 1 });
     const initialOutbox = JSON.stringify(conversationOutbox().items(session));
-    const component = view === "panel" ? "LiveConversationPanel" : view === "tile" ? "SessionConversationPane" : "PhoneConversationPane";
+    const component = view === "tile" ? "SessionConversationPane" : "PhoneConversationPane";
     const module = await ssr.loadModule<Record<string, import("react").ComponentType<any>>>(`/src/${component}.tsx`);
-    const props = { session, machineReachable: true, onClose() {}, swipeEnabled: false, onSwipe() {}, refreshRef: { current: null } };
+    const props = { session, machineReachable: true, swipeEnabled: false, onSwipe() {}, refreshRef: { current: null } };
     const render = () => act(async () => {
       mounted.root.render(createElement(module[component]!, props));
       await flush();
@@ -188,9 +187,9 @@ test("discovery preserves search failures and serializes refreshes until lookup 
     },
     listHistoryMessages: async () => { assert.fail("failed discovery cannot read a conversation"); },
   };
-  const { LiveConversationPanel } = await loadPanel(ssr);
+  const { SessionConversationPane } = await loadPane(ssr);
   await act(async () => {
-    mounted.root.render(createElement(LiveConversationPanel, { session: liveSession(), onClose() {} }));
+    mounted.root.render(createElement(SessionConversationPane, { machineReachable: true, session: liveSession() }));
     await flush();
   });
   await act(async () => flush());
@@ -233,11 +232,11 @@ test("discovery ignores late lookups on identity change and unmount, clearing th
       return { ok: true, messages: [{ id: "a8", role: "assistant", text: "current conversation" }] };
     },
   };
-  const { LiveConversationPanel } = await loadPanel(ssr);
+  const { SessionConversationPane } = await loadPane(ssr);
   const render = async (id: string | null) => {
     await act(async () => {
-      mounted.root.render(createElement(LiveConversationPanel, {
-        session: liveSession({ provider_resume: id ? { provider: "codex", session_id: id } : null }), onClose() {},
+      mounted.root.render(createElement(SessionConversationPane, {
+        machineReachable: true, session: liveSession({ provider_resume: id ? { provider: "codex", session_id: id } : null }),
       }));
       await flush();
     });
@@ -262,7 +261,7 @@ test("discovery ignores late lookups on identity change and unmount, clearing th
   assert.deepEqual(reads, ["history-8"], "unmount cancels discovery before message reads");
 });
 
-test("the live panel finds the session's history entry and opens its latest messages", async () => {
+test("the tile pane finds the session's history entry and opens its latest messages", async () => {
   const mounted = installDom();
   cleanups.push(mounted.cleanup);
   const ssr = createUiSsrHarness([conversationApiMockPlugin()]);
@@ -286,12 +285,12 @@ test("the live panel finds the session's history entry and opens its latest mess
       };
     },
   };
-  const { LiveConversationPanel } = await ssr.loadModule<typeof import("../src/LiveConversationPanel.tsx")>(
-    "/src/LiveConversationPanel.tsx",
+  const { SessionConversationPane } = await ssr.loadModule<typeof import("../src/SessionConversationPane.tsx")>(
+    "/src/SessionConversationPane.tsx",
   );
 
   await act(async () => {
-    mounted.root.render(createElement(LiveConversationPanel, { session: liveSession(), onClose: () => {} }));
+    mounted.root.render(createElement(SessionConversationPane, { machineReachable: true, session: liveSession() }));
     await flush();
   });
   await act(async () => flush());
@@ -299,13 +298,13 @@ test("the live panel finds the session's history entry and opens its latest mess
   assert.deepEqual(searches, [{ machine: "maple", q: "provider-7", limit: 50 }]);
   assert.deepEqual(reads, [{ machine: "maple", id: "history-7", direction: "latest" }]);
   const text = mounted.container.textContent ?? "";
-  assert.match(text, /Live work/);
+  assert.ok(mounted.container.querySelector('section[aria-label="Conversation for Live work"]'), "the pane names the session in its label");
   assert.match(text, /please fix it/);
   assert.match(text, /GoalFinish the repair/);
   assert.match(text, /fixed and tested/);
 });
 
-test("the live panel shows chips for the live session's own uploads in user messages (#222)", async () => {
+test("the tile pane shows chips for the live session's own uploads in user messages (#222)", async () => {
   const mounted = installDom();
   cleanups.push(mounted.cleanup);
   const ssr = createUiSsrHarness([conversationApiMockPlugin()]);
@@ -320,8 +319,8 @@ test("the live panel shows chips for the live session's own uploads in user mess
       ],
     }),
   };
-  const { LiveConversationPanel } = await ssr.loadModule<typeof import("../src/LiveConversationPanel.tsx")>("/src/LiveConversationPanel.tsx");
-  await act(async () => { mounted.root.render(createElement(LiveConversationPanel, { session: liveSession(), onClose: () => {} })); await flush(); });
+  const { SessionConversationPane } = await ssr.loadModule<typeof import("../src/SessionConversationPane.tsx")>("/src/SessionConversationPane.tsx");
+  await act(async () => { mounted.root.render(createElement(SessionConversationPane, { machineReachable: true, session: liveSession() })); await flush(); });
   await act(async () => flush());
   const chips = [...mounted.container.querySelectorAll('button.attachment-chip')].map(chip => chip.textContent);
   assert.deepEqual(chips, ['[Image]']);
@@ -329,7 +328,7 @@ test("the live panel shows chips for the live session's own uploads in user mess
   assert.match(mounted.container.textContent ?? '', /\[語音\] see this/);
 });
 
-test("the live panel explains a session that has no provider session id yet", async () => {
+test("the tile pane explains a session that has no provider session id yet", async () => {
   const mounted = installDom();
   cleanups.push(mounted.cleanup);
   const ssr = createUiSsrHarness([conversationApiMockPlugin()]);
@@ -345,14 +344,13 @@ test("the live panel explains a session that has no provider session id yet", as
       return { ok: true, messages: [] };
     },
   };
-  const { LiveConversationPanel } = await ssr.loadModule<typeof import("../src/LiveConversationPanel.tsx")>(
-    "/src/LiveConversationPanel.tsx",
+  const { SessionConversationPane } = await ssr.loadModule<typeof import("../src/SessionConversationPane.tsx")>(
+    "/src/SessionConversationPane.tsx",
   );
 
   await act(async () => {
-    mounted.root.render(createElement(LiveConversationPanel, {
-      session: liveSession({ provider_resume: null }),
-      onClose: () => {},
+    mounted.root.render(createElement(SessionConversationPane, {
+      machineReachable: true, session: liveSession({ provider_resume: null }),
     }));
     await flush();
   });
@@ -361,7 +359,7 @@ test("the live panel explains a session that has no provider session id yet", as
   assert.match(mounted.container.textContent ?? "", /has not reported a provider session ID yet/);
 });
 
-test("the live panel reports a true history miss (a stopped session) instead of an empty conversation", async () => {
+test("the tile pane reports a true history miss (a stopped session) instead of an empty conversation", async () => {
   const mounted = installDom();
   cleanups.push(mounted.cleanup);
   const ssr = createUiSsrHarness([conversationApiMockPlugin()]);
@@ -370,12 +368,12 @@ test("the live panel reports a true history miss (a stopped session) instead of 
     listHistorySessions: async () => ({ ok: true, truncated: false, sessions: [] }),
     listHistoryMessages: async () => ({ ok: true, messages: [] }),
   };
-  const { LiveConversationPanel } = await ssr.loadModule<typeof import("../src/LiveConversationPanel.tsx")>(
-    "/src/LiveConversationPanel.tsx",
+  const { SessionConversationPane } = await ssr.loadModule<typeof import("../src/SessionConversationPane.tsx")>(
+    "/src/SessionConversationPane.tsx",
   );
 
   await act(async () => {
-    mounted.root.render(createElement(LiveConversationPanel, { session: liveSession({ status: "stopped" }), onClose: () => {} }));
+    mounted.root.render(createElement(SessionConversationPane, { machineReachable: true, session: liveSession({ status: "stopped" }) }));
     await flush();
   });
   await act(async () => flush());
@@ -401,9 +399,9 @@ test("compaction keeps daemon order through reload and older prepend alongside o
       ? { ok: true, messages: [opening, answer, command] }
       : { ok: true, messages: wholePage ? [opening, answer, command, compaction] : [compaction], olderCursor: wholePage ? undefined : "480" },
   };
-  const { LiveConversationPanel } = await ssr.loadModule<typeof import("../src/LiveConversationPanel.tsx")>("/src/LiveConversationPanel.tsx");
+  const { SessionConversationPane } = await ssr.loadModule<typeof import("../src/SessionConversationPane.tsx")>("/src/SessionConversationPane.tsx");
   const render = async () => {
-    await act(async () => { mounted.root.render(createElement(LiveConversationPanel, { session: liveSession(), onClose() {} })); await flush(); });
+    await act(async () => { mounted.root.render(createElement(SessionConversationPane, { machineReachable: true, session: liveSession() })); await flush(); });
     await act(async () => flush());
   };
   const ids = () => [...mounted.container.querySelectorAll<HTMLElement>("[data-history-message-id]")].map(row => row.dataset.historyMessageId);
@@ -418,7 +416,7 @@ test("compaction keeps daemon order through reload and older prepend alongside o
   assert.deepEqual(ids(), [opening.id, answer.id, command.id, compaction.id], "fresh reload keeps logical provider order, regardless of timestamps and ID offsets");
 });
 
-test("the live panel reloads the latest page when a turn finishes, but not while browsing older", async () => {
+test("the tile pane reloads the latest page when a turn finishes, but not while browsing older", async () => {
   const mounted = installDom();
   cleanups.push(mounted.cleanup);
   const ssr = createUiSsrHarness([conversationApiMockPlugin()]);
@@ -440,12 +438,12 @@ test("the live panel reloads the latest page when a turn finishes, but not while
       return { ok: true, messages: [{ id: latestText, role: "assistant", text: latestText }], olderCursor: "older-1" };
     },
   };
-  const { LiveConversationPanel } = await ssr.loadModule<typeof import("../src/LiveConversationPanel.tsx")>(
-    "/src/LiveConversationPanel.tsx",
+  const { SessionConversationPane } = await ssr.loadModule<typeof import("../src/SessionConversationPane.tsx")>(
+    "/src/SessionConversationPane.tsx",
   );
   const render = async (session: Session) => {
     await act(async () => {
-      mounted.root.render(createElement(LiveConversationPanel, { session, onClose: () => {} }));
+      mounted.root.render(createElement(SessionConversationPane, { machineReachable: true, session }));
       await flush();
     });
     await act(async () => flush());
@@ -488,9 +486,9 @@ test("a turn that completes while the first page is loading is reread once that 
         : Promise.resolve({ ok: true, messages: [{ id: "fresh", role: "assistant", text: "fresh report" }] });
     },
   };
-  const { LiveConversationPanel } = await loadPanel(ssr);
+  const { SessionConversationPane } = await loadPane(ssr);
   const render = (session: Session) => act(async () => {
-    mounted.root.render(createElement(LiveConversationPanel, { session, onClose: () => {} }));
+    mounted.root.render(createElement(SessionConversationPane, { machineReachable: true, session }));
     await flush();
   });
 
@@ -522,9 +520,9 @@ test("a turn that completes during Load older keeps the older page instead of sn
       return Promise.resolve({ ok: true, messages: [{ id: "latest", role: "assistant", text: "latest report" }], olderCursor: "older-1" });
     },
   };
-  const { LiveConversationPanel } = await loadPanel(ssr);
+  const { SessionConversationPane } = await loadPane(ssr);
   const render = (session: Session) => act(async () => {
-    mounted.root.render(createElement(LiveConversationPanel, { session, onClose: () => {} }));
+    mounted.root.render(createElement(SessionConversationPane, { machineReachable: true, session }));
     await flush();
   });
 
@@ -561,9 +559,9 @@ test("a successful turn refresh clears the error from a failed first load", asyn
         : { ok: true, messages: [{ id: "back", role: "assistant", text: "back online" }] };
     },
   };
-  const { LiveConversationPanel } = await loadPanel(ssr);
+  const { SessionConversationPane } = await loadPane(ssr);
   const render = (session: Session) => act(async () => {
-    mounted.root.render(createElement(LiveConversationPanel, { session, onClose: () => {} }));
+    mounted.root.render(createElement(SessionConversationPane, { machineReachable: true, session }));
     await flush();
   });
 
@@ -592,9 +590,9 @@ test("without latest paging a turn refresh rereads the page the reader is on", a
         : { ok: true, messages: [{ id: "p1", role: "user", text: "page one" }], nextCursor: "page-2" };
     },
   };
-  const { LiveConversationPanel } = await loadPanel(ssr);
+  const { SessionConversationPane } = await loadPane(ssr);
   const render = (session: Session) => act(async () => {
-    mounted.root.render(createElement(LiveConversationPanel, { session, onClose: () => {} }));
+    mounted.root.render(createElement(SessionConversationPane, { machineReachable: true, session }));
     await flush();
   });
 
@@ -612,18 +610,8 @@ test("without latest paging a turn refresh rereads the page the reader is on", a
   assert.ok(findButton(mounted.container, "Previous"));
 });
 
-test("the live panel is a drawer on desktop and full screen on mobile", () => {
-  const styles = uiStyles();
-  assert.match(styles, /\.modal-backdrop\.conversation-backdrop\s*\{[^}]*justify-items:\s*end/);
-  assert.match(styles, /\.modal\.conversation-modal\s*\{[^}]*height:\s*100%/);
-  assert.match(
-    styles,
-    /@media \(max-width: 760px\)\s*\{[\s\S]*?\.modal\.conversation-modal\s*\{[^}]*width:\s*100%/,
-  );
-});
-
-function loadPanel(ssr: ReturnType<typeof createUiSsrHarness>) {
-  return ssr.loadModule<typeof import("../src/LiveConversationPanel.tsx")>("/src/LiveConversationPanel.tsx");
+function loadPane(ssr: ReturnType<typeof createUiSsrHarness>) {
+  return ssr.loadModule<typeof import("../src/SessionConversationPane.tsx")>("/src/SessionConversationPane.tsx");
 }
 
 test("live conversation refreshes TUI messages between completed turns without polling older or hidden views", async () => {
@@ -648,9 +636,9 @@ test("live conversation refreshes TUI messages between completed turns without p
       return { ok: true, messages: [{ id: text, role: "user", text }], olderCursor: options?.direction === "older" ? undefined : "older-1" };
     },
   };
-  const { LiveConversationPanel } = await loadPanel(ssr);
+  const { SessionConversationPane } = await loadPane(ssr);
   await act(async () => {
-    mounted.root.render(createElement(LiveConversationPanel, { session: liveSession(), onClose: () => {} }));
+    mounted.root.render(createElement(SessionConversationPane, { machineReachable: true, session: liveSession() }));
     await flush();
   });
   await act(async () => flush());
@@ -671,7 +659,7 @@ test("live conversation refreshes TUI messages between completed turns without p
   assert.equal(cleared, true);
 });
 
-/** Mount a live panel whose resource stream is healthy and whose 3 s, 30 s and read-deadline timers are captured. */
+/** Mount a tile pane whose resource stream is healthy and whose 3 s, 30 s and read-deadline timers are captured. */
 async function mountHealthyConversation(readLatest: () => Promise<HistoryMessagesResponse>) {
   const mounted = installDom();
   cleanups.push(mounted.cleanup);
@@ -696,9 +684,9 @@ async function mountHealthyConversation(readLatest: () => Promise<HistoryMessage
     listHistorySessions: async () => ({ ok: true, truncated: false, latestMessagePaging: true, sessions: [historyEntry()] }),
     listHistoryMessages: readLatest,
   };
-  const { LiveConversationPanel } = await loadPanel(ssr);
+  const { SessionConversationPane } = await loadPane(ssr);
   const render = (session: Session) => act(async () => {
-    mounted.root.render(createElement(LiveConversationPanel, { session, onClose: () => {} }));
+    mounted.root.render(createElement(SessionConversationPane, { machineReachable: true, session }));
     await flush();
   });
   await render(liveSession());
@@ -883,7 +871,7 @@ async function flush(): Promise<void> {
   await Promise.resolve();
 }
 
-async function replyPanel(submit: NonNullable<ConversationApiMock['submitSessionPrompt']>, overrides: Partial<Session> = {}, docked = false, openComposer = true) {
+async function replyPanel(submit: NonNullable<ConversationApiMock['submitSessionPrompt']>, overrides: Partial<Session> = {}) {
   // These cases control local persistence to test draft/focus ownership.
   // Real durable admission and native receipts are covered separately.
   const mounted = installDom();
@@ -895,30 +883,20 @@ async function replyPanel(submit: NonNullable<ConversationApiMock['submitSession
     listHistoryMessages: async () => ({ ok: true, messages: [{ id: 'a1', role: 'assistant', text: 'latest report' }] }),
     submitSessionPrompt: submit,
   };
-  const { LiveConversationPanel } = await loadPanel(ssr);
-  let closed = 0;
+  const { SessionConversationPane } = await loadPane(ssr);
   const replyDrafts = new Map();
-  const render = (changes: Partial<Session> = {}, dockMode = docked) => act(async () => {
-    mounted.root.render(createElement(LiveConversationPanel, {
-      session: liveSession({ agent: "claude", provider_resume: { provider: "claude", session_id: "provider-7" }, session_incarnation: 'inc-1', ...overrides, ...changes }),
+  const render = (changes: Partial<Session> = {}) => act(async () => {
+    mounted.root.render(createElement(SessionConversationPane, {
+      machineReachable: true, session: liveSession({ agent: "claude", provider_resume: { provider: "claude", session_id: "provider-7" }, session_incarnation: 'inc-1', ...overrides, ...changes }),
       replyDrafts,
-      docked: dockMode,
-      onClose: () => { closed += 1; },
     }));
     await flush();
   });
   await render();
   await act(async () => flush());
-  const toggle = () => act(async () => {
-    const button = mounted.container.querySelector<HTMLButtonElement>('.conversation-head .conversation-reply-toggle');
-    assert.ok(button, 'a narrow conversation offers a reply toggle in its header');
-    button.click();
-    await flush();
-  });
-  if (!docked && openComposer) await toggle();
   const textarea = () => {
     const node = mounted.container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply to session"]');
-    assert.ok(node, 'the live conversation offers a reply editor');
+    assert.ok(node, 'the tile conversation offers a reply editor');
     return node;
   };
   const write = (text: string) => act(async () => {
@@ -930,7 +908,7 @@ async function replyPanel(submit: NonNullable<ConversationApiMock['submitSession
     const button = mounted.container.querySelector<HTMLButtonElement>('.conversation-composer [aria-label="Send reply"]');
     assert.ok(button); button.click(); await flush();
   });
-  return { ...mounted, render, toggle, textarea, write, send, closed: () => closed };
+  return { ...mounted, render, textarea, write, send };
 }
 
 async function prepareVoice(panel: Awaited<ReturnType<typeof replyPanel>>, transcript: string) {
@@ -1030,7 +1008,7 @@ test('voice next to typed text keeps the quote on every transcript line (#243)',
   assert.equal((requests[2]?.[2] as { text: string }).text, '> typed quote', 'typed text starting with > is not altered');
 });
 
-test('a live conversation submits one fenced multiline reply and clears only an acknowledged draft', async () => {
+test('a tile conversation submits one fenced multiline reply and clears only an acknowledged draft', async () => {
   const requests: unknown[][] = [];
   const pending = deferred<{ ok: boolean }>();
   const panel = await replyPanel((...args) => { requests.push(args); return pending.promise; });
@@ -1071,8 +1049,6 @@ test('native input eligibility is not inferred from busy or attention snapshots'
   } } });
   await panel.send();
   assert.equal(sends, 1, 'native guards own eligibility; the client admits this deliberate input');
-  await act(async () => panel.container.querySelector<HTMLButtonElement>('[aria-label="Close conversation"]')!.click());
-  assert.equal(panel.closed(), 1);
   await panel.render({ turn_state: turnState() });
   assert.equal(panel.textarea().value, '');
   assert.equal(sends, 1, 'phase changes do not repeat admission');
@@ -1231,10 +1207,6 @@ test('a late submission acknowledgement cannot erase a draft belonging to a rest
   const panel = await replyPanel(() => pending.promise);
   await panel.write('old draft');
   await panel.send();
-  await act(async () => {
-    panel.container.querySelector<HTMLButtonElement>('[aria-label="Close conversation"]')?.click();
-  });
-  assert.equal(panel.closed(), 0, 'an in-flight submission cannot dismiss the panel');
   await panel.render({ session_incarnation: 'inc-2' });
   await act(async () => { pending.resolve({ ok: true }); await flush(); });
   assert.equal(panel.textarea().value, 'old draft');
@@ -1250,138 +1222,6 @@ test('Voice stays beside Send once the draft has text', async () => {
   await act(async () => { panel.container.querySelector<HTMLButtonElement>('.conversation-voice')!.click(); await flush(); });
   assert.ok(panel.window.document.querySelector('[aria-label="Voice prompt"]'), 'Voice opens dictation with text in the draft');
   assert.equal(panel.textarea().value, 'see attached');
-});
-
-test('voice opens from an empty composer over a hidden conversation and cancelling restores the composer and focus (#942)', async () => {
-  const panel = await replyPanel(async () => { throw new Error('voice must fill a draft'); });
-  await act(async () => { panel.container.querySelector<HTMLButtonElement>('.conversation-voice')!.click(); await flush(); });
-  assert.equal(panel.container.querySelector('[hidden]')?.hasAttribute('hidden'), true);
-  const dialog = panel.window.document.querySelector('[aria-label="Voice prompt"]');
-  assert.ok(dialog);
-  await act(async () => findButton(dialog as HTMLElement, 'Cancel').click());
-  assertNoElement(panel.container, '[hidden]');
-  assert.equal(panel.textarea().value, '');
-  assertActiveElement(panel.window, panel.textarea());
-});
-
-
-test('a desktop conversation is nonmodal and lets focus and Tab leave for the terminal', async () => {
-  const panel = await replyPanel(async () => ({ ok: true }), {}, true);
-  assertNoElement(panel.container, '[aria-modal="true"]');
-  const dock = panel.container.querySelector('[role="complementary"]');
-  assert.ok(dock, 'a wide desktop uses a complementary conversation panel');
-  const terminal = panel.window.document.createElement('textarea');
-  panel.window.document.body.prepend(terminal);
-  terminal.focus();
-  terminal.click();
-  assertActiveElement(panel.window, terminal);
-  const send = panel.container.querySelector<HTMLButtonElement>('.conversation-voice')!;
-  send.focus();
-  const tab = new panel.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
-  send.dispatchEvent(tab);
-  assert.equal(tab.defaultPrevented, false);
-  await act(async () => dock.dispatchEvent(new panel.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
-  assert.equal(panel.closed(), 1);
-});
-
-test('a narrow conversation still traps keyboard focus in its modal', async () => {
-  const panel = await replyPanel(async () => ({ ok: true }));
-  await panel.write('draft');
-  assert.ok(panel.container.querySelector('[aria-modal="true"]'));
-  const last = findButton(panel.container, 'Send reply');
-  last.focus();
-  const tab = new panel.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
-  await act(async () => last.dispatchEvent(tab));
-  assert.equal(tab.defaultPrevented, true);
-});
-
-test('resizing across the dock breakpoint preserves an in-flight send and its acknowledgement', async () => {
-  let sends = 0;
-  const pending = deferred<{ ok: boolean }>();
-  const panel = await replyPanel(() => { sends += 1; return pending.promise; });
-  await panel.write('only once');
-  await panel.send();
-  for (const docked of [true, false, true]) {
-    await panel.render({}, docked);
-    assert.equal(panel.textarea().disabled, true);
-    await panel.send();
-    await act(async () => panel.container.querySelector<HTMLButtonElement>('[aria-label="Close conversation"]')?.click());
-    assert.equal(panel.closed(), 0);
-  }
-  assert.equal(sends, 1);
-  await act(async () => { pending.resolve({ ok: true }); await flush(); });
-  assert.equal(panel.textarea().value, '');
-  assert.doesNotMatch(panel.container.textContent ?? '', /\bSent\b/, 'no Sent notice: the reply is its own bubble (#969)');
-});
-
-test('narrowing a docked panel restores modal focus without stealing focus when widened', async () => {
-  const panel = await replyPanel(async () => ({ ok: true }), {}, true);
-  const terminal = panel.window.document.createElement('textarea');
-  panel.window.document.body.prepend(terminal);
-  terminal.focus();
-  await panel.render({}, false);
-  const dialog = panel.container.querySelector('[role="dialog"]');
-  assert.ok(dialog);
-  assert.equal(dialog.contains(panel.window.document.activeElement), true);
-  await panel.toggle();
-  await panel.write('draft');
-  const last = findButton(panel.container, 'Send reply');
-  last.focus();
-  const tab = new panel.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
-  await act(async () => last.dispatchEvent(tab));
-  assert.equal(tab.defaultPrevented, true);
-  await panel.render({}, true);
-  terminal.focus();
-  await panel.render({}, true);
-  assertActiveElement(panel.window, terminal);
-});
-
-test('a narrow conversation keeps its reply editor collapsed behind a header toggle', async () => {
-  const panel = await replyPanel(async () => ({ ok: true }), {}, false, false);
-  const toggle = panel.container.querySelector<HTMLButtonElement>('.conversation-head .conversation-reply-toggle');
-  assert.ok(toggle, 'the header offers a reply toggle beside close');
-  assert.equal(toggle.getAttribute('aria-label'), 'Reply');
-  assert.equal(toggle.getAttribute('aria-expanded'), 'false');
-  const composer = panel.container.querySelector('.conversation-composer');
-  assert.ok(composer);
-  assert.equal(composer.hasAttribute('hidden'), true, 'the reply editor starts collapsed');
-  assert.equal(
-    [...panel.container.querySelectorAll('button')].some((button) => /Return to terminal/.test(button.textContent ?? '')),
-    false,
-    'the header close button is the only way back to the terminal',
-  );
-
-  // Message buttons and on-demand message bubbles are real focus stops after the header; this case is about the collapsed reply controls.
-  panel.container.querySelectorAll('.message-actions').forEach((row) => row.remove());
-  panel.container.querySelectorAll('.history-bubble[tabindex="0"]').forEach((bubble) => bubble.removeAttribute('tabindex'));
-  const close = panel.container.querySelector<HTMLButtonElement>('[aria-label="Close conversation"]');
-  assert.ok(close);
-  close.focus();
-  const tab = new panel.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
-  await act(async () => close.dispatchEvent(tab));
-  assert.equal(tab.defaultPrevented, true, 'Tab wraps inside the modal instead of reaching collapsed reply controls');
-
-  await panel.toggle();
-  assert.equal(toggle.getAttribute('aria-expanded'), 'true');
-  assert.equal(composer.hasAttribute('hidden'), false);
-  assertActiveElement(panel.window, panel.textarea());
-  await panel.toggle();
-  assert.equal(composer.hasAttribute('hidden'), true);
-});
-
-test('a saved reply draft reopens the narrow reply editor', async () => {
-  const panel = await replyPanel(async () => ({ ok: true }));
-  await panel.write('keep me visible');
-  await act(async () => { panel.root.render(null); });
-  await panel.render();
-  assert.equal(panel.container.querySelector('.conversation-composer')?.hasAttribute('hidden'), false);
-  assert.equal(panel.textarea().value, 'keep me visible');
-});
-
-test('a docked conversation always shows its reply editor without a toggle', async () => {
-  const panel = await replyPanel(async () => ({ ok: true }), {}, true);
-  assertNoElement(panel.container, '.conversation-reply-toggle');
-  assert.equal(panel.container.querySelector('.conversation-composer')?.hasAttribute('hidden'), false);
 });
 
 test('conversation offers icon-only compact paperclip, mic and send controls on the editor row (#942)', async () => {
@@ -1402,28 +1242,6 @@ test('conversation offers icon-only compact paperclip, mic and send controls on 
   assert.ok(row.contains(panel.textarea()));
 });
 
-test('narrowing a docked panel keeps an active reply editor open', async () => {
-  const pending = deferred<{ ok: boolean }>();
-  const panel = await replyPanel(() => pending.promise, {}, true);
-  await panel.write('typed while docked');
-  await panel.render({}, false);
-  const composer = () => panel.container.querySelector('.conversation-composer');
-  const toggle = () => panel.container.querySelector('.conversation-reply-toggle');
-  assert.equal(composer()?.hasAttribute('hidden'), false, 'a saved draft stays visible after narrowing');
-  assert.equal(toggle()?.getAttribute('aria-expanded'), 'true');
-  await panel.toggle();
-  assert.equal(composer()?.hasAttribute('hidden'), true);
-
-  await panel.render({}, true);
-  await panel.send();
-  await panel.render({}, false);
-  assert.equal(composer()?.hasAttribute('hidden'), false, 'an in-flight send stays visible after narrowing');
-  assert.equal(panel.container.querySelector('[aria-label="Send reply"]')?.getAttribute('aria-busy'), 'true');
-  await act(async () => { pending.resolve({ ok: true }); await flush(); });
-  assert.doesNotMatch(panel.container.textContent ?? '', /\bSent\b/, 'no Sent notice: the reply is its own bubble (#969)');
-});
-
-
 test("a resource notification during the initial history read queues a fresh latest read", async () => {
   const mounted = installDom(); cleanups.push(mounted.cleanup);
   const ssr = createUiSsrHarness([conversationApiMockPlugin()]); cleanups.push(ssr.close);
@@ -1435,9 +1253,9 @@ test("a resource notification during the initial history read queues a fresh lat
       return reads === 1 ? pending.promise : { ok: true, messages: [{ id: "fresh", role: "assistant", text: "fresh resource result" }] };
     },
   };
-  const { LiveConversationPanel } = await loadPanel(ssr);
+  const { SessionConversationPane } = await loadPane(ssr);
   await act(async () => {
-    mounted.root.render(createElement(LiveConversationPanel, { session: liveSession(), onClose: () => {} })); await flush();
+    mounted.root.render(createElement(SessionConversationPane, { machineReachable: true, session: liveSession() })); await flush();
   });
   assert.equal(reads, 1); assert.ok(globalThis.__agentConsoleConversationResourceChange);
   await act(async () => { globalThis.__agentConsoleConversationResourceChange?.(); await flush(); });
@@ -1447,75 +1265,6 @@ test("a resource notification during the initial history read queues a fresh lat
   });
   await act(async () => flush());
   assert.equal(reads, 2); assert.match(mounted.container.textContent ?? "", /fresh resource result/);
-});
-
-test('the conversation header offers equal square icon actions: Refresh, Reply, Close', async () => {
-  const panel = await replyPanel(async () => ({ ok: true }), {}, false, false);
-  const actions = () => [...panel.container.querySelectorAll<HTMLButtonElement>('.conversation-head-actions > button')];
-  assert.deepEqual(actions().map((button) => button.getAttribute('aria-label')), ['Refresh conversation', 'Reply', 'Close conversation']);
-  for (const button of actions()) {
-    const label = button.getAttribute('aria-label');
-    assert.equal(button.classList.contains('icon-btn'), true, `${label} is a square icon button`);
-    assert.equal(button.querySelector('svg[aria-hidden="true"]') !== null, true, `${label} draws an inline SVG icon`);
-    const visible = button.cloneNode(true) as HTMLButtonElement;
-    for (const hidden of visible.querySelectorAll('.sr-only')) hidden.remove();
-    assert.equal(visible.textContent?.trim(), '', `${label} carries no visible text label`);
-    assert.ok(button.getAttribute('data-tooltip'), `${label} has a tooltip`);
-  }
-  const reply = actions()[1]!;
-  assert.equal(reply.textContent?.trim(), 'Reply', 'the disclosure has name text for WebView mapping');
-  assert.equal(reply.getAttribute('aria-controls'), 'conversation-composer');
-  assert.equal(reply.getAttribute('aria-expanded'), 'false');
-  await panel.toggle();
-  assert.equal(reply.getAttribute('aria-expanded'), 'true');
-  assert.match(uiStyles(), /\.conversation-reply-toggle\[aria-expanded="true"\]\s*\{[^}]*color:\s*var\(--accent\)/);
-
-  await panel.render({}, true);
-  assert.deepEqual(actions().map((button) => button.getAttribute('aria-label')), ['Refresh conversation', 'Close conversation']);
-});
-
-test('Refresh rereads the latest messages at once and shows busy until the read settles', async () => {
-  const mounted = installDom();
-  cleanups.push(mounted.cleanup);
-  const ssr = createUiSsrHarness([conversationApiMockPlugin()]);
-  cleanups.push(ssr.close);
-  const second = deferred<HistoryMessagesResponse>();
-  const reads: Array<{ direction?: string }> = [];
-  globalThis.__agentConsoleConversationApiMock = {
-    listHistorySessions: async () => ({ ok: true, truncated: false, latestMessagePaging: true, sessions: [historyEntry()] }),
-    listHistoryMessages: (_machine, _id, options) => {
-      reads.push({ ...options });
-      return reads.length === 1
-        ? Promise.resolve({ ok: true, messages: [{ id: 'a1', role: 'assistant', text: 'first report' }] })
-        : second.promise;
-    },
-  };
-  const { LiveConversationPanel } = await loadPanel(ssr);
-  await act(async () => {
-    mounted.root.render(createElement(LiveConversationPanel, { session: liveSession(), onClose: () => {} }));
-    await flush();
-  });
-  await act(async () => flush());
-  assert.match(mounted.container.textContent ?? '', /first report/);
-  const refresh = () => mounted.container.querySelector<HTMLButtonElement>('[aria-label="Refresh conversation"]');
-  assert.equal(refresh()?.disabled, false);
-
-  refresh()?.focus();
-  await act(async () => { refresh()?.click(); await flush(); });
-  assert.deepEqual(reads.map((read) => read.direction), ['latest', 'latest'], 'Refresh reads without waiting for the poll');
-  assert.equal(refresh()?.getAttribute('aria-disabled'), 'true', 'a running refresh reads as disabled');
-  assert.equal(refresh()?.getAttribute('aria-busy'), 'true');
-  assertActiveElement(mounted.window, refresh(), 'keyboard focus stays on Refresh inside the dialog');
-  await act(async () => { refresh()?.click(); await flush(); });
-  assert.equal(reads.length, 2, 'a running refresh cannot be stacked');
-
-  await act(async () => {
-    second.resolve({ ok: true, messages: [{ id: 'a2', role: 'assistant', text: 'second report' }] });
-    await flush();
-  });
-  assert.match(mounted.container.textContent ?? '', /second report/);
-  assert.equal(refresh()?.getAttribute('aria-disabled'), 'false');
-  assert.equal(refresh()?.getAttribute('aria-busy'), 'false');
 });
 
 test('conversation messages render as formatted Markdown, not literal syntax', async () => {
@@ -1534,9 +1283,9 @@ test('conversation messages render as formatted Markdown, not literal syntax', a
       }],
     }),
   };
-  const { LiveConversationPanel } = await loadPanel(ssr);
+  const { SessionConversationPane } = await loadPane(ssr);
   await act(async () => {
-    mounted.root.render(createElement(LiveConversationPanel, { session: liveSession(), onClose: () => {} }));
+    mounted.root.render(createElement(SessionConversationPane, { machineReachable: true, session: liveSession() }));
     await flush();
   });
   await act(async () => flush());
@@ -1549,13 +1298,7 @@ test('conversation messages render as formatted Markdown, not literal syntax', a
   assert.doesNotMatch(message?.textContent ?? '', /\*\*|```/);
 });
 
-test('the conversation header icon actions sit 4px apart so the title keeps more room', () => {
-  const rule = uiStyles().match(/\.conversation-head > \.conversation-head-actions \{([^}]*)\}/)?.[1] ?? '';
-  assert.match(rule, /gap:\s*var\(--space-2xs\)/);
-  assert.match(uiStyles(), /--space-2xs:\s*0\.25rem/);
-});
-
-for (const view of ["panel", "tile"]) test(`${view} applies pushed pages without refetch, replaces reconnect snapshots and fences a stale latest-page fetch`, async () => {
+test("tile applies pushed pages without refetch, replaces reconnect snapshots and fences a stale latest-page fetch", async () => {
   const mounted = installDom(); cleanups.push(mounted.cleanup);
   const ssr = createUiSsrHarness([conversationApiMockPlugin()]); cleanups.push(ssr.close);
   let reads = 0;
@@ -1564,9 +1307,8 @@ for (const view of ["panel", "tile"]) test(`${view} applies pushed pages without
     listHistorySessions: async () => ({ ok: true, truncated: false, latestMessagePaging: true, sessions: [historyEntry()] }),
     listHistoryMessages: async () => { reads++; return reads === 1 ? { ok: true, messages: [{ id: "a1", role: "assistant", text: "initial" }] } : pending.promise; },
   };
-  const component = view === "panel" ? (await loadPanel(ssr)).LiveConversationPanel
-    : (await ssr.loadModule<typeof import("../src/SessionConversationPane.tsx")>("/src/SessionConversationPane.tsx")).SessionConversationPane;
-  await act(async () => { mounted.root.render(createElement(component as any, { session: liveSession(), machineReachable: true, onClose() {} })); await flush(); });
+  const { SessionConversationPane } = await loadPane(ssr);
+  await act(async () => { mounted.root.render(createElement(SessionConversationPane, { session: liveSession(), machineReachable: true })); await flush(); });
   await act(async () => flush());
   const emit = async (messages: import("../src/types.ts").HistoryMessage[]) => {
     await act(async () => { globalThis.__agentConsoleConversationResourceChange?.({ schema_version: "agent-console.resource-event.v1", resource: "conversation/maple/history-7", type: "changed", revision: 1, conversation: { messages } }); await flush(); });
@@ -1601,8 +1343,8 @@ for (const outcome of ["success", "failure"]) for (const timing of ["before load
         : reads.length === 2 ? pending.promise : { ok: true, messages: [{ id: "a2", role: "assistant", text: "refreshed after failure" }] };
     },
   };
-  const { LiveConversationPanel } = await loadPanel(ssr);
-  await act(async () => { mounted.root.render(createElement(LiveConversationPanel, { session: liveSession(), onClose() {} })); await flush(); });
+  const { SessionConversationPane } = await loadPane(ssr);
+  await act(async () => { mounted.root.render(createElement(SessionConversationPane, { machineReachable: true, session: liveSession() })); await flush(); });
   await act(async () => flush());
   const push = () => globalThis.__agentConsoleConversationResourceChange?.({ schema_version: "agent-console.resource-event.v1", resource: "conversation/maple/history-7", type: "changed", revision: 2,
     conversation: { messages: [{ id: "a2", role: "assistant", text: "new latest must wait" }] } });
@@ -1723,7 +1465,7 @@ test('composer starts at one row, grows for measured wraps to 120px, scrolls and
   assert.equal(editor.style.overflowY, 'hidden');
 });
 
-for (const view of ["panel", "tile", "phone"] as const) test(`${view} refresh honors scrolling during an in-flight latest request`,async()=>{
+for (const view of ["tile", "phone"] as const) test(`${view} refresh honors scrolling during an in-flight latest request`,async()=>{
   const mounted=installDom();cleanups.push(mounted.cleanup);
   const ssr=createUiSsrHarness([conversationApiMockPlugin()]);cleanups.push(ssr.close);
   const pending=deferred<HistoryMessagesResponse>();let reads=0;
@@ -1732,9 +1474,9 @@ for (const view of ["panel", "tile", "phone"] as const) test(`${view} refresh ho
     listHistoryMessages:async()=>++reads===1?{ok:true,messages:[{id:"a1",role:"assistant",text:"old conversation"}]}:pending.promise,
   };
   const session=liveSession();
-  const component=view==="panel"?"LiveConversationPanel":view==="tile"?"SessionConversationPane":"PhoneConversationPane";
+  const component=view==="tile"?"SessionConversationPane":"PhoneConversationPane";
   const module=await ssr.loadModule<Record<string,import("react").ComponentType<any>>>(`/src/${component}.tsx`);
-  await act(async()=>{mounted.root.render(createElement(module[component]!,{session,machineReachable:true,onClose(){},replyDrafts:new Map(),swipeEnabled:false,onSwipe(){},refreshRef:{current:null}}));await flush();});
+  await act(async()=>{mounted.root.render(createElement(module[component]!,{session,machineReachable:true,replyDrafts:new Map(),swipeEnabled:false,onSwipe(){},refreshRef:{current:null}}));await flush();});
   await act(async()=>flush());
   const viewport=mounted.container.querySelector<HTMLElement>(".history-messages");assert.ok(viewport);
   Object.defineProperties(viewport,{scrollHeight:{configurable:true,get:()=>1000},clientHeight:{configurable:true,get:()=>200}});
@@ -1759,9 +1501,9 @@ test("a running session still missing after the waiting window reports the histo
   let now = 1_000_000;
   Date.now = () => now;
   cleanups.push(() => { Date.now = realNow; });
-  const { LiveConversationPanel } = await loadPanel(ssr);
+  const { SessionConversationPane } = await loadPane(ssr);
   await act(async () => {
-    mounted.root.render(createElement(LiveConversationPanel, { session: liveSession(), onClose() {} }));
+    mounted.root.render(createElement(SessionConversationPane, { machineReachable: true, session: liveSession() }));
     await flush();
   });
   await act(async () => flush());
@@ -1773,7 +1515,7 @@ test("a running session still missing after the waiting window reports the histo
   assert.match(mounted.container.textContent ?? "", /No Codex session with ID provider-7 is in maple history\./);
 });
 
-for (const view of ["panel", "tile", "phone"] as const) test(`${view} waits through a scan-limited miss on a running session, then opens its first transcript`, async () => {
+for (const view of ["tile", "phone"] as const) test(`${view} waits through a scan-limited miss on a running session, then opens its first transcript`, async () => {
   const mounted = installDom(); cleanups.push(mounted.cleanup);
   let tick!: () => void;
   const schedule = mounted.window.setTimeout.bind(mounted.window);
@@ -1788,10 +1530,10 @@ for (const view of ["panel", "tile", "phone"] as const) test(`${view} waits thro
     listHistorySessions: async () => ({ ok: true, truncated: true, latestMessagePaging: true, sessions: available ? [historyEntry()] : [] }),
     listHistoryMessages: async () => ({ ok: true, messages: [{ id: "reply", role: "assistant", text: "the provider reply" }] }),
   };
-  const component = view === "panel" ? "LiveConversationPanel" : view === "tile" ? "SessionConversationPane" : "PhoneConversationPane";
+  const component = view === "tile" ? "SessionConversationPane" : "PhoneConversationPane";
   const module = await ssr.loadModule<Record<string, import("react").ComponentType<any>>>(`/src/${component}.tsx`);
   await act(async () => {
-    mounted.root.render(createElement(module[component]!, { session: liveSession(), machineReachable: true, onClose() {}, swipeEnabled: false, onSwipe() {}, refreshRef: { current: null } }));
+    mounted.root.render(createElement(module[component]!, { session: liveSession(), machineReachable: true, swipeEnabled: false, onSwipe() {}, refreshRef: { current: null } }));
     await flush();
   });
   await act(async () => flush());
@@ -1815,9 +1557,9 @@ for (const status of ["stopped", "running"] as const) test(`a scan-limited miss 
   let now = 1_000_000;
   Date.now = () => now;
   cleanups.push(() => { Date.now = realNow; });
-  const { LiveConversationPanel } = await loadPanel(ssr);
+  const { SessionConversationPane } = await loadPane(ssr);
   await act(async () => {
-    mounted.root.render(createElement(LiveConversationPanel, { session: liveSession({ status }), onClose() {} }));
+    mounted.root.render(createElement(SessionConversationPane, { machineReachable: true, session: liveSession({ status }) }));
     await flush();
   });
   await act(async () => flush());
@@ -1846,9 +1588,9 @@ test("a miss on a session that is not running recovers once it runs again, witho
     listHistorySessions: async () => ({ ok: true, truncated: false, latestMessagePaging: true, sessions: available ? [historyEntry()] : [] }),
     listHistoryMessages: async () => ({ ok: true, messages: [{ id: "reply", role: "assistant", text: "the provider reply" }] }),
   };
-  const { LiveConversationPanel } = await loadPanel(ssr);
+  const { SessionConversationPane } = await loadPane(ssr);
   const render = (status: Session["status"]) => act(async () => {
-    mounted.root.render(createElement(LiveConversationPanel, { session: liveSession({ status }), onClose() {} }));
+    mounted.root.render(createElement(SessionConversationPane, { machineReachable: true, session: liveSession({ status }) }));
     await flush();
   });
   await render("stopped");
@@ -1869,9 +1611,9 @@ test("a running session waiting on its first history row reports the miss as soo
     listHistorySessions: async () => ({ ok: true, truncated: false, sessions: [] }),
     listHistoryMessages: async () => ({ ok: true, messages: [] }),
   };
-  const { LiveConversationPanel } = await loadPanel(ssr);
+  const { SessionConversationPane } = await loadPane(ssr);
   const render = (status: Session["status"]) => act(async () => {
-    mounted.root.render(createElement(LiveConversationPanel, { session: liveSession({ status }), onClose() {} }));
+    mounted.root.render(createElement(SessionConversationPane, { machineReachable: true, session: liveSession({ status }) }));
     await flush();
   });
   await render("running");
@@ -1884,17 +1626,17 @@ test("a running session waiting on its first history row reports the miss as soo
   assert.doesNotMatch(mounted.container.textContent ?? "", /Finding this session in history/);
 });
 
-for (const view of ["panel", "tile", "phone"] as const) test(`${view} discloses tool results arriving through a live resource snapshot`, async () => {
+for (const view of ["tile", "phone"] as const) test(`${view} discloses tool results arriving through a live resource snapshot`, async () => {
   const mounted = installDom(); cleanups.push(mounted.cleanup);
   const ssr = createUiSsrHarness([conversationApiMockPlugin()]); cleanups.push(ssr.close);
   globalThis.__agentConsoleConversationApiMock = {
     listHistorySessions: async () => ({ ok: true, truncated: false, latestMessagePaging: true, sessions: [historyEntry()] }),
     listHistoryMessages: async () => ({ ok: true, messages: [{ id: "assistant", role: "assistant", text: "Running tests." }] }),
   };
-  const component = view === "panel" ? "LiveConversationPanel" : view === "tile" ? "SessionConversationPane" : "PhoneConversationPane";
+  const component = view === "tile" ? "SessionConversationPane" : "PhoneConversationPane";
   const module = await ssr.loadModule<Record<string, import("react").ComponentType<any>>>(`/src/${component}.tsx`);
   await act(async () => {
-    mounted.root.render(createElement(module[component]!, { session: liveSession(), machineReachable: true, onClose() {}, swipeEnabled: false, onSwipe() {}, refreshRef: { current: null } }));
+    mounted.root.render(createElement(module[component]!, { session: liveSession(), machineReachable: true, swipeEnabled: false, onSwipe() {}, refreshRef: { current: null } }));
     await flush();
   });
   await act(async () => flush());
@@ -1938,8 +1680,8 @@ test("hidden tool paging stops at exhaustion or five older windows", async () =>
           ...(limit === 5 || reads < limit ? { olderCursor: String(reads + 1) } : {}) };
       },
     };
-    const { LiveConversationPanel } = await ssr.loadModule<typeof import("../src/LiveConversationPanel.tsx")>("/src/LiveConversationPanel.tsx");
-    await act(async () => { mounted.root.render(createElement(LiveConversationPanel, { session: liveSession(), onClose() {} })); await flush(); });
+    const { SessionConversationPane } = await ssr.loadModule<typeof import("../src/SessionConversationPane.tsx")>("/src/SessionConversationPane.tsx");
+    await act(async () => { mounted.root.render(createElement(SessionConversationPane, { machineReachable: true, session: liveSession() })); await flush(); });
     await act(async () => { findButton(mounted.container, "Load older").click(); await flush(); });
     assert.equal(reads, limit);
     await cleanups.pop()?.();
@@ -1962,10 +1704,10 @@ test("a stopped conversation discovers its history when first shown", async () =
       return { ok: true, messages: [{ id: "answer", role: "assistant", text: "Retained stopped transcript" }] };
     },
   };
-  const { LiveConversationPanel } = await loadPanel(ssr);
+  const { SessionConversationPane } = await loadPane(ssr);
   const session = liveSession({ status: "stopped" });
   const render = (active: boolean) => act(async () => {
-    mounted.root.render(createElement(LiveConversationPanel, { session, active, onClose() {} }));
+    mounted.root.render(createElement(SessionConversationPane, { machineReachable: true, session, active }));
     await flush();
   });
 
@@ -1976,7 +1718,7 @@ test("a stopped conversation discovers its history when first shown", async () =
   assert.equal(historyReads, 1, "the first visible render discovers the stopped session");
 });
 
-for (const view of ["panel", "phone"] as const) test(`${view} Refresh rebuilds the conversation after browsing older messages`, async () => {
+for (const view of ["tile", "phone"] as const) test(`${view} Refresh rebuilds the conversation after browsing older messages`, async () => {
   const mounted = installDom(); cleanups.push(mounted.cleanup);
   const ssr = createUiSsrHarness([conversationApiMockPlugin()]); cleanups.push(ssr.close);
   let latestReads = 0;
@@ -1986,15 +1728,15 @@ for (const view of ["panel", "phone"] as const) test(`${view} Refresh rebuilds t
       ? { ok: true, messages: [{ id: "old", role: "assistant", text: "Older page" }] }
       : { ok: true, messages: [{ id: "latest", role: "assistant", text: ++latestReads === 1 ? "Initial page" : "Fresh page" }], olderCursor: "older" },
   };
-  const component = view === "panel" ? "LiveConversationPanel" : "PhoneConversationPane";
+  const component = view === "tile" ? "SessionConversationPane" : "PhoneConversationPane";
   const module = await ssr.loadModule<Record<string, import("react").ComponentType<any>>>(`/src/${component}.tsx`);
   const refreshRef: { current: (() => void) | null } = { current: null };
-  await act(async () => { mounted.root.render(createElement(module[component]!, { session: liveSession(), machineReachable: true, onClose() {}, swipeEnabled: false, onSwipe() {}, refreshRef })); await flush(); });
+  await act(async () => { mounted.root.render(createElement(module[component]!, { session: liveSession(), machineReachable: true, swipeEnabled: false, onSwipe() {}, refreshRef })); await flush(); });
   await act(async () => { findButton(mounted.container, "Load older").click(); await flush(); });
   assert.match(mounted.container.textContent ?? "", /Older page/);
   await act(async () => {
-    if (view === "panel") findButton(mounted.container, "Refresh conversation").click();
-    else { assert.ok(refreshRef.current); refreshRef.current(); }
+    assert.ok(refreshRef.current);
+    refreshRef.current();
     await flush();
   });
   assert.match(mounted.container.textContent ?? "", /Fresh page/);
@@ -2015,18 +1757,20 @@ test("Refresh leaves another session's loaded history alone", async () => {
         : { ok: true, messages: [{ id: `${id}-latest`, role: "assistant", text: `${id} latest` }], olderCursor: "older" };
     },
   };
-  const { LiveConversationPanel } = await loadPanel(ssr);
+  const { SessionConversationPane } = await loadPane(ssr);
   const first = liveSession();
   const second = liveSession({ id: "hs-8", provider_resume: { provider: "codex", session_id: "provider-8" } });
+  const firstRefresh: { current: (() => Promise<void>) | null } = { current: null };
+  const secondRefresh: { current: (() => Promise<void>) | null } = { current: null };
   await act(async () => { mounted.root.render(createElement("div", null,
-    createElement("div", { id: "first" }, createElement(LiveConversationPanel, { session: first, onClose() {} })),
-    createElement("div", { id: "second" }, createElement(LiveConversationPanel, { session: second, onClose() {} })))); await flush(); });
+    createElement("div", { id: "first" }, createElement(SessionConversationPane, { machineReachable: true, session: first, refreshRef: firstRefresh })),
+    createElement("div", { id: "second" }, createElement(SessionConversationPane, { machineReachable: true, session: second, refreshRef: secondRefresh })))); await flush(); });
   const a = mounted.container.querySelector<HTMLElement>("#first")!;
   const b = mounted.container.querySelector<HTMLElement>("#second")!;
   await act(async () => { findButton(b, "Load older").click(); await flush(); });
   assert.match(b.textContent ?? "", /second older/);
   const before = reads.filter(read => read.startsWith("second:")).length;
-  await act(async () => { findButton(a, "Refresh conversation").click(); await flush(); });
+  await act(async () => { assert.ok(firstRefresh.current); await firstRefresh.current(); await flush(); });
   assert.match(b.textContent ?? "", /second older/);
   assert.equal(reads.filter(read => read.startsWith("second:")).length, before);
 });
@@ -2062,18 +1806,19 @@ test("Refresh keeps an unknown reply checking while history is pending or failed
       : ++latestReads === 1 ? { ok: true, messages: [{ id: "latest", role: "assistant", text: "Recent", timestamp: new Date().toISOString() }], olderCursor: "older" }
         : pending.promise,
   };
-  const { LiveConversationPanel } = await loadPanel(ssr);
-  await act(async () => { mounted.root.render(createElement(LiveConversationPanel, { session: liveSession({ session_incarnation: "inc-1" }), onClose() {} })); await flush(); });
+  const { PhoneConversationPane } = await ssr.loadModule<typeof import("../src/PhoneConversationPane.tsx")>("/src/PhoneConversationPane.tsx");
+  const refreshRef: { current: (() => Promise<void>) | null } = { current: null };
+  await act(async () => { mounted.root.render(createElement(PhoneConversationPane, { machineReachable: true, session: liveSession({ session_incarnation: "inc-1" }), swipeEnabled: false, onSwipe() {}, refreshRef })); await flush(); });
   const resends = () => [...mounted.container.querySelectorAll("button")].filter(button => button.textContent === "Resend");
   assert.equal(resends().length, 0, "older history is being checked");
-  await act(async () => { findButton(mounted.container, "Refresh conversation").click(); await flush(); });
+  await act(async () => { assert.ok(refreshRef.current); await refreshRef.current(); await flush(); });
   assert.equal(resends().length, 0, "a pending refresh cannot offer Resend");
   await act(async () => { pending.resolve({ ok: false, messages: [], error: "History unavailable" }); await flush(); });
   assert.equal(resends().length, 0, "a failed refresh cannot offer Resend");
   assert.equal(Reflect.get(globalThis, "__refreshResends"), 0, "no second admission was made");
 });
 
-test("a failed manual Refresh keeps the previous conversation visible", async () => {
+test("a failed manual Refresh keeps the previous conversation visible on the phone pane", async () => {
   const mounted = installDom(); cleanups.push(mounted.cleanup);
   const ssr = createUiSsrHarness([conversationApiMockPlugin()]); cleanups.push(ssr.close);
   let reads = 0;
@@ -2083,10 +1828,11 @@ test("a failed manual Refresh keeps the previous conversation visible", async ()
       ? { ok: true, messages: [{ id: "previous", role: "assistant", text: "Previous conversation" }] }
       : { ok: false, messages: [], error: "History unavailable" },
   };
-  const { LiveConversationPanel } = await loadPanel(ssr);
-  await act(async () => { mounted.root.render(createElement(LiveConversationPanel, { session: liveSession(), onClose() {} })); await flush(); });
+  const { PhoneConversationPane } = await ssr.loadModule<typeof import("../src/PhoneConversationPane.tsx")>("/src/PhoneConversationPane.tsx");
+  const refreshRef: { current: (() => Promise<void>) | null } = { current: null };
+  await act(async () => { mounted.root.render(createElement(PhoneConversationPane, { machineReachable: true, session: liveSession(), swipeEnabled: false, onSwipe() {}, refreshRef })); await flush(); });
   assert.match(mounted.container.textContent ?? "", /Previous conversation/);
-  await act(async () => { findButton(mounted.container, "Refresh conversation").click(); await flush(); });
+  await act(async () => { assert.ok(refreshRef.current); await refreshRef.current(); await flush(); });
   assert.match(mounted.container.textContent ?? "", /History unavailable/);
   assert.match(mounted.container.textContent ?? "", /Previous conversation/);
 });

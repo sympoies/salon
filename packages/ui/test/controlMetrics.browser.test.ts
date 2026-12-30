@@ -24,7 +24,7 @@ test("same-role icon controls share toolbar metrics in actual consumer contexts"
     const settingsRegistry = createUiExtensionRegistry([{ id: "fixture", settingsPanels: [{ id: "controls", render: () =>
       createElement("div", { className: "fixture-settings" }, ...["Drag item", "Move item up", "Move item down"].map(label => createElement(IconButton, { key: label, "aria-label": label }, "↑"))) }] }]);
     const SettingsControls = () => createElement(UiExtensionsProvider, { registry: settingsRegistry }, createElement(ExtensionSettingsPanels));
-    const { LiveConversationPanel } = await h.loadModule<typeof import("../src/LiveConversationPanel.tsx")>("/src/LiveConversationPanel.tsx");
+    const { SessionConversationPane } = await h.loadModule<typeof import("../src/SessionConversationPane.tsx")>("/src/SessionConversationPane.tsx");
     const session = makeSession({ machine: "fixture-host", id: "metrics", title: "Fixture session" });
     const extraCss = ["sessionCardRows.css", "sessionCopyMenu.css"]
       .map(name => readFileSync(new URL(`../src/${name}`, import.meta.url), "utf8")).join("\n");
@@ -36,11 +36,11 @@ test("same-role icon controls share toolbar metrics in actual consumer contexts"
           `<div class="session-workspace ${mobile ? "mobile" : "desktop"} is-focused">` +
           renderComponent(SessionSlot, makeSessionSlotProps({ session, options: [session], slot: "fixture-host/metrics", focused: true, viewport: { mobile }, sessionOrdinal: 1, sessionCount: 2, sessionNavList: [session] })) + `</div>` +
           renderComponent(SettingsControls, {}) +
-          renderComponent(LiveConversationPanel, { session, onClose() {} }) +
+          renderComponent(SessionConversationPane, { session, machineReachable: true }) +
           renderComponent(SessionCopyMenu, { actions: [], ariaLabel: "Copy fixture", title: "Copy fixture", mobile, open: false, copied: false, onOpenChange() {}, async onCopy() { return true; } }) +
           renderComponent(SessionFiltersBar, { filters: CLEAR_SESSION_FILTERS, machines: ["fixture-host"], roles: ["reviewer"], harnesses: [{ id: "codex", label: "Codex" }], resultCount: 1, mobile, open: true, onChange() {}, onOpenChange() {} });
         const m = measureUiMarkup<{ controls: Array<{ label: string; classes: string; width: number; height: number; padding: string; radius: string; glyph: number | null }> }>(markup, width, `
-          const selector='summary.header-menu-trigger,.slot-open,.slot-refresh,.slot-action.danger,.agent-retitle-button,.session-command-copy-button,.session-filter-panel-heading button,.fixture-settings .control-icon,.conversation-head-actions .control-icon';
+          const selector='summary.header-menu-trigger,.slot-open,.slot-refresh,.slot-action.danger,.agent-retitle-button,.session-command-copy-button,.session-filter-panel-heading button,.fixture-settings .control-icon';
           const controls=[...document.querySelectorAll(selector)].map(b=>{const r=b.getBoundingClientRect(),s=getComputedStyle(b),g=b.querySelector('svg,.copy-icon');return {label:b.getAttribute('aria-label'),classes:String(b.className),width:r.width,height:r.height,padding:s.padding,radius:s.borderRadius,glyph:g?.getBoundingClientRect().width??null};});
           const result={controls};`, false, 1000, coarse ? ["--blink-settings=primaryPointerType=2,availablePointerTypes=2"] : []);
         assert.ok(m.controls.length >= 5, "real consumers are present");

@@ -144,6 +144,20 @@ The [dispatcher](../packages/edge/src/sharedOutbox.ts) runs on the edge.
 - A claim needs a `running` session with the exact incarnation.
 - Uncertain claims are recovered through receipt GETs, never by sending again.
 
+### Receipt checks after retirement
+
+Retirement removes the reply text and frees the queue. If the saved receipt is `pending` or `unknown`,
+the edge automatically checks the original request by GET. It checks the original sender’s access,
+credential generation, device and session incarnation, even when a session owner retired the reply.
+The check never sends a reply or blocks a new one.
+
+The first check is due immediately. Each pass reserves up to four retired attempts, with at least
+60 seconds between reservations for the same request. The edge records each reservation before
+contacting the daemon. A failed or interrupted check counts toward the limit of ten.
+
+The first valid terminal receipt ends recovery. After ten unresolved checks, the edge keeps the last
+receipt. Direct receipt lookup and late acknowledgements remain available.
+
 ## Antigravity shell replies
 
 - The client stores the reply as `!`, one space and the command.
@@ -301,10 +315,13 @@ Only **Discard** removes the saved unknown reply. Neither action establishes del
 | --- | --- |
 | Waiting, unclaimed | Reload in queue order, revalidate ownership and incarnation, then send within the age limit. |
 | Claimed or sending, with or without a known POST | Mark uncertain and GET the original receipt. Never dispatch that claim again. |
+| Retired with a scheduled check | Resume at the saved due time with the remaining checks. |
 | Submitted or command-dispatched | Keep terminal evidence. Never resend. |
 | Definite refusal | Keep the refusal. Only the automatic draft and compaction retries, or an explicit resend, make a new attempt. |
 | Cancelled or pruned terminal row | A retained tombstone or attempt record answers late admissions without recreating input. |
 
+- Retirements from before automatic recovery lack the original lookup metadata and stay unscheduled.
+  Attempts marked `pre-queue-upgrade` and attempts without a saved receipt also skip automatic recovery.
 - Attempt identities and cancellation fences outlive visible-row pruning.
 - They do not expire while their admission IDs can be replayed.
 - When the session incarnation is replaced, waiting items are retired.
