@@ -353,5 +353,26 @@ sending, its row is hidden when exactly one new user turn that names no request 
 open reply could own that turn. This changes the display only. If the reply ends **Not delivered** or
 **Unknown**, its row returns with its text and actions.
 
+## Replies of a removed session
+
+A session can be deleted outside Salon, for example with `agent-session delete`. Its conversation then goes away.
+[LostReplies](../packages/ui/src/LostReplies.tsx) shows a notice above the sessions for each reply from this
+device that was not confirmed.
+
+| Reply | Notice |
+| --- | --- |
+| Cancelled by the edge as `outbox-session-changed`, or refused after the removal | Not delivered |
+| Unknown, sent without an answer from the edge, or sending with a stored `pending` receipt | It may have arrived |
+| Waiting, or sending without a receipt | None until the edge decides. The client keeps reading the outbox. |
+| Submitted, cancelled by the user, or shown as **Not delivered** before the removal | None |
+
+- A session counts as removed when a successful list from its machine lacks it and an earlier list had it.
+  An unreachable machine proves nothing.
+- The client reads the outbox before it records the removal. If the read fails, the next list tries again.
+- The deletion also removes the daemon's receipts. The edge can then never decide an attempt with a `pending` receipt,
+  so the client stops reading for it.
+- The journal keeps the session title and the removal, so the notice survives a reload.
+- **Copy** copies the text. **Dismiss** removes the notice on this device. Nothing is sent again.
+
 [prompt]: https://github.com/sympoies/nils-cli/blob/afe628975aec397c39f9b8024763e384736a8d52/crates/agent-session/docs/specs/serve-prompt-v1.md
 [lifecycle]: outbox-lifecycle-recovery.md

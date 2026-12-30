@@ -9,6 +9,7 @@ import { isLateCancel, provenByReceiptOnly, TRANSCRIPT_CLOCK_SKEW_MS, transcript
 import type { HistoryMessage, Session } from "./types.ts";
 import { isReadOnlySession } from "./readOnlySession.ts";
 import { stripPasteWrappers } from "./pastedContent.ts";
+import { sessionLabel } from "./format.ts";
 
 export interface LocalSharedAdmission {
   readonly id: string;
@@ -47,6 +48,24 @@ export interface SharedClientTarget {
   readonly takenBack?: readonly TakenBackReply[];
   /** Replies cached as waiting that a server with older state no longer has. Local only: never uploaded. */
   readonly missing?: readonly SharedOutboxItem[];
+  /** The session as last listed. `current` means it still had this incarnation. */
+  readonly listed?: {
+    readonly title: string;
+    readonly current: boolean;
+    /** The replies already shown as not delivered when a list first lacked the session. Gone once it is listed again. */
+    readonly told?: readonly string[];
+    /** The outbox was read after that list. */
+    readonly removed?: true;
+  };
+}
+/** A reply that nothing confirmed. `pending` until the edge decides about the removed session. */
+export interface LostReply {
+  readonly target: SharedOutboxTarget;
+  readonly id: string;
+  readonly text: string;
+  readonly title: string;
+  readonly attachments: readonly OutgoingAttachment[];
+  readonly outcome: "pending" | "not-delivered" | "unknown";
 }
 /** What this page knows from the last check of an unknown reply. Never stored, so a reload needs a new check. */
 export interface UnknownRecovery {
@@ -151,6 +170,9 @@ function adopt(row: SharedClientTarget, snapshot: SharedOutboxSnapshot, newer: b
   }
   const missing = row.missing?.filter(item => !snapshot.items.some(other => other.id === item.id));
   const kept = (id: string) => row.admissions.some(item => item.id === id) || Boolean(missing?.some(item => item.id === id));
+  // The conversation showed these refusals. The edge cancels them after a removal, which is not news.
+  const shown = row.snapshot.items.filter(item => item.state === "refused" && (row.listed?.told?.includes(item.id) ?? true)
+    && snapshot.items.some(other => other.id === item.id && other.state === "cancelled")).map(item => item.id);
   return reconcileTakenBack({ ...row, snapshot, missing,
     localIntentIds: newer
       ? row.localIntentIds!.filter(id => kept(id) || snapshot.items.some(item => item.id === id)) : row.localIntentIds,
@@ -161,11 +183,13 @@ function adopt(row: SharedClientTarget, snapshot: SharedOutboxSnapshot, newer: b
       ? Object.fromEntries(Object.entries(row.attachments ?? {}).filter(([id]) =>
         kept(id) || snapshot.items.some(item => item.id === id && item.state !== "cancelled" && item.state !== "command_dispatched"))) : row.attachments,
     submittedProofs: Object.fromEntries(Object.entries(row.submittedProofs ?? {}).filter(([id]) => snapshot.items.some(item => item.id === id) || row.admissions.some(item => item.id === id))),
-    dismissedIds: row.dismissedIds?.filter(id => snapshot.items.some(item => item.id === id)) }, newer);
+    dismissedIds: [...(row.dismissedIds ?? []), ...shown].filter(id => snapshot.items.some(item => item.id === id)) }, newer);
 }
 function withoutTakenBack(row: SharedClientTarget, ids: readonly string[]): SharedClientTarget {
   return row.takenBack?.some(copy => ids.includes(copy.id)) ? { ...row, takenBack: row.takenBack.filter(copy => !ids.includes(copy.id)) } : row;
 }
+const listing = (session: Session, incarnation: string) =>
+  ({ title: sessionLabel(session), current: session.session_incarnation === incarnation });
 const databases = new WeakMap<IDBFactory, Promise<IDBDatabase>>();
 function database(factory: IDBFactory | undefined): Promise<IDBDatabase> {
   if (!factory) return Promise.reject(new Error("Durable storage is unavailable. Your draft has been kept."));
@@ -248,7 +272,9 @@ export class SharedOutboxClient {
   private requireActive() { if (!this.active()) throw new Error("Connection or account changed. Return to the original account to reconcile this reply."); }
   private key(target: SharedOutboxTarget) { return JSON.stringify([this.namespace, target.machine, target.id, target.incarnation]); }
   private initial(target: SharedOutboxTarget): SharedClientTarget {
-    return { key: this.key(target), namespace: this.namespace, target, snapshot: emptySnapshot, admissions: [], localIntentIds: [], unattributedIntentIds: [] };
+    const session = this.currentSessions?.find(session => session.machine === target.machine && session.id === target.id);
+    return { key: this.key(target), namespace: this.namespace, target, snapshot: emptySnapshot, admissions: [], localIntentIds: [], unattributedIntentIds: [],
+      ...(session ? { listed: listing(session, target.incarnation) } : {}) };
   }
   state(target: SharedOutboxTarget): SharedClientTarget { return this.rows.get(this.key(target)) ?? this.initial(target); }
   error(target: SharedOutboxTarget): string | undefined {
@@ -388,6 +414,68 @@ export class SharedOutboxClient {
         attachments: Object.fromEntries(Object.entries(current.attachments ?? {}).filter(([id]) => !Object.hasOwn(submittedProofs, id))) };
     });
   }
+  private unconfirmed(row: SharedClientTarget): readonly LostReply[] {
+    const reply = ({ id, text }: { readonly id: string; readonly text: string }, outcome: LostReply["outcome"]): LostReply =>
+      ({ target: row.target, id, text, title: row.listed?.title ?? row.target.id, attachments: row.attachments?.[id] ?? [], outcome });
+    return [
+      ...this.outgoingItems(row).filter(item => !item.cancel_requested && !this.isDismissed(row, item)
+        && !row.listed?.told?.includes(item.id) && !Object.hasOwn(row.submittedProofs ?? {}, item.id)).flatMap(item => {
+        switch (item.state) {
+          case "queued": return [reply(item, "pending")];
+          // The deletion also removes the receipt of an attempt that the daemon still held, so the edge never decides it.
+          case "sending": return [reply(item, item.receipt?.outcome === "pending" ? "unknown" : "pending")];
+          case "unknown": return [reply(item, "unknown")];
+          case "refused": return [reply(item, "not-delivered")];
+          // The edge uses this code only when it cancels the reply itself. A restart also does that, before any removal.
+          case "cancelled": return item.error_code === "outbox-session-changed" && row.listed?.current ? [reply(item, "not-delivered")] : [];
+          default: return [];
+        }
+      }),
+      ...row.admissions.map(item => reply(item, item.attempted ? "unknown" : "not-delivered")),
+      ...(row.missing ?? []).map(item => reply(item, "unknown")),
+    ];
+  }
+  /** This device's replies that were not confirmed before their session left the session list. */
+  lostReplies(): readonly LostReply[] {
+    return [...this.rows.values()].filter(row => row.listed?.removed)
+      .flatMap(row => this.unconfirmed(row)).filter(reply => reply.outcome !== "pending");
+  }
+  async dismissLost(target: SharedOutboxTarget, id: string): Promise<void> {
+    await this.update(target, row => ({ ...row, dismissedIds: [...(row.dismissedIds ?? []), id],
+      admissions: row.admissions.filter(item => item.id !== id), missing: row.missing?.filter(item => item.id !== id) }));
+  }
+  /**
+   * Compare each reply target with a session list. Only `machines` answered it, so other hosts prove nothing.
+   * A session must have been listed before: a list requested before its creation also lacks it.
+   */
+  async observeList(sessions: readonly Session[], machines: ReadonlySet<string>): Promise<void> {
+    // A round during the reads below must not upload to a session that this list lacks.
+    this.observe(sessions);
+    const key = (machine: string, id: string) => JSON.stringify([machine, id]);
+    const live = new Map(sessions.map(session => [key(session.machine, session.id), session]));
+    await this.ready;
+    for (const row of [...this.rows.values()]) {
+      const { machine, id, incarnation } = row.target;
+      if (!this.active() || !machines.has(machine)) continue;
+      const session = live.get(key(machine, id));
+      if (session) {
+        const listed = listing(session, incarnation);
+        if (row.listed?.title === listed.title && row.listed.current === listed.current && !row.listed.told) continue;
+        await this.update(row.target, current => ({ ...current, listed })).catch(() => {});
+      } else if (row.listed && !row.listed.removed && this.unconfirmed(row).length) {
+        const told = row.snapshot.items.filter(item => item.state === "refused").map(item => item.id);
+        try {
+          // Later lists and other reads can already hold a new refusal, so only the first list decides what was shown.
+          await this.update(row.target, current => ({ ...current,
+            listed: current.listed && { ...current.listed, told: current.listed.told ?? told } }));
+          // The cache can predate the outcome. After a failed read, the next list tries again.
+          // Without `told`, the session was listed again meanwhile.
+          await this.acceptSnapshot(row.target, await readSharedOutbox(row.target), current => ({ ...current,
+            listed: current.listed?.told ? { ...current.listed, removed: true } : current.listed }));
+        } catch { /* Not reported yet. */ }
+      }
+    }
+  }
   /** Read-only recovery of text left by the retired editor. Never replay it. */
   retainedEdits(session: Session): readonly { id: string; text: string }[] {
     return this.targets(session).flatMap(row => {
@@ -439,11 +527,14 @@ export class SharedOutboxClient {
     });
     return value;
   }
-  private async acceptSnapshot(target: SharedOutboxTarget, snapshot: SharedOutboxSnapshot) {
+  private async acceptSnapshot(target: SharedOutboxTarget, snapshot: SharedOutboxSnapshot,
+    before = (row: SharedClientTarget): SharedClientTarget => row) {
     // PUT can acknowledge an item before the local snapshot revision advances.
     // An equal-revision delayed read cannot revoke that known ownership.
-    const row = await this.update(target, row => snapshot.revision < row.snapshot.revision ? row
-      : adopt(row, snapshot, snapshot.revision > row.snapshot.revision));
+    const row = await this.update(target, current => {
+      const row = before(current);
+      return snapshot.revision < row.snapshot.revision ? row : adopt(row, snapshot, snapshot.revision > row.snapshot.revision);
+    });
     if (snapshot.revision >= row.snapshot.revision) this.behind.delete(this.key(target));
     return row;
   }
@@ -890,7 +981,8 @@ export class SharedOutboxClient {
       // A replacement view must learn when the server retires its cached echo.
       const previous = watched.some(([, { target }]) => target.machine === row.target.machine
         && target.id === row.target.id && target.incarnation !== row.target.incarnation);
-      if (row.admissions.length || (previous && this.outgoingItems(row).some(item =>
+      const undecided = row.listed?.removed && this.unconfirmed(row).some(reply => reply.outcome === "pending");
+      if (row.admissions.length || undecided || (previous && this.outgoingItems(row).some(item =>
         !["submitted", "command_dispatched", "cancelled"].includes(item.state) && !this.isDismissed(row, item)))) targets.set(row.key, row.target);
     }
     // Serial target polling bounds outstanding native requests on reconnect.

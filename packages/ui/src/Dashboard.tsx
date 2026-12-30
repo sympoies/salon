@@ -136,6 +136,7 @@ import { MobileSessionList } from "./MobileSessionList.tsx";
 import type { SessionOpener } from "./SessionActivityPopover.tsx";
 import { SessionMaintenanceDrawer } from "./SessionMaintenanceDrawer.tsx";
 import { StatusNotice } from "./StatusNotice.tsx";
+import { LostReplies } from "./LostReplies.tsx";
 import { useStatusNotice } from "./useStatusNotice.ts";
 import { TransientNoticeContext, type TransientNoticeControl } from "./transientNotice.ts";
 import { useResultNotices } from "./useResultNotices.ts";
@@ -978,7 +979,7 @@ export function Dashboard({
         sessionModeObservationsRef.current = reconciled.observations;
         return reconciled.modes;
       });
-      return applySessionListResult(res, {
+      const applied = applySessionListResult(res, {
         sessionsRef,
         reachableMachineNamesRef,
         knownMachineNamesRef,
@@ -986,6 +987,8 @@ export function Dashboard({
         setReachableMachineNames,
         setError,
       });
+      void sharedOutboxClient().observeList(applied.sessions, res.ok ? applied.reachableMachineNames : new Set());
+      return applied;
     },
     [],
   );
@@ -3232,6 +3235,8 @@ export function Dashboard({
           </div>
         </section>
       ))}
+
+      <LostReplies />
 
       {visible.length === 0 && allHostsDisabled ? (
         <div className="empty session-list-empty">

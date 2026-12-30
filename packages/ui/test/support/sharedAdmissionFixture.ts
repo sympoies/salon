@@ -7,7 +7,7 @@ export function sharedAdmissionFixture(persistExpression: string): string {
     let nextId=0;
     const client={
       refreshConversation:async()=>{},targets:()=>[],retainedEdits:()=>[],takenBack:()=>[],error:()=>undefined,retirements:()=>[],blockers:()=>[],blockerError:()=>false,
-      transferAdmissions:async()=>{},
+      transferAdmissions:async()=>{},observeList:async()=>{},lostReplies:()=>[],
       enqueue:async(session,text)=>{
         const result=await (${persistExpression})(session.machine,session.id,{text,expected_session_incarnation:session.session_incarnation});
         if(!result.ok)throw Error(result.error??'Could not save the reply. Your draft has been kept.');
