@@ -911,8 +911,6 @@ async function attestedCreate(config: EdgeConfig, store: AccessStore, source: Ma
   const fresh = timestamp <= Date.now() + 60_000 && timestamp >= Date.now() - 7 * 86400_000;
   const refusal = await refusedAccount(checkSessionAccount, machine, body);
   if (refusal !== undefined) return fail(409, "account-refused", refusal);
-  const unsupported = await accountCapabilityError(machine, body);
-  if (unsupported) return fail(unsupported.status, unsupported.code, unsupported.message);
   body.id = session.id;
   const wire = JSON.stringify(body);
   const binding = Buffer.from(JSON.stringify({ schema_version: "agent-session.console-create-binding.v1", scope: "create", origin_machine: caller.machine,
@@ -929,10 +927,17 @@ async function attestedCreate(config: EdgeConfig, store: AccessStore, source: Ma
     operationEpoch: Math.floor(timestamp / 1000) };
   try {
     if (!await liveCaller()) return attestedForbidden();
-    const claim = store.claimAttestedCreate(key);
+    let claim = store.claimAttestedCreate(key, body.account === undefined ? "reserve" : "check");
+    if (claim.kind === "available") {
+      const unsupported = await accountCapabilityError(machine, body);
+      if (!await liveCaller()) return attestedForbidden();
+      // A concurrent request may have claimed the operation during discovery.
+      claim = store.claimAttestedCreate(key, unsupported ? "check" : "reserve");
+      if (claim.kind === "available" && unsupported) return fail(unsupported.status, unsupported.code, unsupported.message);
+    }
     if (claim.kind === "conflict") return fail(409, "console-start-operation-conflict", "operation conflicts with a previous request");
     if (claim.kind === "expired") return fail(409, "console-start-operation-expired", "operation receipt expired; inspect the destination");
-    if (claim.kind === "unproven") return attestedUnavailable();
+    if (claim.kind === "unproven" || claim.kind === "available") return attestedUnavailable();
     if (claim.kind === "fenced") return fail(409, "console-start-operation-conflict", "session id belongs to a previous operation");
     const dispatchKey = `${machine.url}\0${session.id}`;
     if (claim.kind === "repeat") {

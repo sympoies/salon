@@ -323,6 +323,64 @@ test("attested creation rejects obsolete account fields and unsupported targets 
   assert.equal(f.target.seen.length, 0);
 });
 
+test("a named-account receipt replays when capability discovery fails or support is withdrawn", async t => {
+  const f = await fixture(t); const op = operation();
+  const request = { ...input, session: { ...input.session, account: "example" } };
+  const first = await f.post(request, op);
+  assert.equal(first.status, 201);
+  const reads = f.target.reads;
+  f.target.listUnavailable = true;
+  const unavailable = await f.post(request, op);
+  f.target.listUnavailable = false;
+  f.target.accountField = false;
+  const unsupported = await f.post(request, op);
+  assert.deepEqual([unavailable, unsupported], [first, first]);
+  assert.equal(f.target.seen.length, 1);
+  assert.equal(f.target.reads, reads);
+});
+
+test("an unconfirmed named-account create reconciles after support is withdrawn", async t => {
+  const f = await fixture(t); const op = operation();
+  const request = { ...input, session: { ...input.session, account: "example" } };
+  f.target.mode = "drop";
+  assert.equal((await f.post(request, op)).body.error.code, "console-create-attestation-unavailable");
+  f.target.accountField = false;
+  assert.equal((await f.post(request, op)).status, 201);
+  assert.equal(f.target.seen.length, 1);
+});
+
+test("account capability refusals leave both operation and session IDs available", async t => {
+  const f = await fixture(t); const op = operation();
+  const request = { ...input, session: { ...input.session, account: "example" } };
+  f.target.listUnavailable = true;
+  assert.equal((await f.post(request, op)).body.error.code, "account-check-unavailable");
+  f.target.listUnavailable = false;
+  f.target.accountField = false;
+  assert.equal((await f.post(request, op)).body.error.code, "account-unsupported");
+  assert.equal(f.target.seen.length, 0);
+  f.target.accountField = true;
+  assert.equal((await f.post(request, op)).status, 201);
+  assert.equal(f.target.seen.length, 1);
+});
+
+test("a receipt recorded during capability discovery takes precedence over a refusal", async t => {
+  const f = await fixture(t); const op = operation();
+  const request = { ...input, session: { ...input.session, account: "example" } };
+  let release!: () => void; let observed!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const read = new Promise<void>(resolve => { observed = resolve; });
+  f.target.hold(held, observed);
+  const pending = f.post(request, op);
+  await within(read, "the destination read");
+  f.target.hold(Promise.resolve(), () => {});
+  const first = await f.post(request, op);
+  f.target.accountField = false;
+  release();
+  assert.equal(first.status, 201);
+  assert.deepEqual(await pending, first);
+  assert.equal(f.target.seen.length, 1);
+});
+
 test("an incarnation changed during account discovery cannot dispatch", async t => {
   const f = await fixture(t);
   let release!: () => void; let observed!: () => void;
