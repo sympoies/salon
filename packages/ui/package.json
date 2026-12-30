@@ -100,11 +100,6 @@
       "types": "./dist-package/src/ReorderList.d.ts",
       "default": "./dist-package/src/ReorderList.js"
     },
-    "./live-conversation-panel": {
-      "source": "./src/LiveConversationPanel.tsx",
-      "types": "./dist-package/src/LiveConversationPanel.d.ts",
-      "default": "./dist-package/src/LiveConversationPanel.js"
-    },
     "./session-conversation-pane": {
       "source": "./src/SessionConversationPane.tsx",
       "types": "./dist-package/src/SessionConversationPane.d.ts",

@@ -5,7 +5,7 @@ import { hasHeadlessChrome, measureUiMarkup } from "./support/browserLayout.ts";
 // The Working row as HistoryConversation renders it (#942, #963; its structure
 // is pinned in sessionConversationPane.test.ts), in each consumer wrapper.
 const WORKING = '<div class="history-messages"><p class="history-working" role="status">Working<span class="history-working-dots" aria-hidden="true"><span></span><span></span><span></span></span></p></div>';
-const WRAPPERS = ["phone-conversation-pane", "slot-conversation-pane", "conversation-dock"];
+const WRAPPERS = ["phone-conversation-pane", "slot-conversation-pane"];
 
 interface RowMeasurement {
   wrapper: string;
@@ -58,7 +58,7 @@ for (const width of [390, 1500]) for (const reducedMotion of [true, false]) {
 for (const width of [390, 760, 761, 1280]) {
   test(`Working stays at the bottom of a short conversation (${width}px)`, t => {
     if (!hasHeadlessChrome()) { t.skip("headless Chrome unavailable"); return; }
-    const wrappers = [...WRAPPERS, "history-viewer conversation-viewer"];
+    const wrappers = WRAPPERS;
     const markup = wrappers.map(className => `<section class="${className}" style="position:static;display:flex;flex-direction:column;width:100%;height:300px">${WORKING}</section>`).join("");
     const result = measureUiMarkup<{ gaps: number[] }>(markup, width, `
       const gaps=[...document.querySelectorAll('.history-working')].map(line =>

@@ -20,7 +20,7 @@ test("unconfirmed reply blockers expose only authorized queue release in both th
     import { createRoot } from "react-dom/client";
     import { PhoneConversationPane } from "/src/PhoneConversationPane.tsx";
     import { SessionSlot } from "/src/SessionSlot.tsx";
-    import { LiveConversationPanel } from "/src/LiveConversationPanel.tsx";
+    import { SessionConversationPane } from "/src/SessionConversationPane.tsx";
     import { makeSession, makeSessionSlotProps } from "/test/support/fixtures.ts";
     import { syncPhoneTier } from "/src/phoneTier.ts";
     import { setItems } from "fixture-outbox";
@@ -60,9 +60,9 @@ test("unconfirmed reply blockers expose only authorized queue release in both th
         ? React.createElement("ol", { className: "session-workspace desktop mode-2 slots-2" },
           React.createElement(SessionSlot, { ...tile, view: { ...tile.view, sessionListDisplay: "conversation" } }),
           React.createElement(SessionSlot, makeSessionSlotProps({ index: 1, slot: null })))
-        : view === "panel" ? React.createElement(LiveConversationPanel, { session, machineReachable: true, docked: true, onClose() {} })
+        : view === "panel" ? React.createElement(SessionConversationPane, { session, machineReachable: true, refreshRef: { current: null } })
         : React.createElement(PhoneConversationPane, { session, machineReachable: true, swipeEnabled: false, onSwipe() {},
-          refreshRef: { current: null }, onClose() {}, showComposer: true, docked: false });
+          refreshRef: { current: null } });
       createRoot(document.querySelector("#root")).render(content);
       await waitFor(() => viewport()?.querySelector('[data-history-message-id="message-23"]'));
       window.showOutcome = async outcome => {

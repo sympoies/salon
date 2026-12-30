@@ -29,12 +29,11 @@ const fixture: Plugin = {
     if (id === "\0switch-dashboard") return `
       import React from 'react';
       import {SessionConversationPane} from '/src/SessionConversationPane.tsx';
-      import {LiveConversationPanel} from '/src/LiveConversationPanel.tsx';
       const session={id:'session',machine:'fixture',agent:'codex',title:'Conversation'};
       export function Dashboard({onSettings}) { return React.createElement(React.Fragment,null,
         React.createElement('button',{onClick:onSettings,'aria-label':'Open Settings'},'Settings'),
         React.createElement(SessionConversationPane,{session,machineReachable:true}),
-        React.createElement(LiveConversationPanel,{session,machineReachable:true,docked:true,onClose(){}})); }
+        React.createElement(SessionConversationPane,{session,machineReachable:true})); }
     `;
   },
 };
