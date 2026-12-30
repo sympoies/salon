@@ -1581,6 +1581,13 @@ export interface SendSessionInputBody {
 }
 
 
+/** The edge refuses a reply during maintenance before any request to the host, so nothing was sent. */
+function maintenanceRefusal(response: { readonly status: number; readonly body?: unknown }): SendSessionInputResult | undefined {
+  const code = (response.body as { error?: { code?: unknown } } | undefined)?.error?.code;
+  return response.status === 503 && code === "outbox-maintenance"
+    ? { ok: false, code, error: "The server is in maintenance. Nothing was sent. Try again shortly." } : undefined;
+}
+
 export async function sendSessionInput(
   machine: string,
   id: string,
@@ -1599,6 +1606,8 @@ export async function sendSessionInput(
     { ...body, allow_blocked: true },
     signal,
   );
+  const refused = maintenanceRefusal(response);
+  if (refused) return refused;
   const result = resultOf(response);
   if (result.ok) return result;
   const code = (response.body as { error?: { code?: unknown } } | undefined)?.error?.code;
@@ -1630,6 +1639,8 @@ async function submitSessionPromptRequest(
     body,
     signal,
   );
+  const refused = maintenanceRefusal(response);
+  if (refused) return refused;
   const result = resultOf(response);
   const code = (response.body as { error?: { code?: unknown } } | undefined)?.error?.code;
   if (response.status === 409 && expectedSessionIncarnation !== undefined

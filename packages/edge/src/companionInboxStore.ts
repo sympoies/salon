@@ -27,6 +27,7 @@ const errors = {
   "ack-limit": [429, "Message has reached its acknowledgement key limit."],
   "reply-limit": [429, "Message has reached its reply key limit."],
   "inbox-error": [500, "Inbox operation failed."],
+  "outbox-maintenance": [503, "Replies are paused for maintenance. Try again shortly."],
   "source-unavailable": [503, "Producer ingress or source snapshot is unavailable."],
 } as const;
 type ErrorCode = keyof typeof errors;
@@ -234,6 +235,10 @@ export class CompanionInboxStore {
       `).run(owner, key, messageId, reply.receipt_id, fingerprint, reply.status);
       return { claimed: true, reply };
     });
+  }
+
+  hasReply(owner: string, key: string): boolean {
+    return this.#db.prepare("SELECT 1 FROM companion_inbox_replies WHERE owner=? AND idempotency_key=?").get(owner, key) !== undefined;
   }
 
   lookupReply(owner: string, selector: ReplySelector): CompanionReply {

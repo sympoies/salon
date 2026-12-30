@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { AccessStore } from "../src/accessStore.ts";
+import { OutboxStore } from "../src/outboxStore.ts";
 import { createEdgeServer } from "../src/server.ts";
 import { cookieFrom, listenOnLoopback, loginCookie, makeEdgeConfig } from "./support.ts";
 
@@ -142,7 +143,7 @@ async function fixture(t: TestContext) {
   const status = (headers: Record<string, string>, selector: string) =>
     call<ReplyReceipt>(replies + "/status?" + selector, headers);
   return {
-    call, pair, submit, list, ack, sessions, reply, status, promptCalls,
+    call, pair, submit, list, ack, sessions, reply, status, promptCalls, db,
     setPromptMode(mode: typeof promptMode) { promptMode = mode; },
     revealReceipt() { receiptVisible = true; },
     onPrompt(hook: typeof beforePrompt) { beforePrompt = hook; },
@@ -447,4 +448,24 @@ test("companion reply refuses test confirmation and unsafe text and reports busy
   assert.equal(busy.body.data.status, "busy");
   assert.deepEqual((await f.reply(device.headers, id)).body.data, busy.body.data);
   assert.equal(f.promptCalls.length, 1);
+});
+
+test("a paused companion reply claims nothing, so the same key is sent once after the resume", async t => {
+  const f = await fixture(t);
+  const device = await f.pair();
+  const operator = new OutboxStore(f.db);
+  t.after(() => operator.close());
+  const id = (await f.submit()).body.data.id;
+  assert.equal((await f.reply(device.headers, id, { idempotency_key: "sent-before" })).body.data.status, "sent");
+  operator.pause("deploy-a", 600_000);
+  expectError(await f.reply(device.headers, id), 503, "outbox-maintenance");
+  assert.equal((await f.reply(device.headers, id, { idempotency_key: "sent-before" })).body.data.status, "sent", "a replay keeps its result");
+  assert.equal(f.promptCalls.length, 1);
+  operator.resume("deploy-a");
+  let open = 0;
+  f.onPrompt(async () => { open = operator.pauseStatus().in_flight; });
+  assert.equal((await f.reply(device.headers, id)).body.data.status, "sent");
+  assert.equal(open, 1);
+  assert.equal(f.promptCalls.length, 2);
+  assert.equal(operator.pauseStatus().in_flight, 0);
 });

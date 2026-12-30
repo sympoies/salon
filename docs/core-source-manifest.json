@@ -618,7 +618,7 @@
   "adaptedFiles": {
     "packages/edge/package.json": {
       "upstreamSha256": "d82a9e32d4f81d79a55a7a44f89af8a965816df6058f5329aba16c93ad87cb1f",
-      "importedSha256": "ece78456c380e527d3a7b124a544ed60a564ab4a1bd21ccbb8e79b23d4d22ff3"
+      "importedSha256": "f9f4356147e2b6a829049d5e345afb4425c409dcddedff88f3a117266f938af0"
     },
     "packages/edge/scripts/test-credential.ts": {
       "upstreamSha256": "6aa6702c19b3dcb2a3ade9d639c7606a6cf4f2b29e9106df1c2af706826347f4",
@@ -626,7 +626,7 @@
     },
     "packages/edge/src/extensions.ts": {
       "upstreamSha256": "d531a65a12da2fa814a95ac41a78cf19e4e59179be55793278d0541bf6eff205",
-      "importedSha256": "89e112ae5123ada8d9606ca8c7834a5f9c26207806966cdf853a3bf22fddd89a"
+      "importedSha256": "4278ce6bd0968fe86f55de16e3f7cef879cea5f1813516a27a30beb215ccd157"
     },
     "packages/edge/src/machinePreferencesCli.ts": {
       "upstreamSha256": "ab5b8c75d32d6194299f7dc43fc2b98686980fd27b3e8b93171a8c76d4e753a0",

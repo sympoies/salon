@@ -13,6 +13,7 @@ const REPLIES_PATH = "/api/prompter/v1/replies";
 const REPLY_STATUS_PATH = REPLIES_PATH + "/status";
 const RECEIPT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const MESSAGE_ID = /^(0|[1-9][0-9]{0,19})$/;
+const REPLY_DAEMON_TIMEOUT_MS = 10_000;
 const MAX_ID = 0xffffffffffffffffn;
 export const COMPANION_INGRESS_PATH = "/api/coordination/prompter/v1/messages";
 
@@ -65,6 +66,8 @@ interface DeviceContext {
   readonly live: () => boolean;
   readonly csrfExempt: () => boolean;
   readonly replyMachine: (target: CompanionTarget, purpose: "observe" | "dispatch") => MachineConfig | undefined;
+  /** Refuse a new reply during a maintenance pause, or count it until the returned function runs. */
+  readonly beginSend: (timeoutMs: number) => () => void;
 }
 
 export async function handleDeviceInbox(req: IncomingMessage, res: ServerResponse, url: URL,
@@ -128,7 +131,7 @@ async function requestReplyDaemon(machine: MachineConfig, path: string, body?: R
     status: response.status,
     body: await response.json() as ReplyDaemonEnvelope | null,
   }), {
-    token: machine.token, timeoutMs: 10_000, redirect: "error",
+    token: machine.token, timeoutMs: REPLY_DAEMON_TIMEOUT_MS, redirect: "error",
     ...(body ? { method: "POST", contentType: "application/json", body: JSON.stringify(body) } : {}),
   }).catch(() => undefined);
 }
@@ -183,12 +186,17 @@ async function handleDeviceReply(req: IncomingMessage, res: ServerResponse, url:
 
     const input = replyRequest(await readInboxJson(req, res, 32 * 1024));
     if (res.writableEnded || res.destroyed) return;
-    const { claimed, reply } = store.claimReply(owner, input, context.live);
-    const status = claimed
-      ? store.settleReply(owner, reply.receipt_id, await dispatchReply(store, owner, context, reply, input.text))
-      : reply.status;
-    if (!context.live()) throw new InboxError("unauthorized");
-    sendJson(res, 200, { ok: true, data: { receipt_id: reply.receipt_id, status } });
+    // Before the claim: a claimed reply is never posted again, so a later refusal would lose it.
+    // The dispatch makes two requests, the session check and the post.
+    const endSend = store.hasReply(owner, input.idempotency_key) ? undefined : context.beginSend(2 * REPLY_DAEMON_TIMEOUT_MS);
+    try {
+      const { claimed, reply } = store.claimReply(owner, input, context.live);
+      const status = claimed
+        ? store.settleReply(owner, reply.receipt_id, await dispatchReply(store, owner, context, reply, input.text))
+        : reply.status;
+      if (!context.live()) throw new InboxError("unauthorized");
+      sendJson(res, 200, { ok: true, data: { receipt_id: reply.receipt_id, status } });
+    } finally { endSend?.(); }
     return;
   }
 
