@@ -433,7 +433,7 @@ export function projectBoardRecord(
     title,
     title_state: titleState,
     turn_state: turn,
-    ...(incident === INVALID ? {} : { auth_incident: incident }),
+    ...(incident === INVALID || incident.session_id !== sessionId ? {} : { auth_incident: incident }),
     ...(detectionHealth === INVALID ? {} : { auth_detection_health: detectionHealth }),
     ...(pane === INVALID ? {} : { pane_response: pane }),
     created_at: createdAt,
