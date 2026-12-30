@@ -95,6 +95,7 @@ import { createDebugRequestId, recordDebugEvent } from "./debugLog.ts";
 import { ANDROID_STARTUP_RECOVERY_DEADLINE_MS } from "./startupDeadline.ts";
 import { loadPerformanceCapture } from "./performanceSummary.ts";
 import { READ_ONLY_REFUSAL } from "./readOnlySession.ts";
+import { normalizeSessionIdentity } from "./sessionIdentity.ts";
 import { sessionModeReason } from "./sessionModes.ts";
 
 import type { SpeechEngineList, SpeechProviderSummary, SpeechTranscription } from "@agent-console/shared/speech";
@@ -510,11 +511,13 @@ export async function listSessions(
       && rawSession.activity_observed_at.length <= 64
       ? rawSession.activity_observed_at
       : undefined;
+    const identity = rawSession.identity && normalizeSessionIdentity(rawSession.identity);
     const dispatchedBy = normalizeSessionDispatchedBy(rawSession.dispatched_by);
     const coordinatorTree = normalizeSessionCoordinatorTree(rawSession.coordinator_tree);
     const savedDraft = typeof rawSession.id === "string" ? normalizeSavedDraft(rawSession.stale_draft, rawSession.id) : undefined;
     const session = {
       ...projectPublicAgentSession(rawSession),
+      ...(identity ? { identity } : {}),
       ...(savedDraft ? { stale_draft: savedDraft } : {}),
       ...(dispatchedBy ? { dispatched_by: dispatchedBy } : {}),
       ...(rawSession.unowned === true && rawSession.read_only !== true ? { unowned: true } : {}),
