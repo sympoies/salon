@@ -32,6 +32,7 @@ import { useTooltip } from "./useTooltip.tsx";
 import type { ActivityDeliveryState } from "./activityStream.ts";
 import { writeTerminalClipboardText } from "./terminalClipboard.ts";
 import { getSessionInfo, type SessionInfo } from "./api.ts";
+import { useDisplayDefaults } from "./extensions.tsx";
 import type { SessionLineageRef } from "@agent-console/shared/lineage";
 
 const PREVIEW_DELAY_MS = 260;
@@ -444,6 +445,7 @@ export function SessionActivityPopover({
 
   const provider = session.provider_resume?.provider || session.agent;
   const providerName = provider === "codex" ? "Codex" : provider === "claude" ? "Claude" : provider;
+  const { models } = useDisplayDefaults();
   const details = open
     ? buildSessionActivityDetails({
         session,
@@ -454,6 +456,7 @@ export function SessionActivityPopover({
         nowMs: effectiveNowMs,
         monotonicNowMs,
         activityDeliveryState,
+        models,
       })
     : [];
 

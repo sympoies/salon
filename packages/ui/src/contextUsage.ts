@@ -23,6 +23,8 @@ export function formatContextUsage(
   usage: ContextUsage | null | undefined,
   nowMs = Date.now(),
   working = false,
+  /** Display label for an exact model id; without one the id is named. */
+  modelLabel?: (model: string) => string | undefined,
 ): {
   readonly text: string;
   /** `text` split so a narrow row can drop the tokens and keep the percentage. */
@@ -41,7 +43,7 @@ export function formatContextUsage(
   const stale = working && Number.isFinite(observedAt) && nowMs - observedAt > 10 * 60_000;
   const sourceDetail = usage.source ?? "unknown source";
   const observedDetail = usage.observed_at ?? "unknown time";
-  const modelDetail = usage.model ? ` · ${usage.model}` : "";
+  const modelDetail = usage.model ? ` · ${modelLabel?.(usage.model) ?? usage.model}` : "";
   return {
     text: `· ${percent}% ${compactTokens(usage.used_tokens)}/${compactTokens(usage.window_tokens)}`,
     percentText: `${percent}%`,

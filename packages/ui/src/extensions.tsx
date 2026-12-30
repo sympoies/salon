@@ -5,6 +5,7 @@
 // role label when the session supplies one.
 import { createContext, Fragment, useContext, useMemo, useSyncExternalStore, type ComponentType, type ReactNode } from "react";
 import { normalizeSessionWorkspace, type SessionCoordinatorTree, type SessionDispatchedBy, type ProviderUsage } from "@agent-console/shared/api";
+import { normalizeSessionModelSettings } from "@agent-console/shared/session-model";
 import type { FilterRecord, SessionRoleResolver } from "./sessionFilters.ts";
 import type { Session } from "./types.ts";
 import type { SessionRole } from "@agent-console/shared/lineage";
@@ -111,6 +112,17 @@ export interface SessionAttention {
   readonly coverageByMachine?: ReadonlyMap<string, SessionAttentionCoverage>;
 }
 
+/** A display name for one exact model id. The session keeps the real id. */
+export interface ModelDisplayDefaults {
+  /** Replaces the model id on screen. At most 64 characters. */
+  readonly label: string;
+  /** One plain-text line for the details. At most 120 characters. */
+  readonly detail?: string;
+}
+
+export const MODEL_DISPLAY_LABEL_MAX_LENGTH = 64;
+export const MODEL_DISPLAY_DETAIL_MAX_LENGTH = 120;
+
 /** Display defaults a host application may learn after sign-in. Invalid entries are ignored. */
 export interface DisplayDefaults {
   /** Display names for workspace slugs, in filter order; core shows the slug itself (#895). */
@@ -119,6 +131,8 @@ export interface DisplayDefaults {
   readonly machineOrder?: readonly string[];
   /** Badge colors for named hosts; core gives every host one color (#918). */
   readonly machineColors?: Readonly<Record<string, string>>;
+  /** Display names by exact model id; core shows the id itself. */
+  readonly models?: Readonly<Record<string, ModelDisplayDefaults>>;
 }
 
 /** `snapshot` returns the same object until the defaults change, then notifies every listener. */
@@ -145,7 +159,7 @@ export interface UiExtension {
   readonly onSessionList?: (ext?: Readonly<Record<string, unknown>>) => void;
   readonly settingsPanels?: readonly SettingsPanelSlot[];
   readonly appProviders?: readonly ComponentType<{ readonly children?: ReactNode; readonly permissions: ReadonlySet<string> }>[];
-  /** Live workspace names, host order and host colors; at most one extension supplies them (#1315). */
+  /** Live workspace names, host order, host colors and model names; at most one extension supplies them (#1315). */
   readonly displayDefaults?: DisplayDefaultsSource;
   /** Extra session card copy formats; core offers only its own action (#918). */
   readonly copyFormats?: readonly CopyFormat[];
@@ -249,10 +263,27 @@ export interface ResolvedDisplayDefaults {
   /** Lowercase `#rrggbb` by host. */
   readonly machineColorDefaults: MachineColorMap;
   readonly machineOrderDefaults: readonly string[];
+  /** Display names by exact, normalized model id. */
+  readonly models: ReadonlyMap<string, ModelDisplayDefaults>;
+}
+
+function resolveModelDisplays(models: DisplayDefaults["models"]): Map<string, ModelDisplayDefaults> {
+  const resolved = new Map<string, ModelDisplayDefaults>();
+  for (const [id, entry] of Object.entries(models ?? {})) {
+    // The same check a session model passes; a prefix or a pattern never matches.
+    if (normalizeSessionModelSettings({ model: id }).model !== id) continue;
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const { label, detail } = entry as { readonly label?: unknown; readonly detail?: unknown };
+    if (typeof label !== "string" || !label.trim() || label.length > MODEL_DISPLAY_LABEL_MAX_LENGTH || /[\r\n]/.test(label)) continue;
+    if (detail !== undefined && detail !== "" && (typeof detail !== "string" || !detail.trim()
+      || detail.length > MODEL_DISPLAY_DETAIL_MAX_LENGTH || /[\r\n]/.test(detail))) continue;
+    resolved.set(id, Object.freeze(detail ? { label, detail } : { label }));
+  }
+  return resolved;
 }
 
 // The values arrive while the app runs, so a bad entry is dropped instead of thrown.
-function resolveDisplayDefaults({ workspaceLabels, machineOrder, machineColors }: DisplayDefaults): ResolvedDisplayDefaults {
+function resolveDisplayDefaults({ workspaceLabels, machineOrder, machineColors, models }: DisplayDefaults): ResolvedDisplayDefaults {
   const labels = Object.entries(workspaceLabels ?? {})
     .filter(([slug, label]) => normalizeSessionWorkspace(slug) === slug && typeof label === "string" && label.trim());
   const colors = createMachineColorMap();
@@ -260,7 +291,7 @@ function resolveDisplayDefaults({ workspaceLabels, machineOrder, machineColors }
     const normalized = normalizeMachineColor(color);
     if (normalized) colors[machine] = normalized;
   }
-  return { workspaceLabels: new Map(labels), machineColorDefaults: colors, machineOrderDefaults: machineOrder ?? [] };
+  return { workspaceLabels: new Map(labels), machineColorDefaults: colors, machineOrderDefaults: machineOrder ?? [], models: resolveModelDisplays(models) };
 }
 
 const EMPTY_DISPLAY_DEFAULTS: DisplayDefaults = Object.freeze({});

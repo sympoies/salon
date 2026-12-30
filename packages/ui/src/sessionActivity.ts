@@ -13,6 +13,7 @@ import {
 } from "./activityClock.ts";
 import type { ActivityDeliveryState } from "./activityStream.ts";
 import type { DashboardSession, TurnState } from "./types.ts";
+import type { ModelDisplayDefaults } from "./extensions.tsx";
 import {classifySessionStatus, sessionStatusEvidence, type SessionStatusGroup} from "./sessionStatusGroups.ts";
 
 export type SessionActivityKind =
@@ -534,7 +535,11 @@ function activitySummary(activity: EffectiveSessionActivity): string {
 }
 
 export function buildSessionActivityDetails(
-  input: SelectSessionActivityInput & { readonly effective: EffectiveSessionActivity },
+  input: SelectSessionActivityInput & {
+    readonly effective: EffectiveSessionActivity;
+    /** Display names by exact model id, from the live display defaults. */
+    readonly models?: ReadonlyMap<string, ModelDisplayDefaults>;
+  },
 ): ActivityDetailGroup[] {
   const { session, effective, machineReachable, focused, terminalStatus, nowMs } = input;
   const state = parseTurnStateV1(session.turn_state);
@@ -627,10 +632,14 @@ export function buildSessionActivityDetails(
   if (state?.last_turn?.outcome) previousRows.push({ label: "Previous turn outcome", value: titleCase(state.last_turn.outcome) });
 
   const modelSettings = normalizeSessionModelSettings(session);
-  const context = formatContextUsage(session.context_usage, nowMs, session.turn_state?.phase === "working");
+  const modelDisplay = modelSettings.model ? input.models?.get(modelSettings.model) : undefined;
+  const context = formatContextUsage(session.context_usage, nowMs, session.turn_state?.phase === "working",
+    (model) => input.models?.get(model)?.label);
   const runtimeRows: ActivityDetailRow[] = [
     ...(session.session_mode ? [{ label: "Mode", value: titleCase(session.session_mode) }] : []),
-    { label: "Model", value: modelSettings.model ?? "unknown" },
+    { label: "Model", value: modelDisplay
+      ? (modelDisplay.detail ? `${modelDisplay.label} · ${modelDisplay.detail}` : modelDisplay.label)
+      : (modelSettings.model ?? "unknown") },
     { label: "Reasoning effort", value: modelSettings.reasoning_effort ?? "unknown" },
     ...(context ? [{ label: "Context usage", value: context.detail }] : []),
     { label: "Machine", value: `${session.machine} · ${machineReachable ? "Reachable" : "Unavailable"}` },
