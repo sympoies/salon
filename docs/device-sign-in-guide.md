@@ -4,6 +4,17 @@ Use a one-time pairing code when a new browser or native app needs access and an
 device is already signed in with your main access token. Pairing creates a separate device
 sign-in that you can revoke without changing the main token.
 
+## Remember a browser
+
+When signing in with your main access token, select **Remember this browser for 30 days**
+to stay signed in across restarts. Leave it unchecked for the usual 12-hour session.
+
+A remembered browser appears in **Settings → System → Devices**. You can sign out in that
+browser or revoke it from the list. A remembered browser cannot pair, rename or renew devices.
+
+If the browser could not be remembered, you are still signed out. Check the token or clear
+the checkbox and sign in again. Only the main access token can register a remembered browser.
+
 ## Pair the new device
 
 1. On the signed-in device, open **More → Settings → System → Devices**, then choose

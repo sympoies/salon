@@ -54,7 +54,9 @@ const signedIn = await login(token, { rememberBrowser: true });
 
 The client sends `rememberBrowser: true` alongside `token` in the JSON body of `POST /api/auth/login`.
 Omit the option or set it to `false` for the usual fixed 12-hour session.
-The built-in login page keeps that default.
+The built-in sign-in form leaves **Remember this browser for 30 days** unchecked by default.
+Selecting it requests a device sign-in. If the request fails, the form keeps the token and the
+selection so you can correct either one. It never retries with a 12-hour session automatically.
 
 The same-origin check still applies. Only a configured main token can enroll a browser this way.
 Send-only, managed test and device credentials cannot use the option.
