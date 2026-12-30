@@ -609,3 +609,15 @@ test("aggregateSessions retains agy and unknown session agents", async () => {
   const out = await aggregateSessions([m("fixture")]);
   assert.deepEqual(out.sessions.map(session => session.agent), ["agy", "unknown-provider"]);
 });
+
+test("aggregateSessions passes through capacity retries and failure reasons", async () => {
+  for (const failure_reason of ["capacity_retry_exhausted", "control_unavailable", "account_changed"]) {
+    const auto_resume = {
+      schema_version: "agent-session.auto-resume.v1", supported: true, enabled: false,
+      state: "terminal_failure", attempts: 5, failure_class: "provider_capacity", failure_reason,
+    };
+    globalThis.fetch = async () => new Response(envelope([{ id: "retry", status: "running", auto_resume }]));
+    const out = await aggregateSessions([m("summit")]);
+    assert.deepEqual(out.sessions[0]?.auto_resume, auto_resume);
+  }
+});
