@@ -29,9 +29,18 @@ export function SessionModelBadge({ session, interactive = true }: { readonly se
       popover.style.top = `${Math.max(8, Math.min(badge.bottom + 6, window.innerHeight - panel.height - 8))}px`;
     };
     position();
+    // The badge text and the panel are both live, so either can change size while the panel is
+    // open. Reposition on a size change, or a longer label pushes the open panel past the bottom.
+    const observer = typeof window.ResizeObserver === "function" ? new window.ResizeObserver(position) : null;
+    if (rootRef.current) observer?.observe(rootRef.current);
+    if (popoverRef.current) observer?.observe(popoverRef.current);
     window.addEventListener("resize", position);
     window.addEventListener("scroll", position, true);
-    return () => { window.removeEventListener("resize", position); window.removeEventListener("scroll", position, true); };
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", position);
+      window.removeEventListener("scroll", position, true);
+    };
   }, [open]);
   useEffect(() => {
     if (!open) return;
