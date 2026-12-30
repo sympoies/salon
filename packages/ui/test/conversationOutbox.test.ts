@@ -79,7 +79,6 @@ async function mount(factory = new IDBFactory()) {
   const container=window.document.createElement("div");window.document.body.append(container);
   const root=createRoot(container),ssr=createUiSsrHarness([boundary]);
   const {ConversationComposer}=await ssr.loadModule<typeof import("../src/ConversationComposer.tsx")>("/src/ConversationComposer.tsx");
-  const {LiveConversationPanel}=await ssr.loadModule<typeof import("../src/LiveConversationPanel.tsx")>("/src/LiveConversationPanel.tsx");
   const {OutgoingReplies}=await ssr.loadModule<typeof import("../src/OutgoingReplies.tsx")>("/src/OutgoingReplies.tsx");
   // #969: replies are bubbles at the end of the conversation; this transcript feeds them.
   let transcript:{id:string;role:"user"|"assistant";text:string;timestamp?:string}[]=[];
@@ -98,14 +97,13 @@ async function mount(factory = new IDBFactory()) {
   globalThis.__outboxInput=async(machine,id,body)=>{inputs.push({machine,id,body});return {ok:true};};
   const editor=()=>container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply to session"]')!;
   const button=(label:string)=>[...container.querySelectorAll<HTMLButtonElement>('button')].find(node=>node.getAttribute('aria-label')===label||node.textContent===label);
-  // #1002 review F1: the tile and the full panel can show one session's replies at once.
+  // #1002 review F1: two pane surfaces can show one session's replies at once.
   let replyViews=1;
   // #921: the Dashboard's Recover, as the conversation panes pass it.
   let recovery:{onRecover():void;pending:boolean}|undefined;
   // #921: the view's switch to the terminal, where it has one.
   let onTerminal:(()=>void)|undefined;
   let messagesReady=false;
-  let hidden=false;
   // #959: the models the Dashboard's sessions report, where a Dashboard is mounted.
   let suggestions:((session:Session,failedModel:string)=>readonly string[])|undefined;
   const {ModelSuggestionsContext}=await ssr.loadModule<typeof import("../src/modelSwitch.ts")>("/src/modelSwitch.ts");
@@ -118,17 +116,12 @@ async function mount(factory = new IDBFactory()) {
     latestSession=session;
     function Background(){queueModule.useConversationOutboxDelivery([session],new Set(reachable?["fixture"]:[]), async () => {});return null;}
     await act(async()=>root.render(createElement(Fragment,null,...Array.from({length:replyViews},(_,view)=>createElement(OutgoingReplies,{key:`replies-${view}`,session,messages:transcript})),
-      background ? createElement(Background) : createElement(ModelSuggestionsContext.Provider,{value:suggestions??(()=>[])},createElement(ConversationComposer,{session,machineReachable:reachable,replyDrafts:drafts,messages:transcript,messagesReady,recovery,onTerminal,hidden,onBusyChange(){},onVoiceOpenChange(){}})))));
+      background ? createElement(Background) : createElement(ModelSuggestionsContext.Provider,{value:suggestions??(()=>[])},createElement(ConversationComposer,{session,machineReachable:reachable,replyDrafts:drafts,messages:transcript,messagesReady,recovery,onTerminal,onBusyChange(){},onVoiceOpenChange(){}})))));
     await settle();
   };
   async function settle(){await act(async()=>{for(let i=0;i<20;i++)await new Promise<void>(resolve=>setImmediate(resolve));});}
-  // #969: the live panel, whose transcript can prove a reply delivered.
-  const renderLivePanel=async()=>{
-    await act(async()=>root.render(createElement(LiveConversationPanel,{session:latestSession,machineReachable:true,replyDrafts:drafts,docked:true,onClose(){}})));
-    await settle();
-  };
-  const renderLiveView=async(view:"panel"|"phone"|"tile")=>{
-    if(view==="panel")return renderLivePanel();
+  // #969: a live pane, whose transcript can prove a reply delivered.
+  const renderLiveView=async(view:"phone"|"tile")=>{
     if(view==="phone"){
       const {PhoneConversationPane}=await ssr.loadModule<typeof import("../src/PhoneConversationPane.tsx")>("/src/PhoneConversationPane.tsx");
       await act(async()=>root.render(createElement(PhoneConversationPane,{session:latestSession,machineReachable:true,replyDrafts:drafts,swipeEnabled:false,onSwipe(){},refreshRef:{current:null}})));
@@ -142,12 +135,11 @@ async function mount(factory = new IDBFactory()) {
     await act(async()=>window.dispatchEvent(new window.Event("focus")));
     await settle();
   };
-  return {factory,container,requests,lookups,inputs,editor,button,drafts,render,renderLivePanel,renderLiveView,refreshLiveHistory,settle,queueModule,
+  return {factory,container,requests,lookups,inputs,editor,button,drafts,render,renderLiveView,refreshLiveHistory,settle,queueModule,
     lookup(value:typeof lookup){lookup=value;},session:()=>latestSession,
     replyViews(count:number){replyViews=count;},
     recovery(value:typeof recovery){recovery=value;},
     terminal(value:typeof onTerminal){onTerminal=value;},
-    hidden(value:boolean){hidden=value;},
     suggestions(value:typeof suggestions){suggestions=value;},
     // The server reports a new state for the reply at `index`.
     async sharedState(index:number,state:string){(globalThis.__outboxSharedItems![index] as {state:string}).state=state;
@@ -481,17 +473,12 @@ test("#959 Switch model sends one /model command, keeps the draft, and then offe
   }finally{await h.close();}
 });
 
-test("#959 a restarted session or a hidden composer closes the model picker without sending",async()=>{
+test("#959 a restarted session closes the model picker without sending",async()=>{
   const h=await mount();try{
     await failOnModel(h);
     await h.click("Switch model");await typeModel("other-model");
     await h.render("idle",1,failedTurn(1,{},{...claude,session_incarnation:"inc-2"}));
     assertNoElement(window.document,".model-switch","the picker belonged to the earlier launch");
-    await h.click("Switch model");
-    h.hidden(true);await h.render("idle",1,failedTurn(1,{},{...claude,session_incarnation:"inc-2"}));
-    assertNoElement(window.document,".model-switch","a hidden composer has no picker");
-    h.hidden(false);await h.render("idle",1,failedTurn(1,{},{...claude,session_incarnation:"inc-2"}));
-    assertNoElement(window.document,".model-switch","showing the composer again does not reopen it");
     assert.equal(h.requests.length,0);
   }finally{await h.close();}
 });
@@ -692,14 +679,14 @@ test("#921 review F1 delayed untimestamped history hydration does not hide a sil
   }finally{await h.close();clock.restore();}
 });
 
-for(const view of ["panel","phone","tile"] as const){
+for(const view of ["phone","tile"] as const){
   for(const initiallyEmpty of [false,true]){
     test(`#921 R3 ${view}: failed initial history then ${initiallyEmpty?"empty":"old"} successful retry remains hydration`,async()=>{
       const clock=graceClock();const h=await mount();let reads=0;
       let history:HistoryMessagesResponse["messages"]=initiallyEmpty?[]:[{id:"old-answer",role:"assistant",text:"Previously recorded progress."}];
       globalThis.__outboxHistoryRead=async()=>++reads===1
         ? {ok:false,messages:[],error:"Fixture history read failed"}:{ok:true,messages:history};
-      const refresh=()=>view==="panel"?h.click("Refresh conversation"):h.refreshLiveHistory();
+      const refresh=()=>h.refreshLiveHistory();
       try{
         const start=Date.now();await h.render("working",1,workingSince(1,start-40*MINUTE));
         await h.renderLiveView(view);
@@ -789,7 +776,7 @@ test("#86 stored legacy image echoes reconcile on load and history refresh witho
     await h.close(); h = await mount(factory);
     // A single source-less label is unambiguous when only its candidate is old enough.
     globalThis.__outboxTranscript = [{ ...history[0]!, text: "[Image #1]", timestamp: new Date(at + 1000).toISOString() }];
-    await h.render("idle"); await h.renderLivePanel();
+    await h.render("idle"); await h.renderLiveView("tile");
     assert.equal(h.queueModule.conversationOutbox().items(h.session()).some(row => row.id === "queued"), false,
       "persisted queued image echo is reconciled on initial history load");
     globalThis.__outboxTranscript = history;
@@ -861,7 +848,7 @@ test("#86 untimed legacy image echoes reconcile older labelled image turns in st
       incarnation: "older-incarnation", state: "queued" as const })));
     await h.close(); h = await mount(factory);
     globalThis.__outboxTranscript = [{ ...userTurn("older-image-1", "[Image #1]", Date.now() - 2 * 86_400_000), images: [{ id: "first-image" }] }];
-    await h.render("idle"); await h.renderLivePanel();
+    await h.render("idle"); await h.renderLiveView("tile");
     assert.deepEqual(h.queueModule.conversationOutbox().items(h.session()).map(row => row.id), ["second"],
       "one older image turn clears only the first untimed image echo");
     globalThis.__outboxTranscript = [...globalThis.__outboxTranscript, { ...userTurn("older-image-2", "[Image #2]", Date.now() - 86_400_000), images: [{ id: "second-image" }] }];

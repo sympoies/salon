@@ -79,7 +79,7 @@ async function harness() {
   const root = createRoot(container);
   const ssr = createUiSsrHarness([boundaries]);
   const { SessionSlot } = await ssr.loadModule<typeof import("../src/SessionSlot.tsx")>("/src/SessionSlot.tsx");
-  const { LiveConversationPanel } = await ssr.loadModule<typeof import("../src/LiveConversationPanel.tsx")>("/src/LiveConversationPanel.tsx");
+  const { SessionConversationPane } = await ssr.loadModule<typeof import("../src/SessionConversationPane.tsx")>("/src/SessionConversationPane.tsx");
   const replyDrafts: ConversationReplyDrafts = new Map();
   // Retain direct-send ACK/draft transitions; shared Codex admission has its own
   // journal tests and real three-consumer browser fixture.
@@ -88,16 +88,16 @@ async function harness() {
     provider_resume: { provider: "claude", session_id: "thread" } });
   const props = makeSessionSlotProps({ slot: "fixture/tile", session, options: [session] });
   return { window, fixture, container, session, props,
-    async render(display: "terminal" | "conversation", extra: Record<string, unknown> = {}, actions = props.actions, panel = false) {
+    async render(display: "terminal" | "conversation", extra: Record<string, unknown> = {}, actions = props.actions, secondPane = false) {
       await act(async () => root.render(createElement(Fragment, null,
         createElement(SessionSlot, {
           ...props, actions, view: { ...props.view, conversationReplyDrafts: replyDrafts, sessionListDisplay: display, ...extra },
         }),
-        panel ? createElement(LiveConversationPanel, { session, machineReachable: true, replyDrafts, docked: true, onClose() {} }) : null,
+        secondPane ? createElement(SessionConversationPane, { session, machineReachable: true, replyDrafts }) : null,
       )));
     },
-    async renderPanel(panelSession: typeof session) {
-      await act(async () => root.render(createElement(LiveConversationPanel, { session: panelSession, machineReachable: true, replyDrafts, docked: true, onClose() {} })));
+    async renderPane(paneSession: typeof session) {
+      await act(async () => root.render(createElement(SessionConversationPane, { session: paneSession, machineReachable: true, replyDrafts })));
     },
     async waitFor(condition: () => boolean) {
       for (let attempt = 0; attempt < 200; attempt++) {
@@ -235,7 +235,7 @@ test("a tile preserves a failed local admission and clears only after persistenc
   } finally { await h.close(); }
 });
 
-test("pending local admissions stay exclusive across simultaneous and replacement full-pane composers", async () => {
+test("pending local admissions stay exclusive across simultaneous and replacement pane composers", async () => {
   const h = await harness();
   let requests = 0;
   let settle!: (result: { ok: boolean; outcomeUnknown?: boolean }) => void;
@@ -265,7 +265,7 @@ test("pending local admissions stay exclusive across simultaneous and replacemen
 });
 
 for (const accepted of [true, false]) {
-  test(`a full-pane reply ${accepted ? "ACK clears" : "rejection preserves"} its draft after unmounting into a tile`, async () => {
+  test(`a pane reply ${accepted ? "ACK clears" : "rejection preserves"} its draft after unmounting into a tile`, async () => {
     const h = await harness();
     let requests = 0;
     let settle!: (result: { ok: boolean; error?: string }) => void;
@@ -273,14 +273,14 @@ for (const accepted of [true, false]) {
     h.fixture.submit = () => { requests++; return pending; };
     try {
       await h.render("terminal", {}, h.props.actions, true);
-      await writeReply(h, "full-pane command");
+      await writeReply(h, "pane command");
       await sendReply(h);
       await h.render("terminal");
       await act(async () => settle(accepted ? { ok: true } : { ok: false, error: "Reply rejected after switch" }));
       await h.render("conversation");
       const editor = h.container.querySelector<HTMLTextAreaElement>('textarea');
       assert.ok(editor);
-      assert.equal(editor.value, accepted ? "" : "full-pane command");
+      assert.equal(editor.value, accepted ? "" : "pane command");
       assert.equal(editor.disabled, false);
       if (!accepted) assert.match(h.container.textContent ?? "", /Reply rejected after switch/);
       assert.equal(requests, 1);
@@ -298,8 +298,8 @@ function dispatchReplyKey(editor: HTMLTextAreaElement, event: KeyboardEvent) {
   props.onKeyDown?.({ key: event.key, shiftKey: event.shiftKey, nativeEvent: event, preventDefault: () => event.preventDefault() });
 }
 
-for (const panel of [false, true]) {
-  const view = panel ? "full pane" : "tile";
+for (const secondPane of [false, true]) {
+  const view = secondPane ? "second pane" : "tile";
   test(`${view} Enter sends once and clears only after the queued ACK`, async () => {
     const h = await harness();
     h.window.innerWidth = 1500;
@@ -312,7 +312,7 @@ for (const panel of [false, true]) {
     const pending = new Promise<{ ok: boolean; queued: boolean }>(resolve => { settle = resolve; });
     h.fixture.submit = (...args) => { requests.push(args); return pending; };
     try {
-      await h.render(panel ? "terminal" : "conversation", {}, h.props.actions, panel);
+      await h.render(secondPane ? "terminal" : "conversation", {}, h.props.actions, secondPane);
       const editor = await writeReply(h, "  first line\nsecond line  ");
       const enter = new h.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
       await act(async () => { dispatchReplyKey(editor, enter); dispatchReplyKey(editor, new h.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
@@ -338,7 +338,7 @@ for (const panel of [false, true]) {
     let requests = 0;
     h.fixture.submit = async () => { requests++; return { ok: true }; };
     try {
-      await h.render(panel ? "terminal" : "conversation", {}, h.props.actions, panel);
+      await h.render(secondPane ? "terminal" : "conversation", {}, h.props.actions, secondPane);
       const editor = await writeReply(h, "keep drafting");
       for (const properties of [{ shiftKey: true }, { isComposing: true }, { keyCode: 229 }]) {
         const event = new h.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
@@ -366,7 +366,7 @@ test("#942 a working session ends the message list with an animated Working line
   const phase = (value: string) => ({ ...h.session, turn_state: { ...h.session.turn_state!, phase: value, revision: 2,
     ...(value === "working" ? { current_turn: { started_at: "2026-10-11T00:00:00Z" } } : {}) } }) as typeof h.session;
   try {
-    await h.renderPanel(phase("working"));
+    await h.renderPane(phase("working"));
     await h.waitFor(() => h.container.querySelectorAll(".history-message").length === 12);
     const line = h.container.querySelector(".history-messages > .history-working:last-child");
     assert.ok(line, "the Working line is the last item in the list");
@@ -376,11 +376,11 @@ test("#942 a working session ends the message list with an animated Working line
     assert.equal(line.firstChild?.textContent, "Working", "the text comes first");
     assert.equal(line.lastElementChild?.className, "history-working-dots", "the dots follow the text");
     assertNoElement(line, ".history-bubble");
-    await h.renderPanel(phase("starting"));
+    await h.renderPane(phase("starting"));
     assert.ok(h.container.querySelector(".history-working"), "a starting turn counts as working");
-    await h.renderPanel(phase("idle"));
+    await h.renderPane(phase("idle"));
     assertNoElement(h.container, ".history-working");
-    await h.renderPanel(phase("needs_input"));
+    await h.renderPane(phase("needs_input"));
     assertNoElement(h.container, ".history-working");
   } finally { await h.close(); }
 });

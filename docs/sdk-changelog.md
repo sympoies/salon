@@ -8,6 +8,8 @@ Changes in each Salon core SDK release, newest first.
 
 ## Unreleased
 
+- The `./live-conversation-panel` export and `LiveConversationPanel` are removed (issue #1020).
+  Consumers use `./session-conversation-pane` and refresh through its `refreshRef`.
 - Session board records keep the latest metadata-only `pane_response` event (issue #1560):
   `event`, `operation`, `session_id`, `session_incarnation`, `started_at`, `observed_at` and
   `bound_seconds`. The event stays after the unresponsive status clears. Pane content and private

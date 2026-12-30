@@ -9,13 +9,13 @@ import react from "@vitejs/plugin-react";
 import { stopBrowser } from "./support/browserProfile.ts";
 import { hasHeadlessChrome } from "./support/browserLayout.ts";
 
-test("1440px Conversation grid preserves geometry and reuses panel styling under both color-scheme preferences", async (t) => {
+test("1440px Conversation grid preserves geometry and pane styling under both color-scheme preferences", async (t) => {
   if (!hasHeadlessChrome()) { t.skip("headless Chrome unavailable"); return; }
   const fixture = `
     import React from "react";
     import {createRoot} from "react-dom/client";
     import {SessionSlot} from "/src/SessionSlot.tsx";
-    import {LiveConversationPanel} from "/src/LiveConversationPanel.tsx";
+    import {SessionConversationPane} from "/src/SessionConversationPane.tsx";
     import {makeSession,makeSessionSlotProps} from "/test/support/fixtures.ts";
     const sessions = [0,1].map(index=>makeSession({id:"tile-"+index,machine:"fixture",title:"Tile "+index,
       provider_resume:{provider:"codex",session_id:"thread-"+index}}));
@@ -33,8 +33,8 @@ test("1440px Conversation grid preserves geometry and reuses panel styling under
               options:session?[session]:[],viewport:{mobile:false}});
             return React.createElement(SessionSlot,{...props,key:index,view:{...props.view,sessionListDisplay:mode}});
           })),
-        React.createElement("div",{className:"reference-panel"},React.createElement(LiveConversationPanel,{
-          session:sessions[0],onClose(){},docked:true})));
+        React.createElement("div",{className:"reference-panel"},React.createElement(SessionConversationPane,{
+          session:sessions[0],machineReachable:true})));
     }
     const root=createRoot(document.querySelector("#root"));
     window.unmountFixture=()=>root.unmount();
@@ -125,7 +125,7 @@ test("1440px Conversation grid preserves geometry and reuses panel styling under
       }))`;
       const before=await evaluate(geometry);
       await evaluate("window.setDisplay('conversation')");
-      await waitFor("document.querySelectorAll('.slot-conversation-pane .history-message').length===48");
+      await waitFor("document.querySelectorAll('.session-workspace .slot-conversation-pane .history-message').length===48");
       assert.equal(await evaluate("window.terminals"),0,"Conversation leaves no mounted terminal");
       assert.deepEqual(await evaluate(geometry),before,`${scheme}: grid and two-row geometry stays the same`);
       const measured=await evaluate(`(()=>{
@@ -145,9 +145,9 @@ test("1440px Conversation grid preserves geometry and reuses panel styling under
           bottom:viewport.scrollTop+viewport.clientHeight>=viewport.scrollHeight-1};
       })()`);
       assert.notEqual(measured.headerBackground,measured.paneBackground,"status header differs from the pane");
-      assert.equal(measured.paneBackground,measured.referenceBackground,"pane uses the full panel background token");
-      assert.deepEqual(measured.user,measured.referenceUser,"user bubble matches the existing docked panel");
-      assert.deepEqual(measured.assistant,measured.referenceAssistant,"assistant bubble matches the existing docked panel");
+      assert.equal(measured.paneBackground,measured.referenceBackground,"pane background does not depend on a docked ancestor");
+      assert.deepEqual(measured.user,measured.referenceUser,"user bubble matches the standalone pane");
+      assert.deepEqual(measured.assistant,measured.referenceAssistant,"assistant bubble matches the standalone pane");
       assert.ok(measured.userLeft>measured.assistantLeft,"You aligns right and assistant aligns left");
       assert.equal(measured.timestamps,24);
       assert.equal(measured.composer,true, "Conversation tiles include the shared reply composer");
@@ -155,7 +155,7 @@ test("1440px Conversation grid preserves geometry and reuses panel styling under
       assert.equal(measured.bottom,true,"newest messages start at the bottom");
       assert.equal(await evaluate("window.unexpectedRequests"),0,"fixture makes no live network requests");
       await evaluate("window.setDisplay('terminal')");
-      await waitFor("window.terminals===2 && document.querySelector('.slot-conversation-pane')===null");
+      await waitFor("window.terminals===2 && document.querySelector('.session-workspace .slot-conversation-pane')===null");
       assert.deepEqual(await evaluate(geometry),before,"switching back keeps geometry unchanged");
       await evaluate("window.unmountFixture()");
     }
