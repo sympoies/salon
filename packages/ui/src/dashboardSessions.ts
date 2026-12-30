@@ -1,10 +1,11 @@
-import type { AgentLaunchProfileSummary, MachineStatus } from "@agent-console/shared/api";
+import type { AgentLaunchProfileSummary, ConversationSwitch, MachineStatus } from "@agent-console/shared/api";
 import { describeUnreachable } from "./format.ts";
 import { activitySemanticNowMs, createActivityObservationAnchor } from "./activityClock.ts";
 import type { SessionModesByAgent } from "./sessionModes.ts";
 import {
   DASHBOARD_UNAVAILABLE_SINCE,
   DASHBOARD_ACTIVITY_OBSERVATION,
+  DASHBOARD_CONVERSATION_SWITCH_SINCE,
   type DashboardActivityObservation,
   type DashboardSession,
   type SessionsResponse,
@@ -172,6 +173,27 @@ export function withDashboardActivityObservation(
   return { ...session, [DASHBOARD_ACTIVITY_OBSERVATION]: observation };
 }
 
+/** A switch that the session follows shows `conversation-rebind-required` for less than this time. */
+const CONVERSATION_SWITCH_SETTLE_MS = 5_000;
+
+function withConversationSwitchSince(session: DashboardSession, previous: DashboardSession | undefined): DashboardSession {
+  if (!session.conversation_switch || !session.activity_observed_at) return session;
+  const since = previous?.conversation_switch && previous.session_incarnation === session.session_incarnation
+    ? previous[DASHBOARD_CONVERSATION_SWITCH_SINCE] : undefined;
+  return { ...session, [DASHBOARD_CONVERSATION_SWITCH_SINCE]: since ?? session.activity_observed_at };
+}
+
+/**
+ * The switch to show. The daemon's own times decide whether `conversation-rebind-required` lasted:
+ * only a later successful read confirms it, so a failed poll or a tab that wakes up cannot.
+ */
+export function settledConversationSwitch(session: DashboardSession): ConversationSwitch | undefined {
+  const shown = session.conversation_switch;
+  if (shown?.reason !== "conversation-rebind-required") return shown;
+  const lasted = Date.parse(session.activity_observed_at ?? "") - Date.parse(session[DASHBOARD_CONVERSATION_SWITCH_SINCE] ?? "");
+  return lasted >= CONVERSATION_SWITCH_SETTLE_MS ? shown : undefined;
+}
+
 function freezeActivityObservation(
   session: DashboardSession,
   currentMonotonicMs: number,
@@ -242,8 +264,9 @@ export function applySessionListResult(
   const sessions: DashboardSession[] = result.sessions
     .filter(session => !inactiveMachineNames.has(session.machine))
     .filter((session) => !unavailableMachineNames.has(session.machine) || !previousByMachine.has(session.machine))
-    .map((session) => {
-      const previous = previousByKey.get(`${session.machine}\u0000${session.id}`);
+    .map((listed) => {
+      const previous = previousByKey.get(`${listed.machine}\u0000${listed.id}`);
+      const session = withConversationSwitchSince(listed, previous);
       const incomingObservation = orderedObservation(session);
       const previousObservation = previous ? orderedObservation(previous) : null;
       if (

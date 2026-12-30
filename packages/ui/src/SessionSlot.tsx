@@ -56,6 +56,7 @@ import { useSharedClock } from "./useSharedClock.ts";
 import { startupCleanupCaveat, startupFailureAction, startupStageLabel } from "./startupFailure.ts";
 import { codexRuntimeFallbackMessage } from "./codexRuntimeFallback.ts";
 import { AuthQuarantineNotice } from "./AuthQuarantineNotice.tsx";
+import { ConversationSwitchNotice, type ConversationOwnerLookup } from "./ConversationSwitchNotice.tsx";
 import { isAuthQuarantined, type ReverifyOutcome } from "./authQuarantine.ts";
 import { SessionAccountBadge, SessionAccountQuota } from "./SessionAccountBadge.tsx";
 import { useHarnessCompact } from "./harnessCompact.ts";
@@ -360,6 +361,7 @@ interface SessionSlotActions {
   /** Follow this session's lineage marker. */
   readonly onLineageMarker?: (session: Session, navigation?: SessionBadgeNavigation) => void;
   readonly sessionOpener?: SessionOpener;
+  readonly conversationOwner?: ConversationOwnerLookup;
 }
 
 interface SessionSlotTerminal {
@@ -476,6 +478,7 @@ export function SessionSlot({
     onConversationBusyChange,
     onLineageMarker,
     sessionOpener,
+    conversationOwner,
   } = actions;
   const {
     terminalLayoutKey,
@@ -1020,6 +1023,8 @@ export function SessionSlot({
       {s?.[DASHBOARD_ATTENTION_REASON] && <span className="session-attention-reason">{s[DASHBOARD_ATTENTION_REASON]}</span>}
       {/* Mounted only while quarantined, so a click answer never outlives the incident it answered. */}
       {s && isAuthQuarantined(s) ? <AuthQuarantineNotice session={s} onReverify={onReverify} /> : null}
+      {s?.conversation_switch || s?.conversation_not_opened
+        ? <ConversationSwitchNotice key={sessionKey(s)} session={s} conversationOwner={conversationOwner} /> : null}
       {contentVisible && conversationView ? conversationState : null}
       {s && contentVisible ? (
         showPhoneConversation ? (
