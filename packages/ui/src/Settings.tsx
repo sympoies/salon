@@ -45,6 +45,8 @@ import { browserNotificationPermission } from "./attentionAlerts.ts";
 import { clientVersionInfo, versionCopyText } from "./clientVersion.ts";
 import { writeTerminalClipboardText } from "./terminalClipboard.ts";
 import { THEME_MODES, useTheme, type ThemeMode } from "./theme.ts";
+import { IconButton } from "./IconButton.tsx";
+import { CloseIcon } from "./icons.tsx";
 import { AppSelect } from "./AppSelect.tsx";
 
 const categories = ["Display", "Sessions", "System"] as const;
@@ -425,11 +427,17 @@ export function Settings({
   };
 
   return (
-    <div className="settings-page">
+    <div className={phone ? "settings-page" : "settings-page settings-desktop"}>
       <header className="dash-head">
-        <button className="btn ghost" onClick={onCancel} aria-label="Back to dashboard">
-          ‹ Back
-        </button>
+        {phone ? (
+          <button className="btn ghost" onClick={onCancel} aria-label="Back to dashboard">
+            ‹ Back
+          </button>
+        ) : (
+          <IconButton className="btn icon-btn" onClick={onCancel} aria-label="Close Settings">
+            <CloseIcon />
+          </IconButton>
+        )}
         <h1 className="settings-title">Settings</h1>
         <nav className="settings-categories" aria-label="Settings categories">
           {categories.map(name => (
@@ -441,7 +449,9 @@ export function Settings({
               onClick={event => {
                 setCategory(name);
                 localStorageSetItem(categoryKey, name);
-                event.currentTarget.closest(".page-overlay")?.scrollTo(0, 0);
+                const panel = event.currentTarget.closest(".page-overlay");
+                const scroller = phone ? panel : panel?.querySelector(".settings-body:not([hidden])");
+                scroller?.scrollTo(0, 0);
               }}
             >
               {name}
