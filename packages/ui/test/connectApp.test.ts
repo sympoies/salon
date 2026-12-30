@@ -166,11 +166,12 @@ test("native startup clears a refused credential and shows Connect", async () =>
   }
 });
 
-for (const status of [401, 403, 200]) {
+for (const status of [401, 403, 200, "200 with malformed JSON"] as const) {
   test(`native startup and retry keep the credential after an inconclusive HTTP ${status}`, async () => {
     let checks = 0;
     globalThis.__startupResponse = () => {
       checks++;
+      if (typeof status === "string") return new Response("{", { status: 200 });
       return Response.json({ authenticated: false }, { status });
     };
     const { container, runtime, waitFor, cleanup } = await mountNative(true);
