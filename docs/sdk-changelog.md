@@ -8,6 +8,15 @@ Changes in each Salon core SDK release, newest first.
 
 ## Unreleased
 
+- A session shows when its provider is in another conversation than the one it is bound to
+  (issue #1528). `projectPublicAgentSession` keeps the validated daemon fields `conversation_switch`
+  and `conversation_not_opened`. With several principals, the session list names the session that
+  holds the conversation only to a reader of that session. Answers about one session never name it.
+  An account switch that the daemon refuses with `conversation-switch-unfollowed` now answers 409
+  with the reason and the ways out, not 500. A queued Claude account keeps
+  `next.blocking_reason: "conversation_switch_unfollowed"`. The answers to a title update and to a
+  single-user resume now carry the public session projection, not the raw daemon record.
+  See [the user guide](user-guide.md#when-the-provider-is-in-another-conversation).
 - A `!` reply runs as a shell command in a Codex session that lists `codex_shell_v1` (issue #991).
   Codex runs it outside its sandbox with full access, and the composer says so before you send it.
   Only root or the session's exact owner can run one. The session projection now includes this capability.

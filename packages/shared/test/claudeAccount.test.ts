@@ -31,6 +31,15 @@ test("Claude account status keeps only the path-free v1 view", () => {
   });
 });
 
+test("a queued Claude switch names only the unfollowed conversation as its blocking reason", () => {
+  const next = (overrides: Record<string, unknown>) =>
+    normalizeClaudeAccountStatus({ ...bound, next: { account: "beta", revision: 3, state: "queued", ...overrides } })?.next;
+  const queued = { account: "beta", revision: 3, state: "queued" };
+  assert.deepEqual(next({ blocking_reason: "conversation_switch_unfollowed" }), { ...queued, blocking_reason: "conversation_switch_unfollowed" });
+  for (const blocking_reason of ["turn_busy", "synthetic_future", 7]) assert.deepEqual(next({ blocking_reason }), queued);
+  assert.deepEqual(next({ state: "failed", blocking_reason: "conversation_switch_unfollowed" }), { ...queued, state: "failed" });
+});
+
 test("Claude account status accepts unbound, unsupported, and invalid-binding views", () => {
   assert.deepEqual(normalizeClaudeAccountStatus({
     schema_version: "agent-session.claude-account.v1",

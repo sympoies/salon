@@ -127,7 +127,9 @@ import {
   forwardMaintenanceActionDaemon,
   forwardMaintenancePreviewDaemon,
   forwardSessionDeleteDaemon,
+  forwardSessionDaemon,
   forwardSessionRefreshDaemon,
+  withholdConversationOwner,
   maintenancePreviewFromDaemon,
 } from "./daemonEnvelope.ts";
 import type { HostReader } from "./hostReader.ts";
@@ -819,9 +821,16 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     const visible = config.multiUser ? visibleSessions(principal, sessions, accessStore, access, principalHasGlobalRead(principal)) : sessions;
     const scoped = markSessionTree(visible, () => retainedTreeRows(principal))
       .map(session => listOnly?.has(sessionRowKey(session)) ? listOnlySession(session) : session);
-    const metadata = Object.assign({}, ...extensions.extensions.map(extension => extension.decorateSessions?.(decorationContext(principal), scoped)));
-    return { sessions: scoped, metadata };
+    const readable = new Set(scoped.filter(session => !listOnly?.has(sessionRowKey(session)))
+      .map(session => JSON.stringify([session.machine, session.id])));
+    const rows = !config.multiUser ? scoped : scoped.map(session =>
+      withholdConversationOwner(session, owner => readable.has(JSON.stringify([session.machine, owner]))));
+    const metadata = Object.assign({}, ...extensions.extensions.map(extension => extension.decorateSessions?.(decorationContext(principal), rows)));
+    return { sessions: rows, metadata };
   };
+  // An answer about one session has no current row of another one to check, so with several
+  // principals it never names the owner. The session list does, for a reader of that session.
+  const singleAnswerNamesOwner = () => !config.multiUser;
   const displaySessionsForReader = (principal: PrincipalConfig, sessions: Array<Record<string, unknown>>) =>
     decoratedSessionsForReader(principal, sessions).sessions;
 
@@ -3072,7 +3081,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
               body: {},
               debug: daemonDebug(requestId),
             });
-            forwardDaemon(res, result);
+            forwardSessionDaemon(res, result, singleAnswerNamesOwner);
           });
         });
         return;
@@ -3620,7 +3629,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         const body = {title_mode:raw.title_mode,expected_revision:raw.expected_revision,expected_session_created_at:raw.expected_session_created_at};
         await withMachine(res, routeParam(route,"machine"), async machine => {
           await serializeSessionMutation(`${machine.name}\u0000${sessionId}`, async () => {
-            forwardDisplayMetadataDaemon(res, machine.name, sessionId, await daemonFetch(machine, `/sessions/${encodeURIComponent(sessionId)}/display-metadata`, {method:"POST",body,debug:daemonDebug(requestId)}));
+            forwardDisplayMetadataDaemon(res, machine.name, sessionId, await daemonFetch(machine, `/sessions/${encodeURIComponent(sessionId)}/display-metadata`, {method:"POST",body,debug:daemonDebug(requestId)}), singleAnswerNamesOwner);
           });
         });
         return;
@@ -3633,13 +3642,14 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           const body = method === "PATCH" ? await readJsonBody(req).catch(() => undefined) : undefined;
           await serializeSessionMutation(`${machine.name}\u0000${sessionId}`, async () => {
             if (method === "PATCH") {
-              forwardDaemon(
+              forwardSessionDaemon(
                 res,
                 await daemonFetch(machine, `/sessions/${encodeURIComponent(sessionId)}`, {
                   method: "PATCH",
                   body: body ?? {},
                   debug: daemonDebug(requestId),
                 }),
+                singleAnswerNamesOwner,
               );
               return;
             }
@@ -3700,7 +3710,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
               });
               return;
             }
-            forwardSessionRefreshDaemon(res, daemonResult, machineName, sessionId);
+            forwardSessionRefreshDaemon(res, daemonResult, machineName, sessionId, singleAnswerNamesOwner);
           });
         });
         return;
@@ -3815,7 +3825,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         && session.session_incarnation.length > 0
         && (resultIncarnation === null || session.session_incarnation === resultIncarnation);
     });
-    return matches.length === 1 ? projectPublicAgentSession(matches[0]) : null;
+    return matches.length === 1 ? withholdConversationOwner(projectPublicAgentSession(matches[0]), singleAnswerNamesOwner) : null;
   }
 
   async function currentOwnedSessionIds(

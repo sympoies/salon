@@ -605,6 +605,79 @@ function normalizeSessionControls(value: unknown): SessionControls | undefined {
   return known.length ? Object.fromEntries(known.map(control => [control, raw[control]])) : undefined;
 }
 
+/** Why the provider shows another conversation than the bound one (serve-observation-v1), with the text for people. */
+const CONVERSATION_SWITCH_TEXT = {
+  "conversation-live-elsewhere": {
+    explanation: "Another active session holds that conversation.",
+    follow: "stop the session that holds the current one and run agent-session rebind",
+  },
+  "conversation-owner-unknown": {
+    explanation: "The other session records could not be read, so another session may hold that conversation.",
+    follow: "stop any session that holds the current one and run agent-session rebind",
+  },
+  "conversation-identity-hidden": {
+    explanation: "The provider did not report the id of that conversation.",
+    follow: "leave a side chat or update agent-hook, send a prompt so that the current one is known, and run agent-session rebind",
+  },
+  "conversation-rebind-required": {
+    explanation: "The session has not followed the switch.",
+    follow: "run agent-session rebind while the session is idle to follow the current one",
+  },
+  unknown: {
+    explanation: "The session could not follow the switch.",
+    follow: "make the current one followable and run agent-session rebind",
+  },
+} as const;
+
+export type ConversationSwitchReason = keyof typeof CONVERSATION_SWITCH_TEXT;
+
+/** The conversation that the provider shows although the session is bound to another one. */
+export interface ConversationSwitch {
+  readonly reason: ConversationSwitchReason;
+  readonly observed_provider_session_id?: string;
+  /** Only with `conversation-live-elsewhere`; the edge withholds it from a reader who may not read that session. */
+  readonly owner_session_id?: string;
+}
+
+/** The conversation that a resume did not open, because the session is bound to another one. */
+export interface ConversationNotOpened extends ConversationSwitch {
+  readonly open_command?: string;
+}
+
+export function conversationSwitchExplanation(reason: ConversationSwitchReason): string {
+  return CONVERSATION_SWITCH_TEXT[reason].explanation;
+}
+
+export function conversationSwitchWaysOut(reason: ConversationSwitchReason): string {
+  return `Resume the previous conversation in the provider, or ${CONVERSATION_SWITCH_TEXT[reason].follow}.`;
+}
+
+/** The refusal of a restart or account switch that would open the bound conversation. */
+export const CONVERSATION_SWITCH_UNFOLLOWED_CODE = "conversation-switch-unfollowed";
+
+export function normalizeConversationSwitch(value: unknown): ConversationSwitch | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.reason !== "string" || !raw.reason) return undefined;
+  const reason = Object.hasOwn(CONVERSATION_SWITCH_TEXT, raw.reason) ? raw.reason as ConversationSwitchReason : "unknown";
+  // The ids of a reason that this version does not know could name a session that the reader may not see.
+  if (reason === "unknown" || reason === "conversation-identity-hidden") return { reason };
+  const observed = publicSessionString(raw.observed_provider_session_id, 512);
+  const owner = reason === "conversation-live-elsewhere" ? publicSessionString(raw.owner_session_id, 512) : undefined;
+  return {
+    reason,
+    ...(observed ? { observed_provider_session_id: observed } : {}),
+    ...(owner ? { owner_session_id: owner } : {}),
+  };
+}
+
+export function normalizeConversationNotOpened(value: unknown): ConversationNotOpened | undefined {
+  const shown = normalizeConversationSwitch(value);
+  if (!shown || shown.reason === "unknown" || shown.reason === "conversation-identity-hidden") return shown;
+  const command = publicSessionString((value as Record<string, unknown>).open_command);
+  return { ...shown, ...(command ? { open_command: command } : {}) };
+}
+
 /**
  * Explicit public projection for daemon session records. Unknown fields and
  * unknown nested members are dropped so schema drift cannot expose host-only
@@ -677,6 +750,11 @@ export function projectPublicAgentSession(value: unknown): Record<string, unknow
   if (titleState) out.title_state = titleState;
   const authIncident = normalizePublicAuthIncident(raw.auth_incident);
   if (authIncident) out.auth_incident = authIncident;
+
+  const conversationSwitch = normalizeConversationSwitch(raw.conversation_switch);
+  if (conversationSwitch) out.conversation_switch = conversationSwitch;
+  const conversationNotOpened = normalizeConversationNotOpened(raw.conversation_not_opened);
+  if (conversationNotOpened) out.conversation_not_opened = conversationNotOpened;
 
   const resumeMove = normalizeResumeMoveLineage(raw.resume_move);
   if (resumeMove) out.resume_move = resumeMove;
@@ -1622,6 +1700,8 @@ interface ClaudeNextAccountStatus {
   readonly account?: string;
   readonly revision: number;
   readonly state: "queued" | "failed" | "unknown";
+  /** Why a queued switch waits; other reasons pass without the user and are not named. */
+  readonly blocking_reason?: "conversation_switch_unfollowed";
 }
 
 /** Path-free daemon projection `agent-session.claude-account.v1`. */
@@ -1655,7 +1735,10 @@ function normalizeClaudeNextAccountStatus(value: unknown): ClaudeNextAccountStat
   ) return null;
   const state = raw.state === "queued" || raw.state === "failed" ? raw.state : "unknown";
   if (state === "queued" && (!account || raw.revision < 1)) return null;
-  return { ...(account ? { account } : {}), revision: raw.revision, state };
+  return {
+    ...(account ? { account } : {}), revision: raw.revision, state,
+    ...(state === "queued" && raw.blocking_reason === "conversation_switch_unfollowed" ? { blocking_reason: raw.blocking_reason } : {}),
+  };
 }
 
 export function normalizeClaudeAccountStatus(value: unknown): ClaudeAccountStatus | null {

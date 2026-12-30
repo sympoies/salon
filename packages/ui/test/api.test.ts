@@ -33,11 +33,11 @@ import {
   fetchLayoutOrder,
   runDebugDiagnostics,
   putLayoutOrder,
-  resumeSession,
   inspectSessionMaintenance,
   executeSessionMaintenanceAction,
   setSessionAutoResume,
   listAccounts,
+  resumeSession,
   switchSessionAccount,
   reverifySessionAccount,
   cancelSessionAutoResume,
@@ -2587,6 +2587,20 @@ test("a refused Claude account switch shows the edge's typed message and is not 
   }, { status: 422 }));
 
   assert.deepEqual(await switchSessionAccount("claude", "maple", "s1", "sym", "launch-s1"), { ok: false, error: message });
+});
+
+test("an account switch refused for an unfollowed conversation shows the edge's text and is not an unknown outcome", async () => {
+  const message = "The provider is in another conversation than the one this session is bound to.";
+  setFetchMock(async () => jsonResponse({ ok: false, error: { code: "conversation-switch-unfollowed", message } }, { status: 409 }));
+  for (const provider of ["claude", "codex"] as const) {
+    assert.deepEqual(await switchSessionAccount(provider, "maple", "s1", "sym", "launch-s1"), { ok: false, error: message });
+  }
+});
+
+test("a resume that did not open the shown conversation is still a success", async () => {
+  setFetchMock(async () => jsonResponse({ ok: true, data: { machine: "maple", session: { id: "s1", agent: "claude", status: "running",
+    conversation_not_opened: { reason: "conversation-rebind-required", open_command: "/resume synthetic-thread" } } } }));
+  assert.equal((await resumeSession("maple", "s1")).ok, true);
 });
 
 test("Codex account switch rejects confirmation for another runtime incarnation", async () => {
