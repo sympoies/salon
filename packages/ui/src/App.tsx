@@ -244,7 +244,7 @@ export default function App() {
     const initialStartup = initialAuthCheck.current;
     initialAuthCheck.current = false;
     if (!retry) setStartupFailure(undefined);
-    if (!initialStartup && !retry) {
+    if (!initialStartup) {
       setStartupTimeoutElapsedMs(null);
       setStartupRecoveryElapsedMs(null);
       setStartupTimingVisible(false);
