@@ -262,7 +262,7 @@ for (const transport of ["cookie", "bearer"]) {
     assert.deepEqual(f.prompts, []);
   });
 
-  test(transport + " inspects and cancels only queued replies and sends text once", async t => {
+  test(transport + " inspects and cancels its own replies", async t => {
     const f = await fixture(t, transport === "cookie");
     const item = queue + "/" + randomUUID();
     assert.equal((await f.call(item, "PUT", reply)).status, 201);
@@ -272,13 +272,50 @@ for (const transport of ["cookie", "bearer"]) {
     assert.equal((await (await f.call(queue + query)).json()).data.items.length, 1);
     assert.equal((await f.call(item, "PATCH", { ...cancel, base_revision: 2 })).status, 409);
     assert.equal((await f.call(item, "PATCH", cancel)).status, 200);
-    assert.equal((await f.call(item + query)).status, 404);
-    assert.equal((await f.call(item, "PUT", reply)).status, 409);
-    assert.deepEqual((await (await f.call(queue + query)).json()).data.items, []);
+    assert.equal((await (await f.call(item + query)).json()).data.item.state, "cancelled");
+    assert.equal((await f.call(item, "PUT", reply)).status, 200);
+    assert.equal((await (await f.call(queue + query)).json()).data.items[0].state, "cancelled");
+    assert.deepEqual(f.prompts, []);
+  });
+
+  test(transport + " replays a delivered intent without sending twice", async t => {
+    const f = await fixture(t, transport === "cookie");
+    const store = new OutboxStore(f.path);
+    t.after(() => store.close());
+    const id = randomUUID();
+    const item = queue + "/" + id;
+    const target = { principalId: tester.id, machine: "fixture", sessionId: "own", incarnation: "own-inc" };
     f.state.waiting = true;
-    assert.equal((await f.call(queue + "/" + randomUUID(), "PUT", reply)).status, 201);
-    for (let i = 0; i < 200 && !f.prompts.length; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal((await f.call(item, "PUT", reply)).status, 201);
+    for (let i = 0; i < 200 && store.get(target, id)?.state !== "submitted"; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(store.get(target, id)?.state, "submitted");
+    const replay = await f.call(item, "PUT", reply);
+    assert.equal(replay.status, 200);
+    assert.deepEqual((await replay.json()).data.item, store.get(target, id));
+    assert.equal((await f.call(item, "PUT", { ...reply, text: "different" })).status, 409);
     assert.deepEqual(f.prompts, ["hello"]);
+  });
+
+  test(transport + " shows delivery failures and isolates the snapshot revision", async t => {
+    const f = await fixture(t, transport === "cookie");
+    const store = new OutboxStore(f.path);
+    t.after(() => store.close());
+    const target = { principalId: tester.id, machine: "fixture", sessionId: "own", incarnation: "own-inc" };
+    const refused = randomUUID(), unknown = randomUUID(), foreign = randomUUID();
+    store.admit(target, refused, "first", "fixture");
+    store.refuse(store.candidate(target)!, "outbox-reply-stale");
+    store.admit(target, unknown, "second", "fixture");
+    store.settle(store.claim(store.candidate(target)!, null)!, null);
+    const snapshot = async () => (await (await f.call(queue + query)).json()).data;
+    const before = await snapshot();
+    assert.deepEqual(before.items.map((row: { state: string }) => row.state), ["refused", "unknown"]);
+    for (const id of [refused, unknown]) {
+      assert.deepEqual((await (await f.call(queue + "/" + id + query)).json()).data.item, store.get(target, id));
+    }
+    store.admit({ ...target, principalId: "owner" }, foreign, "private", "fixture");
+    assert.deepEqual(await snapshot(), before);
+    assert.equal((await f.call(queue + "/" + foreign + query)).status, 404);
+    assert.equal((await f.call(queue + "/" + foreign, "PATCH", cancel)).status, 404);
   });
 
   test(transport + " revocation stops a queued reply even after reissue", async t => {

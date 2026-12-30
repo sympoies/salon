@@ -1687,11 +1687,11 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             if ((admission && isShellReply(admission.text)) || (method === "PATCH" && queueAction?.operation !== "cancel")
               || !outboxAccess(target, "dispatch")) throw new OutboxError("outbox-authorization-changed", 403);
             const item = intent ? outboxStore.get(target, intent) : undefined;
-            if (admission && item && (item.state !== "queued" || item.text !== admission.text)) {
+            if (admission && item && item.text !== admission.text) {
               throw new OutboxError("outbox-intent-conflict", 409);
             }
             if (!admission) {
-              if (intent && item?.state !== "queued") throw new OutboxError("outbox-intent-not-found", 404);
+              if (intent && !item) throw new OutboxError("outbox-intent-not-found", 404);
               if (queueAction && item?.revision !== queueAction.base_revision) throw new OutboxError("outbox-revision-conflict", 409);
               const live = await aggregateSessions([machine]);
               assertRequestAuthorized();
@@ -1702,7 +1702,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           if (method === "GET") {
             if (intent) {
               const item = outboxStore.get(target, intent);
-              if (!item || (interactive && item.state !== "queued")) throw new OutboxError("outbox-intent-not-found", 404);
+              if (!item) throw new OutboxError("outbox-intent-not-found", 404);
               sendJson(res, 200, { ok: true, data: { item } });
             } else {
               sendJson(res, 200, { ok: true, data: outboxStore.queueSnapshot(target, interactive) });
@@ -1743,7 +1743,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
               case "hold": item = outboxStore.holdQueueItem(target, intent, revision, queueAction.hold); break;
               case "release_hold": item = outboxStore.releaseQueueHold(target, intent, revision, queueAction.hold); break;
               case "edit": item = outboxStore.editQueueItem(target, intent, revision, queueAction.hold, queueAction.text); break;
-              case "cancel": item = outboxStore.cancelQueueItem(target, intent, revision, queueAction.hold, interactive); break;
+              case "cancel": item = outboxStore.cancelQueueItem(target, intent, revision, queueAction.hold); break;
               case "move_before":
                 outboxStore.reorderQueueItem(target, intent, revision, queueAction.queue_revision, queueAction.before_id);
                 item = outboxStore.get(target, intent); break;
@@ -1801,7 +1801,6 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             const result = outboxStore.admit(target, intent, admission.text, outboxCredentialGeneration(allowed.principal, allowed.machine),
               devicePrincipals.get(_principal)?.id ?? null);
             void outboxDispatcher?.tick();
-            if (interactive && result.item.state !== "queued") throw new OutboxError("outbox-intent-conflict", 409);
             sendJson(res, result.created ? 201 : 200, { ok: true, data: { item: result.item } }); return;
           }
         });
