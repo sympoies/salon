@@ -1030,6 +1030,11 @@ export interface ProviderUsage {
   readonly note: string | null;
   readonly error: string | null;
   readonly reason_code: ProviderUsageReason | null;
+  // Set when the host marks the account's subscription as paused: the account
+  // stays visible on the Usage page but sorts last within its provider and
+  // shows a "Paused" badge. Only the exact true sets it; absent changes
+  // nothing.
+  readonly paused?: true;
   readonly reset_credits: { readonly available_count: number } | null;
   // Claude limit-reset status for a Claude account entry, as read on the host
   // that owns the account's sign-in. Absent or null means unknown (an older

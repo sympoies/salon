@@ -514,15 +514,15 @@ export function headerUsageAccessibleLabel(providers: readonly ProviderUsage[], 
 // agy, then any other provider — matching the header widget's Claude-first order (see
 // pickHeaderUsage). The reader payload's order is not guaranteed, so the page
 // imposes its own. Inside a provider, accounts that cannot be used (see
-// UNUSABLE_USAGE_REASONS) sort last, after every working account. The other
-// accounts come by the weekly window's reset timestamp, soonest first, so the
-// account whose quota frees up next reads first; accounts without a known
-// weekly reset go after those with one but before the moved accounts. The
-// moved accounts keep the same weekly-reset order among themselves. The
-// stable sort keeps the reader's relative order for ties. A Map (not a plain
-// object) is used for the rank lookup so a reader-supplied provider name like
-// "toString" can't resolve to an inherited member and poison the comparator
-// with a non-number.
+// UNUSABLE_USAGE_REASONS) and accounts the host marks as paused sort last,
+// after every working account. The other accounts come by the weekly window's
+// reset timestamp, soonest first, so the account whose quota frees up next
+// reads first; accounts without a known weekly reset go after those with one
+// but before the moved accounts. The moved accounts keep the same
+// weekly-reset order among themselves. The stable sort keeps the reader's
+// relative order for ties. A Map (not a plain object) is used for the rank
+// lookup so a reader-supplied provider name like "toString" can't resolve to
+// an inherited member and poison the comparator with a non-number.
 const PROVIDER_ORDER = new Map<string, number>([
   ["claude", 0],
   ["codex", 1],
@@ -544,8 +544,14 @@ const UNUSABLE_USAGE_REASONS = new Set<ProviderUsageReason>([
   "permission_denied",
 ]);
 
-function unusableUsageRank(provider: ProviderUsage): number {
-  return provider.reason_code !== null && UNUSABLE_USAGE_REASONS.has(provider.reason_code) ? 1 : 0;
+// An account the host marks as paused, or whose reason code says it cannot be
+// used, sorts last within its provider. Both share one rank, so the moved
+// accounts keep the weekly-reset order among themselves.
+function deferredUsageRank(provider: ProviderUsage): number {
+  return provider.paused === true
+    || (provider.reason_code !== null && UNUSABLE_USAGE_REASONS.has(provider.reason_code))
+    ? 1
+    : 0;
 }
 
 // The weekly window's reset timestamp in epoch seconds — the same value the
@@ -565,9 +571,9 @@ export function orderUsageProviders(providers: readonly ProviderUsage[]): Provid
     if (byRank !== 0) {
       return byRank;
     }
-    const byUsability = unusableUsageRank(a) - unusableUsageRank(b);
-    if (byUsability !== 0) {
-      return byUsability;
+    const byDeferred = deferredUsageRank(a) - deferredUsageRank(b);
+    if (byDeferred !== 0) {
+      return byDeferred;
     }
     const resetA = weeklyResetAt(a);
     const resetB = weeklyResetAt(b);

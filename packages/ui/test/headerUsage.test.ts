@@ -323,6 +323,22 @@ test("orderUsageProviders places accounts without a known weekly reset before mo
   );
 });
 
+test("orderUsageProviders sorts paused accounts last within their provider", () => {
+  // A paused account stays visible but sorts last even while a cached weekly
+  // window still carries the soonest reset. Paused accounts share the last
+  // group with unusable reason codes and keep the weekly-reset order among
+  // themselves; a working account without a known weekly reset stays ahead.
+  const working = provider({ account: "acct-working", windows: [weeklyWindow(5000)] });
+  const paused = provider({ account: "acct-paused", paused: true, windows: [weeklyWindow(1000)] });
+  const authExpired = provider({ account: "acct-auth-expired", ok: false, reason_code: "auth_expired", windows: [weeklyWindow(2000)] });
+  const pausedNoReset = provider({ account: "acct-paused-no-reset", paused: true, windows: [] });
+  const ordered = orderUsageProviders([paused, authExpired, pausedNoReset, working]);
+  assert.deepEqual(
+    ordered.map((p) => p.account),
+    ["acct-working", "acct-paused", "acct-auth-expired", "acct-paused-no-reset"],
+  );
+});
+
 test("orderUsageProviders keeps accounts with transient read failures in weekly-reset order", () => {
   // A temporary read failure (rate limited, timeout, service unavailable,
   // unknown, or no reason code) does not move an account: the weekly-reset

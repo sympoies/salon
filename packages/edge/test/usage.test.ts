@@ -457,3 +457,18 @@ test("normalizeProviders treats a window without both group fields as ungrouped"
     assert.deepEqual(agyWindows([{ ...plain, ...partial }, { ...plain, used_percent: 90 }]), [plain], JSON.stringify(partial));
   }
 });
+
+test("normalizeProviders copies the paused marker only from an exact true", () => {
+  const out = normalizeProviders({ providers: [
+    { provider: "codex", account: "marked", paused: true },
+    { provider: "codex", account: "string", paused: "true" },
+    { provider: "codex", account: "numeric", paused: 1 },
+    { provider: "codex", account: "false", paused: false },
+    { provider: "codex", account: "absent" },
+  ] });
+  assert.equal(out.length, 5);
+  assert.equal(out[0]!.paused, true);
+  for (const entry of out.slice(1)) {
+    assert.equal("paused" in entry, false, entry.account ?? "unknown");
+  }
+});
