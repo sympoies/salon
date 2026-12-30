@@ -165,3 +165,26 @@ test("native startup clears a refused credential and shows Connect", async () =>
     await cleanup();
   }
 });
+
+for (const status of [401, 403, 200]) {
+  test(`native startup and retry keep the credential after an inconclusive HTTP ${status}`, async () => {
+    let checks = 0;
+    globalThis.__startupResponse = () => {
+      checks++;
+      return Response.json({ authenticated: false }, { status });
+    };
+    const { container, runtime, waitFor, cleanup } = await mountNative(true);
+    try {
+      const retry = () => [...container.querySelectorAll("button")].find(item => item.textContent === "Retry");
+      await waitFor(() => Boolean(container.querySelector(".login-card")));
+      assert.equal(runtime.loadToken(), "saved-fixture");
+      assert.ok(retry(), "an incomplete status response offers Retry");
+      await act(async () => retry()!.click());
+      await waitFor(() => checks === 2 && Boolean(retry()));
+      assert.equal(runtime.loadToken(), "saved-fixture");
+      assert.match(container.textContent, /Edit connection/);
+    } finally {
+      await cleanup();
+    }
+  });
+}

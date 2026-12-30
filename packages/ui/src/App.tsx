@@ -264,7 +264,7 @@ export default function App() {
       elapsedMs: appBootElapsedMs(),
       schedule: (callback, delayMs) => window.setTimeout(callback, delayMs),
       cancel: handle => window.clearTimeout(handle as number),
-      read: () => getAuthStatus({ initialStartup }),
+      read: () => getAuthStatus({ initialStartup, startupRetry: retry }),
       onTimeout: () => {
         activatePrincipalStorage(null);
         const elapsedMs = Math.round(appBootElapsedMs());
