@@ -40,7 +40,7 @@ for (const web of [false, true]) {
     // Model the edge projection for a global reader. Ownership stays on the edge.
     function respond(url: URL) {
       const machines = hosts.map(name => ({ name, ok: name !== failedHost }));
-      if (url.pathname === "/api/auth/status") return Response.json({ authenticated: true, principal: viewer });
+      if (url.pathname === "/api/auth/status") return Response.json({ ok: true, authenticated: true, principal: viewer });
       if (url.pathname === "/api/machines") return Response.json({ ok: true, data: { machines } });
       if (url.pathname !== "/api/sessions") return Response.json({ ok: false }, { status: 404 });
       const requested = url.searchParams.get("machines")?.split(",") ?? hosts;
