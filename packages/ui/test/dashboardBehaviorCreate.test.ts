@@ -1641,3 +1641,43 @@ test("Dashboard leaves the runtime refusal visible in the dialog while guarding 
   await act(async () => { findTextButton(mounted.container, "Create").click(); await flushPromises(); });
   assert.equal(creates, 1);
 });
+
+for (const outcomeUnknown of [false, true]) {
+  test(`Dashboard closes a failed create and ${outcomeUnknown ? "keeps the unknown outcome warning" : "reopens without the error"}`, async () => {
+    const mounted = installDom();
+    cleanupStack.push(mounted.cleanup);
+    const ssr = createUiSsrHarness([dashboardApiMockPlugin(), terminalPaneMockPlugin()]);
+    cleanupStack.push(ssr.close);
+    const error = "Review folder trust before retrying.";
+    globalThis.__agentConsoleDashboardBehaviorApiMock = {
+      createSession: async () => outcomeUnknown
+        ? { ok: false, error, runtimeRefusal: error, outcomeUnknown: true }
+        : { ok: false, error },
+    };
+    const { Dashboard } = await ssr.loadModule<typeof import("../src/Dashboard.tsx")>("/src/Dashboard.tsx");
+    await act(async () => {
+      mounted.root.render(createElement(Dashboard, { active: true, machines: ["summit"], enabledMachines: ["summit"],
+        machineColors: {}, onDebug() {}, onUsage() {}, onSettings() {} }));
+      await flushPromises();
+    });
+    const click = async (label: string) => {
+      await act(async () => {
+        findTextButton(mounted.container, label).click();
+        await flushPromises();
+      });
+    };
+    await click("New");
+    await click("Create");
+    assert.equal(mounted.container.querySelector(".modal .err")?.textContent, error);
+    await click("Cancel");
+    assert.equal(mounted.container.textContent?.includes(error), false);
+    if (outcomeUnknown) {
+      assert.match(mounted.container.textContent ?? "", /Check the session list for the unknown creation outcome/);
+      assert.equal(findTextButton(mounted.container, "New").disabled, true);
+    } else {
+      await click("New");
+      assert.equal(findTextButton(mounted.container, "Create").disabled, false);
+      assert.equal(mounted.container.textContent?.includes(error), false, "reopened dialog still shows the previous error");
+    }
+  });
+}

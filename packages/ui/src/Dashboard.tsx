@@ -3512,6 +3512,7 @@ export function Dashboard({
           onClose={() => {
             if (creating) return;
             setShowCreate(false);
+            setCreateError(undefined);
             setPendingSlot(null);
             pendingCreatePageRef.current = null;
           }}
