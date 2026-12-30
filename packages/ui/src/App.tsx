@@ -6,7 +6,7 @@ import type { CSSProperties } from "react";
 import { getAuthStatus, listMachineNames, resetSessionPollRequests, type AuthStatus, type ConnectFailure } from "./api.ts";
 import { capturePairingLanding, landingPairingCode } from "./pairingLanding.ts";
 import { PairingRecipient } from "./PairingRecipient.tsx";
-import { clearPairingLink, pendingPairingLink, subscribePairingLink, subscribeAuthenticationRejected, recordNativeAuthentication, nativeConnectionConfigGeneration } from "./runtime.ts";
+import { clearPairingLink, pendingPairingLink, subscribePairingLink, subscribeAuthenticationRejected, rejectNativeAuthentication, recordNativeAuthentication, nativeConnectionConfigGeneration } from "./runtime.ts";
 import { Login } from "./Login.tsx";
 import { Settings, type SettingsSection } from "./Settings.tsx";
 import { loadPhoneSessionOpen, savePhoneSessionOpen } from "./phoneSessionOpen.ts";
@@ -69,6 +69,7 @@ function activatePrincipalStorage(principalId: string | null): void {
 }
 
 export default function App() {
+  const [retrying, setRetrying] = useState(false);
   const initialAuthCheck = useRef(true);
   const startupRecoveryRendered = useRef(false);
   const [authed, setAuthed] = useState<boolean | null>(null);
@@ -238,11 +239,13 @@ export default function App() {
     setServerMachines(await listMachineNames().catch(() => []));
   }, []);
 
-  const recheck = useCallback(async (): Promise<ConnectFailure | undefined> => {
+  const recheck = useCallback(async (retry = false): Promise<ConnectFailure | undefined> => {
     // On device without a server URL + token, no request can succeed yet.
     const initialStartup = initialAuthCheck.current;
+    const startup = isTauri() && (initialStartup || retry);
+    const canReject = startup && !pendingPairingLink();
     initialAuthCheck.current = false;
-    setStartupFailure(undefined);
+    if (!retry) setStartupFailure(undefined);
     if (!initialStartup) {
       setStartupTimeoutElapsedMs(null);
       setStartupRecoveryElapsedMs(null);
@@ -250,18 +253,20 @@ export default function App() {
       startupRecoveryRendered.current = false;
     }
     if (needsDeviceConfig()) {
+      setStartupFailure(undefined);
       activatePrincipalStorage(null);
       setPrincipal(null);
       setAuthed(false);
       return undefined;
     }
+    const generation = nativeConnectionConfigGeneration();
     const status = await runStartupAuthCheck({
       initialStartup,
       deadlineMs: initialStartup && isAndroidTauri() ? ANDROID_STARTUP_RECOVERY_DEADLINE_MS : undefined,
       elapsedMs: appBootElapsedMs(),
       schedule: (callback, delayMs) => window.setTimeout(callback, delayMs),
       cancel: handle => window.clearTimeout(handle as number),
-      read: () => getAuthStatus({ initialStartup }),
+      read: () => getAuthStatus({ initialStartup, startupRetry: retry }),
       onTimeout: () => {
         activatePrincipalStorage(null);
         const elapsedMs = Math.round(appBootElapsedMs());
@@ -275,10 +280,14 @@ export default function App() {
         });
       },
     });
-    if (status === null) return undefined;
-    // Only the first check on app start speaks of startup; later checks report
-    // their outcome to the caller.
-    setStartupFailure(initialStartup ? status.startupFailure : undefined);
+    if (status === null || (retry && generation !== nativeConnectionConfigGeneration())) return undefined;
+    // Clearing the previous credential also cancels an incoming pairing link.
+    if (canReject && status.connectFailure === "rejected" && !pendingPairingLink()) {
+      await rejectNativeAuthentication();
+      setStartupFailure(undefined);
+      return "rejected";
+    }
+    setStartupFailure(startup ? status.startupFailure : undefined);
     activatePrincipalStorage(status.principal?.id ?? null);
     setPrincipal(status.principal);
     setAuthed(status.authenticated);
@@ -305,8 +314,28 @@ export default function App() {
   }, [loadMachines]);
 
   useEffect(() => {
-    void recheck();
+    if (initialAuthCheck.current) void recheck();
   }, [recheck]);
+
+  const retryStartup = useCallback(() => setRetrying(true), []);
+  useEffect(() => {
+    if (retrying) void recheck(true).finally(() => setRetrying(false));
+  }, [retrying, recheck]);
+
+  useEffect(() => {
+    if (!startupFailure || retrying || importedPairing || landingPairing) return;
+    const timer = window.setTimeout(retryStartup, 5_000);
+    const whenVisible = () => { if (document.visibilityState === "visible") retryStartup(); };
+    window.addEventListener("online", retryStartup);
+    window.addEventListener("focus", retryStartup);
+    document.addEventListener("visibilitychange", whenVisible);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("online", retryStartup);
+      window.removeEventListener("focus", retryStartup);
+      document.removeEventListener("visibilitychange", whenVisible);
+    };
+  }, [startupFailure, retrying, retryStartup, importedPairing, landingPairing]);
 
   useLayoutEffect(() => {
     if (authed !== false || startupFailure !== "timeout" || !startupTimingVisible || !isAndroidTauri() || startupRecoveryRendered.current) return;
@@ -354,7 +383,11 @@ export default function App() {
   if (!authed && isTauri()) {
     return (
       <Settings
+        key={startupFailure ? "recovery" : "connect"}
         variant="connect"
+        recovery={startupFailure ? {
+          retrying, onRetry: retryStartup, onEdit: () => setStartupFailure(undefined),
+        } : undefined}
         signedOutReason={signedOutReason}
         startupFailure={startupFailure}
         startupTimeoutElapsedMs={startupTimeoutElapsedMs}

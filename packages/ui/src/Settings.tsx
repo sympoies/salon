@@ -61,6 +61,7 @@ export interface SettingsProps {
   // "manage" is the settings hub reached from the header gear (all sections).
   readonly variant?: "connect" | "manage";
   readonly signedOutReason?: string;
+  readonly recovery?: { retrying: boolean; onRetry: () => void; onEdit: () => void };
   readonly startupFailure?: AuthStatus["startupFailure"];
   readonly startupTimeoutElapsedMs?: number | null;
   readonly startupRecoveryElapsedMs?: number | null;
@@ -109,6 +110,7 @@ export function Settings({
   onSaved,
   onCancel,
   variant = "manage",
+  recovery,
   startupFailure,
   signedOutReason,
   startupTimeoutElapsedMs = null,
@@ -268,6 +270,40 @@ export function Settings({
     setPairing(false); setTokenSaved(true); void checkConnection();
   }} onCancel={() => setPairing(false)} />;
   if (variant === "connect") {
+    const startupNotice = (
+      <>
+        {startupFailure ? (
+          <p className="err" role="alert">
+            {startupFailure === "timeout"
+              ? "The console connection timed out during startup. Check your connection and try again."
+              : "The app could not reach the console during startup. Check your connection and try again."}
+          </p>
+        ) : null}
+        {startupFailure === "timeout" && startupTimeoutElapsedMs !== null ? (
+          <p className="startup-timing" aria-label="Startup recovery timing">
+            Timeout fired at {(startupTimeoutElapsedMs / 1000).toFixed(2)} s
+            {startupRecoveryElapsedMs !== null
+              ? ` · Recovery rendered at ${(startupRecoveryElapsedMs / 1000).toFixed(2)} s`
+              : " · Measuring recovery render"}
+          </p>
+        ) : null}
+      </>
+    );
+    if (recovery) return (
+      <div className="login">
+        <div className="login-card">
+          <BrandTitle />
+          <p className="sub">Trying to reconnect automatically.</p>
+          {startupNotice}
+          <div className="modal-actions">
+            <button type="button" className="btn ghost" disabled={recovery.retrying} onClick={recovery.onEdit}>Edit connection</button>
+            <button type="button" className="btn primary" disabled={recovery.retrying} onClick={recovery.onRetry}>
+              {recovery.retrying ? "Retrying…" : "Retry"}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
     return (
       <div className="login">
         <form
@@ -280,21 +316,7 @@ export function Settings({
           <BrandTitle />
           {signedOutReason ? <p role="status">{signedOutReason}</p> : null}
           <p className="sub">Connect to your server.</p>
-          {startupFailure ? (
-            <p className="err" role="alert">
-              {startupFailure === "timeout"
-                ? "The console connection timed out during startup. Check your connection and try again."
-                : "The app could not reach the console during startup. Check your connection and try again."}
-            </p>
-          ) : null}
-          {startupFailure === "timeout" && startupTimeoutElapsedMs !== null ? (
-            <p className="startup-timing" aria-label="Startup recovery timing">
-              Timeout fired at {(startupTimeoutElapsedMs / 1000).toFixed(2)} s
-              {startupRecoveryElapsedMs !== null
-                ? ` · Recovery rendered at ${(startupRecoveryElapsedMs / 1000).toFixed(2)} s`
-                : " · Measuring recovery render"}
-            </p>
-          ) : null}
+          {startupNotice}
           <label>
             Server URL
             <input

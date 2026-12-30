@@ -377,7 +377,7 @@ export interface AuthStatus {
 
 export type ConnectFailure = "rejected" | "unreachable" | "unexpected";
 
-export async function getAuthStatus(options?: { initialStartup?: boolean }): Promise<AuthStatus> {
+export async function getAuthStatus(options?: { initialStartup?: boolean; startupRetry?: boolean }): Promise<AuthStatus> {
   const started = performance.now();
   const generation = nativeConnectionConfigGeneration();
   let r: Json;
@@ -402,8 +402,11 @@ export async function getAuthStatus(options?: { initialStartup?: boolean }): Pro
     // pending after abort. Connection settings/login provide the retry path.
     return { authenticated: false, openAccess: false, principal: null, startupFailure, connectFailure: "unreachable" };
   }
-  const b = r.body as { authenticated?: boolean; openAccess?: boolean; principal?: unknown } | undefined;
-  if (isTauri() && generation !== nativeConnectionConfigGeneration()) {
+  const b = r.body as { ok?: boolean; authenticated?: boolean; openAccess?: boolean; principal?: unknown } | undefined;
+  // An intermediary can return 401 or 403 without checking the saved credential.
+  const startup = options?.initialStartup || options?.startupRetry;
+  const answered = r.status >= 200 && r.status < 300 && b?.ok === true && typeof b.authenticated === "boolean";
+  if (isTauri() && (generation !== nativeConnectionConfigGeneration() || (startup && !answered))) {
     return { authenticated: false, openAccess: false, principal: null, startupFailure: "transport", connectFailure: "unreachable" };
   }
   const authenticated = r.status >= 200 && r.status < 300 && b?.authenticated === true;
