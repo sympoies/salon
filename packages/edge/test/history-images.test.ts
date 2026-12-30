@@ -50,6 +50,7 @@ test("history images use authenticated proxy bytes and preserve only explicit de
     assert.equal(seen[2]?.path,`/history/sessions/history/images/${uploadReference}`);
     const deleted = await fetch(path("deleted"),{headers:{cookie}});
     assert.equal(deleted.status,404);
+    assert.equal(deleted.headers.get("cache-control"),"private, no-store");
     assert.deepEqual(await deleted.json(),{ok:false,error:{code:"history-image-deleted",message:"Image deleted"}});
     for (const history of ["old","oversized","unsupported"]) {
       const response = await fetch(path(history),{headers:{cookie}});

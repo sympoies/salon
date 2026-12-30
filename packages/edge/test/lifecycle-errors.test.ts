@@ -8,6 +8,7 @@ test("archive and delete safely explain child-guard refusal without exposing dae
     let status = 0;
     let payload = "";
     const response = {
+      hasHeader: () => false,
       writeHead(code: number) { status = code; },
       end(value: string) { payload = value; },
     } as unknown as ServerResponse;
@@ -40,6 +41,7 @@ test("termination verification failures retain safe reason-specific guidance", (
   ]) {
     let payload = "";
     const response = {
+      hasHeader: () => false,
       writeHead() {},
       end(value: string) { payload = value; },
     } as unknown as ServerResponse;
@@ -61,6 +63,7 @@ test("history resume forwards the live session that already owns the conversatio
   let status = 0;
   let payload = "";
   const response = {
+    hasHeader: () => false,
     writeHead(code: number) { status = code; },
     end(value: string) { payload = value; },
   } as unknown as ServerResponse;
@@ -94,6 +97,7 @@ test("history resume account unavailable explains no session was started without
   let status = 0;
   let payload = "";
   const response = {
+    hasHeader: () => false,
     writeHead(code: number) { status = code; },
     end(value: string) { payload = value; },
   } as unknown as ServerResponse;
@@ -117,6 +121,7 @@ test("archive refused for an invalid account binding explains the session was no
     let status = 0;
     let payload = "";
     const response = {
+      hasHeader: () => false,
       writeHead(value: number) { status = value; },
       end(value: string) { payload = value; },
     } as unknown as ServerResponse;
@@ -143,6 +148,7 @@ test("history resume forwards original_account_known only when it is a boolean",
   for (const [value, expected] of cases) {
     let payload = "";
     const response = {
+      hasHeader: () => false,
       writeHead() {},
       end(text: string) { payload = text; },
     } as unknown as ServerResponse;
@@ -167,6 +173,7 @@ test("#712 history resume keeps an unlisted daemon error code without its privat
   let payload = "";
   let status = 0;
   const response = {
+    hasHeader: () => false,
     writeHead(code: number) { status = code; },
     end(value: string) { payload = value; },
   } as unknown as ServerResponse;
@@ -194,7 +201,7 @@ test("#712 create, archive, delete and account switch keep an unlisted daemon er
     ["account switch", (res: ServerResponse) => forwardSessionAccountDaemon(res, daemon, "work", "inc-1"), "account switch failed"],
   ] as const) {
     let payload = "";
-    const response = { writeHead() {}, end(value: string) { payload = value; } } as unknown as ServerResponse;
+    const response = { hasHeader: () => false, writeHead() {}, end(value: string) { payload = value; } } as unknown as ServerResponse;
     forward(response);
     const body = JSON.parse(payload);
     assert.equal(body.error.code, "coordination-runtime-unverified", route);
@@ -207,6 +214,7 @@ function forwardCreateError(code: string, details: unknown): { status: number; b
   let status = 0;
   let payload = "";
   const response = {
+    hasHeader: () => false,
     writeHead(value: number) { status = value; },
     end(value: string) { payload = value; },
   } as unknown as ServerResponse;

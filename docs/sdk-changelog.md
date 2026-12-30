@@ -8,6 +8,13 @@ Changes in each Salon core SDK release, newest first.
 
 ## Unreleased
 
+- History messages keep `audio` descriptors, and the edge serves the files from
+  `GET /api/history/sessions/:machine/:id/audio/:audio` (issues #1178 and #1345). Audio on a user
+  message is open to anyone who can read the history. Only root and the session's owner see and fetch
+  audio on an assistant message. `./conversation-audio` is a new export of the shared package. The daemon
+  must support audio, and the UI has no player yet. See
+  [conversation audio](../packages/edge/README.md#conversation-audio).
+- Refused history image reads now send `cache-control: private, no-store`, as successful ones do.
 - `displayDefaults` can name a session's model by exact model id with `models`, a record of
   `{ label, detail? }`. The badge, the activity details and the context usage detail show the
   label, and the popover and activity details also show `detail`. The session data and the model

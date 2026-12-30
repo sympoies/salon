@@ -1,0 +1,35 @@
+{
+  "messages": [
+    {
+      "id": "user-row",
+      "role": "user",
+      "text": "Synthetic voice message",
+      "audio": [
+        {
+          "id": "aaaaaaaaaaaaaaaa.0.0.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "original_name": "voice-0001.ogg",
+          "bytes": 12404,
+          "mime": "audio/ogg"
+        },
+        {
+          "id": "aaaaaaaaaaaaaaaa.0.1.cccccccccccccccccccccccccccccccc",
+          "original_name": "voice-0002.wav"
+        }
+      ]
+    },
+    {
+      "id": "assistant-row",
+      "role": "assistant",
+      "text": "Synthetic recording: agent-session-audio:0123456789abcdef0123456789abcdef",
+      "audio": [
+        {
+          "id": "aaaaaaaaaaaaaaaa.1.0.dddddddddddddddddddddddddddddddd",
+          "ref": "agent-session-audio:0123456789abcdef0123456789abcdef",
+          "original_name": "tone.m4a",
+          "bytes": 48213,
+          "mime": "audio/mp4"
+        }
+      ]
+    }
+  ]
+}
