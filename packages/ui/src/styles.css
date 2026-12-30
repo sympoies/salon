@@ -2214,7 +2214,7 @@ textarea {
   height: 100%;
   padding: var(--space-lg);
 }
-.page-overlay > .settings-desktop > .dash-head {
+.page-overlay > .settings-desktop > header {
   display: contents;
 }
 .page-overlay > .settings-desktop .settings-title {
