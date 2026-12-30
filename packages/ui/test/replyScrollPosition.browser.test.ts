@@ -37,6 +37,7 @@ test("adding a reply or older messages respects the reader's place in the conver
     import { syncPhoneTier } from "/src/phoneTier.ts";
     import { addReplies } from "fixture-outbox";
 
+    const loadedImages = new WeakSet();
     const session = makeSession({ id: "sample", machine: "fixture", cwd: "/workspace", repo_name: "sample",
       session_incarnation: "sample-incarnation",
       title: "Sample conversation", provider_resume: { provider: "codex", session_id: "sample-thread" } });
@@ -80,6 +81,9 @@ test("adding a reply or older messages respects the reader's place in the conver
           machineReachable: true, swipeEnabled: false, onSwipe() {}, refreshRef: { current: null } });
       createRoot(document.querySelector("#root")).render(content);
       await waitFor(() => viewport() && message("message-23"));
+      viewport().addEventListener("load", event => {
+        if (event.target instanceof HTMLImageElement) loadedImages.add(event.target);
+      }, true);
       await afterLayout();
     };
     window.attachImage = async () => {
@@ -102,7 +106,10 @@ test("adding a reply or older messages respects the reader's place in the conver
       });
     };
     window.previewPlace = async () => {
-      await waitFor(() => viewport().querySelector('[data-status="sending"] .outgoing-attachment-preview')?.naturalHeight);
+      await waitFor(() => {
+        const image = viewport().querySelector('[data-status="sending"] .outgoing-attachment-preview');
+        return image && loadedImages.has(image);
+      });
       return window.place();
     };
     window.showHistory = async () => {
@@ -114,7 +121,10 @@ test("adding a reply or older messages respects the reader's place in the conver
     };
     window.finishImage = async () => {
       window.loadImage();
-      await waitFor(() => message("sent").querySelector("img")?.naturalHeight);
+      await waitFor(() => {
+        const image = message("sent").querySelector("img");
+        return image && loadedImages.has(image);
+      });
       return window.place();
     };
     window.sendAtBottom = async text => {
