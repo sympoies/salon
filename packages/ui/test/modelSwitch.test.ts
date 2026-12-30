@@ -1,9 +1,17 @@
 import { strict as assert } from "node:assert";
-import { test } from "node:test";
+import { after, test } from "node:test";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { Window } from "happy-dom";
 import { modelSuggestions, modelSwitchCommand, unavailableModel } from "../src/modelSwitch.ts";
 import { stuckTurn } from "../src/stuckTurn.ts";
 import type { HistoryMessage, Session, TurnState } from "../src/types.ts";
 import { makeSession } from "./support/fixtures.ts";
+import { createUiSsrHarness } from "./support/ssr.ts";
+import { fixedDisplayDefaults } from "./support/displayDefaults.ts";
+
+const ssr = createUiSsrHarness();
+after(async () => ssr.close());
 
 const ERROR = "There's an issue with the selected model (example-model). It may not exist or you may not have access to it. Run /model to pick a different model.";
 
@@ -50,6 +58,46 @@ test("a failed turn that ends with the error names the model and offers Continue
   assert.match(waiting!.text, /Auto-resume will continue it\.$/);
   // The switch itself is a runtime command row, not the next try.
   assert.equal(stuckTurn(failed(), null, [error, row("c1", "user", "/model other-model", 20, { row_class: "runtime_command" })])?.unavailableModel, "example-model");
+});
+
+test("the model switch lists and sends the model id, not its display label", async () => {
+  const window = new Window({ url: "http://localhost" });
+  const previous = { window: globalThis.window, document: globalThis.document, HTMLElement: globalThis.HTMLElement,
+    Element: globalThis.Element, IS_REACT_ACT_ENVIRONMENT: globalThis.IS_REACT_ACT_ENVIRONMENT };
+  Object.assign(globalThis, { window, document: window.document, HTMLElement: window.HTMLElement,
+    Element: window.Element, IS_REACT_ACT_ENVIRONMENT: true });
+  const container = window.document.createElement("div"); window.document.body.append(container);
+  const root = createRoot(container);
+  try {
+    const { UiExtensionsProvider, createUiExtensionRegistry } = await ssr.loadModule<typeof import("../src/extensions.tsx")>("/src/extensions.tsx");
+    const { ModelSwitchDialog } = await ssr.loadModule<typeof import("../src/ModelSwitchDialog.tsx")>("/src/ModelSwitchDialog.tsx");
+    const { ModelSuggestionsContext } = await ssr.loadModule<typeof import("../src/modelSwitch.ts")>("/src/modelSwitch.ts");
+    const registry = createUiExtensionRegistry([{ id: "models", displayDefaults: fixedDisplayDefaults({
+      models: { "example-model": { label: "Example Model" } },
+    }) }]);
+    const sent: string[] = [];
+    const session = makeSession({ id: "switching", machine: "fixture", agent: "claude", model: "gone-model" });
+    await act(async () => root.render(
+      createElement(UiExtensionsProvider, { registry },
+        createElement(ModelSuggestionsContext.Provider, { value: () => ["example-model"] },
+          createElement(ModelSwitchDialog, {
+            session, failedModel: "gone-model",
+            onSwitch: (command: string) => { sent.push(command); },
+            onClose: () => {},
+          }))),
+    ));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    assert.ok(window.document.querySelector(".model-switch"), "the dialog renders");
+    const options = [...window.document.querySelectorAll<HTMLElement>(".model-switch-options .btn")];
+    assert.deepEqual(options.map((option) => option.textContent), ["example-model"], "the option shows the id, not the display label");
+    await act(async () => options[0]!.click());
+    const submit = [...window.document.querySelectorAll<HTMLButtonElement>("button[type=submit]")][0]!;
+    await act(async () => submit.click());
+    assert.deepEqual(sent, ["/model example-model"], "Switch sends the id");
+  } finally {
+    await act(async () => root.unmount());
+    Object.assign(globalThis, previous); window.close();
+  }
 });
 
 test("no other failure, older error or later message counts as an unavailable model", () => {

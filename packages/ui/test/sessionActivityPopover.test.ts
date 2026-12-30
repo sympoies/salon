@@ -6,6 +6,7 @@ import { createElement, type ComponentType } from "react";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { SessionActivityPopoverProps } from "../src/SessionActivityPopover.tsx";
+import type { DisplayDefaults } from "../src/extensions.tsx";
 import { assertActiveElement, assertNoElement } from "./support/domAssert.ts";
 import { makeSession } from "./support/fixtures.ts";
 import { createUiSsrHarness } from "./support/ssr.ts";
@@ -404,6 +405,52 @@ test("activity trigger pins metadata-only details and dismisses with Escape", as
   });
   assertNoElement(mounted.container, '[role="dialog"]');
   assertActiveElement(mounted.window, trigger);
+});
+
+test("the details read the live model display defaults and append a detail when there is one", async () => {
+  const { UiExtensionsProvider, createUiExtensionRegistry } = await ssr.loadModule<
+    typeof import("../src/extensions.tsx")
+  >("/src/extensions.tsx");
+  const mounted = installDom();
+  cleanupStack.push(mounted.cleanup);
+  const props = fixture();
+  const session = { ...props.session, model: "gpt-example" };
+  const module = await ssr.loadModule<{
+    SessionActivityPopover: ComponentType<SessionActivityPopoverProps>;
+  }>("/src/SessionActivityPopover.tsx");
+  let defaults: DisplayDefaults = { models: { "gpt-example": { label: "Example GPT", detail: "Serves the example model" } } };
+  const listeners = new Set<() => void>();
+  const registry = createUiExtensionRegistry([{ id: "models", displayDefaults: {
+    subscribe: (listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); },
+    snapshot: () => defaults,
+  } }]);
+  await act(async () => {
+    mounted.root.render(createElement(UiExtensionsProvider, { registry }, createElement(module.SessionActivityPopover, {
+      ...props,
+      session,
+      machineReachable: true,
+      focused: true,
+      terminalStatus: "open",
+    })));
+  });
+  await act(async () => mounted.container.querySelector<HTMLButtonElement>(".session-activity-trigger")!
+    .dispatchEvent(new mounted.window.MouseEvent("click", { bubbles: true })));
+  const modelRow = () => [...mounted.container.querySelectorAll(".session-activity-row")]
+    .find(row => row.querySelector(".session-activity-label")?.textContent === "Model")
+    ?.querySelector(".session-activity-value")?.textContent;
+
+  assert.equal(modelRow(), "Example GPT · Serves the example model", "the popover names the model through its own source");
+
+  const publish = async (next: DisplayDefaults) => {
+    defaults = next;
+    await act(async () => { for (const listener of [...listeners]) listener(); });
+  };
+
+  await publish({ models: { "gpt-example": { label: "Example GPT" } } });
+  assert.equal(modelRow(), "Example GPT", "an entry without a detail adds no second line");
+
+  await publish({});
+  assert.equal(modelRow(), "gpt-example", "a model with no entry keeps its id");
 });
 
 test("exact clear removes attention and starts the new Working phase timer", async () => {

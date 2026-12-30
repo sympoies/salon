@@ -8,6 +8,10 @@ Changes in each Salon core SDK release, newest first.
 
 ## Unreleased
 
+- `displayDefaults` can name a session's model by exact model id with `models`, a record of
+  `{ label, detail? }`. The badge, the activity details and the context usage detail show the
+  label, and the popover and activity details also show `detail`. The session data and the model
+  switch keep the real id. See [package boundary](package-boundary.md#display-defaults).
 - `ctx.outbox.admit` accepts an optional `telegramMessageId` (issue #1529). The daemon can then record
   which Telegram message a prompt came from. The edge sends the ID only to a daemon that advertises
   `telegram_message_id`. A replay with a different, missing or added ID returns `409 input-id-conflict`.

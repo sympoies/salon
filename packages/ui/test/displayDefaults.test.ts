@@ -165,6 +165,19 @@ test("changing another host's color before the defaults arrive keeps a saved cor
   } finally { await app.close(); }
 });
 
+test("a color being picked survives a snapshot that only adds model names", { timeout: 15_000 }, async () => {
+  const app = await mountApp();
+  try {
+    const machineColors = { mesa: "#ef5350" };
+    await app.arrive({ machineColors });
+    const input = await app.draftColor("cedar", "#123456");
+    await app.arrive({ machineColors: { ...machineColors }, models: { "example-model": { label: "Example Model" } } });
+    assert.equal(input.value, "#123456");
+    await act(async () => input.blur());
+    assert.deepEqual(app.savedColors(), { cedar: "#123456" });
+  } finally { await app.close(); }
+});
+
 test("a color being picked survives an update that does not change any default color", { timeout: 15_000 }, async () => {
   const app = await mountApp();
   try {

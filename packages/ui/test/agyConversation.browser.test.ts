@@ -159,7 +159,7 @@ async function openFixture(t: TestContext) {
   const code = output.output.filter(item => item.type === "chunk").map(item => item.code).join("\n");
   const css = output.output.filter(item => item.type === "asset").map(item => String(item.source)).join("\n");
   const file = join(directory, "fixture.html");
-  writeFileSync(file, `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+  writeFileSync(file, `<!doctype html><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
     <style>${css} .terminal-pane,.term-host { height: 320px }</style>
     <div id="root"></div><script type="module">${code.replaceAll("</script", "<\\/script")}</script>`);
 
