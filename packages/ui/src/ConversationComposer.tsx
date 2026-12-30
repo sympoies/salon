@@ -151,7 +151,6 @@ interface ConversationComposerProps {
   /** The view's switch to this session's terminal, where it has one (#921). */
   readonly onTerminal?: () => void;
   readonly composerId?: string;
-  readonly hidden?: boolean;
   /** The provider command bar is open (toggled by the Provider commands button). */
   readonly commandBarOpen?: boolean;
   readonly onToggleCommandBar?: () => void;
@@ -165,12 +164,12 @@ interface ConversationComposerProps {
  */
 export function ConversationComposer(props: ConversationComposerProps) {
   if (isReadOnlySession(props.session)) {
-    return <p className="conversation-read-only hint" role="status" hidden={props.hidden}>{READ_ONLY_HINT}</p>;
+    return <p className="conversation-read-only hint" role="status">{READ_ONLY_HINT}</p>;
   }
   return <EditableConversationComposer {...props} />;
 }
 
-function EditableConversationComposer({ session, machineReachable, replyDrafts, messages = [], messagesReady = false, recovery, onTerminal, composerId = "conversation-composer", hidden = false, commandBarOpen = false, onToggleCommandBar, onBusyChange, onVoiceOpenChange }: ConversationComposerProps) {
+function EditableConversationComposer({ session, machineReachable, replyDrafts, messages = [], messagesReady = false, recovery, onTerminal, composerId = "conversation-composer", commandBarOpen = false, onToggleCommandBar, onBusyChange, onVoiceOpenChange }: ConversationComposerProps) {
   const key = sessionKey(session);
   const localDrafts = useRef<ConversationReplyDrafts>(new Map()).current;
   const drafts = replyDrafts ?? localDrafts;
@@ -216,9 +215,6 @@ function EditableConversationComposer({ session, machineReachable, replyDrafts, 
     setSavedDrafts(null); setSavedOpen(false); setSavedUnsupported(false); setSavedText(null); setSavedSelected(null); setSavedEmpty(null); setDiscardUnsupported(false); setDiscarding(false); setSavedError("");
     return () => { savedRequest.current++; };
   }, [dismissConfirmation, savedTarget]);
-  useLayoutEffect(() => {
-    if (hidden) { dismissConfirmation(); setModelSwitchTarget(null); savedRequest.current++; setSavedOpen(false); setSavedText(null); }
-  }, [dismissConfirmation, hidden]);
   const openSavedDrafts = async () => {
     const request = ++savedRequest.current;
     setSavedText(null);
@@ -285,7 +281,7 @@ function EditableConversationComposer({ session, machineReachable, replyDrafts, 
     const observer = new ResizeObserver(resize);
     observer.observe(textarea);
     return () => observer.disconnect();
-  }, [draft, hidden]);
+  }, [draft]);
   // A reply is its own bubble in the conversation, so no "Sent" notice (#969).
   const [voiceToken, setVoiceToken] = useState(0);
   const [uploading, setUploading] = useState("");
@@ -473,7 +469,7 @@ function EditableConversationComposer({ session, machineReachable, replyDrafts, 
   };
 
   return (
-    <footer id={composerId} className="conversation-composer" hidden={hidden} onDragOver={onDragOver} onDrop={onDrop}>
+    <footer id={composerId} className="conversation-composer" onDragOver={onDragOver} onDrop={onDrop}>
       {session.stale_draft && !savedUnsupported && savedEmpty !== session.stale_draft.draft_id ? <div className="conversation-saved-drafts-row"><button type="button" className="btn ghost" onClick={() => void openSavedDrafts()}>Saved drafts</button></div> : null}
       {confirmation}
       {savedOpen ? <section className="conversation-saved-drafts" aria-label="Saved drafts">

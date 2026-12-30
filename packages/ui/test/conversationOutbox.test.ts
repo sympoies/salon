@@ -104,7 +104,6 @@ async function mount(factory = new IDBFactory()) {
   // #921: the view's switch to the terminal, where it has one.
   let onTerminal:(()=>void)|undefined;
   let messagesReady=false;
-  let hidden=false;
   // #959: the models the Dashboard's sessions report, where a Dashboard is mounted.
   let suggestions:((session:Session,failedModel:string)=>readonly string[])|undefined;
   const {ModelSuggestionsContext}=await ssr.loadModule<typeof import("../src/modelSwitch.ts")>("/src/modelSwitch.ts");
@@ -117,7 +116,7 @@ async function mount(factory = new IDBFactory()) {
     latestSession=session;
     function Background(){queueModule.useConversationOutboxDelivery([session],new Set(reachable?["fixture"]:[]), async () => {});return null;}
     await act(async()=>root.render(createElement(Fragment,null,...Array.from({length:replyViews},(_,view)=>createElement(OutgoingReplies,{key:`replies-${view}`,session,messages:transcript})),
-      background ? createElement(Background) : createElement(ModelSuggestionsContext.Provider,{value:suggestions??(()=>[])},createElement(ConversationComposer,{session,machineReachable:reachable,replyDrafts:drafts,messages:transcript,messagesReady,recovery,onTerminal,hidden,onBusyChange(){},onVoiceOpenChange(){}})))));
+      background ? createElement(Background) : createElement(ModelSuggestionsContext.Provider,{value:suggestions??(()=>[])},createElement(ConversationComposer,{session,machineReachable:reachable,replyDrafts:drafts,messages:transcript,messagesReady,recovery,onTerminal,onBusyChange(){},onVoiceOpenChange(){}})))));
     await settle();
   };
   async function settle(){await act(async()=>{for(let i=0;i<20;i++)await new Promise<void>(resolve=>setImmediate(resolve));});}
@@ -141,7 +140,6 @@ async function mount(factory = new IDBFactory()) {
     replyViews(count:number){replyViews=count;},
     recovery(value:typeof recovery){recovery=value;},
     terminal(value:typeof onTerminal){onTerminal=value;},
-    hidden(value:boolean){hidden=value;},
     suggestions(value:typeof suggestions){suggestions=value;},
     // The server reports a new state for the reply at `index`.
     async sharedState(index:number,state:string){(globalThis.__outboxSharedItems![index] as {state:string}).state=state;
@@ -475,17 +473,12 @@ test("#959 Switch model sends one /model command, keeps the draft, and then offe
   }finally{await h.close();}
 });
 
-test("#959 a restarted session or a hidden composer closes the model picker without sending",async()=>{
+test("#959 a restarted session closes the model picker without sending",async()=>{
   const h=await mount();try{
     await failOnModel(h);
     await h.click("Switch model");await typeModel("other-model");
     await h.render("idle",1,failedTurn(1,{},{...claude,session_incarnation:"inc-2"}));
     assertNoElement(window.document,".model-switch","the picker belonged to the earlier launch");
-    await h.click("Switch model");
-    h.hidden(true);await h.render("idle",1,failedTurn(1,{},{...claude,session_incarnation:"inc-2"}));
-    assertNoElement(window.document,".model-switch","a hidden composer has no picker");
-    h.hidden(false);await h.render("idle",1,failedTurn(1,{},{...claude,session_incarnation:"inc-2"}));
-    assertNoElement(window.document,".model-switch","showing the composer again does not reopen it");
     assert.equal(h.requests.length,0);
   }finally{await h.close();}
 });
