@@ -138,6 +138,18 @@ export class OutboxError extends Error {
   constructor(code: string, status: number) { super(code); this.code = code; this.status = status; }
 }
 
+export function outboxRowMayReachProvider(
+  db: DatabaseSync,
+  row: { queue_eligible: number },
+  current: Pick<SharedOutboxItem, "state" | "request_id">,
+): boolean {
+  if (current.state === "queued") return row.queue_eligible === 1;
+  if (current.state !== "sending" && current.state !== "unknown") return false;
+  if (!current.request_id) return true;
+  const attempt = db.prepare("SELECT obsolete FROM outbox_attempts WHERE request_id=?").get(current.request_id) as { obsolete: number } | undefined;
+  return attempt?.obsolete !== 1 && !db.prepare("SELECT 1 FROM outbox_queue_acknowledgements WHERE request_id=?").get(current.request_id);
+}
+
 /** Owns only outbox tables in the configured state DB. Transactions never span network I/O. */
 export class OutboxStore {
   readonly #db: DatabaseSync;
@@ -1262,12 +1274,7 @@ export class OutboxStore {
       .all(...states) as { target: string }[]).map(row => JSON.parse(row.target) as OutboxTarget);
   }
   #mayReachProvider(row: ItemRow): boolean {
-    const current = item(row);
-    if (current.state === "queued") return row.queue_eligible === 1;
-    if (current.state !== "sending" && current.state !== "unknown") return false;
-    if (!current.request_id) return true;
-    const attempt = this.#db.prepare("SELECT obsolete FROM outbox_attempts WHERE request_id=?").get(current.request_id) as { obsolete: number } | undefined;
-    return attempt?.obsolete !== 1 && !this.#db.prepare("SELECT 1 FROM outbox_queue_acknowledgements WHERE request_id=?").get(current.request_id);
+    return outboxRowMayReachProvider(this.#db, row, item(row));
   }
   lifecycle(machine: string, sessionId: string): OutboxLifecycle | undefined {
     const row = this.#db.prepare("SELECT incarnation,owner_token,operation FROM outbox_lifecycle WHERE machine=? AND session_id=?")
