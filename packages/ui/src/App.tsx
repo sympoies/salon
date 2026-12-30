@@ -242,7 +242,8 @@ export default function App() {
   const recheck = useCallback(async (retry = false): Promise<ConnectFailure | undefined> => {
     // On device without a server URL + token, no request can succeed yet.
     const initialStartup = initialAuthCheck.current;
-    const startup = isTauri() && (initialStartup || retry) && !pendingPairingLink();
+    const startup = isTauri() && (initialStartup || retry);
+    const canReject = startup && !pendingPairingLink();
     initialAuthCheck.current = false;
     if (!retry) setStartupFailure(undefined);
     if (!initialStartup) {
@@ -258,6 +259,7 @@ export default function App() {
       setAuthed(false);
       return undefined;
     }
+    const generation = nativeConnectionConfigGeneration();
     const status = await runStartupAuthCheck({
       initialStartup,
       deadlineMs: initialStartup && isAndroidTauri() ? ANDROID_STARTUP_RECOVERY_DEADLINE_MS : undefined,
@@ -278,9 +280,9 @@ export default function App() {
         });
       },
     });
-    if (status === null) return undefined;
+    if (status === null || (retry && generation !== nativeConnectionConfigGeneration())) return undefined;
     // Clearing the previous credential also cancels an incoming pairing link.
-    if (startup && status.connectFailure === "rejected" && !pendingPairingLink()) {
+    if (canReject && status.connectFailure === "rejected" && !pendingPairingLink()) {
       await rejectNativeAuthentication();
       setStartupFailure(undefined);
       return "rejected";
