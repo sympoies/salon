@@ -513,18 +513,40 @@ export function headerUsageAccessibleLabel(providers: readonly ProviderUsage[], 
 // Presentation order for the full Usage page: Claude first, then Codex, then
 // agy, then any other provider — matching the header widget's Claude-first order (see
 // pickHeaderUsage). The reader payload's order is not guaranteed, so the page
-// imposes its own. Inside a provider, accounts come by the weekly window's
-// reset timestamp, soonest first, so the account whose quota frees up next
-// reads first; accounts without a known weekly reset go last. The stable sort
-// keeps the reader's relative order for ties. A Map (not a plain object) is
-// used for the rank lookup so a reader-supplied provider name like "toString"
-// can't resolve to an inherited member and poison the comparator with a
-// non-number.
+// imposes its own. Inside a provider, accounts that cannot be used (see
+// UNUSABLE_USAGE_REASONS) sort last, after every working account. The other
+// accounts come by the weekly window's reset timestamp, soonest first, so the
+// account whose quota frees up next reads first; accounts without a known
+// weekly reset go after those with one but before the moved accounts. The
+// moved accounts keep the same weekly-reset order among themselves. The
+// stable sort keeps the reader's relative order for ties. A Map (not a plain
+// object) is used for the rank lookup so a reader-supplied provider name like
+// "toString" can't resolve to an inherited member and poison the comparator
+// with a non-number.
 const PROVIDER_ORDER = new Map<string, number>([
   ["claude", 0],
   ["codex", 1],
   ["agy", 2],
 ]);
+
+// Reason codes that mean the account cannot be used right now: the sign-in is
+// required or expired, the subscription is inactive or past due, the
+// organization is disabled, or the account has no permission. Such an account
+// sorts last within its provider even while a cached window still carries a
+// reset time. Temporary read failures (rate_limited, timeout,
+// service_unavailable, unknown, null) do not move an account.
+const UNUSABLE_USAGE_REASONS = new Set<ProviderUsageReason>([
+  "auth_required",
+  "auth_expired",
+  "subscription_inactive",
+  "billing_past_due",
+  "organization_disabled",
+  "permission_denied",
+]);
+
+function unusableUsageRank(provider: ProviderUsage): number {
+  return provider.reason_code !== null && UNUSABLE_USAGE_REASONS.has(provider.reason_code) ? 1 : 0;
+}
 
 // The weekly window's reset timestamp in epoch seconds — the same value the
 // Weekly bar renders as "resets in …". Null when the provider reports no
@@ -542,6 +564,10 @@ export function orderUsageProviders(providers: readonly ProviderUsage[]): Provid
     const byRank = rank(a) - rank(b);
     if (byRank !== 0) {
       return byRank;
+    }
+    const byUsability = unusableUsageRank(a) - unusableUsageRank(b);
+    if (byUsability !== 0) {
+      return byUsability;
     }
     const resetA = weeklyResetAt(a);
     const resetB = weeklyResetAt(b);

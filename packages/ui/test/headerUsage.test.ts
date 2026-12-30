@@ -282,6 +282,83 @@ test("orderUsageProviders ignores the 5h window when ordering accounts", () => {
   );
 });
 
+test("orderUsageProviders sorts accounts with unusable reason codes last within their provider", () => {
+  // An account whose sign-in failed or whose subscription cannot be used keeps
+  // its place while a cached window still carries a reset time; it must sort
+  // after every working account of the provider instead. The moved accounts
+  // keep the weekly-reset order among themselves.
+  const workingEarly = provider({ account: "acct-working-early", windows: [weeklyWindow(5000)] });
+  const workingLate = provider({ account: "acct-working-late", windows: [weeklyWindow(9000)] });
+  const authRequired = provider({ account: "acct-auth-required", ok: false, reason_code: "auth_required", windows: [weeklyWindow(1000)] });
+  const authExpired = provider({ account: "acct-auth-expired", ok: false, reason_code: "auth_expired", windows: [weeklyWindow(2000)] });
+  const subscriptionInactive = provider({ account: "acct-sub-inactive", ok: false, reason_code: "subscription_inactive", windows: [weeklyWindow(3000)] });
+  const billingPastDue = provider({ account: "acct-billing", ok: false, reason_code: "billing_past_due", windows: [weeklyWindow(4000)] });
+  const organizationDisabled = provider({ account: "acct-org-disabled", ok: false, reason_code: "organization_disabled", windows: [weeklyWindow(6000)] });
+  const permissionDenied = provider({ account: "acct-no-access", ok: false, reason_code: "permission_denied", windows: [weeklyWindow(7000)] });
+  const ordered = orderUsageProviders([
+    organizationDisabled, workingLate, authRequired, workingEarly,
+    authExpired, subscriptionInactive, billingPastDue, permissionDenied,
+  ]);
+  assert.deepEqual(
+    ordered.map((p) => p.account),
+    [
+      "acct-working-early", "acct-working-late",
+      "acct-auth-required", "acct-auth-expired", "acct-sub-inactive",
+      "acct-billing", "acct-org-disabled", "acct-no-access",
+    ],
+  );
+});
+
+test("orderUsageProviders places accounts without a known weekly reset before moved accounts", () => {
+  // A working account with no known weekly reset stays after working accounts
+  // with a reset but ahead of any account moved last, even one whose cached
+  // weekly window resets soonest.
+  const working = provider({ account: "acct-working", windows: [weeklyWindow(5000)] });
+  const noReset = provider({ account: "acct-no-reset", windows: [] });
+  const authExpired = provider({ account: "acct-auth-expired", ok: false, reason_code: "auth_expired", windows: [weeklyWindow(1000)] });
+  const ordered = orderUsageProviders([authExpired, noReset, working]);
+  assert.deepEqual(
+    ordered.map((p) => p.account),
+    ["acct-working", "acct-no-reset", "acct-auth-expired"],
+  );
+});
+
+test("orderUsageProviders keeps accounts with transient read failures in weekly-reset order", () => {
+  // A temporary read failure (rate limited, timeout, service unavailable,
+  // unknown, or no reason code) does not move an account: the weekly-reset
+  // order applies as if the reason code were absent.
+  const rateLimited = provider({ account: "acct-rate-limited", ok: false, reason_code: "rate_limited", windows: [weeklyWindow(1000)] });
+  const timeout = provider({ account: "acct-timeout", ok: false, reason_code: "timeout", windows: [weeklyWindow(2000)] });
+  const unavailable = provider({ account: "acct-unavailable", ok: false, reason_code: "service_unavailable", windows: [weeklyWindow(3000)] });
+  const noReason = provider({ account: "acct-no-reason", windows: [weeklyWindow(4000)] });
+  const working = provider({ account: "acct-working", windows: [weeklyWindow(5000)] });
+  const unknown = provider({ account: "acct-unknown", ok: false, reason_code: "unknown", windows: [weeklyWindow(null)] });
+  const ordered = orderUsageProviders([working, unknown, unavailable, noReason, rateLimited, timeout]);
+  assert.deepEqual(
+    ordered.map((p) => p.account),
+    ["acct-rate-limited", "acct-timeout", "acct-unavailable", "acct-no-reason", "acct-working", "acct-unknown"],
+  );
+});
+
+test("orderUsageProviders keeps provider grouping ahead of the unusable-account order and leaves header selection unchanged", () => {
+  // An unusable Claude account stays in the Claude group, ahead of every
+  // working Codex account: the reason code only reorders accounts inside one
+  // provider. The header still selects the provider default by its own rule,
+  // independent of the Usage page order.
+  const claudeUnusable = provider({ provider: "claude", label: "Claude", account: "acct-claude-out", ok: false, reason_code: "auth_expired", windows: [weeklyWindow(9000)] });
+  const codexWorking = provider({ account: "acct-codex", windows: [weeklyWindow(1000)] });
+  const codexFailed = provider({ account: "acct-codex-failed", ok: false, reason_code: "auth_required", windows: [weeklyWindow(500)] });
+  const ordered = orderUsageProviders([codexFailed, claudeUnusable, codexWorking]);
+  assert.deepEqual(
+    ordered.map((p) => `${p.provider}:${p.account ?? ""}`),
+    ["claude:acct-claude-out", "codex:acct-codex", "codex:acct-codex-failed"],
+  );
+  assert.deepEqual(
+    pickHeaderUsage([codexFailed, claudeUnusable, codexWorking], { codex: "acct-codex" }).map((p) => `${p.provider}:${p.account ?? ""}`),
+    ["claude:acct-claude-out", "codex:acct-codex"],
+  );
+});
+
 test("pickHeaderUsage tolerates missing providers and null timestamps", () => {
   assert.deepEqual(pickHeaderUsage([]), []);
   assert.equal(pickHeaderUsage([provider({ provider: "claude", account: null })]).length, 1);
