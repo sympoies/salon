@@ -153,7 +153,7 @@ import { openBoardService, type BoardServiceOptions } from "./board/service.ts";
 import { normalizeActivityTurnState, type ActivityTurnState } from "@agent-console/shared/activity";
 import {
   listSpeechEngines, MAX_SPEECH_BYTES, MAX_SPEECH_DURATION_SECONDS, readSpeechAudio, readSpeechEngine,
-  logSpeechSynthesis, readSpeechSynthesis, SPEECH_SYNTHESIS_CAPABILITIES, SPEECH_SYNTHESIS_CONTENT_TYPE, SpeechRequestError,
+  logSpeechSynthesis, logSpeechTranscription, readSpeechSynthesis, SPEECH_SYNTHESIS_CAPABILITIES, SPEECH_SYNTHESIS_CONTENT_TYPE, SpeechRequestError,
   SpeechSynthesisError, synthesisAudioSeconds, synthesizeSpeech, transcribeSpeech,
 } from "./speech.ts";
 
@@ -287,6 +287,8 @@ export interface EdgeServerOptions {
   readonly successionStopReconcileIntervalMs?: number;
   readonly attachmentUploadTimeoutMs?: number;
   readonly ordinaryRequestTimeoutMs?: number;
+  /** Upload deadline for a transcription request before the provider call; default 15 seconds. */
+  readonly speechTranscriptionUploadTimeoutMs?: number;
   /** Default deadline for a daemon call whose route sets none. */
   readonly daemonTimeoutMs?: number;
   /** Limit on the caller's session list read that names a relayed create's repository. */
@@ -367,6 +369,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
   const remoteImage = createRemoteImageService(config.remoteImage ?? { ...remoteImageDefaults, stateDir: join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "salon") }, options.remoteImageFetch);
   const attachmentUploadTimeoutMs = options.attachmentUploadTimeoutMs ?? ATTACHMENT_UPLOAD_TIMEOUT_MS;
   const ordinaryRequestTimeoutMs = options.ordinaryRequestTimeoutMs ?? ORDINARY_REQUEST_TIMEOUT_MS;
+  const speechTranscriptionUploadTimeoutMs = options.speechTranscriptionUploadTimeoutMs ?? 15_000;
   const failedCreateLookupMs = options.failedCreateLookupMs ?? FAILED_CREATE_LOOKUP_MS;
   const failedCreateLookupIntervalMs = options.failedCreateLookupIntervalMs ?? FAILED_CREATE_LOOKUP_INTERVAL_MS;
   // Validated before anything starts, so a bad extension fails startup.
@@ -1249,6 +1252,10 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     if (path.startsWith("/api/")) {
       const principal = principalForRequest(req);
       if (!principal) {
+        const transcription = matchApiRoute(path, method);
+        if (transcription?.id === "speech-transcription" && transcription.methodAllowed) {
+          logSpeechTranscription({ provider: "unknown", status: 401, code: "unauthorized", audioBytes: null, latencyMs: 0 });
+        }
         sendJson(res, 401, { ok: false, error: { message: "unauthorized" } });
         if (!isDebugRoute(path)) {
           debugEvents.record({
@@ -1887,32 +1894,59 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       }
 
       case "speech-transcription": {
-        if (!csrfExempt(req)) return forbidCrossOrigin(res);
+        const startedAt = performance.now();
         const provider = config.speechProviders.find((candidate) => candidate.id === routeParam(route, "provider"));
+        if (!csrfExempt(req)) {
+          logSpeechTranscription({
+            provider: provider && canAccessSpeechProvider(provider, _principal) ? provider.id : "unknown",
+            status: 403, code: "cross-origin-forbidden", audioBytes: null, latencyMs: performance.now() - startedAt,
+          });
+          return forbidCrossOrigin(res);
+        }
         if (!provider || !canAccessSpeechProvider(provider, _principal)) {
+          logSpeechTranscription({ provider: "unknown", status: 404, code: "speech-provider-not-found", audioBytes: null, latencyMs: performance.now() - startedAt });
           sendJson(res, 404, { ok: false, error: { message: "speech provider not found" } });
           return;
         }
-        armRequestDeadline(req, res, 15_000);
+        const disconnect = new AbortController();
+        const abortOnClose = () => {
+          if (!res.writableEnded) disconnect.abort();
+        };
+        res.once("close", abortOnClose);
+        let audioBytes: number | null = null;
         try {
+          armRequestDeadline(req, res, speechTranscriptionUploadTimeoutMs);
           const engine = readSpeechEngine(req);
           const { audio, contentType } = await readSpeechAudio(req);
+          audioBytes = audio.length;
           armRequestDeadline(req, res, 125_000);
-          const disconnect = new AbortController();
-          const abortOnClose = () => {
-            if (!res.writableEnded) disconnect.abort();
-          };
-          res.once("close", abortOnClose);
-          try {
-            assertRequestAuthorized();
-            const result = await transcribeSpeech(provider, audio, contentType, engine, disconnect.signal);
-            if (!res.destroyed) sendJson(res, 200, { ok: true, data: { ...result, provider: provider.id } });
-          } finally {
-            res.off("close", abortOnClose);
-          }
+          assertRequestAuthorized();
+          const result = await transcribeSpeech(provider, audio, contentType, engine, disconnect.signal);
+          logSpeechTranscription({ provider: provider.id, status: 200, code: null, audioBytes, latencyMs: performance.now() - startedAt });
+          if (!res.destroyed) sendJson(res, 200, { ok: true, data: { ...result, provider: provider.id } });
         } catch (error) {
-          if (!(error instanceof SpeechRequestError)) throw error;
-          if (!res.destroyed) sendJson(res, error.status, { ok: false, error: { message: error.message } });
+          // The deadline answers 408 itself; log the status actually sent.
+          if (res.headersSent) {
+            logSpeechTranscription({ provider: provider.id, status: 408, code: "request-timed-out", audioBytes, latencyMs: performance.now() - startedAt });
+            return;
+          }
+          if (error instanceof SpeechRequestError) {
+            logSpeechTranscription({
+              provider: provider.id, status: error.status,
+              code: disconnect.signal.aborted ? "client-disconnected" : error.code,
+              audioBytes: error.receivedBytes ?? audioBytes, latencyMs: performance.now() - startedAt,
+            });
+            if (!res.destroyed) sendJson(res, error.status, { ok: false, error: { message: error.message } });
+          } else if (error instanceof RequestAuthorizationError) {
+            logSpeechTranscription({ provider: provider.id, status: 401, code: "unauthorized", audioBytes, latencyMs: performance.now() - startedAt });
+            throw error;
+          } else {
+            // Fixed code only: the error text never reaches the log.
+            logSpeechTranscription({ provider: provider.id, status: 500, code: "internal-error", audioBytes, latencyMs: performance.now() - startedAt });
+            throw error;
+          }
+        } finally {
+          res.off("close", abortOnClose);
         }
         return;
       }
