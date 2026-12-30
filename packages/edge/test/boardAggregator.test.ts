@@ -1009,6 +1009,8 @@ test("a malformed incident, failure kind or detection health is dropped and the 
     assert.equal("auth_incident" in project({ auth_incident: partial }), false, `no incident without ${field}`);
     assert.equal("auth_incident" in project({ auth_incident: { ...daemonIncident, [field]: 7 } }), false, `no incident with a bad ${field}`);
   }
+  assert.equal("auth_incident" in project({ auth_incident: { ...daemonIncident, session_id: "s2" } }), false,
+    "an incident naming another session is dropped");
   const { same_account_recovery: _recovery, ...withoutRecovery } = boardIncident;
   for (const recovery of [undefined, null, { state: "waiting_generation" }, { state: 7, deadline_epoch: 1 }, { state: "verifying", deadline_epoch: "soon" }]) {
     assert.deepEqual(project({ auth_incident: { ...daemonIncident, same_account_recovery: recovery } }).auth_incident, withoutRecovery);
