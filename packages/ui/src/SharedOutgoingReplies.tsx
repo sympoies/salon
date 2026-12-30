@@ -295,9 +295,22 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
         else if (viewport.scrollTop > scrollTop + 1 && atBottom(height)) following.current = true;
         return;
       }
+      // The scroll from sending can arrive after the preview has grown but before its load event.
+      if (following.current && !opened && viewport.scrollTop >= scrollTop && section.current?.querySelector(".outgoing-attachment-preview")) {
+        scrollTop = viewport.scrollTop;
+        return;
+      }
       following.current = atBottom(viewport.clientHeight);
       scrollTop = viewport.scrollTop;
       opened = false;
+    };
+    const onImageLoad = (event: Event) => {
+      if (!(event.target instanceof HTMLImageElement)
+        || !event.target.matches(".outgoing-attachment-preview, .history-message.is-user .conversation-image-thumbnail img")) return;
+      // History thumbnails apply their natural aspect ratio in the image load handler.
+      requestAnimationFrame(() => {
+        if (following.current && !opened && !scrolledUp()) viewport.scrollTop = viewport.scrollHeight;
+      });
     };
     const onClick = () => {
       opened = true;
@@ -306,6 +319,7 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
     onScroll();
     viewport.addEventListener("scroll", onScroll);
     viewport.addEventListener("click", onClick);
+    viewport.addEventListener("load", onImageLoad, true);
     // A growing composer gives the messages less room. That is not the reader leaving the bottom.
     // Compare with the height before the resize. A new width also wraps the text again and changes the
     // content height, so only an opened block counts then.
@@ -322,6 +336,7 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
       observer?.disconnect();
       viewport.removeEventListener("scroll", onScroll);
       viewport.removeEventListener("click", onClick);
+      viewport.removeEventListener("load", onImageLoad, true);
     };
   }, [viewportRef]);
   if (!usesSharedOutbox(session) || (count === 0 && blockers.length === 0 && !blockerError && retainedEdits.length === 0 && rows.every(row => !client.error(row.target)))) return null;

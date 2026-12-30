@@ -13,6 +13,7 @@ const LONG = "A longer sample reply that wraps onto more lines. ".repeat(8).trim
 const NARROWING = "A longer sample reply that wraps onto more lines. ".repeat(24).trim();
 
 interface Place {
+  readonly scrollTop: number;
   readonly contentHeight: number;
   readonly below: number;
   readonly openedBlockVisible: boolean;
@@ -70,15 +71,51 @@ test("adding a reply or older messages respects the reader's place in the conver
       addReplies(earlier, state);
       syncPhoneTier();
       const tile = makeSessionSlotProps({ session, slot: "fixture/sample", options: [session] });
-      const content = view === "tile"
-        ? React.createElement("ol", { className: "session-workspace desktop mode-2 slots-2" },
+      const single = view === "single tile";
+      const content = single || view === "tile"
+        ? React.createElement("ol", { className: "session-workspace desktop " + (single ? "mode-1 slots-1" : "mode-2 slots-2") },
           React.createElement(SessionSlot, { ...tile, view: { ...tile.view, sessionListDisplay: "conversation" } }),
-          React.createElement(SessionSlot, makeSessionSlotProps({ index: 1, slot: null })))
+          single ? null : React.createElement(SessionSlot, makeSessionSlotProps({ index: 1, slot: null })))
         : React.createElement(view === "phone" ? PhoneConversationPane : SessionConversationPane, { session,
           machineReachable: true, swipeEnabled: false, onSwipe() {}, refreshRef: { current: null } });
       createRoot(document.querySelector("#root")).render(content);
       await waitFor(() => viewport() && message("message-23"));
       await afterLayout();
+    };
+    window.attachImage = async () => {
+      await window.toBottom();
+      const canvas = document.createElement("canvas");
+      canvas.width = 200;
+      canvas.height = 350;
+      canvas.getContext("2d").fillRect(0, 0, 200, 350);
+      const png = await new Promise(resolve => canvas.toBlob(resolve));
+      const files = new DataTransfer();
+      files.items.add(new File([png], "sample.png", { type: "image/png" }));
+      const input = document.querySelector(".conversation-file-input");
+      input.files = files.files;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+      await waitFor(() => document.querySelector(".composer-attachment"));
+      await draft("Sample reply");
+      // Hold the history image until its placeholder has been laid out.
+      window.fetch = async () => new Promise(resolve => {
+        window.loadImage = () => resolve(new Response(png));
+      });
+    };
+    window.previewPlace = async () => {
+      await waitFor(() => viewport().querySelector('[data-status="sending"] .outgoing-attachment-preview')?.naturalHeight);
+      return window.place();
+    };
+    window.showHistory = async () => {
+      window.delivered = true;
+      window.dispatchEvent(new Event("focus"));
+      await waitFor(() => message("sent") && !viewport().querySelector(".history-outgoing-reply"));
+      await waitFor(() => window.loadImage);
+      return window.place();
+    };
+    window.finishImage = async () => {
+      window.loadImage();
+      await waitFor(() => message("sent").querySelector("img")?.naturalHeight);
+      return window.place();
     };
     window.sendAtBottom = async text => {
       viewport().scrollTop = viewport().scrollHeight;
@@ -166,7 +203,7 @@ test("adding a reply or older messages respects the reader's place in the conver
       await afterLayout();
       const list = viewport().getBoundingClientRect();
       const summary = message("message-23").querySelector("summary").getBoundingClientRect();
-      return { contentHeight: viewport().scrollHeight, below: viewport().scrollHeight - viewport().scrollTop - viewport().clientHeight,
+      return { scrollTop: viewport().scrollTop, contentHeight: viewport().scrollHeight, below: viewport().scrollHeight - viewport().scrollTop - viewport().clientHeight,
         openedBlockVisible: summary.top >= list.top && summary.bottom <= list.bottom };
     };
     window.draftAfterOpeningBlock = async text => {
@@ -216,15 +253,15 @@ test("adding a reply or older messages respects the reader's place in the conver
           const subscribe = listener => { listeners.add(listener); return () => listeners.delete(listener); };
           const client = {
             targets: session => [{ key: "sample", target: { incarnation: session.session_incarnation }, ...state }],
-            enqueue: async (_session, text) => {
+            enqueue: async (_session, text, attachments) => {
               // As in the real client: a local upload row first, then the server's row for the same reply.
               const reply = { id: "reply", text, created_at: Date.now() };
-              change({ admissions: [reply] });
+              change({ admissions: [reply], attachments: { reply: attachments } });
               setTimeout(() => change({ admissions: [], items: [...state.items, { ...reply, state: "sending" }] }), 50);
               return reply.id;
             },
             refreshConversation: async () => {}, transferAdmissions: async () => {}, confirmSubmitted: async () => {},
-            retainedEdits: () => [], blockerError: () => false, retirements: () => [], blockers: () => [], submittedProof: () => ({}),
+            retainedEdits: () => [], blockerError: () => false, retirements: () => [], blockers: () => [], submittedProof: (_session, _row, messages) => messages.some(message => message.id === "sent") ? { reply: "sent" } : {},
             outgoingItems: row => row.items, isDismissed: () => false, error: () => undefined, canDismiss: () => false,
             recovery: () => undefined, cancelRunning: () => false,
             mayCancelQueued: (_session, _row, item) => item.state === "queued", takenBack: () => [], cancelNote: () => undefined,
@@ -237,6 +274,9 @@ test("adding a reply or older messages respects the reader's place in the conver
         `;
         if (id === "\0fixture-history") return `
           export * from "/src/api.ts?original";
+          export const uploadAttachment = async () => ({ ok: true, path: "/sessions/sample/attachments/sample.png", original_name: "sample.png" });
+          const sent = { id: "sent", role: "user", text: "Sample reply",
+            images: [{ id: "a".repeat(16) + ".0.0." + "b".repeat(32), origin: "user_attachment" }] };
           export const listHistorySessions = async machine => ({
             ok: true, latestMessagePaging: true,
             sessions: [{ id: "sample-history", machine, provider: "codex", provider_session_id: "sample-thread" }],
@@ -250,7 +290,7 @@ test("adding a reply or older messages respects the reader's place in the conver
           newest.push({ ...newest.pop(), text_parts: [{ text: thinking, presentation: "summary" }, { text: "Sample history message 24" }] });
           export const listHistoryMessages = async (_machine, _id, options) => options?.direction === "older"
             ? { ok: true, messages: page("older", "Older sample message") }
-            : { ok: true, olderCursor: "older-1", messages: newest };
+            : { ok: true, olderCursor: "older-1", messages: window.delivered ? [...newest, sent] : newest };
         `;
         if (id === "\0fixture-resources") return `
           export const RESOURCE_RECONCILE_MS = 30000;
@@ -264,10 +304,48 @@ test("adding a reply or older messages respects the reader's place in the conver
   const output = Array.isArray(bundled) ? bundled[0] : bundled;
   assert.ok(output && "output" in output);
   const code = output.output.filter(item => item.type === "chunk").map(item => item.code).join("\n");
-  const css = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
+  const css = ["styles.css", "ConversationImages.css"].map(name => readFileSync(new URL(`../src/${name}`, import.meta.url), "utf8")).join("\n");
   const markup = `<style>${css} html,body{margin:0}#root{display:flex;height:100vh}</style><div id="root"></div>`;
   const page = await launchPage();
   try {
+    for (const [view, width, height] of [["single tile", 1440, 800], ["phone", 384, 832], ["pane", 384, 832]] as const) {
+      const sendImage = async () => {
+        await page.setViewport(width, height, 1);
+        await page.navigate("about:blank");
+        await page.evaluate(`document.body.innerHTML = ${JSON.stringify(markup)}`);
+        await page.evaluate(code);
+        await page.evaluate(`window.openConversation("${view}", [])`);
+        await page.evaluate('document.querySelector("#root").firstElementChild.style.maxWidth = "100%"');
+        await page.evaluate("window.attachImage()");
+        if (view === "single tile") await page.pressEnter();
+        else await page.evaluate('document.querySelector(".conversation-send").click()');
+        return page.evaluate<Place>("window.previewPlace()");
+      };
+      await t.test(`${view} at ${width}: an image reply stays at the bottom through delivery`, async () => {
+        const preview = await sendImage();
+        const pending = await page.evaluate<Place>("window.showHistory()");
+        const history = await page.evaluate<Place>("window.finishImage()");
+        assert.ok(history.contentHeight > pending.contentHeight, "the loaded image grows beyond its placeholder");
+        for (const [stage, place] of Object.entries({ preview, pending, history })) {
+          assert.ok(place.below <= 1, `${stage} leaves ${place.below}px below the reader`);
+        }
+      });
+      if (view !== "single tile") continue;
+      await t.test("loading the sent image keeps a scrolled-up reader in place", async () => {
+        await sendImage();
+        await page.evaluate("window.showHistory()");
+        const before = await page.evaluate<number>("window.scrollUp(300)");
+        const after = await page.evaluate<Place>("window.finishImage()");
+        assert.equal(after.scrollTop, before);
+      });
+      await t.test("loading the sent image keeps a just-opened block in view", async () => {
+        await sendImage();
+        await page.evaluate("window.showHistory()");
+        await page.evaluate("window.openBlock()");
+        const after = await page.evaluate<Place>("window.finishImage()");
+        assert.ok(after.openedBlockVisible);
+      });
+    }
     for (const [view, width, height] of [
       ["pane", 320, 832], ["pane", 384, 832], ["pane", 600, 832], ["pane", 761, 832], ["phone", 384, 832], ["tile", 1440, 900],
     ] as const) {
