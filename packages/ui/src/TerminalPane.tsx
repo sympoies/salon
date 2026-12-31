@@ -387,12 +387,13 @@ export function TerminalPane({
     }
   }, [interactive]);
 
-  // Blocking an assistant run takes focus off the terminal (and closes the
-  // touch menu) so nothing typed or tapped while the warning shows can slip
-  // past the input gate; the parent re-focuses after the confirmation.
+  // Blocking an assistant run closes the touch menu and the send gate stops
+  // everything typed, tapped or pasted — but a status update must never move
+  // focus: #1618 requires a refresh to leave a focused terminal alone and to
+  // keep an in-flight IME composition alive. Re-focusing after the user's
+  // confirmation is a user-initiated path and stays in the parent.
   useEffect(() => {
     if (inputBlocked) {
-      blurTerminal();
       setTerminalTouchMenu(null);
     }
   }, [inputBlocked]);

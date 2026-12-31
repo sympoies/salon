@@ -24,6 +24,9 @@ interface ForegroundState {
   shell: unknown;
   sent: unknown[];
   creations: number;
+  // Counters for the focus/blur methods the pane effects call on the terminal.
+  focuses: number;
+  blurs: number;
   deps: { sendTextFrame(text: string): void } | null;
   // When hold is set, the next read resolves with the shell captured at request
   // time only after release() runs, so a test can keep a read in flight.
@@ -55,7 +58,7 @@ async function loadShellPage(): Promise<ComponentType<{ machines: string[]; onEx
         // focus/blur methods the pane effects call.
         deps.termRef.current = {
           paste: (text) => deps.sendTextFrame(text),
-          focus: () => {}, blur: () => {},
+          focus: () => { state.focuses += 1; }, blur: () => { state.blurs += 1; },
         };
         deps.transportRef.current = {
           connect: async () => {}, wake: () => {}, dispose: () => {}, sendResize: () => {}, currentWebSocket: () => null,
@@ -87,7 +90,7 @@ interface ForegroundPage {
 
 async function mountForegroundPage(t: TestContext, initialShell: unknown): Promise<ForegroundPage> {
   const ShellPage = await loadShellPage();
-  const state: ForegroundState = { reads: [], fail: false, shell: initialShell, sent: [], creations: 0, deps: null, hold: false, release: null };
+  const state: ForegroundState = { reads: [], fail: false, shell: initialShell, sent: [], creations: 0, focuses: 0, blurs: 0, deps: null, hold: false, release: null };
   Object.assign(globalThis, {
     __fgState: state,
     __fgRead: async (...args: unknown[]) => {
@@ -327,4 +330,21 @@ test("a poll read held across hide and resume never reopens a blocked run", asyn
   await page.type("ls\n");
   assert.deepEqual(page.state.sent, [], "the stale poll result never reopens the input gate");
   assert.equal(page.state.creations, 1, "the terminal instance is never remounted");
+});
+
+test("a status read that blocks an assistant run never moves terminal focus", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const page = await mountForegroundPage(t, withForeground("zsh"));
+  assertNoElement(page.container, ".shell-page-foreground-warning", "the plain prompt is not blocked");
+  const focusesBefore = page.state.focuses;
+  const blursBefore = page.state.blurs;
+
+  page.state.shell = withForeground("claude");
+  await page.tick(5000);
+  assert.ok(page.warning(), "the status read names the assistant");
+  // A status update closes the send gate; it must not take or give focus.
+  assert.equal(page.state.focuses, focusesBefore, "blocking on a status update never focuses the terminal");
+  assert.equal(page.state.blurs, blursBefore, "blocking on a status update never blurs the terminal");
+  await page.type("ls\n");
+  assert.deepEqual(page.state.sent, [], "the send gate stays closed without blurring");
 });
