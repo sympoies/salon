@@ -132,14 +132,17 @@ export function ShellPage({ machines, onExit }: {
       setTimeout: liveTimers.setTimeout,
       clearTimeout: liveTimers.clearTimeout,
       onError: () => { /* keep the last known state */ },
-      task: async () => {
+      task: async (tick) => {
         if (!armed) { armed = true; return; }
         if (operation.current || epoch.current !== current) return;
         const sequence = operationSeq.current;
         const state = await readEmergencyShell(selectedMachine);
         // Drop the result when an operation started or finished while it was
         // in flight: what it carries is older than what the operation applied.
-        if (epoch.current === current && operationSeq.current === sequence) setShell(state);
+        // Drop it too when the poller stopped mid-flight — the page hid and
+        // resumed, and the resumed read replaced it: the tick is no longer
+        // current, so its snapshot is older than the state on screen now.
+        if (tick.isCurrent() && epoch.current === current && operationSeq.current === sequence) setShell(state);
       },
     });
     const syncVisibility = () => {

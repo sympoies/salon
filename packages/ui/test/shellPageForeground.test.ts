@@ -303,3 +303,28 @@ test("a poll read still in flight when End Shell lands never restores the pre-ac
   assert.doesNotMatch(page.container.textContent!, /ac-shell-alice/, "no tmux session name while stopped");
   assert.equal(page.state.creations, 1, "the stale poll result never remounts the terminal");
 });
+
+test("a poll read held across hide and resume never reopens a blocked run", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const page = await mountForegroundPage(t, base);
+  assert.equal(page.state.reads.length, 1, "the page reads once on entry");
+
+  // The interval read goes in flight and stays held across the whole sequence.
+  page.state.hold = true;
+  await page.tick(5000);
+  assert.equal(page.state.reads.length, 2, "the interval read is in flight");
+
+  // The page hides, an assistant starts, and resuming reads the fresh state.
+  await page.setHidden(true);
+  page.state.shell = withForeground("claude");
+  await page.setHidden(false);
+  assert.ok(page.warning(), "resuming reads the assistant and shows the warning");
+
+  // The old held read resolves with its pre-hide plain-prompt snapshot.
+  await act(async () => { page.state.release!(); await flush(); });
+  assert.ok(page.warning(), "the stale poll result never clears the warning");
+  assert.match(page.warning()!.textContent!, /Claude/);
+  await page.type("ls\n");
+  assert.deepEqual(page.state.sent, [], "the stale poll result never reopens the input gate");
+  assert.equal(page.state.creations, 1, "the terminal instance is never remounted");
+});
