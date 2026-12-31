@@ -247,13 +247,49 @@ const MAX_PATH = 4096;
  * 1.47) shortens a longer text to 65,536 characters that end in "…". This can cut a path before its
  * `/attachments/`, so the last line is then cut at the first slash that such a path can start at.
  */
-function withoutUploadPaths(text: string): string {
+function withoutUploadPaths(text: string, mixedPart = false): string {
   const shortened = text.endsWith("…") && [...text].length === 64 * 1024;
-  return text.replace(QUOTED_UPLOAD, "").split("\n").map((line, index, lines) => {
+  // A quote inside a complete upload can otherwise look like a second, unfinished path.
+  const unquoted = text.replace(QUOTED_UPLOAD, "");
+  const visible = mixedPart ? withoutCutQuotedPath(unquoted) : unquoted;
+  return visible.split("\n").map((line, index, lines) => {
     const slash = UPLOAD_DIRECTORY.test(line) ? line.indexOf("/")
       : shortened && index === lines.length - 1 ? line.indexOf("/", line.length - MAX_PATH) : -1;
     return slash < 0 ? line : line.slice(0, slash).replace(/\[Image: source: $/, "");
   }).join("\n");
+}
+
+// agent-session v1.47.20 can cut a part without a flag or ellipsis. Track each
+// open path once, including a cut anywhere in a shell-escaped apostrophe.
+function withoutCutQuotedPath(part: string): string {
+  const escape = "'\\''";
+  let single = part.length;
+  let double = part.length;
+  for (let i = 0; i < part.length; i++) {
+    if (part[i] === '"') double = part[i + 1] === "/" ? i : part.length;
+    if (part[i] !== "'") continue;
+    if (single < part.length && escape.startsWith(part.slice(i, i + escape.length))) {
+      i += escape.length - 1;
+    } else {
+      single = part[i + 1] === "/" ? i : part.length;
+    }
+  }
+  return part.slice(0, Math.min(single, double));
+}
+
+function withoutPartUploadPaths(part: string): string {
+  const text = withoutUploadPaths(part, true);
+  // A bare path can start after punctuation or next to non-ASCII prose.
+  // Leave word pairs, fractions, relative paths and already checked quotes alone.
+  const start = text.lastIndexOf("\n") + 1;
+  for (const match of text.slice(start).matchAll(/(?<![A-Za-z0-9./'"])\/(?!\s)/gu)) {
+    const slash = start + match.index;
+    // Preserve a URL with a host, but cut a local file:/// path.
+    if (text[slash - 1] === ":" && text[slash + 1] === "/" && /[^/\s]/.test(text[slash + 2] ?? "")) continue;
+    if (/[\p{L}\p{N}]/u.test(text[slash - 1] ?? "") && /[^\x00-\x7f]/.test(text[slash + 1] ?? "")) continue;
+    return text.slice(0, slash).replace(/\[Image: source: $/, "").trim();
+  }
+  return text === part ? part : text.trim();
 }
 
 // Providers add context to a user message below a tag or a fixed heading, in its own block or joined to
@@ -278,17 +314,27 @@ function outsidePastes(text: string): string {
 }
 
 /** The text of an untouched typed part; a part with any `presentation`, such as reasoning, is left out. */
-function plainTextParts(value: unknown): string[] {
+function plainTextParts(value: unknown, personOnly = false): string[] {
   return (Array.isArray(value) ? value.slice(0, 256) : []).flatMap((part: unknown) => {
     const item = part && typeof part === "object" ? part as Record<string, unknown> : {};
+    if (personOnly && item.author !== "person") return [];
     return item.kind === "text" && typeof item.text === "string" && item.text && (item.presentation === undefined || item.presentation === null)
       ? [item.text] : [];
   });
 }
 
 /** What the user typed, without the blocks that hold added text. Undefined when nothing else is left. */
-function typedUserText(text: string, parts: readonly string[]): string | undefined {
+function typedUserText(text: string, author: unknown, rawParts: unknown): string | undefined {
+  if (author !== "person" && author !== "mixed") return undefined;
   const added = (value: string) => ADDED_OPENING.test(outsidePastes(value)) || KNOWN_ADDED_TAG.test(value);
+  // A mixed row's joined text includes added context, even when the daemon omitted those parts.
+  if (author === "mixed") {
+    const parts = plainTextParts(rawParts, true).filter(part => !added(part));
+    // Redaction can remove the closing tag of a pasted notice. Check the original wrapper first.
+    if (parseSessionNotice(parts.join("\n"))) return undefined;
+    return parts.map(withoutPartUploadPaths).filter(Boolean).join("\n") || undefined;
+  }
+  const parts = plainTextParts(rawParts);
   const compact = (value: string) => value.replace(/\s+/g, "");
   // Parts can be absent or cut off, and a slash command's part keeps markup that its text does not have.
   if (compact(parts.join("")) !== compact(text)) return added(text) ? undefined : text;
@@ -308,11 +354,10 @@ function projectHistoryTextMessage(value: unknown): Record<string, unknown> | nu
   if (raw.role !== row.role || (raw.row_class !== undefined && raw.row_class !== null)) return null;
   let text: string;
   if (row.role === "user") {
-    const own = typedUserText(row.text as string, plainTextParts(raw.parts));
+    const own = typedUserText(row.text as string, raw.author, raw.parts);
     if (own === undefined || parseSessionNotice(own)) return null;
-    text = own;
-    const typed = withoutUploadPaths(text);
-    if (typed !== text) text = typed.trim();
+    const typed = raw.author === "mixed" ? own : withoutUploadPaths(own);
+    text = typed === own ? own : typed.trim();
   } else if (row.role === "assistant") {
     text = plainTextParts(raw.parts).join("\n");
     if ([...text].length > 64 * 1024) return null;
