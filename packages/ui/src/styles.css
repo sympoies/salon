@@ -7736,6 +7736,25 @@ button.session-activity-trigger:hover,
   margin-inline: calc(var(--space-sm) + var(--ac-safe-area-left)) calc(var(--space-sm) + var(--ac-safe-area-right));
 }
 .shell-page-empty { margin: auto; padding: 24px; text-align: center; color: var(--fg-2); }
+/* #1618: a named assistant CLI blocks terminal input until the user confirms
+   the run. The banner aligns with the status row and terminal host safe-area
+   insets; the text wraps on narrow screens and the confirm button keeps the
+   standard touch-target height. */
+.shell-page-foreground-warning {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2xs) var(--space-sm);
+  margin: 0 calc(var(--space-sm) + var(--ac-safe-area-right)) var(--space-sm) calc(var(--space-sm) + var(--ac-safe-area-left));
+  padding: var(--space-xs) var(--space-sm);
+  border: 1px solid var(--warn);
+  border-radius: var(--r-lg);
+  background: rgba(var(--warn-rgb), 0.12);
+  color: var(--warn);
+  font-size: var(--text-sm);
+}
+.shell-page-foreground-warning > span { flex: 1 1 12em; min-width: 0; overflow-wrap: anywhere; }
+.shell-page-foreground-warning .btn { flex: 0 0 auto; margin-inline-start: auto; }
 
 
 

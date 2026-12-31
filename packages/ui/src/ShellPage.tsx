@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useAndroidBackEntry } from "./useAndroidBackEntry.ts";
-import type { EmergencyShell } from "@agent-console/shared/shell";
+import { detectShellForegroundAssistant, type EmergencyShell } from "@agent-console/shared/shell";
 import { readEmergencyShell } from "./api.ts";
 import { TerminalPane, type TerminalConnectionStatus } from "./TerminalPane.tsx";
 import { StatusNotice } from "./StatusNotice.tsx";
@@ -8,8 +8,24 @@ import { useStatusNotice } from "./useStatusNotice.ts";
 import { AppSelect } from "./AppSelect.tsx";
 import { useConfirmation } from "./useConfirmation.tsx";
 import { SHELL_RECONNECT_NOTICE_MS, SHELL_UNREACHABLE } from "./shellReconnect.ts";
+import { createAsyncPoller } from "./useAsyncPoll.ts";
+import type { TimeoutScheduler, TimerHandle } from "./scheduler.ts";
+import { agentProviderLabel } from "./AgentBadge.tsx";
 
 const OFFLINE_RECONNECT = "Offline. Reconnect when the network returns.";
+
+// The daemon does not push foreground changes, so the open page re-reads the
+// shell status on this interval while it is visible. Five seconds keeps the
+// window between an assistant starting and the warning appearing short, at
+// the cost of one cheap status GET per open, visible shell every five seconds.
+const FOREGROUND_REFRESH_MS = 5000;
+
+// Reads the live globalThis timers at call time so the poller follows the real
+// page lifecycle (and test clock control) instead of the module-load binding.
+const liveTimers: TimeoutScheduler<TimerHandle> = {
+  setTimeout: (callback, delayMs) => globalThis.setTimeout(callback, delayMs),
+  clearTimeout: (handle) => globalThis.clearTimeout(handle),
+};
 
 export function ShellPage({ machines, onExit }: {
   readonly machines: readonly string[];
@@ -27,11 +43,27 @@ export function ShellPage({ machines, onExit }: {
   const [reconnect, setReconnect] = useState(0);
   const epoch = useRef(0);
   const operation = useRef(false);
+  // Bumped when an operation starts and when it finishes. A status read that
+  // was in flight while any operation started or finished carries a stale
+  // shell state and must not replace what the operation applied; the epoch
+  // alone does not cover this because an action never changes it.
+  const operationSeq = useRef(0);
   const closedCheck = useRef<string | null>(null);
   const openCount = useRef(0);
   // The current error came from Reconnect, so a return to "open" clears it.
   const reconnectError = useRef(false);
   const selectedMachine = machines.includes(machine) ? machine : machines[0] ?? "";
+  // An assistant CLI in the tmux foreground is named and blocks every terminal
+  // input path until the user confirms that run. The confirmation covers one
+  // shell incarnation and one foreground run: it ends when the page sees the
+  // foreground leave the assistant or the shell is replaced.
+  const [foregroundConfirmation, setForegroundConfirmation] = useState<{ incarnation: string; command: string } | null>(null);
+  const [focusRequest, setFocusRequest] = useState(0);
+  const foregroundAssistant = detectShellForegroundAssistant(shell?.foreground_command);
+  const confirmedForeground = foregroundConfirmation !== null
+    && shell?.incarnation === foregroundConfirmation.incarnation
+    && shell?.foreground_command === foregroundConfirmation.command;
+  const inputBlocked = shell?.status === "running" && foregroundAssistant !== null && !confirmedForeground;
 
   useEffect(() => {
     const current = ++epoch.current;
@@ -45,6 +77,19 @@ export function ShellPage({ machines, onExit }: {
     return () => { epoch.current += 1; };
   }, [selectedMachine]);
   useLayoutEffect(dismissConfirmation, [dismissConfirmation, selectedMachine, shell?.incarnation]);
+
+  // The confirmation ends when the page sees the foreground leave the
+  // assistant or the shell get replaced (a new incarnation, a stopped shell,
+  // another machine). An unreadable (null) foreground does not prove the run
+  // ended, so it keeps the confirmation until a readable command arrives.
+  useLayoutEffect(() => {
+    setForegroundConfirmation((current) => {
+      if (current === null) return current;
+      if (!shell || shell.status !== "running" || shell.incarnation !== current.incarnation) return null;
+      const observed = shell.foreground_command;
+      return typeof observed === "string" && observed !== current.command ? null : current;
+    });
+  }, [shell]);
 
   // Only on the change to "open": an error raised while the status still says open must stay.
   useEffect(() => {
@@ -62,14 +107,62 @@ export function ShellPage({ machines, onExit }: {
       || operation.current || busy || closedCheck.current === shell.incarnation) return;
     if (window.navigator.onLine === false) return;
     closedCheck.current = shell.incarnation;
-    operation.current = true; setBusy(true);
+    operation.current = true; operationSeq.current += 1; setBusy(true);
     const current = epoch.current;
     // A terminal exit reconciles status once; it never creates a replacement.
     void readEmergencyShell(selectedMachine).then((state) => {
       if (current === epoch.current) setShell(state);
     }).catch(() => { /* transport may recover when the host returns */ })
-      .finally(() => { operation.current = false; setBusy(false); });
+      .finally(() => { operation.current = false; operationSeq.current += 1; setBusy(false); });
   }, [connection, shell?.status, shell?.incarnation, selectedMachine, busy]);
+
+  // The daemon does not push: while a running shell is open and the page is
+  // visible, re-read the status on the interval so a late-starting assistant
+  // is caught. Reads stop while the page is hidden and resume with a read on
+  // return. A refresh replaces the shell state in place — never the terminal —
+  // and a failed read keeps the last known state.
+  useEffect(() => {
+    if (shell?.status !== "running" || !selectedMachine) return;
+    const current = epoch.current;
+    // The read on entry already carries fresh status; the first tick only
+    // arms the interval.
+    let armed = false;
+    const poller = createAsyncPoller({
+      delayMs: FOREGROUND_REFRESH_MS,
+      setTimeout: liveTimers.setTimeout,
+      clearTimeout: liveTimers.clearTimeout,
+      onError: () => { /* keep the last known state */ },
+      task: async (tick) => {
+        if (!armed) { armed = true; return; }
+        if (operation.current || epoch.current !== current) return;
+        const sequence = operationSeq.current;
+        const state = await readEmergencyShell(selectedMachine);
+        // Drop the result when an operation started or finished while it was
+        // in flight: what it carries is older than what the operation applied.
+        // Drop it too when the poller stopped mid-flight — the page hid and
+        // resumed, and the resumed read replaced it: the tick is no longer
+        // current, so its snapshot is older than the state on screen now.
+        if (tick.isCurrent() && epoch.current === current && operationSeq.current === sequence) setShell(state);
+      },
+    });
+    const syncVisibility = () => {
+      if (document.visibilityState === "hidden") poller.stop();
+      else poller.start();
+    };
+    document.addEventListener("visibilitychange", syncVisibility);
+    if (document.visibilityState !== "hidden") poller.start();
+    return () => {
+      document.removeEventListener("visibilitychange", syncVisibility);
+      poller.stop();
+    };
+  }, [shell?.status, selectedMachine]);
+
+  const confirmForegroundRun = () => {
+    if (!shell?.incarnation || typeof shell.foreground_command !== "string") return;
+    setForegroundConfirmation({ incarnation: shell.incarnation, command: shell.foreground_command });
+    // Hand focus back to the terminal the confirmation just unblocked.
+    setFocusRequest((token) => token + 1);
+  };
 
   const act = async (method: "GET" | "POST" | "DELETE") => {
     if (method === "GET" && window.navigator.onLine === false) {
@@ -88,7 +181,7 @@ export function ShellPage({ machines, onExit }: {
       });
       if (!confirmed || current !== epoch.current || operation.current) return;
     }
-    operation.current = true; setBusy(true); setError(null);
+    operation.current = true; operationSeq.current += 1; setBusy(true); setError(null);
     reconnectError.current = method === "GET";
     const opened = openCount.current;
     // The terminal can recover by itself while a Reconnect request still hangs.
@@ -106,7 +199,7 @@ export function ShellPage({ machines, onExit }: {
         // Ensure is idempotent, but never retry a lifecycle mutation automatically.
         try { const state = await readEmergencyShell(selectedMachine); if (current === epoch.current) setShell(state); } catch { /* retain the error */ }
       }
-    } finally { operation.current = false; setBusy(false); }
+    } finally { operation.current = false; operationSeq.current += 1; setBusy(false); }
   };
 
   const stateLabel = shell ? shell.status === "running" ? connection : "Stopped" : null;
@@ -141,9 +234,16 @@ export function ShellPage({ machines, onExit }: {
         dismiss();
       }} surface="shell" /> : null}
     </div>
+    {foregroundAssistant !== null && inputBlocked ? (
+      <div className="shell-page-foreground-warning" role="alert">
+        <span>{agentProviderLabel(foregroundAssistant)} is running in this shell. Terminal input stays blocked until you confirm.</span>
+        <button type="button" className="btn" onClick={confirmForegroundRun}>Allow input</button>
+      </div>
+    ) : null}
     {shell?.status === "running" && shell.incarnation
       ? <TerminalPane key={`${selectedMachine}/${shell.incarnation}`} machine={selectedMachine} id={shell.incarnation}
-          agent="shell" autoFocus showKeyBar reconnectToken={reconnect} onStatusChange={setConnection} />
+          agent="shell" autoFocus showKeyBar inputBlocked={inputBlocked} focusRequestToken={focusRequest}
+          reconnectToken={reconnect} onStatusChange={setConnection} />
       : <div className="shell-page-empty">{shell ? "Open your fixed zsh shell when you need it." : ""}</div>}
   </section>;
 }
