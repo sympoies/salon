@@ -168,7 +168,7 @@ test("a compaction refusal can be held and cancelled before retry", () => {
     store.admit(target, "first", "First", "generation");
     const attempt = store.claim(store.candidate(target)!, crypto.randomUUID())!;
     store.settle(attempt, { request_id: attempt.item.request_id, session_id: target.sessionId,
-      session_incarnation: target.incarnation, outcome: "refused", code: "claude-compaction-in-progress" }, true);
+      session_incarnation: target.incarnation, outcome: "refused", code: "claude-compaction-in-progress" }, { compaction: true });
     const waiting = store.get(target, "first")!;
     const held = store.holdQueueItem(target, waiting.id, waiting.revision, "edit-hold");
     assert.equal(store.cancelQueueItem(target, held.id, held.revision, "edit-hold").state, "cancelled");
