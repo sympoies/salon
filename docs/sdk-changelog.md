@@ -6,6 +6,12 @@ Changes in each Salon core SDK release, newest first.
 - To build or consume the packages, see [package consumption](package-consumption.md).
 - Entries are historical records. They describe each release as shipped.
 
+## Unreleased
+
+- To select an account for create, resume or resume preflight, upgrade the target to
+  `agent-session` v1.40.14 or later and send `account`. The edge rejects the removed request
+  keys `claude_account` and `codex_account`. Both fields remain in session status.
+
 ## SDK 0.1.177
 
 ### Before you upgrade

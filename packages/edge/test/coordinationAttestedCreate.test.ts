@@ -87,6 +87,7 @@ async function fixture(t: TestContext, enabled = true, extensions: readonly impo
     let notifyCreate: (() => void) | undefined;
     let notifyRead: (() => void) | undefined;
     let listUnavailable = false;
+    let accountField = true;
     let reads = 0;
     async function waitForRelease(held: Promise<void>): Promise<boolean> {
       try {
@@ -102,7 +103,7 @@ async function fixture(t: TestContext, enabled = true, extensions: readonly impo
         reads++;
         notifyRead?.(); if (holdRead && !await waitForRelease(holdRead)) return void res.destroy(new Error("timed out waiting for held destination read"));
         if (listUnavailable) return void res.writeHead(503).end(JSON.stringify({ ok: false, error: { code: "unavailable" } }));
-        return void res.end(JSON.stringify({ ok: true, data: { sessions: records } }));
+        return void res.end(JSON.stringify({ ok: true, data: { capabilities: { session_account_field: accountField }, sessions: records } }));
       }
       if (req.method !== "POST" || req.url !== "/sessions") return void res.writeHead(404).end();
       const chunks: Buffer[] = []; for await (const chunk of req) chunks.push(Buffer.from(chunk));
@@ -174,7 +175,7 @@ async function fixture(t: TestContext, enabled = true, extensions: readonly impo
       });
       outgoing.on("error", () => res.destroy()); req.pipe(outgoing);
     }));
-    return { server, proxy, seen, records, get reads() { return reads; }, set mode(value: Mode) { mode = value; redirected = false; }, set upstream(value: string) { upstream = value; }, get upstream() { return upstream; }, set configured(value: boolean) { configured = value; }, set transientStatus(value: number) { transientStatus = value; }, set listUnavailable(value: boolean) { listUnavailable = value; },
+    return { server, proxy, seen, records, set accountField(value: boolean) { accountField = value; }, get reads() { return reads; }, set mode(value: Mode) { mode = value; redirected = false; }, set upstream(value: string) { upstream = value; }, get upstream() { return upstream; }, set configured(value: boolean) { configured = value; }, set transientStatus(value: number) { transientStatus = value; }, set listUnavailable(value: boolean) { listUnavailable = value; },
       hold(promise: Promise<void>, notify: () => void) { holdRead = promise; notifyRead = notify; },
       holdPost(promise: Promise<void>, notify: () => void) { holdCreate = promise; notifyCreate = notify; } };
   }
@@ -308,6 +309,77 @@ test("an oversize attested create body is refused as request-too-large", async t
   assert.equal(f.target.seen.length, 0);
 });
 
+
+test("attested creation rejects obsolete account fields and unsupported targets before dispatch", async t => {
+  const f = await fixture(t);
+  const old = await f.post({ ...input, session: { ...input.session, codex_account: "example" } });
+  assert.equal(old.status, 400);
+  assert.match(old.body.error.message, /update.*app/i);
+  assert.equal(f.target.reads, 0);
+  f.target.accountField = false;
+  const unavailable = await f.post({ ...input, session: { ...input.session, account: "example" } });
+  assert.equal(unavailable.status, 422);
+  assert.match(unavailable.body.error.message, /upgrade.*agent-session/i);
+  assert.equal(f.target.seen.length, 0);
+});
+
+test("a named-account receipt replays when capability discovery fails or support is withdrawn", async t => {
+  const f = await fixture(t); const op = operation();
+  const request = { ...input, session: { ...input.session, account: "example" } };
+  const first = await f.post(request, op);
+  assert.equal(first.status, 201);
+  const reads = f.target.reads;
+  f.target.listUnavailable = true;
+  const unavailable = await f.post(request, op);
+  f.target.listUnavailable = false;
+  f.target.accountField = false;
+  const unsupported = await f.post(request, op);
+  assert.deepEqual([unavailable, unsupported], [first, first]);
+  assert.equal(f.target.seen.length, 1);
+  assert.equal(f.target.reads, reads);
+});
+
+test("an unconfirmed named-account create reconciles after support is withdrawn", async t => {
+  const f = await fixture(t); const op = operation();
+  const request = { ...input, session: { ...input.session, account: "example" } };
+  f.target.mode = "drop";
+  assert.equal((await f.post(request, op)).body.error.code, "console-create-attestation-unavailable");
+  f.target.accountField = false;
+  assert.equal((await f.post(request, op)).status, 201);
+  assert.equal(f.target.seen.length, 1);
+});
+
+test("account capability refusals leave both operation and session IDs available", async t => {
+  const f = await fixture(t); const op = operation();
+  const request = { ...input, session: { ...input.session, account: "example" } };
+  f.target.listUnavailable = true;
+  assert.equal((await f.post(request, op)).body.error.code, "account-check-unavailable");
+  f.target.listUnavailable = false;
+  f.target.accountField = false;
+  assert.equal((await f.post(request, op)).body.error.code, "account-unsupported");
+  assert.equal(f.target.seen.length, 0);
+  f.target.accountField = true;
+  assert.equal((await f.post(request, op)).status, 201);
+  assert.equal(f.target.seen.length, 1);
+});
+
+test("a receipt recorded during capability discovery takes precedence over a refusal", async t => {
+  const f = await fixture(t); const op = operation();
+  const request = { ...input, session: { ...input.session, account: "example" } };
+  let release!: () => void; let observed!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const read = new Promise<void>(resolve => { observed = resolve; });
+  f.target.hold(held, observed);
+  const pending = f.post(request, op);
+  await within(read, "the destination read");
+  f.target.hold(Promise.resolve(), () => {});
+  const first = await f.post(request, op);
+  f.target.accountField = false;
+  release();
+  assert.equal(first.status, 201);
+  assert.deepEqual(await pending, first);
+  assert.equal(f.target.seen.length, 1);
+});
 
 test("an incarnation changed during account discovery cannot dispatch", async t => {
   const f = await fixture(t);

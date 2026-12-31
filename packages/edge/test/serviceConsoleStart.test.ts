@@ -157,6 +157,19 @@ test("service create forwards session_mode unchanged and returns the confirmed m
   } finally { await f.cleanup(); }
 });
 
+test("obsolete account keys do not reserve a service operation and unsupported accounts never start", async () => {
+  const f = await fixture();
+  try {
+    const old = await create(f.base, { ...SERVICE, session: { ...SESSION, claude_account: "work" } });
+    assert.equal(old.status, 400);
+    assert.match(old.body.error.message, /update.*app/i);
+    const corrected = await create(f.base, { ...SERVICE, session: { ...SESSION, account: "work" } });
+    assert.equal(corrected.status, 422);
+    assert.equal(corrected.body.error.code, "account-unsupported");
+    assert.deepEqual(f.cedar.creates, []);
+  } finally { await f.cleanup(); }
+});
+
 test("a service create the account check refuses never reaches the daemon", async () => {
   const seen: unknown[] = [];
   let refuse = true;
@@ -165,7 +178,7 @@ test("a service create the account check refuses never reaches the daemon", asyn
     return refuse ? "account is not registered" : undefined;
   } }]);
   try {
-    for (const [index, account] of [{}, { claude_account: "gone" }].entries()) {
+    for (const [index, account] of [{}, { account: "gone" }].entries()) {
       const refused = await create(f.base, { ...SERVICE, session: { ...SESSION, ...account } }, `019a3560-0000-7000-8000-00000000000${index + 1}`);
       assert.equal(refused.status, 409);
       assert.deepEqual(refused.body.error, { code: "account-refused", message: "account is not registered" });

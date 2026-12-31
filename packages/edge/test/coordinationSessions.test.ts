@@ -59,7 +59,7 @@ function daemon(machine: string, operatorToken: string, sessions: Array<Record<s
         sessions.push(pendingSession);
         pendingSession = undefined;
       }
-      res.end(JSON.stringify({ ok: true, data: { coordination: { remote_messaging_supported: true }, sessions } }));
+      res.end(JSON.stringify({ ok: true, data: { capabilities: { session_account_field: true }, coordination: { remote_messaging_supported: true }, sessions } }));
       return;
     }
     if (req.method === "GET" && req.url?.startsWith("/history/sessions")) {
@@ -809,12 +809,12 @@ test("the child session carries the console's account and agent argument selecti
     // 502 after forwarding, as the browser route does; this checks what the
     // daemon was asked to create.
     await create(f.base, {
-      ...caller, session: { agent: "claude", claude_account: "work", agent_args: ["--model", "opus"] },
+      ...caller, session: { agent: "claude", account: "work", agent_args: ["--model", "opus"] },
     });
-    await create(f.base, { ...caller, session: { agent: "codex", codex_account: "spare" } });
+    await create(f.base, { ...caller, session: { agent: "codex", account: "spare" } });
     assert.deepEqual(f.source.creates.map(({ id: _id, ...body }) => body), [
-      { agent: "claude", claude_account: "work", agent_args: ["--model", "opus"] },
-      { agent: "codex", codex_account: "spare" },
+      { agent: "claude", account: "work", agent_args: ["--model", "opus"] },
+      { agent: "codex", account: "spare" },
     ]);
     const mismatched = await create(f.base, { ...caller, session: { agent: "claude", codex_account: "spare" } });
     assert.equal(mismatched.status, 400);
@@ -827,11 +827,11 @@ test("a relay create the account check refuses never reaches the daemon", async 
   const seen: unknown[] = [];
   const f = await fixture({ extensions: [{ id: "account-policy", checkSessionAccount: request => { seen.push(request); return request.account === "gone" ? "account is not registered" : undefined; } }] });
   try {
-    const refused = await create(f.base, { ...caller, session: { agent: "claude", claude_account: "gone" } });
+    const refused = await create(f.base, { ...caller, session: { agent: "claude", account: "gone" } });
     assert.equal(refused.status, 409);
     assert.equal(refused.body.error.code, "account-refused");
     assert.deepEqual(f.source.creates, []);
-    await create(f.base, { ...caller, session: { agent: "codex", codex_account: "spare" } });
+    await create(f.base, { ...caller, session: { agent: "codex", account: "spare" } });
     assert.equal(f.source.creates.length, 1, "an allowed account still starts");
     assert.deepEqual(seen, [{ machine: "summit", provider: "claude", account: "gone" }, { machine: "summit", provider: "codex", account: "spare" }]);
   } finally { await f.cleanup(); }

@@ -3,30 +3,32 @@ import type { MachineConfig } from "./config.ts";
 import type { SessionAccountRequest } from "./extensions.ts";
 import { aggregateSessions } from "./upstream.ts";
 
-export function accountConflict(body: Record<string, unknown>): boolean {
-  return body.account !== undefined && ACCOUNT_PROVIDERS.map(provider => body[`${provider}_account`])
-    .some(value => value !== undefined && value !== body.account);
+export const ACCOUNT_UPDATE_MESSAGE = "Update the app to use the account field for session requests.";
+
+export function hasLegacyAccount(body: Record<string, unknown> | null): boolean {
+  return body !== null && ACCOUNT_PROVIDERS.some(provider => Object.hasOwn(body, `${provider}_account`));
 }
 
 export function projectAccount(body: Record<string, unknown>, output: Record<string, unknown>): boolean {
-  const provider = body.agent;
-  const oldKey = isAccountProvider(provider) ? `${provider}_account` : null;
-  if (ACCOUNT_PROVIDERS.some(provider => { const key = `${provider}_account`; return key !== oldKey && body[key] !== undefined; })) return false;
-  const value = body.account ?? (oldKey ? body[oldKey] : undefined);
-  if (value === undefined) return true;
-  const account = normalizeAccountNickname(value);
-  if (!oldKey || account === null) return false;
-  output[oldKey] = account;
+  if (hasLegacyAccount(body)) return false;
+  if (body.account === undefined) return true;
+  const account = normalizeAccountNickname(body.account);
+  if (!isAccountProvider(body.agent) || account === null) return false;
+  output.account = account;
   return true;
 }
 
-export async function translateAccount(machine: MachineConfig, body: Record<string, unknown>): Promise<void> {
-  const key = isAccountProvider(body.agent) ? `${body.agent}_account` : "";
-  if (!key || body[key] === undefined) return;
-  const snapshot = await aggregateSessions([machine]);
-  if (snapshot.machines[0]?.capabilities?.session_account_field === true) {
-    body.account = body[key];
-    delete body[key];
+export async function accountCapabilityError(machine: MachineConfig, body: Record<string, unknown>) {
+  if (body.account === undefined) return;
+  const target = (await aggregateSessions([machine])).machines[0];
+  const resume = body.resume !== undefined;
+  if (!target?.ok) {
+    return { status: 503, code: resume ? "resume-preflight-unavailable" : "account-check-unavailable",
+      message: "Could not check account support on the target machine." };
+  }
+  if (target.capabilities?.session_account_field !== true) {
+    return { status: 422, code: resume ? "resume-unsupported" : "account-unsupported",
+      message: "Upgrade agent-session to v1.40.14 or later to select an account." };
   }
 }
 
@@ -36,7 +38,7 @@ export type SessionAccountCheck = (request: SessionAccountRequest) => Promise<st
 export async function refusedAccount(check: SessionAccountCheck | undefined, machine: MachineConfig, body: Record<string, unknown>): Promise<string | undefined> {
   const provider = body.agent;
   if (!check || !isAccountProvider(provider)) return undefined;
-  const account = body[`${provider}_account`];
+  const account = body.account;
   if (typeof account === "string") return check({ machine: machine.name, provider, account });
   // A launch profile owns its provider login. Only a new Codex session still binds the default account under one.
   const imports = body.provider_resume_id !== undefined || body.resume_id !== undefined;
