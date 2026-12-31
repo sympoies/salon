@@ -222,6 +222,17 @@ test("conversation audio loads on demand and follows the lifetime of its user ro
     await waitFor("button().innerText === 'Play' && button(1).innerText === 'Pause'");
   });
 
+  await t.test("command-like user text keeps both audio players idle until Play", async () => {
+    const text = "/compact summarize voice-0001.ogg";
+    const before = await evaluate("requests.length");
+    await evaluate(`rows.messages = [{...rows.messages[0], id:"command-audio", text:${JSON.stringify(text)}}]; renderRows()`);
+    const row = 'document.querySelector("[data-history-message-id=command-audio]")';
+    await waitFor(row);
+    assert.equal(await evaluate(`${row}.querySelectorAll(".conversation-audio").length`),2);
+    assert.ok((await evaluate<string>(`${row}.innerText`)).includes(text));
+    assert.equal(await evaluate("requests.length"),before);
+  });
+
   await t.test("audio-only and mixed user messages keep their visible bubble on phones", async () => {
     await page.setViewport(384,832,1);
     await evaluate(`const file = rows.messages[0].audio[0];

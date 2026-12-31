@@ -524,9 +524,11 @@ export function HistoryConversationView({
           }
           const classifiedNotice = message.row_class === "notice" && !(message.role === "user" && composerTurns?.has(message.id));
           const notice = classifiedNotice || (!message.row_class && message.role === "notice") ? parseSessionNotice(message.text) : null;
+          const user = message.role === "user";
           const runtime = message.row_class === "runtime_command"
             ? { title: parseRuntimeCommand(message.text)?.title ?? "Runtime command", text: message.text }
-            : !message.row_class && !notice && !message.images?.length ? parseRuntimeCommand(message.text) : null;
+            : !message.row_class && !notice && !message.images?.length && !(user && message.audio?.length)
+              ? parseRuntimeCommand(message.text) : null;
           const compaction = message.row_class === "compaction";
           const plainNotice = classifiedNotice && !notice;
           const date = messageDate(message.timestamp);
@@ -534,7 +536,6 @@ export function HistoryConversationView({
           const previousDate = messageDate(previous?.timestamp);
           const newDay = Boolean(date && date.toDateString() !== previousDate?.toDateString());
           const sentAt = messageTimeLabel(date);
-          const user = message.role === "user";
           const presentation = !runtime && !compaction && (notice || plainNotice
             ? present({ kind: "notice", role: message.role, text: message.text, noticeKind: notice?.kind })
             : user ? present({ kind: "user", role: message.role, text: message.text }) : undefined);
