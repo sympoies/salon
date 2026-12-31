@@ -1,4 +1,4 @@
-import { AGENT_PROVIDERS, type AgentProvider } from "./api.ts";
+import { AGENT_PROVIDERS, type AgentProvider } from "./providers.ts";
 
 export interface EmergencyShell {
   readonly schema_version: "agent-session.shell.v1";

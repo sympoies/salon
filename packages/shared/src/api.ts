@@ -10,6 +10,7 @@ import {
   normalizeSessionWork,
 } from "./lineage.ts";
 import { normalizeSessionTitleState } from "./title.ts";
+import { AGENT_PROVIDERS, isAgentProvider, type AgentProvider } from "./providers.ts";
 
 export const SESSION_LIST_REVISION_HEADER = "x-agent-console-session-list-revision";
 
@@ -125,11 +126,8 @@ export interface MachinePreference {
   readonly last_change: MachinePreferenceChange | null;
 }
 
-export const AGENT_PROVIDERS = ["codex", "claude", "agy"] as const;
-export type AgentProvider = (typeof AGENT_PROVIDERS)[number];
-export function isAgentProvider(value: unknown): value is AgentProvider {
-  return (AGENT_PROVIDERS as readonly unknown[]).includes(value);
-}
+export { AGENT_PROVIDERS, isAgentProvider } from "./providers.ts";
+export type { AgentProvider } from "./providers.ts";
 
 export const OUTBOX_PROVIDERS = ["codex", "claude", "agy"] as const satisfies readonly AgentProvider[];
 export type OutboxProvider = (typeof OUTBOX_PROVIDERS)[number];
