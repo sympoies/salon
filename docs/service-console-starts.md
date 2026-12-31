@@ -41,7 +41,7 @@ Entry rules:
 
 - `relay_machine` must have an `AGENT_CONSOLE_COORDINATION_RELAYS` entry.
 - The service daemon authenticates with that relay's token.
-- `owners` must be configured principals other than `root`.
+- `owners` must be configured principals. Root and interactive testers cannot be owners of service starts.
 - `machines` must be configured machines.
 - A request is admitted only when its target machine is also in the owner's own machine
   allowlist.
@@ -194,7 +194,8 @@ Grant rules:
 - Every list must be nonempty and explicit.
 - Source machines must have configured relays.
 - Target machines and owners must be configured.
-- Owners can include managed tester principals.
+- Owners can include managed testers. Listing an interactive tester lets the service read its sessions.
+  The tester gains no service access.
 - Their principal machine allowlists do not further restrict this grant.
 - Root and managed credentials cannot carry grants.
 - Remove an entry to revoke it.
@@ -242,7 +243,9 @@ A root filter matches a granted session by machine and session ID:
 | `grant_complete` | True only when the grant covers all configured non-root owners and active machines. It is independent of query filters and availability. |
 | `excluded_owner_count` | Counts omitted owners without naming them. It can be zero when only a machine is omitted. |
 
-- Managed read-only credentials own no sessions and are not owners.
+- Read-only testers and send-only principals do not count as owners.
+- Adding an interactive tester makes existing grants incomplete until they list its ID in `owners`.
+  To keep a grant complete, update it in the same configuration change that adds the tester.
 - A complete grant does not mean that the response is untruncated or every machine is available.
 
 Record contents:

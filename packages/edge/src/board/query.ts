@@ -131,7 +131,7 @@ export interface BoardViewContext {
   readonly machines: readonly string[];
   // Records the reader may see; applied before the record limit and to the
   // rows the lineage.v2 annotations count.
-  readonly include?: (record: Pick<BoardRecord, "machine" | "session_id">) => boolean;
+  readonly include?: (record: Pick<BoardRecord, "machine" | "session_id" | "session_incarnation">) => boolean;
   readonly rootVisible?: (root: Pick<BoardRecord, "machine" | "session_id">) => boolean;
   // Machines registered for cross-host messaging. A record reports
   // `messaging_supported` only when its daemon says so and the edge could relay
@@ -168,7 +168,7 @@ function treeAnnotations(
   treeRows: readonly BoardTreeRow[],
   available: ReadonlySet<string>,
   stoppedSinceMs: number,
-  owns: (session: Pick<BoardRecord, "machine" | "session_id">) => boolean,
+  owns: (session: Pick<BoardRecord, "machine" | "session_id" | "session_incarnation">) => boolean,
 ): (record: BoardRecord) => { coordinator_tree?: { depth: number }; orphaned?: boolean; subtree?: { live: number; stopped: number } } {
   const tree = new BoardTree(treeRows);
   const subtrees = new Map<BoardTreeRow, { live: number; stopped: number }>();
@@ -195,7 +195,7 @@ function treeAnnotations(
     const parentRow = parent && tree.resolve(parent);
     const orphaned = parent !== null
       && (parentRow ? parentRow.state === "closed"
-        : available.has(parent.machine) && owns({ machine: parent.machine, session_id: parent.session_id }));
+        : available.has(parent.machine) && owns({ machine: parent.machine, session_id: parent.session_id, session_incarnation: null }));
     return { orphaned, ...mark, ...subtree };
   };
 }
@@ -237,7 +237,7 @@ export function buildBoardView(context: BoardViewContext, query: BoardQuery): Bo
     availableMachines,
     configuredMachines: names,
     limit: MAX_RECORDS + 1,
-    ...((context.include || query.machines) ? { include: (row: Pick<BoardRecord, "machine" | "session_id">) =>
+    ...((context.include || query.machines) ? { include: (row: Pick<BoardRecord, "machine" | "session_id" | "session_incarnation">) =>
       (context.include?.(row) ?? true) && (query.machines?.includes(row.machine) ?? true) } : {}),
   });
   const include = context.include ?? (() => true);

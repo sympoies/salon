@@ -315,9 +315,12 @@ export function continuityConversation(session: Record<string, unknown>, provide
     || resume?.provider !== provider || resume.session_id !== previous.to_conversation) return null;
   return previous.to_conversation as string;
 }
-function grant(store: AccessStore, target: Identity, state?: Snapshot): string {
+function grant(config: EdgeConfig, store: AccessStore, target: Identity, state?: Snapshot): string {
   const grant = store.sessionGrant(target.machine, target.session_id);
   if (!grant) return fail(403, "ownership-unknown", `session ownership is unknown; ${OWNERSHIP_RECOVERY}`);
+  if (grant.incarnation !== target.session_incarnation && config.principals.some(p => p.id === grant.principalId && p.interactiveTest)) {
+    return fail(409, "session-incarnation-conflict", "session incarnation changed");
+  }
   const session = state?.sessions.find(s => s.id === target.session_id);
   const resume = object(session?.provider_resume);
   // Only the configured machine's live snapshot can prove a native resume.
@@ -351,7 +354,7 @@ function current(snapshot: Snapshot, target: Identity): Record<string, unknown> 
   return session;
 }
 function principalFor(config: EdgeConfig, store: AccessStore, target: Identity, state?: Snapshot): PrincipalConfig {
-  const id = grant(store, target, state);
+  const id = grant(config, store, target, state);
   const principal = config.principals.find(p => p.id === id);
   if (!principal || !principal.machines.includes(target.machine)) return fail(403, "machine-forbidden", "machine is not permitted");
   return principal;
@@ -1045,7 +1048,7 @@ async function admitDelivery(config: EdgeConfig, store: AccessStore, source: Mac
   const recipientSession = current(destinationState, to);
   // Ownership can change during asynchronous probes. Recheck immediately
   // before submission; destination independently fences its live incarnation.
-  if (!sourceStillOwned() || grant(store, to) !== recipientPrincipal.id
+  if (!sourceStillOwned() || grant(config, store, to) !== recipientPrincipal.id
     || !recipientAllowed(recipientSession)) return fail(403, "principal-forbidden", "recipient is not permitted");
   return { destination, ingress };
 }
@@ -1146,7 +1149,7 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
           const owner = store.sessionGrant(target.machine, target.session_id);
           if (!owner && session.status === "running") unknownOwnershipCount++;
           if (!owner || !owners.has(owner.principalId)) return [];
-          try { grant(store, target, state); }
+          try { grant(config, store, target, state); }
           catch (error) {
             if (!(error instanceof RelayError)) throw error;
             const ownership = store.sessionGrant(target.machine, target.session_id);
@@ -1203,8 +1206,9 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
         messagingMachines: new Set((config.coordinationRelays ?? []).map(entry => entry.machine)), nowMs: board.now(),
       }, query);
       const visibleRef = (ref: BoardSessionRef | null): BoardSessionRef | null => ref && permitted(ref) ? ref : null;
-      // A managed credential (tester or sender) owns no sessions, so it is never an excluded owner.
-      const excludedOwnerCount = config.principals.filter(principal => principal.id !== "root" && !principal.managedCredential
+      // Among managed principals only interactive testers can own sessions.
+      const excludedOwnerCount = config.principals.filter(principal => principal.id !== "root"
+        && (!principal.managedCredential || principal.interactiveTest)
         && !grant.owners.includes(principal.id)).length;
       const grantComplete = excludedOwnerCount === 0 && config.machines.every(machine =>
         machine.active === false || grant.machines.includes(machine.name));
