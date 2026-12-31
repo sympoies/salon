@@ -25,6 +25,10 @@ interface ForegroundState {
   sent: unknown[];
   creations: number;
   deps: { sendTextFrame(text: string): void } | null;
+  // When hold is set, the next read resolves with the shell captured at request
+  // time only after release() runs, so a test can keep a read in flight.
+  hold: boolean;
+  release: (() => void) | null;
 }
 
 // One harness serves the whole file; each test supplies its own status mock,
@@ -83,12 +87,19 @@ interface ForegroundPage {
 
 async function mountForegroundPage(t: TestContext, initialShell: unknown): Promise<ForegroundPage> {
   const ShellPage = await loadShellPage();
-  const state: ForegroundState = { reads: [], fail: false, shell: initialShell, sent: [], creations: 0, deps: null };
+  const state: ForegroundState = { reads: [], fail: false, shell: initialShell, sent: [], creations: 0, deps: null, hold: false, release: null };
   Object.assign(globalThis, {
     __fgState: state,
     __fgRead: async (...args: unknown[]) => {
       state.reads.push(args);
       if (state.fail) throw new Error("network unreachable");
+      if (state.hold) {
+        // The response reflects the shell as it was when the request went out.
+        const snapshot = state.shell;
+        state.hold = false;
+        await new Promise<void>((resolve) => { state.release = resolve; });
+        return snapshot;
+      }
       return state.shell;
     },
   });
@@ -261,4 +272,34 @@ test("a failed refresh keeps the last known state", async (t) => {
   page.state.shell = withForeground("zsh");
   await page.tick(5000);
   assertNoElement(page.container, ".shell-page-foreground-warning", "a successful refresh updates the state again");
+});
+
+test("a poll read still in flight when End Shell lands never restores the pre-action state", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const page = await mountForegroundPage(t, base);
+  assert.equal(page.state.reads.length, 1, "the page reads once on entry");
+
+  // The next interval read stays in flight across the End action.
+  page.state.hold = true;
+  await page.tick(5000);
+  assert.equal(page.state.reads.length, 2, "the interval read is in flight");
+
+  // End Shell completes while that read is still outstanding.
+  await act(async () => { page.button("End Shell")!.click(); await flush(); });
+  const dialog = page.window.document.querySelector('[role="dialog"][aria-label="End shell"]');
+  assert.ok(dialog, "End Shell opens the in-app confirmation");
+  const confirmButton = [...dialog.querySelectorAll("button")].find(el => el.textContent === "End Shell");
+  assert.ok(confirmButton, "the confirmation offers End Shell");
+  page.state.shell = { ...base, status: "stopped", incarnation: null };
+  await act(async () => { confirmButton!.click(); await flush(); });
+  assert.match(page.container.textContent!, /Stopped/, "the page shows the stopped shell");
+  assert.equal(page.state.creations, 1, "ending the shell unmounts the terminal");
+
+  // Release the held read: it resolves with the pre-action running snapshot.
+  await act(async () => { page.state.release!(); await flush(); });
+  // Never hand a raw DOM node to an assertion operand: project to scalars.
+  const actions = [...page.container.querySelectorAll(".shell-page-actions button")].map(el => el.textContent);
+  assert.deepEqual(actions, ["Open Shell"], "the stale poll result is dropped and the stopped shell stays");
+  assert.doesNotMatch(page.container.textContent!, /ac-shell-alice/, "no tmux session name while stopped");
+  assert.equal(page.state.creations, 1, "the stale poll result never remounts the terminal");
 });

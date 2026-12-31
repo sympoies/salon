@@ -43,6 +43,11 @@ export function ShellPage({ machines, onExit }: {
   const [reconnect, setReconnect] = useState(0);
   const epoch = useRef(0);
   const operation = useRef(false);
+  // Bumped when an operation starts and when it finishes. A status read that
+  // was in flight while any operation started or finished carries a stale
+  // shell state and must not replace what the operation applied; the epoch
+  // alone does not cover this because an action never changes it.
+  const operationSeq = useRef(0);
   const closedCheck = useRef<string | null>(null);
   const openCount = useRef(0);
   // The current error came from Reconnect, so a return to "open" clears it.
@@ -102,13 +107,13 @@ export function ShellPage({ machines, onExit }: {
       || operation.current || busy || closedCheck.current === shell.incarnation) return;
     if (window.navigator.onLine === false) return;
     closedCheck.current = shell.incarnation;
-    operation.current = true; setBusy(true);
+    operation.current = true; operationSeq.current += 1; setBusy(true);
     const current = epoch.current;
     // A terminal exit reconciles status once; it never creates a replacement.
     void readEmergencyShell(selectedMachine).then((state) => {
       if (current === epoch.current) setShell(state);
     }).catch(() => { /* transport may recover when the host returns */ })
-      .finally(() => { operation.current = false; setBusy(false); });
+      .finally(() => { operation.current = false; operationSeq.current += 1; setBusy(false); });
   }, [connection, shell?.status, shell?.incarnation, selectedMachine, busy]);
 
   // The daemon does not push: while a running shell is open and the page is
@@ -130,8 +135,11 @@ export function ShellPage({ machines, onExit }: {
       task: async () => {
         if (!armed) { armed = true; return; }
         if (operation.current || epoch.current !== current) return;
+        const sequence = operationSeq.current;
         const state = await readEmergencyShell(selectedMachine);
-        if (epoch.current === current) setShell(state);
+        // Drop the result when an operation started or finished while it was
+        // in flight: what it carries is older than what the operation applied.
+        if (epoch.current === current && operationSeq.current === sequence) setShell(state);
       },
     });
     const syncVisibility = () => {
@@ -170,7 +178,7 @@ export function ShellPage({ machines, onExit }: {
       });
       if (!confirmed || current !== epoch.current || operation.current) return;
     }
-    operation.current = true; setBusy(true); setError(null);
+    operation.current = true; operationSeq.current += 1; setBusy(true); setError(null);
     reconnectError.current = method === "GET";
     const opened = openCount.current;
     // The terminal can recover by itself while a Reconnect request still hangs.
@@ -188,7 +196,7 @@ export function ShellPage({ machines, onExit }: {
         // Ensure is idempotent, but never retry a lifecycle mutation automatically.
         try { const state = await readEmergencyShell(selectedMachine); if (current === epoch.current) setShell(state); } catch { /* retain the error */ }
       }
-    } finally { operation.current = false; setBusy(false); }
+    } finally { operation.current = false; operationSeq.current += 1; setBusy(false); }
   };
 
   const stateLabel = shell ? shell.status === "running" ? connection : "Stopped" : null;
