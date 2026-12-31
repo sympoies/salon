@@ -77,6 +77,9 @@ Errors:
   mode, prompt and ordinary provider arguments.
 - The successful response must confirm the requested provider conversation before ownership is claimed.
 
+A managed start can include `session.replaces` to name a session the caller owns on the destination.
+See [Replace a session at capacity](service-console-starts.md#replace-a-session-at-capacity).
+
 ### Preserve explicit account consent
 
 - A resumed create may include the optional boolean `session.resume_account_explicit`.
