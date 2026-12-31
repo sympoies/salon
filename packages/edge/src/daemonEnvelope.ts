@@ -256,14 +256,30 @@ function withoutUploadPaths(text: string): string {
   }).join("\n");
 }
 
-// agent-session v1.47.20 can cut any text part without a flag or ellipsis. A quoted
-// path can end mid-escape, even at the first quote of a shell-escaped apostrophe.
-// Match bare paths only at a token boundary to keep "input/output" and "a / b".
-const CUT_QUOTED_PATH = /'\/(?:[^']|'\\'')*(?:'(?:\\'?)?)?$|"\/[^"]*$/u;
-const CUT_BARE_PATH = /(?:\[Image: source: |(?<!\S))\/(?=\S|$).*$/u;
+// agent-session v1.47.20 can cut a part without a flag or ellipsis. Track each
+// open path once, including a cut anywhere in a shell-escaped apostrophe.
+function withoutCutQuotedPath(part: string): string {
+  const escape = "'\\''";
+  let single = part.length;
+  let double = part.length;
+  for (let i = 0; i < part.length; i++) {
+    if (part[i] === '"') double = part[i + 1] === "/" ? i : part.length;
+    if (part[i] !== "'") continue;
+    if (single < part.length && escape.startsWith(part.slice(i, i + escape.length))) {
+      i += escape.length - 1;
+    } else {
+      single = part[i + 1] === "/" ? i : part.length;
+    }
+  }
+  return part.slice(0, Math.min(single, double));
+}
 
 function withoutPartUploadPaths(part: string): string {
-  const visible = withoutUploadPaths(part.replace(CUT_QUOTED_PATH, "")).replace(CUT_BARE_PATH, "");
+  const text = withoutUploadPaths(withoutCutQuotedPath(part));
+  // Only the final line can end in a cut bare path. Keep "input/output" and "a / b".
+  const start = text.lastIndexOf("\n") + 1;
+  const cut = text.slice(start).search(/(?:\[Image: source: |(?<!\S))\/(?=\S|$)/u);
+  const visible = cut < 0 ? text : text.slice(0, start + cut);
   return visible === part ? part : visible.trim();
 }
 

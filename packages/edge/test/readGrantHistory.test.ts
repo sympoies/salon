@@ -9,6 +9,7 @@ import { claimSessionOwner, importOwner, revokeSessionOwner } from "../scripts/i
 import { runTestCredential } from "../scripts/test-credential.ts";
 import { AccessStore } from "../src/accessStore.ts";
 import { loadConfig } from "../src/config.ts";
+import { projectHistoryTextDaemonData } from "../src/daemonEnvelope.ts";
 import { createEdgeServer } from "../src/server.ts";
 import { TestCredentialStore } from "../src/testCredentials.ts";
 import { clearedSession, listenOnLoopback } from "./support.ts";
@@ -415,6 +416,7 @@ test("mixed messages hide upload prefixes at each person part boundary", async t
     ...CUT_PATHS.map((path, n) => mixedRow(`quoted-${n}`, `Read '${path}`)),
     mixedCut,
     mixedRow("notice", `<pasted_content id="n">\n<!-- agent-notice:v1 kind=mailbox.wake source=fixture -->\n\nHIDDEN notice '/HIDDEN\n</pasted_content id="n">`),
+    mixedRow("adjacent", "Read '/workspace/a.txt''/HIDDEN"),
     mixedRow("escape", "Read '/HIDDEN'"),
     mixedRow("space", "Read '/HIDDEN /dir/sessions/granted/attachments/file.pdf' now"),
     mixedRow("double", 'Look "/HIDDEN dir'),
@@ -425,10 +427,23 @@ test("mixed messages hide upload prefixes at each person part boundary", async t
   assert.deepEqual((await f.messages()).messages.map(row => [row.id, row.text]), [
     ...CUT_PATHS.map((_, n) => [`quoted-${n}`, "Read"]),
     ["cut", "Read\nThen compare input/output and explain."],
+    ["adjacent", "Read '/workspace/a.txt'"],
     ["escape", "Read"], ["space", "Read  now"],
     ["double", "Look"], ["bare", "Read"], ["image", "Look"],
     ["complete", `Read  now\n${prose}`],
   ]);
+});
+
+test("mixed history handles repeated path starts without rescanning a 64 KiB part", () => {
+  const bare = "/a ".repeat(21844) + "\nend";
+  const quoted = "'\\''/".repeat(13106) + " end'x";
+  const messages = [mixedRow("bare", bare), mixedRow("quoted", quoted)];
+  // Count CPU time on the edge thread so other test workers cannot exhaust the budget.
+  const start = process.threadCpuUsage();
+  const page = projectHistoryTextDaemonData({ messages });
+  const { user, system } = process.threadCpuUsage(start);
+  assert.deepEqual(page?.messages, [{ id: "bare", role: "user", text: bare }, { id: "quoted", role: "user", text: quoted }]);
+  assert.ok(user + system < 500_000, `two parts used ${(user + system) / 1000} ms of CPU time`);
 });
 
 test("a mixed stream snapshot hides a cut upload before the next person part", async t => {
