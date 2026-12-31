@@ -939,6 +939,9 @@ What the edge leaves out:
   its own answer stays.
 - The end of a prompt that the daemon shortened to 65,536 characters, from the first slash
   in the last 4,096 characters of its last line. It can be the start of an upload path.
+- A possible upload path at the end of each person part in a `mixed` row. The daemon can
+  shorten a part without marking it. This can also hide a harmless absolute path or a slash
+  command and the words after it on the last line.
 - An assistant message without typed text parts. Its plain text can contain reasoning.
 - Blocks a provider added to a user message, such as system reminders and environment
   context. The edge drops a block when any of its lines opens with a tag or a known

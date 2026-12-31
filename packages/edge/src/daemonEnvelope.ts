@@ -256,6 +256,17 @@ function withoutUploadPaths(text: string): string {
   }).join("\n");
 }
 
+// agent-session v1.47.20 can cut any text part without a flag or ellipsis. A quoted
+// path can end mid-escape, even at the first quote of a shell-escaped apostrophe.
+// Match bare paths only at a token boundary to keep "input/output" and "a / b".
+const CUT_QUOTED_PATH = /'\/(?:[^']|'\\'')*(?:'(?:\\'?)?)?$|"\/[^"]*$/u;
+const CUT_BARE_PATH = /(?:\[Image: source: |(?<!\S))\/(?=\S|$).*$/u;
+
+function withoutPartUploadPaths(part: string): string {
+  const visible = withoutUploadPaths(part.replace(CUT_QUOTED_PATH, "")).replace(CUT_BARE_PATH, "");
+  return visible === part ? part : visible.trim();
+}
+
 // Providers add context to a user message below a tag or a fixed heading, in its own block or joined to
 // the prompt. Any line with such an opening marks the text as added, although a person may have typed it.
 const ADDED_OPENING = /^[ \t]*(?:<[A-Za-z][\w-]*(?=[\s/>])|<!-- agent-notice:|# AGENTS\.md instructions |\[Request interrupted by user)/m;
@@ -292,7 +303,12 @@ function typedUserText(text: string, author: unknown, rawParts: unknown): string
   if (author !== "person" && author !== "mixed") return undefined;
   const added = (value: string) => ADDED_OPENING.test(outsidePastes(value)) || KNOWN_ADDED_TAG.test(value);
   // A mixed row's joined text includes added context, even when the daemon omitted those parts.
-  if (author === "mixed") return plainTextParts(rawParts, true).filter(part => !added(part)).join("\n") || undefined;
+  if (author === "mixed") {
+    const parts = plainTextParts(rawParts, true).filter(part => !added(part));
+    // Redaction can remove the closing tag of a pasted notice. Check the original wrapper first.
+    if (parseSessionNotice(parts.join("\n"))) return undefined;
+    return parts.map(withoutPartUploadPaths).filter(Boolean).join("\n") || undefined;
+  }
   const parts = plainTextParts(rawParts);
   const compact = (value: string) => value.replace(/\s+/g, "");
   // Parts can be absent or cut off, and a slash command's part keeps markup that its text does not have.
@@ -315,9 +331,8 @@ function projectHistoryTextMessage(value: unknown): Record<string, unknown> | nu
   if (row.role === "user") {
     const own = typedUserText(row.text as string, raw.author, raw.parts);
     if (own === undefined || parseSessionNotice(own)) return null;
-    text = own;
-    const typed = withoutUploadPaths(text);
-    if (typed !== text) text = typed.trim();
+    const typed = raw.author === "mixed" ? own : withoutUploadPaths(own);
+    text = typed === own ? own : typed.trim();
   } else if (row.role === "assistant") {
     text = plainTextParts(raw.parts).join("\n");
     if ([...text].length > 64 * 1024) return null;

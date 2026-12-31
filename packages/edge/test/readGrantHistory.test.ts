@@ -399,6 +399,49 @@ const CUT_DIRECTORY = "/HIDDEN state/sessions/HIDDEN-id/attachments/";
 const CUT_PATHS = ["/", "/HIDDEN", "/HIDDEN state", "/HIDDEN state/sess", "/HIDDEN state/sessions/", "/HIDDEN state/sessions/HIDDEN-id",
   "/HIDDEN state/sessions/HIDDEN-id/attach", CUT_DIRECTORY.slice(0, -1), CUT_DIRECTORY, `${CUT_DIRECTORY}HIDDEN na`];
 
+// A text part can end anywhere in the upload, with no ellipsis or truncation flag.
+const mixedRow = (id: string, ...parts: string[]): Row => ({
+  id, role: "user", author: "mixed", text: "HIDDEN joined prompt",
+  parts: parts.map(text => ({ kind: "text", author: "person", text })),
+});
+const mixedCut = mixedRow("cut", "Read '/HIDDEN state/sess", "Then compare input/output and explain.");
+
+test("mixed messages hide upload prefixes at each person part boundary", async t => {
+  const f = await fixture(t);
+  f.allow();
+  await f.list();
+  const prose = "Compare '/workspace/a.txt' and/or '/workspace/b.txt' using a / b.";
+  f.conversations.set("history-granted", [
+    ...CUT_PATHS.map((path, n) => mixedRow(`quoted-${n}`, `Read '${path}`)),
+    mixedCut,
+    mixedRow("notice", `<pasted_content id="n">\n<!-- agent-notice:v1 kind=mailbox.wake source=fixture -->\n\nHIDDEN notice '/HIDDEN\n</pasted_content id="n">`),
+    mixedRow("escape", "Read '/HIDDEN'"),
+    mixedRow("space", "Read '/HIDDEN /dir/sessions/granted/attachments/file.pdf' now"),
+    mixedRow("double", 'Look "/HIDDEN dir'),
+    mixedRow("bare", "Read /HIDDEN state/sess"),
+    mixedRow("image", "Look [Image: source: /HIDDEN state"),
+    mixedRow("complete", `Read '${CUT_DIRECTORY}HIDDEN.pdf' now`, prose),
+  ]);
+  assert.deepEqual((await f.messages()).messages.map(row => [row.id, row.text]), [
+    ...CUT_PATHS.map((_, n) => [`quoted-${n}`, "Read"]),
+    ["cut", "Read\nThen compare input/output and explain."],
+    ["escape", "Read"], ["space", "Read  now"],
+    ["double", "Look"], ["bare", "Read"], ["image", "Look"],
+    ["complete", `Read  now\n${prose}`],
+  ]);
+});
+
+test("a mixed stream snapshot hides a cut upload before the next person part", async t => {
+  const f = await fixture(t);
+  f.allow();
+  await f.list();
+  f.conversations.set("history-granted", [mixedCut]);
+  const stream = await f.follow();
+  await until(() => stream.received().includes("Then compare"), "the mixed snapshot arrives");
+  assert.doesNotMatch(stream.received(), /HIDDEN/);
+  assert.ok(stream.received().includes(JSON.stringify("Read\nThen compare input/output and explain.")));
+});
+
 test("an upload path cut by the daemon's text limit does not show its directory", async t => {
   const f = await fixture(t);
   f.allow();
