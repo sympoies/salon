@@ -185,6 +185,27 @@ function maintenanceRequestUnderV1(
 }
 
 const ORDINARY_REQUEST_TIMEOUT_MS = 5 * 60 * 1000;
+const INTERACTIVE_TEST_ROUTES = new Set([
+  "GET /api/machines",
+  "GET /api/sessions",
+  "GET /api/board",
+  "GET /api/history/sessions",
+  "GET /api/history/sessions/:machine/:id/messages",
+  "GET /api/history/sessions/:machine/:id/remote-image/:image",
+  "GET /api/history/sessions/:machine/:id/images/:image",
+  "GET /api/history/sessions/:machine/:id/audio/:audio",
+  "GET /api/resources/events",
+  "GET /api/activity/events",
+  "GET /api/sessions/:machine/:id/drafts",
+  "GET /api/sessions/:machine/:id/drafts/:draft",
+  "GET /api/sessions/:machine/:id/glance",
+  "GET /api/sessions/:machine/:id/buffer",
+  "GET /api/sessions/:machine/:id/outbox",
+  "GET /api/sessions/:machine/:id/outbox/:intent",
+  "PUT /api/sessions/:machine/:id/outbox/:intent",
+  "PATCH /api/sessions/:machine/:id/outbox/:intent",
+  "POST /api/sessions/:machine",
+]);
 // The whole core API of a send-only principal: send into a granted session, read the status of
 // its own queued item for acknowledgement and retry, and transcribe push-to-talk audio.
 const SEND_ONLY_ROUTES = new Set(["POST attachments", "PUT outbox-item", "GET outbox-item", "POST speech-transcription"]);
@@ -576,15 +597,16 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
   };
   // Machine access permits a read-only observation after an ownership change.
   // Dispatch and admission still require ownership of the exact incarnation, or for a
-  // send-only principal a current send grant or extension answer for it. Managed testers never send.
+  // send-only principal a current send grant or extension answer for it. Interactive testers need exact ownership even for observation.
   const outboxAccess = (target: OutboxTarget, purpose: "observe" | "dispatch", observedCreatedAt?: string) => {
     const principal = config.openAccess ? (target.principalId === openPrincipal.id ? openPrincipal : undefined)
       : config.multiUser ? principalById(target.principalId)
       : target.principalId === legacyPrincipal.id ? legacyPrincipal : undefined;
     const machine = byName.get(target.machine);
-    if (!principal || (principal.managedCredential && !isSendOnlyPrincipal(principal)) || !machine || machine.active === false
+    if (!principal || (principal.managedCredential && !principal.interactiveTest && !isSendOnlyPrincipal(principal)) || !machine || machine.active === false
       || !principalCanAccessMachine(principal, target.machine)
       || machinePreferences?.disabled(principal.id).has(target.machine)
+      || (principal.interactiveTest && !accessStore?.ownsSession(principal.id, target.machine, target.sessionId, target.incarnation))
       || (purpose === "dispatch" && config.multiUser && !isRootPrincipal(principal)
         && !principalMayUseSession(principal, target.machine, target.sessionId, target.incarnation, observedCreatedAt))) return null;
     return { principal, machine };
@@ -598,13 +620,13 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
   // A shell reply needs more than dispatch access: a send grant or a cross-owner view never runs commands.
   const outboxShellAllowed = (target: OutboxTarget, principal: PrincipalConfig): boolean =>
     !config.multiUser || isRootPrincipal(principal)
-      || accessStore?.ownsSession(principal.id, target.machine, target.sessionId, target.incarnation) === true;
+      || (!principal.interactiveTest && accessStore?.ownsSession(principal.id, target.machine, target.sessionId, target.incarnation) === true);
   // `principal` is the target principal. An on-behalf grant needs the route capability, the caller still
   // holding the route permission and machine access, and the owner exactly owning the incarnation (root owns nothing here).
   const extensionGrantActive = (target: OutboxTarget, grant: ExtensionOutboxGrant, principal: PrincipalConfig): boolean => {
     const route = extensions.routes.find(route => route.key === grant.routeKey && route.permission === grant.permission
       && route.methods.some(method => method !== "GET"));
-    if (!route) return false;
+    if (!route || principal.interactiveTest) return false;
     if (grant.callerPrincipalId !== undefined) {
       const caller = principalById(grant.callerPrincipalId);
       return route.outboxOwnerDispatch === true && config.multiUser && caller !== undefined && !caller.managedCredential
@@ -752,7 +774,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
   // A read grant with the history opt-in shows the text of its session's current conversation and
   // nothing else. It never passes through the checks above, so no other history route widens.
   const historyTextGrants = (principal: PrincipalConfig, machine: string) =>
-    principal.managedCredential && !isSendOnlyPrincipal(principal) && !principal.permissions.length
+    principal.managedCredential && !principal.interactiveTest && !isSendOnlyPrincipal(principal) && !principal.permissions.length
       && principalCanAccessMachine(principal, machine) && byName.get(machine)?.active !== false
       ? accessStore?.historyReadGrants(principal.id, machine) ?? [] : [];
   const canReadHistoryText = (principal: PrincipalConfig, machine: string, historyId: string) => {
@@ -775,7 +797,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
 
   // The session's current owner when the extension hook may be asked about it at all.
   const extensionEligibleOwner = (principal: PrincipalConfig, access: EdgeManagedSessionAccessKind, machine: string, sessionId: string): PrincipalConfig | undefined =>
-    extensions.checksManagedSessionAccess && principal.managedCredential === true && isSendOnlyPrincipal(principal) === (access === "send")
+    extensions.checksManagedSessionAccess && !principal.interactiveTest && principal.managedCredential === true && isSendOnlyPrincipal(principal) === (access === "send")
       ? managedAccessOwner(principal, machine, accessStore?.sessionGrant(machine, sessionId)?.principalId) : undefined;
   // The only caller of the hook. The identity comes from one observed daemon row, never from the
   // ownership table or the request, so without a complete row the answer is no.
@@ -793,12 +815,15 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
   // as `list`, and collects its key here, so that its row is reduced before anything else uses it.
   const readAccessFor = (principal: PrincipalConfig, listOnly?: Set<string>) => {
     const viewer = viewerAccessFor(principal);
-    if (!principal.managedCredential || isSendOnlyPrincipal(principal) || principal.permissions.length) return viewer;
+    if (!principal.managedCredential || principal.interactiveTest || isSendOnlyPrincipal(principal) || principal.permissions.length) return viewer;
     return (machine: string, sessionId: string, session?: Record<string, unknown>) => {
       if (viewer?.(machine, sessionId)) return true;
       const owner = accessStore?.managedGrantOwner(principal.id, machine, sessionId);
       if ((owner !== undefined && principalCanAccessMachine(principal, machine)
-        && byName.get(machine)?.active !== false && accessStore?.ownsSession(owner, machine, sessionId) === true)
+        && byName.get(machine)?.active !== false && accessStore?.ownsSession(owner, machine, sessionId) === true
+        // A reader must not repair the tester's ownership when it observes a replacement.
+        && (!session || !configuredPrincipals.get(owner)?.interactiveTest
+          || (typeof session.session_incarnation === "string" && accessStore.ownsSession(owner, machine, sessionId, session.session_incarnation))))
         || extensionAllowsSession(principal, "read", session)) return true;
       if (!listOnly || !session || !extensionAllowsSession(principal, "list", session)) return false;
       listOnly.add(sessionRowKey(session));
@@ -819,7 +844,9 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     if (!config.multiUser || principalHasGlobalRead(principal)) return rows;
     // List-only managed grants do not extend board visibility.
     const access = viewerAccessFor(principal);
-    return rows.filter(row => accessStore?.ownsSession(principal.id, row.machine, row.session_id)
+    return rows.filter(row => principal.interactiveTest
+      ? row.session_incarnation && accessStore?.ownsSession(principal.id, row.machine, row.session_id, row.session_incarnation)
+      : accessStore?.ownsSession(principal.id, row.machine, row.session_id)
       || access?.(row.machine, row.session_id));
   };
   const decoratedSessionsForReader = (principal: PrincipalConfig, sessions: Array<Record<string, unknown>>, access: SessionAccess | null = viewerAccessFor(principal), listOnly?: ReadonlySet<string>) => {
@@ -1499,7 +1526,9 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
 
     // Managed testers and senders have no ordinary-principal base powers. These
     // allowlists fail closed for new routes, including GET endpoints for shells/settings.
-    if (isSendOnlyPrincipal(_principal) ? !SEND_ONLY_ROUTES.has(`${method} ${route.id}`) : _principal.managedCredential && (method !== "GET" || ![
+    const interactive = _principal.interactiveTest;
+    if (interactive ? !INTERACTIVE_TEST_ROUTES.has(method + " " + route.pattern)
+      : isSendOnlyPrincipal(_principal) ? !SEND_ONLY_ROUTES.has(`${method} ${route.id}`) : _principal.managedCredential && (method !== "GET" || ![
       "machines", "sessions", "board", "history-sessions", "history-messages", "history-image", "history-audio", "remote-image",
       "resource-events", "activity-events", "glance", "buffer", "saved-drafts", "saved-draft",
     ].includes(route.id))) {
@@ -1516,14 +1545,16 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     }
 
     const scopedMachine = route.params.machine;
-    if (config.multiUser && scopedMachine && _principal.dispatchMachines?.includes(scopedMachine)
+    if (config.multiUser && scopedMachine && (interactive || _principal.dispatchMachines?.includes(scopedMachine))
       && !principalCanAccessMachine(_principal, scopedMachine)) {
       sendJson(res, 403, { ok: false, error: { message: "machine is not granted" } }); return;
     }
 
     let rootSessionIncarnation: string | undefined;
     const isHistoryItem = ["history-messages", "history-star", "history-resume", "history-image", "history-audio", "remote-image"].includes(route.id);
-    if (config.multiUser && route.params.machine && route.params.id && !isHistoryItem) {
+    // Interactive queue requests validate the body and exact local grant before live observation.
+    const interactiveQueue = interactive && (route.id === "outbox" || route.id === "outbox-item");
+    if (config.multiUser && route.params.machine && route.params.id && !isHistoryItem && !interactiveQueue) {
       const machine = routeParam(route, "machine");
       const sessionId = routeParam(route, "id");
       if (isSendOnlyPrincipal(_principal)) {
@@ -1651,10 +1682,31 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         if (intent !== null && !isPromptRequestId(intent)) throw new OutboxError("outbox-invalid-request", 400);
         await withMachine(res, routeParam(route, "machine"), async machine => {
           const target: OutboxTarget = { principalId: _principal.id, machine: machine.name, sessionId, incarnation };
+          if (interactive) {
+            if ((admission && isShellReply(admission.text)) || (method === "PATCH" && queueAction?.operation !== "cancel")
+              || !outboxAccess(target, "dispatch")) throw new OutboxError("outbox-authorization-changed", 403);
+            const item = intent ? outboxStore.get(target, intent) : undefined;
+            if (admission && item && item.text !== admission.text) {
+              throw new OutboxError("outbox-intent-conflict", 409);
+            }
+            if (!admission) {
+              if (intent && !item) throw new OutboxError("outbox-intent-not-found", 404);
+              if (queueAction && item?.revision !== queueAction.base_revision) throw new OutboxError("outbox-revision-conflict", 409);
+              const live = await aggregateSessions([machine]);
+              assertRequestAuthorized();
+              if (!live.sessions.some(row => row.id === sessionId && row.session_incarnation === incarnation)
+                || !outboxAccess(target, "dispatch")) throw new OutboxError("outbox-session-changed", 409);
+            }
+          }
           if (method === "GET") {
-            const value = intent ? outboxStore.get(target, intent) : outboxStore.queueSnapshot(target);
-            if (!value) throw new OutboxError("outbox-intent-not-found", 404);
-            sendJson(res, 200, { ok: true, data: intent ? { item: value } : value }); return;
+            if (intent) {
+              const item = outboxStore.get(target, intent);
+              if (!item) throw new OutboxError("outbox-intent-not-found", 404);
+              sendJson(res, 200, { ok: true, data: { item } });
+            } else {
+              sendJson(res, 200, { ok: true, data: outboxStore.queueSnapshot(target, interactive) });
+            }
+            return;
           }
           let observedCreatedAt: string | undefined;
           if (admission || transfer || isResend) {
@@ -3749,7 +3801,9 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             sendJson(res, 400, { ok: false, error: { code: "invalid-request", message: ACCOUNT_UPDATE_MESSAGE } }); return;
           }
           const projectedBody = projectCreateSessionBody(body);
-          if (!projectedBody) {
+          if (!projectedBody || (interactive && (Object.keys(body as object).some(key => !["agent", "cwd", "title", "prompt"].includes(key))
+            || !isOutboxProvider(projectedBody.agent)
+            || (typeof projectedBody.prompt === "string" && isShellReply(projectedBody.prompt))))) {
             sendJson(res, 422, { ok: false, error: { message: "invalid create-session body" } });
             return;
           }
@@ -4428,7 +4482,7 @@ function visibleSessions(
     if (!grant) return false;
     const claimant = grant.principalId === principalId ? principalId
       : viewerAccess?.(machine, id, session) ? grant.principalId : undefined;
-    if (claimant === undefined) return false;
+    if (claimant === undefined || (principal.interactiveTest && grant.incarnation !== incarnation)) return false;
     // A conversation change the console did not see (such as a clear)
     // leaves the grant's provider id behind; the daemon's continuity chain
     // from the granted incarnation and conversation proves the successor.

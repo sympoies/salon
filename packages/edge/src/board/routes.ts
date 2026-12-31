@@ -16,9 +16,8 @@ import type { BoardService } from "./service.ts";
  *   list and in the records; any other machine is not mentioned at all;
  * - only records whose session the access store grants to the principal, by
  *   the same `(machine, session_id)` grant `visibleSessions` in server.ts starts
- *   from. Ownership of a session id never moves between principals, so the
- *   board does not also match the incarnation, and it keeps the principal's
- *   closed sessions, which the live console list cannot show. A session with
+ *   from. Interactive testers also need the exact incarnation. The board
+ *   keeps closed sessions, which the live console list cannot show. A session with
  *   no grant cannot be attributed to anyone and is hidden on every machine,
  *   shared or not, just as the console list never shows it.
  *
@@ -72,8 +71,9 @@ export function boardViewForRequest(
   const scoped = config.multiUser && reader && ownerOf && (only !== null || !principalHasGlobalRead(reader))
     ? {
       machines: machines.filter((name) => reader.machines.includes(name)),
-      include: (record: Pick<BoardRecord, "machine" | "session_id">) =>
+      include: (record: Pick<BoardRecord, "machine" | "session_id" | "session_incarnation">) =>
         (only?.(record.session_id) ?? true)
+        && (!reader.interactiveTest || grantOf(record.machine, record.session_id)?.incarnation === record.session_incarnation)
         && (ownerOf(record.machine, record.session_id) === reader.id || viewerAccess?.(record.machine, record.session_id) === true),
     }
     : { machines };
