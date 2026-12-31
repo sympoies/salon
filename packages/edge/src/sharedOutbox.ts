@@ -301,12 +301,13 @@ export class SharedOutboxDispatcher {
           const active = access(target, "dispatch", createdAt);
           return !!active && outboxCredentialGeneration(active.principal, active.machine) === generation;
         } : undefined;
-        const attempt = store.claim(candidate, null, undefined, !requireIdle && !shell, authorized);
+        const requireUnblocked = provider === "codex" && !shell && observed.requireUnblocked;
+        const attempt = store.claim(candidate, null, undefined, !requireIdle && !shell, { authorized, requireUnblocked });
         if (!attempt) continue;
         // Nothing awaits a held attempt until the round ends, so a store error must not become an unhandled rejection.
         const submission = this.#submit(attempt, current.machine, generation, createdAt, shellText, {
           require_idle: requireIdle,
-          ...(provider === "codex" && !shell && observed.requireUnblocked && { require_unblocked: true }),
+          ...(requireUnblocked && { require_unblocked: true }),
           ...(telegramMessageId !== undefined && { telegram_message_id: telegramMessageId }),
         }).catch(() => {});
         submissions.push(submission);
@@ -490,7 +491,10 @@ export class SharedOutboxDispatcher {
           ? SHELL_PENDING_LOOKUP_MAX_DELAY_ROUNDS : LOOKUP_MAX_DELAY_ROUNDS;
         const backOff = () => this.#lookups.set(attempt.item.request_id!, { tries: tries + 1, due: this.#round + Math.min(2 ** tries, maxDelay) });
         const receipt = await this.#lookupReceipt(attempt, observations, { backOff, charge: () => remaining-- });
-        if (!this.#stopped && receipt !== undefined) store.settle(attempt, receipt, { compaction: true });
+        if (!this.#stopped && receipt !== undefined) {
+          const wait = store.settle(attempt, receipt, { compaction: true, lookup: true });
+          if (wait === "agent-blocked") this.#notePrompt(attempt.target);
+        }
       }
     } catch {
       // A failed read cannot manufacture acknowledgement or another dispatch.

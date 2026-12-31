@@ -366,6 +366,9 @@ export class OutboxStore {
         if (!attempts.some(column => column.name === "observed_idle_only")) {
           this.#db.exec("ALTER TABLE outbox_attempts ADD COLUMN observed_idle_only INTEGER NOT NULL DEFAULT 0");
         }
+        if (!attempts.some(column => column.name === "require_unblocked")) {
+          this.#db.exec("ALTER TABLE outbox_attempts ADD COLUMN require_unblocked INTEGER NOT NULL DEFAULT 0");
+        }
         if (!attempts.some(column => column.name === "idle_without_boundary")) {
           this.#db.exec("ALTER TABLE outbox_attempts ADD COLUMN idle_without_boundary INTEGER NOT NULL DEFAULT 0");
         }
@@ -1194,7 +1197,9 @@ export class OutboxStore {
     const pauseEnd = pause && !pauseLive(pause, now) ? Math.min(pause.ended_at ?? pause.expires_at, now) : 0;
     return Math.max(row?.since || attempt.item.created_at, pauseEnd);
   }
-  claim(candidate: OutboxAttempt, boundary: string | null, now?: number, observedIdleOnly = false, authorized?: () => boolean): (OutboxAttempt & { readonly submitDeadlineAt: number }) | undefined {
+  claim(candidate: OutboxAttempt, boundary: string | null, now?: number, observedIdleOnly = false,
+    { authorized, requireUnblocked = false }: { authorized?: () => boolean; requireUnblocked?: boolean } = {}
+  ): (OutboxAttempt & { readonly submitDeadlineAt: number }) | undefined {
     return this.#transaction(() => {
       const claimedAt = now ?? Date.now();
       if ((authorized && !authorized()) || this.paused(claimedAt)) return undefined;
@@ -1213,10 +1218,10 @@ export class OutboxStore {
       const payload = observedIdleOnly ? [current.item.text, false]
         : idleWithoutBoundary ? [current.item.text, true] : [current.item.text, true, boundary];
       this.#db.prepare(`INSERT INTO outbox_attempts(request_id,scope,intent_id,payload_hash,idle_boundary,blocker_id,
-        observed_idle_only,idle_without_boundary) VALUES(?,?,?,?,?,?,?,?)`)
+        observed_idle_only,idle_without_boundary,require_unblocked) VALUES(?,?,?,?,?,?,?,?,?)`)
         .run(requestId, key(current.target), current.item.id,
           fingerprint(JSON.stringify(payload)),
-          boundary, randomBytes(32).toString("hex"), observedIdleOnly ? 1 : 0, idleWithoutBoundary ? 1 : 0);
+          boundary, randomBytes(32).toString("hex"), observedIdleOnly ? 1 : 0, idleWithoutBoundary ? 1 : 0, Number(requireUnblocked));
       const submitDeadlineAt = claimedAt + SHARED_PROMPT_SUBMIT_TIMEOUT_MS;
       this.#recordSend(requestId, submitDeadlineAt, claimedAt);
       const sending = this.#write(current.target, { ...current.item, state: "sending", request_id: requestId, receipt: null },
@@ -1225,8 +1230,9 @@ export class OutboxStore {
         shell: shellAttempt(idleWithoutBoundary, current.item.text), submitDeadlineAt };
     });
   }
-  settle(attempt: OutboxLookup, value: unknown, retry: { compaction?: boolean; controlTimeout?: boolean } = {}): void {
-    this.#transaction(() => {
+  settle(attempt: OutboxLookup, value: unknown, retry: { compaction?: boolean; controlTimeout?: boolean; lookup?: boolean } = {}
+  ): "agent-blocked" | undefined {
+    return this.#transaction(() => {
       const row = this.#row(attempt.target, attempt.item.id);
       if (!row) {
         const requestId = attempt.item.request_id;
@@ -1260,8 +1266,8 @@ export class OutboxStore {
       // A failed lookup cannot invalidate pending; a valid unknown receipt can.
       if (value == null && current.receipt?.outcome === "pending") return;
       const reported = normalizePromptReceipt(value, identity);
-      const storedAttempt = this.#db.prepare("SELECT obsolete,idle_without_boundary FROM outbox_attempts WHERE request_id=?")
-        .get(identity.request_id) as { obsolete: number; idle_without_boundary: number } | undefined;
+      const storedAttempt = this.#db.prepare("SELECT obsolete,idle_without_boundary,require_unblocked FROM outbox_attempts WHERE request_id=?")
+        .get(identity.request_id) as { obsolete: number; idle_without_boundary: number; require_unblocked: number } | undefined;
       const idleWithoutBoundary = storedAttempt?.idle_without_boundary === 1;
       const shell = shellAttempt(idleWithoutBoundary, current.text);
       // Only a shell outcome resolves a shell attempt; its refusal proves that no command started.
@@ -1282,11 +1288,14 @@ export class OutboxStore {
       }
       const acknowledged = this.#db.prepare("SELECT 1 FROM outbox_queue_acknowledgements WHERE request_id=?").get(identity.request_id);
       const historical = attempt.idleBoundary === null && !attempt.observedIdleOnly && !idleWithoutBoundary;
-      const lookupOnly = current.state === "unknown" || historical || Boolean(acknowledged) || storedAttempt?.obsolete === 1;
+      // In agent-session v1.47.20 these guarded refusals prove no write started, even on lookup.
+      const guardedLookup = retry.lookup && storedAttempt?.require_unblocked === 1;
+      const controlTimeout = (retry.controlTimeout || guardedLookup) && receipt.code === "structured-prompt-unavailable";
+      const confirmedRefusal = guardedLookup && receipt.outcome === "refused" && (receipt.code === "agent-blocked" || controlTimeout);
+      const lookupOnly = historical || Boolean(acknowledged) || storedAttempt?.obsolete === 1
+        || (current.state === "unknown" && !confirmedRefusal);
       // The agy bridge can still refuse before writing after the initial idle check.
       const bridgeBusy = idleWithoutBoundary && current.state === "sending" && receipt.code === "send-session-not-idle";
-      // With require_unblocked, agent-session v1.47.20 cancels the write before reporting a control timeout.
-      const controlTimeout = retry.controlTimeout && receipt.code === "structured-prompt-unavailable";
       // A refused shell command runs again only after an explicit Resend.
       if (!shell && receipt.outcome === "refused"
         && (bridgeBusy || controlTimeout || receipt.code === "busy" || receipt.code === "stale-idle-ready-boundary")) {
@@ -1301,7 +1310,7 @@ export class OutboxStore {
           AND json_extract(receipt,'$.code') IN ('composer-not-empty','agent-blocked')`).get(key(attempt.target), attempt.item.id) as { drafts: number };
         this.#write(attempt.target, { ...current, state: "queued", request_id: null, receipt, error_code: receipt.code },
           Date.now() + Math.min(COMPACTION_RETRY_DELAY_MS * 2 ** (drafts - 1), DRAFT_RETRY_MAX_DELAY_MS));
-        return;
+        return guardedLookup && receipt.code === "agent-blocked" ? "agent-blocked" : undefined;
       }
       if (!lookupOnly && !idleWithoutBoundary && retry.compaction && receipt.outcome === "refused" && receipt.code === CLAUDE_COMPACTION_IN_PROGRESS) {
         const now = Date.now();

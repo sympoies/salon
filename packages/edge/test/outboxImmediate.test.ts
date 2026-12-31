@@ -26,6 +26,8 @@ async function fixture(t: TestContext, provider: "claude" | "codex" | "agy" = "c
     boundary: null as string | null,
     requireUnblocked: undefined as unknown,
     lostAcknowledgement: false,
+    dropResponse: false,
+    dropLookup: false,
     refusal: null as string | null,
     status: "running",
     listing: true,
@@ -75,6 +77,7 @@ async function fixture(t: TestContext, provider: "claude" | "codex" | "agy" = "c
       const requestId = req.url.split("/receipts/")[1]!.split("?")[0]!;
       daemon.receiptRequests.push(`${req.method} ${req.url}`);
       daemon.lookups.push(requestId);
+      if (daemon.dropLookup) return void req.socket.destroy();
       if (!daemon.lookup) { res.writeHead(404); return void res.end("{}"); }
       return void res.end(JSON.stringify({ ok: true, data: { receipt: { request_id: requestId, session_id: req.url.split("/")[2],
         session_incarnation: target.incarnation, ...daemon.lookup } } }));
@@ -109,6 +112,7 @@ async function fixture(t: TestContext, provider: "claude" | "codex" | "agy" = "c
     }
     const receipt = { request_id: body.request_id, session_id: sessionId, session_incarnation: target.incarnation,
       outcome: code ? "refused" : "submitted", code };
+    if (daemon.dropResponse) return void req.socket.destroy();
     if (daemon.lostAcknowledgement) {
       const code = "structured-prompt-outcome-unknown";
       res.writeHead(500);
@@ -127,7 +131,7 @@ async function fixture(t: TestContext, provider: "claude" | "codex" | "agy" = "c
   const generation = outboxCredentialGeneration(principal, machine);
   const path = join(directory, "state.sqlite");
   seed?.(path, generation);
-  const store = new OutboxStore(path);
+  let store = new OutboxStore(path);
   const open = () => new SharedOutboxDispatcher({ store, access: () => ({ machine, principal }), shellAllowed: () => true, ...options });
   let dispatcher = open();
   t.after(async () => {
@@ -137,10 +141,11 @@ async function fixture(t: TestContext, provider: "claude" | "codex" | "agy" = "c
     rmSync(directory, { recursive: true, force: true });
   });
   return {
-    daemon, store, path, generation,
+    daemon, path, generation,
+    get store() { return store; },
     get dispatcher() { return dispatcher; },
     /** A new edge process on the same state. */
-    restart() { dispatcher.stop(); dispatcher = open(); },
+    restart() { dispatcher.stop(); store.close(); store = new OutboxStore(path); dispatcher = open(); },
     admit: (id: string, text: string, to = target) => store.admit(to, id, text, generation),
     item: (id: string, of = target) => store.get(of, id)!,
     hold(id: string) { store.holdQueueItem(target, id, store.get(target, id)!.revision, "edit-hold"); },
@@ -241,6 +246,87 @@ test("a non-boolean capability does not opt Codex into control timeout retries",
   await f.dispatcher.tick();
   assert.equal("require_unblocked" in f.daemon.posts[0]!, false);
   assert.equal(f.item("first").state, "refused");
+});
+
+for (const code of ["agent-blocked", "structured-prompt-unavailable"]) {
+  test(`a guarded Codex reply retries after lookup confirms ${code} following a lost response`, async t => {
+    let now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    const f = await fixture(t, "codex");
+    f.daemon.requireUnblocked = true;
+    f.daemon.refusal = code;
+    f.daemon.dropResponse = true;
+    f.admit("first", "Reply");
+    await f.dispatcher.tick();
+    const id = f.daemon.posts[0]!.request_id;
+    assert.equal(f.daemon.posts[0]!.require_unblocked, true);
+    assert.equal(f.item("first").state, "unknown");
+    if (code === "structured-prompt-unavailable") f.restart();
+    f.daemon.dropResponse = false;
+    f.daemon.lookup = { outcome: "refused", code };
+    for (let n = 0; n < 8 && f.item("first").state === "unknown"; n++) await round(f);
+    assert.deepEqual([...new Set(f.daemon.lookups)], [id]);
+    assert.equal(f.item("first").state, "queued");
+    f.daemon.refusal = null;
+    now += 1_999;
+    await f.dispatcher.tick();
+    assert.equal(f.daemon.posts.length, 1);
+    now += code === "agent-blocked" ? 10 * 60_000 : 1;
+    await f.dispatcher.tick();
+    await f.dispatcher.tick();
+    assert.equal(f.daemon.posts.length, 2);
+    assert.notEqual(f.daemon.posts[1]!.request_id, id);
+    assert.deepEqual(f.daemon.delivered, ["Reply"]);
+  });
+}
+
+test("a lost guarded POST followed by an unknown receipt only repeats the lookup", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const f = await fixture(t, "codex");
+  f.daemon.requireUnblocked = true;
+  f.daemon.dropResponse = true;
+  f.admit("first", "Reply");
+  for (let n = 0; n < 8 && !f.daemon.lookups.length; n++) await round(f);
+  const id = f.daemon.posts[0]!.request_id;
+  assert.equal(f.daemon.posts[0]!.require_unblocked, true);
+  f.daemon.dropResponse = false;
+  assert.ok(f.daemon.lookups.length > 0);
+  f.daemon.dropLookup = true;
+  const missing = f.daemon.lookups.length;
+  for (let n = 0; n < 8 && f.daemon.lookups.length === missing; n++) await round(f);
+  assert.ok(f.daemon.lookups.length > missing);
+  f.daemon.dropLookup = false;
+  f.daemon.lookup = { outcome: "unknown", code: "structured-prompt-outcome-unknown" };
+  now += 60_000;
+  f.restart();
+  const failed = f.daemon.lookups.length;
+  for (let n = 0; n < 8 && f.daemon.lookups.length < failed + 2; n++) await round(f);
+  assert.ok(f.daemon.lookups.length >= failed + 2);
+  assert.deepEqual([...new Set(f.daemon.lookups)], [id]);
+  assert.equal(f.item("first").state, "unknown");
+  assert.equal(f.item("first").request_id, id);
+  assert.equal(f.daemon.posts.length, 1);
+});
+
+test("opening a previous outbox does not infer a guard from current capabilities", async t => {
+  const f = await fixture(t, "codex", (path, generation) => {
+    const previous = new OutboxStore(path);
+    previous.admit(target, "first", "Reply", generation);
+    const attempt = previous.claim(previous.candidate(target)!, null, undefined, true)!;
+    previous.settle(attempt, null);
+    previous.close();
+    using db = new DatabaseSync(path);
+    if (db.prepare("SELECT 1 FROM pragma_table_info('outbox_attempts') WHERE name='require_unblocked'").get())
+      db.exec("ALTER TABLE outbox_attempts DROP COLUMN require_unblocked");
+  });
+  const id = f.item("first").request_id;
+  f.daemon.requireUnblocked = true;
+  f.daemon.lookup = { outcome: "refused", code: "agent-blocked" };
+  for (let n = 0; n < 8 && f.item("first").state === "unknown"; n++) await round(f);
+  assert.deepEqual(f.daemon.lookups, [id]);
+  assert.equal(f.item("first").state, "refused");
+  assert.equal(f.daemon.posts.length, 0);
 });
 
 test("a lost guarded Codex acknowledgement keeps the original ID for lookup only", async t => {
