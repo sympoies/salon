@@ -407,6 +407,15 @@ const mixedRow = (id: string, ...parts: string[]): Row => ({
 });
 const mixedCut = mixedRow("cut", "Read '/HIDDEN state/sess", "Then compare input/output and explain.");
 
+const barePrefixes = ["Read `", "Read (", "file=", "path:", "\u770b", "\u8bf7\u8bfb\u3002", "\uff08", "file:", "_", "-", ">", "["];
+const slashProse = "input/output and/or 1/2 a / b ./src/a.ts ../src/a https://host.example/a/b (https://host.example/x) \u8f38\u5165/\u8f38\u51fa";
+const bareCuts = [
+  ...barePrefixes.map((prefix, n) => mixedRow(`bare-${n}`, prefix + (prefix === "file:" ? "///" : "/") + "HIDDEN state/sess", "Next")),
+  mixedRow("paren", "(/", "Next"),
+  mixedRow("letter", "\u770b/", "Next"),
+  mixedRow("slash-prose", slashProse),
+];
+
 test("mixed messages hide upload prefixes at each person part boundary", async t => {
   const f = await fixture(t);
   f.allow();
@@ -415,6 +424,8 @@ test("mixed messages hide upload prefixes at each person part boundary", async t
   f.conversations.set("history-granted", [
     ...CUT_PATHS.map((path, n) => mixedRow(`quoted-${n}`, `Read '${path}`)),
     mixedCut,
+    ...bareCuts,
+    mixedRow("quote-in-directory", `Read '/HIDDEN"/sessions/granted/attachments/file.pdf' now`),
     mixedRow("notice", `<pasted_content id="n">\n<!-- agent-notice:v1 kind=mailbox.wake source=fixture -->\n\nHIDDEN notice '/HIDDEN\n</pasted_content id="n">`),
     mixedRow("adjacent", "Read '/workspace/a.txt''/HIDDEN"),
     mixedRow("escape", "Read '/HIDDEN'"),
@@ -427,6 +438,9 @@ test("mixed messages hide upload prefixes at each person part boundary", async t
   assert.deepEqual((await f.messages()).messages.map(row => [row.id, row.text]), [
     ...CUT_PATHS.map((_, n) => [`quoted-${n}`, "Read"]),
     ["cut", "Read\nThen compare input/output and explain."],
+    ...barePrefixes.map((prefix, n) => [`bare-${n}`, `${prefix}\nNext`]),
+    ["paren", "(\nNext"], ["letter", "\u770b\nNext"], ["slash-prose", slashProse],
+    ["quote-in-directory", "Read  now"],
     ["adjacent", "Read '/workspace/a.txt'"],
     ["escape", "Read"], ["space", "Read  now"],
     ["double", "Look"], ["bare", "Read"], ["image", "Look"],
@@ -450,11 +464,15 @@ test("a mixed stream snapshot hides a cut upload before the next person part", a
   const f = await fixture(t);
   f.allow();
   await f.list();
-  f.conversations.set("history-granted", [mixedCut]);
+  f.conversations.set("history-granted", [mixedCut, ...bareCuts]);
   const stream = await f.follow();
   await until(() => stream.received().includes("Then compare"), "the mixed snapshot arrives");
   assert.doesNotMatch(stream.received(), /HIDDEN/);
   assert.ok(stream.received().includes(JSON.stringify("Read\nThen compare input/output and explain.")));
+  for (const prefix of [...barePrefixes, "(", "\u770b"]) {
+    assert.ok(stream.received().includes(JSON.stringify(`${prefix}\nNext`)), prefix);
+  }
+  assert.ok(stream.received().includes(JSON.stringify(slashProse)));
 });
 
 test("an upload path cut by the daemon's text limit does not show its directory", async t => {

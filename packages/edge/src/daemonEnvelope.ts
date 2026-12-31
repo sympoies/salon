@@ -247,9 +247,12 @@ const MAX_PATH = 4096;
  * 1.47) shortens a longer text to 65,536 characters that end in "…". This can cut a path before its
  * `/attachments/`, so the last line is then cut at the first slash that such a path can start at.
  */
-function withoutUploadPaths(text: string): string {
+function withoutUploadPaths(text: string, mixedPart = false): string {
   const shortened = text.endsWith("…") && [...text].length === 64 * 1024;
-  return text.replace(QUOTED_UPLOAD, "").split("\n").map((line, index, lines) => {
+  // A quote inside a complete upload can otherwise look like a second, unfinished path.
+  const unquoted = text.replace(QUOTED_UPLOAD, "");
+  const visible = mixedPart ? withoutCutQuotedPath(unquoted) : unquoted;
+  return visible.split("\n").map((line, index, lines) => {
     const slash = UPLOAD_DIRECTORY.test(line) ? line.indexOf("/")
       : shortened && index === lines.length - 1 ? line.indexOf("/", line.length - MAX_PATH) : -1;
     return slash < 0 ? line : line.slice(0, slash).replace(/\[Image: source: $/, "");
@@ -275,12 +278,18 @@ function withoutCutQuotedPath(part: string): string {
 }
 
 function withoutPartUploadPaths(part: string): string {
-  const text = withoutUploadPaths(withoutCutQuotedPath(part));
-  // Only the final line can end in a cut bare path. Keep "input/output" and "a / b".
+  const text = withoutUploadPaths(part, true);
+  // A bare path can start after punctuation or next to non-ASCII prose.
+  // Leave word pairs, fractions, relative paths and already checked quotes alone.
   const start = text.lastIndexOf("\n") + 1;
-  const cut = text.slice(start).search(/(?:\[Image: source: |(?<!\S))\/(?=\S|$)/u);
-  const visible = cut < 0 ? text : text.slice(0, start + cut);
-  return visible === part ? part : visible.trim();
+  for (const match of text.slice(start).matchAll(/(?<![A-Za-z0-9./'"])\/(?!\s)/gu)) {
+    const slash = start + match.index;
+    // Preserve a URL with a host, but cut a local file:/// path.
+    if (text[slash - 1] === ":" && text[slash + 1] === "/" && /[^/\s]/.test(text[slash + 2] ?? "")) continue;
+    if (/[\p{L}\p{N}]/u.test(text[slash - 1] ?? "") && /[^\x00-\x7f]/.test(text[slash + 1] ?? "")) continue;
+    return text.slice(0, slash).replace(/\[Image: source: $/, "").trim();
+  }
+  return text === part ? part : text.trim();
 }
 
 // Providers add context to a user message below a tag or a fixed heading, in its own block or joined to
