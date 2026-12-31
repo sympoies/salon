@@ -1058,6 +1058,68 @@ test("v2 rejects malformed, spoofed, discontinuous and globally oversized recipi
   } finally { await f.cleanup(); }
 });
 
+// The federation contract accepts a resume-carry controller equal to the hop's
+// forwarder or to the carry's own from address; the daemon writes the second
+// form when the recipient session resumed before it forwarded the message.
+test("v2 accepts resume-carry controllers written as the transfer's from address", async () => {
+  const f = await fixture();
+  try {
+    // One resume carry reaches the target daemon unchanged.
+    const single = transferredEnvelope(f.envelope, [1]);
+    const transfer = single.forwarding.hops[0].recipient_transfers[0];
+    const carried = { ...single, forwarding: { ...single.forwarding, hops: [
+      { ...single.forwarding.hops[0], recipient_transfers: [{ ...transfer, controller: { ...transfer.from } }] },
+      single.forwarding.hops[1],
+    ] } };
+    assert.equal((await send(f.base, carried)).status, 200);
+    assert.deepEqual(f.state.seen, carried);
+    // Repeated carries and both forms mixed on one hop pass up to the limit.
+    for (const counts of [[8], [4, 4]]) {
+      const mixed = transferredEnvelope(f.envelope, counts);
+      mixed.forwarding.hops.forEach((hop, index) => {
+        if (!hop.recipient_transfers) return;
+        hop.recipient_transfers = hop.recipient_transfers.map((entry, transferIndex) =>
+          (index + transferIndex) % 2 === 0 ? { ...entry, controller: { ...entry.from } } : entry);
+      });
+      assert.equal((await send(f.base, mixed)).status, 200, JSON.stringify(counts));
+      assert.deepEqual(f.state.seen, mixed);
+    }
+    // The carry passes when the hop's forwarder sits on another machine than
+    // the carried recipient.
+    const remoteForwarder = { ...transferredEnvelope(f.envelope, [1]).forwarding.hops[0].forwarder, machine: "cedar" };
+    const crossMachine = transferredEnvelope(f.envelope, [1]);
+    crossMachine.forwarding.original_recipient = remoteForwarder;
+    crossMachine.forwarding.hops[0].forwarder = remoteForwarder;
+    const crossTransfer = crossMachine.forwarding.hops[0].recipient_transfers[0];
+    crossMachine.forwarding.hops[0].recipient_transfers = [{ ...crossTransfer, controller: { ...crossTransfer.from } }];
+    assert.equal((await send(f.base, crossMachine)).status, 200);
+    assert.deepEqual(f.state.seen, crossMachine);
+    // Only the forwarder and the exact from address remain authorized.
+    const rejected = transferredEnvelope(f.envelope, [1]);
+    const hop = rejected.forwarding.hops[0];
+    const base = hop.recipient_transfers[0];
+    for (const controller of [
+      { ...base.to },
+      { ...base.from, session_incarnation: "wrong-incarnation" },
+      { ...base.from, machine: "remote-host" },
+      { ...base.from, session_id: "third-session" },
+    ]) {
+      const forwarding = { ...rejected.forwarding, hops: [
+        { ...hop, recipient_transfers: [{ ...base, controller }] }, rejected.forwarding.hops[1],
+      ] };
+      assert.equal((await send(f.base, { ...rejected, forwarding })).status, 400, JSON.stringify(controller));
+    }
+    // The final hop still cannot claim a resume carry in either form.
+    const finalHop = transferredEnvelope(f.envelope, [1]);
+    const lastTransfer = { ...finalHop.forwarding.hops[0].recipient_transfers[0],
+      from: finalHop.from, to: { ...finalHop.from, session_incarnation: "replacement" },
+      controller: finalHop.from, transferred_at_epoch: finalHop.created_at_epoch };
+    finalHop.forwarding.hops[1].recipient_transfers = [lastTransfer];
+    assert.equal((await send(f.base, finalHop)).status, 400);
+    assert.equal(f.state.writes, 4);
+  } finally { await f.cleanup(); }
+});
+
 test("browser credential cannot invoke daemon relay or discovery", async () => {
   const f = await fixture();
   try {
