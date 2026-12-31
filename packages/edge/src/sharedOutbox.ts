@@ -42,16 +42,20 @@ interface QueueObservation {
   readonly sessions: Array<Record<string, unknown>>;
   /** The daemon accepts `telegram_message_id` on a prompt. */
   readonly telegramMessageId: boolean;
+  readonly requireUnblocked: boolean;
 }
 async function observeQueue(machine: MachineConfig, signal?: AbortSignal): Promise<QueueObservation | null> {
   const response = await daemonFetch(machine, "/sessions", { timeoutMs: 3_000, signal });
-  const body = response.body as { ok?: unknown; data?: { sessions?: unknown; capabilities?: { telegram_message_id?: unknown } | null } } | undefined;
+  const body = response.body as { ok?: unknown; data?: { sessions?: unknown;
+    capabilities?: { telegram_message_id?: unknown; require_unblocked?: unknown } | null } } | undefined;
   if (response.status !== 200 || body?.ok !== true || !Array.isArray(body.data?.sessions)) return null;
   const sessions = body.data.sessions;
   if (!sessions.every((value): value is Record<string, unknown> => value !== null && typeof value === "object"
     && !Array.isArray(value) && typeof (value as Record<string, unknown>).id === "string")) return null;
   if (new Set(sessions.map(session => session.id)).size !== sessions.length) return null;
-  return { sessions, telegramMessageId: body.data?.capabilities?.telegram_message_id === true };
+  const capabilities = body.data.capabilities;
+  return { sessions, telegramMessageId: capabilities?.telegram_message_id === true,
+    requireUnblocked: capabilities?.require_unblocked === true };
 }
 export async function queueSessions(machine: MachineConfig, signal?: AbortSignal): Promise<Array<Record<string, unknown>> | null> {
   return (await observeQueue(machine, signal))?.sessions ?? null;
@@ -300,7 +304,11 @@ export class SharedOutboxDispatcher {
         const attempt = store.claim(candidate, null, undefined, !requireIdle && !shell, authorized);
         if (!attempt) continue;
         // Nothing awaits a held attempt until the round ends, so a store error must not become an unhandled rejection.
-        const submission = this.#submit(attempt, current.machine, generation, createdAt, shellText, requireIdle, telegramMessageId).catch(() => {});
+        const submission = this.#submit(attempt, current.machine, generation, createdAt, shellText, {
+          require_idle: requireIdle,
+          ...(provider === "codex" && !shell && observed.requireUnblocked && { require_unblocked: true }),
+          ...(telegramMessageId !== undefined && { telegram_message_id: telegramMessageId }),
+        }).catch(() => {});
         submissions.push(submission);
         // The daemon can hold one attempt for its whole deadline, for example while Claude compacts. Other sessions
         // go on after a short wait; the claim keeps this session's later replies in the queue.
@@ -329,7 +337,8 @@ export class SharedOutboxDispatcher {
   }
   /** Post one claimed attempt and settle it from the daemon's answer. */
   async #submit(attempt: OutboxAttempt & { readonly submitDeadlineAt: number }, machine: MachineConfig, generation: string,
-    createdAt: string | undefined, shellText: string | null, requireIdle: boolean, telegramMessageId: string | undefined): Promise<void> {
+    createdAt: string | undefined, shellText: string | null,
+    prompt: { require_idle: boolean; require_unblocked?: boolean; telegram_message_id?: string }): Promise<void> {
     const { store, access } = this.#options;
     const { target } = attempt;
     this.#active.add(attempt.item.request_id!);
@@ -340,8 +349,7 @@ export class SharedOutboxDispatcher {
       const result = await daemonFetch(machine,
         `/sessions/${encodeURIComponent(target.sessionId)}/${shellText !== null ? "shell/v1" : "prompt/v2"}`, {
           method: "POST", timeoutMs,
-          body: shellText !== null ? { text: shellText, ...identity } : { text: attempt.item.text, ...identity, require_idle: requireIdle,
-            ...(telegramMessageId !== undefined && { telegram_message_id: telegramMessageId }) },
+          body: shellText !== null ? { text: shellText, ...identity } : { text: attempt.item.text, ...identity, ...prompt },
         });
       if (this.#stopped) return;
       const after = access(target, "dispatch", createdAt);
@@ -354,8 +362,13 @@ export class SharedOutboxDispatcher {
       const errorCode = envelope?.error?.code;
       if (observed.status === 409 && errorCode === "request-id-conflict") store.refuse(attempt, "request-id-conflict");
       else if (observed.status === 400 && errorCode === "invalid-json-body") store.refuse(attempt, "keyed-prompt-unsupported");
-      else store.settle(attempt, outboxReceipt(observed, attempt, false),
-        observed.status === 409 && envelope?.ok === false && errorCode === CLAUDE_COMPACTION_IN_PROGRESS);
+      else {
+        const conflict = observed.status === 409 && envelope?.ok === false;
+        store.settle(attempt, outboxReceipt(observed, attempt, false), {
+          compaction: conflict && errorCode === CLAUDE_COMPACTION_IN_PROGRESS,
+          controlTimeout: conflict && prompt.require_unblocked && errorCode === "structured-prompt-unavailable",
+        });
+      }
     } catch {
       if (!this.#stopped) store.settle(attempt, null);
     } finally {
@@ -477,7 +490,7 @@ export class SharedOutboxDispatcher {
           ? SHELL_PENDING_LOOKUP_MAX_DELAY_ROUNDS : LOOKUP_MAX_DELAY_ROUNDS;
         const backOff = () => this.#lookups.set(attempt.item.request_id!, { tries: tries + 1, due: this.#round + Math.min(2 ** tries, maxDelay) });
         const receipt = await this.#lookupReceipt(attempt, observations, { backOff, charge: () => remaining-- });
-        if (!this.#stopped && receipt !== undefined) store.settle(attempt, receipt, true);
+        if (!this.#stopped && receipt !== undefined) store.settle(attempt, receipt, { compaction: true });
       }
     } catch {
       // A failed read cannot manufacture acknowledgement or another dispatch.

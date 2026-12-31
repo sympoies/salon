@@ -94,7 +94,7 @@ export interface OutboxLookup {
   readonly credentialGeneration: string;
   readonly deviceId: string | null;
   readonly idleBoundary: string | null;
-  /** The daemon was not asked to gate this attempt; any boundary was only observed by the edge. */
+  /** Only the edge observed any idle boundary. The daemon did not require idle. */
   readonly observedIdleOnly: boolean;
   /** Claimed for the daemon's shell route, so only a shell outcome can settle it. */
   readonly shell: boolean;
@@ -1225,7 +1225,7 @@ export class OutboxStore {
         shell: shellAttempt(idleWithoutBoundary, current.item.text), submitDeadlineAt };
     });
   }
-  settle(attempt: OutboxLookup, value: unknown, retryCompaction = false): void {
+  settle(attempt: OutboxLookup, value: unknown, retry: { compaction?: boolean; controlTimeout?: boolean } = {}): void {
     this.#transaction(() => {
       const row = this.#row(attempt.target, attempt.item.id);
       if (!row) {
@@ -1285,8 +1285,11 @@ export class OutboxStore {
       const lookupOnly = current.state === "unknown" || historical || Boolean(acknowledged) || storedAttempt?.obsolete === 1;
       // The agy bridge can still refuse before writing after the initial idle check.
       const bridgeBusy = idleWithoutBoundary && current.state === "sending" && receipt.code === "send-session-not-idle";
+      // With require_unblocked, agent-session v1.47.20 cancels the write before reporting a control timeout.
+      const controlTimeout = retry.controlTimeout && receipt.code === "structured-prompt-unavailable";
       // A refused shell command runs again only after an explicit Resend.
-      if (!shell && receipt.outcome === "refused" && (bridgeBusy || receipt.code === "busy" || receipt.code === "stale-idle-ready-boundary")) {
+      if (!shell && receipt.outcome === "refused"
+        && (bridgeBusy || controlTimeout || receipt.code === "busy" || receipt.code === "stale-idle-ready-boundary")) {
         this.#write(attempt.target, { ...current, state: lookupOnly ? "refused" : "queued", request_id: lookupOnly ? current.request_id : null,
           receipt, error_code: receipt.code }, lookupOnly ? 0 : Date.now() + COMPACTION_RETRY_DELAY_MS);
         return;
@@ -1300,7 +1303,7 @@ export class OutboxStore {
           Date.now() + Math.min(COMPACTION_RETRY_DELAY_MS * 2 ** (drafts - 1), DRAFT_RETRY_MAX_DELAY_MS));
         return;
       }
-      if (!lookupOnly && !idleWithoutBoundary && retryCompaction && receipt.outcome === "refused" && receipt.code === CLAUDE_COMPACTION_IN_PROGRESS) {
+      if (!lookupOnly && !idleWithoutBoundary && retry.compaction && receipt.outcome === "refused" && receipt.code === CLAUDE_COMPACTION_IN_PROGRESS) {
         const now = Date.now();
         // Keep a single budget from the first definite refusal, including across restarts.
         const retryUntil = row.compaction_retry_until || now + COMPACTION_RETRY_WINDOW_MS;
