@@ -21,7 +21,10 @@ async function fixture(t: TestContext, selector: { machine: string; session_id: 
   const directory = mkdtempSync(join(tmpdir(), "outbox-test-refusal-"));
   const path = join(directory, "state.sqlite");
   const daemon: Daemon = { posts: [], lookups: 0, failNext: null, unknownNext: false };
+  let upstreamClosing = false;
+  const afterUpstreamClose: string[] = [];
   const upstream = createServer(async (req, res) => {
+    if (upstreamClosing) afterUpstreamClose.push(`${req.method ?? "GET"} ${req.url ?? ""}`);
     res.setHeader("content-type", "application/json");
     const url = req.url ?? "";
     if (url === "/sessions") return void res.end(JSON.stringify({ ok: true, data: { sessions: sessions.map(id => ({ id, status: "running", agent: "claude", session_incarnation: incarnation })) } }));
@@ -50,9 +53,13 @@ async function fixture(t: TestContext, selector: { machine: string; session_id: 
     machines: [{ name: "fixture", url: up.base, token: "synthetic-token" }] }), { outboxPollIntervalMs: 20 });
   const { base } = await listenOnLoopback(edge);
   t.after(async () => {
-    edge.closeAllConnections(); upstream.closeAllConnections();
-    await Promise.all([new Promise<void>(r => edge.close(() => r())), new Promise<void>(r => upstream.close(() => r()))]);
+    edge.closeAllConnections();
+    await new Promise<void>(r => edge.close(() => r()));
+    upstreamClosing = true;
+    upstream.closeAllConnections();
+    await new Promise<void>(r => upstream.close(() => r()));
     rmSync(directory, { recursive: true, force: true });
+    assert.deepEqual(afterUpstreamClose, [], "no request may reach upstream after its close has started");
   });
   const put = async (sessionId: string, id: string, text: string) => {
     const response = await fetch(`${base}/api/sessions/fixture/${sessionId}/outbox/${id}`, { method: "PUT",

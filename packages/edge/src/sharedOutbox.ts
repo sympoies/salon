@@ -43,8 +43,8 @@ interface QueueObservation {
   /** The daemon accepts `telegram_message_id` on a prompt. */
   readonly telegramMessageId: boolean;
 }
-async function observeQueue(machine: MachineConfig): Promise<QueueObservation | null> {
-  const response = await daemonFetch(machine, "/sessions", { timeoutMs: 3_000 });
+async function observeQueue(machine: MachineConfig, signal?: AbortSignal): Promise<QueueObservation | null> {
+  const response = await daemonFetch(machine, "/sessions", { timeoutMs: 3_000, signal });
   const body = response.body as { ok?: unknown; data?: { sessions?: unknown; capabilities?: { telegram_message_id?: unknown } | null } } | undefined;
   if (response.status !== 200 || body?.ok !== true || !Array.isArray(body.data?.sessions)) return null;
   const sessions = body.data.sessions;
@@ -53,8 +53,8 @@ async function observeQueue(machine: MachineConfig): Promise<QueueObservation | 
   if (new Set(sessions.map(session => session.id)).size !== sessions.length) return null;
   return { sessions, telegramMessageId: body.data?.capabilities?.telegram_message_id === true };
 }
-export async function queueSessions(machine: MachineConfig): Promise<Array<Record<string, unknown>> | null> {
-  return (await observeQueue(machine))?.sessions ?? null;
+export async function queueSessions(machine: MachineConfig, signal?: AbortSignal): Promise<Array<Record<string, unknown>> | null> {
+  return (await observeQueue(machine, signal))?.sessions ?? null;
 }
 const sessionProvider = (session: Record<string, unknown>) =>
   (session.provider_resume as { provider?: unknown } | undefined)?.provider ?? session.agent;
@@ -120,6 +120,7 @@ export class SharedOutboxDispatcher {
   #reconcilingRetired = false;
   #sweeping = false;
   #stopped = false;
+  readonly #reads = new AbortController();
   #round = 0;
   #sweepCursor = 0;
   /** Receipt lookups already made per request ID; restart simply looks up again. */
@@ -166,10 +167,11 @@ export class SharedOutboxDispatcher {
     }
   }
   start(): void {
+    if (this.#stopped) return;
     this.#timer = setInterval(() => void this.tick(), this.#options.intervalMs ?? 2_000);
     this.#timer.unref();
   }
-  stop(): void { this.#stopped = true; clearInterval(this.#timer); }
+  stop(): void { this.#stopped = true; clearInterval(this.#timer); this.#reads.abort(); }
   sweepHolds(target: OutboxTarget): void {
     const { store, access } = this.#options;
     const holder = access(target, "dispatch");
@@ -217,7 +219,7 @@ export class SharedOutboxDispatcher {
         }
         // A failed observation holds back only that machine's replies.
         if (!observations.has(target.machine)) {
-          observations.set(target.machine, await observeQueue(allowed.machine).catch(() => null));
+          observations.set(target.machine, await observeQueue(allowed.machine, this.#reads.signal).catch(() => null));
         }
         const observed = observations.get(target.machine);
         if (this.#stopped) return;
@@ -229,7 +231,7 @@ export class SharedOutboxDispatcher {
         if (session && session.session_incarnation === target.incarnation && session.status === "running"
           && sessionProvider(session) === "codex" && isShellReply(candidate.item.text) && !candidate.extensionGrant
           && !sessionCapabilities(session.capabilities).includes(CODEX_SHELL_CAPABILITY)) {
-          const fresh = await queueSessions(observer.machine).catch(() => null);
+          const fresh = await queueSessions(observer.machine, this.#reads.signal).catch(() => null);
           if (this.#stopped) return;
           const rechecked = access(target, "observe");
           if (!fresh || !rechecked || outboxCredentialGeneration(rechecked.principal, rechecked.machine) !== generation) continue;
@@ -316,9 +318,11 @@ export class SharedOutboxDispatcher {
       this.#running = false;
       this.#round++;
       // Recovery I/O must never block a distinct new user input.
-      if (this.#round % SWEEP_EVERY_ROUNDS === 1) void this.#sweep();
-      void this.#reconcile();
-      void this.#reconcileRetired();
+      if (!this.#stopped) {
+        if (this.#round % SWEEP_EVERY_ROUNDS === 1) void this.#sweep();
+        void this.#reconcile();
+        void this.#reconcileRetired();
+      }
     }
     // A later round can already run while this one's held attempts finish.
     await Promise.all(submissions);
@@ -378,7 +382,7 @@ export class SharedOutboxDispatcher {
         const generation = outboxCredentialGeneration(allowed.principal, allowed.machine);
         // A failed lookup skips only that machine's targets in this pass.
         if (!observations.has(target.machine)) {
-          observations.set(target.machine, await queueSessions(allowed.machine).catch(() => null));
+          observations.set(target.machine, await queueSessions(allowed.machine, this.#reads.signal).catch(() => null));
         }
         const observed = observations.get(target.machine);
         if (this.#stopped) return;
@@ -411,6 +415,7 @@ export class SharedOutboxDispatcher {
   }
   async #lookupReceipt(attempt: OutboxLookup, observations: Map<string, Array<Record<string, unknown>> | null>,
     live?: { backOff(): void; charge(): void }): Promise<PromptReceipt | null | undefined> {
+    if (this.#stopped) return;
     const { target } = attempt;
     const { access } = this.#options;
     let createdAt: string | undefined;
@@ -419,7 +424,7 @@ export class SharedOutboxDispatcher {
       if (!observer) return;
       live?.backOff();
       if (!observations.has(target.machine)) {
-        observations.set(target.machine, await queueSessions(observer.machine).catch(() => null));
+        observations.set(target.machine, await queueSessions(observer.machine, this.#reads.signal).catch(() => null));
         if (this.#stopped) return;
       }
       const session = observations.get(target.machine)?.find(session => session.id === target.sessionId
@@ -431,12 +436,14 @@ export class SharedOutboxDispatcher {
     if (!allowed) return;
     const generation = outboxCredentialGeneration(allowed.principal, allowed.machine);
     if (attempt.credentialGeneration !== generation || !this.#credentialActive(attempt)) return null;
+    if (this.#stopped) return;
     live?.charge();
     live?.backOff();
     let receipt: PromptReceipt | null = null;
     try {
       const result = await daemonFetch(allowed.machine,
-        `/sessions/${encodeURIComponent(target.sessionId)}/prompt/v2/receipts/${encodeURIComponent(attempt.item.request_id!)}?expected_session_incarnation=${encodeURIComponent(target.incarnation)}`);
+        `/sessions/${encodeURIComponent(target.sessionId)}/prompt/v2/receipts/${encodeURIComponent(attempt.item.request_id!)}?expected_session_incarnation=${encodeURIComponent(target.incarnation)}`,
+        { signal: this.#reads.signal });
       receipt = outboxReceipt(result, attempt, true);
     } catch { /* Missing/unavailable claims stay unknown, never replay. */ }
     if (this.#stopped) return;

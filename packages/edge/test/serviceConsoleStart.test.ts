@@ -26,9 +26,10 @@ const ADMISSION = { relay_machine: "summit", service_id: "integration", service_
 
 function daemon(token: string) {
   const creates: Array<Record<string, unknown>> = [];
-  const state: { agyAccount?: boolean; refuse?: boolean; hold?: Promise<void> } = {};
+  const state: { agyAccount?: boolean; refuse?: boolean; hold?: Promise<void>; full?: boolean; requests: number } = { requests: 0 };
   const sessions: Array<Record<string, unknown>> = [];
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+    state.requests++;
     assert.equal(req.headers.authorization, `Bearer ${token}`);
     res.setHeader("content-type", "application/json");
     if (req.method === "GET") {
@@ -39,6 +40,13 @@ function daemon(token: string) {
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
     const body = JSON.parse(Buffer.concat(chunks).toString()) as Record<string, unknown>;
     creates.push(body);
+    if (state.full) {
+      res.writeHead(409);
+      res.end(JSON.stringify({ ok: false, error: { code: "session-capacity-exceeded", details: {
+        max_active_sessions: 1, active_sessions: 2, retryable: true, recovery: { safe_to_retry: true },
+      } } }));
+      return;
+    }
     if (state.refuse) {
       res.writeHead(422);
       res.end(JSON.stringify({ ok: false, error: { code: "start-failed", message: "refused" } }));
@@ -241,6 +249,77 @@ function grantOf(db: string, sessionId: string) {
   const access = new AccessStore(db);
   try { return access.sessionGrant("cedar", sessionId); } finally { access.close(); }
 }
+
+for (const kind of ["managed", "service"]) {
+  const source = kind === "service" ? SERVICE
+    : { source_session_id: "caller", source_incarnation: "caller-inc", machine: "cedar" };
+  const session = kind === "service" ? SESSION : { agent: "claude" };
+
+  test(`${kind} starts forward the exact replacement and preserve capacity counts`, async t => {
+    const f = await fixture();
+    t.after(f.cleanup);
+    const store = new AccessStore(f.db);
+    store.claimSession({ principalId: "tess", machine: "summit", sessionId: "caller", incarnation: "caller-inc" });
+    store.claimSession({ principalId: "tess", machine: "cedar", sessionId: "Old_1", incarnation: "old-inc" });
+    store.close();
+    assert.equal((await create(f.base, { ...source, session })).status, 201);
+    assert.equal(Object.hasOwn(f.cedar.creates[0], "replaces"), false);
+    f.cedar.state.full = true;
+    const result = await create(f.base, { ...source, session: { ...session, replaces: "Old_1" } }, SECOND_OPERATION);
+    assert.equal(f.cedar.creates[1]?.replaces, "Old_1");
+    assert.equal(result.status, 409);
+    assert.equal(result.body.error.code, "session-capacity-exceeded");
+    assert.equal(result.body.error.details.active_sessions, 2);
+    assert.equal(result.body.error.details.max_active_sessions, 1);
+  });
+
+  test(`${kind} starts reject invalid or unowned replacements before any daemon call`, async t => {
+    const f = await fixture();
+    t.after(f.cleanup);
+    const store = new AccessStore(f.db);
+    store.claimSession({ principalId: "tess", machine: "summit", sessionId: "caller", incarnation: "caller-inc" });
+    store.claimSession({ principalId: "tess", machine: "cedar", sessionId: "owned-full", incarnation: "old-inc" });
+    store.claimSession({ principalId: "dana", machine: "cedar", sessionId: "foreign", incarnation: "other-inc" });
+    store.close();
+    const start = (replaces: unknown) => create(f.base, { ...source, session: { ...session, replaces } });
+    for (const value of [null, "", 1, " owned-full ", "invalid.id"]) {
+      const result = await start(value);
+      assert.equal(result.status, 400);
+      assert.equal(result.body.error.code, "replaces-invalid");
+    }
+    const unknown = await start("missing");
+    assert.equal(unknown.status, 403);
+    assert.equal(unknown.body.error.code, "replaces-forbidden");
+    for (const id of ["foreign", "owned", "caller"]) assert.deepEqual(await start(id), unknown);
+    assert.equal(f.summit.state.requests + f.cedar.state.requests, 0);
+    assert.equal((await start("owned-full")).status, 201);
+    assert.equal(f.cedar.creates[0].replaces, "owned-full");
+  });
+}
+
+test("service replacement replay survives revocation only for the original caller and input", async t => {
+  const f = await fixture([{ ...ADMISSION, owners: ["tess", "dana"] }, PLAIN_ADMISSION]);
+  t.after(f.cleanup);
+  const store = new AccessStore(f.db);
+  t.after(() => store.close());
+  store.claimSession({ principalId: "tess", machine: "cedar", sessionId: "old", incarnation: "old-inc" });
+  const request = { ...SERVICE, session: { ...SESSION, replaces: "old" } };
+  const first = await create(f.base, request);
+  assert.equal(first.status, 201);
+  assert.equal(store.revokeSession("tess", "cedar", "old", "old-inc"), true);
+  const replay = await create(f.base, request);
+  assert.equal(replay.status, 201);
+  assert.equal(replay.body.data.session.id, first.body.data.session.id);
+  for (const change of [{ session: { ...SESSION, replaces: "different" } }, { owner: "dana" }]) {
+    const result = await create(f.base, { ...request, ...change });
+    assert.equal(result.status, 409);
+    assert.equal(result.body.error.code, "console-start-operation-conflict");
+  }
+  const other = await create(f.base, { ...PLAIN_SERVICE, session: request.session });
+  assert.equal(other.status, 403);
+  assert.equal(other.body.error.code, "replaces-forbidden");
+  assert.equal(f.cedar.state.requests, 1);
+});
 
 test("a service parent must be within the service and owner scope before reserving an operation", async () => {
   const f = await fixture([{ ...ADMISSION, machines: ["cedar", "maple"] }]);
@@ -919,4 +998,29 @@ test("a service can start agy with an account only on a supporting destination",
     assert.equal((await create(f.base, request, "019a3560-0000-7000-8000-000000000003")).status, 201);
     assert.equal(f.cedar.creates[0]!.account, "example");
   } finally { await f.cleanup(); }
+});
+
+test("a managed agy start forwards an account and replacement only with account support", async t => {
+  const f = await fixture();
+  t.after(f.cleanup);
+  const store = new AccessStore(f.db);
+  t.after(() => store.close());
+  store.claimSession({ principalId: "tess", machine: "summit", sessionId: "caller", incarnation: "caller-inc" });
+  store.claimSession({ principalId: "tess", machine: "cedar", sessionId: "Old_1", incarnation: "old-inc" });
+  const request = {
+    source_session_id: "caller", source_incarnation: "caller-inc", machine: "cedar",
+    session: { agent: "agy", account: "example", replaces: "Old_1" },
+  };
+
+  const refused = await create(f.base, request);
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.error.code, "agy-account-unsupported");
+  assert.equal(f.cedar.creates.length, 0);
+
+  f.cedar.state.agyAccount = true;
+  const started = await create(f.base, request, SECOND_OPERATION);
+  assert.equal(started.status, 201);
+  assert.equal(f.cedar.creates.length, 1);
+  assert.equal(f.cedar.creates[0].account, "example");
+  assert.equal(f.cedar.creates[0].replaces, "Old_1");
 });

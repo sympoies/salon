@@ -1,4 +1,5 @@
 import { normalizeSavedDraft, normalizeSavedDraftInventory, type SavedDraft } from "@agent-console/shared";
+import { normalizeConversationAudio } from "@agent-console/shared/conversation-audio";
 import { normalizeConversationImages, normalizeConversationFiles, sanitizeAttachmentName } from "@agent-console/shared/conversation-images";
 import { normalizeHistoryRowClass, normalizeHistoryCompaction, normalizeHistoryShellCommand, normalizeHistoryToolParts, normalizeHistoryTextParts, normalizeMailboxEvent, parseSessionNotice } from "@agent-console/shared";
 import { getPrincipalStorageNamespace } from "./storage.ts";
@@ -852,13 +853,14 @@ function normalizeHistoryMessage(value: unknown): HistoryMessage | undefined {
   const rowClass = normalizeHistoryRowClass(raw.row_class);
   const text = typeof raw.text === "string" && [...raw.text].length <= 64 * 1024 ? raw.text : undefined;
   const images = normalizeConversationImages(raw.images);
+  const audio = role === "user" ? normalizeConversationAudio(raw.audio, role) : [];
   const files = role === "user" ? normalizeConversationFiles(raw.files) : [];
   const toolParts = role === "assistant" ? normalizeHistoryToolParts(raw.tool_parts) : [];
   const textParts = role === "assistant" ? normalizeHistoryTextParts(raw.text_parts) : [];
   const compaction = normalizeHistoryCompaction(raw.compaction, rowClass);
   const shellCommand = normalizeHistoryShellCommand(raw);
   if (rowClass === "shell_command" && !shellCommand) return undefined;
-  if (!id || !role || text === undefined || (!text && !images.length && !toolParts.length && rowClass !== "compaction" && !shellCommand)) return undefined;
+  if (!id || !role || text === undefined || (!text && !images.length && !audio.length && !toolParts.length && rowClass !== "compaction" && !shellCommand)) return undefined;
   if (role === "notice" && (images.length || (!rowClass && !parseSessionNotice(text)))) return undefined;
   const mailbox = role === "notice" ? normalizeMailboxEvent(raw.mailbox) : undefined;
   const promptRequest = role === "user" && !rowClass ? normalizePromptRequestBinding(raw.prompt_request) : undefined;
@@ -870,6 +872,7 @@ function normalizeHistoryMessage(value: unknown): HistoryMessage | undefined {
     ...(shellCommand ? { shell_command: shellCommand } : {}),
     ...(compaction ? { compaction } : {}),
     ...(images.length ? { images } : {}),
+    ...(audio.length ? { audio } : {}),
     ...(files.length ? { files } : {}),
     ...(toolParts.length ? { tool_parts: toolParts } : {}),
     ...(textParts.length ? { text_parts: textParts } : {}),

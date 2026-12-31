@@ -1188,6 +1188,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           return true;
         };
         if (typeof projectedBody === "string") return invalidField(projectedBody);
+        if (body.replaces !== undefined) projectedBody.replaces = body.replaces;
         if (body.resume !== undefined) {
           if (typeof body.resume !== "string" || !body.resume) return invalidField("resume");
           projectedBody.resume = body.resume;

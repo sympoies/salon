@@ -77,6 +77,9 @@ Errors:
   mode, prompt and ordinary provider arguments.
 - The successful response must confirm the requested provider conversation before ownership is claimed.
 
+A managed start can include `session.replaces` to name a session the caller owns on the destination.
+See [Replace a session at capacity](service-console-starts.md#replace-a-session-at-capacity).
+
 ### Select an Antigravity account on a fresh create
 
 Check `data.machines[].capabilities.agy_create_account` in `GET /api/sessions` for the target.

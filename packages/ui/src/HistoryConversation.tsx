@@ -10,6 +10,7 @@ import { THINKING_COLLAPSE_THRESHOLD, useThinkingBlockMode } from "./thinkingBlo
 import { ConversationTools, ConversationToolGroup, conversationToolRows } from "./ConversationTools.tsx";
 import { imageCaption } from "./providerImageLabels.ts";
 import { SelectChevronIcon } from "./icons.tsx";
+import { ConversationAudioPlayer } from "./ConversationAudioPlayer.tsx";
 import { ConversationImages } from "./ConversationImages.tsx";
 import { createContext, useContext, useCallback, useEffect, useLayoutEffect, useRef, useState, Fragment, type ReactNode, type RefObject } from "react";
 import type { ConversationSnapshot } from "@agent-console/shared/resources";
@@ -523,9 +524,11 @@ export function HistoryConversationView({
           }
           const classifiedNotice = message.row_class === "notice" && !(message.role === "user" && composerTurns?.has(message.id));
           const notice = classifiedNotice || (!message.row_class && message.role === "notice") ? parseSessionNotice(message.text) : null;
+          const user = message.role === "user";
           const runtime = message.row_class === "runtime_command"
             ? { title: parseRuntimeCommand(message.text)?.title ?? "Runtime command", text: message.text }
-            : !message.row_class && !notice && !message.images?.length ? parseRuntimeCommand(message.text) : null;
+            : !message.row_class && !notice && !message.images?.length && !(user && message.audio?.length)
+              ? parseRuntimeCommand(message.text) : null;
           const compaction = message.row_class === "compaction";
           const plainNotice = classifiedNotice && !notice;
           const date = messageDate(message.timestamp);
@@ -533,7 +536,6 @@ export function HistoryConversationView({
           const previousDate = messageDate(previous?.timestamp);
           const newDay = Boolean(date && date.toDateString() !== previousDate?.toDateString());
           const sentAt = messageTimeLabel(date);
-          const user = message.role === "user";
           const presentation = !runtime && !compaction && (notice || plainNotice
             ? present({ kind: "notice", role: message.role, text: message.text, noticeKind: notice?.kind })
             : user ? present({ kind: "user", role: message.role, text: message.text }) : undefined);
@@ -555,7 +557,7 @@ export function HistoryConversationView({
           const originalCaption = imageCaption(userPresentation?.text ?? plainText ?? message.text, message.images?.length ?? 0);
           const caption = user ? hideUploadedImages(originalCaption, uploadSessionId, (message.images ?? []).filter(image => image.origin !== "tool_result").length) : originalCaption;
           const { bubble: bubbleImages, reread, tool: toolImages } = split[index]!;
-          const imageOnly = Boolean(session && bubbleImages.length && !caption.trim() && message.role !== "goal");
+          const imageOnly = Boolean(session && bubbleImages.length && !message.audio?.length && !caption.trim() && message.role !== "goal");
           const toolOnly = Boolean((tools.length || session && (reread || toolImages.length)) && !bubbleImages.length && !caption.trim());
           // With reasoning parts present, an empty answer leaves only the collapsed rows.
           const hideBubble = toolOnly || (plainText !== undefined && !caption.trim() && !bubbleImages.length);
@@ -596,6 +598,8 @@ export function HistoryConversationView({
                   {message.role === "goal" ? <span className="history-goal-label">Goal</span> : null}
                   <MessageMarkdown text={user ? stripPasteWrappers(caption) : caption} suppressImages={Boolean(message.images?.length)}
                     uploadSessionId={user ? uploadSessionId : undefined} neutralUploads={user} files={user ? message.files : undefined} />
+                  {user && session ? message.audio?.map(file => <ConversationAudioPlayer key={`${session.machine}/${session.id}/${file.id}`}
+                    machine={session.machine} history={session.id} file={file} />) : null}
                   {bubbleImages.length && session ? <ConversationImages key={`${session.machine}/${session.id}`}
                     machine={session.machine} history={session.id} images={bubbleImages} markdownSource={message}
                     filenameLabels={user ? (imageOnly ? "image-only" : "descriptors") : undefined}

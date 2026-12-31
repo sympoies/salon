@@ -29,7 +29,10 @@ test("#452 real history HTTP and resource events carry only the reader's durable
     { id: "untracked", role: "user", text: "No durable attempt", prompt_request: { ...binding, request_id: "untracked-request", outbox_intent_id: "untrusted-intent" } },
     { id: "assistant", role: "assistant", text: "Provider reply", prompt_request: binding },
   ];
-  const daemon = createServer((_req, res) => {
+  let daemonClosing = false;
+  const afterDaemonClose: string[] = [];
+  const daemon = createServer((req, res) => {
+    if (daemonClosing) afterDaemonClose.push(`${req.method ?? "GET"} ${req.url ?? ""}`);
     res.setHeader("content-type", "application/json");
     res.end(JSON.stringify({ ok: true, data: { messages: upstreamRows } }));
   });
@@ -67,8 +70,13 @@ test("#452 real history HTTP and resource events carry only the reader's durable
     await reader.cancel();
     assert.equal(store.get(target, "intent-a")?.state, "sending", "history projection never settles or replays an attempt");
   } finally {
-    controller.abort(); edge.closeAllConnections(); daemon.closeAllConnections();
-    await Promise.all([new Promise<void>(resolve => edge.close(() => resolve())), new Promise<void>(resolve => daemon.close(() => resolve()))]);
+    controller.abort();
+    edge.closeAllConnections();
+    await new Promise<void>(resolve => edge.close(() => resolve()));
+    daemonClosing = true;
+    daemon.closeAllConnections();
+    await new Promise<void>(resolve => daemon.close(() => resolve()));
     store.close(); rmSync(directory, { recursive: true, force: true });
+    assert.deepEqual(afterDaemonClose, [], "no request may reach upstream after its close has started");
   }
 });

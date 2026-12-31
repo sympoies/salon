@@ -8,6 +8,8 @@ Changes in each Salon core SDK release, newest first.
 
 ## Unreleased
 
+- Stopping the shared outbox dispatcher now aborts in-flight read requests and prevents new
+  dispatcher reads after stop. In-flight prompt submissions keep running (#1606).
 - To select an account for create, resume or resume preflight, upgrade the target to
   `agent-session` v1.40.14 or later and send `account`. The edge rejects the removed request
   keys `claude_account` and `codex_account`. Both fields remain in session status.
