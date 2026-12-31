@@ -556,7 +556,7 @@ export function HistoryConversationView({
           const originalCaption = imageCaption(userPresentation?.text ?? plainText ?? message.text, message.images?.length ?? 0);
           const caption = user ? hideUploadedImages(originalCaption, uploadSessionId, (message.images ?? []).filter(image => image.origin !== "tool_result").length) : originalCaption;
           const { bubble: bubbleImages, reread, tool: toolImages } = split[index]!;
-          const imageOnly = Boolean(session && bubbleImages.length && !caption.trim() && message.role !== "goal");
+          const imageOnly = Boolean(session && bubbleImages.length && !message.audio?.length && !caption.trim() && message.role !== "goal");
           const toolOnly = Boolean((tools.length || session && (reread || toolImages.length)) && !bubbleImages.length && !caption.trim());
           // With reasoning parts present, an empty answer leaves only the collapsed rows.
           const hideBubble = toolOnly || (plainText !== undefined && !caption.trim() && !bubbleImages.length);

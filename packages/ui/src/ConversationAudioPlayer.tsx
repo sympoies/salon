@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import type { ConversationAudio } from "@agent-console/shared/conversation-audio";
 import { opusDuration } from "./opusDuration.ts";
+import { withRequestDeadline } from "./requestDeadline.ts";
 import { appFetch } from "./runtime.ts";
 
 const temporary = "Temporary failure";
 const unplayable = "Can't play this audio on this device";
+let requested: HTMLAudioElement | undefined;
 let active: HTMLAudioElement | undefined;
 
 async function refusal(response: Response) {
@@ -45,6 +47,7 @@ export function ConversationAudioPlayer({ machine, history, file }: {
     const audio = element.current!;
     return () => {
       pending.current?.abort();
+      if (requested === audio) requested = undefined;
       if (active === audio) active = undefined;
       audio.pause();
       if (audio.src) {
@@ -59,20 +62,24 @@ export function ConversationAudioPlayer({ machine, history, file }: {
     const audio = element.current!;
     if (pending.current) return;
     if (!audio.paused) { audio.pause(); return; }
+    requested = audio;
     if (!audio.src) {
       const controller = new AbortController();
       pending.current = controller;
       setLoading(true);
       setError("");
       try {
-        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]);
-        const response = await appFetch(`/api/history/sessions/${encodeURIComponent(machine)}/${encodeURIComponent(history)}/audio/${encodeURIComponent(file.id)}`,
-          {signal, cache:"no-store"});
-        if (!response.ok) { setError(await refusal(response)); return; }
-        const type = response.headers.get("content-type")!;
-        if (!audio.canPlayType(type)) { setError(unplayable); return; }
-        const bytes = await response.arrayBuffer();
-        signal.throwIfAborted();
+        const result = await withRequestDeadline(async signal => {
+          const response = await appFetch(`/api/history/sessions/${encodeURIComponent(machine)}/${encodeURIComponent(history)}/audio/${encodeURIComponent(file.id)}`,
+            {signal, cache:"no-store"});
+          if (!response.ok) return refusal(response);
+          const type = response.headers.get("content-type")!;
+          if (!audio.canPlayType(type)) return unplayable;
+          return {type, bytes: await response.arrayBuffer()};
+        }, 30_000, controller.signal);
+        if (controller.signal.aborted) return;
+        if (typeof result === "string") { setError(result); return; }
+        const {type, bytes} = result;
         setOpus(opusDuration(new Uint8Array(bytes)));
         audio.src = URL.createObjectURL(new Blob([bytes], {type}));
         setLoaded(true);
@@ -84,11 +91,15 @@ export function ConversationAudioPlayer({ machine, history, file }: {
         setLoading(false);
       }
     }
+    // An earlier fetch may finish after another player was pressed.
+    if (requested !== audio) return;
     if (active !== audio) active?.pause();
     active = audio;
     try { await audio.play(); }
     catch (cause) {
-      if (active === audio && !(cause instanceof DOMException && cause.name === "AbortError")) setError(unplayable);
+      // After a slow fetch the browser may require a fresh user gesture.
+      if (cause instanceof DOMException && (cause.name === "NotAllowedError" || cause.name === "AbortError")) return;
+      if (active === audio) setError(unplayable);
     }
   }
 
