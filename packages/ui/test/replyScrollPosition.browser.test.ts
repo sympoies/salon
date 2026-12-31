@@ -35,6 +35,7 @@ test("adding a reply or older messages respects the reader's place in the conver
     import { SessionConversationPane } from "/src/SessionConversationPane.tsx";
     import { makeSession, makeSessionSlotProps } from "/test/support/fixtures.ts";
     import { syncPhoneTier } from "/src/phoneTier.ts";
+    import { saveMessageButtons } from "/src/messageButtonsPreference.ts";
     import { addReplies } from "fixture-outbox";
 
     const loadedImages = new WeakSet();
@@ -50,6 +51,23 @@ test("adding a reply or older messages respects the reader's place in the conver
         await new Promise(resolve => setTimeout(resolve, 10));
       }
       throw new Error("Conversation fixture did not settle");
+    };
+    window.showQuote = async () => {
+      document.querySelector(".phone-conversation-pane").style.maxWidth = "100%";
+      saveMessageButtons({ enabled: true, mode: "always", order: ["quote"], hidden: [] });
+      await waitFor(() => message("message-23").querySelector("[data-message-action=quote]"));
+      await afterLayout();
+    };
+    window.composerPosition = async () => {
+      const input = document.querySelector(".conversation-composer textarea");
+      await waitFor(() => document.activeElement === input);
+      await afterLayout();
+      // A keyboard can shrink the visual viewport after focus without resizing the layout viewport.
+      Object.defineProperty(visualViewport, "height", { value: 480, configurable: true });
+      visualViewport.dispatchEvent(new Event("resize"));
+      await afterLayout();
+      const box = input.getBoundingClientRect();
+      return { text: input.value, top: box.top, bottom: box.bottom, visibleBottom: visualViewport.offsetTop + visualViewport.height };
     };
     const draft = async text => {
       const input = document.querySelector(".conversation-composer textarea");
@@ -366,6 +384,37 @@ test("adding a reply or older messages respects the reader's place in the conver
         await page.evaluate(code);
         await page.evaluate(`window.openConversation("${view}", ${JSON.stringify(earlier)}, "${state}")`);
       };
+      if (view === "phone") for (const action of ["Quote", "a direct tap"]) {
+        await t.test(`phone composer stays visible when the keyboard opens after ${action}`, async () => {
+          await open();
+          await page.evaluate("window.showQuote()");
+          const selector = action === "Quote" ? "[data-history-message-id=message-23] [data-message-action=quote]" : ".conversation-composer textarea";
+          const { x, y } = await page.evaluate<{ x: number; y: number }>(`(() => {
+            const target = document.querySelector("${selector}");
+            target.scrollIntoView({ block: "center" });
+            const box = target.getBoundingClientRect();
+            return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+          })()`);
+          await page.tap(x, y);
+          const result = await page.evaluate<{ text: string; top: number; bottom: number; visibleBottom: number }>("window.composerPosition()");
+          if (action === "Quote") assert.ok(result.text.includes("> Sample history message 24"));
+          else assert.equal(result.text, "");
+          assert.ok(result.top >= 0 && result.bottom > result.top && result.bottom <= result.visibleBottom,
+            `composer at ${result.top}–${result.bottom} must be above keyboard at ${result.visibleBottom}`);
+          if (action === "Quote") {
+            // With resizes-content the layout can catch up without another visual viewport event.
+            const layout = await page.evaluate<{ padding: number; bottom: number }>(`(() => {
+              document.querySelector("#root").style.height = "480px";
+              window.dispatchEvent(new Event("resize"));
+              const pane = document.querySelector(".phone-conversation-pane");
+              return { padding: parseFloat(getComputedStyle(pane).paddingBottom),
+                bottom: pane.querySelector(".conversation-composer textarea").getBoundingClientRect().bottom };
+            })()`);
+            assert.equal(layout.padding, 0, "layout resize must clear the keyboard inset");
+            assert.ok(layout.bottom >= 470 && layout.bottom <= 480, `reply ends just above the keyboard at ${layout.bottom}`);
+          }
+        });
+      }
       for (const [label, text, earlier] of [
         ["a sent reply", "Sample reply", []],
         ["a reply sent from a multi-line draft", MULTI_LINE, []],

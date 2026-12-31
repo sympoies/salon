@@ -8,6 +8,7 @@ import { sessionLabel } from "./format.ts";
 import { buildQuoteReply, type ReplyQuote } from "./quoteReply.ts";
 import { isReadOnlySession } from "./readOnlySession.ts";
 import type { SessionSwipeDirection } from "./sessionSwipe.ts";
+import { keyboardInsetFromViewport } from "./terminalViewport.ts";
 import { useLiveConversation } from "./useLiveConversation.ts";
 import { useSessionSwipe } from "./useSessionSwipe.ts";
 import type { Session } from "./types.ts";
@@ -56,6 +57,33 @@ export function PhoneConversationPane({ session, machineReachable, historyUnavai
   const [sending, setSending] = useState(false);
   const [voiceOpen, setVoiceOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const pane = rootRef.current;
+    const viewport = window.visualViewport;
+    if (!pane || !viewport) return;
+    // Quote focuses before the keyboard opens. Reserve only the part of the
+    // pane still covered after the browser pans to the focused reply.
+    const fitComposer = () => {
+      const inset = pane.querySelector(".conversation-composer textarea:focus") ? keyboardInsetFromViewport({
+        layoutHeight: pane.getBoundingClientRect().bottom,
+        visualHeight: viewport.height,
+        visualOffsetTop: viewport.offsetTop,
+      }) : 0;
+      pane.style.paddingBottom = inset ? `${inset}px` : "";
+    };
+    pane.addEventListener("focusin", fitComposer);
+    pane.addEventListener("focusout", fitComposer);
+    window.addEventListener("resize", fitComposer);
+    viewport.addEventListener("resize", fitComposer);
+    viewport.addEventListener("scroll", fitComposer);
+    return () => {
+      pane.removeEventListener("focusin", fitComposer);
+      pane.removeEventListener("focusout", fitComposer);
+      window.removeEventListener("resize", fitComposer);
+      viewport.removeEventListener("resize", fitComposer);
+      viewport.removeEventListener("scroll", fitComposer);
+    };
+  }, []);
   // The Quote action and the composer share one draft map, even without an owner-supplied one.
   const localDrafts = useRef<ConversationReplyDrafts>(new Map()).current;
   const drafts = replyDrafts ?? localDrafts;
