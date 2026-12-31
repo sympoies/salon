@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import { isPhoneTier } from "./phoneTier.ts";
 
-/** Same phone tier as the dashboard. */
-export function usePhoneLayout(): boolean {
-  const [phone, setPhone] = useState(isPhoneTier);
+/** Follow the dashboard body tier by default. */
+export function usePhoneLayout(rule = isPhoneTier): boolean {
+  const [phone, setPhone] = useState(rule);
   useEffect(() => {
-    const update = () => setPhone(isPhoneTier());
+    const update = () => setPhone(rule());
     const pointer = window.matchMedia?.("(pointer: coarse)");
     window.addEventListener("resize", update);
     window.addEventListener("orientationchange", update);
@@ -15,6 +15,6 @@ export function usePhoneLayout(): boolean {
       window.removeEventListener("orientationchange", update);
       pointer?.removeEventListener("change", update);
     };
-  }, []);
+  }, [rule]);
   return phone;
 }
