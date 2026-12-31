@@ -73,11 +73,13 @@ export function PhoneConversationPane({ session, machineReachable, historyUnavai
     };
     pane.addEventListener("focusin", fitComposer);
     pane.addEventListener("focusout", fitComposer);
+    window.addEventListener("resize", fitComposer);
     viewport.addEventListener("resize", fitComposer);
     viewport.addEventListener("scroll", fitComposer);
     return () => {
       pane.removeEventListener("focusin", fitComposer);
       pane.removeEventListener("focusout", fitComposer);
+      window.removeEventListener("resize", fitComposer);
       viewport.removeEventListener("resize", fitComposer);
       viewport.removeEventListener("scroll", fitComposer);
     };

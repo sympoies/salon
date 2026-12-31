@@ -401,6 +401,18 @@ test("adding a reply or older messages respects the reader's place in the conver
           else assert.equal(result.text, "");
           assert.ok(result.top >= 0 && result.bottom > result.top && result.bottom <= result.visibleBottom,
             `composer at ${result.top}–${result.bottom} must be above keyboard at ${result.visibleBottom}`);
+          if (action === "Quote") {
+            // With resizes-content the layout can catch up without another visual viewport event.
+            const layout = await page.evaluate<{ padding: number; bottom: number }>(`(() => {
+              document.querySelector("#root").style.height = "480px";
+              window.dispatchEvent(new Event("resize"));
+              const pane = document.querySelector(".phone-conversation-pane");
+              return { padding: parseFloat(getComputedStyle(pane).paddingBottom),
+                bottom: pane.querySelector(".conversation-composer textarea").getBoundingClientRect().bottom };
+            })()`);
+            assert.equal(layout.padding, 0, "layout resize must clear the keyboard inset");
+            assert.ok(layout.bottom >= 470 && layout.bottom <= 480, `reply ends just above the keyboard at ${layout.bottom}`);
+          }
         });
       }
       for (const [label, text, earlier] of [
