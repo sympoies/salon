@@ -15,8 +15,10 @@ import { clearedSession, listenOnLoopback } from "./support.ts";
 
 const READER = "tester-reader";
 type Row = Record<string, unknown>;
-const text = (id: string, role: "user" | "assistant", value: string): Row => ({ id, role, text: value,
-  timestamp: "2030-01-01T00:00:00Z", parts: [{ kind: "text", id, text: value }] });
+const text = (id: string, role: "user" | "assistant", value: string): Row => {
+  const author = role === "user" ? "person" : undefined;
+  return { id, role, author, text: value, timestamp: "2030-01-01T00:00:00Z", parts: [{ kind: "text", id, author, text: value }] };
+};
 const tool = (id: string): Row => ({ id, role: "assistant", text: "",
   parts: [{ kind: "tool_result", id, call_id: id, summary: `HIDDEN tool output ${id}` }] });
 
@@ -76,6 +78,8 @@ async function fixture(t: TestContext) {
     AGENT_CONSOLE_STATE_DB: path, AGENT_CONSOLE_INSECURE_COOKIE: "1",
     AGENT_CONSOLE_MACHINES: JSON.stringify([{ name: "fixture", url: daemonBase, token: "daemon-fixture" }]),
     AGENT_CONSOLE_PRINCIPALS: JSON.stringify([
+      { id: "root", token: "root-fixture", machines: [], permissions: [] },
+      { id: "global", token: "global-fixture", machines: ["fixture"], permissions: [], globalRead: true },
       { id: "owner", token: "owner-fixture", machines: ["fixture"], permissions: [] },
       { id: "other-owner", token: "other-owner-fixture", machines: ["fixture"], permissions: [] },
       { id: READER, managedCredential: true, machines: ["fixture"], permissions: [] },
@@ -102,7 +106,7 @@ async function fixture(t: TestContext) {
   const command = (action: string, ...flags: string[]) => runTestCredential([action, "--db", path, "--principal", READER,
     ...(action === "revoke" ? [] : ["--machine", "fixture", "--session", "granted"]), ...flags]);
   const call = (endpoint: string, method = "GET", bearer = token) => fetch(base + endpoint, { method,
-    headers: { authorization: `Bearer ${bearer}`, "x-console-expected-principal": bearer === token ? READER : "owner" } });
+    headers: { authorization: `Bearer ${bearer}`, "x-console-expected-principal": bearer === token ? READER : bearer.replace(/-fixture$/, "") } });
   const list = async (query = "") => {
     const response = await call(`/api/history/sessions?machine=fixture${query}`);
     assert.equal(response.status, 200);
@@ -243,13 +247,13 @@ test("only user and assistant text leaves the edge", async t => {
     { id: "a2", role: "assistant", text: "HIDDEN reasoning only", parts: [{ kind: "text", id: "a2", text: "HIDDEN reasoning only", presentation: "summary" }] },
     { id: "a3", role: "assistant", text: "HIDDEN unclassified text" },
     tool("t1"),
-    { id: "u2", role: "user", text: "", parts: [{ kind: "tool_result", id: "u2", call_id: "c1", summary: "HIDDEN result" }] },
+    { id: "u2", role: "user", author: "person", text: "", parts: [{ kind: "tool_result", id: "u2", call_id: "c1", summary: "HIDDEN result" }] },
     { id: "g1", role: "goal", text: "HIDDEN goal" },
     { id: "n1", role: "notice", text: "HIDDEN plain notice", row_class: "notice" },
-    { id: "n2", role: "user", text: "<!-- agent-notice:v1 kind=mailbox.wake source=fixture -->\n\nHIDDEN notice" },
-    { id: "r1", role: "user", text: "HIDDEN command", row_class: "runtime_command" },
-    { id: "s1", role: "user", text: "HIDDEN shell", row_class: "shell_command", shell_command: { phase: "input", command: "HIDDEN shell" } },
-    { id: "c1", role: "user", text: "HIDDEN compaction", row_class: "compaction", compaction: { summary_truncated: false } },
+    { id: "n2", role: "user", author: "person", text: "<!-- agent-notice:v1 kind=mailbox.wake source=fixture -->\n\nHIDDEN notice" },
+    { id: "r1", role: "user", author: "person", text: "HIDDEN command", row_class: "runtime_command" },
+    { id: "s1", role: "user", author: "person", text: "HIDDEN shell", row_class: "shell_command", shell_command: { phase: "input", command: "HIDDEN shell" } },
+    { id: "c1", role: "user", author: "person", text: "HIDDEN compaction", row_class: "compaction", compaction: { summary_truncated: false } },
   ]);
   const listed = await f.list();
   const read = await f.messages();
@@ -262,12 +266,63 @@ test("only user and assistant text leaves the edge", async t => {
   assert.doesNotMatch(JSON.stringify([listed, read]) + stream.received(), /HIDDEN/);
 });
 
+test("authorship limits a history grant in messages and stream updates", async t => {
+  const f = await fixture(t);
+  f.allow();
+  await f.list();
+  const stream = await f.follow();
+  await until(() => stream.received().includes("Question"), "the first snapshot arrives");
+  const parts = [
+    { kind: "text", author: "person", text: "First line" },
+    { kind: "text", author: "added", text: "HIDDEN untagged context" },
+    { kind: "text", author: "unknown", text: "HIDDEN uncertain" },
+    { kind: "text", author: "future", text: "HIDDEN unrecognized" },
+    { kind: "text", text: "HIDDEN missing author" },
+    { kind: "text", author: "person", text: "<system-reminder>HIDDEN tagged</system-reminder>" },
+    { kind: "text", author: "person", text: "Second line" },
+  ];
+  f.conversations.set("history-granted", [
+    { id: "person", role: "user", author: "person", text: "Typed prompt" },
+    { id: "older", role: "user", text: "HIDDEN older daemon" },
+    ...["added", "unknown", "future", "mixed"].map(author => ({
+      id: author, role: "user", author, text: `HIDDEN ${author} without parts`,
+    })),
+    { id: "parts", role: "user", author: "mixed", text: parts.map(part => part.text).join("\n"), parts },
+  ]);
+  f.notify();
+  assert.deepEqual((await f.messages()).messages, [
+    { id: "person", role: "user", text: "Typed prompt" },
+    { id: "parts", role: "user", text: "First line\nSecond line" },
+  ]);
+  await until(() => stream.received().includes("Second line"), "the mixed row update arrives");
+  assert.match(stream.received(), /Typed prompt/);
+  assert.match(stream.received(), /First line\\nSecond line/);
+  assert.doesNotMatch(stream.received(), /HIDDEN/);
+});
+
+test("authorship leaves owner, root and global history unchanged", async t => {
+  const f = await fixture(t);
+  f.allow();
+  await f.list();
+  const rows = [
+    { id: "old", role: "user", text: "Older prompt" },
+    { id: "added", role: "user", text: "Added context" },
+    { id: "mixed", role: "user", text: "Prompt and context" },
+  ];
+  f.conversations.set("history-granted", [rows[0]!, { ...rows[1], author: "added" }, { ...rows[2], author: "mixed" }]);
+  for (const id of ["owner", "root", "global"]) {
+    const response = await f.call("/api/history/sessions/fixture/history-granted/messages?direction=latest", "GET", `${id}-fixture`);
+    assert.equal(response.status, 200, id);
+    assert.deepEqual((await response.json()).data.messages, rows, id);
+  }
+});
+
 test("text a provider added to a user message is left out", async t => {
   const f = await fixture(t);
   f.allow();
   await f.list();
-  const user = (id: string, ...blocks: string[]): Row => ({ id, role: "user", text: blocks.join("\n"),
-    parts: blocks.map(value => ({ kind: "text", id, text: value })) });
+  const user = (id: string, ...blocks: string[]): Row => ({ id, role: "user", author: "person", text: blocks.join("\n"),
+    parts: blocks.map(value => ({ kind: "text", id, author: "person", text: value })) });
   const paste = '<pasted_content id="p">\nLong prompt\n</pasted_content id="p">';
   f.conversations.set("history-granted", [
     user("typed", "First <b>line</b>\n<https://example.test>"),
@@ -283,16 +338,16 @@ test("text a provider added to a user message is left out", async t => {
     user("pasted-notice", '<pasted_content id="n">\n<!-- agent-notice:v1 kind=mailbox.wake source=fixture -->\n\nHIDDEN notice\n</pasted_content id="n">'),
     user("same-block", "Typed and\n<some_new_context>\nHIDDEN in the typed block\n</some_new_context>"),
     user("same-block-kept", "Typed separately", "More\n  <some_new_context>HIDDEN in one of two blocks</some_new_context>"),
-    { id: "no-parts", role: "user", text: "Typed\n<system-reminder>\nHIDDEN without parts\n</system-reminder>" },
-    { id: "cut", role: "user", text: "Typed\n<task-notification>HIDDEN beyond the part budget", parts: [{ kind: "text", id: "cut", text: "Typed" }] },
-    { id: "unknown-no-parts", role: "user", text: "Typed\n<some_new_context>\nHIDDEN unknown\n</some_new_context>" },
-    { id: "unknown-cut", role: "user", text: "Typed\n<some_new_context>HIDDEN unknown", parts: [{ kind: "text", id: "unknown-cut", text: "Typed" }] },
-    { id: "after-paste", role: "user", text: `${paste}\n<some_new_context>HIDDEN after a paste</some_new_context>` },
-    { id: "open-paste", role: "user", text: '<pasted_content id="q">\nHIDDEN unclear paste\n</pasted_content id="other">' },
-    { id: "known-in-paste", role: "user", text: '<pasted_content id="k">\n<system-reminder>HIDDEN in a paste</system-reminder>\n</pasted_content id="k">' },
-    { id: "plain-no-parts", role: "user", text: "Is 1 <2 true?\nSee <b>this</b> line" },
-    { id: "paste-no-parts", role: "user", text: `Before\n<pasted_content id="p">\n<div>pasted markup</div>\n</pasted_content id="p">` },
-    { id: "slash", role: "user", text: "/goal ship it", parts: [{ kind: "text", id: "slash",
+    { id: "no-parts", role: "user", author: "person", text: "Typed\n<system-reminder>\nHIDDEN without parts\n</system-reminder>" },
+    { id: "cut", role: "user", author: "person", text: "Typed\n<task-notification>HIDDEN beyond the part budget", parts: [{ kind: "text", id: "cut", author: "person", text: "Typed" }] },
+    { id: "unknown-no-parts", role: "user", author: "person", text: "Typed\n<some_new_context>\nHIDDEN unknown\n</some_new_context>" },
+    { id: "unknown-cut", role: "user", author: "person", text: "Typed\n<some_new_context>HIDDEN unknown", parts: [{ kind: "text", id: "unknown-cut", author: "person", text: "Typed" }] },
+    { id: "after-paste", role: "user", author: "person", text: `${paste}\n<some_new_context>HIDDEN after a paste</some_new_context>` },
+    { id: "open-paste", role: "user", author: "person", text: '<pasted_content id="q">\nHIDDEN unclear paste\n</pasted_content id="other">' },
+    { id: "known-in-paste", role: "user", author: "person", text: '<pasted_content id="k">\n<system-reminder>HIDDEN in a paste</system-reminder>\n</pasted_content id="k">' },
+    { id: "plain-no-parts", role: "user", author: "person", text: "Is 1 <2 true?\nSee <b>this</b> line" },
+    { id: "paste-no-parts", role: "user", author: "person", text: `Before\n<pasted_content id="p">\n<div>pasted markup</div>\n</pasted_content id="p">` },
+    { id: "slash", role: "user", author: "person", text: "/goal ship it", parts: [{ kind: "text", id: "slash", author: "person",
       text: "<command-name>/goal</command-name>\n<command-args>ship it</command-args>" }] },
     user("paste", paste),
   ]);
@@ -361,7 +416,7 @@ test("an upload path cut by the daemon's text limit does not show its directory"
     ["short", "Compare '/workspace/a…", "Compare '/workspace/a…"],
     ["at-limit", cutAfter("Compare '/workspace/a").replace("…", "b"), "Compare '/workspace/ab"],
   ];
-  f.conversations.set("history-granted", cases.map(([id, sent]) => ({ id, role: "user", text: sent })));
+  f.conversations.set("history-granted", cases.map(([id, sent]) => ({ id, role: "user", author: "person", text: sent })));
   assert.deepEqual((await f.messages()).messages.map(row => [row.id, (row.text as string).split("\n").at(-1)]),
     cases.map(([id, , shown]) => [id, shown]));
 });
@@ -381,7 +436,7 @@ test("the event stream does not show the directory of a cut upload path", async 
   await f.list();
   // A snapshot holds at most 60 KiB, so a text at the limit fits only after its complete uploads are removed.
   const uploads = `'${CUT_DIRECTORY}${"n".repeat(200)}.pdf' `.repeat(250);
-  f.conversations.set("history-granted", [...CUT_PATHS.map((path, n) => ({ id: `cut-${n}`, role: "user", text: cutAfter(`Read '${path}`, uploads) })),
+  f.conversations.set("history-granted", [...CUT_PATHS.map((path, n) => ({ id: `cut-${n}`, role: "user", author: "person", text: cutAfter(`Read '${path}`, uploads) })),
     text("last", "assistant", "Last reply")]);
   const stream = await f.follow();
   await until(() => stream.received().includes("Last reply"), "the snapshot arrives");

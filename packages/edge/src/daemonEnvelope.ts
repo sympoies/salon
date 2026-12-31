@@ -278,17 +278,22 @@ function outsidePastes(text: string): string {
 }
 
 /** The text of an untouched typed part; a part with any `presentation`, such as reasoning, is left out. */
-function plainTextParts(value: unknown): string[] {
+function plainTextParts(value: unknown, personOnly = false): string[] {
   return (Array.isArray(value) ? value.slice(0, 256) : []).flatMap((part: unknown) => {
     const item = part && typeof part === "object" ? part as Record<string, unknown> : {};
+    if (personOnly && item.author !== "person") return [];
     return item.kind === "text" && typeof item.text === "string" && item.text && (item.presentation === undefined || item.presentation === null)
       ? [item.text] : [];
   });
 }
 
 /** What the user typed, without the blocks that hold added text. Undefined when nothing else is left. */
-function typedUserText(text: string, parts: readonly string[]): string | undefined {
+function typedUserText(text: string, author: unknown, rawParts: unknown): string | undefined {
+  if (author !== "person" && author !== "mixed") return undefined;
   const added = (value: string) => ADDED_OPENING.test(outsidePastes(value)) || KNOWN_ADDED_TAG.test(value);
+  // A mixed row's joined text includes added context, even when the daemon omitted those parts.
+  if (author === "mixed") return plainTextParts(rawParts, true).filter(part => !added(part)).join("\n") || undefined;
+  const parts = plainTextParts(rawParts);
   const compact = (value: string) => value.replace(/\s+/g, "");
   // Parts can be absent or cut off, and a slash command's part keeps markup that its text does not have.
   if (compact(parts.join("")) !== compact(text)) return added(text) ? undefined : text;
@@ -308,7 +313,7 @@ function projectHistoryTextMessage(value: unknown): Record<string, unknown> | nu
   if (raw.role !== row.role || (raw.row_class !== undefined && raw.row_class !== null)) return null;
   let text: string;
   if (row.role === "user") {
-    const own = typedUserText(row.text as string, plainTextParts(raw.parts));
+    const own = typedUserText(row.text as string, raw.author, raw.parts);
     if (own === undefined || parseSessionNotice(own)) return null;
     text = own;
     const typed = withoutUploadPaths(text);

@@ -8,6 +8,9 @@ Changes in each Salon core SDK release, newest first.
 
 ## Unreleased
 
+- Upgrade to `agent-session` v1.47.20 or later for readers with `grant --history` (#1318).
+  Older daemons provide no authorship information, so these readers see no user text from them.
+  In mixed messages, readers see only the parts the daemon attributes to a person.
 - Stopping the shared outbox dispatcher now aborts in-flight read requests and prevents new
   dispatcher reads after stop. In-flight prompt submissions keep running (#1606).
 - To select an account for create, resume or resume preflight, upgrade the target to

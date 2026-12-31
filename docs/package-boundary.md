@@ -904,6 +904,13 @@ The reader can use three routes:
 | `GET /api/history/sessions/:machine/:id/messages` | The latest user and assistant text, at most 50 messages. |
 | `GET /api/resources/events` with `conversations` | The same text again whenever it changes. |
 
+User text requires `agent-session` v1.47.20 or later. For both messages and events, the edge
+shows user rows marked `author: "person"`. For a `mixed` row it uses only text parts marked
+`person` and ignores the joined text. Without those parts, the row stays hidden. The edge
+also hides rows with a missing, `added`, `unknown` or unrecognized author.
+
+Authorship never grants access. Owners, root and global readers keep their existing views.
+
 The text follows the granted session when a clear starts a new conversation. If a newer session
 continues the granted conversation, the reader loses the text. Once that session clears, or a
 maintainer repairs, re-claims or revokes it, history stays off until the owner runs
@@ -933,19 +940,12 @@ What the edge leaves out:
 - The end of a prompt that the daemon shortened to 65,536 characters, from the first slash
   in the last 4,096 characters of its last line. It can be the start of an upload path.
 - An assistant message without typed text parts. Its plain text can contain reasoning.
-  With an unsupported transcript version, the reader therefore sees prompts but no
-  replies.
 - Blocks a provider added to a user message, such as system reminders and environment
   context. The edge drops a block when any of its lines opens with a tag or a known
   heading. If no block is left, or the blocks cannot be separated, it drops the message.
 
 The last rule also hides a prompt that a person wrote with a line of HTML or XML. Markup
 inside pasted content is kept when the paste has matching boundaries.
-
-**System text is not removed completely.** The daemon does not say which text a person
-wrote, so the edge goes by tags and headings. Added text with no tag and no known heading
-stays visible. Treat the opt-in as sharing the whole conversation with the reader, and do
-not use it where added context must stay private.
 
 Access ends with `ungrant`, `revoke`, a new owner, or a newer session that continues the
 same conversation. A newer session needs its own grant. Requests are refused at once, and
