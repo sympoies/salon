@@ -8627,3 +8627,29 @@ button.session-activity-trigger:hover,
   border-radius: var(--control-radius);
   cursor: pointer;
 }
+
+.conversation-audio {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-default);
+  overflow-wrap: anywhere;
+  font-size: var(--text-md);
+}
+.conversation-audio-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.conversation-audio-controls button {
+  color: inherit;
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: var(--r-xl);
+  min-width: 60px;
+  min-height: 32px;
+  cursor: pointer;
+}
+.conversation-audio-seek { flex: 1; min-width: 0; accent-color: var(--accent); }
