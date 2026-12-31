@@ -10,6 +10,7 @@ import { THINKING_COLLAPSE_THRESHOLD, useThinkingBlockMode } from "./thinkingBlo
 import { ConversationTools, ConversationToolGroup, conversationToolRows } from "./ConversationTools.tsx";
 import { imageCaption } from "./providerImageLabels.ts";
 import { SelectChevronIcon } from "./icons.tsx";
+import { ConversationAudioPlayer } from "./ConversationAudioPlayer.tsx";
 import { ConversationImages } from "./ConversationImages.tsx";
 import { createContext, useContext, useCallback, useEffect, useLayoutEffect, useRef, useState, Fragment, type ReactNode, type RefObject } from "react";
 import type { ConversationSnapshot } from "@agent-console/shared/resources";
@@ -596,6 +597,8 @@ export function HistoryConversationView({
                   {message.role === "goal" ? <span className="history-goal-label">Goal</span> : null}
                   <MessageMarkdown text={user ? stripPasteWrappers(caption) : caption} suppressImages={Boolean(message.images?.length)}
                     uploadSessionId={user ? uploadSessionId : undefined} neutralUploads={user} files={user ? message.files : undefined} />
+                  {user && session ? message.audio?.map(file => <ConversationAudioPlayer key={`${session.machine}/${session.id}/${file.id}`}
+                    machine={session.machine} history={session.id} file={file} />) : null}
                   {bubbleImages.length && session ? <ConversationImages key={`${session.machine}/${session.id}`}
                     machine={session.machine} history={session.id} images={bubbleImages} markdownSource={message}
                     filenameLabels={user ? (imageOnly ? "image-only" : "descriptors") : undefined}
