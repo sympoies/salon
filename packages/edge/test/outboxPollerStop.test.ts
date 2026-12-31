@@ -89,7 +89,8 @@ test("closing the edge aborts an in-flight outbox read and prevents further disp
   await new Promise<void>(resolve => edge.close(() => resolve()));
   edgeClosed = true;
 
-  await waitOrTimeout(pollClosed, 5_000);
+  // Strictly below observeQueue's 3_000 ms timeout so only an abort from edge close can satisfy this wait.
+  await waitOrTimeout(pollClosed, 1_500);
   assert.equal(pollAborted, true, "closing the edge must abort an in-flight outbox read");
   assert.deepEqual(afterClose, [], "no dispatcher read may reach upstream after the edge closes");
 
