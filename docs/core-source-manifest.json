@@ -522,7 +522,6 @@
     "packages/ui/test/settingsFilterGap.browser.test.ts": "edbf79b197c30256084b9de0190516f32d3dea3e861c16dc2fdf89ff770baae7",
     "packages/ui/test/settingsSignOut.test.ts": "7ea5af858877cdbbb38e7dab7ce3103cc6660a361ed71fc015357042fa27baba",
     "packages/ui/test/settingsTokenExposure.test.ts": "c1e0eb085c2dce8a9c62cf8909ce25ccfced5bbbc94af32db8469eeb378976fa",
-    "packages/ui/test/sharedOutboxClient.test.ts": "09b383fa418dec5bd5b69c1dde8b7d87244e2b78efdda9a489bfb7d9f9622935",
     "packages/ui/test/sharedOutboxNativeConnection.test.ts": "ecafd8676b9771252c63666f53008b0c39b5d30ab0dd0daa127e9225b8925321",
     "packages/ui/test/shellPage.test.ts": "08af53b20053ed27c31a410e44e7034ebd8a63b60b61f82e444a398000a65453",
     "packages/ui/test/shellQuote.test.ts": "28d10c404dec3819d3be24f792e09a5729bfe9aca3f91ecfdb52711a0081cb5c",
@@ -674,8 +673,7 @@
     "packages/ui/src/PhoneConversationPane.tsx",
     "packages/ui/src/SessionConversationPane.tsx",
     "packages/ui/src/SharedOutgoingReplies.tsx",
-    "packages/ui/src/sharedOutboxClient.ts",
-    "packages/ui/test/sharedOutboxClient.test.ts"
+    "packages/ui/src/sharedOutboxClient.ts"
   ],
   "implementationInput": {
     "repository": "serenvia/agent-console",
