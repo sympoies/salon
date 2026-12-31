@@ -67,6 +67,12 @@ export interface TerminalPaneProps {
   readonly terminalInput?: "read_only";
   /** The session is under auth quarantine: input is refused until it is released. */
   readonly authQuarantined?: boolean;
+  /**
+   * Every input path (typing, paste, key bar, touch menu) is refused while
+   * true. Unlike read_only this does not rebuild the terminal instance: the
+   * same connection keeps its scrollback and only the input gate closes.
+   */
+  readonly inputBlocked?: boolean;
   readonly className?: string;
   readonly autoFocus?: boolean;
   readonly fontSize?: number;
@@ -98,6 +104,7 @@ export function TerminalPane({
   agent,
   terminalInput,
   authQuarantined = false,
+  inputBlocked = false,
   className,
   autoFocus = false,
   fontSize = BASE_TERMINAL_FONT_SIZE,
@@ -122,6 +129,9 @@ export function TerminalPane({
   const readOnly = terminalInput === "read_only";
   const readOnlyRef = useRef(readOnly);
   readOnlyRef.current = readOnly;
+  // Read live at the input gate so closing it never rebuilds the terminal.
+  const inputBlockedRef = useRef(inputBlocked);
+  inputBlockedRef.current = inputBlocked;
   const showKeyBar = requestKeyBar && !readOnly;
   const resolvedRealtimeOutput = realtimeOutput ?? autoFocus;
   const paneRef = useRef<HTMLDivElement>(null);
@@ -290,7 +300,9 @@ export function TerminalPane({
   }, [authQuarantined]);
 
   const sendTransportInput = (body: Parameters<TerminalTransportController["sendInput"]>[0]) => {
-    if (readOnlyRef.current) return;
+    // The single chokepoint for typing, paste, the key bar and the touch menu:
+    // while the parent blocks input nothing reaches the transport or the API.
+    if (readOnlyRef.current || inputBlockedRef.current) return;
     const transport = transportRef.current;
     if (transport) {
       void transport.sendInput(body);
@@ -374,6 +386,16 @@ export function TerminalPane({
       setTerminalTouchMenu(null);
     }
   }, [interactive]);
+
+  // Blocking an assistant run takes focus off the terminal (and closes the
+  // touch menu) so nothing typed or tapped while the warning shows can slip
+  // past the input gate; the parent re-focuses after the confirmation.
+  useEffect(() => {
+    if (inputBlocked) {
+      blurTerminal();
+      setTerminalTouchMenu(null);
+    }
+  }, [inputBlocked]);
 
   useEffect(() => {
     setTerminalTouchMenu(null);

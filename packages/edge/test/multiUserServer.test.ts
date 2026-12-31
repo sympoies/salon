@@ -33,6 +33,9 @@ let previewIncarnationOverride: string | null = null;
 let resumeActionRequests = 0;
 let failSnapshotAfterResume = false;
 let failNextSessionList = false;
+// What the fake daemon reports as the shell's tmux pane_current_command:
+// nothing (an older daemon), a readable command, or a malformed value.
+let shellForegroundMode: "absent" | "reported" | "malformed" = "absent";
 const daemonSessions: Array<Record<string, unknown>> = [
   {
     id: "owner-session", agent: "codex", status: "running", session_incarnation: "owner-inc",
@@ -87,7 +90,10 @@ before(async () => {
     if (req.url?.startsWith("/shells/")) {
       const owner = req.url.split("/")[2];
       lastShellOwner = owner ?? "";
-      res.end(JSON.stringify({ ok: true, data: { shell: { schema_version:"agent-session.shell.v1", owner, status:"running", incarnation:"shell-inc", tmux_name:`ac-shell-${owner}` } } }));
+      const shell: Record<string, unknown> = { schema_version:"agent-session.shell.v1", owner, status:"running", incarnation:"shell-inc", tmux_name:`ac-shell-${owner}` };
+      if (shellForegroundMode === "reported") shell.foreground_command = "claude";
+      if (shellForegroundMode === "malformed") shell.foreground_command = 42;
+      res.end(JSON.stringify({ ok: true, data: { shell } }));
       return;
     }
     if (req.url === "/activity/events") {
@@ -1330,6 +1336,26 @@ test("root emergency shell requires an explicit terminal permission for lifecycl
       "Origin: http://tauri.localhost\r\n"), /403/);
     assert.equal(daemonUpgrades, before);
   } finally { rootPermissions.length = 0; }
+});
+
+test("emergency shell status carries the foreground command and normalizes a malformed one", async () => {
+  rootPermissions.push("terminal");
+  try {
+    shellForegroundMode = "reported";
+    const reported = await api("/api/shells/hub", "root-token");
+    assert.equal(reported.status, 200);
+    assert.equal((await reported.json() as any).data.shell.foreground_command, "claude",
+      "the foreground command the daemon reports reaches the client");
+    shellForegroundMode = "malformed";
+    const malformed = await api("/api/shells/hub", "root-token");
+    assert.equal(malformed.status, 200);
+    const shell = (await malformed.json() as any).data.shell;
+    assert.equal(shell.foreground_command, null, "a malformed foreground command becomes null");
+    assert.equal(shell.incarnation, "shell-inc", "the rest of the shell stays valid");
+  } finally {
+    shellForegroundMode = "absent";
+    rootPermissions.length = 0;
+  }
 });
 
 test("emergency Shell reads forward only the authenticated principal", async () => {

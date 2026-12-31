@@ -7,11 +7,22 @@ import type { Plugin } from "vite";
 import { hasHeadlessChrome, measureUiMarkup } from "./support/browserLayout.ts";
 import { createUiSsrHarness } from "./support/ssr.ts";
 
-const running = { schema_version: "agent-session.shell.v1", owner: "alice", status: "running", incarnation: "shell-one", tmux_name: "ac-shell-alice" };
-const stopped = { ...running, status: "stopped", incarnation: null };
+interface ShellFixture {
+  readonly schema_version: "agent-session.shell.v1";
+  readonly owner: string;
+  readonly status: "running" | "stopped";
+  readonly incarnation: string | null;
+  readonly tmux_name: string;
+  readonly foreground_command?: string;
+}
+
+const running: ShellFixture = { schema_version: "agent-session.shell.v1", owner: "alice", status: "running", incarnation: "shell-one", tmux_name: "ac-shell-alice" };
+const stopped: ShellFixture = { ...running, status: "stopped", incarnation: null };
+// #1618: a running shell whose tmux foreground is an assistant CLI.
+const assistant: ShellFixture = { ...running, foreground_command: "claude" };
 
 /** Mount the real page; only transport and the xterm renderer are replaced. */
-async function renderShell(shell: typeof running | typeof stopped): Promise<string> {
+async function renderShell(shell: ShellFixture): Promise<string> {
   Object.assign(globalThis, { __shellLayoutRead: async () => shell });
   const plugin: Plugin = { name: "shell-layout-fixture", enforce: "pre", resolveId(source, importer) {
     if (!importer?.endsWith("/ShellPage.tsx")) return null;
@@ -98,3 +109,46 @@ test("stopped Shell keeps a single tidy Open Shell action at phone width", async
   assert.equal(m.actions[0]!.lines, 1);
   assert.ok(m.actions[0]!.right <= 360 && m.machine.top >= m.back.bottom);
 });
+
+interface BannerMeasurement {
+  readonly warning: Box; readonly text: Box; readonly button: Box;
+  readonly warningText: string; readonly buttonLines: number;
+  readonly status: Box; readonly host: Box | null;
+  readonly overflow: boolean; readonly pointerCoarse: boolean;
+}
+
+/** The #1618 banner on a touch-emulated phone screen. */
+function measureBanner(markup: string, width: number): BannerMeasurement {
+  return measureUiMarkup<BannerMeasurement>(`<div style="height:640px;display:flex;flex-direction:column">${markup}</div>`, width, `
+    const box = el => { const r = el.getBoundingClientRect(); return {top:r.top, bottom:r.bottom, left:r.left, right:r.right}; };
+    const lines = el => { const range = document.createRange(); range.selectNodeContents(el); return new Set([...range.getClientRects()].map(r => Math.round(r.top))).size; };
+    const warning = document.querySelector('.shell-page-foreground-warning');
+    const button = warning.querySelector('button');
+    const host = document.querySelector('.term-host');
+    const result = {
+      warning: box(warning), text: box(warning.querySelector('span')), button: box(button),
+      warningText: warning.textContent, buttonLines: lines(button),
+      status: box(document.querySelector('.shell-page-status')),
+      host: host ? box(host) : null,
+      overflow: document.documentElement.scrollWidth > innerWidth,
+      pointerCoarse: matchMedia('(pointer: coarse)').matches,
+    };
+  `, false, 800, ["--blink-settings=primaryPointerType=2,availablePointerTypes=2"]);
+}
+
+for (const width of [360, 390]) {
+  test(`${width}px touch: the assistant warning fits a phone screen and keeps a touch-sized confirm button`, async (t) => {
+    if (!hasHeadlessChrome()) { t.skip("headless Chrome unavailable"); return; }
+    const m = measureBanner(await renderShell(assistant), width);
+    assert.equal(m.pointerCoarse, true, "the fixture emulates a touch pointer");
+    assert.equal(m.overflow, false, "the page does not scroll horizontally");
+    assert.match(m.warningText, /Claude/, "the banner names the assistant");
+    assert.ok(m.warning.left >= 0 && m.warning.right <= width, "the banner stays inside the viewport");
+    assert.ok(m.text.left >= m.warning.left && m.text.right <= m.warning.right, "the message stays inside the banner");
+    assert.ok(m.button.left >= 0 && m.button.right <= width, "the confirm button stays inside the viewport");
+    assert.ok(m.button.bottom - m.button.top >= 44, "the confirm button keeps a 44px touch target");
+    assert.equal(m.buttonLines, 1, "the confirm button label never wraps");
+    assert.ok(m.status.bottom <= m.warning.top + 1, "the banner follows the status row");
+    assert.ok(m.host && m.warning.bottom <= m.host.top + 1, "the banner sits above the terminal");
+  });
+}
