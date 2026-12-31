@@ -8633,7 +8633,7 @@ button.session-activity-trigger:hover,
   padding-top: 6px;
   border-top: 1px solid var(--border-default);
   overflow-wrap: anywhere;
-  font-size: 13px;
+  font-size: var(--text-md);
 }
 .conversation-audio-controls {
   display: flex;
@@ -8647,9 +8647,9 @@ button.session-activity-trigger:hover,
   color: inherit;
   background: transparent;
   border: 1px solid currentColor;
-  border-radius: 16px;
+  border-radius: var(--r-xl);
   min-width: 60px;
   min-height: 32px;
   cursor: pointer;
 }
-.conversation-audio-controls input { flex: 1; min-width: 0; accent-color: var(--accent); }
+.conversation-audio-seek { flex: 1; min-width: 0; accent-color: var(--accent); }

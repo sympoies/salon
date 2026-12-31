@@ -105,7 +105,7 @@ export function ConversationAudioPlayer({ machine, history, file }: {
       <button type="button" aria-label={`${action} ${name}`} aria-disabled={loading} onClick={toggle}>{action}</button>
       {loaded && !error && <>
         <span>{clock(elapsed)}{Number.isFinite(length) && ` / ${clock(length)}`}</span>
-        {!unreliable && duration > 0 && Number.isFinite(duration) && <input type="range" aria-label={`Seek ${name}`}
+        {!unreliable && duration > 0 && Number.isFinite(duration) && <input className="conversation-audio-seek" type="range" aria-label={`Seek ${name}`}
           min={0} max={duration} step="0.1" value={elapsed} onInput={event => {
             element.current!.currentTime = event.currentTarget.valueAsNumber;
           }} />}

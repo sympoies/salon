@@ -80,6 +80,10 @@ test("conversation audio loads on demand and follows the lifetime of its user ro
       await evaluate("new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))");
       assert.equal(await evaluate(`innerWidth === ${width} && document.documentElement.scrollWidth <= innerWidth &&
         players().every(p => p.scrollWidth <= p.clientWidth && p.getBoundingClientRect().right <= innerWidth)`),true);
+      assert.equal(await evaluate(`{ const probe = document.createElement("span");
+        probe.style.color = "var(--accent)"; document.body.append(probe);
+        const matches = getComputedStyle(seek()).accentColor === getComputedStyle(probe).color;
+        probe.remove(); matches }`),true);
       if (process.env.AUDIO_EVIDENCE) writeFileSync(join(process.env.AUDIO_EVIDENCE,`${theme}-${width}.png`),await page.screenshot());
     }
   }

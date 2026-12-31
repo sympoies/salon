@@ -9,6 +9,7 @@ const nonvisualInputTypes = new Set(["hidden"]);
 const themeClasses: Readonly<Record<string, readonly string[]>> = {
   checkbox: ["control-checkbox"],
   color: ["settings-color-input"],
+  range: ["conversation-audio-seek"],
   file: ["conversation-file-input", "terminal-file-input"],
 };
 
