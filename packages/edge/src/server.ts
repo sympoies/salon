@@ -1184,6 +1184,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       await handleCoordinationRelay(config, accessStore, req, res, url, board, async (principal, machine, body, startMark, lineage, reserve, recovery, onClaimed) => {
         const projectedBody = projectCreateSessionBody(body);
         if (!projectedBody) return false;
+        if (body.replaces !== undefined) projectedBody.replaces = body.replaces;
         if (body.resume !== undefined) {
           if (typeof body.resume !== "string" || !body.resume) return false;
           projectedBody.resume = body.resume;

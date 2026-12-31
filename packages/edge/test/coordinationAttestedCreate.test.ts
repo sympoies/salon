@@ -245,6 +245,14 @@ test("invalid intent, identity and lineage are rejected without dispatch", async
   assert.equal(f.target.seen.length, 0);
 });
 
+test("attested starts reject replaces before dispatch", async t => {
+  const f = await fixture(t);
+  const result = await f.post({ ...input, session: { ...input.session, replaces: "old" } });
+  assert.equal(result.status, 400);
+  assert.equal(result.body.error.code, "replaces-unsupported");
+  assert.equal(f.target.seen.length, 0);
+});
+
 test("unverified replies and stripped or rewritten markers never confirm ownership", async t => {
   for (const mode of ["wrong-id", "wrong-role", "wrong-context", "context-role", "context-attested", "strip-binding", "rewrite-type", "strip-all", "unsupported"] as const) {
     const f = await fixture(t); f.target.mode = mode;
