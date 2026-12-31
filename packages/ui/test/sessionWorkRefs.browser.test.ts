@@ -3,10 +3,12 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { pathToFileURL } from "node:url";
 import type { ComponentType } from "react";
 import { createBadgeSsrHarness } from "./support/neutralBadges.ts";
 import { makeSession, makeSessionSlotProps } from "./support/fixtures.ts";
-import { hasHeadlessChrome, measureUiMarkup } from "./support/browserLayout.ts";
+import { hasHeadlessChrome, measureUiMarkup, phoneTierScript } from "./support/browserLayout.ts";
+import { launchPage } from "./support/browserPage.ts";
 import { renderComponent } from "./support/ssr.ts";
 import type { MobileSessionListProps } from "../src/MobileSessionList.tsx";
 import type { SessionSlotProps } from "../src/SessionSlot.tsx";
@@ -96,7 +98,8 @@ test("three chips share the card with the title at phone widths and narrow deskt
   ] as const) {
     const markup = `<style>${css} html,body{margin:0} .mobile-session-list,.session-workspace{height:auto;overflow:visible}${extra}</style>${body}`;
     const metrics = measureUiMarkup<WorkRefsShareMetrics>(markup, width, shareScript);
-    assert.deepEqual(metrics.chipLabels, ["project#42", "atlas#7", "beam#9"], `${width}px ${label} card shows the three chips`);
+    // Stacked cards also show the title-matched reference (plan#1) as a chip.
+    assert.deepEqual(metrics.chipLabels, ["project#42", "atlas#7", "beam#9", "plan#1"], `${width}px ${label} card shows the three chips plus the title reference`);
     assert.ok(metrics.titleWidth >= minimumTitlePx, `${width}px ${label} card keeps ${Math.round(metrics.titleWidth)}px of the title (need >= ${minimumTitlePx}px)`);
     assert.equal(metrics.titleLinkVisible, true, `${width}px ${label} card keeps the title reference visible and reachable`);
     assert.equal(metrics.chipsVisible, true, `${width}px ${label} card chips stay visible inside the card`);
@@ -144,4 +147,83 @@ test("cards without chips or with one chip keep their inline layout", async t =>
   const desktop = measureUiMarkup<{ cards: Array<{ hasRefs: boolean; inline: boolean | null }> }>(desktopMarkup, 590, inlineScript);
   assert.equal(desktop.cards[0]!.hasRefs, true, "590px desktop card with one reference shows its chip");
   assert.equal(desktop.cards[0]!.inline, true, "590px desktop single chip stays inline with the title");
+});
+
+/** A long title that ends with the program reference, which no chip repeats. */
+const clippedSession = makeSession({
+  title: "Review the remaining changes before publishing example/plan#1",
+  repo_name: "plan",
+  work: squeezedWork,
+});
+
+/** Records anchor activations before the page can navigate, so clicks and Enter stay observable. */
+const clickRecorderScript = `
+  window.__clicks = [];
+  document.addEventListener("click", event => {
+    const anchor = event.target instanceof Element ? event.target.closest("a") : null;
+    if (anchor) { event.preventDefault(); window.__clicks.push(anchor.getAttribute("href")); }
+  }, true);
+`;
+
+const clippedChipScript = `(() => {
+  const chip=[...document.querySelectorAll('.session-work-refs a.control-reference')].find(anchor=>anchor.textContent==="plan#1");
+  const card=document.querySelector('.mobile-session-card,.terminal-slot');
+  if(!chip||!card) return {chip:false,inCard:false,hitTarget:false,href:null,x:0,y:0};
+  const rect=chip.getBoundingClientRect();
+  const cardRect=card.getBoundingClientRect();
+  const x=rect.left+rect.width/2;
+  const y=rect.top+rect.height/2;
+  const hit=document.elementFromPoint(x,y);
+  return {chip:true,
+    inCard:rect.width>0&&rect.left>=cardRect.left-1&&rect.right<=cardRect.right+1,
+    hitTarget:!!hit&&(hit===chip||chip.contains(hit)),
+    href:chip.getAttribute("href"),x,y};
+})()`;
+
+test("a trailing title-only reference keeps a pointer target and keyboard activation on stacked cards", { timeout: 120_000 }, async t => {
+  if (!hasHeadlessChrome()) { t.skip("headless Chrome unavailable"); return; }
+  const { MobileSessionList } = await ssr.loadModule<{ MobileSessionList: ComponentType<MobileSessionListProps> }>("/src/MobileSessionList.tsx");
+  const { SessionSlot } = await ssr.loadModule<{ SessionSlot: ComponentType<SessionSlotProps> }>("/src/SessionSlot.tsx");
+  const mobile = renderComponent(MobileSessionList, { sessions: [clippedSession], options: [clippedSession], machineColors: {}, reachableMachineNames: new Set(["summit"]), activityDeliveryByMachine: new Map(), clockActive: false, resumingKey: null, autoResumePendingKey: null, accountPendingKey: null, accountsByProvider: { codex: {}, claude: {} }, initialScrollTop: 0, onScrollTopChange() {}, onOpen() {}, editingTitleKey: null, beginTitleEdit() {}, saveTitleEdit: async () => {}, cancelTitleEdit() {}, onNewSession() {}, onSelectSession() {}, onResume() {}, onAutoResume: async () => true, onAccount: async () => {} });
+  const desktop = renderComponent(SessionSlot, makeSessionSlotProps({ session: clippedSession, options: [clippedSession] }));
+  const css = `${readFileSync("src/styles.css", "utf8")}\n${readFileSync("src/sessionCardRows.css", "utf8")}`;
+  const head = `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>${css} html,body{margin:0} .mobile-session-list,.session-workspace{height:auto;overflow:visible}</style><style>:root{--ac-safe-area-top:24px}</style>${phoneTierScript}`;
+  const temp = mkdtempSync(join(tmpdir(), "salon-work-refs-clipped-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const mobileFile = join(temp, "mobile.html");
+  writeFileSync(mobileFile, `${head}${mobile}`);
+  const desktopFiles = [420, 590].map(width => {
+    const file = join(temp, `desktop-${width}.html`);
+    writeFileSync(file, `${head}<style>.terminal-slot{width:${width}px;min-width:0}</style><ol class="session-workspace desktop">${desktop}</ol>`);
+    return [width, file] as const;
+  });
+  const page = await launchPage();
+  t.after(() => page.close());
+  await page.emulateFocus();
+  await page.addInitScript(clickRecorderScript);
+  const expectedUrl = "https://github.com/example/plan/issues/1";
+  for (const [label, file, width] of [
+    ["phone", mobileFile, 360], ["phone", mobileFile, 390], ["phone", mobileFile, 420],
+    ...desktopFiles.map(([desktopWidth, desktopFile]) => ["desktop", desktopFile, desktopWidth] as const),
+  ] as const) {
+    await page.setViewport(width, 900, 1);
+    await page.navigate(pathToFileURL(file).href);
+    const state = await page.evaluate<{ chip: boolean; inCard: boolean; hitTarget: boolean; href: string | null; x: number; y: number }>(clippedChipScript);
+    assert.equal(state.chip, true, `${width}px ${label} card shows the title-only reference as a chip`);
+    assert.equal(state.inCard, true, `${width}px ${label} card keeps the chip inside the card`);
+    assert.equal(state.href, expectedUrl, `${width}px ${label} chip links to the reference issue`);
+    assert.equal(state.hitTarget, true, `${width}px ${label} chip is the visible pointer target at its center`);
+    await page.evaluate("window.__clicks.length=0");
+    await page.click(state.x, state.y);
+    assert.deepEqual(await page.evaluate("window.__clicks"), [expectedUrl], `${width}px ${label} pointer click activates the chip`);
+    await page.evaluate(`window.__clicks.length=0; if(document.activeElement instanceof HTMLElement) document.activeElement.blur();`);
+    let reached = false;
+    for (let press = 0; press < 40 && !reached; press++) {
+      await page.pressTab();
+      reached = await page.evaluate(`document.activeElement instanceof HTMLAnchorElement&&document.activeElement.textContent==="plan#1"&&!!document.activeElement.closest(".session-work-refs")`);
+    }
+    assert.equal(reached, true, `${width}px ${label} card Tab reaches the title-only reference chip`);
+    await page.pressEnter();
+    assert.deepEqual(await page.evaluate("window.__clicks"), [expectedUrl], `${width}px ${label} Enter activates the focused chip`);
+  }
 });

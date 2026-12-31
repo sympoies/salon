@@ -150,7 +150,7 @@ export function SessionWorkRefs({ title, work, session }: {
   readonly title?: string | null; readonly work?: SessionWork | null; readonly session?: RepositorySession;
 }) {
   if (!work) return null;
-  const { linkedKeys } = matchWorkRefsInTitle(title, work);
+  const { matches, linkedKeys } = matchWorkRefsInTitle(title, work);
   const program = work.program && !linkedKeys.has(refKey(work.program)) ? [work.program] : [];
   const issues = work.issues.filter(ref => !linkedKeys.has(refKey(ref)));
   const refs = [...program, ...issues.slice(0, 3)];
@@ -159,8 +159,14 @@ export function SessionWorkRefs({ title, work, session }: {
   // Two or more chip items take the card's chip row below the title so the
   // title keeps the identity row's width; zero or one item stays inline.
   const stacked = refs.length + (remaining ? 1 : 0) > 1;
+  // The stacked row narrows the title, so a title reference link can end up
+  // clipped without a second pointer target. Stacked cards therefore also show
+  // the title-matched references as chips. The stacked decision and the "+N"
+  // overflow count use the chip list before this addition, so cards with zero
+  // or one chip keep their inline layout exactly.
+  const chips = stacked ? [...refs, ...matches.map(match => match.ref)] : refs;
   return <span className={stacked ? "session-work-refs session-work-refs-stacked" : "session-work-refs"} onClick={event => event.stopPropagation()}>
-    {refs.map((ref, index) => {
+    {chips.map((ref, index) => {
       const label = `${ref.repository.split("/").at(-1)}#${ref.number}`;
       if (!isLinkableRef(ref, session)) return <span key={index} className="control-reference">{label}</span>;
       if (session && ref.provider === "gitlab") {
