@@ -156,7 +156,10 @@ export function SessionWorkRefs({ title, work, session }: {
   const refs = [...program, ...issues.slice(0, 3)];
   const remaining = Math.max(0, issues.length - 3);
   if (!refs.length && !remaining) return null;
-  return <span className="session-work-refs" onClick={event => event.stopPropagation()}>
+  // Two or more chip items take the card's chip row below the title so the
+  // title keeps the identity row's width; zero or one item stays inline.
+  const stacked = refs.length + (remaining ? 1 : 0) > 1;
+  return <span className={stacked ? "session-work-refs session-work-refs-stacked" : "session-work-refs"} onClick={event => event.stopPropagation()}>
     {refs.map((ref, index) => {
       const label = `${ref.repository.split("/").at(-1)}#${ref.number}`;
       if (!isLinkableRef(ref, session)) return <span key={index} className="control-reference">{label}</span>;

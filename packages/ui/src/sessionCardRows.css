@@ -178,3 +178,19 @@ summary.mobile-session-card-open {
 
 .session-work-refs { display: inline-flex; flex-wrap: wrap; gap: 0.25rem; align-items: center; font-size: 0.75rem; }
 .session-work-refs a { color: var(--accent); }
+
+/* A card with two or more chip items gives the chip group its own full-width
+   row below the title, so the title keeps the identity row's width instead of
+   being squeezed to a stub. Cards without chips or with one chip stay inline. */
+.mobile-session-card-row-one:has(.session-work-refs-stacked),
+.slot-title-row:has(.session-work-refs-stacked) { flex-wrap: wrap; }
+.session-work-refs-stacked { flex-basis: 100%; }
+
+/* The desktop title menu keeps its content base size by default; without
+   dropping it here, a long title would wrap onto a row of its own ahead of
+   the chips instead of sharing the identity row with them. */
+.slot-title-row:has(.session-work-refs-stacked) .slot-title-menu { flex: 1 1 0; }
+
+/* Keep the read-only badge beside the title while the chips drop to their row. */
+.mobile-session-card-row-one:has(.session-work-refs-stacked) .read-only-badge { order: 1; }
+.mobile-session-card-row-one:has(.session-work-refs-stacked) .session-work-refs-stacked { order: 2; }
