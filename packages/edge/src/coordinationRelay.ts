@@ -497,7 +497,7 @@ const SERVICE_CREATE_KEYS = ["source_service_id", "source_service_generation", "
 const SERVICE_BOARD_KEYS = ["source_service_id", "source_service_generation", "owner"];
 const SERVICE_PEER_KEYS = ["source_service_id", "source_service_generation"];
 // The daemon sets `lineage`; everything else a service may set in `session`.
-const SERVICE_SESSION_KEYS = ["agent", "cwd", "workspace", "launch_env", "title_mode", "title", "prompt", "agent_args",
+const SERVICE_SESSION_KEYS = ["agent", "replaces", "cwd", "workspace", "launch_env", "title_mode", "title", "prompt", "agent_args",
   "agent_profile", "account", "lineage", "role", "session_mode", "notice_kind", "notice_source", "notice_id"];
 const MACHINE_NAME = /^[\x21-\x7e]{1,128}$/;
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -562,6 +562,16 @@ function serviceLineage(session: Record<string, unknown>, admittedRole?: string)
   return { lineage: { ...lineage, parent }, ...(role ? { role } : {}), ...(session.title_mode !== undefined ? { title_mode: session.title_mode } : {}) };
 }
 
+function assertReplacementOwnership(store: AccessStore, owner: string, machine: string, replaces: unknown): void {
+  if (replaces === undefined) return;
+  if (typeof replaces !== "string" || !/^[A-Za-z0-9_-]+$/.test(replaces)) {
+    return fail(400, "replaces-invalid", "replaces must be a full session ID using ASCII letters, digits, hyphens or underscores");
+  }
+  if (!store.ownsSession(owner, machine, replaces)) {
+    return fail(403, "replaces-forbidden", "session replacement is not permitted");
+  }
+}
+
 // The operation id is an idempotency key for the admitted service: a request
 // reserves it durably before any daemon call, an identical retry answers from
 // the recorded session, and the fingerprint excludes the generation, so a retry
@@ -583,7 +593,13 @@ async function serviceCreate(config: EdgeConfig, store: AccessStore, relayMachin
   const fingerprint = createHash("sha256").update(JSON.stringify([selectors.owner, machine.name, session])).digest("hex");
   const reserve = (): string | null => {
     const sessionId = randomUUID();
-    const operation = store.beginServiceStart({ relayMachine, serviceId: selectors.serviceId, operationId, sessionId, machine: machine.name, agent: String(session.agent), fingerprint });
+    // The previous session may be gone on replay. Only a fresh operation needs its grant.
+    const existing = session.replaces === undefined ? undefined
+      : store.serviceStartOperation(relayMachine, selectors.serviceId, operationId);
+    if (!existing) assertReplacementOwnership(store, principal.id, machine.name, session.replaces);
+    const operation = existing ?? store.beginServiceStart({
+      relayMachine, serviceId: selectors.serviceId, operationId, sessionId, machine: machine.name, agent: String(session.agent), fingerprint,
+    });
     if (operation.fingerprint !== fingerprint) return fail(409, "console-start-operation-conflict", "the operation id belongs to a different request");
     if (operation.sessionId === sessionId) return sessionId;
     const grant = store.sessionGrant(operation.machine, operation.sessionId);
@@ -889,6 +905,7 @@ async function attestedCreate(config: EdgeConfig, store: AccessStore, source: Ma
   if (Object.keys(request).some(key => ![...CREATE_REQUEST_KEYS, "attest_role", "no_parent"].includes(key))) return attestedInvalid();
   if (request.no_parent !== true || (session.lineage != null && (!object(session.lineage) || Object.keys(object(session.lineage)!).length > 0))) return fail(400, "role-requires-root", "attested create requires a root");
   if (["resume", "resume_id", "provider_resume_id", "resume_account_explicit"].some(key => Object.hasOwn(session, key))) return fail(400, "resume-unsupported", "attested create cannot resume");
+  if (Object.hasOwn(session, "replaces")) return fail(400, "replaces-unsupported", "attested create cannot replace a session");
   const body = project(session); if (!body) return attestedInvalid();
   if (session.work !== undefined && session.work !== null) { if (!object(session.work)) return attestedInvalid(); body.work = session.work; }
   if (session.title_mode !== undefined) { if (session.title_mode !== "auto" && session.title_mode !== "pinned") return attestedInvalid(); body.title_mode = session.title_mode; }
@@ -1346,6 +1363,7 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
       const machineName = request.machine ?? relay.machine;
       const machine = config.machines.find(m => m.name === machineName);
       if (!machine || !principal.machines.includes(machine.name)) return fail(403, "machine-forbidden", "machine is not permitted");
+      assertReplacementOwnership(store, principal.id, machine.name, session.replaces);
       // The caller launches a root and dispatches a child. Keep these
       // immutable grant facts separate from the current lineage parent.
       const rootStart = object(session.lineage)?.parent === null;

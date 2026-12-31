@@ -111,6 +111,26 @@ The response includes the session identity and these fields under `data`.
 
 A mode refusal creates no session, and the edge never tries the other mode.
 
+### Replace a session at capacity
+
+For a service or managed start, set `session.replaces` to the full session ID on the destination
+machine, for example `"worker_1"`. Omit the field for an ordinary start. Console forwards the ID unchanged.
+The destination can admit one replacement at capacity. The caller closes the old session after cutover.
+
+The new session's owner must own that exact ID on the destination. For a service, this is the selected
+`owner`. For a managed start, it is the caller's owner. Console checks the grant before contacting a daemon.
+A prefix never selects a longer ID.
+
+| Code | HTTP | Cause |
+| --- | --- | --- |
+| `replaces-invalid` | 400 | Use a nonempty string of ASCII letters, digits, hyphens or underscores. Null and empty strings are invalid. |
+| `replaces-unsupported` | 400 | An attested create (`attest_role: true`) includes `replaces`. |
+| `replaces-forbidden` | 403 | The ID is unknown on the destination or belongs to another owner. |
+| `session-capacity-exceeded` | 409 | The destination refused admission. See `error.details.active_sessions` and `error.details.max_active_sessions`. |
+
+The active count includes the replacement and can exceed the limit.
+Upgrade both daemons to agent-session v1.47.20 or later and deploy the updated edge before sending the field.
+
 ## Idempotency
 
 The access database reserves relay machine, service ID and operation ID before any daemon
@@ -118,7 +138,11 @@ call, and keeps the record.
 
 - An identical request replays `{"ok": true, "data": {"session": {"id", "agent",
   "session_incarnation"}}}` with HTTP 201.
-- That replay never reaches the target daemon, including after a generation rotation.
+- Changing `session.replaces` under the same operation ID
+  returns `409 console-start-operation-conflict`.
+- An exact retry by the same admitted service returns the confirmed session even if the old session's
+  grant is gone. A different service must pass its own ownership check.
+- A replay never reaches the target daemon, including after a generation rotation.
 - The replay does not name the `session_mode`. Read it from the first response or the session row.
 - The role recorded by the first create stays.
 - An operation that failed is never recreated: submit a new operation id.
