@@ -141,7 +141,10 @@ function validForwarding(value: unknown, entry: Record<string, unknown>, now: nu
       if (!from || !to || !controller || !sameIdentity(from, previousRecipient)
         || from.machine !== to.machine || from.session_id !== to.session_id
         || from.session_incarnation === to.session_incarnation
-        || !sameIdentity(controller, forwarder) || controller.machine !== from.machine
+        // The controller is the hop's forwarder, or for a same-session resume
+        // carry the transfer's own from address (agent-session >= 1.33.1).
+        || (!sameIdentity(controller, forwarder) && !sameIdentity(controller, from))
+        || controller.machine !== from.machine
         || (lastTransfer && (transfer.message_id !== lastTransfer.messageId
           || (transfer.source_revision as number) <= lastTransfer.revision))) return false;
       previousRecipient = to;
