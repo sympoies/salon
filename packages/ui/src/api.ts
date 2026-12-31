@@ -95,6 +95,7 @@ import { createDebugRequestId, recordDebugEvent } from "./debugLog.ts";
 import { ANDROID_STARTUP_RECOVERY_DEADLINE_MS } from "./startupDeadline.ts";
 import { loadPerformanceCapture } from "./performanceSummary.ts";
 import { READ_ONLY_REFUSAL } from "./readOnlySession.ts";
+import { normalizeSessionIdentity } from "./sessionIdentity.ts";
 import { sessionModeReason } from "./sessionModes.ts";
 
 import type { SpeechEngineList, SpeechProviderSummary, SpeechTranscription } from "@agent-console/shared/speech";
@@ -376,7 +377,7 @@ export interface AuthStatus {
 
 export type ConnectFailure = "rejected" | "unreachable" | "unexpected";
 
-export async function getAuthStatus(options?: { initialStartup?: boolean }): Promise<AuthStatus> {
+export async function getAuthStatus(options?: { initialStartup?: boolean; startupRetry?: boolean }): Promise<AuthStatus> {
   const started = performance.now();
   const generation = nativeConnectionConfigGeneration();
   let r: Json;
@@ -401,8 +402,11 @@ export async function getAuthStatus(options?: { initialStartup?: boolean }): Pro
     // pending after abort. Connection settings/login provide the retry path.
     return { authenticated: false, openAccess: false, principal: null, startupFailure, connectFailure: "unreachable" };
   }
-  const b = r.body as { authenticated?: boolean; openAccess?: boolean; principal?: unknown } | undefined;
-  if (isTauri() && generation !== nativeConnectionConfigGeneration()) {
+  const b = r.body as { ok?: boolean; authenticated?: boolean; openAccess?: boolean; principal?: unknown } | undefined;
+  // An intermediary can return 401 or 403 without checking the saved credential.
+  const startup = options?.initialStartup || options?.startupRetry;
+  const answered = r.status >= 200 && r.status < 300 && b?.ok === true && typeof b.authenticated === "boolean";
+  if (isTauri() && (generation !== nativeConnectionConfigGeneration() || (startup && !answered))) {
     return { authenticated: false, openAccess: false, principal: null, startupFailure: "transport", connectFailure: "unreachable" };
   }
   const authenticated = r.status >= 200 && r.status < 300 && b?.authenticated === true;
@@ -510,11 +514,13 @@ export async function listSessions(
       && rawSession.activity_observed_at.length <= 64
       ? rawSession.activity_observed_at
       : undefined;
+    const identity = rawSession.identity && normalizeSessionIdentity(rawSession.identity);
     const dispatchedBy = normalizeSessionDispatchedBy(rawSession.dispatched_by);
     const coordinatorTree = normalizeSessionCoordinatorTree(rawSession.coordinator_tree);
     const savedDraft = typeof rawSession.id === "string" ? normalizeSavedDraft(rawSession.stale_draft, rawSession.id) : undefined;
     const session = {
       ...projectPublicAgentSession(rawSession),
+      ...(identity ? { identity } : {}),
       ...(savedDraft ? { stale_draft: savedDraft } : {}),
       ...(dispatchedBy ? { dispatched_by: dispatchedBy } : {}),
       ...(rawSession.unowned === true && rawSession.read_only !== true ? { unowned: true } : {}),
@@ -1575,6 +1581,13 @@ export interface SendSessionInputBody {
 }
 
 
+/** The edge refuses a reply during maintenance before any request to the host, so nothing was sent. */
+function maintenanceRefusal(response: { readonly status: number; readonly body?: unknown }): SendSessionInputResult | undefined {
+  const code = (response.body as { error?: { code?: unknown } } | undefined)?.error?.code;
+  return response.status === 503 && code === "outbox-maintenance"
+    ? { ok: false, code, error: "The server is in maintenance. Nothing was sent. Try again shortly." } : undefined;
+}
+
 export async function sendSessionInput(
   machine: string,
   id: string,
@@ -1593,6 +1606,8 @@ export async function sendSessionInput(
     { ...body, allow_blocked: true },
     signal,
   );
+  const refused = maintenanceRefusal(response);
+  if (refused) return refused;
   const result = resultOf(response);
   if (result.ok) return result;
   const code = (response.body as { error?: { code?: unknown } } | undefined)?.error?.code;
@@ -1624,6 +1639,8 @@ async function submitSessionPromptRequest(
     body,
     signal,
   );
+  const refused = maintenanceRefusal(response);
+  if (refused) return refused;
   const result = resultOf(response);
   const code = (response.body as { error?: { code?: unknown } } | undefined)?.error?.code;
   if (response.status === 409 && expectedSessionIncarnation !== undefined

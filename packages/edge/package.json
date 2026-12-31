@@ -1,13 +1,14 @@
 {
   "name": "@agent-console/edge",
-  "version": "0.1.175",
+  "version": "0.1.177",
   "private": true,
   "description": "agent-console edge backend: aggregates per-machine `agent-session serve` endpoints, enforces client principal access, and serves the built UI. Compiled ESM package with a source condition for workspace development.",
   "type": "module",
   "bin": {
     "agent-console-test-credential": "./dist-package/scripts/test-credential.js",
     "agent-console-machine-preferences": "./dist-package/src/machinePreferencesCli.js",
-    "agent-console-outbox-lifecycle": "./dist-package/scripts/outbox-lifecycle.js"
+    "agent-console-outbox-lifecycle": "./dist-package/scripts/outbox-lifecycle.js",
+    "agent-console-outbox-pause": "./dist-package/scripts/outbox-pause.js"
   },
   "exports": {
     "./extensions": {

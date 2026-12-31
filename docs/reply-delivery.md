@@ -22,7 +22,8 @@ The unshipped steering proposal lives in [Reply steering](design/reply-steering.
 - Antigravity accepts text only. Attachments are refused.
 - A reply starting with `!` is admitted for Antigravity only when the session lists `agy_shell_v1`.
   See [Antigravity shell replies](#antigravity-shell-replies).
-- A Codex reply starting with `!` is refused and the draft stays in the composer.
+- A Codex reply starting with `!` is admitted only when the session lists `codex_shell_v1` and the reply
+  has no attachments. Otherwise the draft stays in the composer.
   See [Codex shell replies](#codex-shell-replies).
 - Desktop Enter submits.
 - Shift+Enter inserts a newline.
@@ -143,6 +144,20 @@ The [dispatcher](../packages/edge/src/sharedOutbox.ts) runs on the edge.
 - A claim needs a `running` session with the exact incarnation.
 - Uncertain claims are recovered through receipt GETs, never by sending again.
 
+### Receipt checks after retirement
+
+Retirement removes the reply text and frees the queue. If the saved receipt is `pending` or `unknown`,
+the edge automatically checks the original request by GET. It checks the original sender’s access,
+credential generation, device and session incarnation, even when a session owner retired the reply.
+The check never sends a reply or blocks a new one.
+
+The first check is due immediately. Each pass reserves up to four retired attempts, with at least
+60 seconds between reservations for the same request. The edge records each reservation before
+contacting the daemon. A failed or interrupted check counts toward the limit of ten.
+
+The first valid terminal receipt ends recovery. After ten unresolved checks, the edge keeps the last
+receipt. Direct receipt lookup and late acknowledgements remain available.
+
 ## Antigravity shell replies
 
 - The client stores the reply as `!`, one space and the command.
@@ -162,10 +177,18 @@ The [dispatcher](../packages/edge/src/sharedOutbox.ts) runs on the edge.
 ## Codex shell replies
 
 - Codex reads a `!` prompt as plain text, which starts or joins a model turn. Salon never sends one.
-- The edge refuses a queued one as `outbox-shell-unavailable` before it claims the reply. This also covers
-  a reply queued before an upgrade, a resend and another attempt after an edge restart.
-- The refused reply offers **Edit**, **Discard** and **Resend**, and does not block later replies.
-- The direct routes `prompt` and `prompt/v2` give the same refusal. For text that starts with `!` they read
+- When the session lists `codex_shell_v1`, the edge sends the reply to the daemon's shell route.
+  The text form, owner check and receipt rules are the same as for [Antigravity](#antigravity-shell-replies).
+- Codex runs the command outside its sandbox with the full access of its process, even if the session is read-only.
+  The composer says so while the draft starts with `!`.
+- The reply does not wait for the current turn to end. It keeps its place behind earlier replies.
+- `command_dispatched` means Codex accepted the command. It can still be running, and its output comes only
+  from the transcript.
+- A transcript row never confirms delivery, because the same command can come from the terminal view.
+- Without the capability, the edge refuses a queued reply as `outbox-shell-unavailable` before it claims it.
+  This also covers a reply queued before an upgrade, a resend and another attempt after an edge restart.
+- That refused reply offers **Edit**, **Discard** and **Resend**, and does not block later replies.
+- The direct routes `prompt` and `prompt/v2` always give the same refusal. For text that starts with `!` they read
   the session list first. If the list cannot be read, or does not show the session and its provider,
   they answer 503 and send nothing.
 - Commands typed in the terminal view still show as command blocks.
@@ -202,6 +225,8 @@ Busy terminal draft or blocked agent:
 - This also applies while the session cannot be listed or claimed.
 - A backlog from an outage or upgrade is therefore not delivered on its own.
 - A reply held for editing does not expire while held.
+- A [maintenance pause](reply-maintenance-pause.md) does not make a reply stale.
+  Its deadline starts again when the pause ends.
 
 While Claude compacts:
 
@@ -292,10 +317,13 @@ Only **Discard** removes the saved unknown reply. Neither action establishes del
 | --- | --- |
 | Waiting, unclaimed | Reload in queue order, revalidate ownership and incarnation, then send within the age limit. |
 | Claimed or sending, with or without a known POST | Mark uncertain and GET the original receipt. Never dispatch that claim again. |
+| Retired with a scheduled check | Resume at the saved due time with the remaining checks. |
 | Submitted or command-dispatched | Keep terminal evidence. Never resend. |
 | Definite refusal | Keep the refusal. Only the automatic draft and compaction retries, or an explicit resend, make a new attempt. |
 | Cancelled or pruned terminal row | A retained tombstone or attempt record answers late admissions without recreating input. |
 
+- Retirements from before automatic recovery lack the original lookup metadata and stay unscheduled.
+  Attempts marked `pre-queue-upgrade` and attempts without a saved receipt also skip automatic recovery.
 - Attempt identities and cancellation fences outlive visible-row pruning.
 - They do not expire while their admission IDs can be replayed.
 - When the session incarnation is replaced, waiting items are retired.
@@ -326,6 +354,27 @@ Claude can write a reply's transcript turn before the send is acknowledged. Whil
 sending, its row is hidden when exactly one new user turn that names no request matches it, and no other
 open reply could own that turn. This changes the display only. If the reply ends **Not delivered** or
 **Unknown**, its row returns with its text and actions.
+
+## Replies of a removed session
+
+A session can be deleted outside Salon, for example with `agent-session delete`. Its conversation then goes away.
+[LostReplies](../packages/ui/src/LostReplies.tsx) shows a notice above the sessions for each reply from this
+device that was not confirmed.
+
+| Reply | Notice |
+| --- | --- |
+| Cancelled by the edge as `outbox-session-changed`, or refused after the removal | Not delivered |
+| Unknown, sent without an answer from the edge, or sending with a stored `pending` receipt | It may have arrived |
+| Waiting, or sending without a receipt | None until the edge decides. The client keeps reading the outbox. |
+| Submitted, cancelled by the user, or shown as **Not delivered** before the removal | None |
+
+- A session counts as removed when a successful list from its machine lacks it and an earlier list had it.
+  An unreachable machine proves nothing.
+- The client reads the outbox before it records the removal. If the read fails, the next list tries again.
+- The deletion also removes the daemon's receipts. The edge can then never decide an attempt with a `pending` receipt,
+  so the client stops reading for it.
+- The journal keeps the session title and the removal, so the notice survives a reload.
+- **Copy** copies the text. **Dismiss** removes the notice on this device. Nothing is sent again.
 
 [prompt]: https://github.com/sympoies/nils-cli/blob/afe628975aec397c39f9b8024763e384736a8d52/crates/agent-session/docs/specs/serve-prompt-v1.md
 [lifecycle]: outbox-lifecycle-recovery.md

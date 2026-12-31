@@ -1,6 +1,6 @@
 {
   "name": "@agent-console/ui",
-  "version": "0.1.175",
+  "version": "0.1.177",
   "private": true,
   "description": "agent-console UI: a terminal-first React 19 + @xterm/xterm client over the edge backend's WebSocket/HTTP API.",
   "type": "module",
@@ -99,11 +99,6 @@
       "source": "./src/ReorderList.tsx",
       "types": "./dist-package/src/ReorderList.d.ts",
       "default": "./dist-package/src/ReorderList.js"
-    },
-    "./live-conversation-panel": {
-      "source": "./src/LiveConversationPanel.tsx",
-      "types": "./dist-package/src/LiveConversationPanel.d.ts",
-      "default": "./dist-package/src/LiveConversationPanel.js"
     },
     "./session-conversation-pane": {
       "source": "./src/SessionConversationPane.tsx",

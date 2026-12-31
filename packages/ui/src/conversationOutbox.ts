@@ -73,11 +73,13 @@ const shellEscapeCommand = (text: string) => text.startsWith("!") ? transcriptTe
 export const isLateCancel = (item: SharedOutboxItem) => item.state === "submitted" && item.cancel_requested === true;
 
 /**
- * Only its receipt settles an Antigravity shell reply. The daemon writes the
- * transcript's command row before the command runs, and a refusal keeps that row.
+ * Only its receipt settles an Antigravity or Codex shell reply. The daemon writes Antigravity's command
+ * row before the command runs, and a refusal keeps that row. A Codex row can come from the terminal.
+ * A `submitted` Codex reply was a prompt, because the shell route never answers that.
  */
-export function provenByReceiptOnly(session: Pick<Session, "agent" | "provider_resume">, text: string): boolean {
-  return (session.provider_resume?.provider ?? session.agent) === "agy" && isShellReply(text);
+export function provenByReceiptOnly(session: Pick<Session, "agent" | "provider_resume">, item: Pick<SharedOutboxItem, "text" | "state">): boolean {
+  const provider = session.provider_resume?.provider ?? session.agent;
+  return (provider === "agy" || (provider === "codex" && item.state !== "submitted")) && isShellReply(item.text);
 }
 
 /** When a reply was attempted. Rows stored before #971 fall back to their queue time (#973). */

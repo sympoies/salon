@@ -1,12 +1,12 @@
 import { isActivityTurnWaitingPhase, normalizeActivityTurnState } from "@agent-console/shared/activity";
-import { AGY_SHELL_CAPABILITY, isOutboxProvider, normalizeStartupStatus, sessionCapabilities } from "@agent-console/shared/api";
+import { AGY_SHELL_CAPABILITY, CODEX_SHELL_CAPABILITY, isOutboxProvider, normalizeStartupStatus, sessionCapabilities } from "@agent-console/shared/api";
 import { createHash } from "node:crypto";
 import { normalizePromptReceipt, type PromptReceipt } from "@agent-console/shared/prompt-receipt";
 import { CLAUDE_COMPACTION_IN_PROGRESS, isShellReply, normalizeShellReply, type SharedOutboxItem } from "@agent-console/shared/shared-outbox";
 import type { MachineConfig, PrincipalConfig } from "./config.ts";
 import { daemonFetch, type DaemonResult } from "./upstream.ts";
 import type { DeliveredSendRefusal } from "./outboxTestRefusal.ts";
-import { OutboxStore, type ExtensionOutboxGrant, type OutboxAttempt, type OutboxTarget } from "./outboxStore.ts";
+import { OutboxStore, type ExtensionOutboxGrant, type OutboxAttempt, type OutboxLookup, type OutboxTarget } from "./outboxStore.ts";
 
 export function outboxCredentialGeneration(principal: PrincipalConfig, machine: MachineConfig): string {
   // Never persist credentials. A reissued credential or repointed machine must
@@ -14,7 +14,7 @@ export function outboxCredentialGeneration(principal: PrincipalConfig, machine: 
   return createHash("sha256").update(JSON.stringify([principal.token, machine.url, machine.token])).digest("hex");
 }
 
-export function outboxReceipt(result: DaemonResult, attempt: OutboxAttempt, lookup: boolean): PromptReceipt | null {
+export function outboxReceipt(result: DaemonResult, attempt: OutboxLookup, lookup: boolean): PromptReceipt | null {
   const body = result.body as { ok?: unknown; data?: { receipt?: unknown; submitted?: unknown; command_dispatched?: unknown; pending?: unknown; session_incarnation?: unknown };
     error?: { details?: { receipt?: unknown } } } | undefined;
   const expected = { request_id: attempt.item.request_id!, session_id: attempt.target.sessionId,
@@ -38,16 +38,26 @@ export function outboxReceipt(result: DaemonResult, attempt: OutboxAttempt, look
   return success && body?.data?.submitted === true && body.data.session_incarnation === expected.session_incarnation ? receipt : null;
 }
 
-export async function queueSessions(machine: MachineConfig): Promise<Array<Record<string, unknown>> | null> {
+interface QueueObservation {
+  readonly sessions: Array<Record<string, unknown>>;
+  /** The daemon accepts `telegram_message_id` on a prompt. */
+  readonly telegramMessageId: boolean;
+}
+async function observeQueue(machine: MachineConfig): Promise<QueueObservation | null> {
   const response = await daemonFetch(machine, "/sessions", { timeoutMs: 3_000 });
-  const body = response.body as { ok?: unknown; data?: { sessions?: unknown } } | undefined;
+  const body = response.body as { ok?: unknown; data?: { sessions?: unknown; capabilities?: { telegram_message_id?: unknown } | null } } | undefined;
   if (response.status !== 200 || body?.ok !== true || !Array.isArray(body.data?.sessions)) return null;
   const sessions = body.data.sessions;
   if (!sessions.every((value): value is Record<string, unknown> => value !== null && typeof value === "object"
     && !Array.isArray(value) && typeof (value as Record<string, unknown>).id === "string")) return null;
   if (new Set(sessions.map(session => session.id)).size !== sessions.length) return null;
-  return sessions;
+  return { sessions, telegramMessageId: body.data?.capabilities?.telegram_message_id === true };
 }
+export async function queueSessions(machine: MachineConfig): Promise<Array<Record<string, unknown>> | null> {
+  return (await observeQueue(machine))?.sessions ?? null;
+}
+const sessionProvider = (session: Record<string, unknown>) =>
+  (session.provider_resume as { provider?: unknown } | undefined)?.provider ?? session.agent;
 const observedCreatedAt = (session: Record<string, unknown> | undefined): string | undefined =>
   typeof session?.created_at === "string" ? session.created_at : undefined;
 /** A reply that could not be sent for this long goes out only after an explicit Retry. */
@@ -107,6 +117,7 @@ export class SharedOutboxDispatcher {
   #timer: NodeJS.Timeout | undefined;
   #running = false;
   #reconciling = false;
+  #reconcilingRetired = false;
   #sweeping = false;
   #stopped = false;
   #round = 0;
@@ -119,7 +130,7 @@ export class SharedOutboxDispatcher {
   /** Only a recent observation of an active agy turn extends a queued reply's lifetime. */
   readonly #working = new Map<string, number>();
   constructor(options: OutboxDispatchOptions) { this.#options = options; }
-  #credentialActive(attempt: OutboxAttempt): boolean {
+  #credentialActive(attempt: OutboxLookup): boolean {
     return attempt.deviceId === null || this.#options.deviceActive?.(attempt.deviceId, attempt.target.principalId) === true;
   }
   #extensionGrantActive(attempt: OutboxAttempt, principal: PrincipalConfig): boolean {
@@ -134,6 +145,8 @@ export class SharedOutboxDispatcher {
     return JSON.stringify([target.machine, target.sessionId, target.incarnation]);
   }
   #overdue(target: OutboxTarget, item: SharedOutboxItem, now = Date.now()): boolean {
+    // Nothing can be claimed during a pause, so that time never makes a reply stale.
+    if (this.#options.store.paused(now)) return false;
     const { key, since } = this.#waiting(target, item);
     const lastWork = this.#working.get(this.#turnKey(target)) ?? 0;
     return now - Math.max(since, lastWork) > (this.#prompted.has(key) ? PROMPT_MAX_WAIT_MS : SEND_MAX_WAIT_MS);
@@ -180,9 +193,10 @@ export class SharedOutboxDispatcher {
         if (access(target, "observe")) this.#expire(target, now);
       }
       store.acknowledgeExpiredBlockers(now);
-      // One observation per machine per round; every target still checks its
+      if (store.paused(now)) return;
+      // Share the initial observation per machine; every target still checks its
       // current ownership/generation again after each asynchronous boundary.
-      const observations = new Map<string, Array<Record<string, unknown>> | null>();
+      const observations = new Map<string, QueueObservation | null>();
       for (const target of store.targetsWith(["queued", "sending", "unknown"])) {
         if (this.#stopped) return;
         this.sweepHolds(target);
@@ -201,16 +215,29 @@ export class SharedOutboxDispatcher {
           || !this.#extensionGrantActive(candidate, allowed.principal)) {
           store.refuse(candidate, "outbox-authorization-changed"); continue;
         }
-        // One observation per machine per round. A failed one holds back only that machine's replies.
+        // A failed observation holds back only that machine's replies.
         if (!observations.has(target.machine)) {
-          observations.set(target.machine, await queueSessions(allowed.machine).catch(() => null));
+          observations.set(target.machine, await observeQueue(allowed.machine).catch(() => null));
         }
         const observed = observations.get(target.machine);
         if (this.#stopped) return;
         const observer = access(target, "observe");
         if (!observer || outboxCredentialGeneration(observer.principal, observer.machine) !== generation) continue;
         if (!observed) continue;
-        const session = observed.find(session => session.id === target.sessionId);
+        let session = observed.sessions.find(session => session.id === target.sessionId);
+        // Codex may advertise its shell only after the control connection is ready.
+        if (session && session.session_incarnation === target.incarnation && session.status === "running"
+          && sessionProvider(session) === "codex" && isShellReply(candidate.item.text) && !candidate.extensionGrant
+          && !sessionCapabilities(session.capabilities).includes(CODEX_SHELL_CAPABILITY)) {
+          const fresh = await queueSessions(observer.machine).catch(() => null);
+          if (this.#stopped) return;
+          const rechecked = access(target, "observe");
+          if (!fresh || !rechecked || outboxCredentialGeneration(rechecked.principal, rechecked.machine) !== generation) continue;
+          session = fresh.find(row => row.id === target.sessionId);
+          if (session && sessionProvider(session) !== "codex") {
+            store.refuse(candidate, "outbox-provider-changed"); continue;
+          }
+        }
         if (!session) { store.cancelUnconfirmed(target); continue; }
         if (typeof session.session_incarnation !== "string" || !session.session_incarnation) continue;
         if (session.session_incarnation !== target.incarnation) { store.cancelUnconfirmed(target, true); continue; }
@@ -220,16 +247,15 @@ export class SharedOutboxDispatcher {
           || !this.#credentialActive(candidate) || !this.#extensionGrantActive(candidate, current.principal)) {
           store.refuse(candidate, "outbox-authorization-changed"); continue;
         }
-        const provider = (session.provider_resume as { provider?: unknown } | undefined)?.provider ?? session.agent;
+        const provider = sessionProvider(session);
         if (typeof provider !== "string" || !provider) continue;
         if (!isOutboxProvider(provider)) { store.refuse(candidate, "outbox-provider-changed"); continue; }
         if (session.status !== "running") continue;
         const requireIdle = provider === "agy";
-        // Codex reads a "!" prompt as plain input, which starts or joins a model turn.
-        if (provider === "codex" && isShellReply(candidate.item.text)) { store.refuse(candidate, "outbox-shell-unavailable"); continue; }
-        // agy "!" text goes to the daemon's shell route or nowhere: it is never sent as a prompt.
-        const shell = requireIdle && isShellReply(candidate.item.text);
-        const shellText = shell && !candidate.extensionGrant && sessionCapabilities(session.capabilities).includes(AGY_SHELL_CAPABILITY)
+        // agy and Codex "!" text goes to the daemon's shell route or nowhere: as a prompt it would start or join a model turn.
+        const shell = provider !== "claude" && isShellReply(candidate.item.text);
+        const shellCapability = provider === "codex" ? CODEX_SHELL_CAPABILITY : AGY_SHELL_CAPABILITY;
+        const shellText = shell && !candidate.extensionGrant && sessionCapabilities(session.capabilities).includes(shellCapability)
           && this.#options.shellAllowed?.(target, current.principal) === true ? normalizeShellReply(candidate.item.text) : null;
         if (shell && shellText === null) { store.refuse(candidate, "outbox-shell-unavailable"); continue; }
         const phase = normalizeActivityTurnState(session.turn_state)?.phase;
@@ -262,11 +288,17 @@ export class SharedOutboxDispatcher {
             store.refuse(candidate, "outbox-authorization-changed"); continue;
           }
         }
+        const telegramMessageId = observed.telegramMessageId ? store.telegramMessageIdFor(target, candidate.item.id) : undefined;
         if (this.#active.size >= MAX_OPEN_SENDS) continue;
-        const attempt = store.claim(candidate, null, undefined, !requireIdle);
+        // Recheck inside the SQLite write transaction shared with credential revocation.
+        const authorized = current.principal.interactiveTest ? () => {
+          const active = access(target, "dispatch", createdAt);
+          return !!active && outboxCredentialGeneration(active.principal, active.machine) === generation;
+        } : undefined;
+        const attempt = store.claim(candidate, null, undefined, !requireIdle && !shell, authorized);
         if (!attempt) continue;
         // Nothing awaits a held attempt until the round ends, so a store error must not become an unhandled rejection.
-        const submission = this.#submit(attempt, current.machine, generation, createdAt, shellText, requireIdle).catch(() => {});
+        const submission = this.#submit(attempt, current.machine, generation, createdAt, shellText, requireIdle, telegramMessageId).catch(() => {});
         submissions.push(submission);
         // The daemon can hold one attempt for its whole deadline, for example while Claude compacts. Other sessions
         // go on after a short wait; the claim keeps this session's later replies in the queue.
@@ -286,13 +318,14 @@ export class SharedOutboxDispatcher {
       // Recovery I/O must never block a distinct new user input.
       if (this.#round % SWEEP_EVERY_ROUNDS === 1) void this.#sweep();
       void this.#reconcile();
+      void this.#reconcileRetired();
     }
     // A later round can already run while this one's held attempts finish.
     await Promise.all(submissions);
   }
   /** Post one claimed attempt and settle it from the daemon's answer. */
   async #submit(attempt: OutboxAttempt & { readonly submitDeadlineAt: number }, machine: MachineConfig, generation: string,
-    createdAt: string | undefined, shellText: string | null, requireIdle: boolean): Promise<void> {
+    createdAt: string | undefined, shellText: string | null, requireIdle: boolean, telegramMessageId: string | undefined): Promise<void> {
     const { store, access } = this.#options;
     const { target } = attempt;
     this.#active.add(attempt.item.request_id!);
@@ -303,7 +336,8 @@ export class SharedOutboxDispatcher {
       const result = await daemonFetch(machine,
         `/sessions/${encodeURIComponent(target.sessionId)}/${shellText !== null ? "shell/v1" : "prompt/v2"}`, {
           method: "POST", timeoutMs,
-          body: shellText !== null ? { text: shellText, ...identity } : { text: attempt.item.text, ...identity, require_idle: requireIdle },
+          body: shellText !== null ? { text: shellText, ...identity } : { text: attempt.item.text, ...identity, require_idle: requireIdle,
+            ...(telegramMessageId !== undefined && { telegram_message_id: telegramMessageId }) },
         });
       if (this.#stopped) return;
       const after = access(target, "dispatch", createdAt);
@@ -322,6 +356,7 @@ export class SharedOutboxDispatcher {
       if (!this.#stopped) store.settle(attempt, null);
     } finally {
       this.#active.delete(attempt.item.request_id!);
+      store.endSend(attempt.item.request_id!);
       if (!this.#stopped && store.get(target, attempt.item.id)?.error_code === "agent-blocked") this.#notePrompt(target);
     }
   }
@@ -359,10 +394,60 @@ export class SharedOutboxDispatcher {
       // Failed cleanup leaves durable rows for a later successful observation.
     } finally { this.#sweeping = false; }
   }
+  async #reconcileRetired(): Promise<void> {
+    if (this.#reconcilingRetired || this.#stopped) return;
+    this.#reconcilingRetired = true;
+    try {
+      const observations = new Map<string, Array<Record<string, unknown>> | null>();
+      for (const attempt of this.#options.store.reserveRetiredLookups(Date.now(), 4)) {
+        if (this.#stopped) return;
+        const receipt = await this.#lookupReceipt(attempt, observations);
+        if (!this.#stopped && receipt && receipt.outcome !== "pending" && receipt.outcome !== "unknown")
+          this.#options.store.settle(attempt, receipt);
+      }
+    } catch {
+      // Leave unresolved evidence intact for the next scheduled check.
+    } finally { this.#reconcilingRetired = false; }
+  }
+  async #lookupReceipt(attempt: OutboxLookup, observations: Map<string, Array<Record<string, unknown>> | null>,
+    live?: { backOff(): void; charge(): void }): Promise<PromptReceipt | null | undefined> {
+    const { target } = attempt;
+    const { access } = this.#options;
+    let createdAt: string | undefined;
+    if (this.#options.accessNeedsObservation?.(target)) {
+      const observer = access(target, "observe");
+      if (!observer) return;
+      live?.backOff();
+      if (!observations.has(target.machine)) {
+        observations.set(target.machine, await queueSessions(observer.machine).catch(() => null));
+        if (this.#stopped) return;
+      }
+      const session = observations.get(target.machine)?.find(session => session.id === target.sessionId
+        && session.session_incarnation === target.incarnation);
+      if (!session && !live) return;
+      createdAt = observedCreatedAt(session);
+    }
+    const allowed = access(target, "dispatch", createdAt);
+    if (!allowed) return;
+    const generation = outboxCredentialGeneration(allowed.principal, allowed.machine);
+    if (attempt.credentialGeneration !== generation || !this.#credentialActive(attempt)) return null;
+    live?.charge();
+    live?.backOff();
+    let receipt: PromptReceipt | null = null;
+    try {
+      const result = await daemonFetch(allowed.machine,
+        `/sessions/${encodeURIComponent(target.sessionId)}/prompt/v2/receipts/${encodeURIComponent(attempt.item.request_id!)}?expected_session_incarnation=${encodeURIComponent(target.incarnation)}`);
+      receipt = outboxReceipt(result, attempt, true);
+    } catch { /* Missing/unavailable claims stay unknown, never replay. */ }
+    if (this.#stopped) return;
+    const current = access(target, "dispatch", createdAt);
+    if (current && outboxCredentialGeneration(current.principal, current.machine) === generation && this.#credentialActive(attempt))
+      return receipt;
+  }
   async #reconcile(): Promise<void> {
     if (this.#reconciling || this.#stopped) return;
     this.#reconciling = true;
-    const { store, access } = this.#options;
+    const { store } = this.#options;
     try {
       const pending: { attempt: OutboxAttempt; tries: number }[] = [];
       const open = new Set<string>();
@@ -381,40 +466,11 @@ export class SharedOutboxDispatcher {
       const observations = new Map<string, Array<Record<string, unknown>> | null>();
       for (const { attempt, tries } of pending) {
         if (this.#stopped || remaining === 0) return;
-        const { target } = attempt;
         const maxDelay = attempt.shell && attempt.item.receipt?.outcome === "pending"
           ? SHELL_PENDING_LOOKUP_MAX_DELAY_ROUNDS : LOOKUP_MAX_DELAY_ROUNDS;
         const backOff = () => this.#lookups.set(attempt.item.request_id!, { tries: tries + 1, due: this.#round + Math.min(2 ** tries, maxDelay) });
-        let createdAt: string | undefined;
-        if (this.#options.accessNeedsObservation?.(target)) {
-          const observer = access(target, "observe");
-          if (!observer) continue;
-          // Back off here too, so an item whose access ended does not read the session list every round.
-          backOff();
-          if (!observations.has(target.machine)) {
-            observations.set(target.machine, await queueSessions(observer.machine).catch(() => null));
-            if (this.#stopped) return;
-          }
-          createdAt = observedCreatedAt(observations.get(target.machine)?.find(session => session.id === target.sessionId
-            && session.session_incarnation === target.incarnation));
-        }
-        const allowed = access(target, "dispatch", createdAt);
-        if (!allowed) continue;
-        const generation = outboxCredentialGeneration(allowed.principal, allowed.machine);
-        if (attempt.credentialGeneration !== generation || !this.#credentialActive(attempt)) { store.settle(attempt, null); continue; }
-        remaining--;
-        backOff();
-        let receipt: PromptReceipt | null = null;
-        try {
-          const result = await daemonFetch(allowed.machine,
-            `/sessions/${encodeURIComponent(target.sessionId)}/prompt/v2/receipts/${encodeURIComponent(attempt.item.request_id!)}?expected_session_incarnation=${encodeURIComponent(target.incarnation)}`);
-          receipt = outboxReceipt(result, attempt, true);
-        } catch { /* Missing/unavailable claims stay unknown, never replay. */ }
-        if (this.#stopped) return;
-        const current = access(target, "dispatch", createdAt);
-        if (current && outboxCredentialGeneration(current.principal, current.machine) === generation && this.#credentialActive(attempt)) {
-          store.settle(attempt, receipt, true);
-        }
+        const receipt = await this.#lookupReceipt(attempt, observations, { backOff, charge: () => remaining-- });
+        if (!this.#stopped && receipt !== undefined) store.settle(attempt, receipt, true);
       }
     } catch {
       // A failed read cannot manufacture acknowledgement or another dispatch.

@@ -174,7 +174,7 @@ before(async () => {
       return;
     }
     if (req.method === "GET" && req.url === "/sessions") {
-      res.end(JSON.stringify({ ok: true, data: { sessions: [{
+      res.end(JSON.stringify({ ok: true, data: { capabilities: { session_account_field: true }, sessions: [{
         id: "s1",
         agent: "codex",
         title: "Main session",
@@ -743,7 +743,7 @@ before(async () => {
         }));
         return;
       }
-      if (request.codex_account === "daemon-error") {
+      if (request.account === "daemon-error") {
         res.writeHead(500);
         res.end(JSON.stringify({
           ok: false,
@@ -752,7 +752,7 @@ before(async () => {
         }));
         return;
       }
-      if (request.codex_account === "capability-error") {
+      if (request.account === "capability-error") {
         res.writeHead(422);
         res.end(JSON.stringify({
           ok: false,
@@ -764,7 +764,7 @@ before(async () => {
         return;
       }
       if (request.agent === "claude") {
-        if (request.claude_account === "unsupported") {
+        if (request.account === "unsupported") {
           res.writeHead(400);
           res.end(JSON.stringify({
             ok: false,
@@ -776,16 +776,16 @@ before(async () => {
           id: "created-claude",
           agent: "claude",
           session_incarnation: "launch-created",
-          ...(typeof request.claude_account === "string" && request.claude_account !== "host"
+          ...(typeof request.account === "string" && request.account !== "host"
             ? {
                 claude_account: {
                   schema_version: "agent-session.claude-account.v1",
                   supported: true,
                   state: "bound",
-                  selected_account: request.claude_account,
+                  selected_account: request.account,
                   selection_source: "explicit",
                   revision: 1,
-                  applied_runtime_id: request.claude_account === "stale-runtime" ? "launch-old" : "launch-created",
+                  applied_runtime_id: request.account === "stale-runtime" ? "launch-old" : "launch-created",
                   config_dir: "/private/claude-account",
                 },
                 config_dir: "/private/claude-account",
@@ -794,14 +794,14 @@ before(async () => {
         } } }));
         return;
       }
-      const codexAccount = typeof request.codex_account === "string"
+      const codexAccount = typeof request.account === "string"
         ? {
             schema_version: "agent-session.codex-account.v1",
             supported: true,
-            state: request.codex_account === "pending" ? "pending" : "bound",
-            selected_account: request.codex_account,
+            state: request.account === "pending" ? "pending" : "bound",
+            selected_account: request.account,
             revision: 1,
-            ...(request.codex_account === "pending" ? {} : { applied_runtime_id: "launch-created" }),
+            ...(request.account === "pending" ? {} : { applied_runtime_id: "launch-created" }),
             access_token: "must-not-cross-edge",
           }
         : undefined;
@@ -1013,7 +1013,7 @@ test("API route matrix exercises read-route success paths", async () => {
     machine: "maple",
   }]);
   assert.equal(JSON.stringify(sessions).includes("must-not-cross-edge"), false);
-  assert.deepEqual(sessions.data.machines, [{ name: "maple", ok: true }]);
+  assert.deepEqual(sessions.data.machines, [{ name: "maple", ok: true, capabilities: { session_account_field: true } }]);
   assert.deepEqual(sessions.data.capabilities, {
     auto_resume_control: true,
     profile_resume_import: true,
@@ -1464,7 +1464,7 @@ test("Codex account create and switch require sanitized matching bound confirmat
     ...jsonBody({
       agent: "codex",
       title: "Bound session",
-      codex_account: "sym",
+      account: "sym",
       access_token: "browser-secret",
       credential_path: "/private/auth.json",
     }),
@@ -1482,19 +1482,19 @@ test("Codex account create and switch require sanitized matching bound confirmat
   assert.equal("access_token" in createdBody.data.session, false);
   assert.equal("credential_path" in createdBody.data.session, false);
   const forwardedCreate = JSON.parse(daemonRequests.at(-1)?.body.toString("utf8") ?? "{}");
-  assert.deepEqual(forwardedCreate, { agent: "codex", title: "Bound session", codex_account: "sym", lineage: CONSOLE_ROOT_LINEAGE });
+  assert.deepEqual(forwardedCreate, { agent: "codex", title: "Bound session", account: "sym", lineage: CONSOLE_ROOT_LINEAGE });
 
   const pendingCreate = await request({
     method: "POST",
     path: "/api/sessions/maple",
-    ...jsonBody({ agent: "codex", codex_account: "pending" }),
+    ...jsonBody({ agent: "codex", account: "pending" }),
   }, sameOriginHeaders);
   assert.equal(pendingCreate.status, 502);
 
   const failedCreate = await request({
     method: "POST",
     path: "/api/sessions/maple",
-    ...jsonBody({ agent: "codex", codex_account: "daemon-error" }),
+    ...jsonBody({ agent: "codex", account: "daemon-error" }),
   }, sameOriginHeaders);
   assert.equal(failedCreate.status, 500);
   assert.doesNotMatch(JSON.stringify(await bodyOf(failedCreate)), /must-not-cross-edge/);
@@ -1502,7 +1502,7 @@ test("Codex account create and switch require sanitized matching bound confirmat
   const unsupportedCreate = await request({
     method: "POST",
     path: "/api/sessions/maple",
-    ...jsonBody({ agent: "codex", codex_account: "capability-error" }),
+    ...jsonBody({ agent: "codex", account: "capability-error" }),
   }, sameOriginHeaders);
   assert.equal(unsupportedCreate.status, 422);
   assert.deepEqual(await bodyOf(unsupportedCreate), {
@@ -1741,27 +1741,27 @@ test("account routes serve only account providers", async () => {
   assert.deepEqual(daemonRequests, []);
 });
 
-test("Claude create forwards claude_account only for Claude and requires a bound confirmation", async () => {
+test("Claude create validates the account and requires a bound confirmation", async () => {
   const sameOriginHeaders = authHeaders({ origin: base });
   daemonRequests.length = 0;
   for (const body of [
     { agent: "codex", claude_account: "alpha" },
     { agent: "other-provider", claude_account: "alpha" },
-    { agent: "claude", claude_account: "../escape" },
-    { agent: "claude", claude_account: 7 },
-    { agent: "claude", claude_account: "-x" },
-    { agent: "claude", claude_account: ".hidden" },
-    { agent: "codex", codex_account: "--format" },
+    { agent: "claude", account: "../escape" },
+    { agent: "claude", account: 7 },
+    { agent: "claude", account: "-x" },
+    { agent: "claude", account: ".hidden" },
+    { agent: "codex", account: "--format" },
   ]) {
     const rejected = await request({ method: "POST", path: "/api/sessions/maple", ...jsonBody(body) }, sameOriginHeaders);
-    assert.equal(rejected.status, 422, JSON.stringify(body));
+    assert.equal(rejected.status, "claude_account" in body ? 400 : 422, JSON.stringify(body));
   }
   assert.deepEqual(daemonRequests, []);
 
   const created = await request({
     method: "POST",
     path: "/api/sessions/maple",
-    ...jsonBody({ agent: "claude", title: "Bound Claude", claude_account: "alpha", config_dir: "/browser" }),
+    ...jsonBody({ agent: "claude", title: "Bound Claude", account: "alpha", config_dir: "/browser" }),
   }, sameOriginHeaders);
   assert.equal(created.status, 200);
   const createdBody = await bodyOf(created);
@@ -1777,13 +1777,13 @@ test("Claude create forwards claude_account only for Claude and requires a bound
   assert.doesNotMatch(JSON.stringify(createdBody), /private/);
   assert.deepEqual(
     JSON.parse(daemonRequests.at(-1)?.body.toString("utf8") ?? "{}"),
-    { agent: "claude", title: "Bound Claude", claude_account: "alpha", lineage: CONSOLE_ROOT_LINEAGE },
+    { agent: "claude", title: "Bound Claude", account: "alpha", lineage: CONSOLE_ROOT_LINEAGE },
   );
 
   const unconfirmed = await request({
     method: "POST",
     path: "/api/sessions/maple",
-    ...jsonBody({ agent: "claude", claude_account: "host" }),
+    ...jsonBody({ agent: "claude", account: "host" }),
   }, sameOriginHeaders);
   assert.equal(unconfirmed.status, 502);
   assert.equal((await bodyOf(unconfirmed)).error.code, "claude-account-unsupported-daemon");
@@ -1792,7 +1792,7 @@ test("Claude create forwards claude_account only for Claude and requires a bound
   const staleRuntime = await request({
     method: "POST",
     path: "/api/sessions/maple",
-    ...jsonBody({ agent: "claude", claude_account: "stale-runtime" }),
+    ...jsonBody({ agent: "claude", account: "stale-runtime" }),
   }, sameOriginHeaders);
   assert.equal(staleRuntime.status, 502);
   assert.equal((await bodyOf(staleRuntime)).error.code, "claude-account-unsupported-daemon");
@@ -1800,7 +1800,7 @@ test("Claude create forwards claude_account only for Claude and requires a bound
   const unsupported = await request({
     method: "POST",
     path: "/api/sessions/maple",
-    ...jsonBody({ agent: "claude", claude_account: "unsupported" }),
+    ...jsonBody({ agent: "claude", account: "unsupported" }),
   }, sameOriginHeaders);
   assert.equal(unsupported.status, 400);
   assert.deepEqual(await bodyOf(unsupported), {

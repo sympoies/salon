@@ -84,7 +84,7 @@ for (const scenario of ["success", "http-failure", "unreachable", "stalled", "br
         // after /logout, which is the restart bug reported on the S22.
         const authenticated = native
           ? new Headers(init?.headers).has("Authorization") : !browserSignedOut;
-        return Response.json({ authenticated, openAccess: false, principal: null });
+        return Response.json({ ok: true, authenticated, openAccess: false, principal: null });
       }
       if (path === "/api/machines") return Response.json({ machines: [] });
       if (path === "/api/auth/devices" && init?.method !== "DELETE") return Response.json({ data: { can_manage: true, devices: [{ id: "device", name: "Device", principal: "owner", current: true, created: 1, last_used: 1, expires_at: Date.now() + 60000, revoked: null }] } });

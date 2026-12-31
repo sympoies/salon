@@ -8,6 +8,122 @@ Changes in each Salon core SDK release, newest first.
 
 ## Unreleased
 
+- To select an account for create, resume or resume preflight, upgrade the target to
+  `agent-session` v1.40.14 or later and send `account`. The edge rejects the removed request
+  keys `claude_account` and `codex_account`. Both fields remain in session status.
+- `SessionAccountRequest.provider` now includes `agy` (issue #1549). Extensions receive
+  `checkSessionAccount` for an explicit Antigravity account on a fresh create. Omitting
+  `account` keeps the default login and skips the hook.
+
+## SDK 0.1.177
+
+### Before you upgrade
+
+- Replace `LiveConversationPanel` and the removed UI export `./live-conversation-panel` with
+  `SessionConversationPane` from `./session-conversation-pane`. Use its `refreshRef` to refresh (#1020).
+- Update native startup fixtures and proxies for `GET /api/auth/status`. Return HTTP 2xx with
+  `{"ok":true,"authenticated":true}` for a valid sign-in. Set `authenticated` to `false` for a rejection.
+  Without `ok: true` and a boolean `authenticated`, the app retries the check (#1582, #1589).
+- Back up the edge state database (`AGENT_CONSOLE_STATE_DB`) before restarting. The edge adds
+  `outbox_pause` and `outbox_open_sends`, the `outbox_retired_due` index and five columns on
+  `outbox_retired_attempts` (`credential_generation`, `device_id`, `shell`, `lookup_count` and `next_lookup_at`).
+- If you construct `ResolvedDisplayDefaults` yourself, supply a `models` map. Use `new Map()` for no labels.
+  The extension input `displayDefaults.models` is optional.
+- Update exhaustive error handlers for the extension outbox code `maintenance` and the three auto-resume
+  reasons listed below. Handle `conversation-switch-unfollowed` as HTTP 409. Read only public session
+  fields from title updates and single-user resume responses.
+- Review automation that sends Codex replies starting with `!`. On a capable session, an authorized
+  sender can now run a command outside the sandbox.
+
+### Sign-in and sessions
+
+- When signing in with an access token, you can choose **Remember this browser for 30 days**.
+  You can sign the browser out from the device list (#1555).
+- Native apps keep saved credentials during a connection failure and retry on a timer, on reconnect
+  or when the app returns to the foreground. A late check cannot undo a new pairing (#1582, #1589).
+- The UI keeps sender identities from the session list (#1571). Closing **New session** clears the
+  last creation error (#1579).
+- `ProviderUsage` accepts an optional `paused: true`, from the usage reader or `decorateUsage`
+  (issue #1598). A paused account sorts last within its provider and shows a "Paused" label on the
+  Usage page. Accounts with an unusable reason code also sort last; temporary read failures keep
+  their place.
+- `displayDefaults` can name a session's model by exact model id with `models`, a record of
+  `{ label, detail? }`. The badge, the activity details and the context usage detail show the
+  label, and the popover and activity details also show `detail`. The session data and the model
+  switch keep the real id. See [package boundary](package-boundary.md#display-defaults).
+- A session shows when its provider is in another conversation than the one it is bound to
+  (issue #1528). `projectPublicAgentSession` keeps the validated daemon fields `conversation_switch`
+  and `conversation_not_opened`. With several principals, the session list names the session that
+  holds the conversation only to a reader of that session. Answers about one session never name it.
+  An account switch that the daemon refuses with `conversation-switch-unfollowed` now answers 409
+  with the reason and the ways out, not 500. A queued Claude account keeps
+  `next.blocking_reason: "conversation_switch_unfollowed"`. The answers to a title update and to a
+  single-user resume now carry the public session projection, not the raw daemon record.
+  See [the user guide](user-guide.md#when-the-provider-is-in-another-conversation).
+- The auto-resume badge shows how many retries a session has used when the model is at capacity
+  and when automatic retries are used up (issue #1583). `AutoResumeStatus` keeps the optional
+  `attempts` and `failure_class` fields. It accepts three more `failure_reason` values,
+  `capacity_retry_exhausted`, `control_unavailable` and `account_changed`.
+
+### Replies and history
+
+- A sent image stays in view as it loads when you are following the conversation. The UI applies its
+  dimensions during the load event so the next scroll uses the final height (#1575, #1590).
+- History previews hide notice headers even when the notice appears outside a paste block (#1554).
+- The edge checks for late receipts for newly retired replies without sending the replies again (#1568).
+- If a session is deleted outside Salon, the UI now shows a notice for each reply from this device that was
+  not confirmed (issue #1526). It says **Not delivered** or that the reply may have arrived, and offers
+  **Copy** and **Dismiss**. See [replies of a removed session](reply-delivery.md#replies-of-a-removed-session).
+- A `!` reply runs as a shell command in a Codex session that lists `codex_shell_v1` (issue #991).
+  Codex runs it outside its sandbox with full access, and the composer says so before you send it.
+  Only root or the session's exact owner can run one. The session projection now includes this capability.
+  See [Codex shell replies](reply-delivery.md#codex-shell-replies).
+- `ctx.outbox.admit` accepts an optional `telegramMessageId` (issue #1529). The daemon can then record
+  which Telegram message a prompt came from. The edge sends the ID only to a daemon that advertises
+  `telegram_message_id`. A replay with a different, missing or added ID returns `409 input-id-conflict`.
+  See [Extension outbox](package-boundary.md#extension-outbox).
+- History messages keep `audio` descriptors, and the edge serves the files from
+  `GET /api/history/sessions/:machine/:id/audio/:audio` (issues #1178 and #1345). Audio on a user
+  message is open to anyone who can read the history. Only root and the session's owner see and fetch
+  audio on an assistant message. `./conversation-audio` is a new export of the shared package. The daemon
+  must support audio, and the UI has no player yet. See
+  [conversation audio](../packages/edge/README.md#conversation-audio).
+- Refused history image reads now send `cache-control: private, no-store`, as successful ones do.
+
+### Edge operations and board records
+
+- `agent-console-outbox-lifecycle --counts` reports reply counts by session incarnation and state,
+  including how many block removal. It opens the database read-only and omits reply text (#1567).
+- The edge logs one `speech-transcription` line per transcription request with the provider, HTTP status,
+  error code, upload size and latency. It omits audio and transcript text (#1556).
+- Board records omit a sign-in incident if its session ID differs from the board session's ID (#1572).
+- An operator can pause new replies while an edge is replaced, with the new command `agent-console-outbox-pause`.
+  A paused edge answers 503 with `outbox-maintenance`, and an extension gets the new `EdgeOutboxError` code
+  `maintenance`. Queued replies stay queued, and the pause ends by itself after at most 15 minutes. See
+  [Reply maintenance pause](reply-maintenance-pause.md).
+- Session board records keep the latest metadata-only `pane_response` event (issue #1560):
+  `event`, `operation`, `session_id`, `session_incarnation`, `started_at`, `observed_at` and
+  `bound_seconds`. The event stays after the unresponsive status clears. Pane content and private
+  digests stay out. `BoardPaneResponse` is a new export of `./board-record`.
+
+## SDK 0.1.176
+
+An unknown or waiting reply can be recovered from the conversation, a session shows and
+chooses its mode, and a main token change ends earlier sign-ins for good.
+
+Before you upgrade:
+
+- An extension that implements `checkSessionAccount` must handle `account: null`, which means the
+  machine's default account. Otherwise it can refuse every create without an account.
+- Back up the edge's databases first. The edge adds columns, tables and an index at startup.
+- Back up the new `.key` file next to the state database together with that database. Do not change a
+  main token in the same step as the upgrade.
+- Update the type of the ref you pass as `refreshRef`, and rename a `copyFormats` entry with the ID
+  `attach-local`.
+- `import-owner --cleanup-deleted` only reports by default. Update scripts that call it.
+
+All changes:
+
 - The hover preview of a collapsed mailbox row stays inside a short conversation pane (issue #1539).
   If it fits neither below nor above the row, its body is cut and its header line stays visible.
 - Tooltips in the image viewer now appear above its backdrop (issue #1535). The macOS image menu closes
@@ -147,9 +263,6 @@ Changes in each Salon core SDK release, newest first.
 - `@agent-console/ui/api` adds `cancelQueuedSharedOutbox`, and the conversation shows **Cancel**
   and **Edit** on a reply that the edge has not claimed (issue #1458). See
   [cancel and edit](reply-delivery.md#cancel-and-edit-in-the-conversation).
-- `SessionAccountRequest.provider` now includes `agy` (issue #1549). Extensions receive
-  `checkSessionAccount` for an explicit Antigravity account on a fresh create. Omitting
-  `account` keeps the default login and skips the hook.
 
 ## SDK 0.1.175
 

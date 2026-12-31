@@ -56,6 +56,7 @@ import { useSharedClock } from "./useSharedClock.ts";
 import { startupCleanupCaveat, startupFailureAction, startupStageLabel } from "./startupFailure.ts";
 import { codexRuntimeFallbackMessage } from "./codexRuntimeFallback.ts";
 import { AuthQuarantineNotice } from "./AuthQuarantineNotice.tsx";
+import { ConversationSwitchNotice, type ConversationOwnerLookup } from "./ConversationSwitchNotice.tsx";
 import { isAuthQuarantined, type ReverifyOutcome } from "./authQuarantine.ts";
 import { SessionAccountBadge, SessionAccountQuota } from "./SessionAccountBadge.tsx";
 import { useHarnessCompact } from "./harnessCompact.ts";
@@ -360,6 +361,7 @@ interface SessionSlotActions {
   /** Follow this session's lineage marker. */
   readonly onLineageMarker?: (session: Session, navigation?: SessionBadgeNavigation) => void;
   readonly sessionOpener?: SessionOpener;
+  readonly conversationOwner?: ConversationOwnerLookup;
 }
 
 interface SessionSlotTerminal {
@@ -476,6 +478,7 @@ export function SessionSlot({
     onConversationBusyChange,
     onLineageMarker,
     sessionOpener,
+    conversationOwner,
   } = actions;
   const {
     terminalLayoutKey,
@@ -1020,6 +1023,8 @@ export function SessionSlot({
       {s?.[DASHBOARD_ATTENTION_REASON] && <span className="session-attention-reason">{s[DASHBOARD_ATTENTION_REASON]}</span>}
       {/* Mounted only while quarantined, so a click answer never outlives the incident it answered. */}
       {s && isAuthQuarantined(s) ? <AuthQuarantineNotice session={s} onReverify={onReverify} /> : null}
+      {s?.conversation_switch || s?.conversation_not_opened
+        ? <ConversationSwitchNotice key={sessionKey(s)} session={s} conversationOwner={conversationOwner} /> : null}
       {contentVisible && conversationView ? conversationState : null}
       {s && contentVisible ? (
         showPhoneConversation ? (
@@ -1146,7 +1151,9 @@ export function AutoResumeBadge({
   const descriptionId = useId();
   const [announcement, setAnnouncement] = useState({ message: "", revision: 0 });
   const status = session.auto_resume;
-  const contractUnknown = status?.state === "unknown" || status?.failure_reason === "unknown";
+  const contractUnknown = status?.state === "unknown"
+    || status?.failure_reason === "unknown"
+    || status?.failure_class === "unknown";
   const controlAvailable = session.auto_resume_control_available === true;
   const stateUnavailableReason = status === undefined
     ? "Unsupported runtime"
@@ -1201,6 +1208,12 @@ export function AutoResumeBadge({
       case "terminal_failure": label = "Auto-resume failed"; break;
     }
     statusDetail = autoResumeFailureLabel(status.failure_reason);
+    if (status.failure_class === "provider_capacity") {
+      const capacity = status.attempts === undefined
+        ? "Model at capacity"
+        : `Model at capacity, ${status.attempts} of 5 retries used`;
+      statusDetail = statusDetail ? `${capacity}. ${statusDetail}` : capacity;
+    }
   }
   const detailParts = [statusDetail, stateUnavailableReason, controlUnavailableReason]
     .filter((detail): detail is string => detail !== null)
@@ -1290,6 +1303,9 @@ function autoResumeFailureLabel(
     case "provider_unsupported": return "Provider unsupported";
     case "scheduler_error": return "Scheduler error";
     case "no_account_available": return "No other account has confirmed capacity; waiting for reset";
+    case "capacity_retry_exhausted": return "Automatic retries are used up";
+    case "control_unavailable": return "Controls unavailable";
+    case "account_changed": return "Account changed";
     case "account_switch_failed": return "Account switch failed";
     case "unknown": return "Unknown failure";
     case undefined: return null;

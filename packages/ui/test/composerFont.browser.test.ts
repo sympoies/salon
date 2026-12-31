@@ -12,7 +12,7 @@ interface FontMeasurement {
 }
 
 for (const coarse of [false, true]) for (const width of [390, 1500]) {
-  test(`composer typography matches across tile/dock/phone before and after typing (${coarse ? "coarse" : "fine"}, ${width}px)`, async t => {
+  test(`composer typography matches across tile/phone before and after typing (${coarse ? "coarse" : "fine"}, ${width}px)`, async t => {
     if (!hasHeadlessChrome()) { t.skip("headless Chrome unavailable"); return; }
     const harness = createUiSsrHarness();
     try {
@@ -20,7 +20,7 @@ for (const coarse of [false, true]) for (const width of [390, 1500]) {
       const composer = renderToStaticMarkup(createElement(ConversationComposer, {
         session: makeSession(), machineReachable: true, onBusyChange() {}, onVoiceOpenChange() {},
       }));
-      const markup = ["slot-conversation-pane", "conversation-dock", "phone-conversation-pane"]
+      const markup = ["slot-conversation-pane", "phone-conversation-pane"]
         .map(className => `<section class="${className}" style="position:static;width:100%;height:180px">${composer}</section>`).join("");
       const result = measureUiMarkup<FontMeasurement>(markup, width, `
         const fields=[...document.querySelectorAll('textarea')].map(node=>{
@@ -32,9 +32,9 @@ for (const coarse of [false, true]) for (const width of [390, 1500]) {
         const result={coarse:matchMedia('(pointer: coarse)').matches,fields};
       `, false, 800, coarse ? ["--blink-settings=primaryPointerType=2,availablePointerTypes=2"] : []);
       assert.equal(result.coarse, coarse, "the browser uses the requested pointer context");
-      assert.equal(result.fields.length, 3, "real shared composer markup is present in each consumer wrapper");
+      assert.equal(result.fields.length, 2, "real shared composer markup is present in each consumer wrapper");
       assert.equal(new Set(result.fields.map(field => field.initial)).size, 1,
-        `tile, dock and phone composer font sizes must match: ${result.fields.map(field => field.initial).join(", ")}`);
+        `tile and phone composer font sizes must match: ${result.fields.map(field => field.initial).join(", ")}`);
       for (const field of result.fields) {
         assert.equal(field.placeholder, field.initial);
         assert.equal(field.typed, field.initial, "focus and typing never enlarge the font");

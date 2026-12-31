@@ -340,8 +340,7 @@
 }
 
 .history-messages,
-.slot-conversation-pane,
-.history-viewer.conversation-viewer {
+.slot-conversation-pane {
   background: var(--conversation-pane);
 }
 
@@ -1046,142 +1045,17 @@
   display: none;
 }
 
-/* A live session's conversation opens beside the terminal on desktop and
-   covers the screen on a phone, where Android back returns to the terminal. */
-.modal-backdrop.conversation-backdrop {
-  justify-items: end;
-  padding: 0;
-}
-
-.modal.conversation-modal {
-  width: min(640px, 100%);
-  height: 100%;
-  max-width: none;
-  max-height: none;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  border-width: 0 0 0 1px;
-  border-color: var(--border-strong);
-  border-radius: 0;
-  background: var(--surface-overlay);
-  padding: calc(var(--space-lg) + var(--ac-safe-area-top))
-    calc(var(--space-lg) + var(--ac-safe-area-right))
-    calc(var(--space-lg) + var(--ac-safe-area-bottom))
-    var(--space-lg);
-}
-
-/* A wide workspace reserves room for both independently focusable views. */
-.workspace-shell.has-conversation-dock {
-  margin-right: 33vw;
-}
-
-.modal-backdrop.conversation-dock-backdrop {
-  background: transparent;
-  pointer-events: none;
-  z-index: 40;
-}
-
-.modal.conversation-dock {
-  position: fixed;
-  top: 0;
-  bottom: 0;
-  right: 0;
-  width: 33vw;
-  pointer-events: auto;
-  font-size: var(--text-sm);
-  padding: calc(var(--space-md) + var(--ac-safe-area-top))
-    calc(var(--space-md) + var(--ac-safe-area-right))
-    calc(var(--space-md) + var(--ac-safe-area-bottom)) var(--space-md);
-}
-
-.conversation-dock .conversation-head h2 {
-  font-size: var(--text-md);
-}
-
-.conversation-dock .history-viewer > .history-outgoing,
+/* Tile conversation panes share the history padding and markdown rhythm. */
 .slot-conversation-pane .history-viewer > .history-outgoing {
   padding: 0 12px;
 }
 
-.conversation-dock .history-messages,
 .slot-conversation-pane .history-messages {
   padding: 12px;
 }
 
-.conversation-dock .message-markdown,
 .slot-conversation-pane .message-markdown {
   line-height: 1.4;
-}
-
-.conversation-dock .conversation-composer .btn,
-.conversation-dock .conversation-hint {
-  font-size: var(--text-sm);
-}
-
-.conversation-head > div {
-  min-width: 0;
-}
-
-.conversation-head > .conversation-head-actions {
-  display: flex;
-  flex: none;
-  gap: var(--space-2xs);
-}
-
-.conversation-pin.is-pinned,
-.conversation-reply-toggle[aria-expanded="true"] {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
-.conversation-head-actions svg {
-  display: block;
-  width: 18px;
-  height: 18px;
-}
-
-.conversation-refresh.is-busy {
-  cursor: progress;
-}
-
-.conversation-refresh.is-busy svg {
-  animation: session-activity-spin 0.9s linear infinite;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .conversation-refresh.is-busy svg {
-    animation: none;
-    opacity: 0.55;
-  }
-}
-
-.conversation-head h2 {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.conversation-head h2 .agent-badge {
-  width: 20px;
-  height: 20px;
-  flex: 0 0 20px;
-}
-
-.conversation-head h2 span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.history-viewer.conversation-viewer {
-  flex: 1;
-  min-height: 0;
-  margin-top: 12px;
-  border: 1px solid var(--border-strong);
-  border-radius: var(--r-lg);
-  box-shadow: var(--elev-2);
 }
 
 .slot-conversation-pane {
@@ -1489,11 +1363,6 @@ button.history-outgoing-bubble {
   /* Two actions stay together on their own line. */
   .conversation-stuck:has(button + button) .conversation-stuck-text {
     flex-basis: 100%;
-  }
-  .modal.conversation-modal {
-    width: 100%;
-    border-width: 0;
-    padding-left: calc(var(--space-lg) + var(--ac-safe-area-left));
   }
 }
 @font-face {
@@ -2328,6 +2197,39 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: var(--space-lg);
+}
+.modal.page-overlay:has(> .settings-desktop) {
+  width: min(54rem, 92vw);
+  height: min(46rem, 90dvh);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--r-lg);
+  overflow: hidden;
+}
+.page-overlay > .settings-desktop {
+  display: grid;
+  grid-template-columns: 10rem minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: var(--space-lg);
+  max-width: none;
+  height: 100%;
+  padding: var(--space-lg);
+}
+.page-overlay > .settings-desktop > header {
+  display: contents;
+}
+.page-overlay > .settings-desktop .settings-title {
+  grid-area: 1 / 1 / 2 / 3;
+  align-self: center;
+}
+.page-overlay > .settings-desktop .settings-categories {
+  grid-template-columns: 1fr;
+  align-content: start;
+}
+.page-overlay > .settings-desktop > .settings-body {
+  grid-column: 2 / -1;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-xs);
 }
 .settings-section {
   background: var(--surface-card);
@@ -3736,6 +3638,12 @@ textarea {
   display: flex;
   justify-content: flex-end;
   gap: var(--space-sm);
+}
+/* Several lost replies scroll, so they cannot push the sessions off a phone screen. */
+.lost-replies {
+  flex: none;
+  max-height: 40dvh;
+  overflow-y: auto;
 }
 .repair-toast-layer {
   position: absolute;
@@ -7933,6 +7841,23 @@ button.session-activity-trigger:hover,
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.conversation-switch-notice {
+  flex: none;
+  padding: var(--space-xs) var(--space-md);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+.conversation-switch-notice p { margin: 0; }
+.conversation-switch-notice p + p { margin-top: var(--space-2xs); }
+.conversation-switch-notice .control-reference {
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  cursor: pointer;
+}
+.conversation-switch-notice .control-reference:hover { text-decoration: underline; }
+.conversation-switch-notice .control-reference:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .card-state-blocked { color: var(--status-blocked); }
 .card-state-unknown { color: var(--status-unknown); }
 @keyframes activity-pulse { 50% { opacity: .4; } }

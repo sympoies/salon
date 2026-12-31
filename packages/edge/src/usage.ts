@@ -273,6 +273,9 @@ export function normalizeProviders(body: unknown): ProviderUsage[] {
       note: asString(p.note),
       error: providerError(p.error),
       reason_code: providerReasonCode(p.reason_code),
+      // The host marks a paused subscription; only an exact true sets it, so
+      // any other value leaves the entry in its unchanged shape.
+      ...(p.paused === true ? { paused: true as const } : {}),
       reset_credits: resetCredits(p.reset_credits),
       // Only an entry whose reader reports the block carries it, so older
       // readers keep the exact entry shape.

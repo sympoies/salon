@@ -40,6 +40,11 @@ export interface EdgeOutboxInput {
   readonly source: EdgeOutboxSource;
   /** Only for a route with `outboxOwnerDispatch`: the target's owner as asserted by the extension's authority. */
   readonly ownerPrincipalId?: string;
+  /**
+   * The Telegram message this input came from: a positive decimal string of at most 19 digits without
+   * leading zeros. Only an archive label for the daemon. It is unique within one chat, so it is never a key.
+   */
+  readonly telegramMessageId?: string;
 }
 
 export interface EdgeOutboxRecord {
@@ -64,7 +69,7 @@ export type EdgeOutboxError =
   | { readonly status: 404; readonly code: "input-not-found" }
   | { readonly status: 409; readonly code: "input-id-conflict" | "session-changed" | "provider-unsupported" | "lifecycle-pending" | "outbox-principal-changed" }
   | { readonly status: 413; readonly code: "input-too-large" }
-  | { readonly status: 503; readonly code: "target-unavailable" | "durability-unavailable" }
+  | { readonly status: 503; readonly code: "target-unavailable" | "durability-unavailable" | "maintenance" }
   | { readonly status: 507; readonly code: "capacity-exceeded" };
 
 export type EdgeOutboxResult<Status extends 200 | 201> =

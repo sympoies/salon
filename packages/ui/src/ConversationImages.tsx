@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import { sanitizeAttachmentName, type ConversationImage } from "@agent-console/shared/conversation-images";
 import { Modal } from "./Modal.tsx";
 import { fetchConversationImage, type ConversationImageData } from "./conversationImageData.ts";
@@ -131,7 +131,8 @@ function Thumbnail({target,index,onOpen,onMenu,sourceName,sourceUrl,onResponseFi
   </div>;
   return <div className="conversation-image-frame"><button ref={frame} style={sizing} className="conversation-image-thumbnail" type="button" aria-label={`Open image ${index + 1}`} onClick={event => { event.stopPropagation(); onOpen(); }} onContextMenu={contextMenu}>
     <ImageContent data={data} fail={fail} sourceName={sourceName} onLoad={image => {
-      if (image.naturalWidth && image.naturalHeight) setSize({width:image.naturalWidth,height:image.naturalHeight});
+      // Commit the natural aspect ratio during load so the follow-bottom frame sees the final height.
+      if (image.naturalWidth && image.naturalHeight) flushSync(() => setSize({width:image.naturalWidth,height:image.naturalHeight}));
     }} />
   </button></div>;
 }

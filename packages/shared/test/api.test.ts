@@ -25,6 +25,7 @@ test("normalizeOrder reads the { order: [...] } envelope", () => {
 
 test("public session projection keeps only the known capabilities of the session itself", () => {
   assert.deepEqual(projectPublicAgentSession({ id: "s", capabilities: ["private", "agy_shell_v1"] }), { id: "s", capabilities: ["agy_shell_v1"] });
+  assert.deepEqual(projectPublicAgentSession({ id: "s", capabilities: ["private", "codex_shell_v1"] }), { id: "s", capabilities: ["codex_shell_v1"] });
   for (const capabilities of [undefined, null, "agy_shell_v1", {}, [], ["private"], [["agy_shell_v1"]]]) {
     assert.deepEqual(projectPublicAgentSession({ id: "s", capabilities }), { id: "s" });
   }
@@ -753,5 +754,26 @@ test("agy account selection requires a literal capability independent of generic
   for (const value of [false, undefined, "true", 1, null]) {
     assert.deepEqual(normalizeAgentSessionCapabilities({ agy_create_account: value, session_account_field: true }),
       { session_account_field: true });
+  }
+});
+
+test("public session projection validates the conversation switch and the conversation that was not opened", () => {
+  const observed_provider_session_id = "synthetic-thread";
+  const project = (value: unknown) => projectPublicAgentSession({ id: "s", conversation_switch: value, conversation_not_opened: value });
+  const kept = (reason: string, ids: Record<string, unknown> = {}, open_command?: string) => ({ id: "s",
+    conversation_switch: { reason, ...ids }, conversation_not_opened: { reason, ...ids, ...(open_command ? { open_command } : {}) } });
+  const all = { observed_provider_session_id, owner_session_id: "owner", open_command: "/resume synthetic-thread", config_dir: "/private" };
+  assert.deepEqual(project({ reason: "conversation-live-elsewhere", ...all }),
+    kept("conversation-live-elsewhere", { observed_provider_session_id, owner_session_id: "owner" }, all.open_command));
+  for (const reason of ["conversation-owner-unknown", "conversation-rebind-required"]) {
+    assert.deepEqual(project({ reason, ...all }), kept(reason, { observed_provider_session_id }, all.open_command), reason);
+  }
+  assert.deepEqual(project({ reason: "conversation-identity-hidden", ...all }), kept("conversation-identity-hidden"));
+  assert.deepEqual(project({ reason: "conversation-synthetic-future", ...all }), kept("unknown"));
+  assert.deepEqual(project({ reason: "constructor" }), kept("unknown"));
+  assert.deepEqual(project({ reason: "conversation-live-elsewhere", observed_provider_session_id: 7, owner_session_id: "a\nb", open_command: "a\nb" }),
+    kept("conversation-live-elsewhere"), "a malformed member is dropped alone");
+  for (const malformed of [undefined, null, "conversation-owner-unknown", [], {}, { reason: 7 }, { reason: "" }]) {
+    assert.deepEqual(project(malformed), { id: "s" });
   }
 });

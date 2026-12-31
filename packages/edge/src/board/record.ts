@@ -77,6 +77,21 @@ export interface BoardAuthIncident {
   readonly same_account_recovery?: { readonly state: string; readonly deadline_epoch: number };
 }
 
+/**
+ * The daemon's latest metadata-only `agent-session.pane-response.v1` event
+ * (#1560). It stays after the unresponsive status clears. Pane content and
+ * private digests never enter it.
+ */
+export interface BoardPaneResponse {
+  readonly event: "pane_unresponsive";
+  readonly operation: "submit" | "clear";
+  readonly session_id: string;
+  readonly session_incarnation: string;
+  readonly started_at: string;
+  readonly observed_at: string;
+  readonly bound_seconds: number;
+}
+
 // lineage.v2 and work.v1 record members (session-board-v1 "Extensions").
 export const BOARD_EXTENSIONS = ["lineage.v2", "work.v1"] as const;
 
@@ -127,6 +142,8 @@ export interface BoardRecord {
   readonly auth_incident?: BoardAuthIncident;
   /** Tells "no incident" from "detection is degraded" (#1476). Optional. */
   readonly auth_detection_health?: string;
+  /** The latest metadata-only pane-response event (#1560). Optional. */
+  readonly pane_response?: BoardPaneResponse;
   readonly state: BoardState;
   readonly runtime_status: string | null;
   readonly created_at: string;
@@ -254,6 +271,32 @@ function authIncident(value: unknown): Checked<BoardAuthIncident> {
   };
 }
 
+// A reader treats an event without its identity, bound or timestamps as no
+// event, so one malformed required member drops the whole event. The event
+// is bound to its own session by the producer; an event naming another
+// session is not this row's, and its metadata must not leak onto it.
+function paneResponse(value: unknown, rowSessionId: string): Checked<BoardPaneResponse> {
+  const raw = object(value);
+  if (!raw || raw.session_id !== rowSessionId) return INVALID;
+  const event = raw.event === "pane_unresponsive" ? "pane_unresponsive" : INVALID;
+  const operation = raw.operation === "submit" || raw.operation === "clear" ? raw.operation : INVALID;
+  const sessionId = str(raw.session_id, MAX_ID);
+  const incarnation = str(raw.session_incarnation, MAX_ID);
+  const startedAt = time(raw.started_at);
+  const observedAt = time(raw.observed_at);
+  const bound = raw.bound_seconds;
+  if (
+    event === INVALID || operation === INVALID || sessionId === INVALID || incarnation === INVALID
+    || startedAt === INVALID || observedAt === INVALID
+    || !Number.isSafeInteger(bound) || (bound as number) <= 0
+  ) return INVALID;
+  return {
+    event, operation: operation as "submit" | "clear",
+    session_id: sessionId, session_incarnation: incarnation,
+    started_at: startedAt, observed_at: observedAt, bound_seconds: bound as number,
+  };
+}
+
 const MAX_ISSUES = 16;
 const MAX_BUDGET_KEYS = 16;
 
@@ -358,6 +401,7 @@ export function projectBoardRecord(
   const turn = turnState(raw.turn_state);
   const incident = authIncident(raw.auth_incident);
   const detectionHealth = str(raw.auth_detection_health, MAX_CODE);
+  const pane = sessionId === INVALID ? INVALID : paneResponse(raw.pane_response, sessionId);
   // lineage.v2 / work.v1: absent from a daemon that predates them, so null.
   const role = normalizeSessionRole(raw.role) ?? null;
   const recordLineage = lineage(raw.lineage);
@@ -389,8 +433,9 @@ export function projectBoardRecord(
     title,
     title_state: titleState,
     turn_state: turn,
-    ...(incident === INVALID ? {} : { auth_incident: incident }),
+    ...(incident === INVALID || incident.session_id !== sessionId ? {} : { auth_incident: incident }),
     ...(detectionHealth === INVALID ? {} : { auth_detection_health: detectionHealth }),
+    ...(pane === INVALID ? {} : { pane_response: pane }),
     created_at: createdAt,
     updated_at: updatedAt,
     last_terminal_activity_at: lastTerminalActivityAt,

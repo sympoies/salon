@@ -97,13 +97,17 @@ The host must:
 
 ## Run the installed owner commands
 
-The installed edge package exposes three owner-local commands:
+The installed edge package exposes four owner-local commands:
 
 - `agent-console-test-credential` creates, revokes and audits tester and sender credentials,
   and grants or removes a sender's session access.
+  See [Interactive test credentials](package-boundary.md#interactive-test-credentials) for tests
+  that create sessions and reply to them.
 - `agent-console-machine-preferences` enables or disables a machine preference.
 - `agent-console-outbox-lifecycle` performs the guarded one-row repair of a legacy
   outbox lifecycle fence. See [Outbox lifecycle recovery](outbox-lifecycle-recovery.md).
+- `agent-console-outbox-pause` pauses new replies while an edge is replaced.
+  See [Reply maintenance pause](reply-maintenance-pause.md).
 
 The first two:
 
@@ -112,7 +116,7 @@ The first two:
 - Fail before opening a store when invoked with invalid or empty arguments.
   The package-consumer smoke test probes this without a database.
 
-## Display conversation images and file attachments
+## Display conversation images, audio and file attachments
 
 Image descriptors:
 
@@ -121,6 +125,18 @@ Image descriptors:
 - Descriptors keep an optional sanitized `original_name` when the runtime supplies upload metadata
   ([runtime contract work][runtime-image-names]). Without it, the neutral image label is used.
 - Descriptors contain no paths or bytes. Unsupported URLs are not fetched.
+
+Audio descriptors:
+
+- `@agent-console/shared/conversation-audio` exports the size limit, the allowed types, the id
+  validator and the normalizer.
+- User and assistant messages can carry `audio`, with at most 16 entries of `id`, `original_name`,
+  and optional `bytes` and `mime`. An entry without `bytes` and `mime` did not pass the daemon's checks.
+- Entries on assistant messages also have `ref`, the exact reference in the message text. Only root
+  and the session's owner receive these entries. Other readers see the reference as plain text.
+- Descriptors contain no paths or bytes. Fetch the file by `id` through the
+  [audio route](../packages/edge/README.md#conversation-audio).
+- The UI package does not play audio yet.
 
 Uploads:
 

@@ -11,4 +11,6 @@ supervisors = [
   "sha256:04c39dc84d8c9f763a835abe0f903a855216ca654e6f6eee73413d8147454122", # coordinator (2026-12-06)
   "sha256:39e28ecfe6bbe0f6dd272245d3610bb7fc1af78c3b3c410923534a7bebe515ee", # salon lane steward (2026-12-06)
   "sha256:d38e04414dd9e4c0fcb2c22c6aed12cbce6f6270b723ddb752c3a7d69e1791d5", # salon delivery steward (2026-12-14)
+  # delivery steward 4 (2026-12-29)
+  "sha256:af6d133e6d28606c3e58938d996a979465373577b484c9362c0e7eebf83fb3fe",
 ]

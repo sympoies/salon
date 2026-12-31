@@ -12,20 +12,24 @@ import { listenOnLoopback, makeEdgeConfig } from "./support.ts";
 const schema = "cli.agent-session.resume-preflight.v1";
 const providerId = "a18a563c-3913-4f21-a82a-7ca859b94a04";
 const caller = { source_session_id: "caller", source_incarnation: "caller-inc" };
-const session = { agent: "claude", resume: providerId, cwd: "/work/project", claude_account: "work", agent_args: ["--model", "opus"] };
+const session = { agent: "claude", resume: providerId, cwd: "/work/project", account: "work", agent_args: ["--model", "opus"] };
 const terminal = { session_created: false, safe_to_retry: false };
 const refusal = { schema_version: schema, ok: false, error: { code: "resume-source-live", message: "a managed source conversation still has a live or busy writer", details: terminal } };
 
-async function fixture(providerOwner: string | null = "owner", permissions: string[] = [], accountField = false, extensions: EdgeExtension[] = []) {
+async function fixture(providerOwner: string | null = "owner", permissions: string[] = [], accountField: unknown = true, extensions: EdgeExtension[] = []) {
   const dir = mkdtempSync(join(tmpdir(), "resume-relay-"));
   const db = join(dir, "access.sqlite");
   const calls: { machine: string; path: string; body: any }[] = [];
-  const state = { status: 200, body: { schema_version: schema, ok: true, data: { agent: "claude", provider_session_id: providerId, machine: "target", account: "work", history_scope: "shared" } } as any, raw: false, omitAccount: false };
+  const state = { targetReads: 0, failList: false, status: 200, body: { schema_version: schema, ok: true, data: { agent: "claude", provider_session_id: providerId, machine: "target", account: "work", history_scope: "shared" } } as any, raw: false, omitAccount: false };
   const daemons = await Promise.all(["source", "target", "forbidden"].map(async machine => {
     const server = createServer(async (req, res) => {
       assert.equal(req.headers.authorization, `Bearer ${machine}-operator`);
       if (req.method === "GET") {
-        res.end(JSON.stringify({ ok: true, data: { capabilities: accountField && machine === "target" ? { session_account_field: true } : {}, sessions: machine === "source" ? [{ id: "caller", session_incarnation: "caller-inc", status: "running" }] : [] } }));
+        if (machine === "target") {
+          state.targetReads++;
+          if (state.failList) return void res.writeHead(503).end();
+        }
+        res.end(JSON.stringify({ ok: true, data: { capabilities: machine === "target" && accountField !== null ? { session_account_field: accountField } : {}, sessions: machine === "source" ? [{ id: "caller", session_incarnation: "caller-inc", status: "running" }] : [] } }));
         return;
       }
       const chunks: Buffer[] = [];
@@ -38,7 +42,7 @@ async function fixture(providerOwner: string | null = "owner", permissions: stri
         return;
       }
       const created = { id: body.id, agent: body.agent, session_incarnation: "created-inc", status: "running",
-        provider_resume: { provider: "claude", session_id: providerId },
+        provider_resume: { provider: body.agent, session_id: providerId },
         claude_account: { schema_version: "agent-session.claude-account.v1", supported: true, state: "bound", selected_account: "work", revision: 1, applied_runtime_id: "created-inc" },
         codex_account: { schema_version: "agent-session.codex-account.v1", supported: true, state: "bound", selected_account: "work", revision: 1, applied_runtime_id: "created-inc" },
       };
@@ -131,6 +135,7 @@ test("resume preflight refuses unauthenticated, unowned, stale, forbidden and cr
       [{ ...caller, machine: "forbidden", session }, "source-relay", 403],
       [{ ...caller, machine: "target", session: { ...session, prompt: "never read a prompt" } }, "source-relay", 400],
       [{ ...caller, machine: "target", session: { ...session, resume: "" } }, "source-relay", 400],
+      [{ ...caller, machine: "target", session: { agent: "agy", account: "work", resume: providerId } }, "source-relay", 400],
       [{ ...caller, machine: "target", session: { ...session, resume_account_explicit: false } }, "source-relay", 400],
     ] as const) {
       const result = await f.post("resume-preflight/v1", body, token);
@@ -269,7 +274,7 @@ test("owned resume preserves explicit consent independently of the resolved acco
       assert.equal(result.status, 201);
       const call = f.calls.at(-1)!;
       assert.equal(call.path, "/sessions/resume/v1");
-      assert.equal(call.body.claude_account, "work");
+      assert.equal(call.body.account, "work");
       assert.equal(call.body.resume_account_explicit, explicit);
     }
     assert.equal(f.calls.length, 2);
@@ -281,8 +286,8 @@ test("resume consent rejects invalid types and consent without resume before tar
   try {
     const invalid = [null, "false", "true", 0, 1, {}, []].map(value => ({ ...session, resume_account_explicit: value }));
     for (const body of [...invalid,
-      { agent: "claude", claude_account: "work", resume_account_explicit: false },
-      { agent: "claude", claude_account: "work", resume_account_explicit: true },
+      { agent: "claude", account: "work", resume_account_explicit: false },
+      { agent: "claude", account: "work", resume_account_explicit: true },
     ]) {
       const result = await f.post("sessions/v1", { ...caller, machine: "target", session: body });
       assert.equal(result.status, 400, JSON.stringify(body));
@@ -293,72 +298,80 @@ test("resume consent rejects invalid types and consent without resume before tar
 });
 
 
-test("resume preflight translates account for the target capability and rejects conflicts", async () => {
-  for (const enabled of [false, true]) {
-    const f = await fixture("owner", [], enabled);
+test("only account reaches owner and relay creates, owned resume and preflight", async () => {
+  for (const agent of ["claude", "codex"]) {
+    const f = await fixture(null, ["provider_import"]);
     try {
-      const { claude_account: _old, ...base } = session;
-      for (const input of [{ account: "work" }, { claude_account: "work" }]) {
-        const result = await f.post("resume-preflight/v1", { ...caller, machine: "target", session: { ...base, ...input } });
-        assert.equal(result.status, 200);
-        assert.deepEqual(result.body, f.state.body);
-        assert.deepEqual(f.calls.at(-1)?.body, { ...base, ...(enabled ? { account: "work" } : { claude_account: "work" }) });
-      }
-      const count = f.calls.length;
-      const result = await f.post("resume-preflight/v1", { ...caller, machine: "target", session: { ...base, account: "other", claude_account: "work" } });
-      assert.equal(result.status, 400);
-      assert.equal(typeof result.body.error.code, "string");
-      assert.deepEqual(result.body.error.details, terminal);
-      assert.equal(f.calls.length, count);
-    } finally { await f.cleanup(); }
-  }
-});
-
-
-test("relay and owner create translate account for each target and reject conflicts", async () => {
-  for (const enabled of [false, true]) {
-    const f = await fixture("owner", [], enabled);
-    try {
-      for (const input of [{ account: "work" }, { claude_account: "work" }]) {
-        for (const owner of [false, true]) {
-          const body = { agent: "claude", ...input };
-          const result = owner ? await f.ownerPost(body) : await f.post("sessions/v1", { ...caller, machine: "target", session: body });
-          assert.equal(result.status, 201, JSON.stringify(result.body));
-          const forwarded = f.calls.at(-1)?.body;
-          assert.equal(forwarded[enabled ? "account" : "claude_account"], "work");
-          assert.equal(forwarded[enabled ? "claude_account" : "account"], undefined);
-        }
-      }
-      for (const owner of [false, true]) {
-        const count = f.calls.length;
-        const body = { agent: "claude", account: "other", claude_account: "work" };
-        const result = owner ? await f.ownerPost(body) : await f.post("sessions/v1", { ...caller, machine: "target", session: body });
-        assert.ok(result.status >= 400 && result.status < 500);
-        assert.equal(typeof result.body.error.code, "string");
-        assert.equal(f.calls.length, count);
-      }
-    } finally { await f.cleanup(); }
-  }
-});
-
-
-test("Codex account is forwarded in preflight and create according to target capability", async () => {
-  for (const enabled of [false, true]) {
-    const f = await fixture(null, ["provider_import"], enabled);
-    try {
-      f.state.body.data.agent = "codex";
-      const selection = { agent: "codex", resume: providerId, account: "work" };
+      f.state.body.data.agent = agent;
+      const create = { agent, account: "work" };
+      const selection = { ...create, resume: providerId };
       const check = await f.post("resume-preflight/v1", { ...caller, machine: "target", session: selection });
-      assert.equal(check.status, 200, JSON.stringify(check.body));
-      assert.deepEqual(f.calls.at(-1)?.body, { agent: "codex", resume: providerId, ...(enabled ? { account: "work" } : { codex_account: "work" }) });
-      const created = await f.ownerPost({ agent: "codex", account: "work" });
-      assert.equal(created.status, 201, JSON.stringify(created.body));
-      assert.equal(f.calls.at(-1)?.body[enabled ? "account" : "codex_account"], "work");
-      assert.equal(f.calls.at(-1)?.body[enabled ? "codex_account" : "account"], undefined);
+      assert.equal(check.status, 200);
+      assert.deepEqual(check.body, f.state.body);
+      assert.deepEqual(f.calls.at(-1), { machine: "target", path: "/resume-preflight/v1", body: selection });
+      for (const result of [
+        await f.ownerPost(create),
+        await f.post("sessions/v1", { ...caller, machine: "target", session: create }),
+        await f.post("sessions/v1", { ...caller, machine: "target", session: selection }),
+      ]) assert.equal(result.status, 201, JSON.stringify(result.body));
+      assert.deepEqual(f.calls.slice(1).map(call => call.path), ["/sessions", "/sessions", "/sessions/resume/v1"]);
+      for (const { body } of f.calls) {
+        assert.equal(body.account, "work");
+        assert.ok(!("claude_account" in body || "codex_account" in body));
+      }
     } finally { await f.cleanup(); }
   }
 });
 
+test("obsolete account keys require an app update before any target access", async () => {
+  const f = await fixture();
+  try {
+    for (const key of ["claude_account", "codex_account"]) {
+      for (const fields of [{ [key]: "work" }, { [key]: null }, { [key]: "work", account: "work" }, { [key]: "work", account: "other" }]) {
+        const create = { agent: "claude", ...fields };
+        const request = { ...caller, machine: "target", session: { ...create, resume: providerId } };
+        const check = await f.post("resume-preflight/v1", request);
+        assert.equal(check.body.schema_version, schema);
+        assert.deepEqual(check.body.error?.details, terminal);
+        assert.equal(check.body.error.code, "resume-unsupported");
+        for (const result of [check, await f.ownerPost(create), await f.post("sessions/v1", request),
+          await f.post("sessions/v1", { ...request, session: create })]) {
+          assert.equal(result.status, 400);
+          assert.equal(typeof result.body.error.code, "string");
+          assert.match(result.body.error.message, /update.*app/i);
+        }
+        assert.equal(f.state.targetReads, 0);
+        assert.deepEqual(f.calls, []);
+      }
+    }
+  } finally { await f.cleanup(); }
+});
+
+test("named operations require positive target support and never retry without an account", async () => {
+  for (const flag of [false, "true", null, true]) {
+    const f = await fixture("owner", [], flag);
+    try {
+      f.state.failList = flag === true;
+      const create = { agent: "claude", account: "work" };
+      const request = { ...caller, machine: "target", session };
+      const check = await f.post("resume-preflight/v1", request);
+      assert.equal(check.body.schema_version, schema);
+      assert.deepEqual(check.body.error?.details, terminal);
+      assert.equal(check.body.error.code, f.state.failList ? "resume-preflight-unavailable" : "resume-unsupported");
+      for (const result of [check, await f.ownerPost(create), await f.post("sessions/v1", request),
+        await f.post("sessions/v1", { ...request, session: create })]) {
+        assert.equal(result.status, f.state.failList ? 503 : 422);
+        assert.equal(typeof result.body.error.code, "string");
+        if (!f.state.failList) assert.match(result.body.error.message, /upgrade.*agent-session/i);
+      }
+      assert.deepEqual(f.calls, []);
+      if (flag === null) {
+        assert.equal((await f.ownerPost({ agent: "claude" })).status, 201);
+        assert.equal(f.calls.at(-1)?.body.account, undefined);
+      }
+    } finally { await f.cleanup(); }
+  }
+});
 
 test("capable daemon must still confirm the selected account on create", async () => {
   const f = await fixture("owner", [], true);
@@ -394,7 +407,7 @@ test("a resume whose stored account the check refuses is refused in the check an
     assert.equal((await f.post("resume-preflight/v1", { ...caller, machine: "target", session: stored })).status, 200);
     assert.equal((await f.post("sessions/v1", { ...caller, machine: "target", session: stored })).status, 201);
     assert.equal(f.calls.at(-1)?.path, "/sessions/resume/v1");
-    assert.equal(f.calls.at(-1)?.body.claude_account, undefined, "the resolved account is not sent as a caller's choice");
+    assert.equal(f.calls.at(-1)?.body.account, undefined, "the resolved account is not sent as a caller's choice");
 
     // A stored account the daemon cannot resolve answers with the daemon's own refusal.
     Object.assign(f.state, { status: 409, body: refusal });

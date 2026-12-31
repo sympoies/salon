@@ -1,4 +1,5 @@
 import { normalizePromptObservation, normalizePromptRequestBinding, type PromptRequestBinding } from "@agent-console/shared/prompt-receipt";
+import { normalizeConversationAudio } from "@agent-console/shared/conversation-audio";
 import { normalizeConversationImages, normalizeConversationFiles } from "@agent-console/shared/conversation-images";
 import { normalizeHistoryRowClass, normalizeHistoryCompaction, normalizeHistoryShellCommand, normalizeHistoryToolParts, normalizeHistoryTextParts, normalizeMailboxEvent, parseSessionNotice, type HistoryTextPart, type HistoryToolPart } from "@agent-console/shared";
 import type { ServerResponse } from "node:http";
@@ -23,6 +24,11 @@ import {
   normalizeStartupStatus,
   normalizePublicSessionDeleteResult,
   normalizeSessionRefresh,
+  CONVERSATION_SWITCH_UNFOLLOWED_CODE,
+  conversationSwitchExplanation,
+  conversationSwitchWaysOut,
+  normalizeConversationSwitch,
+  type ConversationSwitch,
   normalizeSessionWorkspace,
   normalizeSessionOrigin,
   normalizeSessionLaunchEnv,
@@ -54,14 +60,39 @@ export function forwardDaemon(res: ServerResponse, r: DaemonResult): void {
   sendJson(res, r.status, { ok: b.ok ?? ok2xx, data: b.data, error: b.error });
 }
 
-export function forwardDisplayMetadataDaemon(res: ServerResponse, machine: string, sessionId: string, r: DaemonResult): void {
+/** Whether the reader of an answer may read the session that holds the conversation the provider shows. */
+export type ConversationOwnerReadable = (ownerSessionId: string) => boolean;
+
+/**
+ * Leaves only the reason of `conversation-live-elsewhere` in a projected session when its reader may
+ * not read the session that holds the conversation: the ids and the command all lead to that session.
+ */
+export function withholdConversationOwner(session: Record<string, unknown>, readable: ConversationOwnerReadable): Record<string, unknown> {
+  const withheld: Record<string, unknown> = {};
+  for (const field of ["conversation_switch", "conversation_not_opened"] as const) {
+    const shown = session[field] as ConversationSwitch | undefined;
+    if (shown?.reason !== "conversation-live-elsewhere") continue;
+    if (shown.owner_session_id === undefined || !readable(shown.owner_session_id)) withheld[field] = { reason: shown.reason };
+  }
+  return { ...session, ...withheld };
+}
+
+/** An answer that carries the daemon's session record, reduced to its public projection. */
+export function forwardSessionDaemon(res: ServerResponse, r: DaemonResult, ownerReadable: ConversationOwnerReadable): void {
+  const body = r.body as { data?: { session?: unknown } } | undefined;
+  if (!body?.data?.session) return forwardDaemon(res, r);
+  const session = withholdConversationOwner(projectPublicAgentSession(body.data.session), ownerReadable);
+  forwardDaemon(res, { ...r, body: { ...body, data: { ...body.data, session } } });
+}
+
+export function forwardDisplayMetadataDaemon(res: ServerResponse, machine: string, sessionId: string, r: DaemonResult, ownerReadable: ConversationOwnerReadable): void {
   const body = r.body as {ok?: boolean; data?: {session?: unknown}; error?: {code?: unknown}} | undefined;
   const ok2xx = r.status >= 200 && r.status < 300;
   if (!ok2xx || body?.ok === false) {
     sendJson(res, ok2xx ? 502 : r.status, {ok:false,error:safeDaemonError(body?.error?.code, "Title mode update failed.")});
     return;
   }
-  const session = projectPublicAgentSession(body?.data?.session);
+  const session = withholdConversationOwner(projectPublicAgentSession(body?.data?.session), ownerReadable);
   if (session.id !== sessionId || typeof session.agent !== "string") {
     sendJson(res, 502, {ok:false,error:{message:"Invalid title mode daemon response."}});
     return;
@@ -164,13 +195,15 @@ function projectHistoryMessage(value: unknown, resolveIntent?: (binding: PromptR
       ? projectHistoryToolParts(raw.parts, includeOwner).filter(part => part.kind === "tool_result") : [];
   if (role === "user" && toolParts.length) role = "assistant";
   const textParts = role === "assistant" ? projectHistoryTextParts(raw.parts) : [];
+  // Only root and the exact owner may fetch audio on an assistant row, so no other reader sees its entry.
+  const audio = role === "assistant" && !includeOwner ? [] : normalizeConversationAudio(raw.audio, role);
   const compaction = normalizeHistoryCompaction(raw.compaction, rowClass);
   // A shell-escape row carries its command or output in the closed object only.
   const shellCommand = normalizeHistoryShellCommand(raw);
   if (rowClass === "shell_command" && !shellCommand) return null;
   if (!id || !role || text === undefined || (!text && !images.length && !toolParts.length && rowClass !== "compaction" && !shellCommand)) return null;
   if (role === "notice" && (images.length || (!rowClass && !parseSessionNotice(text)))) return null;
-  const projected: Record<string, unknown> = { id, role, text: repeatsToolCalls(text, toolParts, textParts) ? "" : text, ...(rowClass ? { row_class: rowClass } : {}), ...(shellCommand ? { shell_command: shellCommand } : {}), ...(compaction ? { compaction } : {}), ...(images.length ? { images } : {}), ...(files.length ? { files } : {}), ...(toolParts.length ? { tool_parts: toolParts } : {}), ...(textParts.length ? { text_parts: textParts } : {}) };
+  const projected: Record<string, unknown> = { id, role, text: repeatsToolCalls(text, toolParts, textParts) ? "" : text, ...(rowClass ? { row_class: rowClass } : {}), ...(shellCommand ? { shell_command: shellCommand } : {}), ...(compaction ? { compaction } : {}), ...(images.length ? { images } : {}), ...(files.length ? { files } : {}), ...(audio.length ? { audio } : {}), ...(toolParts.length ? { tool_parts: toolParts } : {}), ...(textParts.length ? { text_parts: textParts } : {}) };
   const binding = role === "user" && !rowClass ? normalizePromptRequestBinding(raw.prompt_request) : undefined;
   if (binding) {
     // Never trust a producer-supplied local intent ID. Only the scoped durable
@@ -335,7 +368,8 @@ export function projectHistorySessionsDaemonData(
 export function stripOwnerHistoryFields(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(stripOwnerHistoryFields);
   if (!value || typeof value !== "object") return value;
-  return Object.fromEntries(Object.entries(value).filter(([key]) => !key.startsWith("owner_"))
+  const assistantRow = (value as { role?: unknown }).role === "assistant";
+  return Object.fromEntries(Object.entries(value).filter(([key]) => !key.startsWith("owner_") && !(assistantRow && key === "audio"))
     .map(([key, child]) => [key, stripOwnerHistoryFields(child)]));
 }
 
@@ -613,6 +647,7 @@ export function forwardSessionRefreshDaemon(
   r: DaemonResult,
   expectedMachine: string,
   sessionId: string,
+  ownerReadable: ConversationOwnerReadable,
 ): void {
   const ok2xx = r.status >= 200 && r.status < 300;
   const body = r.body as { ok?: unknown; data?: { machine?: unknown; refresh?: unknown }; error?: { code?: unknown } } | undefined;
@@ -638,7 +673,8 @@ export function forwardSessionRefreshDaemon(
     });
     return;
   }
-  sendJson(res, 200, { ok: true, data: { machine: expectedMachine, refresh } });
+  sendJson(res, 200, { ok: true, data: { machine: expectedMachine,
+    refresh: { ...refresh, session: withholdConversationOwner(refresh.session, ownerReadable) } } });
 }
 
 function maintenanceUnsupported(r: DaemonResult): boolean {
@@ -908,6 +944,16 @@ export function forwardSessionAccountDaemon(
       sendJson(res, r.status, { ok: false, error: refusedClaudeRecheck(body.error) });
       return;
     }
+    if (!ok2xx && body?.error?.code === CONVERSATION_SWITCH_UNFOLLOWED_CODE) {
+      // The daemon answers 500, which clients read as an unknown outcome, but it refuses before it
+      // stops or writes anything. The ids in its details stay out; the session list has them.
+      // The details do not say whether the session is stopped, so the text covers both states.
+      const details = body.error.details as { conversation_switch?: unknown } | null | undefined;
+      const reason = normalizeConversationSwitch(details?.conversation_switch)?.reason ?? "unknown";
+      sendJson(res, 409, { ok: false, error: { code: CONVERSATION_SWITCH_UNFOLLOWED_CODE,
+        message: `The provider is in another conversation than the one this session is bound to. ${conversationSwitchExplanation(reason)} ${conversationSwitchWaysOut(reason)} If the session is stopped, use Recover instead; it opens the bound conversation.` } });
+      return;
+    }
     sendJson(res, ok2xx ? 502 : r.status, {
       ok: false,
       error: safeDaemonError(body?.error?.code, "account switch failed"),
@@ -1094,7 +1140,7 @@ function agentOf(value: unknown): string | undefined {
 function requestAccountOf(value: unknown, provider: AccountProvider): string | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const body = value as Record<string, unknown>;
-  const account = body[`${provider}_account`] ?? (body.agent === provider ? body.account : undefined);
+  const account = body.agent === provider ? body.account : undefined;
   return typeof account === "string" ? account : undefined;
 }
 

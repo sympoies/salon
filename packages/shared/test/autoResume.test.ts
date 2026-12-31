@@ -82,3 +82,20 @@ test("normalizeAutoResumeStatus omits absent optional fields", () => {
     state: "disabled",
   });
 });
+
+test("normalizeAutoResumeStatus preserves capacity retries and failure reasons", () => {
+  for (const failure_reason of ["capacity_retry_exhausted", "control_unavailable", "account_changed"]) {
+    const status = { ...valid, state: "terminal_failure", failure_reason, attempts: 5, failure_class: "provider_capacity" };
+    assert.deepEqual(normalizeAutoResumeStatus(status), status);
+  }
+  const usage = { ...valid, attempts: 0, failure_class: "usage_exhaustion" };
+  assert.deepEqual(normalizeAutoResumeStatus(usage), usage);
+});
+
+test("invalid retry metadata does not discard the auto-resume status", () => {
+  for (const attempts of [-1, 1.5, "2"]) {
+    assert.deepEqual(normalizeAutoResumeStatus({ ...valid, attempts, failure_class: 42 }), valid);
+  }
+  assert.deepEqual(normalizeAutoResumeStatus({ ...valid, failure_class: "future" }),
+    { ...valid, failure_class: "unknown" });
+});

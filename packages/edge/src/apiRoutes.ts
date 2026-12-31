@@ -7,7 +7,7 @@ interface ApiRouteSpec {
   readonly params: readonly string[];
 }
 
-const API_ROUTES = [
+export const API_ROUTES = [
   { id: "debug", pattern: "/api/debug/events", methods: ["GET"], params: [] },
   { id: "debug", pattern: "/api/debug/bundle", methods: ["GET"], params: [] },
   { id: "shell", pattern: "/api/shells/:machine", methods: ["GET", "POST", "DELETE"], params: ["machine"] },
@@ -53,6 +53,7 @@ const API_ROUTES = [
   },
   { id: "remote-image", pattern: "/api/history/sessions/:machine/:id/remote-image/:image", methods: ["GET"], params: ["machine", "id", "image"] },
   { id: "history-image", pattern: "/api/history/sessions/:machine/:id/images/:image", methods: ["GET"], params: ["machine", "id", "image"] },
+  { id: "history-audio", pattern: "/api/history/sessions/:machine/:id/audio/:audio", methods: ["GET"], params: ["machine", "id", "audio"] },
   { id: "resource-events", pattern: "/api/resources/events", methods: ["GET"], params: [] },
   { id: "activity-events", pattern: "/api/activity/events", methods: ["GET"], params: [] },
   { id: "usage", pattern: "/api/usage", methods: ["GET"], params: [] },
@@ -159,6 +160,7 @@ type ApiRouteId = (typeof API_ROUTES)[number]["id"];
 
 interface ApiRouteMatch {
   readonly id: ApiRouteId;
+  readonly pattern: string;
   readonly methodAllowed: boolean;
   readonly params: Readonly<Record<string, string>>;
 }
@@ -179,6 +181,7 @@ export function matchApiRoute(path: string, method: string): ApiRouteMatch | nul
     }
     return {
       id: route.id,
+      pattern: route.pattern,
       methodAllowed: (route.methods as readonly string[]).includes(method),
       params,
     };

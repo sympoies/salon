@@ -5,6 +5,7 @@ import {
   reconcileAgentProfilesByMachine,
   reconcileSessionModesByMachine,
   dashboardActivityObservation,
+  settledConversationSwitch,
   unavailableSessionList,
   withDashboardActivityObservation,
 } from "../src/dashboardSessions.ts";
@@ -587,4 +588,43 @@ test("an older pre-restart poll cannot replace a newer runtime observation", () 
   assert.equal(result.sessions[0]?.runtime_started_at, "2026-07-11T12:00:20Z");
   assert.equal(result.sessions[0]?.title, "new runtime");
   assert.equal(result.sessions[0]?.turn_state, null);
+});
+
+/** Applies session-list polls in order and answers with the switch that the last one lets the view show. */
+function switchPolls() {
+  const sessionsRef = { current: [] as DashboardSession[] };
+  return (result: { at: string; reason?: "conversation-rebind-required" | "conversation-owner-unknown"; incarnation?: string } | "failed") => {
+    applySessionListResult(result === "failed" ? unavailableSessionList(["summit"], "offline") : {
+      ok: true, machines: [{ name: "summit", ok: true, observed_at: result.at }], sessions: [makeSession({
+        activity_observed_at: result.at, session_incarnation: result.incarnation ?? "launch-hs-1",
+        ...(result.reason ? { conversation_switch: { reason: result.reason } } : {}) })],
+    }, { sessionsRef, reachableMachineNamesRef: { current: new Set() }, knownMachineNamesRef: { current: new Set() },
+      setSessions: () => {}, setReachableMachineNames: () => {}, setError: () => {} });
+    return settledConversationSwitch(sessionsRef.current[0]!)?.reason;
+  };
+}
+const at = (second: number) => `2026-07-17T15:00:${String(second).padStart(2, "0")}Z`;
+const REBIND = "conversation-rebind-required";
+
+test("a switch that is being followed shows nothing, and one that lasts is shown", () => {
+  const followed = switchPolls();
+  assert.equal(followed({ at: at(0), reason: REBIND }), undefined);
+  assert.equal(followed({ at: at(1), reason: REBIND }), undefined, "a second read moments later");
+  assert.equal(followed({ at: at(4) }), undefined, "the session followed the switch");
+  assert.equal(followed({ at: at(8), reason: REBIND }), undefined, "a later switch starts again");
+  assert.equal(followed({ at: at(13), reason: REBIND }), REBIND);
+  assert.equal(followed({ at: at(17), reason: REBIND }), REBIND);
+  assert.equal(followed({ at: at(18) }), undefined);
+});
+
+test("only a later successful read of the same runtime confirms a pending switch", () => {
+  const poll = switchPolls();
+  assert.equal(poll({ at: at(0), reason: REBIND }), undefined);
+  assert.equal(poll("failed"), undefined);
+  assert.equal(poll({ at: at(20), reason: REBIND, incarnation: "launch-hs-2" }), undefined, "a new runtime");
+  assert.equal(poll({ at: at(25), reason: REBIND, incarnation: "launch-hs-2" }), REBIND);
+});
+
+test("a switch with any other reason is shown at once", () => {
+  assert.equal(switchPolls()({ at: at(0), reason: "conversation-owner-unknown" }), "conversation-owner-unknown");
 });

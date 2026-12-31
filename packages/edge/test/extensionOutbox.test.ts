@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { createServer, request, type Server } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,6 +11,7 @@ import { AccessStore } from "../src/accessStore.ts";
 import { credentialHash, DeviceCredentialStore } from "../src/deviceCredentials.ts";
 import type { EdgeOutboxInput, EdgeOutboxResult, EdgeOutboxTarget, EdgeExtension, EdgeRoute } from "../src/extensions.ts";
 import { OutboxStore } from "../src/outboxStore.ts";
+import { outboxCredentialGeneration, SharedOutboxDispatcher } from "../src/sharedOutbox.ts";
 import { createEdgeServer } from "../src/server.ts";
 import { listenOnLoopback, makeEdgeConfig } from "./support.ts";
 
@@ -45,6 +47,9 @@ async function fixture(t: TestContext, outboxPollIntervalMs = 60_000, initial: V
   let running = false;
   let observation: { entered(): void; resume: Promise<void> } | undefined;
   const posts: string[] = [];
+  const bodies: Record<string, unknown>[] = [];
+  let capabilities: unknown;
+  let refuseNext = false;
   let sessionReads = 0;
   const initialDispatchObserved = Promise.withResolvers<void>();
   const daemon = createServer(async (req, res) => {
@@ -55,7 +60,7 @@ async function fixture(t: TestContext, outboxPollIntervalMs = 60_000, initial: V
       observation = undefined;
       pending?.entered();
       await pending?.resume;
-      return res.end(JSON.stringify({ ok: true, data: { sessions: [{
+      return res.end(JSON.stringify({ ok: true, data: { capabilities, sessions: [{
         id: input.target.sessionId, status: running ? "running" : "stopped", agent: initial.provider ?? "codex",
         session_incarnation: input.target.sessionIncarnation, capabilities: ["agent-session.reply-delivery.idle-boundary.v1"],
         idle_ready_boundary: { token: crypto.randomUUID(), generation: "1" },
@@ -66,6 +71,13 @@ async function fixture(t: TestContext, outboxPollIntervalMs = 60_000, initial: V
       for await (const chunk of req) raw += String(chunk);
       const body = JSON.parse(raw);
       posts.push(body.text);
+      bodies.push(body);
+      if (refuseNext) {
+        refuseNext = false;
+        return res.writeHead(409).end(JSON.stringify({ ok: false, error: { code: "prompt-not-delivered", details: {
+          receipt: { request_id: body.request_id, session_id: input.target.sessionId,
+            session_incarnation: input.target.sessionIncarnation, outcome: "refused", code: "prompt-not-delivered" } } } }));
+      }
       return res.end(JSON.stringify({ ok: true, data: { submitted: true, session_incarnation: input.target.sessionIncarnation,
         receipt: { request_id: body.request_id, session_id: input.target.sessionId,
           session_incarnation: input.target.sessionIncarnation, outcome: "submitted", code: null, delivery_kind: "idle_boundary" } } }));
@@ -130,7 +142,9 @@ async function fixture(t: TestContext, outboxPollIntervalMs = 60_000, initial: V
       body: value && JSON.stringify(value),
     });
   return {
-    base: async () => edge.base, call, path, posts, results, initialDispatchObserved: initialDispatchObserved.promise, startSession: () => { running = true; },
+    base: async () => edge.base, call, path, posts, bodies, results, initialDispatchObserved: initialDispatchObserved.promise, startSession: () => { running = true; },
+    advertise: (value: unknown) => { capabilities = value; },
+    refuseNextPrompt: () => { refuseNext = true; },
     /** Stop the edge and start another over the same state, as after a configuration change. */
     async restart(variant: Variant) {
       await stop(edge.server);
@@ -522,6 +536,101 @@ for (const [name, variant] of [
   });
 }
 
+const telegramInput: EdgeOutboxInput = { ...input, telegramMessageId: "9007199254740993" };
+
+test("an invalid Telegram message id is refused before anything is stored", async t => {
+  const f = await fixture(t);
+  for (const id of ["", "0", "012", "-1", "+1", "1.5", "1e3", " 1", "1\n", "\uff11", "12345678901234567890", 12345, null, true, ["1"], {}]) {
+    await expectError(await f.call("PUT", primaryToken, { ...input, telegramMessageId: id } as EdgeOutboxInput), 400, "invalid-request");
+  }
+  assert.deepEqual(stored(f.path), { admissions: [], items: [] });
+  assert.equal((await f.call("PUT", primaryToken, { ...input, telegramMessageId: "9999999999999999999" })).status, 201, "19 digits are valid");
+});
+
+test("a Telegram message id survives an edge restart and a resend without reaching the browser queue, the record or logs", async t => {
+  const logged: unknown[][] = [];
+  for (const method of ["debug", "error", "info", "log", "warn"] as const) t.mock.method(console, method, (...args: unknown[]) => { logged.push(args); });
+  const f = await fixture(t, 50);
+  f.advertise({ telegram_message_id: true });
+  const admitted = await f.call("PUT", primaryToken, telegramInput);
+  assert.equal(admitted.status, 201);
+  const visible = [await admitted.text()];
+  const queue = async (path = `?expected_session_incarnation=${input.target.sessionIncarnation}`, init: RequestInit = {}) => {
+    const response = await fetch(`${await f.base()}/api/sessions/fixture/fixture-session/outbox${path}`, {
+      ...init, headers: { authorization: `Bearer ${primaryToken}`, "content-type": "application/json",
+        "x-console-expected-principal": "primary" } });
+    const body = await response.text();
+    assert.equal(response.status, 200, body);
+    visible.push(body);
+    return body;
+  };
+  assert.match(await queue(), /Example reply/, "the browser queue lists the reply");
+
+  await f.restart({});
+  f.refuseNextPrompt();
+  f.startSession();
+  await until(() => stored(f.path).items[0]?.state === "refused", "the daemon refuses the first attempt");
+  const [refused] = stored(f.path).items;
+  await queue();
+  await queue(`/${refused!.id}`, { method: "PATCH", body: JSON.stringify({ operation: "retry_refused", resend_of: refused!.request_id,
+    base_revision: refused!.revision, expected_session_incarnation: input.target.sessionIncarnation }) });
+  await until(() => stored(f.path).items.some(item => item.state === "submitted"), "the resend is delivered");
+  await queue();
+  visible.push(await (await f.call("GET", primaryToken)).text());
+
+  assert.deepEqual(f.bodies.map(body => body.telegram_message_id), [telegramInput.telegramMessageId, telegramInput.telegramMessageId]);
+  assert.notEqual(f.bodies[0]!.request_id, f.bodies[1]!.request_id);
+  assert.doesNotMatch(visible.join("\n"), /telegram|9007199254740993/i);
+  assert.doesNotMatch(JSON.stringify(logged), /telegram|9007199254740993/i);
+});
+
+test("a replay with another Telegram message id conflicts and keeps the stored id", async t => {
+  const f = await fixture(t);
+  assert.equal((await f.call("PUT", primaryToken, telegramInput)).status, 201);
+  assert.equal((await f.call("PUT", primaryToken, telegramInput)).status, 200);
+  await expectError(await f.call("PUT", primaryToken, { ...input, telegramMessageId: "7" }), 409, "input-id-conflict");
+  await expectError(await f.call("PUT", primaryToken, input), 409, "input-id-conflict");
+  assert.deepEqual(stored(f.path).admissions.map(admission => admission.telegramMessageId), [telegramInput.telegramMessageId]);
+  const plain = { ...input, inputId: "plain-input" };
+  assert.equal((await f.call("PUT", primaryToken, plain)).status, 201);
+  await expectError(await f.call("PUT", primaryToken, { ...plain, telegramMessageId: "7" }), 409, "input-id-conflict");
+});
+
+test("an input stored before Telegram message ids existed still replays and is sent unchanged", async t => {
+  const f = await fixture(t, 50);
+  f.advertise({ telegram_message_id: true });
+  assert.equal((await f.call("PUT", primaryToken, input)).status, 201);
+  // The admission hash that earlier releases stored.
+  const scope = JSON.stringify(["primary", input.target.machine, input.target.sessionId, input.target.sessionIncarnation]);
+  const earlier = createHash("sha256").update(JSON.stringify([scope, input.text, input.source.label, input.source.prefix])).digest("hex");
+  const db = new DatabaseSync(f.path);
+  try { db.prepare("UPDATE outbox_extension_inputs SET admission_hash=?").run(earlier); }
+  finally { db.close(); }
+  assert.equal((await f.call("PUT", primaryToken, input)).status, 200);
+  f.startSession();
+  await until(() => stored(f.path).items[0]?.state === "submitted", "the reply is delivered");
+  assert.deepEqual(f.bodies.map(body => Object.keys(body).sort()), [["expected_session_incarnation", "request_id", "require_idle", "text"]]);
+});
+
+for (const [name, atAdmission, atSending, expected] of [
+  ["the daemon never advertises it", undefined, undefined, undefined],
+  ["the daemon stops advertising it before sending", { telegram_message_id: true }, {}, undefined],
+  ["the daemon advertises a value other than true", { telegram_message_id: "true" }, { telegram_message_id: "true" }, undefined],
+  ["the daemon starts advertising it before sending", {}, { telegram_message_id: true }, telegramInput.telegramMessageId],
+] as const) {
+  test(`the Telegram message id follows the capability at sending when ${name}`, async t => {
+    const f = await fixture(t, 50);
+    f.advertise(atAdmission);
+    assert.equal((await f.call("PUT", primaryToken, telegramInput)).status, 201);
+    f.advertise(atSending);
+    f.startSession();
+    await until(() => stored(f.path).items[0]?.state === "submitted", "the reply is delivered");
+    assert.deepEqual(f.posts, [input.source.prefix + input.text]);
+    assert.equal(f.bodies[0]!.telegram_message_id, expected);
+    assert.equal(Object.hasOwn(f.bodies[0]!, "telegram_message_id"), expected !== undefined);
+  });
+}
+
 test("reading an on-behalf record uses its stored grant, not the current route", async t => {
   const f = await fixture(t);
   assert.equal((await relay(f, "PUT", bridgeToken, owned)).status, 201);
@@ -588,4 +697,71 @@ test("a linked resend preserves the original extension input and the successor's
   assert.deepEqual(delivery(next.id), read);
   assert.equal(store.extensionInputForDelivery("other", identity.extensionId, { outboxIntentId: refused.id }), undefined);
   assert.equal(store.extensionInputForDelivery(identity.principalId, identity.extensionId, { receiptRequestId: refused.request_id! }), undefined);
+});
+
+test("a delayed retired lookup cannot revise an extension acknowledgement that won the race", { timeout: 5000 }, async t => {
+  const directory = mkdtempSync(join(tmpdir(), "extension-retired-race-"));
+  const path = join(directory, "state.sqlite");
+  let store = new OutboxStore(path);
+  const target = { principalId: "primary", machine: input.target.machine, sessionId: input.target.sessionId,
+    incarnation: input.target.sessionIncarnation };
+  const identity = { ...key, principalId: target.principalId, extensionId: "fixture" };
+  const principal = { id: target.principalId, token: "synthetic", machines: [target.machine], permissions: [] };
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const daemon = createServer(async (req, res) => {
+    started.resolve();
+    await release.promise;
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ ok: true, data: { receipt: { request_id: req.url!.split("/receipts/")[1]!.split("?")[0],
+      session_id: target.sessionId, session_incarnation: target.incarnation, outcome: "refused", code: "session-blocked" } } }));
+  });
+  const machine = { name: target.machine, url: (await listenOnLoopback(daemon)).base, token: "synthetic" };
+  const dispatcher = new SharedOutboxDispatcher({ store, access: () => ({ machine, principal }) });
+  t.after(() => {
+    release.resolve();
+    dispatcher.stop();
+    daemon.closeAllConnections();
+    daemon.close();
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  const admission = { target, source: input.source, grant: { routeKey: "fixture:inputs", permission: "debug" } };
+  store.admitExtensionInput(identity, admission, input.text, outboxCredentialGeneration(principal, machine), null);
+  const attempt = store.claim(store.candidate(target)!, null)!;
+  store.settle(attempt, null);
+  const entry = store.queueRetirements(target, false)[0]!;
+  store.retireAttempt(target, entry.id, entry.revision, false);
+  await dispatcher.tick();
+  await started.promise;
+  const receiptRequestId = attempt.item.request_id!;
+  const read = () => store.extensionInputForDelivery(identity.principalId, identity.extensionId, { receiptRequestId })!.item;
+  store.settle(attempt, { request_id: receiptRequestId, session_id: target.sessionId,
+    session_incarnation: target.incarnation, outcome: "submitted", code: null });
+  const winner = read();
+  assert.equal(winner.state, "submitted");
+  assert.equal(Object.hasOwn(winner, "text"), false);
+  const delayed = t.mock.method(store, "settle");
+  release.resolve();
+  for (let n = 0; n < 100 && !delayed.mock.callCount(); n++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(delayed.mock.callCount(), 1);
+  dispatcher.stop();
+  store.close();
+  store = new OutboxStore(path);
+  assert.deepEqual(read(), winner);
+  assert.deepEqual(store.reserveRetiredLookups(Date.now() + 60_000, 4), []);
+});
+
+test("a paused edge refuses a new extension input, replays an existing one and admits the refused one once", async t => {
+  const f = await fixture(t);
+  const store = new OutboxStore(f.path);
+  t.after(() => store.close());
+  assert.equal((await f.call("PUT", primaryToken, input)).status, 201);
+  store.pause("deploy-a", 600_000);
+  const next = { ...input, inputId: "paused-input" };
+  await expectError(await f.call("PUT", primaryToken, next), 503, "maintenance");
+  assert.equal((await f.call("PUT", primaryToken, input)).status, 200);
+  store.resume("deploy-a");
+  assert.equal((await f.call("PUT", primaryToken, next)).status, 201);
+  assert.equal((await f.call("PUT", primaryToken, next)).status, 200);
 });

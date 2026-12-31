@@ -18,8 +18,9 @@ async function waitFor(condition: () => boolean, description: string) {
   }
 }
 
-async function fixture() {
+async function fixture(status?: (url: string) => Response | Promise<Response>) {
   const window = new Window({ url: "http://tauri.localhost" });
+  Object.assign(window, { agentConsoleAndroidBoot: { elapsedMs: () => 500 } });
   const globals = { window, document: window.document, navigator: window.navigator, localStorage: window.localStorage,
     Element: window.Element, HTMLElement: window.HTMLElement, HTMLInputElement: window.HTMLInputElement,
     Event: window.Event, IS_REACT_ACT_ENVIRONMENT: true };
@@ -33,7 +34,8 @@ async function fixture() {
   const exchanged = new Promise<void>(resolve => { entered = resolve; });
   const credential = `salon_device_${"X".repeat(43)}`;
   const transport = async (url: string, init: RequestInit & { maxRedirections?: number }) => {
-    if (!url.includes("/pairings/")) return Response.json({ authenticated: false, openAccess: false });
+    if (status && url.endsWith("/api/auth/status")) return status(url);
+    if (!url.includes("/pairings/")) return Response.json({ ok: true, authenticated: false, openAccess: false });
     calls.push({ url, init });
     const body = JSON.parse(String(init.body));
     if (url.endsWith("/claim")) return Response.json({ data: { id: "pairing-fixture", principal: "example-principal",
@@ -47,10 +49,12 @@ async function fixture() {
   Object.assign(globalThis, { __pairingLinkFetch: transport });
   const boundary: Plugin = { name: "pairing-link-transport", enforce: "pre",
     resolveId(id) {
+      if (status && id === "./Dashboard.tsx") return "\0pairing-dashboard";
       if (id === "@tauri-apps/plugin-http") return "\0pairing-link-http";
       if (id.endsWith("TerminalPane.tsx")) return "\0pairing-link-terminal";
     },
     load(id) {
+      if (id === "\0pairing-dashboard") return 'export function Dashboard(){return "Paired dashboard"}';
       if (id === "\0pairing-link-http") return "export const fetch=(url,init)=>globalThis.__pairingLinkFetch(url,init);";
       if (id === "\0pairing-link-terminal") return "export function TerminalPane(){return null}";
     },
@@ -105,6 +109,81 @@ test("native pairing imports reject malformed and non-fragment links with a fixe
     assert.equal(f.calls.length, 0);
     assert.equal(f.runtime.loadServerUrl(), "https://previous.example.test");
     assert.equal(f.runtime.loadToken(), "previous-synthetic-token");
+  } finally { await f.close(); }
+});
+
+function signedIn() {
+  return Response.json({ ok: true, authenticated: true, principal: { id: "example-principal", permissions: [] } });
+}
+
+test("native startup recovers after cancelling a pending pairing link", async () => {
+  let online = false;
+  const f = await fixture(() => {
+    if (!online) throw new TypeError("Offline");
+    return signedIn();
+  });
+  try {
+    f.runtime.importPairingLink(link);
+    const { default: App } = await f.harness.loadModule<typeof import("../src/App.tsx")>("/src/App.tsx");
+    await act(async () => f.root.render(createElement(StrictMode, null, createElement(App))));
+    const button = (label: string) => Array.from(f.container.querySelectorAll("button")).find(b => b.textContent === label);
+    await waitFor(() => Boolean(button("Sign in as example-principal")), "pairing consent");
+    await act(async () => button("Cancel")!.click());
+    await waitFor(() => Boolean(f.container.querySelector(".login-card")), "startup result");
+    assert.ok(button("Retry"), "cancelling pairing exposes Retry");
+    assert.match(f.container.textContent, /could not reach/i);
+    online = true;
+    await act(async () => f.window.dispatchEvent(new f.window.Event("online")));
+    await waitFor(() => f.container.textContent.includes("Paired dashboard"), "automatic reconnection");
+    assert.equal(f.runtime.loadToken(), "previous-synthetic-token");
+  } finally { await f.close(); }
+});
+
+for (const outcome of ["retry", "502", "network error", "refusal", "success", "Android deadline"])
+test(`native startup ${outcome} from the previous server leaves the paired dashboard open`, async () => {
+  let checks = 0;
+  const pending = Promise.withResolvers<Response>();
+  const f = await fixture(url => {
+    if (new URL(url).origin === new URL(link).origin) return signedIn();
+    if (++checks === 1 && outcome === "retry") throw new TypeError("Offline");
+    return pending.promise;
+  });
+  try {
+    let deadline: (() => void) | undefined;
+    if (outcome === "Android deadline") {
+      Object.defineProperty(f.window.navigator, "userAgent", { value: "Android" });
+      const schedule = f.window.setTimeout.bind(f.window);
+      Object.assign(f.window, { setTimeout(callback: () => void, delay: number, ...args: unknown[]) {
+        if (delay === 5_500 && !deadline) deadline = callback;
+        return schedule(callback, delay, ...args);
+      } });
+    }
+    const { default: App } = await f.harness.loadModule<typeof import("../src/App.tsx")>("/src/App.tsx");
+    await act(async () => f.root.render(createElement(StrictMode, null, createElement(App))));
+    const button = (label: string) => Array.from(f.container.querySelectorAll("button")).find(b => b.textContent === label);
+    if (outcome === "retry") {
+      await waitFor(() => Boolean(button("Retry")), "startup recovery");
+      await act(async () => button("Retry")!.click());
+      await waitFor(() => checks === 2, "pending retry");
+    } else {
+      await waitFor(() => checks === 1, "pending first check");
+    }
+    await act(async () => f.runtime.importPairingLink(link));
+    await waitFor(() => Boolean(button("Sign in as example-principal")), "pairing consent");
+    await act(async () => { button("Sign in as example-principal")!.click(); await f.exchanged; f.release(); });
+    await waitFor(() => f.container.textContent.includes("Paired dashboard"), "new dashboard");
+    await act(async () => {
+      if (outcome === "Android deadline") {
+        assert.ok(deadline);
+        deadline();
+      }
+      if (outcome === "network error") pending.reject(new TypeError("Offline"));
+      else if (outcome === "refusal") pending.resolve(Response.json({ ok: true, authenticated: false }));
+      else if (outcome === "success") pending.resolve(signedIn());
+      else pending.resolve(new Response("Unavailable", { status: 502 }));
+    });
+    assert.equal(f.runtime.loadToken(), f.credential);
+    assert.match(f.container.textContent, /Paired dashboard/, `late ${outcome} preserves the dashboard`);
   } finally { await f.close(); }
 });
 

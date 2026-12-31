@@ -134,8 +134,10 @@ import {
 } from "./sessionListNavigation.ts";
 import { MobileSessionList } from "./MobileSessionList.tsx";
 import type { SessionOpener } from "./SessionActivityPopover.tsx";
+import type { ConversationOwnerLookup } from "./ConversationSwitchNotice.tsx";
 import { SessionMaintenanceDrawer } from "./SessionMaintenanceDrawer.tsx";
 import { StatusNotice } from "./StatusNotice.tsx";
+import { LostReplies } from "./LostReplies.tsx";
 import { useStatusNotice } from "./useStatusNotice.ts";
 import { TransientNoticeContext, type TransientNoticeControl } from "./transientNotice.ts";
 import { useResultNotices } from "./useResultNotices.ts";
@@ -978,7 +980,7 @@ export function Dashboard({
         sessionModeObservationsRef.current = reconciled.observations;
         return reconciled.modes;
       });
-      return applySessionListResult(res, {
+      const applied = applySessionListResult(res, {
         sessionsRef,
         reachableMachineNamesRef,
         knownMachineNamesRef,
@@ -986,6 +988,8 @@ export function Dashboard({
         setReachableMachineNames,
         setError,
       });
+      void sharedOutboxClient().observeList(applied.sessions, res.ok ? applied.reachableMachineNames : new Set());
+      return applied;
     },
     [],
   );
@@ -2658,6 +2662,13 @@ export function Dashboard({
     });
   }, [displaySessions, enterSession, focusedKey, openByPhonePreference]);
 
+  const conversationOwner = useCallback<ConversationOwnerLookup>((machine, id) => {
+    const target = displaySessions.find(session => session.machine === machine && session.id === id);
+    const open = target?.created_at === undefined ? undefined
+      : sessionOpener({ machine, session_id: id, session_created_at: target.created_at });
+    return target && { label: sessionLabel(target), open };
+  }, [displaySessions, sessionOpener]);
+
   const onOverviewSession = useCallback((key: string) => {
     const session = sessionsByKey.get(key);
     if (session && openByPhonePreference(session)) return;
@@ -3233,6 +3244,8 @@ export function Dashboard({
         </section>
       ))}
 
+      <LostReplies />
+
       {visible.length === 0 && allHostsDisabled ? (
         <div className="empty session-list-empty">
           <p>All hosts are disabled, so no sessions are shown. Enable a host in Settings, Account hosts.</p>
@@ -3412,6 +3425,7 @@ export function Dashboard({
                   onConversationBusyChange: setConversationBusy,
                   onLineageMarker: (session, navigation) => { if (!phoneConversationLocked) followLineageMarker(session, navigation); },
                   sessionOpener,
+                  conversationOwner,
                 }}
                 terminal={{
                   terminalLayoutKey,
@@ -3507,6 +3521,7 @@ export function Dashboard({
           onClose={() => {
             if (creating) return;
             setShowCreate(false);
+            setCreateError(undefined);
             setPendingSlot(null);
             pendingCreatePageRef.current = null;
           }}

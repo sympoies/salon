@@ -19,7 +19,7 @@ bearer and this body:
   "session": {
     "agent": "claude",
     "resume": "a18a563c-3913-4f21-a82a-7ca859b94a04",
-    "claude_account": "work"
+    "account": "work"
   }
 }
 ```
@@ -92,7 +92,7 @@ The edge checks the target again before dispatch. If support is absent, it retur
 - The origin derives it from the original account request.
 - It does so before inserting the preflight-resolved account pin.
 - The relay keeps `true` and `false` unchanged.
-- It never infers consent from `claude_account`.
+- It never infers consent from the resolved `account` pin.
 - The target checks the account pin separately.
 - The target uses this flag to tell deliberate cancellation consent from a resolved execution
   account when an account transition appears later.

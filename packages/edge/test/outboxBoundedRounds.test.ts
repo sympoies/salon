@@ -94,3 +94,63 @@ test("candidate and blocker checks use the session index and scope-bound item lo
     assert.match(plan[1]!, /SEARCH items USING INDEX.*scope=\?/);
   }
 });
+
+test("retired checks share durable limits across dispatchers, connections and restarts", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const directory = mkdtempSync(join(tmpdir(), "retired-rounds-"));
+  const path = join(directory, "state.sqlite");
+  let store = new OutboxStore(path);
+  const checks: string[] = [];
+  const open = () => new SharedOutboxDispatcher({ store, access: scoped => { checks.push(scoped.sessionId); return null; } });
+  let dispatcher = open();
+  const restart = () => {
+    dispatcher.stop();
+    store.close();
+    store = new OutboxStore(path);
+    dispatcher = open();
+  };
+  const peer = new OutboxStore(path);
+  t.after(() => { dispatcher.stop(); peer.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
+  const attempts = Array.from({ length: 5 }, (_, n) => {
+    const scoped = target(`session-${n}`);
+    store.admit(scoped, "first", "Example", "generation");
+    const attempt = store.claim(store.candidate(scoped)!, null)!;
+    store.settle(attempt, null);
+    const entry = store.queueRetirements(scoped, false)[0]!;
+    store.retireAttempt(scoped, entry.id, entry.revision, false);
+    return attempt;
+  }).sort((a, b) => a.item.request_id! < b.item.request_id! ? -1 : 1);
+  const order = attempts.map(attempt => attempt.target.sessionId);
+  for (let pass = 1; pass <= 10; pass++) {
+    checks.length = 0;
+    await dispatcher.tick();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(checks, order.slice(0, 4));
+    if (pass === 1) {
+      assert.deepEqual(peer.reserveRetiredLookups(now, 4).map(row => row.target.sessionId), order.slice(4));
+    } else {
+      await dispatcher.tick();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.deepEqual(checks, order);
+    }
+    if (pass === 5 || pass === 10) restart();
+    now += 59_999;
+    assert.deepEqual(peer.reserveRetiredLookups(now, 4), []);
+    now++;
+  }
+  checks.length = 0;
+  await dispatcher.tick();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(checks, []);
+  assert.deepEqual(peer.reserveRetiredLookups(now + 60_000, 4), []);
+  const first = attempts[0]!;
+  const requestId = first.item.request_id!;
+  const db = new DatabaseSync(path, { readOnly: true });
+  t.after(() => db.close());
+  const receipt = db.prepare("SELECT json_extract(receipt,'$.outcome') AS outcome FROM outbox_attempts WHERE request_id=?");
+  assert.equal(receipt.get(requestId)?.outcome, "unknown");
+  store.settle(first, { request_id: requestId, session_id: first.target.sessionId,
+    session_incarnation: first.target.incarnation, outcome: "submitted", code: null });
+  assert.equal(receipt.get(requestId)?.outcome, "submitted");
+});

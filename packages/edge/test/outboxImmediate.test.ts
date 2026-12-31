@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
+import { OUTBOX_COMPACTION_RETRY_EXHAUSTED } from "@agent-console/shared/shared-outbox";
 import type { MachineConfig, PrincipalConfig } from "../src/config.ts";
 import { OutboxStore } from "../src/outboxStore.ts";
 import { outboxCredentialGeneration, SharedOutboxDispatcher, type OutboxDispatchOptions } from "../src/sharedOutbox.ts";
@@ -26,6 +27,7 @@ async function fixture(t: TestContext, provider: "claude" | "codex" | "agy" = "c
     refusal: null as string | null,
     status: "running",
     listing: true,
+    onListed: () => {},
     dropListing: false,
     /** A second session on the same machine, when set. */
     otherPhase: null as string | null,
@@ -37,6 +39,7 @@ async function fixture(t: TestContext, provider: "claude" | "codex" | "agy" = "c
     /** How the shell route answers: an outcome, a refusal code, or no answer at all. */
     shell: "command_dispatched" as string,
     paths: [] as string[],
+    receiptRequests: [] as string[],
     lookups: [] as string[],
     /** The receipt every lookup finds, when the daemon has one. */
     lookup: null as { outcome: string; code: string | null } | null,
@@ -60,12 +63,14 @@ async function fixture(t: TestContext, provider: "claude" | "codex" | "agy" = "c
     if (req.url === "/sessions") {
       if (daemon.dropListing) return void req.socket.destroy();
       if (!daemon.listing) { res.writeHead(503); return void res.end("{}"); }
-      return void res.end(JSON.stringify({ ok: true, data: { sessions: [listed(target.sessionId, daemon.phase),
+      res.end(JSON.stringify({ ok: true, data: { sessions: [listed(target.sessionId, daemon.phase),
         ...(daemon.otherPhase ? [listed(other.sessionId, daemon.otherPhase)] : []),
         ...daemon.extra.map(sessionId => listed(sessionId, "waiting"))] } }));
+      return daemon.onListed();
     }
     if (req.url?.includes("/receipts/")) {
       const requestId = req.url.split("/receipts/")[1]!.split("?")[0]!;
+      daemon.receiptRequests.push(`${req.method} ${req.url}`);
       daemon.lookups.push(requestId);
       if (!daemon.lookup) { res.writeHead(404); return void res.end("{}"); }
       return void res.end(JSON.stringify({ ok: true, data: { receipt: { request_id: requestId, session_id: req.url.split("/")[2],
@@ -87,6 +92,9 @@ async function fixture(t: TestContext, provider: "claude" | "codex" | "agy" = "c
         return void res.end(JSON.stringify({ ok: true, data: { ...data, pending: true, receipt: { ...identity, outcome: "pending", code: null } } })); }
       if (mode === "command_dispatched") return void res.end(JSON.stringify({ ok: true,
         data: { ...data, command_dispatched: true, receipt: { ...identity, outcome: mode, code: null } } }));
+      if (mode === "unknown") { res.writeHead(500);
+        return void res.end(JSON.stringify({ ok: false, error: { code: "structured-prompt-outcome-unknown",
+          details: { receipt: { ...identity, outcome: mode, code: "structured-prompt-outcome-unknown" } } } })); }
       res.writeHead(409);
       return void res.end(JSON.stringify({ ok: false, error: { code: mode, details: { receipt: { ...identity, outcome: "refused", code: mode } } } }));
     }
@@ -529,6 +537,101 @@ for (const [reason, options, prepare] of [
     const [item] = f.store.snapshot(target).items;
     assert.deepEqual([item!.state, item!.error_code, item!.request_id], ["refused", "outbox-shell-unavailable", null]);
     assert.deepEqual(f.daemon.paths, []);
+  });
+}
+
+const CODEX_SHELL = "codex_shell_v1";
+test("the queue rechecks a late Codex shell capability before refusing", async t => {
+  const f = await fixture(t, "codex");
+  f.daemon.onListed = () => { f.daemon.capabilities.push(CODEX_SHELL); };
+  f.admit("shell", "! echo hello");
+  await round(f);
+  assert.deepEqual(f.daemon.paths, [SHELL_PATH]);
+});
+
+for (const phase of ["idle", "working"]) {
+  test(`a capable Codex session runs a shell reply at once while ${phase}, in its queue order`, async t => {
+    const f = await fixture(t, "codex");
+    f.daemon.capabilities.push(CODEX_SHELL);
+    f.daemon.phase = phase;
+    f.admit("before", "First prompt");
+    f.admit("shell", "  !echo hello");
+    f.admit("after", "Second prompt");
+    for (let n = 0; n < 4; n++) await round(f);
+    const prompt = `/sessions/${target.sessionId}/prompt/v2`;
+    assert.deepEqual(f.daemon.paths, [prompt, SHELL_PATH, prompt]);
+    assert.deepEqual(f.daemon.posts[1], { text: "! echo hello", expected_session_incarnation: target.incarnation,
+      request_id: f.item("shell").request_id });
+    assert.equal(f.item("shell").state, "command_dispatched");
+    assert.deepEqual(f.daemon.delivered, ["First prompt", "Second prompt"]);
+  });
+}
+
+for (const [reason, options, prepare] of [
+  ["the session lists only the agy capability", {}, f => { f.daemon.capabilities.splice(0, Infinity, SHELL); f.admit("first", "! echo hello"); }],
+  ["the owner check denies it", { shellAllowed: () => false }, f => { f.admit("first", "! echo hello"); }],
+  ["the command is blank", {}, f => { f.admit("first", "!  "); }],
+  ["an extension admitted it", { extensionGrantActive: () => true }, f => {
+    f.store.admitExtensionInput({ principalId: target.principalId, extensionId: "fixture", channel: "fixture", inputId: "first" },
+      { target, source: { channel: "fixture", label: "Fixture", prefix: "! " }, grant: { routeKey: "fixture:inputs", permission: "debug" } },
+      "echo hello", f.generation, null);
+  }],
+] as [string, Partial<OutboxDispatchOptions>, (f: Fixture) => void][]) {
+  test(`Codex refuses a shell reply before claiming it when ${reason}`, async t => {
+    const f = await fixture(t, "codex", undefined, options);
+    f.daemon.capabilities.push(CODEX_SHELL);
+    prepare(f);
+    await round(f);
+    const [item] = f.store.snapshot(target).items;
+    assert.deepEqual([item!.state, item!.error_code, item!.request_id], ["refused", "outbox-shell-unavailable", null]);
+    assert.deepEqual(f.daemon.paths, []);
+  });
+}
+
+// The last two codes make an ordinary Codex prompt wait and go out again by itself.
+for (const code of ["codex-shell-unsupported", "codex-shell-unavailable", "codex-shell-input-blocked", "codex-shell-rejected",
+  "composer-not-empty", "busy"]) {
+  test(`a Codex shell reply refused with ${code} keeps its text and is not sent again`, async t => {
+    let now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    const f = await fixture(t, "codex");
+    f.daemon.capabilities.push(CODEX_SHELL);
+    f.daemon.shell = code;
+    f.admit("first", "! echo hello");
+    for (let n = 0; n < 3; n++) { await round(f); now += 60_000; }
+    assert.deepEqual(f.daemon.paths, [SHELL_PATH]);
+    assert.deepEqual([f.item("first").state, f.item("first").error_code, f.item("first").text], ["refused", code, "! echo hello"]);
+  });
+}
+
+for (const interruption of ["lost", "restart", "unknown"] as const) {
+  test(`a Codex shell reply that ends ${interruption} makes exactly one shell request`, async t => {
+    let now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    const f = await fixture(t, "codex");
+    f.daemon.capabilities.push(CODEX_SHELL);
+    f.daemon.shell = interruption === "restart" ? "hang" : interruption;
+    // A prompt outcome proves nothing about a command.
+    f.daemon.lookup = { outcome: "submitted", code: null };
+    f.admit("first", "! echo hello");
+    if (interruption === "restart") {
+      const posted = new Promise<void>(resolve => { f.daemon.onPost = () => resolve(); });
+      await Promise.race([posted, f.dispatcher.tick()]);
+      f.restart();
+      now += 81_000;
+    }
+    for (let n = 0; n < 4; n++) await round(f);
+    const { state, request_id, revision } = f.item("first");
+    assert.equal(state, "unknown");
+    f.store.finishInconclusiveSettle(f.store.unknownAttempt(target, request_id!)!,
+      f.store.beginSettle(f.store.unknownAttempt(target, request_id!)!));
+    assert.throws(() => f.store.resendUnconfirmed(target, "first", { operation: "resend_unconfirmed", resend_of: request_id!,
+      expected_session_incarnation: target.incarnation, base_revision: revision }, f.generation), /outbox-shell-resend-unavailable/);
+    f.daemon.lookup = { outcome: "command_dispatched", code: null };
+    for (let n = 0; n < 40 && f.item("first").state === "unknown"; n++) await round(f);
+    assert.equal(f.item("first").state, "command_dispatched");
+    assert.deepEqual(f.daemon.paths, [SHELL_PATH]);
+    assert.ok(f.daemon.lookups.every(id => id === request_id));
   });
 }
 
@@ -1104,4 +1207,114 @@ test("a reply held for editing does not expire while held", async t => {
   await f.dispatcher.tick();
   assert.equal(f.item("first").state, "queued");
   assert.deepEqual(f.daemon.posts, []);
+});
+
+test("a retired pending reply recovers its terminal receipt by GET alone", async t => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const f = await fixture(t);
+  f.admit("first", "First reply");
+  const attempt = f.store.claim(f.store.candidate(target)!, null)!;
+  const requestId = attempt.item.request_id!;
+  f.store.settle(attempt, { request_id: requestId, session_id: target.sessionId,
+    session_incarnation: target.incarnation, outcome: "pending", code: null });
+  now += 30_001;
+  const blocker = f.store.queueBlockers(target)[0]!;
+  f.store.retireAttempt(target, blocker.id, blocker.item.revision, false);
+  f.daemon.lookup = { outcome: "submitted", code: null };
+  const db = new DatabaseSync(f.path, { readOnly: true });
+  t.after(() => db.close());
+  const receipt = db.prepare("SELECT json_extract(receipt,'$.outcome') AS outcome FROM outbox_attempts WHERE request_id=?");
+  await f.dispatcher.tick();
+  for (let n = 0; n < 100 && receipt.get(requestId)?.outcome !== "submitted"; n++)
+    await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(f.daemon.receiptRequests, [
+    `GET /sessions/session-a/prompt/v2/receipts/${requestId}?expected_session_incarnation=inc-a`,
+  ]);
+  assert.equal(receipt.get(requestId)?.outcome, "submitted");
+  assert.deepEqual(f.daemon.posts, []);
+  assert.equal(f.store.get(target, "first"), undefined);
+  assert.equal(f.store.candidate(target), undefined);
+});
+
+test("a retired unknown native reply survives busy until a later check confirms submission", async t => {
+  const f = await fixture(t, "agy");
+  f.admit("first", "First reply");
+  const attempt = f.store.claim(f.store.candidate(target)!, null)!;
+  const requestId = attempt.item.request_id!;
+  const identity = { request_id: requestId, session_id: target.sessionId, session_incarnation: target.incarnation };
+  f.store.settle(attempt, null);
+  const entry = f.store.queueRetirements(target, false)[0]!;
+  f.store.retireAttempt(target, entry.id, entry.revision, false);
+  const db = new DatabaseSync(f.path, { readOnly: true });
+  t.after(() => db.close());
+  const receipt = db.prepare("SELECT json_extract(receipt,'$.outcome') AS outcome FROM outbox_attempts WHERE request_id=?");
+  const now = Date.now();
+  const first = f.store.reserveRetiredLookups(now, 1)[0]!;
+  f.store.settle(first, { ...identity, outcome: "refused", code: "busy" });
+  assert.equal(receipt.get(requestId)?.outcome, "unknown");
+  const next = f.store.reserveRetiredLookups(now + 60_000, 1)[0];
+  assert.equal(next?.item.request_id, requestId);
+  f.store.settle(next!, { ...identity, outcome: "submitted", code: null });
+  assert.equal(receipt.get(requestId)?.outcome, "submitted");
+  assert.deepEqual(f.store.reserveRetiredLookups(now + 120_000, 1), []);
+  assert.equal(f.store.get(target, "first"), undefined);
+});
+
+for (const end of ["resume", "expiry"] as const) {
+  test(`a queued reply past the stale limit survives a pause and an edge restart, then is sent once after the ${end}`, async t => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+    const f = await fixture(t);
+    f.admit("first", "Wait for the maintenance");
+    f.store.pause("deploy-a", 10 * 60_000);
+    t.mock.timers.tick(9 * 60_000);
+    await f.dispatcher.tick();
+    assert.equal(f.item("first").state, "queued");
+    f.restart();
+    await f.dispatcher.tick();
+    assert.equal(f.item("first").state, "queued");
+    assert.equal(f.daemon.posts.length, 0);
+    if (end === "resume") f.store.resume("deploy-a");
+    else t.mock.timers.tick(60_000);
+    // Still no host answer: the reply gets its full waiting time from the real end of the pause.
+    f.daemon.listing = false;
+    t.mock.timers.tick(4 * 60_000);
+    await f.dispatcher.tick();
+    assert.equal(f.item("first").state, "queued");
+    f.daemon.listing = true;
+    await f.dispatcher.tick();
+    await f.dispatcher.tick();
+    assert.deepEqual(f.daemon.delivered, ["Wait for the maintenance"]);
+  });
+}
+
+test("a pause leaves the compaction retry limit unchanged and keeps the refused text", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const f = await fixture(t);
+  f.daemon.refusal = "claude-compaction-in-progress";
+  f.admit("first", "Wait for the compaction");
+  await f.dispatcher.tick();
+  assert.equal(f.item("first").state, "queued");
+  t.mock.timers.tick(20 * 60_000);
+  f.store.pause("deploy-a", 15 * 60_000);
+  t.mock.timers.tick(11 * 60_000);
+  await f.dispatcher.tick();
+  assert.equal(f.item("first").state, "refused");
+  assert.equal(f.item("first").error_code, OUTBOX_COMPACTION_RETRY_EXHAUSTED);
+  assert.equal(f.item("first").text, "Wait for the compaction");
+});
+
+test("a send that is open when the pause starts still settles", async t => {
+  const f = await fixture(t);
+  const posted = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  f.daemon.onPost = () => { posted.resolve(); return release.promise; };
+  f.admit("first", "Already on its way");
+  const round = f.dispatcher.tick();
+  await posted.promise;
+  f.store.pause("deploy-a", 60_000);
+  assert.equal(f.store.pauseStatus().in_flight, 1);
+  release.resolve();
+  await round;
+  assert.equal(f.item("first").state, "submitted");
+  assert.equal(f.store.pauseStatus().in_flight, 0);
 });

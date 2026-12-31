@@ -685,6 +685,7 @@ export function ProviderCard({
         </div>
         <div className="usage-provider-badges">
           {isDefault ? <span className="badge usage-default-badge">Default</span> : null}
+          {p.paused === true ? <span className="badge">Paused</span> : null}
           {/* agy-cli reports no plan, so a missing one is not a failed lookup. */}
           {p.plan ? <span className="badge">{p.plan}</span>
             : p.provider === "agy" ? null

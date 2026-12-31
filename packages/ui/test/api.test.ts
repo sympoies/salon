@@ -33,11 +33,11 @@ import {
   fetchLayoutOrder,
   runDebugDiagnostics,
   putLayoutOrder,
-  resumeSession,
   inspectSessionMaintenance,
   executeSessionMaintenanceAction,
   setSessionAutoResume,
   listAccounts,
+  resumeSession,
   switchSessionAccount,
   reverifySessionAccount,
   cancelSessionAutoResume,
@@ -2589,6 +2589,20 @@ test("a refused Claude account switch shows the edge's typed message and is not 
   assert.deepEqual(await switchSessionAccount("claude", "maple", "s1", "sym", "launch-s1"), { ok: false, error: message });
 });
 
+test("an account switch refused for an unfollowed conversation shows the edge's text and is not an unknown outcome", async () => {
+  const message = "The provider is in another conversation than the one this session is bound to.";
+  setFetchMock(async () => jsonResponse({ ok: false, error: { code: "conversation-switch-unfollowed", message } }, { status: 409 }));
+  for (const provider of ["claude", "codex"] as const) {
+    assert.deepEqual(await switchSessionAccount(provider, "maple", "s1", "sym", "launch-s1"), { ok: false, error: message });
+  }
+});
+
+test("a resume that did not open the shown conversation is still a success", async () => {
+  setFetchMock(async () => jsonResponse({ ok: true, data: { machine: "maple", session: { id: "s1", agent: "claude", status: "running",
+    conversation_not_opened: { reason: "conversation-rebind-required", open_command: "/resume synthetic-thread" } } } }));
+  assert.equal((await resumeSession("maple", "s1")).ok, true);
+});
+
 test("Codex account switch rejects confirmation for another runtime incarnation", async () => {
   setFetchMock(async () => jsonResponse({
     ok: true,
@@ -3065,6 +3079,16 @@ test("submitSessionPrompt reports a shell prompt the edge could not check as not
   setFetchMock(async () => jsonResponse({ ok: false, error }, { status: 503 }));
   assert.deepEqual(await submitSessionPrompt("maple", "s1", { text: "!ls", expected_session_incarnation: "launch-s1" }),
     { ok: false, error: error.message });
+});
+
+test("a reply refused during maintenance is reported as not sent by both direct routes", async () => {
+  // The edge sends the bare code as the message.
+  const error = { code: "outbox-maintenance", message: "outbox-maintenance" };
+  setFetchMock(async () => jsonResponse({ ok: false, error }, { status: 503 }));
+  const refused = { ok: false, code: error.code, error: "The server is in maintenance. Nothing was sent. Try again shortly." };
+  assert.deepEqual(await sendSessionInput("maple", "s1", { text: "y" }), refused);
+  assert.deepEqual(await submitSessionPrompt("maple", "s1", { text: "hello", expected_session_incarnation: "launch-s1" }), refused);
+  assert.deepEqual(await submitSessionPrompt("maple", "s1", { text: "hello" }), refused);
 });
 
 test("submitSessionPrompt reports a prompt queued behind the running turn as sent", async () => {

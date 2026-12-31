@@ -125,6 +125,30 @@ Session cards show a preview line:
 - When the machine reports how a session runs, the session details show **Mode**: **Terminal** or
   **Structured**. A structured session has no terminal view.
 
+## When the provider is in another conversation
+
+If you type `/resume` in a Claude or Codex session, the provider can move to a conversation that the
+session does not follow. The session then shows a notice with the reason:
+
+- Another active session holds that conversation. If you may read that session, the notice names it
+  and you can open it from there.
+- The other session records could not be read.
+- The provider did not report the id of the conversation.
+- The session has not followed the switch. This reason appears only after it lasts for a few seconds.
+
+While the notice shows, the machine refuses restarts and account switches. A Claude account switch
+that is already queued stays queued, and the account details say why. To continue, do one of these:
+
+- Resume the previous conversation in the provider.
+- Make the current conversation one that the session can follow, as the notice describes, and run
+  `agent-session rebind` on the machine.
+- If the session is stopped, select **Recover**. It opens the conversation that the session is
+  bound to.
+
+A resume always opens the conversation that the session is bound to. If the provider showed another
+one before it stopped, the notice says that it was not opened. Use **Copy command** to copy the
+command that opens it. Salon does not run the command.
+
 ## Quote a reply
 
 - Select **Quote** under an assistant answer to append it to the reply composer as a Markdown
@@ -262,8 +286,16 @@ The command and its output appear as one **Shell command** block.
 
 ### Shell commands in Codex
 
-Salon refuses a Codex reply that starts with `!` and keeps your draft. Run the command in the terminal
-view instead. The conversation then shows it as a **Shell command** block.
+Start a reply with `!` to run a shell command in a Codex session, for example `! ls`.
+The command and its output appear as one **Shell command** block.
+
+- The command runs outside the Codex sandbox with full access, even if the session is read-only.
+  The composer reminds you before you send it.
+- The session's machine must support it. Otherwise Salon refuses the reply and keeps your draft.
+  You can still run the command in the terminal view.
+- Only the session's owner or root can run one, and the reply cannot have attachments.
+- The command does not wait for the current turn to finish. It never becomes a prompt.
+- If Salon cannot confirm the result, the command may have run. Salon will not run it again.
 
 ### Check an unknown reply
 
@@ -289,6 +321,16 @@ An unconfirmed Antigravity `!` command only has **Check**, because it may have r
 Later replies wait up to 2 minutes. **Continue queue** lets them proceed sooner.
 It leaves the original reply and its status alone. **Discard** removes the saved reply.
 Neither action recalls a message that already arrived.
+
+### When a session is deleted
+
+If a session is deleted outside Salon while your reply is pending, a notice appears above the sessions.
+It shows the session title and your text.
+
+- **Not delivered** means that the session never received the reply.
+- If Salon could not confirm the reply, the notice says that it may have arrived.
+- Press **Copy** to keep the text, or **Dismiss** to remove the notice. Salon does not send the reply again.
+- The notice appears on the device that sent the reply and stays after a reload.
 
 ### Other actions
 

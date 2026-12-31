@@ -7,14 +7,15 @@ import { DeviceCredentialStore, credentialHash, type DeviceIdentity } from "./de
 import { handleDeviceAuth, deviceCookie } from "./deviceAuthRoutes.ts";
 import { join } from "node:path";
 import { acceptsAgentArgs } from "./agentArgs.ts";
-import { accountConflict, accountRefusal, projectAccount, refusedAccount, refusedStoredAccount, translateAccount, unsupportedAgyAccount } from "./createAccount.ts";
+import { ACCOUNT_UPDATE_MESSAGE, accountCapabilityError, hasLegacyAccount, accountRefusal, projectAccount, refusedAccount, refusedStoredAccount } from "./createAccount.ts";
 import { sanitizeAttachmentName } from "@agent-console/shared/conversation-images";
 import { normalizeSavedDraft } from "@agent-console/shared";
+import { forwardHistoryAudio, historyNotFound, setHistoryAudioHeaders } from "./historyAudio.ts";
 import { forwardHistoryImage } from "./historyImages.ts";
 import {isPromptRequestId,isPromptIncarnation,type PromptRequestBinding} from "@agent-console/shared/prompt-receipt";
 import {forwardPromptReceipt} from "./promptReceipts.ts";
 import { SHARED_OUTBOX_MAX_ITEMS, SHARED_OUTBOX_MAX_TEXT_BYTES, isShellReply, normalizeOutboxAdmission, normalizeOutboxTransfer, normalizeQueueOutboxAction, normalizeRefusedOutboxAction, normalizeSubmittedOutboxAction, normalizeUnconfirmedResendAction } from "@agent-console/shared/shared-outbox";
-import { OutboxError, OutboxStore, type ExtensionOutboxGrant, type OutboxTarget } from "./outboxStore.ts";
+import { OUTBOX_MAINTENANCE, OutboxError, OutboxStore, type ExtensionOutboxGrant, type OutboxTarget } from "./outboxStore.ts";
 import { DeliveredSendRefusal } from "./outboxTestRefusal.ts";
 import { outboxCredentialGeneration, outboxReceipt, queueSessions, SharedOutboxDispatcher } from "./sharedOutbox.ts";
 import { TestCredentialStore, testCredentialHash } from "./testCredentials.ts";
@@ -127,7 +128,9 @@ import {
   forwardMaintenanceActionDaemon,
   forwardMaintenancePreviewDaemon,
   forwardSessionDeleteDaemon,
+  forwardSessionDaemon,
   forwardSessionRefreshDaemon,
+  withholdConversationOwner,
   maintenancePreviewFromDaemon,
 } from "./daemonEnvelope.ts";
 import type { HostReader } from "./hostReader.ts";
@@ -143,7 +146,7 @@ import {
 import { startSuccessionStopReconciler } from "./successionStop.ts";
 import { handleCompanionIngress, handleCoordinationRelay, isCoordinationRoute, assertResumeOwnership, continuityConversation, resumeFailure, resumePreflight, resumeRefusal } from "./coordinationRelay.ts";
 import { COMPANION_INGRESS_PATH, handleDeviceInbox, handleInboxRequest, isDeviceInboxRoute } from "./companionInbox.ts";
-import { CompanionInboxStore } from "./companionInboxStore.ts";
+import { CompanionInboxStore, InboxError } from "./companionInboxStore.ts";
 import { BoardQueryError } from "./board/query.ts";
 import { BoardTree, coordinatorTree, type BoardTreeNode } from "./board/tree.ts";
 import { BOARD_RETENTIONS, BOARD_RECORD_SCHEMA, BOARD_SNAPSHOT_SCHEMA } from "./board/record.ts";
@@ -153,7 +156,7 @@ import { openBoardService, type BoardServiceOptions } from "./board/service.ts";
 import { normalizeActivityTurnState, type ActivityTurnState } from "@agent-console/shared/activity";
 import {
   listSpeechEngines, MAX_SPEECH_BYTES, MAX_SPEECH_DURATION_SECONDS, readSpeechAudio, readSpeechEngine,
-  logSpeechSynthesis, readSpeechSynthesis, SPEECH_SYNTHESIS_CAPABILITIES, SPEECH_SYNTHESIS_CONTENT_TYPE, SpeechRequestError,
+  logSpeechSynthesis, logSpeechTranscription, readSpeechSynthesis, SPEECH_SYNTHESIS_CAPABILITIES, SPEECH_SYNTHESIS_CONTENT_TYPE, SpeechRequestError,
   SpeechSynthesisError, synthesisAudioSeconds, synthesizeSpeech, transcribeSpeech,
 } from "./speech.ts";
 
@@ -182,6 +185,27 @@ function maintenanceRequestUnderV1(
 }
 
 const ORDINARY_REQUEST_TIMEOUT_MS = 5 * 60 * 1000;
+const INTERACTIVE_TEST_ROUTES = new Set([
+  "GET /api/machines",
+  "GET /api/sessions",
+  "GET /api/board",
+  "GET /api/history/sessions",
+  "GET /api/history/sessions/:machine/:id/messages",
+  "GET /api/history/sessions/:machine/:id/remote-image/:image",
+  "GET /api/history/sessions/:machine/:id/images/:image",
+  "GET /api/history/sessions/:machine/:id/audio/:audio",
+  "GET /api/resources/events",
+  "GET /api/activity/events",
+  "GET /api/sessions/:machine/:id/drafts",
+  "GET /api/sessions/:machine/:id/drafts/:draft",
+  "GET /api/sessions/:machine/:id/glance",
+  "GET /api/sessions/:machine/:id/buffer",
+  "GET /api/sessions/:machine/:id/outbox",
+  "GET /api/sessions/:machine/:id/outbox/:intent",
+  "PUT /api/sessions/:machine/:id/outbox/:intent",
+  "PATCH /api/sessions/:machine/:id/outbox/:intent",
+  "POST /api/sessions/:machine",
+]);
 // The whole core API of a send-only principal: send into a granted session, read the status of
 // its own queued item for acknowledgement and retry, and transcribe push-to-talk audio.
 const SEND_ONLY_ROUTES = new Set(["POST attachments", "PUT outbox-item", "GET outbox-item", "POST speech-transcription"]);
@@ -287,6 +311,8 @@ export interface EdgeServerOptions {
   readonly successionStopReconcileIntervalMs?: number;
   readonly attachmentUploadTimeoutMs?: number;
   readonly ordinaryRequestTimeoutMs?: number;
+  /** Upload deadline for a transcription request before the provider call; default 15 seconds. */
+  readonly speechTranscriptionUploadTimeoutMs?: number;
   /** Default deadline for a daemon call whose route sets none. */
   readonly daemonTimeoutMs?: number;
   /** Limit on the caller's session list read that names a relayed create's repository. */
@@ -367,6 +393,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
   const remoteImage = createRemoteImageService(config.remoteImage ?? { ...remoteImageDefaults, stateDir: join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "salon") }, options.remoteImageFetch);
   const attachmentUploadTimeoutMs = options.attachmentUploadTimeoutMs ?? ATTACHMENT_UPLOAD_TIMEOUT_MS;
   const ordinaryRequestTimeoutMs = options.ordinaryRequestTimeoutMs ?? ORDINARY_REQUEST_TIMEOUT_MS;
+  const speechTranscriptionUploadTimeoutMs = options.speechTranscriptionUploadTimeoutMs ?? 15_000;
   const failedCreateLookupMs = options.failedCreateLookupMs ?? FAILED_CREATE_LOOKUP_MS;
   const failedCreateLookupIntervalMs = options.failedCreateLookupIntervalMs ?? FAILED_CREATE_LOOKUP_INTERVAL_MS;
   // Validated before anything starts, so a bad extension fails startup.
@@ -570,15 +597,16 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
   };
   // Machine access permits a read-only observation after an ownership change.
   // Dispatch and admission still require ownership of the exact incarnation, or for a
-  // send-only principal a current send grant or extension answer for it. Managed testers never send.
+  // send-only principal a current send grant or extension answer for it. Interactive testers need exact ownership even for observation.
   const outboxAccess = (target: OutboxTarget, purpose: "observe" | "dispatch", observedCreatedAt?: string) => {
     const principal = config.openAccess ? (target.principalId === openPrincipal.id ? openPrincipal : undefined)
       : config.multiUser ? principalById(target.principalId)
       : target.principalId === legacyPrincipal.id ? legacyPrincipal : undefined;
     const machine = byName.get(target.machine);
-    if (!principal || (principal.managedCredential && !isSendOnlyPrincipal(principal)) || !machine || machine.active === false
+    if (!principal || (principal.managedCredential && !principal.interactiveTest && !isSendOnlyPrincipal(principal)) || !machine || machine.active === false
       || !principalCanAccessMachine(principal, target.machine)
       || machinePreferences?.disabled(principal.id).has(target.machine)
+      || (principal.interactiveTest && !accessStore?.ownsSession(principal.id, target.machine, target.sessionId, target.incarnation))
       || (purpose === "dispatch" && config.multiUser && !isRootPrincipal(principal)
         && !principalMayUseSession(principal, target.machine, target.sessionId, target.incarnation, observedCreatedAt))) return null;
     return { principal, machine };
@@ -592,13 +620,13 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
   // A shell reply needs more than dispatch access: a send grant or a cross-owner view never runs commands.
   const outboxShellAllowed = (target: OutboxTarget, principal: PrincipalConfig): boolean =>
     !config.multiUser || isRootPrincipal(principal)
-      || accessStore?.ownsSession(principal.id, target.machine, target.sessionId, target.incarnation) === true;
+      || (!principal.interactiveTest && accessStore?.ownsSession(principal.id, target.machine, target.sessionId, target.incarnation) === true);
   // `principal` is the target principal. An on-behalf grant needs the route capability, the caller still
   // holding the route permission and machine access, and the owner exactly owning the incarnation (root owns nothing here).
   const extensionGrantActive = (target: OutboxTarget, grant: ExtensionOutboxGrant, principal: PrincipalConfig): boolean => {
     const route = extensions.routes.find(route => route.key === grant.routeKey && route.permission === grant.permission
       && route.methods.some(method => method !== "GET"));
-    if (!route) return false;
+    if (!route || principal.interactiveTest) return false;
     if (grant.callerPrincipalId !== undefined) {
       const caller = principalById(grant.callerPrincipalId);
       return route.outboxOwnerDispatch === true && config.multiUser && caller !== undefined && !caller.managedCredential
@@ -646,6 +674,11 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     } finally {
       if (timer !== undefined) clearTimeout(timer);
     }
+  };
+  // Reply posts that bypass the outbox. Without a durable store there is no pause to respect.
+  const directSend = async <T>(post: () => Promise<T>): Promise<T> => {
+    const id = outboxStore?.beginSend(DEFAULT_DAEMON_TIMEOUT_MS);
+    try { return await post(); } finally { if (id) outboxStore!.endSend(id); }
   };
   const outboxDispatcher = outboxStore ? new SharedOutboxDispatcher({
     store: outboxStore, access: outboxAccess, accessNeedsObservation: outboxAccessNeedsObservation,
@@ -741,7 +774,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
   // A read grant with the history opt-in shows the text of its session's current conversation and
   // nothing else. It never passes through the checks above, so no other history route widens.
   const historyTextGrants = (principal: PrincipalConfig, machine: string) =>
-    principal.managedCredential && !isSendOnlyPrincipal(principal) && !principal.permissions.length
+    principal.managedCredential && !principal.interactiveTest && !isSendOnlyPrincipal(principal) && !principal.permissions.length
       && principalCanAccessMachine(principal, machine) && byName.get(machine)?.active !== false
       ? accessStore?.historyReadGrants(principal.id, machine) ?? [] : [];
   const canReadHistoryText = (principal: PrincipalConfig, machine: string, historyId: string) => {
@@ -764,7 +797,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
 
   // The session's current owner when the extension hook may be asked about it at all.
   const extensionEligibleOwner = (principal: PrincipalConfig, access: EdgeManagedSessionAccessKind, machine: string, sessionId: string): PrincipalConfig | undefined =>
-    extensions.checksManagedSessionAccess && principal.managedCredential === true && isSendOnlyPrincipal(principal) === (access === "send")
+    extensions.checksManagedSessionAccess && !principal.interactiveTest && principal.managedCredential === true && isSendOnlyPrincipal(principal) === (access === "send")
       ? managedAccessOwner(principal, machine, accessStore?.sessionGrant(machine, sessionId)?.principalId) : undefined;
   // The only caller of the hook. The identity comes from one observed daemon row, never from the
   // ownership table or the request, so without a complete row the answer is no.
@@ -782,12 +815,15 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
   // as `list`, and collects its key here, so that its row is reduced before anything else uses it.
   const readAccessFor = (principal: PrincipalConfig, listOnly?: Set<string>) => {
     const viewer = viewerAccessFor(principal);
-    if (!principal.managedCredential || isSendOnlyPrincipal(principal) || principal.permissions.length) return viewer;
+    if (!principal.managedCredential || principal.interactiveTest || isSendOnlyPrincipal(principal) || principal.permissions.length) return viewer;
     return (machine: string, sessionId: string, session?: Record<string, unknown>) => {
       if (viewer?.(machine, sessionId)) return true;
       const owner = accessStore?.managedGrantOwner(principal.id, machine, sessionId);
       if ((owner !== undefined && principalCanAccessMachine(principal, machine)
-        && byName.get(machine)?.active !== false && accessStore?.ownsSession(owner, machine, sessionId) === true)
+        && byName.get(machine)?.active !== false && accessStore?.ownsSession(owner, machine, sessionId) === true
+        // A reader must not repair the tester's ownership when it observes a replacement.
+        && (!session || !configuredPrincipals.get(owner)?.interactiveTest
+          || (typeof session.session_incarnation === "string" && accessStore.ownsSession(owner, machine, sessionId, session.session_incarnation))))
         || extensionAllowsSession(principal, "read", session)) return true;
       if (!listOnly || !session || !extensionAllowsSession(principal, "list", session)) return false;
       listOnly.add(sessionRowKey(session));
@@ -808,7 +844,9 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     if (!config.multiUser || principalHasGlobalRead(principal)) return rows;
     // List-only managed grants do not extend board visibility.
     const access = viewerAccessFor(principal);
-    return rows.filter(row => accessStore?.ownsSession(principal.id, row.machine, row.session_id)
+    return rows.filter(row => principal.interactiveTest
+      ? row.session_incarnation && accessStore?.ownsSession(principal.id, row.machine, row.session_id, row.session_incarnation)
+      : accessStore?.ownsSession(principal.id, row.machine, row.session_id)
       || access?.(row.machine, row.session_id));
   };
   const decoratedSessionsForReader = (principal: PrincipalConfig, sessions: Array<Record<string, unknown>>, access: SessionAccess | null = viewerAccessFor(principal), listOnly?: ReadonlySet<string>) => {
@@ -816,9 +854,16 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     const visible = config.multiUser ? visibleSessions(principal, sessions, accessStore, access, principalHasGlobalRead(principal)) : sessions;
     const scoped = markSessionTree(visible, () => retainedTreeRows(principal))
       .map(session => listOnly?.has(sessionRowKey(session)) ? listOnlySession(session) : session);
-    const metadata = Object.assign({}, ...extensions.extensions.map(extension => extension.decorateSessions?.(decorationContext(principal), scoped)));
-    return { sessions: scoped, metadata };
+    const readable = new Set(scoped.filter(session => !listOnly?.has(sessionRowKey(session)))
+      .map(session => JSON.stringify([session.machine, session.id])));
+    const rows = !config.multiUser ? scoped : scoped.map(session =>
+      withholdConversationOwner(session, owner => readable.has(JSON.stringify([session.machine, owner]))));
+    const metadata = Object.assign({}, ...extensions.extensions.map(extension => extension.decorateSessions?.(decorationContext(principal), rows)));
+    return { sessions: rows, metadata };
   };
+  // An answer about one session has no current row of another one to check, so with several
+  // principals it never names the owner. The session list does, for a reader of that session.
+  const singleAnswerNamesOwner = () => !config.multiUser;
   const displaySessionsForReader = (principal: PrincipalConfig, sessions: Array<Record<string, unknown>>) =>
     decoratedSessionsForReader(principal, sessions).sessions;
 
@@ -1120,6 +1165,14 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             }
             return machine;
           },
+          beginSend: timeoutMs => {
+            try {
+              const id = outboxStore?.beginSend(timeoutMs);
+              return () => { if (id) outboxStore!.endSend(id); };
+            } catch (error) {
+              throw error instanceof OutboxError && error.code === OUTBOX_MAINTENANCE ? new InboxError(OUTBOX_MAINTENANCE) : error;
+            }
+          },
         });
       });
       return;
@@ -1129,8 +1182,6 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     // open-access mode. Relay traffic bypasses browser debug projections.
     if (isCoordinationRoute(path)) {
       await handleCoordinationRelay(config, accessStore, req, res, url, board, async (principal, machine, body, startMark, lineage, reserve, recovery, onClaimed) => {
-        const conflict = accountConflict(body);
-        if (conflict) { sendJson(res, 400, { ok: false, error: { code: "account-conflict", message: `account conflicts with ${conflict}` } }); return true; }
         const projectedBody = projectCreateSessionBody(body);
         const invalidField = (field: string) => {
           sendJson(res, 400, { ok: false, error: { code: "invalid-request", message: `invalid create-session field: ${field}` } });
@@ -1252,8 +1303,13 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
 
     // Everything below /api requires auth.
     if (path.startsWith("/api/")) {
+      if (matchApiRoute(path, method)?.id === "history-audio") setHistoryAudioHeaders(res);
       const principal = principalForRequest(req);
       if (!principal) {
+        const transcription = matchApiRoute(path, method);
+        if (transcription?.id === "speech-transcription" && transcription.methodAllowed) {
+          logSpeechTranscription({ provider: "unknown", status: 401, code: "unauthorized", audioBytes: null, latencyMs: 0 });
+        }
         sendJson(res, 401, { ok: false, error: { message: "unauthorized" } });
         if (!isDebugRoute(path)) {
           debugEvents.record({
@@ -1474,10 +1530,14 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
 
     // Managed testers and senders have no ordinary-principal base powers. These
     // allowlists fail closed for new routes, including GET endpoints for shells/settings.
-    if (isSendOnlyPrincipal(_principal) ? !SEND_ONLY_ROUTES.has(`${method} ${route.id}`) : _principal.managedCredential && (method !== "GET" || ![
-      "machines", "sessions", "board", "history-sessions", "history-messages", "history-image", "remote-image",
+    const interactive = _principal.interactiveTest;
+    if (interactive ? !INTERACTIVE_TEST_ROUTES.has(method + " " + route.pattern)
+      : isSendOnlyPrincipal(_principal) ? !SEND_ONLY_ROUTES.has(`${method} ${route.id}`) : _principal.managedCredential && (method !== "GET" || ![
+      "machines", "sessions", "board", "history-sessions", "history-messages", "history-image", "history-audio", "remote-image",
       "resource-events", "activity-events", "glance", "buffer", "saved-drafts", "saved-draft",
     ].includes(route.id))) {
+      // Only a sender can be here with an audio read: it learns no more than any other excluded caller.
+      if (route.id === "history-audio") return historyNotFound(res);
       sendJson(res, 403, { ok: false, error: { message: "forbidden" } });
       return;
     }
@@ -1489,14 +1549,16 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     }
 
     const scopedMachine = route.params.machine;
-    if (config.multiUser && scopedMachine && _principal.dispatchMachines?.includes(scopedMachine)
+    if (config.multiUser && scopedMachine && (interactive || _principal.dispatchMachines?.includes(scopedMachine))
       && !principalCanAccessMachine(_principal, scopedMachine)) {
       sendJson(res, 403, { ok: false, error: { message: "machine is not granted" } }); return;
     }
 
     let rootSessionIncarnation: string | undefined;
-    const isHistoryItem = ["history-messages", "history-star", "history-resume", "history-image", "remote-image"].includes(route.id);
-    if (config.multiUser && route.params.machine && route.params.id && !isHistoryItem) {
+    const isHistoryItem = ["history-messages", "history-star", "history-resume", "history-image", "history-audio", "remote-image"].includes(route.id);
+    // Interactive queue requests validate the body and exact local grant before live observation.
+    const interactiveQueue = interactive && (route.id === "outbox" || route.id === "outbox-item");
+    if (config.multiUser && route.params.machine && route.params.id && !isHistoryItem && !interactiveQueue) {
       const machine = routeParam(route, "machine");
       const sessionId = routeParam(route, "id");
       if (isSendOnlyPrincipal(_principal)) {
@@ -1527,11 +1589,10 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     if (config.multiUser && isHistoryItem) {
       const machine = routeParam(route, "machine");
       const historyId = routeParam(route, "id");
-      if (["history-messages", "history-image", "remote-image"].includes(route.id)
+      if (["history-messages", "history-image", "history-audio", "remote-image"].includes(route.id)
         ? !canReadHistory(_principal, machine, historyId) && !(route.id === "history-messages" && canReadHistoryText(_principal, machine, historyId))
         : historyActor(_principal, machine, historyId) === undefined) {
-        sendJson(res, 404, { ok: false, error: { message: "history session not found" } });
-        return;
+        return historyNotFound(res);
       }
     }
     const permissionByRoute: Readonly<Record<string, PrincipalPermission | undefined>> = {
@@ -1625,10 +1686,31 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         if (intent !== null && !isPromptRequestId(intent)) throw new OutboxError("outbox-invalid-request", 400);
         await withMachine(res, routeParam(route, "machine"), async machine => {
           const target: OutboxTarget = { principalId: _principal.id, machine: machine.name, sessionId, incarnation };
+          if (interactive) {
+            if ((admission && isShellReply(admission.text)) || (method === "PATCH" && queueAction?.operation !== "cancel")
+              || !outboxAccess(target, "dispatch")) throw new OutboxError("outbox-authorization-changed", 403);
+            const item = intent ? outboxStore.get(target, intent) : undefined;
+            if (admission && item && item.text !== admission.text) {
+              throw new OutboxError("outbox-intent-conflict", 409);
+            }
+            if (!admission) {
+              if (intent && !item) throw new OutboxError("outbox-intent-not-found", 404);
+              if (queueAction && item?.revision !== queueAction.base_revision) throw new OutboxError("outbox-revision-conflict", 409);
+              const live = await aggregateSessions([machine]);
+              assertRequestAuthorized();
+              if (!live.sessions.some(row => row.id === sessionId && row.session_incarnation === incarnation)
+                || !outboxAccess(target, "dispatch")) throw new OutboxError("outbox-session-changed", 409);
+            }
+          }
           if (method === "GET") {
-            const value = intent ? outboxStore.get(target, intent) : outboxStore.queueSnapshot(target);
-            if (!value) throw new OutboxError("outbox-intent-not-found", 404);
-            sendJson(res, 200, { ok: true, data: intent ? { item: value } : value }); return;
+            if (intent) {
+              const item = outboxStore.get(target, intent);
+              if (!item) throw new OutboxError("outbox-intent-not-found", 404);
+              sendJson(res, 200, { ok: true, data: { item } });
+            } else {
+              sendJson(res, 200, { ok: true, data: outboxStore.queueSnapshot(target, interactive) });
+            }
+            return;
           }
           let observedCreatedAt: string | undefined;
           if (admission || transfer || isResend) {
@@ -1892,32 +1974,59 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       }
 
       case "speech-transcription": {
-        if (!csrfExempt(req)) return forbidCrossOrigin(res);
+        const startedAt = performance.now();
         const provider = config.speechProviders.find((candidate) => candidate.id === routeParam(route, "provider"));
+        if (!csrfExempt(req)) {
+          logSpeechTranscription({
+            provider: provider && canAccessSpeechProvider(provider, _principal) ? provider.id : "unknown",
+            status: 403, code: "cross-origin-forbidden", audioBytes: null, latencyMs: performance.now() - startedAt,
+          });
+          return forbidCrossOrigin(res);
+        }
         if (!provider || !canAccessSpeechProvider(provider, _principal)) {
+          logSpeechTranscription({ provider: "unknown", status: 404, code: "speech-provider-not-found", audioBytes: null, latencyMs: performance.now() - startedAt });
           sendJson(res, 404, { ok: false, error: { message: "speech provider not found" } });
           return;
         }
-        armRequestDeadline(req, res, 15_000);
+        const disconnect = new AbortController();
+        const abortOnClose = () => {
+          if (!res.writableEnded) disconnect.abort();
+        };
+        res.once("close", abortOnClose);
+        let audioBytes: number | null = null;
         try {
+          armRequestDeadline(req, res, speechTranscriptionUploadTimeoutMs);
           const engine = readSpeechEngine(req);
           const { audio, contentType } = await readSpeechAudio(req);
+          audioBytes = audio.length;
           armRequestDeadline(req, res, 125_000);
-          const disconnect = new AbortController();
-          const abortOnClose = () => {
-            if (!res.writableEnded) disconnect.abort();
-          };
-          res.once("close", abortOnClose);
-          try {
-            assertRequestAuthorized();
-            const result = await transcribeSpeech(provider, audio, contentType, engine, disconnect.signal);
-            if (!res.destroyed) sendJson(res, 200, { ok: true, data: { ...result, provider: provider.id } });
-          } finally {
-            res.off("close", abortOnClose);
-          }
+          assertRequestAuthorized();
+          const result = await transcribeSpeech(provider, audio, contentType, engine, disconnect.signal);
+          logSpeechTranscription({ provider: provider.id, status: 200, code: null, audioBytes, latencyMs: performance.now() - startedAt });
+          if (!res.destroyed) sendJson(res, 200, { ok: true, data: { ...result, provider: provider.id } });
         } catch (error) {
-          if (!(error instanceof SpeechRequestError)) throw error;
-          if (!res.destroyed) sendJson(res, error.status, { ok: false, error: { message: error.message } });
+          // The deadline answers 408 itself; log the status actually sent.
+          if (res.headersSent) {
+            logSpeechTranscription({ provider: provider.id, status: 408, code: "request-timed-out", audioBytes, latencyMs: performance.now() - startedAt });
+            return;
+          }
+          if (error instanceof SpeechRequestError) {
+            logSpeechTranscription({
+              provider: provider.id, status: error.status,
+              code: disconnect.signal.aborted ? "client-disconnected" : error.code,
+              audioBytes: error.receivedBytes ?? audioBytes, latencyMs: performance.now() - startedAt,
+            });
+            if (!res.destroyed) sendJson(res, error.status, { ok: false, error: { message: error.message } });
+          } else if (error instanceof RequestAuthorizationError) {
+            logSpeechTranscription({ provider: provider.id, status: 401, code: "unauthorized", audioBytes, latencyMs: performance.now() - startedAt });
+            throw error;
+          } else {
+            // Fixed code only: the error text never reaches the log.
+            logSpeechTranscription({ provider: provider.id, status: 500, code: "internal-error", audioBytes, latencyMs: performance.now() - startedAt });
+            throw error;
+          }
+        } finally {
+          res.off("close", abortOnClose);
         }
         return;
       }
@@ -2218,6 +2327,13 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       case "history-image": {
         await withReadMachine(res, routeParam(route, "machine"), (machine) =>
           forwardHistoryImage(res, machine, routeParam(route, "id"), routeParam(route, "image")));
+        return;
+      }
+
+      case "history-audio": {
+        await withReadMachine(res, routeParam(route, "machine"), (machine) =>
+          forwardHistoryAudio(res, machine, routeParam(route, "id"), routeParam(route, "audio"),
+            () => canReadOwnerHistory(_principal, machine.name, routeParam(route, "id"))));
         return;
       }
 
@@ -2860,11 +2976,11 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           const body = await readJsonBody(req).catch(() => undefined);
           forwardDaemon(
             res,
-            await daemonFetch(machine, `/sessions/${encodeURIComponent(sessionId)}/send`, {
+            await directSend(() => daemonFetch(machine, `/sessions/${encodeURIComponent(sessionId)}/send`, {
               method: "POST",
               body: body ?? {},
               debug: daemonDebug(requestId),
-            }),
+            })),
           );
         });
         return;
@@ -2897,10 +3013,13 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             };
             authorize();
             if (!attempt) throw new OutboxError("outbox-not-unknown", 409);
-            const check = outboxStore.beginSettle(attempt);
-            const result = await daemonFetch(machine,
-              `/sessions/${encodeURIComponent(sessionId)}/prompt/v2/${encodeURIComponent(promptRequestId)}/settle?expected_session_incarnation=${encodeURIComponent(incarnation)}`,
-              { method: "POST", debug: daemonDebug(requestId) });
+            // Settle can submit the prompt. A refusal here must keep the earlier inconclusive result.
+            const { check, result } = await directSend(async () => {
+              const check = outboxStore.beginSettle(attempt);
+              return { check, result: await daemonFetch(machine,
+                `/sessions/${encodeURIComponent(sessionId)}/prompt/v2/${encodeURIComponent(promptRequestId)}/settle?expected_session_incarnation=${encodeURIComponent(incarnation)}`,
+                { method: "POST", debug: daemonDebug(requestId) }) };
+            });
             authorize();
             const code = (result.body as { error?: { code?: unknown } } | undefined)?.error?.code;
             if (result.status === 404) {
@@ -2940,9 +3059,9 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         }
         await withMachine(res, routeParam(route, "machine"), async (machine) => {
           if (await refuseCodexShellPrompt(res, machine, sessionId, body.text)) return;
-          const result=await daemonFetch(machine, `/sessions/${encodeURIComponent(sessionId)}/prompt/v2`, {
+          const result=await directSend(() => daemonFetch(machine, `/sessions/${encodeURIComponent(sessionId)}/prompt/v2`, {
             method:"POST",body,debug:daemonDebug(requestId),
-          });
+          }));
           forwardFencedStructuredPromptDaemon(res, result, body.expected_session_incarnation, body.require_idle);
         });
         return;
@@ -2956,11 +3075,11 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           if (await refuseCodexShellPrompt(res, machine, sessionId, (body as { text?: unknown } | undefined)?.text)) return;
           forwardDaemon(
             res,
-            await daemonFetch(machine, `/sessions/${encodeURIComponent(sessionId)}/prompt`, {
+            await directSend(() => daemonFetch(machine, `/sessions/${encodeURIComponent(sessionId)}/prompt`, {
               method: "POST",
               body: body ?? {},
               debug: daemonDebug(requestId),
-            }),
+            })),
           );
         });
         return;
@@ -3043,7 +3162,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
               body: {},
               debug: daemonDebug(requestId),
             });
-            forwardDaemon(res, result);
+            forwardSessionDaemon(res, result, singleAnswerNamesOwner);
           });
         });
         return;
@@ -3591,7 +3710,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         const body = {title_mode:raw.title_mode,expected_revision:raw.expected_revision,expected_session_created_at:raw.expected_session_created_at};
         await withMachine(res, routeParam(route,"machine"), async machine => {
           await serializeSessionMutation(`${machine.name}\u0000${sessionId}`, async () => {
-            forwardDisplayMetadataDaemon(res, machine.name, sessionId, await daemonFetch(machine, `/sessions/${encodeURIComponent(sessionId)}/display-metadata`, {method:"POST",body,debug:daemonDebug(requestId)}));
+            forwardDisplayMetadataDaemon(res, machine.name, sessionId, await daemonFetch(machine, `/sessions/${encodeURIComponent(sessionId)}/display-metadata`, {method:"POST",body,debug:daemonDebug(requestId)}), singleAnswerNamesOwner);
           });
         });
         return;
@@ -3604,13 +3723,14 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
           const body = method === "PATCH" ? await readJsonBody(req).catch(() => undefined) : undefined;
           await serializeSessionMutation(`${machine.name}\u0000${sessionId}`, async () => {
             if (method === "PATCH") {
-              forwardDaemon(
+              forwardSessionDaemon(
                 res,
                 await daemonFetch(machine, `/sessions/${encodeURIComponent(sessionId)}`, {
                   method: "PATCH",
                   body: body ?? {},
                   debug: daemonDebug(requestId),
                 }),
+                singleAnswerNamesOwner,
               );
               return;
             }
@@ -3671,7 +3791,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
               });
               return;
             }
-            forwardSessionRefreshDaemon(res, daemonResult, machineName, sessionId);
+            forwardSessionRefreshDaemon(res, daemonResult, machineName, sessionId, singleAnswerNamesOwner);
           });
         });
         return;
@@ -3681,13 +3801,18 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         if (!csrfExempt(req)) return forbidCrossOrigin(res);
         await withMachine(res, routeParam(route, "machine"), async (machine) => {
           const body = await readJsonBody(req).catch(() => undefined);
-          const conflict = body && typeof body === "object" && !Array.isArray(body) && accountConflict(body as Record<string, unknown>);
-          if (conflict) {
-            sendJson(res, 400, { ok: false, error: { code: "account-conflict", message: `account conflicts with ${conflict}` } }); return;
+          if (hasLegacyAccount(objectProp(body))) {
+            sendJson(res, 400, { ok: false, error: { code: "invalid-request", message: ACCOUNT_UPDATE_MESSAGE } }); return;
           }
           const projectedBody = projectCreateSessionBody(body);
           if (typeof projectedBody === "string") {
             sendJson(res, 422, { ok: false, error: { message: `invalid create-session field: ${projectedBody}` } });
+            return;
+          }
+          if (interactive && (Object.keys(body as object).some(key => !["agent", "cwd", "title", "prompt"].includes(key))
+            || !isOutboxProvider(projectedBody.agent)
+            || (typeof projectedBody.prompt === "string" && isShellReply(projectedBody.prompt)))) {
+            sendJson(res, 422, { ok: false, error: { message: "invalid create-session body" } });
             return;
           }
           if (config.multiUser && projectedBody.id !== undefined) {
@@ -3787,7 +3912,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         && session.session_incarnation.length > 0
         && (resultIncarnation === null || session.session_incarnation === resultIncarnation);
     });
-    return matches.length === 1 ? projectPublicAgentSession(matches[0]) : null;
+    return matches.length === 1 ? withholdConversationOwner(projectPublicAgentSession(matches[0]), singleAnswerNamesOwner) : null;
   }
 
   async function currentOwnedSessionIds(
@@ -3876,7 +4001,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     const { agent, resume, cwd, agent_profile, agent_args } = requestBody;
     let checkedBody = requestBody;
     if (extensions.checksSessionAccount && typeof resume === "string" && isAccountProvider(agent)
-      && requestBody[`${agent}_account`] === undefined) {
+      && requestBody.account === undefined) {
       // Only the daemon knows the account the conversation is stored with. Its refusal here is the one the resume would get.
       const stored = await resumePreflight(machine, { agent, resume, cwd, agent_profile, agent_args });
       const body = objectProp(stored.body);
@@ -3886,7 +4011,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
         sendJson(res, stored.status, { ok: false, error: body?.error });
         return;
       }
-      checkedBody = { ...requestBody, [`${agent}_account`]: account };
+      checkedBody = { ...requestBody, account };
     }
     const accountRefused = await refusedAccount(extensions.checkSessionAccount, machine, checkedBody);
     if (accountRefused !== undefined) {
@@ -3894,13 +4019,13 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
       sendJson(res, 409, accountRefusal(accountRefused));
       return;
     }
-    const unsupported = await unsupportedAgyAccount(machine, requestBody);
+    const unsupported = await accountCapabilityError(machine, requestBody);
     if (unsupported) {
       await startMark;
-      sendJson(res, 409, { ok: false, error: unsupported });
+      const { status, code, message } = unsupported;
+      sendJson(res, status, { ok: false, error: { ...(resume ? resumeFailure(code) : { code }), message } });
       return;
     }
-    await translateAccount(machine, requestBody);
     if (config.multiUser) requestBody.id = sessionId;
     const requestedAgentProfile = requestBody.agent_profile;
     if (typeof requestedAgentProfile === "string") {
@@ -4365,7 +4490,7 @@ function visibleSessions(
     if (!grant) return false;
     const claimant = grant.principalId === principalId ? principalId
       : viewerAccess?.(machine, id, session) ? grant.principalId : undefined;
-    if (claimant === undefined) return false;
+    if (claimant === undefined || (principal.interactiveTest && grant.incarnation !== incarnation)) return false;
     // A conversation change the console did not see (such as a clear)
     // leaves the grant's provider id behind; the daemon's continuity chain
     // from the granted incarnation and conversation proves the successor.
@@ -4614,7 +4739,7 @@ function projectCreateSessionBody(value: unknown): Record<string, unknown> | str
     body.title_state = titleState;
   }
   const account = projectAccount(raw, body);
-  return account === true ? body : account;
+  return account === true ? body : account || "account";
 }
 
 // Keep only display labels, never the raw user agent.

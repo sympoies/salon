@@ -6,7 +6,7 @@ and [Outbox lifecycle recovery](outbox-lifecycle-recovery.md).
 
 ## Before you start
 
-- These runbooks use the `import-owner` and `agent-console-outbox-lifecycle` commands.
+- These runbooks use the `import-owner`, `agent-console-outbox-lifecycle` and `agent-console-outbox-pause` commands.
 - Only a maintainer authorized to manage the edge's ownership database runs them.
 - Run `import-owner` from the repository root.
 - Use the deployment's private edge configuration.
@@ -516,6 +516,42 @@ The edge reads the session board of every configured machine about every 30 seco
 - The edge keeps only the class, the status code and the times. It never stores or logs the
   token, the response body, the URL or the error text.
 
+## Check pending replies before removing a session
+
+Check for unresolved replies before you remove or replace a session, especially before running
+`agent-session delete` directly on its host.
+
+Before you start:
+
+- Run the command as the database owner, with the edge package installed.
+- The database must be a private regular file owned by that user (mode 0600 or 0400).
+
+1. Count replies for the session:
+
+   ```bash
+   agent-console-outbox-lifecycle --db "$STATE_DB" --machine "$MACHINE" --session "$SESSION" --counts
+   ```
+
+   - The command opens the database read-only, runs no migration and never changes the database file.
+     It adds no files while the edge runs, but after shutdown SQLite may leave two harmless files
+     (an empty `-wal` and a `-shm`) beside the database.
+   - For each session incarnation it prints reply counts by state, the oldest `created_at`, the
+     newest `updated_at` and `blocks_removal`.
+   - The counts cover every principal. The output omits reply text, reply IDs, principals and
+     devices.
+
+2. Read `blocks_removal`:
+   - `blocks_removal` uses the same rule as the edge lifecycle fence.
+   - If `blocks_removal` is `0`, no edge-admitted reply can still reach the session at the time
+     of the check. A new reply can still arrive afterwards.
+   - If `blocks_removal` is greater than `0`, removing the session directly on its host can
+     cancel waiting replies. Wait for them to settle or remove the session through the edge.
+   - If the command exits non-zero, the database could not be read or its schema is unsupported.
+     Do not treat a failed check as zero pending replies.
+
+> [!NOTE]
+> Replies that never left the browser are not included in these counts.
+
 ## Repair one verified completed archive
 
 This repairs one legacy [outbox lifecycle fence](outbox-lifecycle-recovery.md).
@@ -613,3 +649,44 @@ Before you start:
    - Only then does it release the repaired fence, with another exact-row compare-and-swap.
    - Until that succeeds, admission stays fenced.
    - The repair command submits no reply.
+
+## Pause replies while you replace the edge
+
+This refuses new replies during a [maintenance pause](reply-maintenance-pause.md).
+
+Before you start:
+
+- Run the command as the database owner, in the environment of the running edge.
+- The database must be a private regular file owned by that user (mode 0600).
+- Choose a new token for each replacement, for example a deployment ID.
+- Measure how long the replacement and its checks take. The longest pause is 900 seconds.
+
+1. Start the pause. Repeating the command with the same token returns the same expiry:
+
+   ```bash
+   agent-console-outbox-pause pause --db "$STATE_DB" --token "$TOKEN" --seconds 900
+   ```
+
+2. Read the status until `in_flight` is 0:
+
+   ```bash
+   agent-console-outbox-pause status --db "$STATE_DB"
+   ```
+
+   - One send can stay open for 80 seconds, so allow more than that.
+   - If `in_flight` does not reach 0 in time, go to step 5 and keep the old edge.
+
+3. Check that `remaining_ms` covers the backup, the replacement and its checks.
+   If it does not, go to step 5 and keep the old edge. Otherwise replies can open on an unchecked edge.
+
+4. Back up the database, replace the edge and check it. The new edge starts paused.
+
+5. End the pause:
+
+   ```bash
+   agent-console-outbox-pause resume --db "$STATE_DB" --token "$TOKEN"
+   ```
+
+   - `"resumed": true` means that no new reply was accepted before this moment.
+   - `"resumed": false` means that the pause had already ended. Replies may have been accepted since,
+     so a restored backup could lose them.

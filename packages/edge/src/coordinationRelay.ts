@@ -1,5 +1,5 @@
 import { acceptsAgentArgs } from "./agentArgs.ts";
-import { accountConflict, projectAccount, refusedAccount, translateAccount, unsupportedAgyAccount, type SessionAccountCheck } from "./createAccount.ts";
+import { ACCOUNT_UPDATE_MESSAGE, accountCapabilityError, hasLegacyAccount, projectAccount, refusedAccount, type SessionAccountCheck } from "./createAccount.ts";
 import { createSessionTimeoutMs, isAccountProvider, isSessionMode, normalizeAccountNickname } from "@agent-console/shared/api";
 import { normalizeSessionLineageRef, normalizeSessionRole, SESSION_LINEAGE_SCHEMA } from "@agent-console/shared/lineage";
 import { createHash, randomUUID } from "node:crypto";
@@ -315,9 +315,12 @@ export function continuityConversation(session: Record<string, unknown>, provide
     || resume?.provider !== provider || resume.session_id !== previous.to_conversation) return null;
   return previous.to_conversation as string;
 }
-function grant(store: AccessStore, target: Identity, state?: Snapshot): string {
+function grant(config: EdgeConfig, store: AccessStore, target: Identity, state?: Snapshot): string {
   const grant = store.sessionGrant(target.machine, target.session_id);
   if (!grant) return fail(403, "ownership-unknown", `session ownership is unknown; ${OWNERSHIP_RECOVERY}`);
+  if (grant.incarnation !== target.session_incarnation && config.principals.some(p => p.id === grant.principalId && p.interactiveTest)) {
+    return fail(409, "session-incarnation-conflict", "session incarnation changed");
+  }
   const session = state?.sessions.find(s => s.id === target.session_id);
   const resume = object(session?.provider_resume);
   // Only the configured machine's live snapshot can prove a native resume.
@@ -351,7 +354,7 @@ function current(snapshot: Snapshot, target: Identity): Record<string, unknown> 
   return session;
 }
 function principalFor(config: EdgeConfig, store: AccessStore, target: Identity, state?: Snapshot): PrincipalConfig {
-  const id = grant(store, target, state);
+  const id = grant(config, store, target, state);
   const principal = config.principals.find(p => p.id === id);
   if (!principal || !principal.machines.includes(target.machine)) return fail(403, "machine-forbidden", "machine is not permitted");
   return principal;
@@ -495,7 +498,7 @@ const SERVICE_BOARD_KEYS = ["source_service_id", "source_service_generation", "o
 const SERVICE_PEER_KEYS = ["source_service_id", "source_service_generation"];
 // The daemon sets `lineage`; everything else a service may set in `session`.
 const SERVICE_SESSION_KEYS = ["agent", "cwd", "workspace", "launch_env", "title_mode", "title", "prompt", "agent_args",
-  "agent_profile", "codex_account", "claude_account", "account", "lineage", "role", "session_mode", "notice_kind", "notice_source", "notice_id"];
+  "agent_profile", "account", "lineage", "role", "session_mode", "notice_kind", "notice_source", "notice_id"];
 const MACHINE_NAME = /^[\x21-\x7e]{1,128}$/;
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 interface ServiceSelectors { serviceId: string; generation: string; owner: string; machine: string }
@@ -603,7 +606,7 @@ async function serviceCreate(config: EdgeConfig, store: AccessStore, relayMachin
 const RESUME_OR_IDENTITY_KEYS = ["id", "provider_resume_id", "resume_id"];
 
 const RESUME_SCHEMA = "cli.agent-session.resume-preflight.v1";
-const RESUME_CHECK_KEYS = ["agent", "resume", "cwd", "claude_account", "codex_account", "account", "agent_profile", "agent_args"];
+const RESUME_CHECK_KEYS = ["agent", "resume", "cwd", "account", "agent_profile", "agent_args"];
 const RESUME_ERRORS: Readonly<Record<string, string>> = {
   "resume-history-missing": "the exact provider conversation is unavailable in the selected account history",
   "resume-account-mismatch": "the requested account does not match the original conversation account",
@@ -636,7 +639,7 @@ export async function resumePreflight(machine: MachineConfig, session: Record<st
   if (result.status === 200 && body?.schema_version === RESUME_SCHEMA && body.ok === true
     && data && data.agent === session.agent && data.provider_session_id === session.resume && data.machine === machine.name
     && normalizeAccountNickname(data.account) !== null && typeof data.account === "string"
-    && (session.account === undefined && session.claude_account === undefined && session.codex_account === undefined || (session.account ?? session.claude_account ?? session.codex_account) === data.account)
+    && (session.account === undefined || session.account === data.account)
     && (data.history_scope === undefined || data.history_scope === "account" || data.history_scope === "shared")) {
     return { status: result.status, body: { schema_version: RESUME_SCHEMA, ok: true,
       data: { agent: data.agent, provider_session_id: data.provider_session_id, machine: data.machine, account: data.account,
@@ -890,8 +893,6 @@ async function attestedCreate(config: EdgeConfig, store: AccessStore, source: Ma
   if (request.no_parent !== true || (session.lineage != null && (!object(session.lineage) || Object.keys(object(session.lineage)!).length > 0))) return fail(400, "role-requires-root", "attested create requires a root");
   const resumeField = ["resume", "resume_id", "provider_resume_id", "resume_account_explicit"].find(key => Object.hasOwn(session, key));
   if (resumeField) return fail(400, "resume-unsupported", `attested create cannot use ${resumeField}`);
-  const conflict = accountConflict(session);
-  if (conflict) return fail(400, "account-conflict", `account conflicts with ${conflict}`);
   const body = project(session);
   if (typeof body === "string") return fail(400, "console-create-invalid-body", `invalid create-session field: ${body}`);
   if (session.work !== undefined && session.work !== null) { if (!object(session.work)) return attestedInvalid(); body.work = session.work; }
@@ -918,9 +919,6 @@ async function attestedCreate(config: EdgeConfig, store: AccessStore, source: Ma
   const fresh = timestamp <= Date.now() + 60_000 && timestamp >= Date.now() - 7 * 86400_000;
   const refusal = await refusedAccount(checkSessionAccount, machine, body);
   if (refusal !== undefined) return fail(409, "account-refused", refusal);
-  const unsupported = await unsupportedAgyAccount(machine, body);
-  if (unsupported) return fail(409, unsupported.code, unsupported.message);
-  await translateAccount(machine, body);
   body.id = session.id;
   const wire = JSON.stringify(body);
   const binding = Buffer.from(JSON.stringify({ schema_version: "agent-session.console-create-binding.v1", scope: "create", origin_machine: caller.machine,
@@ -937,10 +935,17 @@ async function attestedCreate(config: EdgeConfig, store: AccessStore, source: Ma
     operationEpoch: Math.floor(timestamp / 1000) };
   try {
     if (!await liveCaller()) return attestedForbidden();
-    const claim = store.claimAttestedCreate(key);
+    let claim = store.claimAttestedCreate(key, body.account === undefined ? "reserve" : "check");
+    if (claim.kind === "available") {
+      const unsupported = await accountCapabilityError(machine, body);
+      if (!await liveCaller()) return attestedForbidden();
+      // A concurrent request may have claimed the operation during discovery.
+      claim = store.claimAttestedCreate(key, unsupported ? "check" : "reserve");
+      if (claim.kind === "available" && unsupported) return fail(unsupported.status, unsupported.code, unsupported.message);
+    }
     if (claim.kind === "conflict") return fail(409, "console-start-operation-conflict", "operation conflicts with a previous request");
     if (claim.kind === "expired") return fail(409, "console-start-operation-expired", "operation receipt expired; inspect the destination");
-    if (claim.kind === "unproven") return attestedUnavailable();
+    if (claim.kind === "unproven" || claim.kind === "available") return attestedUnavailable();
     if (claim.kind === "fenced") return fail(409, "console-start-operation-conflict", "session id belongs to a previous operation");
     const dispatchKey = `${machine.url}\0${session.id}`;
     if (claim.kind === "repeat") {
@@ -1054,7 +1059,7 @@ async function admitDelivery(config: EdgeConfig, store: AccessStore, source: Mac
   const recipientSession = current(destinationState, to);
   // Ownership can change during asynchronous probes. Recheck immediately
   // before submission; destination independently fences its live incarnation.
-  if (!sourceStillOwned() || grant(store, to) !== recipientPrincipal.id
+  if (!sourceStillOwned() || grant(config, store, to) !== recipientPrincipal.id
     || !recipientAllowed(recipientSession)) return fail(403, "principal-forbidden", "recipient is not permitted");
   return { destination, ingress };
 }
@@ -1155,7 +1160,7 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
           const owner = store.sessionGrant(target.machine, target.session_id);
           if (!owner && session.status === "running") unknownOwnershipCount++;
           if (!owner || !owners.has(owner.principalId)) return [];
-          try { grant(store, target, state); }
+          try { grant(config, store, target, state); }
           catch (error) {
             if (!(error instanceof RelayError)) throw error;
             const ownership = store.sessionGrant(target.machine, target.session_id);
@@ -1212,8 +1217,9 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
         messagingMachines: new Set((config.coordinationRelays ?? []).map(entry => entry.machine)), nowMs: board.now(),
       }, query);
       const visibleRef = (ref: BoardSessionRef | null): BoardSessionRef | null => ref && permitted(ref) ? ref : null;
-      // A managed credential (tester or sender) owns no sessions, so it is never an excluded owner.
-      const excludedOwnerCount = config.principals.filter(principal => principal.id !== "root" && !principal.managedCredential
+      // Among managed principals only interactive testers can own sessions.
+      const excludedOwnerCount = config.principals.filter(principal => principal.id !== "root"
+        && (!principal.managedCredential || principal.interactiveTest)
         && !grant.owners.includes(principal.id)).length;
       const grantComplete = excludedOwnerCount === 0 && config.machines.every(machine =>
         machine.active === false || grant.machines.includes(machine.name));
@@ -1275,15 +1281,14 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
       const caller = identity({ machine: relay.machine, session_id: request.source_session_id, session_incarnation: request.source_incarnation });
       if (!caller) return fail(400, "invalid-request", "source identity required");
       const session = object(request.session);
+      if (hasLegacyAccount(session)) return fail(400, "resume-unsupported", ACCOUNT_UPDATE_MESSAGE);
       if (!session || Object.keys(session).some(key => !RESUME_CHECK_KEYS.includes(key))
         || typeof session.agent !== "string" || !session.agent || typeof session.resume !== "string" || !session.resume
-        || ["cwd", "claude_account", "codex_account", "account", "agent_profile"].some(key => session[key] !== undefined && typeof session[key] !== "string")
+        || ["cwd", "account", "agent_profile"].some(key => session[key] !== undefined && typeof session[key] !== "string")
         || (session.agent_args !== undefined && (!Array.isArray(session.agent_args) || !session.agent_args.every(v => typeof v === "string")
           || !acceptsAgentArgs(session.agent, session.agent_args)))
         || (request.machine !== undefined && (typeof request.machine !== "string" || !request.machine))) return fail(400, "invalid-request", "invalid resume check request");
-      if (accountConflict(session)) return fail(400, "account-conflict", "conflicting account fields");
       const forwarded = { ...session };
-      delete forwarded.account; delete forwarded.claude_account; delete forwarded.codex_account;
       if (projectAccount(session, forwarded) !== true) return fail(400, "invalid-request", "invalid account");
       // Check the exact existing caller grant without snapshot-driven incarnation
       // advancement, start marks, or any ownership claim during a read-only check.
@@ -1291,7 +1296,8 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
       const machine = config.machines.find(m => m.name === (request.machine ?? relay.machine));
       if (!machine || !principal.machines.includes(machine.name)) return fail(403, "machine-forbidden", "machine is not permitted");
       assertResumeOwnership(store, principal, machine, session);
-      await translateAccount(machine, forwarded);
+      const unsupported = await accountCapabilityError(machine, forwarded);
+      if (unsupported) return fail(unsupported.status, unsupported.code, unsupported.message);
       const result = await resumePreflight(machine, forwarded);
       const account = object(object(result.body)?.data)?.account;
       const refusal = checkSessionAccount && isAccountProvider(session.agent) && typeof account === "string"
@@ -1322,6 +1328,7 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
         try { request = object(await readJsonBody(req, CREATE_BODY_LIMIT_BYTES)); }
         catch (error) { if (error instanceof RequestBodyTooLargeError) return createBodyTooLarge(error.limitBytes); request = null; }
       }
+      if (hasLegacyAccount(object(request?.session))) return fail(400, "invalid-request", ACCOUNT_UPDATE_MESSAGE);
       if (config.attestedCreateEnabled && request) {
         const suspicious = containsIntent(request);
         if (suspicious || (Object.hasOwn(request, "attest_role") && (typeof request.attest_role !== "boolean" || !uniqueKeys(text)))) return attestedInvalid();

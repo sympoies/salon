@@ -1,4 +1,5 @@
 import { strict as assert } from "node:assert";
+import { existsSync, readFileSync } from "node:fs";
 import { after, test } from "node:test";
 import { Window } from "happy-dom";
 import { act, createElement, type ComponentType } from "react";
@@ -236,18 +237,24 @@ test("#921 a stopped Conversation tile offers Recover through the slot's resume"
   assert.match(render("summit/hs-1"), /<button[^>]*aria-busy="true"[^>]*disabled=""[^>]*>Recover<\/button>/, "the slot's pending resume");
 });
 
-test("#921 the phone pane and the Dashboard conversation panel get the same Recover", () => {
+test("the removed live conversation panel is gone from the package", () => {
+  assert.equal(existsSync(new URL("../src/LiveConversationPanel.tsx", import.meta.url)), false);
+  const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { exports: Record<string, unknown> };
+  assert.equal("./live-conversation-panel" in pkg.exports, false);
+});
+
+test("#921 the phone pane and the tile pane get the same Recover", () => {
   const slot = uiSource("SessionSlot.tsx");
   assert.match(slot, /const conversationRecovery = s \? \{ onRecover: \(\) => void onResume\(s\), pending: resumingKey === sessionKey\(s\) \|\| repairingSessions \}/);
   assert.match(slot, /<PhoneConversationPane[^>]*recovery=\{conversationRecovery\}/);
+  assert.match(slot, /<SessionConversationPane[^>]*recovery=\{conversationRecovery\}/);
   assert.doesNotMatch(uiSource("Dashboard.tsx"), /LiveConversationPanel/);
 });
 
-test("#921 the phone pane and the mobile conversation panel pass their terminal switch to Possibly stuck", () => {
+test("#921 the phone pane passes its terminal switch to Possibly stuck", () => {
   const slot = uiSource("SessionSlot.tsx");
   assert.match(slot, /<PhoneConversationPane[^>]*onTerminal=\{onTerminal \? \(\) => onTerminal\(s\) : undefined\}/);
   assert.match(uiSource("PhoneConversationPane.tsx"), /<ConversationComposer[^>]*onTerminal=\{onTerminal\}/);
-  assert.match(uiSource("LiveConversationPanel.tsx"), /<ConversationComposer[^>]*onTerminal=\{onTerminal\}/);
 });
 
 // A session whose host reports `terminal_input: "read_only"` has no terminal view (#1372).

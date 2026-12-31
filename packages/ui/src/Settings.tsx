@@ -2,6 +2,7 @@ import { DeviceSettings } from "./DeviceSettings.tsx";
 import { PairingRecipient } from "./PairingRecipient.tsx";
 import { ScanPairingLinkButton } from "./PairingLinkActions.tsx";
 import { getPrincipalStorageNamespace, localStorageGetItem, localStorageSetItem } from "./storage.ts";
+import { isPhoneHeader } from "./phoneTier.ts";
 import { usePhoneLayout } from "./usePhoneLayout.ts";
 import { ExtensionSettingsPanels } from "./extensions.tsx";
 import { MachineOrderList } from "./MachineOrderList.tsx";
@@ -45,6 +46,8 @@ import { browserNotificationPermission } from "./attentionAlerts.ts";
 import { clientVersionInfo, versionCopyText } from "./clientVersion.ts";
 import { writeTerminalClipboardText } from "./terminalClipboard.ts";
 import { THEME_MODES, useTheme, type ThemeMode } from "./theme.ts";
+import { IconButton } from "./IconButton.tsx";
+import { CloseIcon } from "./icons.tsx";
 import { AppSelect } from "./AppSelect.tsx";
 
 const categories = ["Display", "Sessions", "System"] as const;
@@ -61,6 +64,7 @@ export interface SettingsProps {
   // "manage" is the settings hub reached from the header gear (all sections).
   readonly variant?: "connect" | "manage";
   readonly signedOutReason?: string;
+  readonly recovery?: { retrying: boolean; onRetry: () => void; onEdit: () => void };
   readonly startupFailure?: AuthStatus["startupFailure"];
   readonly startupTimeoutElapsedMs?: number | null;
   readonly startupRecoveryElapsedMs?: number | null;
@@ -109,6 +113,7 @@ export function Settings({
   onSaved,
   onCancel,
   variant = "manage",
+  recovery,
   startupFailure,
   signedOutReason,
   startupTimeoutElapsedMs = null,
@@ -149,6 +154,7 @@ export function Settings({
     return categories.find(name => name === saved) ?? categories[0];
   });
   const phone = usePhoneLayout();
+  const phoneHeader = usePhoneLayout(isPhoneHeader);
   const showPageRail = useShowPageRail();
   const defaultHarness = useDefaultHarness();
   const theme = useTheme();
@@ -268,6 +274,40 @@ export function Settings({
     setPairing(false); setTokenSaved(true); void checkConnection();
   }} onCancel={() => setPairing(false)} />;
   if (variant === "connect") {
+    const startupNotice = (
+      <>
+        {startupFailure ? (
+          <p className="err" role="alert">
+            {startupFailure === "timeout"
+              ? "The console connection timed out during startup. Check your connection and try again."
+              : "The app could not reach the console during startup. Check your connection and try again."}
+          </p>
+        ) : null}
+        {startupFailure === "timeout" && startupTimeoutElapsedMs !== null ? (
+          <p className="startup-timing" aria-label="Startup recovery timing">
+            Timeout fired at {(startupTimeoutElapsedMs / 1000).toFixed(2)} s
+            {startupRecoveryElapsedMs !== null
+              ? ` · Recovery rendered at ${(startupRecoveryElapsedMs / 1000).toFixed(2)} s`
+              : " · Measuring recovery render"}
+          </p>
+        ) : null}
+      </>
+    );
+    if (recovery) return (
+      <div className="login">
+        <div className="login-card">
+          <BrandTitle />
+          <p className="sub">Trying to reconnect automatically.</p>
+          {startupNotice}
+          <div className="modal-actions">
+            <button type="button" className="btn ghost" disabled={recovery.retrying} onClick={recovery.onEdit}>Edit connection</button>
+            <button type="button" className="btn primary" disabled={recovery.retrying} onClick={recovery.onRetry}>
+              {recovery.retrying ? "Retrying…" : "Retry"}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
     return (
       <div className="login">
         <form
@@ -280,21 +320,7 @@ export function Settings({
           <BrandTitle />
           {signedOutReason ? <p role="status">{signedOutReason}</p> : null}
           <p className="sub">Connect to your server.</p>
-          {startupFailure ? (
-            <p className="err" role="alert">
-              {startupFailure === "timeout"
-                ? "The console connection timed out during startup. Check your connection and try again."
-                : "The app could not reach the console during startup. Check your connection and try again."}
-            </p>
-          ) : null}
-          {startupFailure === "timeout" && startupTimeoutElapsedMs !== null ? (
-            <p className="startup-timing" aria-label="Startup recovery timing">
-              Timeout fired at {(startupTimeoutElapsedMs / 1000).toFixed(2)} s
-              {startupRecoveryElapsedMs !== null
-                ? ` · Recovery rendered at ${(startupRecoveryElapsedMs / 1000).toFixed(2)} s`
-                : " · Measuring recovery render"}
-            </p>
-          ) : null}
+          {startupNotice}
           <label>
             Server URL
             <input
@@ -403,11 +429,17 @@ export function Settings({
   };
 
   return (
-    <div className="settings-page">
+    <div className={phoneHeader ? "settings-page" : "settings-page settings-desktop"}>
       <header className="dash-head">
-        <button className="btn ghost" onClick={onCancel} aria-label="Back to dashboard">
-          ‹ Back
-        </button>
+        {phoneHeader ? (
+          <button className="btn ghost" onClick={onCancel} aria-label="Back to dashboard">
+            ‹ Back
+          </button>
+        ) : (
+          <IconButton className="btn icon-btn" onClick={onCancel} aria-label="Close Settings">
+            <CloseIcon />
+          </IconButton>
+        )}
         <h1 className="settings-title">Settings</h1>
         <nav className="settings-categories" aria-label="Settings categories">
           {categories.map(name => (
@@ -419,7 +451,9 @@ export function Settings({
               onClick={event => {
                 setCategory(name);
                 localStorageSetItem(categoryKey, name);
-                event.currentTarget.closest(".page-overlay")?.scrollTo(0, 0);
+                const panel = event.currentTarget.closest(".page-overlay");
+                const scroller = phoneHeader ? panel : panel?.querySelector(".settings-body:not([hidden])");
+                scroller?.scrollTo(0, 0);
               }}
             >
               {name}

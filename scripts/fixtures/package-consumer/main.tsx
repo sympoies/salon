@@ -5,7 +5,7 @@ import type { UiExtension } from "@agent-console/ui/extensions";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ReorderList } from "@agent-console/ui/reorder-list";
-import { LiveConversationPanel } from "@agent-console/ui/live-conversation-panel";
+import { SessionConversationPane } from "@agent-console/ui/session-conversation-pane";
 import { MessageButtonsSettings } from "@agent-console/ui/message-buttons-settings";
 import { MoreIcon } from "@agent-console/ui/more-icon";
 import { setPrincipalStorageNamespace } from "@agent-console/ui/storage";
@@ -85,8 +85,9 @@ if (new URLSearchParams(location.search).has("reorder-fixture")) {
     else { unexpected.push(url.pathname); throw Error("Unexpected fixture read"); }
     return Response.json({ ok: true, data });
   };
-  createRoot(document.getElementById("root")!).render(<><ThemeProbe /><LiveConversationPanel session={session} machineReachable
-    onClose={() => {}} docked showComposer replyDrafts={new Map()} /></>);
+  const paneRefresh: { current: (() => Promise<void>) | null } = { current: null };
+  createRoot(document.getElementById("root")!).render(<><ThemeProbe /><SessionConversationPane session={session} machineReachable
+    replyDrafts={new Map()} refreshRef={paneRefresh} /></>);
   Object.assign(window, { themeFixture: { inspect: () => ({
     hook: document.querySelector("[data-installed-theme]")?.getAttribute("data-installed-theme"),
     attribute: document.documentElement.dataset.theme,
@@ -103,7 +104,7 @@ if (new URLSearchParams(location.search).has("reorder-fixture")) {
       messages = [{ id: "matching-user-turn", role: "user", text: associated ? "Provider projected accepted input" : text,
         ...(associated ? { prompt_request: { request_id: requestId, session_id: session.id,
           session_incarnation: session.session_incarnation!, outbox_intent_id: item.id } } : {}), timestamp: new Date(3).toISOString() }, imageMessage];
-      document.querySelector<HTMLButtonElement>('button[aria-label="Refresh conversation"]')!.click();
+      void paneRefresh.current?.();
     },
     async inspect() {
       // Observation must leave schema creation to the production client.
@@ -145,8 +146,8 @@ if (new URLSearchParams(location.search).has("reorder-fixture")) {
     // only come from the server receipt the scoped route dispatches to.
     const session = { id: "scoped-session", machine: "fixture", agent: "codex", status: "running",
       title: "Scoped pane fixture", session_incarnation: "scoped-incarnation" } as Session;
-    createRoot(document.getElementById("root")!).render(<LiveConversationPanel session={session} machineReachable
-      onClose={() => {}} docked showComposer replyDrafts={new Map()} />);
+    createRoot(document.getElementById("root")!).render(<SessionConversationPane session={session} machineReachable
+      replyDrafts={new Map()} />);
     Object.assign(window, { scopedPaneFixture: {
       async send(text: string) {
         const editor = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Reply to session"]')!;

@@ -61,7 +61,7 @@ function daemon(machine: string, operatorToken: string, sessions: Array<Record<s
         sessions.push(pendingSession);
         pendingSession = undefined;
       }
-      res.end(JSON.stringify(state.snapshot ?? { ok: true, data: { capabilities: { agy_create_account: state.agyAccount }, coordination: { remote_messaging_supported: true }, sessions } }));
+      res.end(JSON.stringify(state.snapshot ?? { ok: true, data: { capabilities: { session_account_field: true, agy_create_account: state.agyAccount }, coordination: { remote_messaging_supported: true }, sessions } }));
       return;
     }
     if (req.method === "GET" && req.url?.startsWith("/history/sessions")) {
@@ -811,12 +811,12 @@ test("the child session carries the console's account and agent argument selecti
     // 502 after forwarding, as the browser route does; this checks what the
     // daemon was asked to create.
     await create(f.base, {
-      ...caller, session: { agent: "claude", claude_account: "work", agent_args: ["--model", "opus"] },
+      ...caller, session: { agent: "claude", account: "work", agent_args: ["--model", "opus"] },
     });
-    await create(f.base, { ...caller, session: { agent: "codex", codex_account: "spare" } });
+    await create(f.base, { ...caller, session: { agent: "codex", account: "spare" } });
     assert.deepEqual(f.source.creates.map(({ id: _id, ...body }) => body), [
-      { agent: "claude", claude_account: "work", agent_args: ["--model", "opus"] },
-      { agent: "codex", codex_account: "spare" },
+      { agent: "claude", account: "work", agent_args: ["--model", "opus"] },
+      { agent: "codex", account: "spare" },
     ]);
     const mismatched = await create(f.base, { ...caller, session: { agent: "claude", codex_account: "spare" } });
     assert.equal(mismatched.status, 400);
@@ -829,11 +829,11 @@ test("a relay create the account check refuses never reaches the daemon", async 
   const seen: unknown[] = [];
   const f = await fixture({ extensions: [{ id: "account-policy", checkSessionAccount: request => { seen.push(request); return request.account === "gone" ? "account is not registered" : undefined; } }] });
   try {
-    const refused = await create(f.base, { ...caller, session: { agent: "claude", claude_account: "gone" } });
+    const refused = await create(f.base, { ...caller, session: { agent: "claude", account: "gone" } });
     assert.equal(refused.status, 409);
     assert.equal(refused.body.error.code, "account-refused");
     assert.deepEqual(f.source.creates, []);
-    await create(f.base, { ...caller, session: { agent: "codex", codex_account: "spare" } });
+    await create(f.base, { ...caller, session: { agent: "codex", account: "spare" } });
     assert.equal(f.source.creates.length, 1, "an allowed account still starts");
     assert.deepEqual(seen, [{ machine: "summit", provider: "claude", account: "gone" }, { machine: "summit", provider: "codex", account: "spare" }]);
   } finally { await f.cleanup(); }
@@ -1590,18 +1590,30 @@ test("relay checks the target agy capability again after discovery", async () =>
     const request = { ...caller, machine: f.otherMachine, session };
     assert.equal((await create(f.base, { ...caller, session })).body.error.code, "agy-account-unsupported");
     assert.equal((await create(f.base, request)).status, 201);
+    f.other.state.failList = true;
+    const unreadable = await create(f.base, request);
+    assert.equal(unreadable.status, 409);
+    assert.equal(unreadable.body.error.code, "agy-account-unsupported");
+    f.other.state.failList = false;
     f.other.state.agyAccount = false;
     assert.equal((await create(f.base, request)).body.error.code, "agy-account-unsupported");
-    const conflict = await create(f.base, { ...request, session: { ...session, codex_account: "other" } });
-    assert.deepEqual(conflict.body.error, { code: "account-conflict", message: "account conflicts with codex_account" });
+    for (const key of ["codex_account", "claude_account"]) {
+      for (const value of ["example", "other"]) {
+        const refused = await create(f.base, { ...request, session: { ...session, [key]: value } });
+        assert.equal(refused.status, 400);
+        assert.deepEqual(refused.body.error, { code: "invalid-request", message: "Update the app to use the account field for session requests." });
+      }
+    }
     assert.equal(f.source.creates.length, 0);
     assert.deepEqual(f.other.creates.map(({ id: _id, ...body }) => body), [session]);
-    for (const field of ["resume", "resume_id", "provider_resume_id", "codex_account", "claude_account"]) {
+    f.other.state.agyAccount = true;
+    for (const field of ["resume", "resume_id", "provider_resume_id", "agy_account"]) {
       const result = await create(f.base, { ...request, session: { ...session, [field]: "example" } });
       assert.equal(result.status, 400);
       assert.match(result.body.error.message, new RegExp(field));
       assert.doesNotMatch(result.body.error.message, /example/);
     }
+    assert.equal(f.other.creates.length, 1);
   } finally { await f.cleanup(); }
 });
 

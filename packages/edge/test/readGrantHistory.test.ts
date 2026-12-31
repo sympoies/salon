@@ -233,8 +233,10 @@ test("only user and assistant text leaves the edge", async t => {
   f.conversations.set("history-granted", [
     { ...text("u1", "user", `Look '${upload}'`), images: [{ id: `${"a".repeat(16)}.0.0.${"b".repeat(32)}`, origin: "user_attachment",
       attachment_ref: "HIDDEN-ref", original_name: "HIDDEN-name.png", upload_path: upload }],
+      audio: [{ id: `${"a".repeat(16)}.0.0.${"b".repeat(32)}`, original_name: "HIDDEN-voice.ogg", bytes: 5, mime: "audio/ogg" }],
       prompt_request: { request_id: "HIDDEN-request", session_id: "granted", session_incarnation: "granted-inc" } },
-    { id: "a1", role: "assistant", text: "HIDDEN reasoning\nVisible answer", parts: [
+    { id: "a1", role: "assistant", text: "HIDDEN reasoning\nVisible answer",
+      audio: [{ id: `${"a".repeat(16)}.1.0.${"b".repeat(32)}`, ref: `agent-session-audio:${"0".repeat(32)}`, original_name: "HIDDEN-tone.m4a" }], parts: [
       { kind: "text", id: "a1", text: "HIDDEN reasoning", presentation: "summary" },
       { kind: "text", id: "a1", text: "Visible answer" },
       { kind: "tool_call", id: "a1", call_id: "c1", name: "HIDDEN-tool", input_summary: "HIDDEN input", owner_input_summary: "HIDDEN owner" }] },

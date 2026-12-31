@@ -4,7 +4,7 @@ import { deliveryState, isShellReply, resendPredecessor, CLAUDE_COMPACTION_IN_PR
   validOutboxText, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot,
   type UnconfirmedResendAction } from "@agent-console/shared/shared-outbox";
 import type { EdgeOutboxInputKey, EdgeOutboxSource } from "./extensions.ts";
-import { normalizePromptReceipt, type PromptReceipt } from "@agent-console/shared/prompt-receipt";
+import { isPromptRequestId, normalizePromptReceipt, type PromptReceipt } from "@agent-console/shared/prompt-receipt";
 
 export interface OutboxTarget {
   readonly principalId: string;
@@ -62,6 +62,7 @@ export interface ExtensionOutboxInput {
   readonly target: OutboxTarget;
   readonly source: EdgeOutboxSource;
   readonly grant: ExtensionOutboxGrant;
+  readonly telegramMessageId?: string;
 }
 interface ExtensionOutboxEntry extends ExtensionOutboxInput {
   readonly admissionHash: string;
@@ -83,16 +84,19 @@ interface RetirableAttempt {
   readonly requestId: string;
   readonly since: number;
 }
-export interface OutboxAttempt {
-  readonly target: OutboxTarget;
+export interface OutboxAttempt extends OutboxLookup {
   readonly item: SharedOutboxItem;
+  readonly extensionGrant?: ExtensionOutboxGrant;
+}
+export interface OutboxLookup {
+  readonly target: OutboxTarget;
+  readonly item: Pick<SharedOutboxItem, "id" | "request_id">;
   readonly credentialGeneration: string;
   readonly deviceId: string | null;
-  readonly extensionGrant?: ExtensionOutboxGrant;
   readonly idleBoundary: string | null;
   /** The daemon was not asked to gate this attempt; any boundary was only observed by the edge. */
   readonly observedIdleOnly: boolean;
-  /** Claimed for the agy shell route, so only a shell outcome can settle it. */
+  /** Claimed for the daemon's shell route, so only a shell outcome can settle it. */
   readonly shell: boolean;
 }
 interface ItemRow {
@@ -121,7 +125,7 @@ const RETIRED_PRINCIPAL_MAX_ITEMS = 2_500;
 const TRANSFER_SHARE_MAX_BYTES = 2 * 1024 * 1024;
 // agent-session v1.46.1 serve-prompt-v1 allows 60 s for compaction.
 // Leave time for the pane to become ready and for acknowledgement after paste.
-const SHARED_PROMPT_SUBMIT_TIMEOUT_MS = 80_000;
+export const SHARED_PROMPT_SUBMIT_TIMEOUT_MS = 80_000;
 const COMPACTION_RETRY_DELAY_MS = 2_000;
 const DRAFT_RETRY_MAX_DELAY_MS = 60_000;
 // Longer than every recorded compaction; the longest took 1,351 seconds.
@@ -129,7 +133,7 @@ const COMPACTION_RETRY_WINDOW_MS = 30 * 60_000;
 const PENDING_RELEASE_GRACE_MS = 30_000;
 // Give an in-flight submit its full window and leave time for later replies to dispatch.
 const UNCONFIRMED_QUEUE_MAX_WAIT_MS = 2 * 60_000;
-/** Only agy attempts are gated without a boundary, and agy "!" text is only ever claimed for the shell route. */
+/** Only agy attempts and Codex shell attempts are claimed this way, and agy "!" text is only ever claimed for the shell route. */
 const shellAttempt = (idleWithoutBoundary: boolean, text: string) => idleWithoutBoundary && isShellReply(text);
 const item = (row: ItemRow): SharedOutboxItem => JSON.parse(row.intent_json) as SharedOutboxItem;
 export class OutboxError extends Error {
@@ -137,6 +141,38 @@ export class OutboxError extends Error {
   readonly status: number;
   constructor(code: string, status: number) { super(code); this.code = code; this.status = status; }
 }
+
+export function outboxRowMayReachProvider(
+  db: DatabaseSync,
+  row: { queue_eligible: number },
+  current: Pick<SharedOutboxItem, "state" | "request_id">,
+): boolean {
+  if (current.state === "queued") return row.queue_eligible === 1;
+  if (current.state !== "sending" && current.state !== "unknown") return false;
+  if (!current.request_id) return true;
+  const attempt = db.prepare("SELECT obsolete FROM outbox_attempts WHERE request_id=?").get(current.request_id) as { obsolete: number } | undefined;
+  return attempt?.obsolete !== 1 && !db.prepare("SELECT 1 FROM outbox_queue_acknowledgements WHERE request_id=?").get(current.request_id);
+}
+
+/** A caller that dies cannot keep the edge paused for longer than this. */
+export const OUTBOX_PAUSE_MAX_MS = 15 * 60_000;
+export const OUTBOX_MAINTENANCE = "outbox-maintenance";
+interface PauseRow { owner_token: string; started_at: number; expires_at: number; ended_at: number | null }
+export interface OutboxPauseStatus {
+  readonly paused: boolean;
+  readonly owner_token: string | null;
+  readonly expires_at: number | null;
+  readonly remaining_ms: number;
+  /** Posts to a host that may still be open: claimed replies and direct sends. */
+  readonly in_flight: number;
+  /** Replies that stay in the database and are carried over a restart. */
+  readonly queued: number;
+  readonly sending: number;
+  readonly unknown: number;
+}
+// A pause that seems to last longer than the maximum was started before the clock moved back.
+const pauseLive = (row: PauseRow, now: number): boolean =>
+  row.ended_at === null && now < row.expires_at && row.expires_at - now <= OUTBOX_PAUSE_MAX_MS;
 
 /** Owns only outbox tables in the configured state DB. Transactions never span network I/O. */
 export class OutboxStore {
@@ -187,6 +223,13 @@ export class OutboxStore {
         CREATE TABLE IF NOT EXISTS outbox_lifecycle (
           machine TEXT NOT NULL, session_id TEXT NOT NULL, PRIMARY KEY(machine,session_id)
         ) STRICT;
+        CREATE TABLE IF NOT EXISTS outbox_pause (
+          id INTEGER PRIMARY KEY CHECK(id=1), owner_token TEXT NOT NULL,
+          started_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, ended_at INTEGER
+        ) STRICT;
+        CREATE TABLE IF NOT EXISTS outbox_open_sends (
+          id TEXT PRIMARY KEY, deadline_at INTEGER NOT NULL
+        ) STRICT;
       `);
       // Upgrade queue metadata atomically while retaining existing attempt evidence.
       this.#transaction(() => {
@@ -209,6 +252,16 @@ export class OutboxStore {
           CREATE INDEX outbox_retired_attempts_principal ON outbox_retired_attempts(principal_id);
           CREATE INDEX outbox_attempts_intent ON outbox_attempts(scope,intent_id);
           UPDATE outbox_terminal_admissions SET value=json_remove(value,'$.text');`);
+        }
+        if (!this.#db.prepare("SELECT 1 FROM pragma_table_info('outbox_retired_attempts') WHERE name='lookup_count'").get()) {
+          // Old retirements lack the original authorization and shell classification. Leave them unscheduled.
+          this.#db.exec(`ALTER TABLE outbox_retired_attempts ADD COLUMN credential_generation TEXT;
+            ALTER TABLE outbox_retired_attempts ADD COLUMN device_id TEXT;
+            ALTER TABLE outbox_retired_attempts ADD COLUMN shell INTEGER;
+            ALTER TABLE outbox_retired_attempts ADD COLUMN lookup_count INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE outbox_retired_attempts ADD COLUMN next_lookup_at INTEGER;
+            CREATE INDEX outbox_retired_due ON outbox_retired_attempts(next_lookup_at,request_id)
+              WHERE next_lookup_at IS NOT NULL;`);
         }
         const columns = this.#db.prepare("PRAGMA table_info(outbox_items)").all() as { name: string }[];
         if (columns.some(column => column.name === "value")) {
@@ -391,6 +444,80 @@ export class OutboxStore {
     }
   }
   close(): void { this.#db.close(); }
+  #pauseRow(): PauseRow | undefined {
+    return this.#db.prepare("SELECT owner_token,started_at,expires_at,ended_at FROM outbox_pause WHERE id=1").get() as PauseRow | undefined;
+  }
+  paused(now = Date.now()): boolean {
+    const row = this.#pauseRow();
+    return row !== undefined && pauseLive(row, now);
+  }
+  /** Stop every new reply and claim until `resume` or the expiry. Repeating a live pause never extends it. */
+  pause(token: string, durationMs: number, now = Date.now()): { readonly expires_at: number } {
+    if (!isPromptRequestId(token) || !Number.isSafeInteger(durationMs) || durationMs < 1 || durationMs > OUTBOX_PAUSE_MAX_MS)
+      throw new OutboxError("outbox-invalid-request", 400);
+    return this.#transaction(() => {
+      const current = this.#pauseRow();
+      if (current && pauseLive(current, now)) {
+        if (current.owner_token !== token) throw new OutboxError("outbox-pause-busy", 409);
+        return { expires_at: current.expires_at };
+      }
+      // A late retry of a finished operation must not pause the edge again.
+      if (current?.owner_token === token) throw new OutboxError("outbox-pause-ended", 409);
+      this.#db.prepare("INSERT OR REPLACE INTO outbox_pause(id,owner_token,started_at,expires_at,ended_at) VALUES(1,?,?,?,NULL)")
+        .run(token, now, now + durationMs);
+      return { expires_at: now + durationMs };
+    });
+  }
+  /** End the caller's own pause. `false` means that it had already ended, so replies were accepted since. */
+  resume(token: string, now = Date.now()): boolean {
+    return this.#transaction(() => {
+      const current = this.#pauseRow();
+      if (current?.owner_token !== token) throw new OutboxError("outbox-pause-not-owner", 409);
+      if (!pauseLive(current, now)) return false;
+      this.#db.prepare("UPDATE outbox_pause SET ended_at=? WHERE id=1").run(now);
+      return true;
+    });
+  }
+  pauseStatus(now = Date.now()): OutboxPauseStatus {
+    return this.#transaction(() => {
+      const current = this.#pauseRow();
+      const live = current && pauseLive(current, now) ? current : undefined;
+      const { open } = this.#db.prepare("SELECT count(*) AS open FROM outbox_open_sends WHERE deadline_at>?").get(now) as { open: number };
+      const counts = new Map((this.#db.prepare(`SELECT json_extract(intent_json,'$.state') AS state, count(*) AS count FROM outbox_items
+        WHERE json_extract(intent_json,'$.state') IN ('queued','sending','unknown') GROUP BY 1`).all() as { state: string; count: number }[])
+        .map(row => [row.state, row.count]));
+      return { paused: live !== undefined, owner_token: live?.owner_token ?? null, expires_at: live?.expires_at ?? null,
+        remaining_ms: live ? live.expires_at - now : 0, in_flight: open,
+        queued: counts.get("queued") ?? 0, sending: counts.get("sending") ?? 0, unknown: counts.get("unknown") ?? 0 };
+    });
+  }
+  #requireUnpaused(now = Date.now()): void {
+    if (this.paused(now)) throw new OutboxError(OUTBOX_MAINTENANCE, 503);
+  }
+  /** Callers return an existing result first; only new work needs an open edge and session. */
+  #requireOpen(target: OutboxTarget): void {
+    this.#requireUnpaused();
+    if (this.#lifecycleBlocked(target)) throw new OutboxError("outbox-lifecycle-pending", 409);
+  }
+  #recordSend(id: string, deadlineAt: number, now: number): void {
+    this.#db.prepare("DELETE FROM outbox_open_sends WHERE deadline_at<=?").run(now);
+    // The request timer starts a little later than this record.
+    this.#db.prepare("INSERT INTO outbox_open_sends(id,deadline_at) VALUES(?,?)").run(id, deadlineAt + 1_000);
+  }
+  /** Admit one direct post to a host. A pause refuses it here or counts it until `endSend`. */
+  beginSend(timeoutMs: number): string {
+    return this.#transaction(() => {
+      const now = Date.now();
+      this.#requireUnpaused(now);
+      const id = randomUUID();
+      this.#recordSend(id, now + timeoutMs, now);
+      return id;
+    });
+  }
+  endSend(id: string): void {
+    // The post has its own result. A record that stays behind lapses at its deadline.
+    try { this.#db.prepare("DELETE FROM outbox_open_sends WHERE id=?").run(id); } catch { /* See above. */ }
+  }
   /** Read the attempt recorded before dispatch, even while its receipt is pending. */
   intentForRequest(target: OutboxTarget, requestId: string): string | undefined {
     const row = this.#db.prepare("SELECT intent_id FROM outbox_attempts WHERE request_id=? AND scope=?")
@@ -474,7 +601,7 @@ export class OutboxStore {
     });
   }
   /** Ordered queue view; its revision spans every principal for the incarnation. */
-  queueSnapshot(target: OutboxTarget): SharedOutboxSnapshot {
+  queueSnapshot(target: OutboxTarget, principalRevision = false): SharedOutboxSnapshot {
     return this.#transaction(() => {
       const row = this.#target(target);
       const rows = this.#db.prepare("SELECT * FROM outbox_items WHERE scope=? ORDER BY queue_position,sequence")
@@ -483,7 +610,9 @@ export class OutboxStore {
         const value = item(row);
         return { ...value, delivery_state: deliveryState[value.state] };
       });
-      return { revision: this.#queueRevision(target), items, compose_holds: row ? JSON.parse(row.holds) as string[] : [] };
+      // Interactive readers cannot reorder the shared queue or observe another principal's changes.
+      const revision = principalRevision ? row?.revision ?? 0 : this.#queueRevision(target);
+      return { revision, items, compose_holds: row ? JSON.parse(row.holds) as string[] : [] };
     });
   }
   #editable(target: OutboxTarget, id: string, revision: number): SharedOutboxItem {
@@ -603,6 +732,13 @@ export class OutboxStore {
     return row ? (JSON.parse(row.admission) as ExtensionOutboxInput).grant : undefined;
   }
 
+  /** The archive label of an extension-owned item. Browser reads never include it. */
+  telegramMessageIdFor(target: OutboxTarget, intentId: string): string | undefined {
+    const row = this.#db.prepare("SELECT admission FROM outbox_extension_inputs WHERE scope=? AND intent_id=?")
+      .get(key(target), intentId) as { admission: string } | undefined;
+    return row ? (JSON.parse(row.admission) as ExtensionOutboxInput).telegramMessageId : undefined;
+  }
+
   #extensionInput(where: string, ...parameters: string[]): ExtensionOutboxEntry | undefined {
     const row = this.#db.prepare(`SELECT admission, extension.admission_hash, COALESCE(json_remove(items.intent_json,'$.text','$.edit_hold'),retired_item) AS item
       FROM outbox_extension_inputs AS extension LEFT JOIN outbox_items AS items
@@ -614,8 +750,10 @@ export class OutboxStore {
   }
   admitExtensionInput(input: ExtensionOutboxKey, admission: ExtensionOutboxInput, originalText: string,
     credentialGeneration: string, deviceId: string | null): { created: boolean; entry: ExtensionOutboxEntry } {
-    const { target, source } = admission;
-    const admissionHash = fingerprint(JSON.stringify([key(target), originalText, source.label, source.prefix]));
+    const { target, source, telegramMessageId } = admission;
+    // Without an id the hash is the one that stored rows already have.
+    const admissionHash = fingerprint(JSON.stringify([key(target), originalText, source.label, source.prefix,
+      ...(telegramMessageId === undefined ? [] : [telegramMessageId])]));
     return this.#transaction(() => {
       const existing = this.extensionInput(input);
       if (existing) {
@@ -662,7 +800,7 @@ export class OutboxStore {
     const pruned = this.#db.prepare("SELECT 1 FROM outbox_attempts WHERE scope=? AND intent_id=? LIMIT 1")
       .get(key(target), id);
     if (pruned) throw new OutboxError("outbox-admission-replay-pruned", 409);
-    if (this.#lifecycleBlocked(target)) throw new OutboxError("outbox-lifecycle-pending", 409);
+    this.#requireOpen(target);
     if (!transfer) {
       const share = this.#share(target);
       if (share.count >= TRANSFER_SHARE_MAX_ITEMS || share.bytes + Buffer.byteLength(text, "utf8") > TRANSFER_SHARE_MAX_BYTES)
@@ -793,7 +931,7 @@ export class OutboxStore {
       // An unconfirmed command may have run, so it never runs again.
       if (attempt.shell) throw new OutboxError("outbox-shell-resend-unavailable", 409);
       if (!credentialGeneration) throw new OutboxError("outbox-authorization-changed", 403);
-      if (this.#lifecycleBlocked(target)) throw new OutboxError("outbox-lifecycle-pending", 409);
+      this.#requireOpen(target);
       const settled = this.#db.prepare("SELECT 1 FROM outbox_attempts WHERE request_id=? AND settle_inconclusive_at IS NOT NULL")
         .get(action.resend_of);
       if (!settled) throw new OutboxError("outbox-settle-required", 409);
@@ -814,7 +952,7 @@ export class OutboxStore {
         return this.#write(target, { ...current, state: "cancelled", edit_hold: null });
       }
       if (!credentialGeneration) throw new OutboxError("outbox-authorization-changed", 403);
-      if (this.#lifecycleBlocked(target)) throw new OutboxError("outbox-lifecycle-pending", 409);
+      this.#requireOpen(target);
       const predecessor = resendPredecessor(current);
       if (current.request_id || current.receipt || action.resend_of) {
         // Salon v0.1.173 and earlier send no resend_of. A stored refused receipt is then the only accepted proof.
@@ -949,15 +1087,44 @@ export class OutboxStore {
         .get(attempt.target.principalId) as { total: number; sender: number };
       if (retired.total >= RETIRED_MAX_ITEMS || retired.sender >= RETIRED_PRINCIPAL_MAX_ITEMS)
         throw new OutboxError("outbox-retirement-capacity", 507);
-      this.#db.prepare("INSERT INTO outbox_retired_attempts(request_id,principal_id,retired_by,retired_at) VALUES(?,?,?,?)")
-        .run(attempt.requestId, attempt.target.principalId, target.principalId, Date.now());
-      const { text, edit_hold, ...retained } = item(this.#row(attempt.target, attempt.intentId)!);
+      const row = this.#row(attempt.target, attempt.intentId)!;
+      const current = item(row);
+      const lookup = this.#lookupAttempt(attempt.target, row, current, false);
+      const { text, edit_hold, ...retained } = current;
       if (retained.receipt) this.#db.prepare("UPDATE outbox_attempts SET receipt=COALESCE(receipt,?) WHERE request_id=?")
         .run(JSON.stringify(retained.receipt), attempt.requestId);
+      const now = Date.now();
+      this.#db.prepare(`INSERT INTO outbox_retired_attempts
+        (request_id,principal_id,retired_by,retired_at,credential_generation,device_id,shell,next_lookup_at)
+        SELECT request_id,?,?,?,?,?,?,CASE WHEN json_extract(receipt,'$.outcome') IN ('pending','unknown') THEN ? END
+        FROM outbox_attempts WHERE request_id=?`)
+        .run(attempt.target.principalId, target.principalId, now, row.credential_generation, row.device_id,
+          lookup ? Number(lookup.shell) : null, lookup ? now : null, attempt.requestId);
       this.#db.prepare("UPDATE outbox_extension_inputs SET retired_item=? WHERE scope=? AND intent_id=?")
         .run(JSON.stringify(retained), attempt.scope, retained.id);
       this.#db.prepare("DELETE FROM outbox_items WHERE scope=? AND id=?").run(attempt.scope, retained.id);
       this.#bump(attempt.target);
+    });
+  }
+  /** Charge the check before I/O so competing dispatchers and restarts share the same budget. */
+  reserveRetiredLookups(now: number, limit: number): OutboxLookup[] {
+    return this.#transaction(() => {
+      const due = this.#db.prepare(`SELECT r.request_id,r.credential_generation,r.device_id,r.shell,
+        a.intent_id,a.idle_boundary,a.observed_idle_only,t.target
+        FROM outbox_retired_attempts AS r JOIN outbox_attempts AS a USING(request_id)
+        JOIN outbox_targets AS t ON t.scope=a.scope
+        WHERE r.next_lookup_at<=? ORDER BY r.next_lookup_at,r.request_id LIMIT ?`).all(now, limit) as {
+          request_id: string; credential_generation: string; device_id: string | null; shell: number;
+          intent_id: string; idle_boundary: string | null; observed_idle_only: number; target: string;
+        }[];
+      const reserve = this.#db.prepare(`UPDATE outbox_retired_attempts SET lookup_count=lookup_count+1,
+        next_lookup_at=CASE WHEN lookup_count+1<10 THEN ? END WHERE request_id=?`);
+      return due.map(row => {
+        reserve.run(now + 60_000, row.request_id);
+        return { target: JSON.parse(row.target) as OutboxTarget, item: { id: row.intent_id, request_id: row.request_id },
+          credentialGeneration: row.credential_generation, deviceId: row.device_id, shell: row.shell === 1,
+          idleBoundary: row.idle_boundary, observedIdleOnly: row.observed_idle_only === 1 };
+      });
     });
   }
   /** Expire waiting rows even when the daemon is unavailable to observe. */
@@ -1019,15 +1186,18 @@ export class OutboxStore {
     return { target, item: value, credentialGeneration: row.credential_generation, deviceId: row.device_id, idleBoundary: null, observedIdleOnly: false, shell: false,
       ...(extension && { extensionGrant: (JSON.parse(extension.admission) as ExtensionOutboxInput).grant }) };
   }
-  /** When this reply was admitted, last explicitly retried, or last known to wait for a compaction. */
-  waitingSince(attempt: Pick<OutboxAttempt, "target" | "item">): number {
+  /** When this reply was admitted, last explicitly retried, last known to wait for a compaction, or released by the end of a pause. */
+  waitingSince(attempt: Pick<OutboxAttempt, "target" | "item">, now = Date.now()): number {
     const row = this.#db.prepare("SELECT MAX(retried_at,compaction_seen_at) AS since FROM outbox_items WHERE scope=? AND id=?")
       .get(key(attempt.target), attempt.item.id) as { since: number } | undefined;
-    return row?.since || attempt.item.created_at;
+    const pause = this.#pauseRow();
+    const pauseEnd = pause && !pauseLive(pause, now) ? Math.min(pause.ended_at ?? pause.expires_at, now) : 0;
+    return Math.max(row?.since || attempt.item.created_at, pauseEnd);
   }
-  claim(candidate: OutboxAttempt, boundary: string | null, now?: number, observedIdleOnly = false): (OutboxAttempt & { readonly submitDeadlineAt: number }) | undefined {
+  claim(candidate: OutboxAttempt, boundary: string | null, now?: number, observedIdleOnly = false, authorized?: () => boolean): (OutboxAttempt & { readonly submitDeadlineAt: number }) | undefined {
     return this.#transaction(() => {
       const claimedAt = now ?? Date.now();
+      if ((authorized && !authorized()) || this.paused(claimedAt)) return undefined;
       const current = this.candidate(candidate.target, claimedAt);
       if (!current || current.item.id !== candidate.item.id || current.item.revision !== candidate.item.revision) return undefined;
       // The daemon never spends a boundary on an ungated attempt, so a refused one, which
@@ -1048,13 +1218,14 @@ export class OutboxStore {
           fingerprint(JSON.stringify(payload)),
           boundary, randomBytes(32).toString("hex"), observedIdleOnly ? 1 : 0, idleWithoutBoundary ? 1 : 0);
       const submitDeadlineAt = claimedAt + SHARED_PROMPT_SUBMIT_TIMEOUT_MS;
+      this.#recordSend(requestId, submitDeadlineAt, claimedAt);
       const sending = this.#write(current.target, { ...current.item, state: "sending", request_id: requestId, receipt: null },
         submitDeadlineAt);
       return { ...current, item: sending, idleBoundary: boundary, observedIdleOnly,
         shell: shellAttempt(idleWithoutBoundary, current.item.text), submitDeadlineAt };
     });
   }
-  settle(attempt: OutboxAttempt, value: unknown, retryCompaction = false): void {
+  settle(attempt: OutboxLookup, value: unknown, retryCompaction = false): void {
     this.#transaction(() => {
       const row = this.#row(attempt.target, attempt.item.id);
       if (!row) {
@@ -1065,11 +1236,18 @@ export class OutboxStore {
         if (receipt && receipt.outcome !== "unknown" && receipt.outcome !== "pending") {
           const scope = key(attempt.target);
           const value = JSON.stringify(receipt);
+          // As on the live path, busy cannot rule out an earlier native write.
+          // Only a missing receipt needs unknown_since to distinguish unknown from sending.
+          const nativeBusy = !attempt.shell && receipt.code === "busy";
           const updated = this.#db.prepare(`UPDATE outbox_attempts SET receipt=? WHERE request_id=? AND scope=? AND intent_id=?
             AND EXISTS (SELECT 1 FROM outbox_retired_attempts WHERE request_id=outbox_attempts.request_id)
-            AND COALESCE(json_extract(receipt,'$.outcome'),'unknown') IN ('pending','unknown')`)
-            .run(value, requestId, scope, attempt.item.id);
-          if (updated.changes) this.#db.prepare(`UPDATE outbox_extension_inputs
+            AND COALESCE(json_extract(receipt,'$.outcome'),'unknown') IN ('pending','unknown')
+            AND (?=0 OR idle_without_boundary=0 OR json_extract(receipt,'$.outcome')='pending'
+              OR (receipt IS NULL AND unknown_since IS NULL))`)
+            .run(value, requestId, scope, attempt.item.id, Number(nativeBusy));
+          if (!updated.changes) return;
+          this.#db.prepare("UPDATE outbox_retired_attempts SET next_lookup_at=NULL WHERE request_id=?").run(requestId);
+          this.#db.prepare(`UPDATE outbox_extension_inputs
             SET retired_item=json_set(retired_item,'$.state',?,'$.receipt',json(?),'$.error_code',?,'$.updated_at',?,
               '$.revision',json_extract(retired_item,'$.revision')+1)
             WHERE scope=? AND intent_id=?`).run(receipt.outcome, value, receipt.code, Date.now(), scope, attempt.item.id);
@@ -1087,7 +1265,7 @@ export class OutboxStore {
       const idleWithoutBoundary = storedAttempt?.idle_without_boundary === 1;
       const shell = shellAttempt(idleWithoutBoundary, current.text);
       // Only a shell outcome resolves a shell attempt; its refusal proves that no command started.
-      // For any other agy reply, a busy response after an unconfirmed native write cannot disprove that write.
+      // For an ordinary agy reply, a busy response after an unconfirmed native write cannot disprove that write.
       if (idleWithoutBoundary && current.state === "unknown" && (shell
         ? reported?.outcome !== "command_dispatched" && reported?.outcome !== "refused"
         : reported?.code === "busy")) return;
@@ -1262,12 +1440,7 @@ export class OutboxStore {
       .all(...states) as { target: string }[]).map(row => JSON.parse(row.target) as OutboxTarget);
   }
   #mayReachProvider(row: ItemRow): boolean {
-    const current = item(row);
-    if (current.state === "queued") return row.queue_eligible === 1;
-    if (current.state !== "sending" && current.state !== "unknown") return false;
-    if (!current.request_id) return true;
-    const attempt = this.#db.prepare("SELECT obsolete FROM outbox_attempts WHERE request_id=?").get(current.request_id) as { obsolete: number } | undefined;
-    return attempt?.obsolete !== 1 && !this.#db.prepare("SELECT 1 FROM outbox_queue_acknowledgements WHERE request_id=?").get(current.request_id);
+    return outboxRowMayReachProvider(this.#db, row, item(row));
   }
   lifecycle(machine: string, sessionId: string): OutboxLifecycle | undefined {
     const row = this.#db.prepare("SELECT incarnation,owner_token,operation FROM outbox_lifecycle WHERE machine=? AND session_id=?")

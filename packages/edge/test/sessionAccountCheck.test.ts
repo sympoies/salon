@@ -10,6 +10,7 @@ async function fixture(checks: Array<EdgeExtension["checkSessionAccount"]>) {
   const switches: Array<Record<string, unknown>> = [];
   const resumes: string[] = [];
   const daemonState: { capabilities?: Record<string, unknown>; sessions: Array<Record<string, unknown>>; createError?: { status: number; code: string } } = {
+    capabilities: { session_account_field: true },
     sessions: [{ id: "s1", agent: "codex", session_incarnation: "launch-s1" }],
   };
   const daemon: Server = createServer((req, res) => {
@@ -27,9 +28,9 @@ async function fixture(checks: Array<EdgeExtension["checkSessionAccount"]>) {
         }
         res.writeHead(200);
         res.end(JSON.stringify({ ok: true, data: { session: { id: "s1", agent: request.agent, session_incarnation: "launch-s1",
-          ...(typeof request.codex_account === "string" ? { codex_account: {
+          ...(request.agent === "codex" && typeof request.account === "string" ? { codex_account: {
             schema_version: "agent-session.codex-account.v1", supported: true, state: "bound",
-            selected_account: request.codex_account, revision: 1, applied_runtime_id: "launch-s1" } } : {}) } } }));
+            selected_account: request.account, revision: 1, applied_runtime_id: "launch-s1" } } : {}) } } }));
         return;
       }
       if (req.method === "GET" && req.url === "/sessions") {
@@ -77,7 +78,7 @@ test("a refused account never reaches the daemon and answers 409 with the reason
   const seen: unknown[] = [];
   const f = await fixture([async request => { seen.push(request); return "account is not registered"; }]);
   try {
-    const res = await f.create({ agent: "codex", cwd: "/tmp", codex_account: "gone" });
+    const res = await f.create({ agent: "codex", cwd: "/tmp", account: "gone" });
     assert.equal(res.status, 409);
     const body = await res.json() as { error: { code: string; message: string } };
     assert.equal(body.error.code, "account-refused");
@@ -90,7 +91,7 @@ test("a refused account never reaches the daemon and answers 409 with the reason
 test("a throwing check fails closed without leaking its text", async () => {
   const f = await fixture([() => { throw new Error("secret-detail"); }]);
   try {
-    const res = await f.create({ agent: "claude", cwd: "/tmp", claude_account: "alpha" });
+    const res = await f.create({ agent: "claude", cwd: "/tmp", account: "alpha" });
     assert.equal(res.status, 409);
     assert.doesNotMatch(await res.text(), /secret-detail/);
     assert.equal(f.creates.length, 0);
@@ -101,7 +102,7 @@ test("an allowed account and an allowed host default both create", async () => {
   const seen: unknown[] = [];
   const f = await fixture([async request => { seen.push(request); return undefined; }]);
   try {
-    assert.equal((await f.create({ agent: "codex", cwd: "/tmp", codex_account: "ok" })).status, 200);
+    assert.equal((await f.create({ agent: "codex", cwd: "/tmp", account: "ok" })).status, 200);
     assert.equal((await f.create({ agent: "codex", cwd: "/tmp" })).status, 200);
     assert.deepEqual(seen, [{ machine: "maple", provider: "codex", account: "ok" }, { machine: "maple", provider: "codex", account: null }]);
     assert.equal(f.creates.length, 2);
@@ -132,12 +133,12 @@ test("a Claude account the broker rejects at create is a 422 that names the caus
   const f = await fixture([]);
   try {
     f.daemonState.createError = { status: 500, code: "claude-account-broker-rejected" };
-    const refused = await f.create({ agent: "claude", cwd: "/tmp", claude_account: "gone" });
+    const refused = await f.create({ agent: "claude", cwd: "/tmp", account: "gone" });
     assert.equal(refused.status, 422);
     assert.deepEqual((await refused.json() as { error: unknown }).error,
       { code: "claude-account-broker-rejected", message: "the Claude account broker rejected the account" });
     f.daemonState.createError = { status: 500, code: "claude-account-broker-timeout" };
-    assert.equal((await f.create({ agent: "claude", cwd: "/tmp", claude_account: "ok" })).status, 500, "other broker failures stay server errors");
+    assert.equal((await f.create({ agent: "claude", cwd: "/tmp", account: "ok" })).status, 500, "other broker failures stay server errors");
   } finally { f.close(); }
 });
 

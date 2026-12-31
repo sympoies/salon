@@ -33,7 +33,6 @@ const fixture = `
   import { BrandTitle } from '/src/BrandTitle.tsx';
   import { CLEAR_SESSION_FILTERS } from '/src/sessionFilters.ts';
   import { TerminalView } from '/src/TerminalView.tsx';
-  import { LiveConversationPanel } from '/src/LiveConversationPanel.tsx';
   import { LayoutPicker } from '/src/LayoutPicker.tsx';
   import { Settings } from '/src/Settings.tsx';
   import { SessionActivityPopover } from '/src/SessionActivityPopover.tsx';
@@ -55,13 +54,8 @@ const fixture = `
           harnesses:[{id:'codex',label:'Codex'}],onChange:noop,resultCount:0,page:1,pageCount:2,onPageChange:noop,
           statusNotice:show ? h(StatusNotice,{inline:true,notice:{kind:'host-offline',message:${JSON.stringify(message)}},onDismiss:()=>setShow(false)}) : null})));
   }
-  function Dock() {
-    const [pinned, setPinned] = useState(true);
-    return h(LiveConversationPanel,{session:makeSession(),docked:true,onClose:noop,pinned,onTogglePin:()=>setPinned(!pinned)});
-  }
   window.usageSwitches = 0;
   const views = {
-    conversation:h(Dock),
     overview:h(Overview),
     history:h(HistoryPanel,{machines:['sample-host'],onClose:noop,onResumed:noop}),
     usage:h('ul',{className:'usage-providers'},h(ProviderCard,{now:0,switchable:true,onSwitch:async () => {window.usageSwitches++;},provider:{
@@ -255,14 +249,6 @@ test("full details are readable on a touch-width viewport", async t => {
       await save(theme, "settings");
       assert.equal(await page.evaluate("document.documentElement.dataset.theme"), theme);
       assert.equal(await readable(".settings-color-value", "#123456"), true, "machine colour value is visible beside the swatch");
-    });
-    await run("conversation", async () => {
-      await wait(".conversation-pin");
-      await save(theme, "conversation");
-      const pinnedText = await page.evaluate("document.querySelector('.conversation-head p')?.innerText");
-      await tap(".conversation-pin");
-      assert.match(pinnedText ?? "", /Pinned to this session/);
-      assert.match(await page.evaluate<string>("document.querySelector('.conversation-head p')?.innerText"), /Following selected session/);
     });
     await run("terminal", async () => {
       await wait(".terminal-pane");

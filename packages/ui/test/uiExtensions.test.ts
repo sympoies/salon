@@ -69,6 +69,36 @@ test("display defaults come from one extension source; core has none and drops i
     /multiple display default sources/);
 });
 
+test("model display defaults resolve by exact id and drop invalid entries one at a time", async () => {
+  const { UiExtensionsProvider, createUiExtensionRegistry, useDisplayDefaults } = await extensions();
+  const readModels = (models: unknown) => {
+    let seen: ReturnType<typeof useDisplayDefaults> | undefined;
+    const Probe = () => { seen = useDisplayDefaults(); return null; };
+    const registry = createUiExtensionRegistry([{ id: "display", displayDefaults: fixedDisplayDefaults({ models } as never) }]);
+    renderToStaticMarkup(createElement(UiExtensionsProvider, { registry }, createElement(Probe)));
+    return [...(seen!.models ?? new Map()).entries()];
+  };
+  assert.deepEqual(readModels(undefined), [], "core supplies no model names");
+  assert.deepEqual(readModels({
+    "example-model": { label: "Example Model", detail: "Serves the example model" },
+    "other-model": { label: "Other Model" },
+    "/private/model": { label: "Bad id" },
+    "empty-label": { label: "  " },
+    "number-label": { label: 7 },
+    "long-label": { label: "L".repeat(65) },
+    "long-detail": { label: "Fine", detail: "D".repeat(121) },
+    "multi-line-label": { label: "first\nsecond" },
+    "multi-line-detail": { label: "Fine", detail: "first\nsecond" },
+    "number-detail": { label: "Fine", detail: 7 },
+    "not-an-entry": "Example Model",
+  }), [
+    ["example-model", { label: "Example Model", detail: "Serves the example model" }],
+    ["other-model", { label: "Other Model" }],
+  ]);
+  // A prefix or a longer id is a different model, not a match.
+  assert.deepEqual(readModels({ example: { label: "Example" } }).filter(([id]) => id === "example-model"), []);
+});
+
 test("copy formats come from extensions; core keeps none and rejects bad entries (#918)", async () => {
   const { createUiExtensionRegistry } = await extensions();
   assert.deepEqual(createUiExtensionRegistry([]).copyFormats, [], "core registers no copy formats");

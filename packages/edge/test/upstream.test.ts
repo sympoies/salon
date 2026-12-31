@@ -110,6 +110,13 @@ test("aggregateSessions tags each session with its machine", async () => {
   assert.deepEqual(out.machines, [{ name: "summit", ok: true }]);
 });
 
+test("aggregateSessions omits daemon-supplied sender identities", async () => {
+  globalThis.fetch = async () => new Response(envelope([{ id: "sample", agent: "codex", identity: { name: "editor" } }]));
+  const { sessions } = await aggregateSessions([m("fixture")]);
+  assert.equal(sessions[0]?.id, "sample");
+  assert.equal(Object.hasOwn(sessions[0]!, "identity"), false);
+});
+
 test("aggregateSessions drops retired orchestration and its private nested members", async () => {
   globalThis.fetch = (async () => new Response(envelope([{
     id: "worker-1",
@@ -601,4 +608,16 @@ test("aggregateSessions retains agy and unknown session agents", async () => {
   ] } }), { status: 200 })) as typeof fetch;
   const out = await aggregateSessions([m("fixture")]);
   assert.deepEqual(out.sessions.map(session => session.agent), ["agy", "unknown-provider"]);
+});
+
+test("aggregateSessions passes through capacity retries and failure reasons", async () => {
+  for (const failure_reason of ["capacity_retry_exhausted", "control_unavailable", "account_changed"]) {
+    const auto_resume = {
+      schema_version: "agent-session.auto-resume.v1", supported: true, enabled: false,
+      state: "terminal_failure", attempts: 5, failure_class: "provider_capacity", failure_reason,
+    };
+    globalThis.fetch = async () => new Response(envelope([{ id: "retry", status: "running", auto_resume }]));
+    const out = await aggregateSessions([m("summit")]);
+    assert.deepEqual(out.sessions[0]?.auto_resume, auto_resume);
+  }
 });
