@@ -1,6 +1,6 @@
 import { acceptsAgentArgs } from "./agentArgs.ts";
 import { ACCOUNT_UPDATE_MESSAGE, accountCapabilityError, hasLegacyAccount, projectAccount, refusedAccount, type SessionAccountCheck } from "./createAccount.ts";
-import { isAccountProvider, isSessionMode, normalizeAccountNickname } from "@agent-console/shared/api";
+import { createSessionTimeoutMs, isAccountProvider, isSessionMode, normalizeAccountNickname } from "@agent-console/shared/api";
 import { normalizeSessionLineageRef, normalizeSessionRole, SESSION_LINEAGE_SCHEMA } from "@agent-console/shared/lineage";
 import { createHash, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -595,6 +595,9 @@ function assertReplacementOwnership(store: AccessStore, owner: string, machine: 
 async function serviceCreate(config: EdgeConfig, store: AccessStore, relayMachine: string, request: Record<string, unknown>, operationId: unknown, res: ServerResponse, createSession: OwnedSessionCreator): Promise<void> {
   const selectors = serviceSelectors(request.source_service_id, request.source_service_generation, request.owner, request.machine);
   const session = object(request.session);
+  const forbidden = session && [...RESUME_OR_IDENTITY_KEYS, "resume", "resume_account_explicit", "agy_account"]
+    .find(key => Object.hasOwn(session, key));
+  if (forbidden) return fail(400, "invalid-request", `invalid create-session field: ${forbidden}`);
   if (!exactKeys(request, SERVICE_CREATE_KEYS) || !selectors || typeof operationId !== "string" || !UUID_V7.test(operationId)
     || !session || Object.keys(session).some(key => !SERVICE_SESSION_KEYS.includes(key))) return fail(400, "invalid-request", "invalid service create request");
   const { principal, machine, admission } = serviceAdmission(config, relayMachine, selectors);
@@ -911,7 +914,7 @@ function confirmedAttested(value: unknown, id: string): Record<string, unknown> 
 }
 async function attestedCreate(config: EdgeConfig, store: AccessStore, source: MachineConfig, relay: CoordinationRelayConfig,
   request: Record<string, unknown>, req: IncomingMessage, res: ServerResponse, disabledMachines: (principal: PrincipalConfig) => ReadonlySet<string>,
-  project: ((body: unknown) => Record<string, unknown> | null) | undefined, checkSessionAccount?: SessionAccountCheck): Promise<void> {
+  project: ((body: unknown) => Record<string, unknown> | string) | undefined, checkSessionAccount?: SessionAccountCheck): Promise<void> {
   if (!config.attestedCreateEnabled) return attestedUnavailable();
   if (ATTESTED_HEADERS.some(name => req.headers[name] !== undefined)) return fail(400, "identity_session_binding_untrusted", "caller attestation is untrusted");
   const session = object(request.session);
@@ -919,9 +922,11 @@ async function attestedCreate(config: EdgeConfig, store: AccessStore, source: Ma
   if (identityKeys(session) || ["role", "forge_context", "initiator", "attested_role"].some(key => Object.hasOwn(request, key))) return fail(400, "identity_session_binding_untrusted", "caller identity is untrusted");
   if (Object.keys(request).some(key => ![...CREATE_REQUEST_KEYS, "attest_role", "no_parent"].includes(key))) return attestedInvalid();
   if (request.no_parent !== true || (session.lineage != null && (!object(session.lineage) || Object.keys(object(session.lineage)!).length > 0))) return fail(400, "role-requires-root", "attested create requires a root");
-  if (["resume", "resume_id", "provider_resume_id", "resume_account_explicit"].some(key => Object.hasOwn(session, key))) return fail(400, "resume-unsupported", "attested create cannot resume");
+  const resumeField = ["resume", "resume_id", "provider_resume_id", "resume_account_explicit"].find(key => Object.hasOwn(session, key));
+  if (resumeField) return fail(400, "resume-unsupported", `attested create cannot use ${resumeField}`);
   if (Object.hasOwn(session, "replaces")) return fail(400, "replaces-unsupported", "attested create cannot replace a session");
-  const body = project(session); if (!body) return attestedInvalid();
+  const body = project(session);
+  if (typeof body === "string") return fail(400, "console-create-invalid-body", `invalid create-session field: ${body}`);
   if (session.work !== undefined && session.work !== null) { if (!object(session.work)) return attestedInvalid(); body.work = session.work; }
   if (session.title_mode !== undefined) { if (session.title_mode !== "auto" && session.title_mode !== "pinned") return attestedInvalid(); body.title_mode = session.title_mode; }
   const caller = identity({ machine: relay.machine, session_id: request.source_session_id, session_incarnation: request.source_incarnation });
@@ -995,7 +1000,8 @@ async function attestedCreate(config: EdgeConfig, store: AccessStore, source: Ma
     }
     attestedInFlight.add(dispatchKey);
     try {
-    const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), 30_000);
+    const timeout = body.agent === "agy" && body.account !== undefined ? createSessionTimeoutMs(body) : undefined;
+    const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), timeout ?? 30_000);
     let response: Response, result: unknown;
     try {
       response = await fetch(`${machine.url}/sessions`, { method: "POST", redirect: "error", signal: controller.signal,
@@ -1202,7 +1208,7 @@ async function handleWakeStatus(config: EdgeConfig, store: AccessStore, source: 
 }
 
 export function isCoordinationRoute(path: string): boolean { return path.startsWith("/api/coordination/"); }
-export async function handleCoordinationRelay(config: EdgeConfig, store: AccessStore | null, req: IncomingMessage, res: ServerResponse, url: URL, board: BoardService | null = null, createSession: OwnedSessionCreator | null = null, disabledMachines: (principal: PrincipalConfig) => ReadonlySet<string> = () => new Set(), decorateBoard: (principal: PrincipalConfig, view: import("./board/query.ts").BoardView) => import("./board/query.ts").BoardView = (_principal, view) => view, projectCreate?: (body: unknown) => Record<string, unknown> | null, outbox: OutboxStore | null = null, sweepHolds?: (machine: string, sessionId: string) => void, checkSessionAccount?: SessionAccountCheck, callerListTimeoutMs = 1_000): Promise<void> {
+export async function handleCoordinationRelay(config: EdgeConfig, store: AccessStore | null, req: IncomingMessage, res: ServerResponse, url: URL, board: BoardService | null = null, createSession: OwnedSessionCreator | null = null, disabledMachines: (principal: PrincipalConfig) => ReadonlySet<string> = () => new Set(), decorateBoard: (principal: PrincipalConfig, view: import("./board/query.ts").BoardView) => import("./board/query.ts").BoardView = (_principal, view) => view, projectCreate?: (body: unknown) => Record<string, unknown> | string, outbox: OutboxStore | null = null, sweepHolds?: (machine: string, sessionId: string) => void, checkSessionAccount?: SessionAccountCheck, callerListTimeoutMs = 1_000): Promise<void> {
   try {
     const successionStop = { config, store, outbox, disabledMachines, sweepHolds };
     // The grant routes authenticate their own service credential, never a relay or machine one.
@@ -1394,7 +1400,7 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
           || !acceptsAgentArgs(session.agent, session.agent_args)))
         || (request.machine !== undefined && (typeof request.machine !== "string" || !request.machine))) return fail(400, "invalid-request", "invalid resume check request");
       const forwarded = { ...session };
-      if (!projectAccount(session, forwarded)) return fail(400, "invalid-request", "invalid account");
+      if (projectAccount(session, forwarded) !== true) return fail(400, "invalid-request", "invalid account");
       // Check the exact existing caller grant without snapshot-driven incarnation
       // advancement, start marks, or any ownership claim during a read-only check.
       const principal = principalFor(config, store, caller);
@@ -1450,8 +1456,12 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
       const caller = identity({ machine: relay.machine, session_id: request.source_session_id, session_incarnation: request.source_incarnation });
       if (!caller) return fail(400, "invalid-request", "source identity required");
       const session = object(request.session);
-      if (!session || RESUME_OR_IDENTITY_KEYS.some(key => Object.hasOwn(session, key))
-        || (request.machine !== undefined && (typeof request.machine !== "string" || request.machine.length === 0))) return fail(400, "invalid-request", "invalid session create request");
+      const forbidden = session && RESUME_OR_IDENTITY_KEYS.find(key => Object.hasOwn(session, key));
+      if (forbidden) return fail(400, "invalid-request", `invalid create-session field: ${forbidden}`);
+      if (!session) return fail(400, "invalid-request", "invalid create-session field: session");
+      if (request.machine !== undefined && (typeof request.machine !== "string" || !request.machine)) {
+        return fail(400, "invalid-request", "invalid create-session field: machine");
+      }
       const lineage = relayedLineage(session, caller);
       const principal = principalFor(config, store, caller);
       const machineName = request.machine ?? relay.machine;

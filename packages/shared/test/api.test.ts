@@ -749,6 +749,14 @@ test("a session mode choice drops unknown modes and preselects only a supported 
     [{ id: "work", label: "Work", agent: "claude", session_modes }, { id: "old", label: "Old", agent: "claude" }]);
 });
 
+test("agy account selection requires a literal capability independent of generic account support", () => {
+  assert.deepEqual(normalizeAgentSessionCapabilities({ agy_create_account: true }), { agy_create_account: true });
+  for (const value of [false, undefined, "true", 1, null]) {
+    assert.deepEqual(normalizeAgentSessionCapabilities({ agy_create_account: value, session_account_field: true }),
+      { session_account_field: true });
+  }
+});
+
 test("public session projection validates the conversation switch and the conversation that was not opened", () => {
   const observed_provider_session_id = "synthetic-thread";
   const project = (value: unknown) => projectPublicAgentSession({ id: "s", conversation_switch: value, conversation_not_opened: value });

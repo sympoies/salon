@@ -33,6 +33,8 @@ function daemon(machine: string, operatorToken: string, sessions: Array<Record<s
     failList: boolean;
     listDelayMs?: number;
     stallList?: boolean;
+    agyAccount?: boolean;
+    snapshot?: unknown;
     createFailure?: { status: number; code: string } | "drop" | "drop-then-appear";
     createNothing?: { status: number; code: string; details?: unknown };
     createHold?: Promise<void>;
@@ -59,7 +61,7 @@ function daemon(machine: string, operatorToken: string, sessions: Array<Record<s
         sessions.push(pendingSession);
         pendingSession = undefined;
       }
-      res.end(JSON.stringify({ ok: true, data: { capabilities: { session_account_field: true }, coordination: { remote_messaging_supported: true }, sessions } }));
+      res.end(JSON.stringify(state.snapshot ?? { ok: true, data: { capabilities: { session_account_field: true, agy_create_account: state.agyAccount }, coordination: { remote_messaging_supported: true }, sessions } }));
       return;
     }
     if (req.method === "GET" && req.url?.startsWith("/history/sessions")) {
@@ -1545,5 +1547,85 @@ test("attested create capability requires the authenticated origin and operator 
     const response = await fetch(endpoint, { headers: { authorization: "Bearer source-relay" } });
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { schema_version: "agent-session.console-attested-create-capability.v1", ok: true, data: { machine: "summit", capability: "console-attested-create/v1" } });
+  } finally { await f.cleanup(); }
+});
+
+for (const [reason, ok, sessions] of [
+  ["failed envelope", false, [{ id: "listed", agent: "agy", status: "running", session_incarnation: "listed-inc" }]],
+  ["missing sessions", true, undefined],
+  ["non-array sessions", true, {}],
+] as const) {
+  test(`agy account selection rejects a snapshot with ${reason}`, async () => {
+    const f = await fixture();
+    try {
+      const capabilities = { agy_create_account: true, session_account_field: true };
+      const access = new AccessStore(f.db);
+      access.claimSession({ principalId: "tess", machine: f.otherMachine, sessionId: "listed", incarnation: "listed-inc" });
+      access.close();
+      f.other.state.snapshot = { ok, data: { capabilities, sessions } };
+      const listing = await fetch(`${f.base}/api/sessions`, { headers: { authorization: `Bearer ${f.ownerToken}` } });
+      const data = (await listing.json() as any).data;
+      const target = data.machines.find((m: any) => m.name === f.otherMachine);
+      const result = await create(f.base, { ...caller, machine: f.otherMachine, session: { agent: "agy", account: "example" } });
+      assert.deepEqual({
+        status: result.status, code: result.body.error?.code, posts: f.other.creates.length,
+        advertised: target.capabilities?.agy_create_account,
+      }, { status: 409, code: "agy-account-unsupported", posts: 0, advertised: undefined });
+      assert.equal(target.ok, true);
+      assert.equal(target.capabilities.session_account_field, true);
+      assert.deepEqual(data.sessions.filter((s: any) => s.machine === f.otherMachine).map((s: any) => s.id),
+        Array.isArray(sessions) ? ["listed"] : []);
+    } finally { await f.cleanup(); }
+  });
+}
+
+test("relay checks the target agy capability again after discovery", async () => {
+  const f = await fixture();
+  try {
+    f.other.state.agyAccount = true;
+    const listing = await fetch(`${f.base}/api/sessions`, { headers: { authorization: `Bearer ${f.ownerToken}` } });
+    const { machines } = (await listing.json() as any).data;
+    assert.deepEqual(machines.filter((m: any) => m.capabilities?.agy_create_account).map((m: any) => m.name), [f.otherMachine]);
+    const session = { agent: "agy", account: "example" };
+    const request = { ...caller, machine: f.otherMachine, session };
+    assert.equal((await create(f.base, { ...caller, session })).body.error.code, "agy-account-unsupported");
+    assert.equal((await create(f.base, request)).status, 201);
+    f.other.state.failList = true;
+    const unreadable = await create(f.base, request);
+    assert.equal(unreadable.status, 409);
+    assert.equal(unreadable.body.error.code, "agy-account-unsupported");
+    f.other.state.failList = false;
+    f.other.state.agyAccount = false;
+    assert.equal((await create(f.base, request)).body.error.code, "agy-account-unsupported");
+    for (const key of ["codex_account", "claude_account"]) {
+      for (const value of ["example", "other"]) {
+        const refused = await create(f.base, { ...request, session: { ...session, [key]: value } });
+        assert.equal(refused.status, 400);
+        assert.deepEqual(refused.body.error, { code: "invalid-request", message: "Update the app to use the account field for session requests." });
+      }
+    }
+    assert.equal(f.source.creates.length, 0);
+    assert.deepEqual(f.other.creates.map(({ id: _id, ...body }) => body), [session]);
+    f.other.state.agyAccount = true;
+    for (const field of ["resume", "resume_id", "provider_resume_id", "agy_account"]) {
+      const result = await create(f.base, { ...request, session: { ...session, [field]: "example" } });
+      assert.equal(result.status, 400);
+      assert.match(result.body.error.message, new RegExp(field));
+      assert.doesNotMatch(result.body.error.message, /example/);
+    }
+    assert.equal(f.other.creates.length, 1);
+  } finally { await f.cleanup(); }
+});
+
+test("an agy usage refusal settles the pending claim without retrying", async () => {
+  const f = await fixture();
+  try {
+    f.other.state.agyAccount = true;
+    f.other.state.createNothing = { status: 422, code: "agy-account-usage-unverified" };
+    const result = await create(f.base, { ...caller, machine: f.otherMachine, session: { agent: "agy", account: "example", lineage: childLineage } });
+    assert.equal(result.body.error.code, "agy-account-usage-unverified");
+    assert.equal(f.other.creates.length, 1);
+    const store = new AccessStore(f.db);
+    try { assert.deepEqual(store.pendingSessionClaims(), []); } finally { store.close(); }
   } finally { await f.cleanup(); }
 });

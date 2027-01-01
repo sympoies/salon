@@ -87,6 +87,7 @@ async function fixture(t: TestContext, enabled = true, extensions: readonly impo
     let notifyCreate: (() => void) | undefined;
     let notifyRead: (() => void) | undefined;
     let listUnavailable = false;
+    let snapshotOk = true;
     let accountField = true;
     let reads = 0;
     async function waitForRelease(held: Promise<void>): Promise<boolean> {
@@ -103,7 +104,7 @@ async function fixture(t: TestContext, enabled = true, extensions: readonly impo
         reads++;
         notifyRead?.(); if (holdRead && !await waitForRelease(holdRead)) return void res.destroy(new Error("timed out waiting for held destination read"));
         if (listUnavailable) return void res.writeHead(503).end(JSON.stringify({ ok: false, error: { code: "unavailable" } }));
-        return void res.end(JSON.stringify({ ok: true, data: { capabilities: { session_account_field: accountField }, sessions: records } }));
+        return void res.end(JSON.stringify({ ok: snapshotOk, data: { capabilities: { session_account_field: accountField, agy_create_account: name === "target" }, sessions: records } }));
       }
       if (req.method !== "POST" || req.url !== "/sessions") return void res.writeHead(404).end();
       const chunks: Buffer[] = []; for await (const chunk of req) chunks.push(Buffer.from(chunk));
@@ -176,6 +177,7 @@ async function fixture(t: TestContext, enabled = true, extensions: readonly impo
       outgoing.on("error", () => res.destroy()); req.pipe(outgoing);
     }));
     return { server, proxy, seen, records, set accountField(value: boolean) { accountField = value; }, get reads() { return reads; }, set mode(value: Mode) { mode = value; redirected = false; }, set upstream(value: string) { upstream = value; }, get upstream() { return upstream; }, set configured(value: boolean) { configured = value; }, set transientStatus(value: number) { transientStatus = value; }, set listUnavailable(value: boolean) { listUnavailable = value; },
+      set snapshotOk(value: boolean) { snapshotOk = value; },
       hold(promise: Promise<void>, notify: () => void) { holdRead = promise; notifyRead = notify; },
       holdPost(promise: Promise<void>, notify: () => void) { holdCreate = promise; notifyCreate = notify; } };
   }
@@ -671,4 +673,27 @@ test("an attested create the account check refuses never reaches the destination
   assert.equal(refused.body.error.code, "account-refused");
   assert.equal(f.target.seen.length, 0);
   assert.deepEqual(seen, [{ machine: "target", provider: "codex", account: "example" }]);
+});
+
+test("attested agy creates sign the account only on a supporting destination", async t => {
+  const f = await fixture(t);
+  const request = { ...input, session: { ...input.session, agent: "agy", account: "example" } };
+  const invalid = await f.post({ ...request, session: { ...request.session, account: "bad/name" } });
+  assert.equal(invalid.status, 400);
+  assert.equal(invalid.body.error.message, "invalid create-session field: account");
+  assert.equal(f.target.seen.length, 0);
+  const refused = await f.post({ ...request, machine: "alternative" });
+  assert.equal(refused.body.error.code, "agy-account-unsupported");
+  assert.equal(f.alternative.seen.length, 0);
+  assert.equal((await f.post(request)).status, 201);
+  assert.equal(JSON.parse(f.target.seen[0]!.body).account, "example");
+});
+
+test("attested agy account selection rejects a failed snapshot", async t => {
+  const f = await fixture(t);
+  f.target.snapshotOk = false;
+  const result = await f.post({ ...input, session: { ...input.session, agent: "agy", account: "example" } });
+  assert.equal(result.status, 409);
+  assert.equal(result.body.error.code, "agy-account-unsupported");
+  assert.equal(f.target.seen.length, 0);
 });

@@ -135,6 +135,7 @@ test("resume preflight refuses unauthenticated, unowned, stale, forbidden and cr
       [{ ...caller, machine: "forbidden", session }, "source-relay", 403],
       [{ ...caller, machine: "target", session: { ...session, prompt: "never read a prompt" } }, "source-relay", 400],
       [{ ...caller, machine: "target", session: { ...session, resume: "" } }, "source-relay", 400],
+      [{ ...caller, machine: "target", session: { agent: "agy", account: "work", resume: providerId } }, "source-relay", 400],
       [{ ...caller, machine: "target", session: { ...session, resume_account_explicit: false } }, "source-relay", 400],
     ] as const) {
       const result = await f.post("resume-preflight/v1", body, token);

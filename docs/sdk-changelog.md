@@ -16,6 +16,9 @@ Changes in each Salon core SDK release, newest first.
 - To select an account for create, resume or resume preflight, upgrade the target to
   `agent-session` v1.40.14 or later and send `account`. The edge rejects the removed request
   keys `claude_account` and `codex_account`. Both fields remain in session status.
+- `SessionAccountRequest.provider` now includes `agy` (issue #1549). Extensions receive
+  `checkSessionAccount` for an explicit Antigravity account on a fresh create. Omitting
+  `account` keeps the default login and skips the hook.
 
 ## SDK 0.1.177
 

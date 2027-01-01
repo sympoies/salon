@@ -9,7 +9,8 @@ async function fixture(checks: Array<EdgeExtension["checkSessionAccount"]>) {
   const creates: Array<Record<string, unknown>> = [];
   const switches: Array<Record<string, unknown>> = [];
   const resumes: string[] = [];
-  const daemonState: { sessions: Array<Record<string, unknown>>; createError?: { status: number; code: string } } = {
+  const daemonState: { capabilities?: Record<string, unknown>; sessions: Array<Record<string, unknown>>; createError?: { status: number; code: string } } = {
+    capabilities: { session_account_field: true },
     sessions: [{ id: "s1", agent: "codex", session_incarnation: "launch-s1" }],
   };
   const daemon: Server = createServer((req, res) => {
@@ -26,15 +27,15 @@ async function fixture(checks: Array<EdgeExtension["checkSessionAccount"]>) {
           return;
         }
         res.writeHead(200);
-        res.end(JSON.stringify({ ok: true, data: { session: { id: "s1", agent: "codex", session_incarnation: "launch-s1",
-          ...(typeof request.account === "string" ? { codex_account: {
+        res.end(JSON.stringify({ ok: true, data: { session: { id: "s1", agent: request.agent, session_incarnation: "launch-s1",
+          ...(request.agent === "codex" && typeof request.account === "string" ? { codex_account: {
             schema_version: "agent-session.codex-account.v1", supported: true, state: "bound",
             selected_account: request.account, revision: 1, applied_runtime_id: "launch-s1" } } : {}) } } }));
         return;
       }
       if (req.method === "GET" && req.url === "/sessions") {
         res.writeHead(200);
-        res.end(JSON.stringify({ ok: true, data: { capabilities: { session_account_field: true }, sessions: daemonState.sessions } }));
+        res.end(JSON.stringify({ ok: true, data: { capabilities: daemonState.capabilities, sessions: daemonState.sessions } }));
         return;
       }
       if (req.method === "POST" && /^\/sessions\/[^/]+\/(resume|maintenance\/actions)$/.test(req.url ?? "")) {
@@ -280,4 +281,48 @@ test("a switch of a session whose provider cannot be read is refused when a chec
     await plain.switchAccount("s1", "ok");
     assert.equal(plain.switches.length, 1);
   } finally { plain.close(); }
+});
+
+test("browser create diagnostics name only the rejected field", async () => {
+  const f = await fixture([]);
+  try {
+    for (const field of ["account", "cwd", "agent_profile", "session_mode", "agent_args", "provider_resume_id", "resume_id"]) {
+      const response = await f.create({ agent: "agy", [field]: { private: true } });
+      assert.equal(response.status, 422);
+      const body = await response.json() as { error: { message: string } };
+      assert.equal(body.error.message, "invalid create-session field: " + field);
+    }
+    assert.equal(f.creates.length, 0);
+  } finally { f.close(); }
+});
+
+test("browser agy creates check only selected logins and never downgrade a selection", async () => {
+  const seen: unknown[] = [];
+  const f = await fixture([request => {
+    seen.push(request);
+    if (request.account === "blocked") return "denied";
+    if (request.account === "broken") throw new Error("private");
+    return undefined;
+  }]);
+  try {
+    assert.equal((await f.create({ agent: "agy" })).status, 200);
+    assert.deepEqual(seen, []);
+    f.daemonState.capabilities = { session_account_field: true, agy_create: true };
+    const selected = { agent: "agy", account: "example" };
+    const unsupported = await f.create(selected);
+    assert.equal(unsupported.status, 409);
+    assert.equal((await unsupported.json() as any).error.code, "agy-account-unsupported");
+    f.daemonState.capabilities = { agy_create_account: true };
+    assert.equal((await f.create(selected)).status, 200);
+    assert.deepEqual(seen.at(-1), { machine: "maple", provider: "agy", account: "example" });
+    for (const account of ["blocked", "broken"]) {
+      const response = await f.create({ ...selected, account });
+      assert.equal(response.status, 409);
+      assert.equal((await response.json() as any).error.code, "account-refused");
+    }
+    assert.equal(f.creates.length, 2);
+    assert.equal(Object.hasOwn(f.creates[0]!, "account"), false);
+    assert.equal(f.creates[1]!.account, "example");
+    assert.equal(Object.hasOwn(f.creates[1]!, "agy_account"), false);
+  } finally { f.close(); }
 });

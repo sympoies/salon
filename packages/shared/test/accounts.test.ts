@@ -89,3 +89,10 @@ test("a Codex create without a named account keeps the account binding budget", 
     ACCOUNT_CREATE_TIMEOUT_MS.codex + PROMPT_CREATE_TIMEOUT_MS,
   );
 });
+
+test("only a selected agy login adds a usage check budget before the prompt", () => {
+  assert.equal(createSessionTimeoutMs({ agent: "agy" }), undefined);
+  const selected = { agent: "agy", account: "example" };
+  assert.equal(createSessionTimeoutMs(selected), 30_000);
+  assert.equal(createSessionTimeoutMs({ ...selected, prompt: "hello" }), 30_000 + PROMPT_CREATE_TIMEOUT_MS);
+});

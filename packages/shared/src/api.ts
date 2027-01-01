@@ -174,6 +174,7 @@ export interface AgentSessionCapabilities {
   readonly claude_account_switch?: boolean;
   /** An Agy session can be launched on this machine; absent means it cannot. */
   readonly agy_create?: boolean;
+  readonly agy_create_account?: boolean;
   /** The modes each harness can start in; a harness without an entry offers no choice. */
   readonly session_modes?: Readonly<Partial<Record<AgentProvider, SessionModeChoice>>>;
 }
@@ -238,6 +239,7 @@ export function normalizeAgentSessionCapabilities(value: unknown): AgentSessionC
     ...(raw.session_account_field === true ? { session_account_field: true } : {}),
     ...(typeof raw.codex_account_switch === "boolean" ? { codex_account_switch: raw.codex_account_switch } : {}),
     ...(typeof raw.claude_account_switch === "boolean" ? { claude_account_switch: raw.claude_account_switch } : {}),
+    ...(raw.agy_create_account === true ? { agy_create_account: true } : {}),
     ...(raw.agy_create === true ? { agy_create: true } : {}),
     ...(sessionModes.length > 0 ? { session_modes: Object.fromEntries(sessionModes) } : {}),
   };
@@ -1361,6 +1363,8 @@ export function createSessionTimeoutMs(body: {
   // none, so every Codex create carries the Codex binding budget.
   const account = body.agent === "codex" || (body.agent === "claude" && body.account !== undefined) ? body.agent : undefined;
   const prompt = typeof body.prompt === "string" && body.prompt.trim() ? PROMPT_CREATE_TIMEOUT_MS : 0;
+  // Allow for the daemon's 20-second usage probe before starting Antigravity.
+  if (body.agent === "agy" && body.account !== undefined) return 30_000 + prompt;
   // The daemon binds the account before it starts the pane and pastes the prompt.
   const total = (account ? ACCOUNT_CREATE_TIMEOUT_MS[account] : 0) + prompt;
   return total > 0 ? total : undefined;

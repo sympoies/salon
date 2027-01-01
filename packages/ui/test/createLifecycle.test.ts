@@ -79,6 +79,7 @@ test("initial prompt and recovery budgets are byte-based and fail closed", () =>
 
 test("createRequestTimeoutMs outlasts the edge budget for slow create paths", () => {
   assert.equal(createRequestTimeoutMs({ agent: "claude" }), undefined);
+  assert.equal(createRequestTimeoutMs({ agent: "agy", account: "example" }), 30_000 + CREATE_REQUEST_TIMEOUT_MARGIN_MS);
   // The daemon binds its default Codex account even when the create names none.
   assert.equal(
     createRequestTimeoutMs({ agent: "codex" }),

@@ -230,7 +230,7 @@ export interface EdgeDecorationContext {
 
 export interface SessionAccountRequest {
   readonly machine: string;
-  readonly provider: AccountProvider;
+  readonly provider: AccountProvider | "agy";
   /** `null` when the session starts on the machine's default account. */
   readonly account: string | null;
 }

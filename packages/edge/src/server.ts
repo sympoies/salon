@@ -1183,14 +1183,18 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     if (isCoordinationRoute(path)) {
       await handleCoordinationRelay(config, accessStore, req, res, url, board, async (principal, machine, body, startMark, lineage, reserve, recovery, onClaimed) => {
         const projectedBody = projectCreateSessionBody(body);
-        if (!projectedBody) return false;
+        const invalidField = (field: string) => {
+          sendJson(res, 400, { ok: false, error: { code: "invalid-request", message: `invalid create-session field: ${field}` } });
+          return true;
+        };
+        if (typeof projectedBody === "string") return invalidField(projectedBody);
         if (body.replaces !== undefined) projectedBody.replaces = body.replaces;
         if (body.resume !== undefined) {
-          if (typeof body.resume !== "string" || !body.resume) return false;
+          if (typeof body.resume !== "string" || !body.resume) return invalidField("resume");
           projectedBody.resume = body.resume;
         }
         if (Object.hasOwn(body, "resume_account_explicit")) {
-          if (typeof body.resume_account_explicit !== "boolean" || typeof projectedBody.resume !== "string") return false;
+          if (typeof body.resume_account_explicit !== "boolean" || typeof projectedBody.resume !== "string") return invalidField("resume_account_explicit");
           // The resolved account pin is not evidence of explicit cancellation
           // consent. Carry the origin's original-request decision unchanged.
           projectedBody.resume_account_explicit = body.resume_account_explicit;
@@ -3802,9 +3806,13 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
             sendJson(res, 400, { ok: false, error: { code: "invalid-request", message: ACCOUNT_UPDATE_MESSAGE } }); return;
           }
           const projectedBody = projectCreateSessionBody(body);
-          if (!projectedBody || (interactive && (Object.keys(body as object).some(key => !["agent", "cwd", "title", "prompt"].includes(key))
+          if (typeof projectedBody === "string") {
+            sendJson(res, 422, { ok: false, error: { message: `invalid create-session field: ${projectedBody}` } });
+            return;
+          }
+          if (interactive && (Object.keys(body as object).some(key => !["agent", "cwd", "title", "prompt"].includes(key))
             || !isOutboxProvider(projectedBody.agent)
-            || (typeof projectedBody.prompt === "string" && isShellReply(projectedBody.prompt))))) {
+            || (typeof projectedBody.prompt === "string" && isShellReply(projectedBody.prompt)))) {
             sendJson(res, 422, { ok: false, error: { message: "invalid create-session body" } });
             return;
           }
@@ -4599,6 +4607,8 @@ function advanceResumedSessionOwnership(
 
 // These daemon refusals occur before a create is started.
 const DEFINITIVE_CREATE_REFUSALS = new Set(["cwd-unavailable", "invalid-agent", "unsupported-agent", "invalid-account",
+  "agy-account-invalid", "agy-account-unavailable", "agy-account-exhausted", "agy-account-usage-unverified",
+  "agy-account-root-unset", "agy-account-root-invalid",
   "unknown-agent-profile", "agent-profile-agent-conflict", "agent-profile-unavailable", "provider-resume-cwd-conflict",
   "provider-resume-prompt-conflict", "agent-profile-provider-root-unavailable", "invalid-session-mode",
   "session-mode-not-selectable", "session-mode-unsupported", "session-mode-resume-unsupported", "session-mode-config-invalid"]);
@@ -4676,61 +4686,61 @@ const CONSOLE_ROOT_LINEAGE = {
   starter: { kind: "console", via: "console" },
 };
 
-function projectCreateSessionBody(value: unknown): Record<string, unknown> | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+function projectCreateSessionBody(value: unknown): Record<string, unknown> | string {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return "body";
   const raw = value as Record<string, unknown>;
-  if (typeof raw.agent !== "string" || raw.agent.length === 0 || raw.agent.length > 32) return null;
+  if (typeof raw.agent !== "string" || raw.agent.length === 0 || raw.agent.length > 32) return "agent";
   const body: Record<string, unknown> = { agent: raw.agent };
   if (Object.hasOwn(raw, "launch_env")) {
     const launchEnv = normalizeSessionLaunchEnv(raw.launch_env);
-    if (launchEnv === undefined) return null;
+    if (launchEnv === undefined) return "launch_env";
     body.launch_env = launchEnv;
   }
   if (raw.workspace !== undefined) {
     const workspace = normalizeSessionWorkspace(raw.workspace);
-    if (raw.workspace !== null && workspace === null) return null;
+    if (raw.workspace !== null && workspace === null) return "workspace";
     body.workspace = workspace;
   }
   if (raw.agent_profile !== undefined) {
     const agentProfile = normalizeAgentLaunchProfileId(raw.agent_profile);
-    if (agentProfile === undefined) return null;
+    if (agentProfile === undefined) return "agent_profile";
     body.agent_profile = agentProfile;
   }
   for (const field of ["id", "cwd", "title", "prompt", "provider_resume_id", "resume_id"] as const) {
     const item = raw[field];
     if (item === undefined) continue;
-    if (typeof item !== "string") return null;
+    if (typeof item !== "string") return field;
     body[field] = item;
   }
   for (const field of ["notice_kind", "notice_source", "notice_id"] as const) {
     const item = raw[field];
     if (item === undefined) continue;
-    if (typeof item !== "string" || item.length > 4096) return null;
+    if (typeof item !== "string" || item.length > 4096) return field;
     body[field] = item;
   }
   // The host validates the mode and owns its default, so any short text goes on unchanged.
   if (raw.session_mode !== undefined) {
-    if (typeof raw.session_mode !== "string" || raw.session_mode.length > 64) return null;
+    if (typeof raw.session_mode !== "string" || raw.session_mode.length > 64) return "session_mode";
     body.session_mode = raw.session_mode;
   }
   if (raw.agent_args !== undefined) {
-    if (!Array.isArray(raw.agent_args) || !raw.agent_args.every((item) => typeof item === "string")) return null;
+    if (!Array.isArray(raw.agent_args) || !raw.agent_args.every((item) => typeof item === "string")) return "agent_args";
     // A launch profile owns its whole launch command, so the browser may not append
     // to it — the same reason agent_bin, provider_config_dir and readiness_args are
     // dropped above. Without this the profile's own argv is only the prefix of
     // whatever a caller supplies.
     if (body.agent_profile === undefined) {
-      if (!acceptsAgentArgs(raw.agent, raw.agent_args)) return null;
+      if (!acceptsAgentArgs(raw.agent, raw.agent_args)) return "agent_args";
       body.agent_args = raw.agent_args;
     }
   }
   if (raw.title_state !== undefined) {
     const titleState = normalizeSessionTitleState(raw.title_state);
-    if (!titleState) return null;
+    if (!titleState) return "title_state";
     body.title_state = titleState;
   }
-  if (!projectAccount(raw, body)) return null;
-  return body;
+  const account = projectAccount(raw, body);
+  return account === true ? body : account || "account";
 }
 
 // Keep only display labels, never the raw user agent.

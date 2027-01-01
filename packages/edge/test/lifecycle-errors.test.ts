@@ -326,3 +326,18 @@ test("create explains a mode refusal with only its validated reason code", () =>
     assert.notEqual(other.message, "session creation failed", code);
   }
 });
+
+test("agy account refusals preserve the code and replace private daemon details", () => {
+  for (const [suffix, message] of Object.entries({
+    invalid: "Antigravity account nickname is invalid",
+    unavailable: "Antigravity account is unavailable",
+    exhausted: "Antigravity account has no remaining quota",
+    "usage-unverified": "Antigravity account usage could not be verified",
+    "root-unset": "Antigravity account directory is not configured",
+    "root-invalid": "Antigravity account directory is invalid",
+  })) {
+    const code = "agy-account-" + suffix;
+    assert.deepEqual(forwardCreateError(code, { account: "private", path: "/private" }),
+      { status: 409, body: { ok: false, error: { code, message } } });
+  }
+});
