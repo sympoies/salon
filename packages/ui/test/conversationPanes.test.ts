@@ -568,6 +568,7 @@ test("a successful turn refresh clears the error from a failed first load", asyn
   await render(liveSession());
   await act(async () => flush());
   assert.ok(mounted.container.querySelector('[role="alert"]'));
+  assertNoElement(mounted.container, ".history-messages, .history-empty");
   await render(liveSession({ turn_state: turnState("2026-09-26T00:02:00Z") }));
   await act(async () => flush());
 
