@@ -369,6 +369,17 @@ test("session resume helpers follow the daemon boolean resumable contract", () =
   assert.equal(sessionStatusLabel({ id: "hs-1" }), "unknown");
 });
 
+// The live list asks the host one question: can this stopped session continue? Provider
+// limits belong to History resume and Resume by ID, which read the conversation, not here.
+test("the live list offers resume for every provider the host marks resumable", () => {
+  assert.equal(isSessionResumeAvailable({ id: "hs-1", agent: "agy", status: "stopped", resumable: true }), true);
+  assert.equal(sessionStatusLabel({ id: "hs-1", agent: "agy", status: "stopped", resumable: true }), "resumable");
+  assert.equal(isSessionResumeAvailable({ id: "hs-1", agent: "agy", status: "stopped", resumable: false }), false);
+  assert.equal(sessionStatusLabel({ id: "hs-1", agent: "agy", status: "stopped", resumable: false }), "stopped");
+  assert.equal(isSessionResumeAvailable({ id: "hs-1", agent: "agy", status: "stopped" }), false);
+  assert.equal(isSessionResumeAvailable({ id: "hs-1", agent: "agy", status: "running", resumable: true }), false);
+});
+
 test("describeUnreachable summarizes only down machines, else null", () => {
   assert.equal(describeUnreachable([{ name: "summit", ok: true }]), null);
   assert.equal(

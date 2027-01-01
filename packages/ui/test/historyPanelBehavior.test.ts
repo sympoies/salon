@@ -664,6 +664,64 @@ test("HistoryPanel leaves the order alone when the daemon refuses a star", async
   assert.ok(findByLabel(mounted.container, "Star Title older"), "the row stays unstarred");
 });
 
+// Recovering a live session and resuming a stored conversation are different contracts.
+// History keeps its provider limit even when a row claims to be resumable, so the live
+// list's rule cannot reach it.
+test("History offers no resume for an agy conversation", async () => {
+  const mounted = installDom();
+  cleanups.push(mounted.cleanup);
+  const ssr = createUiSsrHarness([historyApiMockPlugin()]);
+  cleanups.push(ssr.close);
+  let resumeCalls = 0;
+  globalThis.__agentConsoleHistoryApiMock = {
+    listHistorySessions: async () => ({
+      ok: true,
+      sessions: [{
+        id: "history-1",
+        machine: "maple",
+        provider: "agy" as const,
+        provider_session_id: "provider-1",
+        title: "Resume me",
+        cwd: "/repo",
+        created_at: "2026-08-31T00:00:00Z",
+        updated_at: "2026-08-31T00:00:01Z",
+        resumable: true,
+      }],
+      truncated: false,
+      resumeAvailable: true,
+    }),
+    listHistoryMessages: async () => ({ ok: true, messages: [] }),
+    resumeHistorySession: async () => { resumeCalls += 1; return { ok: true, id: "live-9" }; },
+  };
+
+  const { HistoryPanel } = await ssr.loadModule<typeof import("../src/HistoryPanel.tsx")>("/src/HistoryPanel.tsx");
+  await act(async () => {
+    mounted.root.render(createElement(HistoryPanel, {
+      machines: ["maple"],
+      onClose: () => {},
+      onResumed: () => {},
+    }));
+    await flush();
+  });
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 220));
+    await flush();
+  });
+  await act(async () => {
+    mounted.container.querySelector<HTMLButtonElement>(".history-row")?.click();
+    await flush();
+  });
+
+  assert.ok(mounted.container.querySelector(".history-row"), "the agy conversation stays listed");
+  assert.equal(
+    [...mounted.container.querySelectorAll<HTMLButtonElement>("button")]
+      .some((candidate) => candidate.textContent?.trim() === "Resume"),
+    false,
+    "History offers no Resume button for an agy conversation",
+  );
+  assert.equal(resumeCalls, 0);
+});
+
 test("resuming from History hands the live session up and closes the panel", async () => {
   const mounted = installDom();
   cleanups.push(mounted.cleanup);

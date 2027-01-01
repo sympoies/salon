@@ -1272,11 +1272,23 @@ test("unresponsive activity shows a quiet status", () => {
   assert.equal(activity.attentionText, undefined);
 });
 
-test("agy does not advertise unsupported recovery", () => {
-  const session = makeSession({ agent: "agy", status: "stopped", resumable: true });
-  const activity = selectSessionActivity({ session, machineReachable: true, focused: false, nowMs: now });
-  assert.equal(activity.kind, "stopped");
-  assert.equal(activity.primaryText, "Stopped");
+// Activity reports what the host said, for every provider: a stopped agy session the host
+// can resume reads as resumable, and one it cannot reads as stopped.
+test("a stopped agy session advertises recovery only when the host says it is resumable", () => {
+  const resumable = selectSessionActivity({
+    session: makeSession({ agent: "agy", status: "stopped", resumable: true }),
+    machineReachable: true, focused: false, nowMs: now,
+  });
+  assert.equal(resumable.kind, "resumable");
+  assert.equal(resumable.primaryText, "Stopped · resumable");
+
+  const refused = makeSession({ agent: "agy", status: "stopped", resumable: false });
+  const unanswered = makeSession({ agent: "agy", status: "stopped" });
+  for (const session of [refused, unanswered]) {
+    const activity = selectSessionActivity({ session, machineReachable: true, focused: false, nowMs: now });
+    assert.equal(activity.kind, "stopped");
+    assert.equal(activity.primaryText, "Stopped");
+  }
 });
 
 test("polls never reset stopped or expired working timers", () => {

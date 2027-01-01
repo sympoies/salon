@@ -262,9 +262,14 @@ function normalizedSessionStatus(s: SessionLike): "running" | "stopped" | "unkno
   return "unknown";
 }
 
+/**
+ * Whether the live session list offers Recover. The host's `resumable` is the only statement that
+ * a stopped session's conversation continues, so it decides for every provider. History resume and
+ * Resume by ID open a stored conversation instead and keep their own `RESUME_PROVIDERS` limit.
+ */
 export function isSessionResumeAvailable(s: SessionLike): boolean {
   const status = normalizedSessionStatus(s);
-  return (s.agent === undefined || isResumeProvider(s.agent)) && status !== "running" && s.status === status && s.resumable === true;
+  return status !== "running" && s.status === status && s.resumable === true;
 }
 
 export function sessionStatusLabel(s: SessionLike): string {
