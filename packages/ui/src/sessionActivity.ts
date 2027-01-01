@@ -1,5 +1,5 @@
-import { isResumeProvider } from "@agent-console/shared/api";
 import { formatContextUsage } from "./contextUsage.ts";
+import { isSessionResumeAvailable } from "./format.ts";
 import type { PromptDeliveryFailure } from "./promptDelivery.ts";
 import { normalizeSessionModelSettings } from "@agent-console/shared/session-model";
 import type { TerminalConnectionStatus } from "./TerminalPane.tsx";
@@ -484,9 +484,10 @@ export function selectSessionActivity(input: SelectSessionActivityInput): Effect
     };
   }
   if (status === "stopped") {
+    const resumable = isSessionResumeAvailable(session);
     return {
-      kind: (session.resumable === true && isResumeProvider(session.agent)) ? "resumable" : "stopped",
-      primaryText: (session.resumable === true && isResumeProvider(session.agent)) ? "Stopped · resumable" : "Stopped",
+      kind: resumable ? "resumable" : "stopped",
+      primaryText: resumable ? "Stopped · resumable" : "Stopped",
       lastKnown: phase,
       ...observationMetadata,
     };
@@ -643,7 +644,7 @@ export function buildSessionActivityDetails(
     { label: "Reasoning effort", value: modelSettings.reasoning_effort ?? "unknown" },
     ...(context ? [{ label: "Context usage", value: context.detail }] : []),
     { label: "Machine", value: `${session.machine} · ${machineReachable ? "Reachable" : "Unavailable"}` },
-    { label: "Process", value: `${titleCase(safeSessionStatus(session.status))}${(session.resumable === true && isResumeProvider(session.agent)) ? " · Resumable" : ""}` },
+    { label: "Process", value: `${titleCase(safeSessionStatus(session.status))}${isSessionResumeAvailable(session) ? " · Resumable" : ""}` },
   ];
   if (focused && terminalStatus) runtimeRows.push({ label: "Transport", value: titleCase(terminalStatus) });
   addTime(runtimeRows, "Session created", session.created_at, nowMs);

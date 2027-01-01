@@ -125,6 +125,27 @@ test("SessionSlot presents a resumable stopped session as one recovery action", 
   assert.doesNotMatch(html, />Resume<\/button>/);
 });
 
+// The tile offers Recover on the host's word alone, so an agy session recovers like any other.
+test("SessionSlot presents a resumable stopped agy session as one recovery action", async () => {
+  const SessionSlot = await loadSessionSlot();
+  const session = makeSession({ agent: "agy", status: "stopped", resumable: true });
+  const html = renderSlot(SessionSlot, session);
+
+  assert.match(html, new RegExp(`aria-label="Recover ${session.title}"`));
+  assert.match(html, />Recover<\/button>/);
+  assert.doesNotMatch(html, />Resume<\/button>/);
+});
+
+test("SessionSlot offers no recovery for a stopped agy session the host cannot resume", async () => {
+  const SessionSlot = await loadSessionSlot();
+  const refused = makeSession({ agent: "agy", status: "stopped", resumable: false });
+  const unanswered = makeSession({ agent: "agy", status: "stopped" });
+
+  for (const session of [refused, unanswered]) {
+    assert.doesNotMatch(renderSlot(SessionSlot, session), /Recover/);
+  }
+});
+
 test("SessionSlot explains every blocked profile recovery reason without offering Recover", async () => {
   const SessionSlot = await loadSessionSlot();
   const cases = [

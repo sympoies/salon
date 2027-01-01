@@ -162,6 +162,21 @@ test("MobileSessionList presents a resumable stopped session as recovery", async
   assert.doesNotMatch(pendingHtml, /Resuming…/);
 });
 
+// The phone card asks the same question as the desktop tile: did the host say this
+// stopped session can continue? An agy session is recoverable when it said yes.
+test("MobileSessionList offers recovery for a resumable stopped agy session and not otherwise", async () => {
+  const resumable = makeSession({ id: "agy-session", agent: "agy", status: "stopped", resumable: true });
+  const html = await renderMobileSessions([resumable]);
+  assert.match(html, new RegExp(`aria-label="Recover ${resumable.title}"`));
+  assert.match(html, />Recover<\/button>/);
+
+  const refused = makeSession({ id: "agy-session", agent: "agy", status: "stopped", resumable: false });
+  const unanswered = makeSession({ id: "agy-session", agent: "agy", status: "stopped" });
+  for (const session of [refused, unanswered]) {
+    assert.doesNotMatch(await renderMobileSessions([session]), /Recover/);
+  }
+});
+
 test("mobile cards ignore legacy orchestration metadata", async () => {
   const standalone = makeSession({ id: "standalone" });
   const main = makeSession({
@@ -525,5 +540,7 @@ test("the session list renders an agy session with its provider label", async ()
   const html = await renderMobileSessions([makeSession({ id: "agy-session", agent: "agy", title: "Example", status: "stopped", resumable: true })]);
   assert.match(html, /Example/);
   assert.match(html, /mobile-session-card-provider-label[^>]*>Antigravity<\/span>/);
-  assert.doesNotMatch(html, /Recover Example|Auto-resume/);
+  // The provider label is identity, not a capability: agy still gets no auto-resume control.
+  // Recovery for this card is its own contract, asserted above.
+  assert.doesNotMatch(html, /Auto-resume/);
 });
