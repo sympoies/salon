@@ -4608,7 +4608,7 @@ function advanceResumedSessionOwnership(
 // These daemon refusals occur before a create is started.
 const DEFINITIVE_CREATE_REFUSALS = new Set(["cwd-unavailable", "invalid-agent", "unsupported-agent", "invalid-account",
   "agy-account-invalid", "agy-account-unavailable", "agy-account-exhausted", "agy-account-usage-unverified",
-  "agy-account-root-unset", "agy-account-root-invalid",
+  "agy-account-root-unset", "agy-account-root-invalid", "agy-model-unsupported", "launch-env-key-duplicate",
   "unknown-agent-profile", "agent-profile-agent-conflict", "agent-profile-unavailable", "provider-resume-cwd-conflict",
   "provider-resume-prompt-conflict", "agent-profile-provider-root-unavailable", "invalid-session-mode",
   "session-mode-not-selectable", "session-mode-unsupported", "session-mode-resume-unsupported", "session-mode-config-invalid"]);

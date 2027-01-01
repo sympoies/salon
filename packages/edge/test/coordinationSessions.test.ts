@@ -1629,3 +1629,63 @@ test("an agy usage refusal settles the pending claim without retrying", async ()
     try { assert.deepEqual(store.pendingSessionClaims(), []); } finally { store.close(); }
   } finally { await f.cleanup(); }
 });
+
+for (const [code, status, message] of [
+  ["agy-model-unsupported", 400, "Antigravity model selection requires a fresh Antigravity session"],
+  ["launch-env-key-duplicate", 400, "A launch environment setting was specified more than once"],
+] as const) test(`a ${code} refusal settles its pending claim without retrying`, async () => {
+  const f = await fixture();
+  try {
+    f.other.state.createNothing = { status, code };
+    const result = await create(f.base, {
+      ...caller, machine: f.otherMachine,
+      session: { agent: "agy", launch_env: { AGENT_SESSION_AGY_MODEL: "fixture-model" }, lineage: childLineage },
+    });
+    assert.equal(result.status, status);
+    assert.deepEqual(result.body.error, { code, message });
+    assert.equal(f.other.creates.length, 1);
+    const store = new AccessStore(f.db);
+    try { assert.deepEqual(store.pendingSessionClaims(), []); } finally { store.close(); }
+  } finally { await f.cleanup(); }
+});
+
+for (const [code, message] of [
+  ["agy-model-unverified", "Selected Antigravity model could not be verified"],
+  ["agy-not-logged-in", "Antigravity is not signed in on this machine"],
+] as const) test(`a ${code} refusal retains its pending claim until host listing confirms absence`, async () => {
+  const f = await fixture();
+  try {
+    f.other.state.createNothing = { status: 422, code };
+    const result = await create(f.base, {
+      ...caller, machine: f.otherMachine,
+      session: { agent: "agy", launch_env: { AGENT_SESSION_AGY_MODEL: "fixture-model" }, lineage: childLineage },
+    });
+    assert.equal(result.status, 422);
+    assert.deepEqual(result.body.error, { code, message });
+    assert.equal(f.other.creates.length, 1);
+    const store = new AccessStore(f.db);
+    try { assert.equal(store.pendingSessionClaims().length, 1); } finally { store.close(); }
+  } finally { await f.cleanup(); }
+});
+
+test("fresh agy without a model, codex, and claude creates remain unchanged", async () => {
+  const f = await fixture();
+  try {
+    for (const agent of ["agy", "codex", "claude"] as const) {
+      const result = await create(f.base, {
+        ...caller, machine: f.otherMachine,
+        session: { agent, cwd: "/fixture", lineage: childLineage },
+      });
+      assert.equal(result.status, 201, agent);
+      assert.equal(result.body.data.session.agent, agent);
+      assert.equal(Object.hasOwn(result.body.data.session, "launch_env"), false, agent);
+    }
+    assert.deepEqual(f.other.creates.map(item => item.agent), ["agy", "codex", "claude"]);
+    for (const forwarded of f.other.creates) {
+      assert.equal(Object.hasOwn(forwarded, "launch_env"), false);
+      assert.equal(Object.hasOwn(forwarded, "model"), false);
+    }
+    const store = new AccessStore(f.db);
+    try { assert.deepEqual(store.pendingSessionClaims(), []); } finally { store.close(); }
+  } finally { await f.cleanup(); }
+});

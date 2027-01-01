@@ -1259,10 +1259,14 @@ const SAFE_DAEMON_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   // One code covers every refused setting, so the text names no single cause.
   "agy-account-invalid": "Antigravity account nickname is invalid",
   "agy-account-unavailable": "Antigravity account is unavailable",
-  "agy-account-exhausted": "Antigravity account has no remaining quota",
+  "agy-account-exhausted": "Antigravity account has no remaining quota for this request",
   "agy-account-usage-unverified": "Antigravity account usage could not be verified",
   "agy-account-root-unset": "Antigravity account directory is not configured",
   "agy-account-root-invalid": "Antigravity account directory is invalid",
+  "agy-model-unsupported": "Antigravity model selection requires a fresh Antigravity session",
+  "agy-model-unverified": "Selected Antigravity model could not be verified",
+  "launch-env-key-duplicate": "A launch environment setting was specified more than once",
+  "agy-not-logged-in": "Antigravity is not signed in on this machine",
   "agy-autonomous-config-unverified": "Antigravity can't start here. Use a folder inside a Git checkout, and check that no hooks, plugins or MCP servers are configured for it.",
   // A Codex switch applies live, between turns, to the running app-server.
   "codex-account-session-busy": "wait for the current Codex turn to finish before switching accounts",
