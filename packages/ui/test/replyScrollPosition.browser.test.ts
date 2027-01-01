@@ -52,6 +52,17 @@ test("adding a reply or older messages respects the reader's place in the conver
       }
       throw new Error("Conversation fixture did not settle");
     };
+    window.refreshHistory = async fail => {
+      window.failHistory = fail;
+      window.dispatchEvent(new Event("focus"));
+      await waitFor(() => Boolean(document.querySelector(".slot-conversation-history .history-error")) === fail);
+      await afterLayout();
+      return {
+        error: document.querySelector(".slot-conversation-history [role=alert]")?.textContent,
+        messages: viewport()?.querySelectorAll(".history-message").length,
+        scrollTop: viewport()?.scrollTop,
+      };
+    };
     window.showQuote = async () => {
       document.querySelector(".phone-conversation-pane").style.maxWidth = "100%";
       saveMessageButtons({ enabled: true, mode: "always", order: ["quote"], hidden: [] });
@@ -316,9 +327,12 @@ test("adding a reply or older messages respects the reader's place in the conver
           const thinking = Array.from({ length: 60 }, (_, index) => "Sample thinking step " + (index + 1)).join("\\n\\n");
           const newest = page("message", "Sample history message");
           newest.push({ ...newest.pop(), text_parts: [{ text: thinking, presentation: "summary" }, { text: "Sample history message 24" }] });
-          export const listHistoryMessages = async (_machine, _id, options) => options?.direction === "older"
-            ? { ok: true, messages: page("older", "Older sample message") }
-            : { ok: true, olderCursor: "older-1", messages: window.delivered ? [...newest, sent] : newest };
+          export const listHistoryMessages = async (_machine, _id, options) => {
+            if (window.failHistory) return { ok: false, messages: [], error: "History unavailable" };
+            return options?.direction === "older"
+              ? { ok: true, messages: page("older", "Older sample message") }
+              : { ok: true, olderCursor: "older-1", messages: window.delivered ? [...newest, sent] : newest };
+          };
         `;
         if (id === "\0fixture-resources") return `
           export const RESOURCE_RECONCILE_MS = 30000;
@@ -384,6 +398,14 @@ test("adding a reply or older messages respects the reader's place in the conver
         await page.evaluate(code);
         await page.evaluate(`window.openConversation("${view}", ${JSON.stringify(earlier)}, "${state}")`);
       };
+      if (view === "tile") await t.test("a failed refresh keeps the conversation and reading position until recovery", async () => {
+        await open();
+        const scrollTop = await page.evaluate<number>("window.scrollUp(300)");
+        assert.ok(scrollTop > 0);
+        const failed = await page.evaluate("window.refreshHistory(true)");
+        assert.deepEqual(failed, { error: "History unavailable", messages: 24, scrollTop });
+        assert.deepEqual(await page.evaluate("window.refreshHistory(false)"), { messages: 24, scrollTop });
+      });
       if (view === "phone") for (const action of ["Quote", "a direct tap"]) {
         await t.test(`phone composer stays visible when the keyboard opens after ${action}`, async () => {
           await open();

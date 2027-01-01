@@ -56,6 +56,7 @@ export function SessionConversationPane({ session, machineReachable, historyUnav
     } : null;
     return () => { refreshRef.current = null; };
   }, [historySession, latestMessagePaging, openConversation, refreshRef, session]);
+  const historyError = error ? <p className="history-error" role="alert">{error}</p> : null;
   const outgoing = <><OutgoingReplies session={session} messages={conversation.messages} /><SharedOutgoingReplies viewportRef={conversation.viewportRef} replyDrafts={drafts} onEdit={openEditor} session={session} messages={conversation.messages} older={conversation.session ? { machine: conversation.session.machine, historyId: conversation.session.id, cursor: conversation.olderCursor } : undefined} /></>;
   return (
     <section ref={rootRef} className="slot-conversation-pane history-viewer" aria-label={`Conversation for ${sessionLabel(session)}`}
@@ -67,8 +68,8 @@ export function SessionConversationPane({ session, machineReachable, historyUnav
         </>) : !providerSessionId ? (<>
           <p className="history-empty">This session has not reported a provider session ID yet. Its conversation appears here once the agent does.</p>
           {outgoing}
-        </>) : error ? (<>
-          <p className="history-error" role="alert">{error}</p>
+        </>) : error && conversation.messages.length === 0 ? (<>
+          {historyError}
           {outgoing}
         </>) : conversation.session ? (
           <>
@@ -77,6 +78,7 @@ export function SessionConversationPane({ session, machineReachable, historyUnav
               onQuote={isReadOnlySession(session) || draftSending ? undefined : handleQuote} onJumpToLatest={() => {
                 if (conversation.session) void conversation.open(conversation.session, conversation.latestMessagePaging);
               }} />
+            {historyError}
           </>
         ) : (<>
           <p className="history-empty">{resolving ? "Finding this session in history…" : "Loading conversation…"}</p>
