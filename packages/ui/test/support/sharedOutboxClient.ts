@@ -174,6 +174,15 @@ export async function fixture(factory: IDBFactory | null = new IDBFactory(), ren
         if (patchConflict) return Response.json({ ok: false, error: { code: patchConflict } }, { status: 409 });
         if (mode === "denied-patch") return Response.json({ ok: false, error: { code: "outbox-authorization-changed" } }, { status: 403 });
         if (body.base_revision !== item.revision) return Response.json({ ok: false, error: { code: "outbox-revision-conflict" } }, { status: 409 });
+        if (body.operation === "move_before") {
+          if (body.queue_revision !== snapshot.revision)
+            return Response.json({ ok: false, error: { code: "outbox-revision-conflict" } }, { status: 409 });
+          const items = snapshot.items.filter(value => value !== item);
+          items.splice(body.before_id === null ? items.length : items.findIndex(value => value.id === body.before_id), 0, item);
+          snapshot = { ...snapshot, revision: snapshot.revision + 1, items };
+          if (mode === "lost-patch") throw new TypeError("Synthetic lost acknowledgement");
+          return Response.json({ ok: true, data: { item } });
+        }
         if (body.operation === "resend_unconfirmed" && (item.state !== "unknown" || body.confirm_duplicate !== true || body.resend_of !== item.request_id))
           return Response.json({ ok: false, error: { code: "outbox-not-unknown" } }, { status: 409 });
         const waits = item.state === "sending" && item.error_code === "claude-compaction-in-progress";
