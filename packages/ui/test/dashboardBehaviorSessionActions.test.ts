@@ -1605,8 +1605,9 @@ test("Dashboard repair skips the sessions a read-only viewer cannot write", asyn
   assert.deepEqual(resumed, ["host-a/mine"], "bulk Repair skips sessions the caller cannot write");
 });
 
-// Recover is the tile's one route to the resume endpoint: one click, one call. A refusal
-// has to stay visible and leave the same action available, because the host may accept later.
+// Recover is the tile's one route to the resume endpoint: one click, one call. A host can
+// report a stopped session as resumable and still refuse to resume it, so the refusal has to
+// stay visible and leave the same action available for when the host accepts.
 test("Dashboard recovers a stopped agy session through the resume route and offers it again after a refusal", async () => {
   const mounted = installDom();
   Object.defineProperty(mounted.window, "innerWidth", { configurable: true, value: 1200 });
@@ -1617,12 +1618,14 @@ test("Dashboard recovers a stopped agy session through the resume route and offe
     id: "agy-stopped", machine: "host-a", agent: "agy", title: "Agys work", status: "stopped", resumable: true,
   });
   const resumed: string[] = [];
+  // The refusal a host gives a session it will not resume, which it reports as resumable.
+  const refusal = "coordination-runtime-unverified";
   let refuse = true;
   globalThis.__agentConsoleDashboardBehaviorApiMock = {
     listSessions: async () => ({ ok: true, sessions: [session], machines: [{ name: "host-a", ok: true }] }),
     resumeSession: async (machine, id) => {
       resumed.push(`${machine}/${id}`);
-      return refuse ? { ok: false, error: "the host refused to resume" } : { ok: true };
+      return refuse ? { ok: false, error: refusal } : { ok: true };
     },
   };
   mounted.window.localStorage.setItem(SLOTS_STORAGE, JSON.stringify(["host-a/agy-stopped"]));
@@ -1639,12 +1642,15 @@ test("Dashboard recovers a stopped agy session through the resume route and offe
   const recover = findAriaButton(mounted.container, "Recover Agys work");
   await act(async () => { recover.click(); await flushPromises(); });
   assert.deepEqual(resumed, ["host-a/agy-stopped"], "one Recover click calls the resume route once");
-  assert.match(mounted.container.textContent ?? "", /the host refused to resume/, "a refusal reaches the user");
+  assert.ok(
+    mounted.container.textContent?.includes(refusal),
+    "the host's refusal reaches the user",
+  );
 
   refuse = false;
   const retry = findAriaButton(mounted.container, "Recover Agys work");
   await act(async () => { retry.click(); await flushPromises(); });
-  assert.deepEqual(resumed, ["host-a/agy-stopped", "host-a/agy-stopped"], "the same session can be recovered again");
+  assert.deepEqual(resumed, ["host-a/agy-stopped", "host-a/agy-stopped"], "Recover is offered again after the refusal");
 });
 
 test("Dashboard mounts actionable Repair All failures and auto-dismisses successful summaries", async () => {
