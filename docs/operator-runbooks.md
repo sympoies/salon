@@ -544,6 +544,10 @@ Before you start:
    - `blocks_removal` uses the same rule as the edge lifecycle fence.
    - If `blocks_removal` is `0`, no edge-admitted reply can still reach the session at the time
      of the check. A new reply can still arrive afterwards.
+   - An empty `incarnations` list means that the edge has no replies under that machine and
+     session. It does not confirm that the session exists. A mistyped machine name or session ID
+     gives the same output (`blocks_removal: 0` and an empty `incarnations` list). Before relying
+     on it, compare the machine name and session ID with the session you are about to remove.
    - If `blocks_removal` is greater than `0`, removing the session directly on its host can
      cancel waiting replies. Wait for them to settle or remove the session through the edge.
    - If the command exits non-zero, the database could not be read or its schema is unsupported.
