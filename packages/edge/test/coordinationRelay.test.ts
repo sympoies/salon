@@ -1384,8 +1384,12 @@ test("wake status forwards only the exact query and returns only allowlisted cod
       ...[
         { state: "prompt_submitted", reason: "prompt-accepted", detail: null },
         { state: "attempt_unknown", reason: "mailbox-drained", detail: null },
+        { state: "attempt_unknown", reason: "agy-quota-exhausted", detail: null },
         { state: "queued", reason: "provider-not-ready", detail: "prompt-submission-refused:serve-task-failed" },
+        { state: "queued", reason: "provider-not-ready", detail: "agy-login-expired" },
+        { state: "queued", reason: "provider-not-ready", detail: "agy-worker-unsettled" },
         { state: "queued", reason: "recipient-coordination-not-quiescent", detail: "active-claim" },
+        { state: "queued", reason: "recipient-coordination-not-quiescent", detail: "resume-fenced" },
       ].map(wake => [{ ...wake, body: "private-response-sentinel" }, wake] as [unknown, unknown]),
       [{ state: "queued", reason: "recipient-working", detail: "private-response-sentinel" }, { state: "queued", reason: "recipient-working", detail: null }],
       // A code valid only for another reason or state is not a known pair.
