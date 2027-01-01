@@ -3,7 +3,7 @@
 const REASONS: Readonly<Record<string, readonly string[]>> = {
   queued: ["notification-pending", "recipient-working", "provider-not-ready", "recipient-coordination-not-quiescent"],
   attempting: ["notification-attempting"],
-  attempt_unknown: ["agy-no-provider-work", "mailbox-drained", "submission-outcome-unknown", "notification-attempt-deadline-exceeded", "recipient-runtime-unavailable"],
+  attempt_unknown: ["agy-no-provider-work", "agy-quota-exhausted", "mailbox-drained", "submission-outcome-unknown", "notification-attempt-deadline-exceeded", "recipient-runtime-unavailable"],
   prompt_submitted: ["prompt-accepted"],
   undeliverable: ["recipient-incarnation-replaced", "coordination-disabled", "provider-unsupported", "notification-state-invalid"],
   unavailable: ["wake-status-unsupported", "wake-status-unavailable"],
@@ -13,6 +13,7 @@ const REASON_DETAILS: Readonly<Record<string, readonly string[]>> = {
   "provider-not-ready": [
     "notice-module-binding-mismatch", "notice-baseline-missing", "notice-baseline-unprovable", "notice-idle-unsettled",
     "notice-recipient-attached", "notice-attachment-unobservable", "notice-coordination-unobservable", "agy-bridge-unavailable",
+    "agy-login-expired", "agy-worker-unsettled",
     "mailbox-notice-not-ready", "send-identity-mismatch", "send-identity-unobservable", "send-composer-not-empty",
     "send-composer-unobservable", "send-session-not-idle", "send-idle-unobservable", "send-provider-event-pending",
     "send-completion-evidence-missing", "completion-evidence-stalled", "send-guard-observation-timeout", "notice-not-prepared",
@@ -25,7 +26,7 @@ const REASON_DETAILS: Readonly<Record<string, readonly string[]>> = {
   ],
   "recipient-coordination-not-quiescent": [
     "active-claim", "active-operation", "uncertain-operation", "broker-not-authoritative", "auth-quarantined",
-    "restart-fenced", "wake-deferred", "clear-fenced",
+    "restart-fenced", "wake-deferred", "clear-fenced", "resume-fenced",
   ],
 };
 
