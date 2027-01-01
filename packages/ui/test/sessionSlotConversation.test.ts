@@ -285,11 +285,15 @@ for (const [name, surface] of conversationSurfaces) {
     const failed = { status: "stopped", resumable: true, startup } as const;
     const html = await renderConversation(noTerminal(failed), surface);
     assert.match(html, /<p class="startup-failure-message">The terminal runtime could not be created\.<\/p>/);
-    assert.match(html, />Copy diagnostics</);
     assert.match(html, />Review recovery</);
     assert.match(html, /conversation-composer/);
     assert.doesNotMatch(html, /Return to the terminal/);
-    // Salon resumes Claude and Codex sessions, so the same panel offers them Retry.
+    // The panel offers Retry on the host's `resumable` alone, so a stopped agy session the host
+    // can resume gets the same Retry Claude and Codex get.
+    assert.match(html, />Retry</);
+    assert.doesNotMatch(html, />Copy diagnostics</);
+    // When the host will not resume the session, the panel falls back to diagnostics.
+    assert.match(await renderConversation(noTerminal({ ...failed, resumable: false }), surface), />Copy diagnostics</);
     assert.match(await renderConversation(noTerminal({ ...failed, agent: "claude" }), surface), />Retry</);
     assert.doesNotMatch(await renderConversation(makeSession(failed), surface), /startup-failure-panel/, "other conversations are unchanged");
   });
