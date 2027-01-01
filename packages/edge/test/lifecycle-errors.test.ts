@@ -331,7 +331,7 @@ test("agy account refusals preserve the code and replace private daemon details"
   for (const [suffix, message] of Object.entries({
     invalid: "Antigravity account nickname is invalid",
     unavailable: "Antigravity account is unavailable",
-    exhausted: "Antigravity account has no remaining quota",
+    exhausted: "Antigravity account has no remaining quota for this request",
     "usage-unverified": "Antigravity account usage could not be verified",
     "root-unset": "Antigravity account directory is not configured",
     "root-invalid": "Antigravity account directory is invalid",
@@ -339,5 +339,43 @@ test("agy account refusals preserve the code and replace private daemon details"
     const code = "agy-account-" + suffix;
     assert.deepEqual(forwardCreateError(code, { account: "private", path: "/private" }),
       { status: 409, body: { ok: false, error: { code, message } } });
+  }
+});
+
+test("agy model-create and sign-in refusals preserve codes with safe messages", () => {
+  const expected: Readonly<Record<string, [number, string]>> = {
+    "agy-model-unsupported": [400, "Antigravity model selection requires a fresh Antigravity session"],
+    "agy-model-unverified": [422, "Selected Antigravity model could not be verified"],
+    "launch-env-key-duplicate": [400, "A launch environment setting was specified more than once"],
+    "agy-not-logged-in": [422, "Antigravity is not signed in on this machine"],
+    "agy-account-exhausted": [422, "Antigravity account has no remaining quota for this request"],
+  };
+  for (const [code, [statusCode, message]] of Object.entries(expected)) {
+    for (const requestBody of [
+      { agent: "agy", launch_env: { AGENT_SESSION_AGY_MODEL: "private-model" } },
+      { agent: "agy" },
+    ]) {
+      let status = 0;
+      let payload = "";
+      const response = {
+        hasHeader: () => false,
+        writeHead(value: number) { status = value; },
+        end(value: string) { payload = value; },
+      } as unknown as ServerResponse;
+      forwardCreateDaemon(response, requestBody, {
+        status: statusCode,
+        body: {
+          ok: false,
+          error: {
+            code,
+            message: "private-model on private-account at /private/home",
+            details: { model: "private-model", account: "private-account", path: "/private/home" },
+          },
+        },
+      });
+      assert.equal(status, statusCode, code);
+      assert.deepEqual(JSON.parse(payload), { ok: false, error: { code, message } }, code);
+      assert.doesNotMatch(payload, /private-model|private-account|\/private/, code);
+    }
   }
 });
