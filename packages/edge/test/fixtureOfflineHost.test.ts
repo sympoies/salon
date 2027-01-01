@@ -4,8 +4,11 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { loadConfig } from "../src/config.ts";
+import { AccessStore } from "../src/accessStore.ts";
+import type { BoardRecord } from "../src/board/record.ts";
 import { openBoardService } from "../src/board/service.ts";
+import { BoardStore } from "../src/board/store.ts";
+import { loadConfig } from "../src/config.ts";
 import { daemonFetch, daemonFetchBytes } from "../src/upstream.ts";
 import { createEdgeServer } from "../src/server.ts";
 import { closeServers, listenOnLoopback } from "./support.ts";
@@ -130,4 +133,103 @@ test("the test switch must name a configured non-root principal", () => {
     AGENT_CONSOLE_STATE_DB: "/tmp/fixture-offline-host-config.sqlite" };
   assert.throws(() => loadConfig({ ...base, AGENT_CONSOLE_TEST_OFFLINE_HOST: "nobody" }), /AGENT_CONSOLE_TEST_OFFLINE_HOST/);
   assert.throws(() => loadConfig({ AGENT_CONSOLE_TOKEN: "t", AGENT_CONSOLE_TEST_OFFLINE_HOST: "tess" }), /AGENT_CONSOLE_TEST_OFFLINE_HOST/);
+});
+
+const BOARD_NOW = Date.parse("2030-01-10T00:00:00Z");
+const RELAY_TOKEN = "cedar-relay-token-0123456789abcdef";
+const INGRESS_TOKEN = "cedar-ingress-token-0123456789abcd";
+
+function boardRow(machine: string, id: string): BoardRecord {
+  return {
+    machine,
+    session_id: id,
+    session_incarnation: `${id}-inc`,
+    messaging_supported: true,
+    repo_name: "example-repo",
+    cwd: "~/workspace/example-repo",
+    provider: "claude",
+    agent_profile: null,
+    title: `session-${id}`,
+    title_state: null,
+    turn_state: null,
+    state: "live",
+    runtime_status: "running",
+    created_at: "2030-01-01T00:00:00Z",
+    updated_at: new Date(BOARD_NOW - 3600_000).toISOString(),
+    closed_at: null,
+    close_reason: null,
+    summary: null,
+  } as BoardRecord;
+}
+
+async function readServiceBoard(testSwitch: string | undefined, grantMachines: readonly string[]) {
+  const dir = mkdtempSync(join(tmpdir(), "fixture-offline-service-board-"));
+  const accessDb = join(dir, "access.sqlite");
+  const boardDb = join(dir, "board.sqlite");
+  const access = new AccessStore(accessDb);
+  access.claimSession({ principalId: "tess", machine: "cedar", sessionId: "cedar-live", incarnation: "cedar-live-inc" });
+  access.claimSession({ principalId: "dana", machine: "birch", sessionId: "birch-live", incarnation: "birch-live-inc" });
+  access.close();
+  const store = new BoardStore(boardDb);
+  store.applySnapshot("cedar", [boardRow("cedar", "cedar-live")], true, BOARD_NOW - 10_000);
+  store.applySnapshot("birch", [boardRow("birch", "birch-live")], true, BOARD_NOW - 20_000);
+  store.close();
+  const env: Record<string, string> = {
+    AGENT_CONSOLE_MACHINES: JSON.stringify([
+      { name: "cedar", url: "http://127.0.0.1:1", token: "cedar-operator" },
+      { name: "birch", url: "http://127.0.0.1:2", token: "birch-operator" },
+    ]),
+    AGENT_CONSOLE_PRINCIPALS: JSON.stringify([
+      {
+        id: "tess",
+        token: "tess-token",
+        machines: ["cedar", "birch"],
+        permissions: [],
+        boardServiceGrants: [{
+          service_id: "reader",
+          service_generation: "1",
+          source_machines: ["cedar"],
+          owners: ["tess", "dana"],
+          machines: grantMachines,
+        }],
+      },
+      { id: "dana", token: "dana-token", machines: ["birch"], permissions: [] },
+    ]),
+    AGENT_CONSOLE_COORDINATION_RELAYS: JSON.stringify([
+      { machine: "cedar", token: RELAY_TOKEN, ingress_token: INGRESS_TOKEN },
+    ]),
+    AGENT_CONSOLE_STATE_DB: accessDb,
+    AGENT_CONSOLE_BOARD_DB: boardDb,
+    AGENT_CONSOLE_UI_DIR: "/nonexistent-ui",
+    AGENT_CONSOLE_INSECURE_COOKIE: "1",
+    AGENT_CONSOLE_EDGE_PORT: "0",
+    ...(testSwitch === undefined ? {} : { AGENT_CONSOLE_TEST_OFFLINE_HOST: testSwitch }),
+  };
+  const edge = createEdgeServer(loadConfig(env), { board: { autoStart: false, now: () => BOARD_NOW } });
+  const { base } = await listenOnLoopback(edge);
+  try {
+    const res = await fetch(`${base}/api/coordination/board/service/v1?source_service_id=reader&source_service_generation=1`, {
+      headers: { authorization: `Bearer ${RELAY_TOKEN}` },
+    });
+    return { status: res.status, body: await res.json() as Record<string, unknown> };
+  } finally {
+    await closeServers(edge);
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("with the test switch on, a complete service board grant returns the same response as with the switch off", async () => {
+  const withoutSwitch = await readServiceBoard(undefined, ["cedar", "birch"]);
+  const withSwitch = await readServiceBoard("tess", ["cedar", "birch"]);
+  assert.equal(withoutSwitch.status, 200);
+  assert.equal(withSwitch.status, 200);
+  assert.equal(withSwitch.body.grant_complete, true);
+  assert.deepEqual(withSwitch.body, withoutSwitch.body);
+});
+
+test("with the test switch on, a service board grant missing a real active machine reports grant_complete false", async () => {
+  const partial = await readServiceBoard("tess", ["cedar"]);
+  assert.equal(partial.status, 200);
+  assert.equal(partial.body.grant_complete, false);
+  assert.equal(partial.body.excluded_owner_count, 0);
 });

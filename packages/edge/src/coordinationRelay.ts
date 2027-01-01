@@ -1333,7 +1333,7 @@ export async function handleCoordinationRelay(config: EdgeConfig, store: AccessS
         && (!principal.managedCredential || principal.interactiveTest)
         && !grant.owners.includes(principal.id)).length;
       const grantComplete = excludedOwnerCount === 0 && config.machines.every(machine =>
-        machine.active === false || grant.machines.includes(machine.name));
+        machine.active === false || machine.fixtureOffline || grant.machines.includes(machine.name));
       sendJson(res, 200, { ...view, grant_complete: grantComplete, excluded_owner_count: excludedOwnerCount, records: view.records.map(record => ({ ...record,
         lineage: record.lineage && { ...record.lineage, parent: visibleRef(record.lineage.parent),
           opener: visibleRef(record.lineage.opener) },
