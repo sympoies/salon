@@ -72,10 +72,10 @@ test("the newest refused reply stays above the composer while following the conv
       root.render(content);
       await waitFor(() => viewport()?.querySelector('[data-history-message-id="message-23"]'));
       const initial = viewport().scrollTop;
-      const items = [{ id: "first", text: "Earlier reply", state: "queued" }];
+      const items = [{ id: "first", text: "Earlier reply", state: "queued", request_id: null, edit_hold: null }];
       setItems(items);
       await waitFor(() => viewport().querySelector('[data-status="queued"]'));
-      const reply = { id: "newest", text: "Newest reply", state: "queued" };
+      const reply = { id: "newest", text: "Newest reply", state: "queued", request_id: null, edit_hold: null };
       setItems([...items, reply]);
       await waitFor(() => viewport().querySelectorAll('[data-status="queued"]').length === 2);
       await afterLayout();
@@ -119,6 +119,15 @@ test("the newest refused reply stays above the composer while following the conv
       await afterLayout();
       return { ordinary, edited, takenBack, queued, queuedGrown, claimed, refused, grown, viewportWidth: viewport().getBoundingClientRect().width };
     };
+    window.showQueue = async () => {
+      changeDraft("");
+      setItems(["Outline the guide", "Review the examples", "Check the headings"].map((text, index) =>
+        ({ id: "reply-" + index, text, state: "queued", request_id: null, edit_hold: null })));
+      await afterLayout();
+      viewport().scrollTop = viewport().scrollHeight;
+      await afterLayout();
+      viewport().querySelectorAll('[data-status="queued"]')[2].querySelectorAll("button")[1].focus();
+    };
     window.resizeWhileReadingOlder = async () => {
       viewport().scrollTop = 0;
       await afterLayout();
@@ -157,7 +166,13 @@ test("the newest refused reply stays above the composer while following the conv
           const subscribe = listener => { listeners.add(listener); return () => listeners.delete(listener); };
           const snapshot = () => items;
           const client = {
-            targets: session => [{ key: "sample", target: { incarnation: session.session_incarnation }, admissions: [], items }],
+            targets: session => [{ key: "sample", target: { incarnation: session.session_incarnation }, admissions: [], items, snapshot: { items } }],
+            moveRunning: () => false,
+            moveQueued: async (_session, _row, item, before) => {
+              const next = items.filter(value => value !== item);
+              next.splice(before === null ? next.length : next.findIndex(value => value.id === before), 0, item);
+              setItems(next);
+            },
             retainedEdits: () => [], blockerError: () => false, retirements: () => [], blockers: () => [], submittedProof: () => ({}), outgoingItems: row => row.items,
             isDismissed: () => false, error: () => undefined, confirmSubmitted: async () => {}, canDismiss: () => false,
             recovery: () => undefined, mayCancelQueued: (_session, _row, item) => item.state === "queued", cancelRunning: () => false, takenBack: () => copies, cancelNote: (_target, item) => item.cancelNote,
@@ -212,9 +227,9 @@ test("the newest refused reply stays above the composer while following the conv
         if (view === "tile") assert.ok(result.viewportWidth <= width / 2, "the conversation occupies one grid column");
         assert.deepEqual(result.ordinary, { advanced: true, bottom: true }, "ordinary replies still follow the bottom");
         for (const [stage, measured] of [["queued", result.queued], ["queued, composer growth", result.queuedGrown]] as const) {
-          assert.deepEqual(measured.buttons.map(button => button.label), ["Cancel", "Edit"]);
+          assert.deepEqual(measured.buttons.map(button => button.label), ["Cancel", "Edit", "Move up"]);
           assert.ok(measured.buttons.every(button => button.bottom <= measured.composer && button.hit && button.wide),
-            `${stage}: both actions are above the composer and hit-testable: ${JSON.stringify(measured)}`);
+            `${stage}: all actions are above the composer and hit-testable: ${JSON.stringify(measured)}`);
         }
         assert.deepEqual(result.takenBack.buttons.map(button => button.label), ["Discard", "Edit"]);
         assert.ok(result.takenBack.buttons.every(button => button.bottom <= result.takenBack.composer && button.hit && button.wide),
@@ -227,9 +242,21 @@ test("the newest refused reply stays above the composer while following the conv
           assert.deepEqual(measured.buttons.map(button => button.label).sort(), ["Discard", "Resend"]);
           assert.ok(measured.rowTop >= measured.viewportTop, `${stage}: the top of the refused row is visible`);
           assert.ok(measured.buttons.every(button => button.bottom <= measured.composer && button.hit),
-            `${stage}: both actions are above the composer and hit-testable: ${JSON.stringify(measured)}`);
+            `${stage}: all actions are above the composer and hit-testable: ${JSON.stringify(measured)}`);
         }
         assert.equal(await page.evaluate("window.resizeWhileReadingOlder()"), 0, "resizing preserves the reader's position in older messages");
+        if ((width === 384 || view === "tile") && theme === "paper") {
+          await page.evaluate("window.showQueue()");
+          const focused = () => page.evaluate("document.activeElement.getAttribute('aria-label')");
+          await page.pressTab();
+          assert.equal(await focused(), "Move up, reply 3 of 3");
+          await page.pressEnter();
+          assert.equal(await focused(), "Move up, reply 2 of 3");
+          if (evidence) writeFileSync(join(evidence, `queue-${width}.png`), await page.screenshot());
+          await page.pressSpace();
+          assert.equal(await focused(), "Move down, reply 1 of 3");
+          assert.equal(await page.evaluate("document.activeElement.closest('article').querySelector('.history-outgoing-text').textContent"), "Check the headings");
+        }
       });
     }
   } finally {

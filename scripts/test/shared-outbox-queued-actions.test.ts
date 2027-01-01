@@ -128,6 +128,19 @@ async function conversation(t: TestContext, provider: "codex" | "claude" = "code
   };
 }
 
+test("moving a waiting reply changes dispatch order without sending twice", { timeout: 60_000 }, async t => {
+  const h = await conversation(t);
+  for (const text of ["Alpha", "Beta", "Gamma"]) await h.queue(text);
+  await h.click(h.buttons("Move up")[1]);
+  await h.until(() => h.bubbles()[1] === "Gamma", "the conversation did not reflect the move");
+  assert.deepEqual(h.bubbles(), ["Alpha", "Gamma", "Beta"]);
+  assert.deepEqual(h.posts, []);
+  h.status("running");
+  await h.until(async () => (await h.server()).every(item => item.state === "submitted"), "dispatch did not finish");
+  await h.rounds();
+  assert.deepEqual(h.posts, ["Alpha", "Gamma", "Beta"]);
+});
+
 test("a cancelled reply is never sent after the session becomes available, and later replies continue", { timeout: 60_000 }, async t => {
   const h = await conversation(t);
   await h.queue("Cancelled synthetic request");

@@ -209,6 +209,16 @@ If the runtime rejected the request before sending it, update the runtime before
 If a request ID conflicts with another reply, Salon cannot prove what arrived.
 Only **Discard** is available in that case. Check the conversation before discarding the saved text.
 
+### Change the order of waiting replies
+
+Choose **Move up** or **Move down** to move a reply past the next waiting reply you can see.
+Only available directions appear. You can move past a reply held for editing, but the held reply itself stays put
+until the hold ends. Once sending starts, you cannot move the reply.
+
+If another device changes the queue first, Salon refreshes the list and tells you the move failed.
+Check the new order before trying again. You cannot move past another user's waiting reply,
+even if you cannot see it.
+
 ### Cancel or edit a reply that is still waiting
 
 - **Cancel** takes a waiting reply back. Salon never sends it afterwards, and later replies continue.

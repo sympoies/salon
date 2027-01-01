@@ -276,7 +276,7 @@ test("adding a reply or older messages respects the reader's place in the conver
           let state = { admissions: [], items: [] };
           const change = next => { state = { ...state, ...next }; for (const listener of listeners) listener(); };
           export function addReplies(texts, replyState = "submitted") {
-            change({ items: texts.map((text, index) => ({ id: "earlier-" + index, text, state: replyState, created_at: Date.now() })) });
+            change({ items: texts.map((text, index) => ({ id: "earlier-" + index, text, state: replyState, request_id: null, created_at: Date.now() })) });
           }
           const subscribe = listener => { listeners.add(listener); return () => listeners.delete(listener); };
           const client = {
@@ -291,7 +291,7 @@ test("adding a reply or older messages respects the reader's place in the conver
             refreshConversation: async () => {}, transferAdmissions: async () => {}, confirmSubmitted: async () => {},
             retainedEdits: () => [], blockerError: () => false, retirements: () => [], blockers: () => [], submittedProof: (_session, _row, messages) => messages.some(message => message.id === "sent") ? { reply: "sent" } : {},
             outgoingItems: row => row.items, isDismissed: () => false, error: () => undefined, canDismiss: () => false,
-            recovery: () => undefined, cancelRunning: () => false,
+            recovery: () => undefined, moveRunning: () => false, cancelRunning: () => false,
             mayCancelQueued: (_session, _row, item) => item.state === "queued", takenBack: () => [], cancelNote: () => undefined,
           };
           export function usesSharedOutbox() { return true; }

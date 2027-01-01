@@ -198,6 +198,7 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
   const retainedEdits = client.retainedEdits(session);
   const inDraft = useDraftTakenBack(replyDrafts, session);
   const takenBack = client.takenBack(session).filter(({ copy }) => !inDraft.includes(copy.id));
+  const [moveFailure, setMoveFailure] = useState<{ key: string; id: string; note: string }>();
   const [blockedEdit, setBlockedEdit] = useState<string>();
   const openCopy = (copy: TakenBackReply | undefined) => {
     if (!copy || !replyDrafts) return;
@@ -216,13 +217,16 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
     const inHistory = current ? sendingInHistory(client, session, row, proven, messages) : new Set<string>();
     const unproven = row.admissions.filter(item => !Object.hasOwn(proven, item.id));
     // Hidden slash admissions still need the sync retry when their upload fails (#952).
-    return { ...row, current, ambiguous, proven, unsent: unproven.length > 0, admissions: unproven.filter(item => !isSlashCommandReply(item.text)), items: client.outgoingItems(row).filter(item => item.state !== "cancelled" && item.state !== "command_dispatched"
+    const items = client.outgoingItems(row).filter(item => item.state !== "cancelled" && item.state !== "command_dispatched"
       // A slash command is not echoed: it never reaches the transcript. Only a refusal or a lost submit stays visible (#952).
       && (item.state === "refused" || item.state === "unknown" || !isSlashCommandReply(item.text))
       && (item.state === "unknown" && current || !client.isDismissed(row, item))
       && (item.state !== "submitted" || current)
       && !inHistory.has(item.id)
-      && (item.state === "unknown" || isLateCancel(item) || !Object.hasOwn(proven, item.id))) };
+      && (item.state === "unknown" || isLateCancel(item) || !Object.hasOwn(proven, item.id)));
+    const waiting = items.filter(item => item.state === "queued" && item.request_id === null);
+    return { ...row, current, ambiguous, proven, unsent: unproven.length > 0,
+      admissions: unproven.filter(item => !isSlashCommandReply(item.text)), items, waiting };
   });
   // A reply no loaded page can prove needs history back to its admission time. Until that search
   // ends (a page reaches before the reply, or no older page remains), nothing is known about it.
@@ -344,8 +348,11 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
       viewport.removeEventListener("load", onImageLoad, true);
     };
   }, [viewportRef]);
-  if (!usesSharedOutbox(session) || (count === 0 && blockers.length === 0 && !blockerError && retainedEdits.length === 0 && rows.every(row => !client.error(row.target)))) return null;
+  const failure = moveFailure && visibleRows.find(row => row.current && row.key === moveFailure.key);
+  const moveAlert = failure ? <p role="alert" className="history-outgoing-note">{moveFailure.note}</p> : null;
+  if (!usesSharedOutbox(session) || (!failure && count === 0 && blockers.length === 0 && !blockerError && retainedEdits.length === 0 && rows.every(row => !client.error(row.target)))) return null;
   return <section ref={section} className="history-outgoing history-shared-outgoing" aria-label="Shared replies">
+    {failure && !failure.items.some(item => item.id === moveFailure?.id) ? moveAlert : null}
     {blockerError ? <p role="status" className="history-outgoing-note">Queue status is unavailable. Reconnect to check it.</p> : null}
     {queueTarget ? blockers.map(blocker => <div key={blocker.id} className="history-outgoing-body queue-blocker">
       <p role="alert" className="history-outgoing-note">{blocker.kind === "hold"
@@ -382,11 +389,34 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
           : state === "sending" && row.current && !item.edit_hold ? "Sending…" : null;
         const attempt = retirements.find(value => value.own && value.intent_id === item.id);
         const cancelNote = client.cancelNote(row.target, item);
+        const position = row.waiting.indexOf(item);
+        const move = (direction: "up" | "down") => {
+          if (position < 0 || item.edit_hold || item.cancel_requested || client.cancelRunning(row.target, item.id)) return null;
+          const neighbour = row.waiting[position + (direction === "up" ? -1 : 1)];
+          if (!neighbour) return null;
+          return <button type="button" className="btn ghost" aria-disabled={client.moveRunning(row.target)}
+            aria-label={`Move ${direction}, reply ${position + 1} of ${row.waiting.length}`}
+            onClick={event => {
+              if (client.moveRunning(row.target)) return;
+              const article = event.currentTarget.closest("article")!;
+              // Insert directly after the visible neighbour, before even a hidden queued reply.
+              const all = row.snapshot.items;
+              const before = direction === "up" ? neighbour.id
+                : all.slice(all.indexOf(neighbour) + 1).find(value => value.state === "queued")?.id ?? null;
+              setMoveFailure(undefined);
+              void client.moveQueued(session, row, item, before).then(note => {
+                if (note) setMoveFailure({ key: row.key, id: item.id, note });
+                if (article.isConnected && document.activeElement === document.body)
+                  article.querySelector<HTMLButtonElement>('button[aria-label^="Move "]')?.focus();
+              });
+            }}>Move {direction}</button>;
+        };
         const discard = attempt && queueTarget ? <button type="button" className="btn ghost" onClick={() => void client.retireAttempt(session, queueTarget, attempt)}>Discard</button> : null;
         return <article key={item.id} className="history-message is-user history-outgoing-reply" data-status={status}>
           <div className="history-outgoing-body">
             {!client.isDismissed(row, item) && !Object.hasOwn(row.proven, item.id) ? <OutgoingBubble uploadSessionId={session.id} text={item.text} attachments={row.attachments?.[item.id]} onDismiss={client.canDismiss(row, item) ? () => { void client.dismiss(row.target, item.id).catch(() => {}); } : undefined} /> : null}
             {label ? <p role="status" className="history-outgoing-status">{label}</p> : null}
+            {failure === row && moveFailure?.id === item.id ? moveAlert : null}
             {cancelNote ? <p role="status" className="history-outgoing-note">{cancelNote}</p> : null}
             {isLateCancel(item) && client.canDismiss(row, item) ? <div className="history-outgoing-actions">
               <button type="button" className="btn ghost" onClick={() => void client.dismiss(row.target, item.id).catch(() => {})}>Dismiss</button>
@@ -396,6 +426,7 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
                 onClick={() => void client.cancelQueued(session, row.target, item.id)}>Cancel</button>
               {replyDrafts ? <button type="button" className="btn ghost" disabled={client.cancelRunning(row.target, item.id)}
                 onClick={() => void client.takeBack(session, row.target, item.id).then(openCopy)}>Edit</button> : null}
+              {move("up")}{move("down")}
             </div> : null}
             {status === "unknown" && provenByReceiptOnly(session, item)
               ? <p role="alert" className="history-outgoing-note">The command may have run. Salon will not run it again.</p> : null}

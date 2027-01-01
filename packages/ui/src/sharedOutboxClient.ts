@@ -2,7 +2,7 @@ import { AGY_SHELL_CAPABILITY, CODEX_SHELL_CAPABILITY, isOutboxProvider } from "
 import { extractUploadedFiles, imageUploadPaths, uploadedFilePaths, type OutgoingAttachment } from "./attachmentPaths.ts";
 import { useEffect, useSyncExternalStore } from "react";
 import { CLAUDE_COMPACTION_IN_PROGRESS, isShellReply, normalizeShellReply, resendPredecessor, SHARED_OUTBOX_MAX_TEXT_BYTES, validOutboxText, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot, type SharedQueueBlocker, type SharedQueueRetirement, type SharedQueueStatus } from "@agent-console/shared/shared-outbox";
-import { listSessions, cancelQueuedSharedOutbox, settleSharedReply, readQueueStatus, releaseQueueBlocker, retireQueueAttempt, retireSubmittedSharedOutbox, transferSharedOutbox, actOnRefusedSharedOutbox, resendUnconfirmedSharedOutbox, admitSharedOutbox, readSharedOutbox, SharedOutboxRequestError, type SharedOutboxTarget } from "./api.ts";
+import { listSessions, moveQueuedSharedOutbox, cancelQueuedSharedOutbox, settleSharedReply, readQueueStatus, releaseQueueBlocker, retireQueueAttempt, retireSubmittedSharedOutbox, transferSharedOutbox, actOnRefusedSharedOutbox, resendUnconfirmedSharedOutbox, admitSharedOutbox, readSharedOutbox, SharedOutboxRequestError, type SharedOutboxTarget } from "./api.ts";
 import { apiBase, nativeConnectionConfigGeneration, nativePrincipalIsActive } from "./runtime.ts";
 import { getPrincipalStorageNamespace } from "./storage.ts";
 import { isLateCancel, provenByReceiptOnly, TRANSCRIPT_CLOCK_SKEW_MS, transcriptProof } from "./conversationOutbox.ts";
@@ -248,6 +248,7 @@ export class SharedOutboxClient {
   private queueStatuses = new Map<string, SharedQueueStatus>();
   private blockerErrors = new Set<string>();
   private recoveries = new Map<string, UnknownRecovery>();
+  private moving = new Set<string>();
   private cancels = new Map<string, QueuedCancel>();
   private listeners = new Set<() => void>();
   private version = 0;
@@ -666,6 +667,42 @@ export class SharedOutboxClient {
     return (item.state === "queued" ? item.request_id === null
       : item.state === "sending" && item.error_code === CLAUDE_COMPACTION_IN_PROGRESS && !item.cancel_requested)
       && row.target.incarnation === session.session_incarnation && !isReadOnlySession(session);
+  }
+  moveRunning(target: SharedOutboxTarget): boolean { return this.moving.has(this.key(target)); }
+  async moveQueued(session: Session, row: SharedClientTarget, item: SharedOutboxItem, beforeId: string | null): Promise<string | undefined> {
+    const { target, key, snapshot } = row;
+    const live = this.currentSessions?.find(value => value.machine === target.machine && value.id === target.id);
+    if (this.currentSessions && (!live || live.session_incarnation !== target.incarnation || isReadOnlySession(live))) return;
+    if (!this.active() || this.moving.has(key) || !this.mayCancelQueued(session, row, item)
+      || item.state !== "queued" || item.edit_hold || item.cancel_requested || this.cancelRunning(target, item.id)) return;
+    this.moving.add(key);
+    this.changed();
+    let note: string | undefined;
+    try {
+      const current = this.state(target);
+      if (current.snapshot.revision !== snapshot.revision ||
+        !this.outgoingItems(current).some(value => value.id === item.id && value.revision === item.revision)) {
+        note = "The queue changed. Your reply was not moved.";
+      } else {
+        try {
+          await moveQueuedSharedOutbox(target, item, snapshot.revision, beforeId);
+        } catch (error) {
+          if (error instanceof SharedOutboxRequestError && error.code === "outbox-cross-principal-order")
+            note = "Your reply was not moved. It cannot pass another user’s waiting reply.";
+          else if (error instanceof SharedOutboxRequestError && error.status === 409)
+            note = "The queue changed. Your reply was not moved.";
+          else note = "Salon could not confirm the move. Check the order before trying again.";
+        }
+      }
+      // A sync already in flight can predate the move. Read the order again, even after a lost acknowledgement.
+      if (this.active()) await this.acceptSnapshot(target, await readSharedOutbox(target));
+    } catch {
+      note = (note ? note + " " : "") + "Could not refresh the queue. Reconnect to check the order.";
+    } finally {
+      this.moving.delete(key);
+      if (this.active()) this.changed();
+    }
+    return this.active() ? note : undefined;
   }
   /** Replies taken back for editing, in every incarnation of the session. A pending one still shows as queued. */
   takenBack(session: Session): readonly { readonly target: SharedOutboxTarget; readonly copy: TakenBackReply }[] {

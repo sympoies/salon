@@ -74,7 +74,10 @@ defined in [the shared types](../packages/shared/src/sharedOutbox.ts):
 - A claimed item can no longer be edited or moved. It accepts `cancel` only while Claude compacts.
 - Cancel keeps a tombstone, so a delayed admission retry cannot recreate the item.
 - Capacity limits apply, such as `SHARED_OUTBOX_MAX_ITEMS` and `SHARED_OUTBOX_MAX_TEXT_BYTES`.
-- The conversation uses `cancel` only, for both **Cancel** and **Edit**. It has no Move control.
+- The conversation uses `cancel` for both **Cancel** and **Edit**.
+- **Move up** and **Move down** use `move_before` with both revisions. Each move crosses one visible waiting reply.
+  Moving down inserts the reply directly after that neighbour, ahead of any hidden reply that follows it.
+- Salon reads the queue again after a move. It explains conflicts and never retries the move automatically.
 
 ### Cancel while Claude compacts
 

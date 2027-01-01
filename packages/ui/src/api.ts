@@ -3,7 +3,7 @@ import { normalizeConversationAudio } from "@agent-console/shared/conversation-a
 import { normalizeConversationImages, normalizeConversationFiles, sanitizeAttachmentName } from "@agent-console/shared/conversation-images";
 import { normalizeHistoryRowClass, normalizeHistoryCompaction, normalizeHistoryShellCommand, normalizeHistoryToolParts, normalizeHistoryTextParts, normalizeMailboxEvent, parseSessionNotice } from "@agent-console/shared";
 import { getPrincipalStorageNamespace } from "./storage.ts";
-import { resendPredecessor, validStoredOutboxText, SHARED_OUTBOX_MAX_HOLDS, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot, type SharedQueueBlocker, type SharedQueueRetirement, type SharedQueueStatus } from "@agent-console/shared/shared-outbox";
+import { resendPredecessor, validStoredOutboxText, SHARED_OUTBOX_MAX_HOLDS, type QueueOutboxAction, type RefusedOutboxAction, type SharedOutboxItem, type SharedOutboxSnapshot, type SharedQueueBlocker, type SharedQueueRetirement, type SharedQueueStatus } from "@agent-console/shared/shared-outbox";
 import { isPromptRequestId, normalizePromptReceipt, normalizePromptRequestBinding, type PromptReceipt } from "@agent-console/shared/prompt-receipt";
 import { notePromptDelivery, STRUCTURED_PROMPT_UNAVAILABLE_MESSAGE } from "./promptDelivery.ts";
 import { normalizeSessionModelSettings } from "@agent-console/shared/session-model";
@@ -2458,6 +2458,15 @@ export async function resendUnconfirmedSharedOutbox(target: SharedOutboxTarget, 
   const raw = await sharedOutboxRequest(target, "PATCH", item.id, { operation: "resend_unconfirmed", resend_of: item.request_id,
     confirm_duplicate: true, base_revision: item.revision, expected_session_incarnation: target.incarnation });
   return linkedSuccessor(raw.item, target, item, item.request_id!);
+}
+
+export async function moveQueuedSharedOutbox(target: SharedOutboxTarget, item: SharedOutboxItem,
+  queueRevision: number, beforeId: string | null): Promise<void> {
+  const raw = await sharedOutboxRequest(target, "PATCH", item.id, {
+    operation: "move_before", expected_session_incarnation: target.incarnation,
+    base_revision: item.revision, queue_revision: queueRevision, before_id: beforeId,
+  } satisfies QueueOutboxAction);
+  if (!sharedItem(raw.item, target, item.id)) throw new SharedOutboxRequestError(0, "outbox-response-unconfirmed");
 }
 
 /**
