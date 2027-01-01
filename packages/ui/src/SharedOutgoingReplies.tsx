@@ -349,7 +349,12 @@ export function SharedOutgoingReplies({ session, messages: loaded = [], older, h
     };
   }, [viewportRef]);
   const failure = moveFailure && visibleRows.find(row => row.current && row.key === moveFailure.key);
-  const moveAlert = failure ? <p role="alert" className="history-outgoing-note">{moveFailure.note}</p> : null;
+  const moveAlert = failure ? <>
+    <p role="alert" className="history-outgoing-note">{moveFailure.note}</p>
+    <div className="history-outgoing-actions">
+      <button type="button" className="btn ghost" onClick={() => setMoveFailure(undefined)}>Dismiss</button>
+    </div>
+  </> : null;
   if (!usesSharedOutbox(session) || (!failure && count === 0 && blockers.length === 0 && !blockerError && retainedEdits.length === 0 && rows.every(row => !client.error(row.target)))) return null;
   return <section ref={section} className="history-outgoing history-shared-outgoing" aria-label="Shared replies">
     {failure && !failure.items.some(item => item.id === moveFailure?.id) ? moveAlert : null}

@@ -116,3 +116,16 @@ test("an old pane cannot move a reply after a session restart", async t => {
   await h.move("Move up, reply 3 of 3");
   assert.deepEqual(h.patches, []);
 });
+
+test("dismiss a failed move after the refreshed queue becomes empty", async t => {
+  const h = await queue(t);
+  h.patchConflict("outbox-revision-conflict");
+  h.server({ revision: 10, items: [], compose_holds: [] });
+  await h.move("Move up, reply 3 of 3");
+  assert.deepEqual(h.order(), []);
+  assert.match(h.container.textContent ?? "", /queue changed.*not moved/);
+  const dismiss = [...h.container.querySelectorAll("button")].find(node => node.textContent === "Dismiss");
+  assert.ok(dismiss, "Dismiss the failed move notice");
+  await act(async () => dismiss.click());
+  assert.equal(h.container.querySelectorAll(".history-shared-outgoing").length, 0);
+});
