@@ -307,6 +307,17 @@ for (const [way, forwarded] of EARLIER) for (const restarted of [false, true]) t
   assert.deepEqual([reply.status, reply.status === 200 && states(reply.body)], [200, ["delivered"]], reply.text);
   assert.deepEqual([relay.daemons["host-b"].unread.size, relay.daemons["host-a"].unread.size], [0, 1], "it is unread at the predecessor only");
 });
+test("an older carry of a copy names that copy", async t => {
+  const relay = await foundEarlier(t, EARLIER[1]![1]);
+  relay.resume("predecessor");
+  offerBack(relay);
+  const { state } = relay.daemons["host-b"];
+  state.delivery = carry(transfers => transfers.map(transfer => ({ ...transfer, message_id: id(301) })));
+  assert.equal((await rollback(relay, 10)).status, 409);
+  assert.equal(relay.audit().at(-1)!.failure, "return-invalid");
+  state.delivery = value => value;
+  assert.deepEqual(states((await rollback(relay, 11)).body), ["delivered"]);
+});
 test("a copy forwarded before the handover needs the rest of its proof", async t => {
   const relay = await foundEarlier(t, EARLIER[1]![1]);
   relay.resume("successor");

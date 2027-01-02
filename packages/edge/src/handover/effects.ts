@@ -229,7 +229,7 @@ export class RelayEffect {
       && carries.length === older + carriers.length && sameAddress(carries[older - 1]?.to ?? recipient, receipt.recipient)
       && carries.slice(older).every(({ message_id, from, to, controller }, index) =>
         message_id === receipt.message_id && sameAddress(to, carriers[index]!) && sameAddress(controller, from))
-      && (carries.at(-1)?.source_revision ?? 0n) < BigInt(link.source_revision);
+      && carries.slice(-1).every(({ message_id, source_revision: carried }) => message_id === receipt.message_id && carried < BigInt(link.source_revision));
   }
 
   /** The effect that a reply or a return names. Only one of the forward direction has a launch of the successor as its recipient. */

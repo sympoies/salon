@@ -28,6 +28,15 @@ export async function close(work: Applying, batches: number): Promise<void> {
 }
 
 /**
+ * Every applied request for the two sessions first sends a release that a host has missed, also if it is refused then.
+ * After a restart or for a new coordinator, no recorded request may be left that could do it.
+ */
+export async function continueRelease(work: Applying): Promise<void> {
+  const ledger = work.ctx.authority.evidence.ledger(work.request.handover_id);
+  if (ledger?.released && ledger.joins(work.request)) await release(work);
+}
+
+/**
  * Sends the recorded release to every host that has not confirmed it, and ends the handover once all of them have. The
  * decision stands, so a host that is offline does not stop the request. A later request sends it again.
  */

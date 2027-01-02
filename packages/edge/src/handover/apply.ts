@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { Admission, HandoverContext } from "./admission.ts";
 import { recordResumes } from "./chain.ts";
 import { Unfinished, type Clock } from "./clock.ts";
-import { close, release } from "./close.ts";
+import { close, continueRelease } from "./close.ts";
 import { RelayEffect, wireReceipt } from "./effects.ts";
 import type { HandoverEvent, HandoverState, Identity } from "./events.ts";
 import { COPY_MISSING, MAX_EFFECTS, type Direction, type Effect, type Ledger } from "./ledger.ts";
@@ -59,6 +59,7 @@ export async function applyTransfer(work: Applying<TransferRequest> & Reading): 
   const { handover_id, request_id, direction, source } = request;
   const { evidence } = ctx.authority;
   const { owner, machines } = check();
+  await continueRelease(work);
   evidence.next(handover_id, (ledger, state) => { assertBindable(work, ledger, state); return null; });
   await reconcile(work);
   if (evidence.ledger(handover_id)?.released) return answerReleased(work);
@@ -260,8 +261,8 @@ async function moveRow({ ctx, request, check, intend }: Applying<TransferRequest
 export async function reconcile(work: Applying): Promise<void> {
   const { ctx, clock, request, intend, recover } = work;
   const ledger = ctx.authority.evidence.ledger(request.handover_id);
-  // Every other effect was closed before the release began.
-  if (ledger?.released) return await release(work);
+  // Every other effect was closed before the release began, and that one has been sent by now.
+  if (ledger?.released) return;
   for (const effect of ledger?.effects.values() ?? []) {
     const current = RelayEffect.recorded(ctx, clock, request.handover_id, ledger!, effect);
     if (effect.decided) {

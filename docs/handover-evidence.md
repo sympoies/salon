@@ -290,8 +290,10 @@ The repeated answer describes the moment of the release. It says nothing about l
 
 If a host was offline and missed the release, the answer is still `complete: true`. Both sessions stay bound until that
 host has confirmed, so a new handover with one of them gets `handover-binding-conflict`. Send the same rollback request
-again when the host is back. The table `handover_audit_effects` has the release, with the target `close`, once all hosts
-have confirmed it.
+again when the host is back. If a session has started again since then, or another session is the coordinator, send any
+transfer with `apply` for the two sessions with this handover ID. It is refused as in the table, but the edge sends the
+release first. The table `handover_audit_effects` has the release, with the target `close`, once all hosts have
+confirmed it.
 
 A rollback that an earlier version finished is released by the next rollback request with this handover ID.
 

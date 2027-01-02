@@ -204,7 +204,7 @@ test("a host that misses the decision stays bound, and so do both sessions until
   assert.deepEqual([relay.audit().at(-1)!.retention, relay.audit().at(-1)!.from_journal], ["mutation", true], "it was more than a repeat");
   forget(relay);
   assertRefused(await pass(relay, 40), ...FORBIDDEN, "a new request");
-  assert.deepEqual(calls(relay), [], "a refused request sends nothing");
+  assert.ok(calls(relay).length > 0 && calls(relay).every(call => /^host-d (commit|inspect)$/.test(call)), "it only sends the recorded release once more");
   assertRefused(await onward(true), ...CONFLICT, "the successor is not free yet");
   relay.place(2, { participants: ["host-a", "host-b", "host-c"], excluded: ["host-d"] });
   assertRefused(await pass(relay, 32), ...unavailable(AUTHORITY, "coverage-gap"), "no participant may leave yet");
@@ -221,6 +221,63 @@ test("a host that misses the decision stays bound, and so do both sessions until
   assert.deepEqual([again.status, again.body, calls(relay)], [200, first.body, []], "the old handover still answers its request");
   assertRefused(await pass(relay, 40), ...FORBIDDEN, "and still takes no new one");
   assert.deepEqual(data(await back(relay, 31, owned)).lineage, recorded(owned));
+});
+
+for (const [name, change] of [
+  ["the predecessor has started again", relay => { relay.resume("predecessor"); return relay.coordinator; }],
+  ["the successor has started again", relay => { relay.resume("successor"); return relay.coordinator; }],
+  ["another session is the coordinator", relay => { const next = session("host-d", "next"); relay.claim("owner-1", next); return next; }],
+  ["the predecessor is the coordinator again", relay => relay.resume("predecessor")],
+] as [string, (relay: Relay) => Relay["coordinator"]][]) test(`after ${name}, any request still brings the release to a host that missed it`, async t => {
+  const requests: [string, (relay: Relay, owned: Child, sessions: Json, options: Send) => ReturnType<typeof pass>, readonly [number, string, unknown]][] = [
+    ["the recorded key", (relay, _owned, sessions, options) => pass(relay, 32, sessions, options), CONFLICT],
+    ["a new key", (relay, _owned, sessions, options) => pass(relay, 40, sessions, options), FORBIDDEN],
+    ["a child", (relay, { identity, generation }, sessions, options) => relay.send("parent", relay.parent({ direction: "rollback", request_id: id(41), child: identity, runtime_generation: u64(generation), if_revision: 8, ...sessions }), options), FORBIDDEN],
+    ["a forward request", (relay, _owned, { source, destination }, options) => relay.send("transfer", relay.transfer({ apply: true, request_id: id(42), source: destination, destination: source }), options), ORDER],
+  ];
+  for (const [request, send, refused] of requests) await t.test(request, async t => {
+    const { relay, owned } = await reversed(t);
+    offline(relay, "host-d", call => closing(call) && call.step !== "prepare");
+    assert.equal(data(await pass(relay, 32)).complete, true);
+    online(relay, "host-d");
+    const caller = change(relay);
+    relay.designate(caller);
+    const sessions = { source: relay.endpoints.successor.record.identity, destination: predecessor(relay) };
+    const options = { caller, token: `origin-${caller.machine}` };
+    forget(relay);
+    assertRefused(await send(relay, owned, sessions, options), ...refused);
+    assert.deepEqual([calls(relay), released(relay).length, kinds(relay, "handover-closed").length], [["host-d commit"], 4, 1]);
+    assert.deepEqual([relay.audit().at(-1)!.retention, relay.audit().at(-1)!.result], ["mutation", "refused"]);
+    const sequence = relay.sequence();
+    forget(relay);
+    assertRefused(await send(relay, owned, sessions, options), ...refused);
+    assert.deepEqual([calls(relay), relay.sequence()], [[], sequence], "once it has ended, nothing is sent");
+  });
+});
+
+test("only an applied request of the current coordinator for the same two sessions brings the release", async t => {
+  const { relay } = await reversed(t);
+  offline(relay, "host-d", call => closing(call) && call.step !== "prepare");
+  assert.equal(data(await pass(relay, 32)).complete, true);
+  online(relay, "host-d");
+  forget(relay);
+  const sequence = relay.sequence();
+  assertRefused(await pass(relay, 40, { apply: false }), ...FORBIDDEN, "a preview");
+  const other = session("host-d", "other");
+  relay.claim("owner-1", other);
+  assertRefused(await pass(relay, 40, { destination: other }), ...CONFLICT, "another session");
+  relay.designate(other);
+  assertRefused(await pass(relay, 32), 403, "coordinator-not-current", {}, "the former coordinator");
+  assert.deepEqual([calls(relay), relay.sequence(), released(relay).length], [[], sequence, 3]);
+});
+
+test("the coordinator is checked again after the release that a refused request brings", async t => {
+  const { relay } = await reversed(t);
+  offline(relay, "host-d", call => closing(call) && call.step !== "prepare");
+  assert.equal(data(await pass(relay, 32)).complete, true);
+  online(relay, "host-d");
+  relay.daemons["host-d"].state.behavior = (_call, _res, value) => { relay.designate(session("host-d", "next")); return value; };
+  assertRefused(await pass(relay, 40), 403, "coordinator-not-current");
 });
 
 test("an offline endpoint does not keep the other hosts bound", async t => {
