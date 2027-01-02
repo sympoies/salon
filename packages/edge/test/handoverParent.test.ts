@@ -722,8 +722,9 @@ test("a newer placement is recorded before the child moves", async t => {
 });
 
 test("a slow move answers 202 with the six common members, and the same key finishes it", async t => {
-  const relay = await readyRelay(t, { limits: { callMs: 400, workMs: 250 } });
-  relay.daemons["host-d"].state.behavior = async (_call, _res, data) => { await new Promise(resolve => setTimeout(resolve, 150)); return data; };
+  // Only this one reservation lasts beyond the limit. Every other step has time enough, also on a busy host.
+  const relay = await readyRelay(t, { limits: { callMs: 4000, workMs: 2000 } });
+  relay.daemons["host-d"].state.behavior = async (call, _res, data) => { if (call.step === "prepare") await new Promise(resolve => setTimeout(resolve, 2100)); return data; };
   const reply = await move(relay);
   const { apply: _apply, final: _final, ...common } = relay.transfer({ request_id: id(50) });
   assert.deepEqual([reply.status, reply.body], [202, { ok: true, data: { ...common, state: "in-progress" } }]);
