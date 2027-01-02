@@ -305,6 +305,9 @@ export class HandoverEvidence {
   /** The recorded state of one handover. */
   ledger(handoverId: string): Ledger | undefined { return this.#proved(pair => pair.replay.state.ledgers.get(handoverId)); }
 
+  /** The recorded state of every handover, also of the ended ones. */
+  ledgers(): ReadonlyMap<string, Ledger> { return this.#proved(pair => pair.replay.state.ledgers); }
+
   /** The recorded events of one handover, oldest first. */
   events(handoverId: string): (HandoverEvent & { readonly sequence: number })[] {
     return this.#proved(pair => readEvents(pair.journal, "handover_id", handoverId));

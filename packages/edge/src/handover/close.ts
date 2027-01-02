@@ -1,3 +1,4 @@
+import type { EffectContext } from "./admission.ts";
 import type { Applying } from "./apply.ts";
 import { Unfinished } from "./clock.ts";
 import { recordResumes } from "./chain.ts";
@@ -52,7 +53,7 @@ export async function continueRelease(work: Applying): Promise<void> {
  * Sends the recorded release to every host that has not confirmed it, and ends the handover once all of them have. The
  * decision stands, so a host that is offline does not stop the request. A later request sends it again.
  */
-export async function release({ ctx, clock, request: { handover_id }, recover }: Applying): Promise<void> {
+export async function release({ ctx, clock, request: { handover_id }, recover }: Pick<Applying, "clock" | "recover"> & { readonly ctx: EffectContext; readonly request: { readonly handover_id: string } }): Promise<void> {
   const { evidence } = ctx.authority;
   const ledger = evidence.ledger(handover_id)!;
   const { closing } = ledger;

@@ -108,7 +108,8 @@ The installed edge package exposes five owner-local commands:
   outbox lifecycle fence. See [Outbox lifecycle recovery](outbox-lifecycle-recovery.md).
 - `agent-console-outbox-pause` pauses new replies while an edge is replaced.
   See [Reply maintenance pause](reply-maintenance-pause.md).
-- `agent-console-handover` creates, inspects and backs up the relay's handover journal.
+- `agent-console-handover` creates, inspects and backs up the relay's handover journal,
+  and finishes interrupted handover work.
   See [Handover evidence](handover-evidence.md).
 
 The first two:

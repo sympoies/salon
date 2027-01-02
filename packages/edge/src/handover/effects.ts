@@ -1,5 +1,5 @@
 import { envelope as parseEnvelope } from "../coordinationRelay.ts";
-import type { HandoverContext } from "./admission.ts";
+import type { EffectContext } from "./admission.ts";
 import { Unfinished, type Clock } from "./clock.ts";
 import { HandoverError, type CloseReason, type HandoverEvent, type Identity } from "./events.ts";
 import { EvidenceUnavailable } from "./journal.ts";
@@ -32,19 +32,19 @@ export class RelayEffect {
   readonly caller: Identity;
   readonly request: ClientRequest;
   readonly machines: readonly string[];
-  readonly #ctx: HandoverContext;
+  readonly #ctx: EffectContext;
   readonly #owner: string;
   readonly #clock: Clock;
   readonly #close: CloseReason | undefined;
   #lineage: Lineage | undefined;
 
-  constructor(ctx: HandoverContext, clock: Clock, owner: string, id: string, caller: Identity, request: ClientRequest, close?: { readonly reason: CloseReason; readonly machines: readonly string[] }) {
+  constructor(ctx: EffectContext, clock: Clock, owner: string, id: string, caller: Identity, request: ClientRequest, close?: { readonly reason: CloseReason; readonly machines: readonly string[] }) {
     this.#ctx = ctx; this.#clock = clock; this.#owner = owner; this.#close = close?.reason;
     this.id = id; this.caller = caller; this.request = request;
     this.machines = close?.machines ?? [...new Set([caller, request.source, request.destination, ...("child" in request ? [request.child] : [])].map(({ machine }) => machine))].sort();
   }
 
-  static recorded(ctx: HandoverContext, clock: Clock, handoverId: string, ledger: Ledger, effect: Effect): RelayEffect {
+  static recorded(ctx: EffectContext, clock: Clock, handoverId: string, ledger: Ledger, effect: Effect): RelayEffect {
     const { id, opened } = effect;
     const { request_id, caller, direction, final } = ledger.requests.get(opened.request_id)!;
     const common = { schema_version: SCHEMA, handover_id: handoverId, request_id, direction, source: opened.source.identity, destination: opened.destination.identity } as const;

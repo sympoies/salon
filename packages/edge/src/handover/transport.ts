@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { destinationFor } from "../successionStop.ts";
-import type { Admission, HandoverContext } from "./admission.ts";
+import type { Admission, EffectContext } from "./admission.ts";
 import type { CloseReason, Identity } from "./events.ts";
 import { endpointsOf, sameSession } from "./ledger.ts";
 import { FAILED_SUCCESSOR, invalidRequest, isCause, isPeerRefusal, isRevisionConflict, isRowReason, MissingCopy, missing, Refusal, revisionConflict, RowRefusal, type Part } from "./refusal.ts";
@@ -88,7 +88,7 @@ export interface Step {
  * built and sent before the first await, so they follow the caller's last check directly. Every attempt has its
  * own binding. A refusal names the machine, and a failure never says that the step had no effect.
  */
-export async function callDaemon<T>(ctx: HandoverContext, { owner }: Pick<Admission, "owner">, machine: string, call: Step, parse: (data: unknown) => T): Promise<T> {
+export async function callDaemon<T>(ctx: EffectContext, { owner }: Pick<Admission, "owner">, machine: string, call: Step, parse: (data: unknown) => T): Promise<T> {
   const { operation, caller, request, step, effectId, scan, close, members } = call;
   const peer = destinationFor(ctx.config, machine);
   if (!peer) throw missing(machine, "missing-evidence");

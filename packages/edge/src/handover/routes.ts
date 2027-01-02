@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { relayForRequest } from "../coordinationRelay.ts";
 import { readRawBody, RequestBodyTooLargeError } from "../http.ts";
 import { headerCount } from "../successionStop.ts";
-import { admit, type Admission, type HandoverContext } from "./admission.ts";
+import { admit, type Admission, type EffectContext, type HandoverContext } from "./admission.ts";
 import { applyTransfer, isRecorded, isTouched, type Applying } from "./apply.ts";
 import type { AuditEntry } from "./audit.ts";
 import { Clock, Unfinished } from "./clock.ts";
@@ -103,7 +103,7 @@ function auditRecord({ caller, request, owned, scan, replayed }: Attempt, refusa
 }
 
 /** Every effect that all its hosts have confirmed, as the journal has it. */
-function* settledEffects(ctx: HandoverContext, handoverId: string): Iterable<[string, Record<string, unknown>]> {
+export function* settledEffects(ctx: EffectContext, handoverId: string): Iterable<[string, Record<string, unknown>]> {
   const ledger = ctx.authority.evidence.ledger(handoverId);
   for (const effect of ledger?.effects.values() ?? []) {
     const { id, opened, reserved, decided, settled } = effect;

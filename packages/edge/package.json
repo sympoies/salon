@@ -22,6 +22,11 @@
       "types": "./dist-package/src/hostReader.d.ts",
       "default": "./dist-package/src/hostReader.js"
     },
+    "./handover": {
+      "source": "./scripts/handover.ts",
+      "types": "./dist-package/scripts/handover.d.ts",
+      "default": "./dist-package/scripts/handover.js"
+    },
     "./import-owner": {
       "source": "./scripts/import-owner.ts",
       "types": "./dist-package/scripts/import-owner.d.ts",
