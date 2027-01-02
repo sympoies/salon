@@ -95,7 +95,7 @@ continues with the recorded decisions and never makes a second copy. Mail that a
 | 200 | The batch result. A message that is `queued` or `delivery-unknown` needs the same request again. |
 | 202 | Time ran out after 100 seconds of work. Send the same request again. |
 | `handover-binding-conflict` | The key has other content, or another handover holds one of the sessions. |
-| `handover-reconcile-required` | Another request is working on the same handover, or a host refuses a call after this request already changed something. Send the request again. |
+| `handover-reconcile-required` | Another request is working on the same handover, or a host refuses a call after this request already changed something. Send the request again. If the answer stays, see [below](#when-the-answer-stays-handover-reconcile-required). |
 | A refusal that names a `machine` | That host did not confirm a step. Restore it, then send the same request again. |
 
 A message that is `blocked` or `rejected` keeps this result for its request key. Correct the reason, then use a new key.
@@ -107,6 +107,16 @@ gets this answer again. After the destination has the copy back, use a new reque
 
 An answer that is lost never counts as a refusal. The edge asks the host what it stored. Only the decision in the
 journal ends a reservation. If a first reservation is aborted, the sessions are free again.
+
+#### When the answer stays `handover-reconcile-required`
+
+The caller does not learn why a host refuses, because the plain code would read as if nothing had changed. The audit
+record has it: `machine` is the host and `refused` is its original code.
+
+With `session-incarnation-conflict`, one of the two sessions started again after the handover began. The same request
+key never gets another answer then. Look up both sessions and use a new request key that names them as they run now.
+A handover cannot continue after a restart yet, so the new key gets `session-incarnation-conflict`. Messages that have
+moved stay at the destination, and the others stay unread at the source.
 
 ### Move a child
 
@@ -134,7 +144,7 @@ the child has moved on since then.
 | 202 | Time ran out after 100 seconds of work. Send the same request again. |
 | `lineage-revision-conflict` | The child has another revision. `current_revision` in the details has it, if it is known. |
 | `handover-evidence-unavailable` with `policy-mismatch` | The host `machine` has another lifecycle setting than the host of the child. |
-| `handover-reconcile-required` | An earlier step is not resolved on a host. Send the same request again. |
+| `handover-reconcile-required` | An earlier step is not resolved on a host, or another copy of this request changed the child. Send the same request again. |
 
 A refusal before the decision aborts the reservation on every host. The same request key can then try again. If a host
 did not confirm the abort, the next answer is `handover-reconcile-required` until it does.
@@ -153,8 +163,9 @@ A request is also refused with `missing-evidence` if an endpoint reports a resum
 ## Audit
 
 The edge records every attempt in the table `handover_audit` of its state database, `AGENT_CONSOLE_STATE_DB`. The record
-has the operation, the result, the code, what to correct and only those names that were verified. It has no message text
-and nothing that a daemon wrote. A refused request never adds a row to the journal.
+has the operation, the result, the code, what to correct and only those names that were verified. If the caller got
+`handover-reconcile-required` instead of the code of a host, `refused` has the original code. The record has no message
+text and nothing that a daemon wrote. A refused request never adds a row to the journal.
 
 | `retention` | Records | Kept |
 | --- | --- | --- |

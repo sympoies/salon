@@ -4,7 +4,7 @@ import { Unfinished, type Clock } from "./clock.ts";
 import { HandoverError, type HandoverEvent, type Identity } from "./events.ts";
 import { EvidenceUnavailable } from "./journal.ts";
 import { COPY_MISSING, type Effect, type Ledger } from "./ledger.ts";
-import { MissingCopy, missing, Refusal, RowRefusal, unresolved } from "./refusal.ts";
+import { MissingCopy, missing, Refusal, RowRefusal, stillOpen, unresolved } from "./refusal.ts";
 import { verifyPolicy } from "./policy.ts";
 import { verifyEndpoints } from "./transfer.ts";
 import { callDaemon, type Step } from "./transport.ts";
@@ -155,7 +155,9 @@ export class RelayEffect {
   /** Each restart raises the generation, also under the same identity. */
   #verifyBound(predecessor: string, successor: string): void {
     const { opened } = this.#recorded();
-    if (opened.source.runtime_generation !== predecessor || opened.destination.runtime_generation !== successor) throw new Refusal("session-incarnation-conflict");
+    for (const [{ identity, runtime_generation }, current] of [[opened.source, predecessor], [opened.destination, successor]] as const) {
+      if (runtime_generation !== current) throw new Refusal("session-incarnation-conflict", { machine: identity.machine });
+    }
   }
 
   /** The copy must be made from exactly the selected row, for exactly this successor. */
@@ -233,7 +235,7 @@ export class RelayEffect {
     try { await this.#settleAll(); }
     catch (failure) {
       // A child that is not settled has no result yet, whatever its host says. Only the audit names the host.
-      if (failure instanceof Refusal && "child" in this.request) throw new Refusal("handover-reconcile-required", { machine: failure.machine });
+      if (failure instanceof Refusal && "child" in this.request) throw stillOpen(failure);
       throw failure;
     }
   }

@@ -43,7 +43,7 @@ function peerRefusal(machine: string, { caller, request, step, row, copied }: St
   if (isPeerRefusal(status, code, partsOf(machine, request, step))) {
     if (!isRevisionConflict(code)) return new Refusal(code, { machine });
     const current = object(error.details)?.current_revision;
-    return typeof current === "bigint" && current < 1n << 64n ? revisionConflict(current) : missing(machine, "missing-evidence");
+    return typeof current === "bigint" && current < 1n << 64n ? revisionConflict(machine, current) : missing(machine, "missing-evidence");
   }
   // The relay built the request, so a complaint about its form is about the version, and one about its size is a limit.
   if (code === invalidRequest().code) return missing(machine, status === 400 ? "stage-mismatch" : "limit-exceeded");

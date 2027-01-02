@@ -28,6 +28,10 @@ export interface Applying<R extends ClientRequest = ClientRequest> {
 export const isRecorded = (ledger: Ledger | undefined, caller: Identity, request: ClientRequest): boolean =>
   ledger?.requests.get(request.request_id)?.request_sha256 === digestOf(caller, request);
 
+/** Whether exactly this request, or another copy of it, has changed something or still can. */
+export const isTouched = (ledger: Ledger | undefined, caller: Identity, request: ClientRequest): boolean =>
+  isRecorded(ledger, caller, request) && ledger!.touched(request.request_id);
+
 export const digestOf = (caller: Identity, request: ClientRequest): string =>
   createHash("sha256").update(JSON.stringify(["child" in request ? "parent" : "transfer", caller, request])).digest("hex");
 
@@ -88,9 +92,6 @@ export async function applyTransfer(work: Applying<TransferRequest>): Promise<ob
   // Another request can have decided the pair in the meantime. Every host has to confirm it before a message moves.
   if (!ledger()!.done(ledger()!.pair)) throw new Refusal("handover-reconcile-required");
 
-  // Messages of this batch can have moved, now or in an earlier attempt.
-  const open = (failure: unknown): unknown =>
-    ledger()!.batches.get(request_id)!.some(row => ledger()!.mail(row.source_message_id)?.decided?.result === "commit") ? unresolved(failure) : failure;
   let moved = false;
   let missingCopy: MissingCopy | null = null;
   for (const row of ledger()!.batches.get(request_id)!) {
@@ -105,7 +106,7 @@ export async function applyTransfer(work: Applying<TransferRequest>): Promise<ob
       // A lost admission or a spent deadline ends the request. After any other failure the caller still learns
       // about the rows that this request has moved. Without one, the caller learns the failure.
       moved ||= ledger()!.mail(row.source_message_id)?.decided?.result === "commit";
-      if (!moved || !(failure instanceof Refusal)) throw open(failure);
+      if (!moved || !(failure instanceof Refusal)) throw failure;
       break;
     }
   }
@@ -115,7 +116,7 @@ export async function applyTransfer(work: Applying<TransferRequest>): Promise<ob
     throw missingCopy;
   }
 
-  const observed = sourceOf(await observe(effect(newUuidV7())).catch(failure => { throw open(failure); }));
+  const observed = sourceOf(await observe(effect(newUuidV7())));
   if (!observed.messages!.every(row => verifiedReceipt(row, destination))) throw missing(source.machine, "missing-evidence");
   const { apply, final } = request;
   return {
@@ -126,8 +127,8 @@ export async function applyTransfer(work: Applying<TransferRequest>): Promise<ob
 
 /** A restart raises the generation, also when a session keeps its identity. */
 export function assertBound(bound: Ledger["bound"] | undefined, { predecessor, successor }: ReturnType<typeof verifyEndpoints>): void {
-  if (bound && (bound.predecessor.runtime_generation !== predecessor.runtime_generation || bound.successor.runtime_generation !== successor.runtime_generation)) {
-    throw new Refusal("session-incarnation-conflict");
+  for (const [held, current] of bound ? [[bound.predecessor, predecessor], [bound.successor, successor]] as const : []) {
+    if (held.runtime_generation !== current.runtime_generation) throw new Refusal("session-incarnation-conflict", { machine: held.identity.machine });
   }
 }
 
