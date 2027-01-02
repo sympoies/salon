@@ -44,13 +44,20 @@ function useAccountInventory(provider: AccountProvider, machineKey: string): Acc
       setInventories({});
       return;
     }
-    const controller = new AbortController();
+    // Native HTTP leaves cancellation listeners on the signal after a response settles.
+    // A shared signal would keep every completed read in the cancellation set.
+    const pending = new Set<AbortController>();
     let cancelled = false;
     const refresh = () => {
-      void Promise.all(machines.map(async (machine) => [
-        machine,
-        await listAccounts(provider, machine, controller.signal).catch(() => null),
-      ] as const)).then((entries) => {
+      void Promise.all(machines.map(async (machine) => {
+        const controller = new AbortController();
+        pending.add(controller);
+        try {
+          return [machine, await listAccounts(provider, machine, controller.signal).catch(() => null)] as const;
+        } finally {
+          pending.delete(controller);
+        }
+      })).then((entries) => {
         if (!cancelled) setInventories((current) => reconcileAccountInventories(current, entries));
       });
     };
@@ -59,7 +66,7 @@ function useAccountInventory(provider: AccountProvider, machineKey: string): Acc
     return () => {
       cancelled = true;
       window.clearInterval(timer);
-      controller.abort();
+      for (const controller of pending) controller.abort();
     };
   }, [provider, machineKey]);
   return inventories;
