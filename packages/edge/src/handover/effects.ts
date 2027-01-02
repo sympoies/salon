@@ -3,7 +3,7 @@ import type { HandoverContext } from "./admission.ts";
 import { Unfinished, type Clock } from "./clock.ts";
 import { HandoverError, type HandoverEvent, type Identity } from "./events.ts";
 import { EvidenceUnavailable } from "./journal.ts";
-import { COPY_MISSING, sameAddress, type Address, type Effect, type Ledger } from "./ledger.ts";
+import { COPY_MISSING, endpointsOf, sameAddress, type Address, type Effect, type Ledger } from "./ledger.ts";
 import { MissingCopy, missing, Refusal, RowRefusal, stillOpen, unresolved } from "./refusal.ts";
 import { verifyPolicy } from "./policy.ts";
 import { verifyEndpoints } from "./transfer.ts";
@@ -310,12 +310,13 @@ export class RelayEffect {
   async #settle(machine: string): Promise<void> {
     const { decided, opened, settled } = this.#recorded();
     const { source, destination } = this.request;
+    const { predecessor, successor } = endpointsOf(this.request);
     const commit = decided!.result === "commit";
     const row = opened.target.kind === "mail";
     const writes = commit && opened.target.kind === "child" && machine === opened.target.child.machine;
     const stored = settled.get(destination.machine)?.receipt;
     const members = commit && row && machine === source.machine && machine !== destination.machine ? { receipt: wireReceipt(stored!) }
-      : writes ? { runtimes: [source, destination].map(identity => this.#attested(identity)) } : undefined;
+      : writes ? { runtimes: [predecessor, successor].map(identity => this.#attested(identity)) } : undefined;
     const wanted = commit ? "committed" : "aborted";
     const send = (): Promise<Settlement> => this.#resolve(machine, commit ? "commit" : "abort", members);
     let answer: Settlement;
@@ -343,7 +344,7 @@ export class RelayEffect {
     return wireRuntime(reservation.runtimes.find(runtime => sameIdentity(runtime.identity, identity))!);
   }
 
-  /** The child must have exactly this successor as its parent, at the next revision. */
+  /** The child must have exactly the destination as its parent, at the next revision. */
   #verifyLineage({ lineage }: Settlement): Lineage {
     const { child, if_revision } = this.request as ParentRequest;
     if (!lineage || !sameIdentity(lineage.parent, this.request.destination) || BigInt(lineage.parent_revision) !== BigInt(if_revision) + 1n) throw missing(child.machine, "missing-evidence");

@@ -76,7 +76,7 @@ export function transferEnvelope(row: Json, from: Identity, to: Identity, copy: 
   };
 }
 
-interface StoredEffect { state: "prepared" | "committed" | "aborted"; readonly row: string | null; readonly delivery: Json | null; receipt: Json | null; lineage?: Json }
+interface StoredEffect { state: "prepared" | "committed" | "aborted"; readonly row: string | null; readonly delivery: Json | null; receipt: Json | null; lineage?: Json; moved?: { readonly direction: string; readonly child: Identity; readonly revision: string } }
 /** A session of this host that has a parent. The revision is decimal text. */
 export interface Child { readonly identity: Identity; parent: Identity; revision: string; generation: string; readonly moves: string[] }
 /** The record that the child's host keeps and returns. */
@@ -110,7 +110,22 @@ async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagemen
     delivery: (value: Json): Json => value,
     stage, behavior: null as Behavior | null, messages: [] as Json[], remaining: 0, other: 0,
     /** The lifecycle policy of this host, and the classification of its sessions. */
-    enforced: false, managed: null as boolean | null, children: [] as Child[] };
+    enforced: false, managed: null as boolean | null, children: [] as Child[],
+    /** The proof that a child was deleted here, with its last revision. */
+    deleted: [] as { readonly identity: Identity; readonly revision: string }[] };
+  /** What a rollback asks about the children that were moved here: those that the successor no longer has, without the returned ones. */
+  const settledChildren = (successor: Identity): Json[] => {
+    const newest = new Map<string, Json>();
+    for (const [effect_id, { state: step, moved }] of effects) {
+      if (step !== "committed" || !moved) continue;
+      if (moved.direction === "rollback") { newest.delete(moved.child.session_id); continue; }
+      const owned = state.children.find(({ identity }) => sameSession(identity, moved.child)), deleted = state.deleted.find(({ identity }) => sameSession(identity, moved.child));
+      newest.delete(moved.child.session_id);
+      if (owned && !sameSession(owned.parent, successor) && BigInt(owned.revision) > BigInt(moved.revision)) newest.set(moved.child.session_id, { effect_id, child: owned.identity, state: "moved", parent_revision: u64(owned.revision) });
+      if (deleted) newest.set(moved.child.session_id, { effect_id, child: deleted.identity, state: "deleted", parent_revision: u64(deleted.revision) });
+    }
+    return [...newest.values()];
+  };
   const count = (req: IncomingMessage, name: string) => req.rawHeaders.filter((value, index) => index % 2 === 0 && value.toLowerCase() === name).length;
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
@@ -161,10 +176,12 @@ async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagemen
         return;
       }
       const caller = binding.caller as Identity;
-      const runtime = (identity: Identity, stopped: boolean) => ({
-        identity, runtime_generation: u64(known(identity)?.record.runtime_generation ?? MAX_U64), role: "domain-coordinator", lifecycle_managed: state.managed, display_revision: 0, stopped, ready: !stopped,
-      });
       const same = (left: Identity, right: Identity) => JSON.stringify(left) === JSON.stringify(right);
+      // An effect from before a restart still names the launch of that time.
+      const generationOf = (identity: Identity) => known(identity)?.steps.find(({ from }) => same(from as Identity, identity))?.from_generation ?? u64(known(identity)?.record.runtime_generation ?? MAX_U64);
+      const runtime = (identity: Identity, stopped: boolean) => ({
+        identity, runtime_generation: generationOf(identity), role: "domain-coordinator", lifecycle_managed: state.managed, display_revision: 0, stopped, ready: !stopped,
+      });
       const owned = request.child?.machine === machine ? state.children.find(({ identity }) => same(identity, request.child!)) : undefined;
       assert.equal(request.child !== undefined, op === "parent");
       const exact = (value: unknown, text: string) => encode(value) === text;
@@ -211,12 +228,13 @@ async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagemen
             state.remaining = Math.max(0, state.remaining - 1);
           }
           if (settled.state === "prepared" && owned) {
-            assert.deepEqual(body.runtimes, decode(encode([{ ...runtime(request.source, true), lifecycle_managed: attestedManagement.get(request.source.machine) ?? null },
-              { ...runtime(request.destination, false), lifecycle_managed: attestedManagement.get(request.destination.machine) ?? null }])), "the writer gets both endpoints as their hosts attested them");
+            assert.deepEqual(body.runtimes, decode(encode([predecessor, successor].map(identity => ({ ...runtime(identity, identity === request.source), lifecycle_managed: attestedManagement.get(identity.machine) ?? null })))),
+              "the writer gets both endpoints as their hosts attested them, the predecessor first");
             owned.parent = request.destination;
             owned.revision = (BigInt(owned.revision) + 1n).toString();
             owned.moves.push(effect_id);
             settled.lineage = lineage(owned);
+            settled.moved = { direction: request.direction, child: owned.identity, revision: owned.revision };
           } else if (settled.state === "prepared") assert.equal(body.runtimes, undefined, "only the writer needs the endpoints");
           settled.state = "committed";
         }
@@ -232,7 +250,7 @@ async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagemen
         effect_id, nonce: binding.nonce, state: step === "prepare" ? "prepared" : "observed", handover_stage: state.stage,
         children: !scan ? [] : state.children.filter(({ parent }) => parent.session_id === request.source.session_id && parent.session_created_at === request.source.session_created_at)
           .map(({ identity, generation, revision }) => ({ child: identity, runtime_generation: u64(generation), if_revision: u64(revision) })),
-        ...(scan ? { scan_complete: true } : {}),
+        ...(scan ? { scan_complete: true } : {}), ...(scan && request.direction === "rollback" ? { settled_children: settledChildren(successor) } : {}),
         runtimes: [
           ...(isSource ? [runtime(request.source, true)] : []), ...(isDestination ? [runtime(request.destination, false)] : []),
           ...(caller.machine === machine && !same(caller, request.destination) ? [runtime(caller, false)] : []),

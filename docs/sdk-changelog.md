@@ -15,7 +15,7 @@ Changes in each Salon core SDK release, newest first.
   preview a transfer, move a batch of mail and give a child its new parent. They cannot finish a
   handover yet. The switch also needs the new `AGENT_CONSOLE_HANDOVER_AUTHORITY_KEY`.
 - The switch now also needs `AGENT_CONSOLE_HANDOVER_STAGE=forward` (#1637). Without it, the edge does not
-  start while the switch is on. The value `reversible` is refused until the edge can return children.
+  start while the switch is on. The value `reversible` is refused until the edge can close a handover.
 - Upgrade to `agent-session` v1.47.20 or later for readers with `grant --history` (#1318).
   Older daemons provide no authorship information, so these readers see no user text from them.
   In mixed messages, readers see only the parts the daemon attributes to a person.

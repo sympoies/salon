@@ -53,7 +53,7 @@ const PART_CODES = {
   writer: ["lineage-invalid", "lineage-depth-exceeded", "lineage-set-parent-forbidden", REVISION_CONFLICT],
   /** The owner of a session whose lifecycle authority has to approve the change. */
   approver: ["handover-lifecycle-denied"],
-  /** An endpoint of a rollback. */
+  /** An endpoint of a rollback, or the host of a child that goes back. */
   returner: ["handover-rollback-forbidden"],
 } as const;
 export type Part = keyof typeof PART_CODES;
