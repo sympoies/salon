@@ -2,7 +2,8 @@
 import { strict as assert } from "node:assert";
 import { test, type TestContext } from "node:test";
 import { id } from "./support/handoverFixture.ts";
-import { kinds, stopAfter } from "./support/handoverJournal.ts";
+import type { HandoverEvent } from "../src/handover/events.ts";
+import { fillJournal, kinds, stopAfter } from "./support/handoverJournal.ts";
 import {
   assertRefused, child, destination, handoverRelay, lineage, mailRow, MACHINES, MAX_U64, PEER_TEXT, refusal, session, source, u64,
   type Child, type Machine, type Relay, type RelayOptions,
@@ -168,6 +169,7 @@ test("a moved child without clear evidence keeps the rollback open and names its
   const cases: [string, (data: Json) => Json, string, Machine?][] = [
     ["neither list", settled(), missing],
     ["both lists", data => ({ ...data, settled_children: [gone] }), missing],
+    ["both lists at a later revision", data => ({ ...data, children: [...rest(data), at(9)], settled_children: [gone] }), missing],
     ["two entries", settled(gone, gone), missing],
     ["an entry for each of two effects", settled(gone, { ...gone, effect_id: other }), missing],
     ["an unknown effect", settled(gone, { ...gone, effect_id: id(7), child: session("host-d", "nobody") }), missing],
@@ -179,6 +181,7 @@ test("a moved child without clear evidence keeps the rollback open and names its
     ["a move at the revision of the receipt", settled({ ...gone, parent_revision: 8 }), missing],
     ["a move at an earlier revision", settled({ ...gone, parent_revision: 7 }), missing],
     ["a deletion at an earlier revision", settled({ ...gone, state: "deleted", parent_revision: 7 }), missing],
+    ["a deletion at no revision", settled({ ...gone, state: "deleted", parent_revision: 0 }), "incomplete-scan"],
     ["1281 entries", settled(...Array.from({ length: 1281 }, () => gone)), missing],
     ["1282 entries", settled(...Array.from({ length: 1282 }, () => gone)), "incomplete-scan"],
     ["an unknown state", settled({ ...gone, state: PEER_TEXT }), "incomplete-scan"],
@@ -206,8 +209,40 @@ test("a moved child without clear evidence keeps the rollback open and names its
   assert.deepEqual(summary(await pass(relay, 30)), [false, [["child-2", 8], ["child-0", 8]], null]);
 });
 
+test("a later revision counts exactly, also beyond the range of a number", async t => {
+  const { relay, children: [owned] } = await reversed(t, ["host-d"], {}, "18446744073709551612");
+  owned!.revision = "18446744073709551614";
+  assert.deepEqual(summary(await pass(relay, 30)), [true, [], null]);
+  assert.deepEqual(audited(relay).map(({ state, parent_revision }) => [state, parent_revision]), [["diverged", "18446744073709551614"]]);
+});
+
+test("the return of a child has room after the forward direction has used all of its own", async t => {
+  const { relay, children: [owned] } = await moved(t);
+  await relay.stop();
+  const used = kinds(relay, "effect-opened");
+  fillJournal(relay, Array.from({ length: 1281 - used.length }, (_, index): HandoverEvent[] => {
+    const effect = { handover_id: id(1), effect_id: id(50_000 + index) };
+    return [
+      { ...effect, kind: "effect-opened", payload: { ...used[0]!.payload, target: { kind: "mail", source_message_id: id(50_000 + index), source_revision: "1" } } } as HandoverEvent,
+      { ...effect, kind: "effect-decided", payload: { result: "abort", reason: null } },
+      ...["host-a", "host-b", "host-c"].map((machine): HandoverEvent => ({ ...effect, kind: "effect-settled", payload: { machine, state: "aborted", receipt: null, lineage: null } })),
+    ];
+  }).flat());
+  await relay.restart();
+  relay.resume("predecessor");
+  assert.equal((await pass(relay, 30)).status, 200);
+  const reply = await back(relay, 31, owned!);
+  assert.equal(reply.status, 200, reply.text);
+});
+
 test("the forward direction has no settled children", async t => {
   const { relay } = await moved(t);
+  const other = relay.adopt(session("host-d", "child-1"), "7");
+  relay.claim("owner-1", other.identity);
+  relay.daemons["host-d"].state.behavior = refusal(403, "handover-rollback-forbidden");
+  assertRefused(await give(relay, 20, other), ...unavailable("host-d", "missing-evidence"), "only a return can be forbidden so");
+  relay.daemons["host-d"].state.behavior = null;
+  other.parent = session("host-c", "another-parent");
   assert.deepEqual(summary(await relay.send("transfer", relay.transfer({ final: true }))), [false, [], null]);
   onScan(relay, "host-d", data => ({ ...data, settled_children: [] }));
   assertRefused(await relay.send("transfer", relay.transfer({ final: true })), ...unavailable("host-d", "stage-mismatch"));
@@ -236,7 +271,9 @@ test("a return is refused without a trace unless the handover moved exactly this
   const other = relay.adopt(child, "8");
   other.parent = destination;
   const sequence = relay.sequence();
+  for (const daemon of Object.values(relay.daemons)) daemon.calls.length = 0;
   assertRefused(await back(relay, 31, other), ...FORBIDDEN, {}, "a child that came another way");
+  assert.deepEqual(relay.called(), [], "the journal alone refuses it");
   assertRefused(await back(relay, 31, owned!, { if_revision: 7 }), 409, "lineage-revision-conflict", { current_revision: 8 });
   assertRefused(await back(relay, 31, owned!, { runtime_generation: 1 }), 409, "session-incarnation-conflict");
   assertRefused(await give(relay, 31, owned!, { source: predecessor(relay) }), 409, "handover-order-invalid", {}, "the forward direction is closed");

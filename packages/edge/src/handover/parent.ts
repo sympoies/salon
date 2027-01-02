@@ -69,7 +69,6 @@ function open(work: Applying<ParentRequest>, effect: RelayEffect, resumes: Reado
     const busy = recorded.childEffect(request_id)?.decided?.result === "commit" || [...recorded.effects.values()].some(({ opened: { target }, decided }) =>
       !decided && target.kind === "child" && target.child.machine === child.machine && target.child.session_id === child.session_id);
     if (busy) throw new Refusal("handover-reconcile-required");
-    if (direction === "rollback") assertReturnable(recorded, request, true);
     assertRoom(ctx, recorded, direction);
     return { kind: "effect-opened", effect_id: effect.id, payload: {
       request_id, direction, ...recorded.current(direction), target: { kind: "child", child, runtime_generation, if_revision } } };
