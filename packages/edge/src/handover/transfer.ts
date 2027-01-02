@@ -32,10 +32,11 @@ export function verifyEndpoints(machines: readonly string[], observations: reado
   return { predecessor, successor };
 }
 
-/** A delivered row must carry the receipt of exactly this copy at exactly this successor. */
-export function verifiedReceipt({ receipt, destination_message_id }: SourceRow, destination: Identity): boolean {
-  return receipt === null || (receipt.message_id === destination_message_id && receipt.recipient.machine === destination.machine
-    && receipt.recipient.session_id === destination.session_id && receipt.recipient.session_incarnation === destination.session_incarnation);
+/** Exactly a delivered row carries a receipt, and it is of exactly this copy at exactly this successor. */
+export function verifiedReceipt({ state, receipt, destination_message_id }: SourceRow, destination: Identity): boolean {
+  if (receipt === null || state !== "delivered") return receipt === null && state !== "delivered";
+  return receipt.message_id === destination_message_id && receipt.recipient.machine === destination.machine
+    && receipt.recipient.session_id === destination.session_id && receipt.recipient.session_incarnation === destination.session_incarnation;
 }
 
 /** Reads the mail that a transfer would move. It sends only `observe` and records nothing in the journal. */

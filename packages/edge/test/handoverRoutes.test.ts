@@ -452,7 +452,7 @@ test("a row that the contract does not define never reaches the caller", async t
     relay.daemons["host-a"].state.messages = [mailRow(10, change)];
     assertRefused(await relay.send("transfer", relay.transfer()), ...unavailable("host-a", "stage-mismatch"), JSON.stringify(change));
   }
-  for (const change of [{ ...delivered, destination_message_id: id(90) }, { ...delivered, receipt: { ...receipt, recipient: { ...receipt.recipient, session_id: "another" } } }]) {
+  for (const change of [{ ...delivered, receipt: null }, { ...delivered, state: "eligible" }, { ...delivered, destination_message_id: id(90) }, { ...delivered, receipt: { ...receipt, recipient: { ...receipt.recipient, session_id: "another" } } }]) {
     relay.daemons["host-a"].state.messages = [mailRow(10, change)];
     assertRefused(await relay.send("transfer", relay.transfer()), ...unavailable("host-a", "missing-evidence"), JSON.stringify(change));
   }
