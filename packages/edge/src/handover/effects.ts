@@ -207,8 +207,9 @@ export class RelayEffect {
   /**
    * The copy is exactly the one that a forward effect delivered. Every launch of the successor since then has handed it
    * on, in order, and nothing else has. The way back is no hop, so its last hop is still the one of that effect. The
-   * envelope check proved that each carry starts where the one before it ended. Only a copy that the journal has as
-   * already forwarded can have an older way, and for that part the word of the successor's host has to do.
+   * envelope check proved that each carry starts where the one before it ended, for the same message. Only a copy that
+   * the journal has as already forwarded can have an older way, and for that part the word of the successor's host has
+   * to do.
    */
   #provedReturn(link: Delivery["link"] & { readonly kind: "return" }): boolean {
     const { opened, reserved } = this.#forward(link) ?? {};
@@ -227,8 +228,7 @@ export class RelayEffect {
       : forwarding.hops.slice(-1).every(hop => hop.source_message_id === source_message_id && String(hop.source_revision) === source_revision && sameAddress(hop.forwarder, identity));
     return forwarded && forwarding.original_message_id === delivered.original_message_id && body_sha256 === delivered.body_sha256 && Number(expires_at_epoch) === delivered.expires_at_epoch
       && carries.length === older + carriers.length && sameAddress(carries[older - 1]?.to ?? recipient, receipt.recipient)
-      && carries.slice(older).every(({ message_id, from, to, controller }, index) =>
-        message_id === receipt.message_id && sameAddress(to, carriers[index]!) && sameAddress(controller, from))
+      && carries.slice(older).every(({ from, to, controller }, index) => sameAddress(to, carriers[index]!) && sameAddress(controller, from))
       && carries.slice(-1).every(({ message_id, source_revision: carried }) => message_id === receipt.message_id && carried < BigInt(link.source_revision));
   }
 

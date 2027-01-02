@@ -359,6 +359,32 @@ test("a refused return of a child that left cannot start again after the release
   assert.deepEqual(calls(relay), []);
 });
 
+test("the return of a child directly after the release of another edge leaves no record", async t => {
+  const relay = await handoverRelay(t, { stage: "reversible" });
+  relay.daemons["host-d"].state.children.length = 0;
+  for (const name of ["predecessor", "successor"] as const) relay.startAt(name, "4");
+  data(await relay.send("transfer", relay.transfer({ apply: true })));
+  relay.claim("owner-1", child);
+  const owned = relay.adopt(child, "7");
+  data(await give(relay, 10, owned, 7));
+  relay.resume("predecessor");
+  assert.equal(data(await pass(relay, 30)).complete, false);
+  const { payload } = kinds(relay, "effect-opened").at(-1)! as HandoverEvent<"effect-opened">;
+  const effect = { handover_id: id(1), effect_id: id(60) };
+  const { intend } = HandoverAudit.prototype;
+  let sequence = 0;
+  const late = t.mock.method(HandoverAudit.prototype, "intend", function (this: HandoverAudit, ...values: Parameters<typeof intend>) {
+    late.mock.restore();
+    fillJournal(relay, [{ ...effect, kind: "effect-opened", payload: { ...payload, target: { kind: "close", reason: "rollback-complete" } } },
+      { ...effect, kind: "effect-decided", payload: { result: "commit", reason: null } }]);
+    sequence = relay.sequence();
+    return intend.apply(this, values);
+  });
+  assertRefused(await back(relay, 40, owned), ...FORBIDDEN);
+  assert.ok(sequence > 0);
+  assert.equal(relay.sequence(), sequence);
+});
+
 test("a release that was given up takes no room from the rollback", async t => {
   const { relay } = await reversed(t);
   await relay.stop();
