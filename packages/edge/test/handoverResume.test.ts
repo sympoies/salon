@@ -22,6 +22,10 @@ const message = ({ body }: { body: Json }) => (body.error as Json).message;
 function offer(relay: Relay, ...rows: number[]): void {
   Object.assign(relay.daemons["host-a"].state, { messages: rows.map(row => mailRow(row)), remaining: rows.length });
 }
+/** What a host says about its endpoint, apart from the chain. */
+const attest = (relay: Relay, endpoint: Endpoint, change: Json): void => {
+  relay.daemons[ENDPOINTS[endpoint]].state.behavior = (_call, _res, data) => ({ ...data, runtimes: (data.runtimes as Json[]).map(entry => ({ ...entry, ...change })) });
+};
 /** A handover whose pair is held and whose first message has moved. Both endpoints can still start again. */
 async function bound(t: TestContext): Promise<Relay> {
   const relay = await handoverRelay(t);
@@ -218,15 +222,18 @@ for (const step of ["observe", "prepare"] as const) {
 }
 
 test("a successor whose last start failed is no endpoint, and the caller gets the fixed guidance", async t => {
-  for (const outcome of ["failed-kept", "failed-restored", "failed-record-only"] as const) {
+  // A start that failed leaves the session stopped. The chain still decides what the caller learns.
+  for (const outcome of ["failed-kept", "failed-restored", "failed-record-only"] as const) for (const stopped of [false, true]) {
     const relay = await bound(t);
     const tip = relay.resume("successor", outcome);
+    attest(relay, "successor", { stopped, ready: !stopped });
     const sequence = relay.sequence();
     const replies = [await apply(relay, 3, tip), await relay.send("transfer", relay.transfer({ destination: tip })), await relay.send("parent", relay.parent({ request_id: id(4), destination: tip }))];
     for (const reply of replies) {
       assertRefused(reply, 409, "session-incarnation-conflict", {}, outcome);
       assert.equal(message(reply), FAILED, outcome);
     }
+    assert.deepEqual(relay.audit().slice(-3).map(({ machine, failure }) => [machine, failure]), Array(3).fill(["host-b", "resume-failed"]));
     assert.equal(relay.sequence(), sequence);
   }
 });
@@ -256,6 +263,8 @@ test("the predecessor must not have started again, and a false chain of it is to
     assertRefused(reply, 409, "session-incarnation-conflict", {}, outcome);
     assert.equal(message(reply), "A session of the handover runs under another identity.", outcome);
     assert.deepEqual([relay.audit().at(-1)!.machine, relay.audit().at(-1)!.failure], ["host-a", null]);
+    attest(relay, "predecessor", { stopped: false, ready: true });
+    assertRefused(await attempt(), 409, "session-incarnation-conflict", {}, "it is running");
     relay.daemons["host-a"].state.behavior = (_call, _res, data) => ({ ...data, predecessor_resumes: at(0, { to_generation: 9 })(data.predecessor_resumes as Steps) });
     assertRefused(await attempt(), 409, "session-incarnation-conflict", {}, outcome);
     assert.deepEqual([relay.audit().at(-1)!.machine, relay.audit().at(-1)!.failure], ["host-a", "resume-chain-invalid"]);

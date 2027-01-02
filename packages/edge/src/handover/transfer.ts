@@ -33,11 +33,13 @@ export function verifyEndpoints(machines: readonly string[], observations: reado
   }
   const [predecessor, successor] = [entry(source)!, entry(destination)!];
   if (predecessor.role !== ROLE || successor.role !== ROLE) throw new Refusal("handover-role-invalid");
+  // A start that failed also leaves its session stopped, so the chains come before what the two sessions do now.
+  verifyChain(source.machine, ledger, "predecessor", observations[machines.indexOf(source.machine)]!.predecessor_resumes!, predecessor);
+  const resumes = verifyChain(destination.machine, ledger, "successor", observations[machines.indexOf(destination.machine)]!.successor_resumes!, successor);
   if (!predecessor.stopped || predecessor.ready) throw new Refusal("session-state-mismatch");
   if (successor.stopped || !successor.ready) throw new Refusal("coordination-unavailable");
   if (child && entry(child)!.runtime_generation !== (request as ParentRequest).runtime_generation) throw new Refusal("session-incarnation-conflict");
-  verifyChain(source.machine, ledger, "predecessor", observations[machines.indexOf(source.machine)]!.predecessor_resumes!, predecessor);
-  return { predecessor, successor, resumes: verifyChain(destination.machine, ledger, "successor", observations[machines.indexOf(destination.machine)]!.successor_resumes!, successor) };
+  return { predecessor, successor, resumes };
 }
 
 /** Exactly a delivered row carries a receipt, and it is of exactly this copy at this successor or at an earlier launch of it. */
