@@ -201,7 +201,8 @@ export class RelayEffect {
 
   /**
    * The copy is exactly the one that a forward effect delivered. Every launch of the successor since then has handed it
-   * on, in order, and nothing else has. The way back is no hop, so its last hop is still the one of that effect.
+   * on, in order, and nothing else has. The way back is no hop, so its last hop is still the one of that effect. The
+   * envelope check proved that each carry starts where the one before it ended.
    */
   #provedReturn(link: Delivery["link"] & { readonly kind: "return" }): boolean {
     const { opened, reserved } = this.#forward(link) ?? {};
@@ -215,14 +216,13 @@ export class RelayEffect {
       && source_message_id === opened.target.source_message_id && String(source_revision) === opened.target.source_revision
       && sameAddress(forwarder, opened.source.identity) && sameAddress(recipient, receipt.recipient)
       && carriers?.length === recipient_transfers.length && recipient_transfers.every(({ message_id, from, to, controller }, index) =>
-        message_id === receipt.message_id && sameAddress(from, carriers[index]!.from) && sameAddress(to, carriers[index]!.to) && sameAddress(controller, from))
+        message_id === receipt.message_id && sameAddress(to, carriers[index]!) && sameAddress(controller, from))
       && (recipient_transfers.at(-1)?.source_revision ?? 0n) < BigInt(link.source_revision);
   }
 
-  /** The effect of the forward direction that a reply or a return names. */
+  /** The effect that a reply or a return names. Only one of the forward direction has a launch of the successor as its recipient. */
   #forward(link: Delivery["link"]): Effect | undefined {
-    const forward = link.kind === "ordinary" ? undefined : this.#ctx.authority.evidence.ledger(this.request.handover_id)!.effects.get(link.forward_effect_id);
-    return forward?.opened.direction === "forward" ? forward : undefined;
+    return link.kind === "ordinary" ? undefined : this.#ctx.authority.evidence.ledger(this.request.handover_id)!.effects.get(link.forward_effect_id);
   }
 
   /** The receipt of the committed effect that delivered the copy which goes back, or the message that a reply answers. */

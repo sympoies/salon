@@ -94,11 +94,11 @@ export class Ledger {
     return [this.bound[endpoint], ...this.resumes[endpoint].filter(resume => resume.outcome === "resumed").map(resume => resume.to)].findIndex(({ identity }) => sameAddress(identity, address));
   }
 
-  /** The launches of the successor that handed its unread mail on, one after the other, since it got a message. Null if it never ran so. */
-  carriers(recipient: Address): readonly { readonly from: Identity; readonly to: Identity }[] | null {
-    const moves = this.resumes.successor.filter(({ outcome }) => outcome !== "failed-record-only").map(({ from, to }) => ({ from: from.identity, to: to.identity }));
-    const start = [this.bound.successor.identity, ...moves.map(({ to }) => to)].findIndex(identity => sameAddress(identity, recipient));
-    return start < 0 ? null : moves.slice(start);
+  /** The launches of the successor that took over its unread mail, one after the other, since it got a message. Null if it never ran so. */
+  carriers(recipient: Address): readonly Identity[] | null {
+    const holders = [this.bound.successor, ...this.resumes.successor.filter(({ outcome }) => outcome !== "failed-record-only").map(({ to }) => to)].map(({ identity }) => identity);
+    const start = holders.findIndex(identity => sameAddress(identity, recipient));
+    return start < 0 ? null : holders.slice(start + 1);
   }
 
   /** The effect that holds the two endpoints for one direction. An aborted one holds nothing. */
