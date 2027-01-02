@@ -115,8 +115,25 @@ record has it: `machine` is the host and `refused` is its original code.
 
 With `session-incarnation-conflict`, one of the two sessions started again after the handover began. The same request
 key never gets another answer then. Look up both sessions and use a new request key that names them as they run now.
-A handover cannot continue after a restart yet, so the new key gets `session-incarnation-conflict`. Messages that have
-moved stay at the destination, and the others stay unread at the source.
+
+### Continue after a restart
+
+The successor can start again during a handover. Each daemon keeps a record of every start since the handover began,
+also of the failed ones. The edge checks this whole chain on each request, and the next change records what is new.
+
+1. Make sure that the last start of the successor succeeded.
+2. Send the request with a new request key and the current launch of the successor.
+
+Messages that have moved stay with the successor, and the handover keeps its other results. A restart of the
+predecessor ends the forward direction: its launch must stay the one that the handover began with, and it must be
+stopped. The other messages stay unread there.
+
+| Answer | Meaning |
+| --- | --- |
+| `session-incarnation-conflict` | The request names another launch than the running one, the last start of the successor failed, or the predecessor started again. |
+| The same, and the audit has `failure` `resume-chain-invalid` | The reported starts do not fit together, or not with the recorded ones. This is not an ordinary restart. Keep both sessions and examine the host in `machine`. |
+| The same, and the audit has `failure` `resume-failed` | Start the successor again. The message of the answer says what a rollback needs. |
+| `handover-evidence-unavailable` with `missing-evidence` | The host in `machine` cannot prove a start, or a start is still pending. |
 
 ### Move a child
 
@@ -184,8 +201,6 @@ participants again. A host that is offline stops only this check. Messages and c
 ### Not supported yet
 
 A request with `direction` set to `rollback` is refused with `handover-rollback-unavailable`, before any call.
-
-A request is also refused with `missing-evidence` if an endpoint reports a resume. The `machine` is then its host.
 
 ## Audit
 

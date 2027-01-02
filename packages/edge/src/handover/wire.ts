@@ -2,6 +2,7 @@ import { uniqueKeys } from "../resumeMove.ts";
 import {
   address, direction, epoch, flag, HandoverError, identity, label, launchedOpener, list, nullable, oneOf, positive64, reference, role, shape, unsigned64, uuid, uuidV7, type Check, type Identity,
 } from "./events.ts";
+import type { Resume } from "./ledger.ts";
 import { missing } from "./refusal.ts";
 
 // The JSON shapes of domain-handover-v1. Every object is exact, so no peer text and no unknown member gets past a check here.
@@ -108,7 +109,7 @@ const observed = {
   effect_id: uuidV7, nonce: uuidV7, state: oneOf("observed"), handover_stage: oneOf(STAGE), children: list(identity, 0), runtimes: list(runtime, 8),
 };
 const observedCoordinator = shape(observed);
-// A step of a resume chain is not read: this stage refuses every chain that is not empty.
+// The steps of a resume chain are checked together with the recorded ones.
 const chain = list(value => value, 1024);
 const predecessor = { predecessor_resumes: chain };
 const successor = { successor_resumes: chain };
@@ -118,6 +119,22 @@ const observedDestination = shape({ ...observed, ...successor });
 const observedBoth = shape({ ...observed, ...predecessor, ...successor, ...mail });
 
 export type Observation = ReturnType<typeof observedCoordinator> & Partial<ReturnType<typeof observedBoth>>;
+
+const resumeMembers = { from: identity, from_generation: generation, to: identity, to_generation: generation, outcome: oneOf("resumed", "failed-kept", "failed-restored", "failed-record-only") };
+const plainResume = shape(resumeMembers);
+const restoredResume = shape({ ...resumeMembers, restored: shape({ identity, runtime_generation: generation }) });
+const recordResume = shape({ ...resumeMembers, launch_state: oneOf("stopped", "never-launched") });
+/** One step of a resume chain in the form of the journal. */
+export const parseResume: Check<Resume> = value => {
+  const { outcome } = record(value);
+  const restored = outcome === "failed-restored" ? restoredResume(value) : null;
+  const kept = outcome === "failed-record-only" ? recordResume(value) : null;
+  const step = restored ?? kept ?? plainResume(value);
+  return {
+    from: { identity: step.from, runtime_generation: step.from_generation }, to: { identity: step.to, runtime_generation: step.to_generation }, outcome: step.outcome,
+    restored: restored && restored.restored, launch_state: kept && kept.launch_state,
+  };
+};
 
 /** The answer to `observe` on the transfer route. The host of each endpoint must attest it, and no other host may. */
 export function parseTransferObservation(value: unknown, machine: string, { source, destination }: Pick<ClientRequest, "source" | "destination">): Observation {

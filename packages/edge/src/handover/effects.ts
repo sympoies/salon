@@ -121,7 +121,7 @@ export class RelayEffect {
       await reserve();
       if (target.kind === "child") await this.#repeat(() => { prepared.clear(); return reserve(); });
       const reservations = this.machines.map(machine => prepared.get(machine)!);
-      const { predecessor, successor } = verifyEndpoints(this.machines, reservations, this.caller, this.request);
+      const { predecessor, successor } = verifyEndpoints(this.machines, reservations, this.caller, this.request, this.#ctx.authority.evidence.ledger(this.request.handover_id));
       this.#verifyBound(predecessor.runtime_generation, successor.runtime_generation);
       const policies = target.kind === "child" ? verifyPolicy(this.machines, reservations as ParentAttestation[], target.child.machine) : null;
       recheck();

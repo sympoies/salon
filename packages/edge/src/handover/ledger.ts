@@ -1,5 +1,10 @@
 import type { HandoverEvent, Identity } from "./events.ts";
 
+type Address = Pick<Identity, "machine" | "session_id" | "session_incarnation">;
+/** The same session, whatever its launch is. */
+export const sameSession = (left: Identity, right: Identity): boolean =>
+  left.machine === right.machine && left.session_id === right.session_id && left.session_created_at === right.session_created_at;
+
 // What the journal says about one handover, as the relay needs it to continue after any interruption.
 
 type Payload<K extends HandoverEvent["kind"]> = HandoverEvent<K>["payload"];
@@ -9,6 +14,11 @@ export const MAX_EFFECTS = 1281;
 
 /** The reason of an abort because the destination lacks its copy of a message that was forwarded before. */
 export const COPY_MISSING = "forwarded-copy-missing";
+
+export type Endpoint = Payload<"endpoint-resumed">["endpoint"];
+/** One start of an endpoint with its generation. */
+export type Launch = Payload<"handover-bound">["successor"];
+export type Resume = Omit<Payload<"endpoint-resumed">, "endpoint" | "position">;
 
 export interface Effect {
   readonly id: string;
@@ -21,6 +31,8 @@ export interface Effect {
 /** Changes only through `apply`, as the journal is replayed or appended. */
 export class Ledger {
   readonly bound: Payload<"handover-bound">;
+  /** Every recorded resume of each endpoint, oldest first. The last one always succeeded. */
+  readonly resumes: Readonly<Record<Endpoint, Resume[]>> = { predecessor: [], successor: [] };
   readonly requests = new Map<string, Payload<"request-bound">>();
   readonly batches = new Map<string, Payload<"batch-recorded">["rows"]>();
   /** The requests whose source had messages that cannot move. */
@@ -36,6 +48,11 @@ export class Ledger {
   apply(event: HandoverEvent): void {
     const effect = event.effect_id === null ? undefined : this.effects.get(event.effect_id);
     switch (event.kind) {
+      case "endpoint-resumed": {
+        const { endpoint, position: _position, ...resume } = event.payload;
+        this.resumes[endpoint].push(resume);
+        break;
+      }
       case "request-bound": this.requests.set(event.payload.request_id, event.payload); break;
       case "batch-recorded":
         this.batches.set(event.payload.request_id, event.payload.rows);
@@ -52,6 +69,22 @@ export class Ledger {
       case "effect-decided": effect!.decided = event.payload; break;
       case "effect-settled": effect!.settled.set(event.payload.machine, event.payload);
     }
+  }
+
+  /** The launch of each endpoint that new effects are for. */
+  get current(): Readonly<Record<Endpoint, Launch>> {
+    return { predecessor: this.resumes.predecessor.at(-1)?.to ?? this.bound.predecessor, successor: this.resumes.successor.at(-1)?.to ?? this.bound.successor };
+  }
+
+  /** Whether the two sessions are the endpoints, under any launch. */
+  joins(source: Identity, destination: Identity): boolean {
+    return sameSession(this.bound.predecessor.identity, source) && sameSession(this.bound.successor.identity, destination);
+  }
+
+  /** Whether the handover was bound to this launch of the successor, or it started successfully since then. */
+  launched({ machine, session_id, session_incarnation }: Address): boolean {
+    return [this.bound.successor, ...this.resumes.successor.filter(resume => resume.outcome === "resumed").map(resume => resume.to)].some(({ identity }) =>
+      identity.machine === machine && identity.session_id === session_id && identity.session_incarnation === session_incarnation);
   }
 
   /** The effect that holds the two endpoints. An aborted one holds nothing. */
@@ -104,7 +137,6 @@ export class Ledger {
 
   /** Whether this handover holds one of the sessions, under any incarnation. */
   holds(sessions: readonly Identity[]): boolean {
-    return this.pair !== undefined && [this.bound.predecessor.identity, this.bound.successor.identity].some(held => sessions.some(session =>
-      held.machine === session.machine && held.session_id === session.session_id && held.session_created_at === session.session_created_at));
+    return this.pair !== undefined && [this.bound.predecessor.identity, this.bound.successor.identity].some(held => sessions.some(session => sameSession(held, session)));
   }
 }

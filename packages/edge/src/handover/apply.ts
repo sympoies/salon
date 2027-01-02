@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Admission, HandoverContext } from "./admission.ts";
+import { recordResumes } from "./chain.ts";
 import { Unfinished, type Clock } from "./clock.ts";
 import { RelayEffect, wireReceipt } from "./effects.ts";
 import type { HandoverEvent, HandoverState, Identity } from "./events.ts";
@@ -39,11 +40,10 @@ export const digestOf = (caller: Identity, request: ClientRequest): string =>
 /** Refuses a key or an endpoint pair that the journal already knows with other content. */
 export function assertBindable({ caller, request }: Applying, ledger: Ledger | undefined, state: HandoverState): void {
   const { handover_id, request_id, source, destination } = request;
-  const same = (left: Identity, right: Identity): boolean => JSON.stringify(left) === JSON.stringify(right);
   const key = state.requestOwner(request_id);
   const stored = ledger?.requests.get(request_id);
   if ((key !== undefined && key !== handover_id) || (stored && stored.request_sha256 !== digestOf(caller, request))
-    || (ledger && !(same(ledger.bound.predecessor.identity, source) && same(ledger.bound.successor.identity, destination)))
+    || (ledger && !ledger.joins(source, destination))
     || [...state.ledgers].some(([other, held]) => other !== handover_id && held.holds([source, destination]))) throw new Refusal("handover-binding-conflict");
 }
 
@@ -60,7 +60,7 @@ export async function applyTransfer(work: Applying<TransferRequest> & Reading): 
     const results = await Promise.allSettled(machines.map(machine => effect.observe(machine)));
     check();
     const observations = settled(results);
-    assertBound(ledger()?.bound, verifyEndpoints(machines, observations, caller, request));
+    verifyEndpoints(machines, observations, caller, request, ledger());
     return observations;
   };
   const sourceOf = (observations: readonly Observation[]): Observation => observations[machines.indexOf(source.machine)]!;
@@ -118,7 +118,7 @@ export async function applyTransfer(work: Applying<TransferRequest> & Reading): 
   }
 
   const observed = sourceOf(await observe(effect(newUuidV7())));
-  if (!observed.messages!.every(row => verifiedReceipt(row, destination))) throw missing(source.machine, "missing-evidence");
+  if (!observed.messages!.every(row => verifiedReceipt(row, destination, ledger()))) throw missing(source.machine, "missing-evidence");
   const { remaining_unread, other_incarnation_unread } = observed;
   const messages = batchRows(ledger()!, request_id, observed.messages!);
   const { apply, final } = request;
@@ -131,7 +131,7 @@ export async function applyTransfer(work: Applying<TransferRequest> & Reading): 
       children = await scanChildren(work, admission => {
         ctx.authority.checkParticipants(admission.owner, admission.machines);
         return ctx.authority.participants(admission.owner);
-      }, endpoints => assertBound(ledger()?.bound, endpoints));
+      });
     } catch (failure) {
       // The messages have moved, so only a failure that is not about evidence refuses the request.
       if (!(failure instanceof Refusal) || failure.cause === null) throw failure;
@@ -142,13 +142,6 @@ export async function applyTransfer(work: Applying<TransferRequest> & Reading): 
     && [...ledger()!.effects.values()].every(effect => ledger()!.closed(effect));
   return { ...commonOf(request), applied: apply, final, complete, remaining_unread, other_incarnation_unread, messages,
     children: children && wireChildren(children), scan_error: scanError && scanError.error(true), rollback_available: false };
-}
-
-/** A restart raises the generation, also when a session keeps its identity. */
-export function assertBound(bound: Ledger["bound"] | undefined, { predecessor, successor }: ReturnType<typeof verifyEndpoints>): void {
-  for (const [held, current] of bound ? [[bound.predecessor, predecessor], [bound.successor, successor]] as const : []) {
-    if (held.runtime_generation !== current.runtime_generation) throw new Refusal("session-incarnation-conflict", { machine: held.identity.machine });
-  }
 }
 
 /** A refused row has one result for each request key. Only a new key asks the hosts again. */
@@ -166,7 +159,7 @@ async function openPair(work: Applying<TransferRequest>, effect: RelayEffect, ob
   const { ctx, caller, request, check, intend } = work;
   const { handover_id, request_id } = request;
   const { evidence } = ctx.authority;
-  const { predecessor, successor } = verifyEndpoints(effect.machines, observations, caller, request);
+  const { predecessor, successor, resumes } = verifyEndpoints(effect.machines, observations, caller, request, evidence.ledger(handover_id));
   intend();
   const { owner } = check();
   const { placement_revision, participants } = ctx.authority.participants(owner);
@@ -182,6 +175,7 @@ async function openPair(work: Applying<TransferRequest>, effect: RelayEffect, ob
       return event && { effect_id: null, ...event, handover_id } as HandoverEvent;
     });
   step(recorded => recorded ? null : { kind: "handover-bound", payload: { owner, participants: [...participants], placement_revision, predecessor: versions.source, successor: versions.destination } });
+  recordResumes(resumes, step);
   step(recorded => recorded!.requests.has(request_id) ? null : { kind: "request-bound", payload: {
     request_id, caller, operation: "transfer", direction: "forward", final: request.final, request_sha256: digestOf(caller, request) } });
   step(recorded => recorded!.batches.has(request_id) ? null : { kind: "batch-recorded", payload: { request_id, rows, unresolved } });
@@ -217,7 +211,7 @@ async function moveRow({ ctx, request, check, intend }: Applying<TransferRequest
     if (other && other.decided?.result !== "abort") return null;
     assertRoom(ctx, recorded!);
     opened = true;
-    const { predecessor, successor } = recorded!.bound;
+    const { predecessor, successor } = recorded!.current;
     return { kind: "effect-opened", handover_id, effect_id: effect.id, payload: {
       request_id, direction: "forward", source: predecessor, destination: successor, target: { kind: "mail", ...row } } };
   });
