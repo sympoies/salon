@@ -208,7 +208,7 @@ test("the source must be the last launch of the deleted session", async t => {
   assertRefused(await final(relay, 21, { source }), 409, "session-incarnation-conflict");
   assertOpen(relay);
   relay.claim("owner-1", record.identity);
-  assert.equal(data(await final(relay, 22, { apply: false })).complete, true, "the same answer is right for the last launch");
+  assert.deepEqual(summary(await final(relay, 22, { apply: false })), [false, 0, 0, [], null], "the same answer is right for the last launch");
 });
 
 test("the successor must still be a live coordinator", async t => {
