@@ -226,8 +226,10 @@ export class HandoverEvidence {
   /**
    * Records a placement before its first use, then adds its new participants to each open handover. A new
    * revision must be higher. The same revision must have the same content. No open handover may lose a participant.
+   * `assertCovered` refuses an owner whose machines are not proved. It runs under the lock for each handover that
+   * would expand, because a participant can never be removed again.
    */
-  acceptPlacement({ revision, sha256, owners }: Placement): void {
+  acceptPlacement({ revision, sha256, owners }: Placement, assertCovered: (owner: string) => void): void {
     const accepted = parseEvent({ kind: "placement-accepted", handover_id: null, effect_id: null,
       payload: { placement_revision: revision, placement_sha256: sha256, owners } });
     const participants = (owner: string): string[] => owners.find(entry => entry.owner === owner)?.participants ?? [];
@@ -240,14 +242,14 @@ export class HandoverEvidence {
       for (const handover of open.values()) {
         if (!handover.participants.every(machine => participants(handover.owner).includes(machine))) throw new CoverageGap("participant-removed");
       }
+      const expanding = [...open].filter(([, handover]) => participants(handover.owner).length > handover.participants.length);
+      for (const [, handover] of expanding) assertCovered(handover.owner);
       if (placement?.revision !== revision) { pair.append(accepted); return true; }
-      for (const [handoverId, handover] of open) {
-        if (participants(handover.owner).length === handover.participants.length) continue;
-        pair.append(parseEvent({ kind: "participants-expanded", handover_id: handoverId, effect_id: null,
-          payload: { participants: participants(handover.owner), placement_revision: revision } }));
-        return true;
-      }
-      return false;
+      const [next] = expanding;
+      if (!next) return false;
+      pair.append(parseEvent({ kind: "participants-expanded", handover_id: next[0], effect_id: null,
+        payload: { participants: participants(next[1].owner), placement_revision: revision } }));
+      return true;
     });
     while (step());
   }

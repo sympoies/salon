@@ -139,6 +139,7 @@ of 4096 bytes. The edge reports `coordinator-record-missing` or `coordinator-rec
 - Raise `revision` for every content change. White space and the order of object members do not count as content.
   The order inside a list does.
 - Never remove a participant while a handover of that owner is open. You can add one with a higher revision.
+  If that owner's entry then fails a check, the whole file is refused for every owner until you correct it.
 
 A participant may be offline. Reading the file never contacts a machine.
 

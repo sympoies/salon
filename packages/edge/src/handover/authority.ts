@@ -25,8 +25,9 @@ export class HandoverAuthority {
   /** The participant set of an owner under the current placement, after the journal has recorded that revision. */
   participants(owner: string): { readonly placement_revision: number; readonly participants: readonly string[] } {
     const placement = readPlacement(this.#records);
-    const { participants } = coveredOwner(placement, owner, this.#config, this.#accessStore.ownershipMachines(owner));
-    this.evidence.acceptPlacement(placement);
+    const covered = (name: string) => coveredOwner(placement, name, this.#config, this.#accessStore.ownershipMachines(name));
+    const { participants } = covered(owner);
+    this.evidence.acceptPlacement(placement, covered);
     return { placement_revision: placement.revision, participants };
   }
 

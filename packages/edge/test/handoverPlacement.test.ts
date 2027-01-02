@@ -252,6 +252,49 @@ test("an open handover keeps its participants and accepts new ones", t => {
   assert.equal(withZ.participants("owner-1").placement_revision, 4, "a closed handover no longer holds its participants");
 });
 
+test("a placement is refused for every owner while it would expand an open handover with an unchecked machine", t => {
+  const { authority, tree, directories } = authorityFixture(t);
+  const second = { owner: "owner-2", participants: ["host-d"], excluded: [] };
+  const first = (...machines: string[]) => ({ ...entry, participants: [...entry.participants, ...machines] });
+  tree.install(PLACEMENT, placement(1, [entry, second]));
+  authority.participants("owner-1");
+  authority.evidence.append({ ...bound, payload: { ...bound.payload, participants: entry.participants } });
+  const sequence = () => readHandoverStatus(directories).last_sequence;
+  const expansions = () => authority.evidence.events(HANDOVER).filter(event => event.kind === "participants-expanded").map(event => event.payload.placement_revision);
+
+  // The owner with the correct entry asks first.
+  const before = sequence();
+  tree.install(PLACEMENT, placement(2, [first("host-typo"), second]));
+  for (const owner of ["owner-2", "owner-1"]) assert.throws(() => authority.participants(owner), gap("machine-unknown"), owner);
+  assert.equal(sequence(), before);
+  tree.install(PLACEMENT, placement(3, [first("host-d"), second]));
+  for (const owner of ["owner-2", "owner-1"]) assert.equal(authority.participants(owner).placement_revision, 3);
+  assert.deepEqual(expansions(), [3]);
+
+  // An edge that knows host-e stops between the two events. The next edge has no such machine.
+  const machines = [...config().machines, { name: "host-e", url: "http://127.0.0.1:1", token: "machine-token" }];
+  const wider = new HandoverAuthority(directories, { ...config(), machines }, { ownershipMachines: () => [] }, tree.records);
+  t.after(() => wider.close());
+  tree.install(PLACEMENT, placement(4, [first("host-d", "host-e"), second]));
+  const exec = DatabaseSync.prototype.exec;
+  let commits = 0;
+  DatabaseSync.prototype.exec = function (sql: string) {
+    if (sql === "COMMIT" && ++commits === 3) throw new Error("synthetic disk failure");
+    exec.call(this, sql);
+  };
+  try { assert.throws(() => wider.participants("owner-2"), code("handover-evidence-unavailable")); }
+  finally { DatabaseSync.prototype.exec = exec; }
+  const interrupted = sequence();
+  assert.throws(() => authority.participants("owner-2"), gap("machine-unknown"), "the recorded revision is checked too");
+  assert.equal(sequence(), interrupted);
+  assert.equal(wider.participants("owner-2").placement_revision, 4);
+  assert.deepEqual(expansions(), [3, 4]);
+
+  // A handover that needs no expansion is not checked, so a problem of its owner does not block the other one.
+  assert.equal(authority.participants("owner-2").placement_revision, 4);
+  assert.throws(() => authority.participants("owner-1"), gap("machine-unknown"));
+});
+
 test("a late writer of an older placement cannot shrink an open handover", t => {
   const { authority, tree, directories } = authorityFixture(t);
   const wide = (...machines: string[]) => [{ ...entry, excluded: [], participants: [...entry.participants, ...machines] }];
