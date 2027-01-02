@@ -104,6 +104,28 @@ test("the successor can hand over in its turn once every host has confirmed the 
   assert.equal(data(await onward()).applied, true);
 });
 
+for (const [name, change] of [
+  ["the successor has started again", relay => { relay.resume("successor"); return relay.coordinator; }],
+  ["another session is the coordinator", relay => { const next = session("host-d", "next"); relay.claim("owner-1", next); return next; }],
+] as [string, (relay: Relay) => Relay["coordinator"]][]) test(`after ${name}, any request still brings the end to a host that missed it`, async t => {
+  for (const [request, send, refused] of [
+    ["the recorded key", (relay, overrides, options) => final(relay, 20, overrides, options), CONFLICT],
+    ["a new key", (relay, overrides, options) => final(relay, 40, overrides, options), ORDER],
+    ["a child", (relay, overrides, options) => relay.send("parent", relay.parent({ request_id: id(41), source: predecessor(relay), ...overrides }), options), ORDER],
+  ] as [string, (relay: Relay, overrides: Json, options: Send) => ReturnType<typeof forward>, readonly [number, string, unknown]][]) await t.test(request, async t => {
+    const { relay } = await deleted(t);
+    offline(relay, "host-d", call => closing(call) && call.step !== "prepare");
+    assert.equal(data(await final(relay, 20)).complete, true);
+    assert.equal(released(relay).length, 3);
+    online(relay, "host-d");
+    const caller = change(relay);
+    relay.designate(caller);
+    forget(relay);
+    assertRefused(await send(relay, { destination: relay.endpoints.successor.record.identity }, { caller, token: `origin-${caller.machine}` }), ...refused);
+    assert.deepEqual([calls(relay), released(relay).length, kinds(relay, "handover-closed").length], [["host-d commit"], 4, 1]);
+  });
+});
+
 for (const outcomes of [["resumed"], ["failed-kept"], ["failed-restored"], ["failed-record-only"], ["resumed", "failed-restored"], ["failed-restored", "resumed"]] as Outcome[][])
   test(`a predecessor that tried to start again (${outcomes.join(", ")}) ends at the launch of its record`, async t => {
     const { relay } = await moved(t);

@@ -283,8 +283,8 @@ Once the edge has recorded the release, it cannot be undone, and the handover ID
 If a host was offline and missed the release, the request still succeeds. Both sessions stay bound until that host has
 confirmed, so a new handover with one of them gets `handover-binding-conflict`. Send the same request again when the
 host is back. If a session has started again since then, or another session is the coordinator, send any transfer with
-`apply` for the two sessions with this handover ID. It is refused, but the edge sends the release first. The table `handover_audit_effects` has the release, with the target `close`, once all hosts have
-confirmed it.
+`apply` for the two sessions with this handover ID. It is refused, but the edge sends the release first. The table
+`handover_audit_effects` has the release, with the target `close`, once all hosts have confirmed it.
 
 An earlier version of the edge cannot read a journal with a release. Do not go back to one after the first release.
 
