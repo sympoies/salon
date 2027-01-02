@@ -84,6 +84,9 @@ export async function applyTransfer(work: Applying<TransferRequest>): Promise<ob
     await openPair(work, current, await observe(current), sourceOf);
   }
 
+  // Another request can have decided the pair in the meantime. Every host has to confirm it before a message moves.
+  if (!ledger()!.done(ledger()!.pair)) throw new Refusal("handover-reconcile-required");
+
   let moved = false;
   let missingCopy: MissingCopy | null = null;
   for (const row of ledger()!.batches.get(request_id)!) {

@@ -239,28 +239,30 @@ test("no step starts after the work limit, and the progress is disclosed only to
   const count = Object.values(relay.daemons).reduce((sum, daemon) => sum + daemon.calls.length, 0);
   await wait(200);
   assert.equal(Object.values(relay.daemons).reduce((sum, daemon) => sum + daemon.calls.length, 0), count, "nothing continues after the answer");
-
-  const revokeLate = (relay: Relay): void => {
-    relay.daemons["host-b"].state.behavior = async (call, _res, data) => {
-      if (call.step === "commit") { await wait(420); relay.designate(session("host-c", "someone-else")); }
-      return data;
-    };
-  };
-  revokeLate(relay);
-  assertRefused(await apply(relay), 403, "coordinator-not-current");
-  relay.designate(relay.coordinator);
   relay.daemons["host-b"].state.behavior = null;
   for (let attempt = 0; attempt < 60; attempt += 1) if ((await apply(relay)).status === 200) break;
   assertSettled(relay, 40);
 
+  // Here one commit alone lasts beyond the limit, and every other request has time enough, also on a busy host.
+  const repeated = await relayWith(t, 1, { limits: { callMs: 8000, workMs: 3000 } });
+  const revokeLate = (): void => {
+    repeated.daemons["host-b"].state.behavior = async (call, _res, data) => {
+      if (call.step === "commit") { await wait(3100); repeated.designate(session("host-c", "someone-else")); }
+      return data;
+    };
+  };
+  revokeLate();
+  assertRefused(await apply(repeated), 403, "coordinator-not-current");
+  repeated.designate(repeated.coordinator);
+  repeated.daemons["host-b"].state.behavior = null;
+  assert.deepEqual(states((await apply(repeated)).body), ["delivered"]);
+
   // A repeat first finishes a recorded decision. The limit ends this before any other step checks the designation.
-  const repeated = await relayWith(t, 0, { limits: { callMs: 600, workMs: 350 } });
-  assert.equal((await apply(repeated)).status, 200);
-  repeated.daemons["host-a"].state.messages = [mailRow(100)];
+  repeated.daemons["host-a"].state.messages = [mailRow(101)];
   repeated.daemons["host-b"].state.intercept = (call, res) => { if (call.step !== "commit" && call.step !== "inspect") return false; res.destroy(); return true; };
   assert.deepEqual(states((await apply(repeated, 3)).body), ["delivery-unknown"]);
   repeated.daemons["host-b"].state.intercept = null;
-  revokeLate(repeated);
+  revokeLate();
   assertRefused(await apply(repeated, 3), 403, "coordinator-not-current");
 });
 
@@ -361,18 +363,20 @@ test("a failure is not disclosed to a coordinator that lost its designation befo
   }
 });
 
+/** Holds the next answer of one host to one step. */
+function held(relay: Relay, machine: Machine, step: string): { readonly reached: Promise<void>; readonly release: () => void } {
+  let release = (): void => {};
+  const reached = new Promise<void>(resolve => {
+    relay.daemons[machine].state.behavior = async (call, _res, data) => {
+      if (call.step === step) { relay.daemons[machine].state.behavior = null; await new Promise<void>(go => { release = go; resolve(); }); }
+      return data;
+    };
+  });
+  return { reached, release: () => release() };
+}
+
 test("a pair that another request still opens is neither continued nor followed by a message", async t => {
   const relay = await relayWith(t, 1);
-  const held = (machine: Machine, step: string) => {
-    let release = (): void => {};
-    const reached = new Promise<void>(resolve => {
-      relay.daemons[machine].state.behavior = async (call, _res, data) => {
-        if (call.step === step) { relay.daemons[machine].state.behavior = null; await new Promise<void>(go => { release = go; resolve(); }); }
-        return data;
-      };
-    });
-    return { reached, release: () => release() };
-  };
   // Key 2 gives up its pair, and host-c has not confirmed this yet.
   relay.daemons["host-b"].state.intercept = (call, res) => { if (call.step !== "prepare") return false; answer(res, 409, { ok: false, error: { code: "lifecycle-changed", message: PEER_TEXT, details: {} } }); return true; };
   relay.daemons["host-c"].state.intercept = (call, res) => { if (call.step !== "abort" && call.step !== "inspect") return false; res.destroy(); return true; };
@@ -380,10 +384,10 @@ test("a pair that another request still opens is neither continued nor followed 
   for (const machine of ["host-b", "host-c"] as const) relay.daemons[machine].state.intercept = null;
 
   const other = await relay.second();
-  const abort = held("host-c", "abort");
+  const abort = held(relay, "host-c", "abort");
   const first = apply(relay);
   await abort.reached;
-  const reservation = held("host-b", "prepare");
+  const reservation = held(relay, "host-b", "prepare");
   const second = relay.send("transfer", relay.transfer({ apply: true, request_id: id(3) }), { to: other });
   await reservation.reached;
   const pair = kinds(relay, "effect-opened").at(-1)!;
@@ -393,6 +397,25 @@ test("a pair that another request still opens is neither continued nor followed 
   for (const { calls } of Object.values(relay.daemons)) for (const { effect, body } of calls) if (effect === pair.effect_id) assert.equal((body.request as Json).request_id, id(3), "no other request used the effect");
   assert.equal(kinds(relay, "effect-opened").length, 2, "no message moves");
   reservation.release();
+  assert.deepEqual(states((await second).body), ["delivered"]);
+  assert.deepEqual(states((await apply(relay)).body), ["delivered"]);
+  assertSettled(relay, 1);
+});
+
+test("no message moves before every host has confirmed a pair that another request holds", async t => {
+  const relay = await relayWith(t, 1);
+  const other = await relay.second();
+  // Key 2 is past its recovery when key 3 opens and decides the pair. Only host-c has not confirmed it.
+  const look = held(relay, "host-a", "observe");
+  const first = apply(relay);
+  await look.reached;
+  const commit = held(relay, "host-c", "commit");
+  const second = relay.send("transfer", relay.transfer({ apply: true, request_id: id(3) }), { to: other });
+  await commit.reached;
+  look.release();
+  assertRefused(await first, 409, "handover-reconcile-required");
+  assert.equal(kinds(relay, "effect-opened").length, 1, "no message moves");
+  commit.release();
   assert.deepEqual(states((await second).body), ["delivered"]);
   assert.deepEqual(states((await apply(relay)).body), ["delivered"]);
   assertSettled(relay, 1);
