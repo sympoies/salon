@@ -120,9 +120,9 @@ function chainsAt(machine: string, request: Place) {
   const { predecessor, successor } = endpointsOf(request);
   return { ...(machine === predecessor.machine ? { predecessor_resumes: chain } : {}), ...(machine === successor.machine ? { successor_resumes: chain } : {}) };
 }
-/** In place of its runtime, the host of the predecessor can prove that it was deleted. Only a final pass may meet that. */
-function deletionAt(value: unknown, machine: string, { direction, source, final }: Place) {
-  const proved = direction === "forward" && final && machine === source.machine && Object.hasOwn(record(value), "predecessor_deleted");
+/** In place of its runtime, the host of the predecessor can prove that it was deleted. Only a final pass may meet that, and a rollback has none. */
+function deletionAt(value: unknown, machine: string, { source, final }: Place) {
+  const proved = final && machine === source.machine && Object.hasOwn(record(value), "predecessor_deleted");
   return { ...(proved ? { predecessor_deleted: identity } : {}) };
 }
 const mail = { messages: list(sourceRow, MAX_ROWS), remaining_unread: small(epoch), other_incarnation_unread: small(epoch) };

@@ -197,7 +197,8 @@ is the only way to learn that nothing is left.
 - every participant answered completely, and `children` is an empty list.
 
 The result covers the moment of the scan. Mail or a child can arrive later. Run a pass with a new request key directly
-before you delete the predecessor, and keep placements, starts and restores paused in between.
+before you delete the predecessor, and keep placements, starts and restores paused in between. After the deletion, one
+more request [ends the handover](#after-the-predecessor-was-deleted).
 
 If a participant cannot answer completely, `children` is `null`. It is never a part of the list. Without `apply`, the
 request is refused. With `apply`, the answer is still 200 with the result of the messages, and `scan_error` has the
@@ -272,11 +273,24 @@ is left to return.
 
 ### End the handover
 
-The applied rollback that reaches `complete: true` also ends the handover. The edge tells every host that took part to
-release both sessions, also the host of an earlier coordinator and the host of a child that has left. You send nothing
-extra. If a host cannot agree to this step, the request fails, and the handover stays open. Send the same request again.
+A handover ends in one of two ways: with a complete rollback, or after the predecessor was deleted. In both cases the
+edge tells every host that took part to release both sessions, also the host of an earlier coordinator and the host of
+a child that has left. If a host cannot agree to this step, the request fails, and the handover stays open. Send the
+same request again.
 
-Once the edge has recorded the release, it cannot be undone, and the handover ID takes no new work:
+Once the edge has recorded the release, it cannot be undone, and the handover ID takes no new work.
+
+If a host was offline and missed the release, the request still succeeds. Both sessions stay bound until that host has
+confirmed, so a new handover with one of them gets `handover-binding-conflict`. Send the same request again when the
+host is back. If a session has started again since then, or another session is the coordinator, send any transfer with
+`apply` for the two sessions with this handover ID. It is refused, but the edge sends the release first. The table `handover_audit_effects` has the release, with the target `close`, once all hosts have
+confirmed it.
+
+An earlier version of the edge cannot read a journal with a release. Do not go back to one after the first release.
+
+#### After a complete rollback
+
+The applied rollback that reaches `complete: true` also ends the handover. You send nothing extra.
 
 | Request with this handover ID | Answer |
 | --- | --- |
@@ -288,21 +302,47 @@ Once the edge has recorded the release, it cannot be undone, and the handover ID
 
 The repeated answer describes the moment of the release. It says nothing about later mail.
 
-If a host was offline and missed the release, the answer is still `complete: true`. Both sessions stay bound until that
-host has confirmed, so a new handover with one of them gets `handover-binding-conflict`. Send the same rollback request
-again when the host is back. If a session has started again since then, or another session is the coordinator, send any
-transfer with `apply` for the two sessions with this handover ID. It is refused as in the table, but the edge sends the
-release first. The table `handover_audit_effects` has the release, with the target `close`, once all hosts have
-confirmed it.
-
 A rollback that an earlier version finished is released by the next rollback request with this handover ID.
 
-An earlier version of the edge cannot read a journal with a release. Do not go back to one after the first release.
+#### After the predecessor was deleted
 
-### Not supported yet
+A complete handover in the direction `forward` stays open, because it could still be rolled back. To end it, delete the
+predecessor and send one more request:
 
-A handover in the direction `forward` stays open after it is complete, also after the predecessor was deleted. Its two
-sessions stay bound, so the successor cannot be the predecessor of another handover yet.
+1. Delete the predecessor with the guarded delete of `agent-session`. Its host then keeps a proof of the deletion.
+2. Send a transfer with `final` and `apply`, the same handover ID and a new request key. Name the predecessor with its
+   last launch.
+
+The edge moves no mail in this request. It asks all participants for children once more, and then it ends the handover,
+whatever they answer. After the deletion nothing can go back, so a child that is left over cannot hold the two sessions.
+The edge records the answer together with the release.
+
+| Answer | What to do |
+| --- | --- |
+| `complete: true` | Nothing. The successor can now hand over in its turn. |
+| `children` has entries | The handover has ended, but these children still name the deleted predecessor. Move each one with the ordinary operator command of its host. |
+| `scan_error` | The handover has ended, but the edge does not know if a child is left. Correct the cause, then look for children on that host. |
+| `handover-evidence-unavailable` with `missing-evidence` and the host of the predecessor | The host has no proof of the deletion. A session that is only missing proves nothing, and nothing was released. |
+| `session-incarnation-conflict` | The request names another launch than the last one of the deleted session. |
+
+Keep the ownership record of the predecessor in Salon until the handover has ended. The edge checks it before this
+request, and a cleanup of the records of deleted sessions would remove it.
+
+After the deletion, any other request with this handover ID is refused until the handover has ended. After that, the
+edge answers a recorded request from its journal, without a new scan:
+
+| Request with this handover ID | Answer |
+| --- | --- |
+| The request that ended the handover | The same answer as the first time, with its `children` or its `scan_error`. |
+| An earlier transfer with `final` | Its recorded messages and both counts 0. `complete` is `false`, and `scan_error` has `missing-evidence` and the authority key, because the result of its scan is not recorded. |
+| An earlier transfer without `final` | Its recorded messages, both counts 0 and `complete: false`. |
+| An earlier parent request | The recorded change, from the host of the child. |
+| A recorded request key with other content, or from another coordinator | `handover-binding-conflict` |
+| A new request in the direction `forward` | `handover-order-invalid` |
+| A new request in the direction `rollback` | `handover-rollback-forbidden` |
+
+An earlier pass can have returned `complete: true` before the deletion, and its repeat now returns `false`. This does
+not open the handover again and does not undo that result.
 
 ## Audit
 
@@ -438,3 +478,4 @@ from 12 KiB to 1.7 MiB and the witness from 20 KiB to 72 KiB.
 
 While the edge runs, each database also has a `-wal` file of about 4 MiB and a `-shm` file of 32 KiB. More machines,
 longer names and resume records add to the journal. Nothing is deleted from it, so its size grows with each handover.
+A release after a deletion also records the children that were left over, up to 1,024 with their complete names.

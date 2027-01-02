@@ -2,6 +2,7 @@
 import { strict as assert } from "node:assert";
 import { test, type TestContext } from "node:test";
 import { id } from "./support/handoverFixture.ts";
+import { parseEvent } from "../src/handover/events.ts";
 import { events, kinds, stopAfter } from "./support/handoverJournal.ts";
 import {
   answer, assertRefused, AUTHORITY, decode, destination, encode, handoverRelay, lineage, mailRow, MACHINES, MAX_U64, refusal, session, source, u64,
@@ -197,6 +198,47 @@ test("the source must be the last launch of the deleted session", async t => {
   relay.claim("owner-1", source);
   assertRefused(await final(relay, 20, { source }), 409, "session-incarnation-conflict");
   assertOpen(relay);
+  // The edge compares it too, whatever the host accepts.
+  const { record, steps } = relay.endpoints.predecessor;
+  relay.daemons["host-a"].state.intercept = (call, res) => {
+    answer(res, 200, { ok: true, data: { effect_id: call.effect, nonce: call.binding.nonce, state: "observed", handover_stage: "forward", children: [], ...(call.body.scan ? { scan_complete: true } : { messages: [], remaining_unread: 0, other_incarnation_unread: 0 }),
+      runtimes: [], predecessor_deleted: record.identity, predecessor_resumes: steps } });
+    return true;
+  };
+  assertRefused(await final(relay, 21, { source }), 409, "session-incarnation-conflict");
+  assertOpen(relay);
+  relay.claim("owner-1", record.identity);
+  assert.equal(data(await final(relay, 22, { apply: false })).complete, true, "the same answer is right for the last launch");
+});
+
+test("the successor must still be a live coordinator", async t => {
+  const { relay } = await deleted(t);
+  for (const [index, [change, status, code]] of ([[{ role: "Reviewer" }, 403, "handover-role-invalid"], [{ stopped: true }, 503, "coordination-unavailable"], [{ ready: false }, 503, "coordination-unavailable"]] as const).entries()) {
+    relay.daemons["host-b"].state.behavior = (_call, _res, value) => ({ ...value as Json, runtimes: ((value as Json).runtimes as Json[]).map(runtime => ({ ...runtime, ...change })) });
+    assertRefused(await final(relay, 30 + index), status, code);
+    assertOpen(relay);
+  }
+});
+
+test("a predecessor that is deleted while its message moves stops this message", async t => {
+  const { relay } = await moved(t);
+  const { state } = relay.daemons["host-a"];
+  Object.assign(state, { messages: [mailRow(101)], remaining: 1 });
+  const before = relay.daemons["host-b"].inbox.size;
+  says(relay, value => ({ ...value, runtimes: [], predecessor_deleted: predecessor(relay) }), ({ step, body }) => step === "prepare" && body.source_message_id !== undefined);
+  assertRefused(await final(relay, 20), ...NO_PROOF);
+  assert.deepEqual([relay.daemons["host-b"].inbox.size, state.messages.length], [before, 1]);
+  assertOpen(relay);
+  state.behavior = null;
+  assert.deepEqual((data(await final(relay, 20)).messages as Json[]).map(row => row.state), ["delivered"]);
+});
+
+test("a record of the end has either the children or the error of the scan", () => {
+  const children: Json[] = [], scan_error = scanError("host-d", "unreachable");
+  const parse = (target: Json) => parseEvent({ kind: "effect-opened", handover_id: id(1), effect_id: id(9), payload: { request_id: id(2), direction: "forward",
+    source: { identity: source, runtime_generation: "4" }, destination: { identity: destination, runtime_generation: "4" }, target: { kind: "close", reason: "predecessor-deleted", ...target } } });
+  for (const target of [{ children, scan_error: null }, { children: null, scan_error }]) assert.ok(parse(target));
+  for (const target of [{}, { children }, { children: null, scan_error: null }, { children, scan_error }, { children, scan_error: null, reason: "rollback-complete" }]) assert.throws(() => parse(target), JSON.stringify(target));
 });
 
 test("the proof means nothing before the handover holds both sessions", async t => {

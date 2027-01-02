@@ -123,10 +123,10 @@ export class Ledger {
   /** The release is decided. From then on, the handover only answers what the journal has. */
   get released(): boolean { return this.#ended || this.closing?.decided?.result === "commit"; }
 
-  /** What the release after the deletion of the predecessor recorded, once it is decided. */
+  /** What the release after the deletion of the predecessor has recorded. */
   get deletion(): { readonly requestId: string; readonly target: DeletedClose } | null {
     const opened = this.closing?.opened;
-    return this.released && opened?.target.kind === "close" && opened.target.reason === "predecessor-deleted" ? { requestId: opened.request_id, target: opened.target } : null;
+    return opened?.target.kind === "close" && opened.target.reason === "predecessor-deleted" ? { requestId: opened.request_id, target: opened.target } : null;
   }
 
   /** Every host has confirmed the release, so the two sessions are free. */
