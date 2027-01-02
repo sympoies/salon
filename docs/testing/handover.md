@@ -34,7 +34,12 @@ Write down the exact version of every daemon and the commit of the relay before 
 
 ## Prepare the relay
 
-Run these steps in a clean checkout of Salon on the relay host, as the user that runs the test relay.
+Run these steps in a clean checkout of Salon on the relay host, as the user that runs the test relay. Use a shell
+without the settings of another relay, because a variable of the shell wins over the file. This prints nothing then:
+
+```bash
+env | cut -d= -f1 | grep '^AGENT_CONSOLE_'
+```
 
 1. Create the folders and the credentials:
 
@@ -105,9 +110,19 @@ If the host already has one of these two files, it belongs to another relay. Use
 
 ## Prepare the daemons
 
-On each host, start a daemon on a new state directory. Use the credentials of that host from the relay:
+Each host needs its own three credentials. With the daemon token, anyone can write to the sessions of that daemon and
+attach to their terminals. Copy only the files of that host, over SSH, into a private folder. On the relay host:
 
 ```bash
+ssh <host> 'mkdir -m 700 handover-test-credentials'
+scp -p "$T/host-a.token" "$T/host-a.origin" "$T/host-a.ingress" <host>:handover-test-credentials/
+```
+
+`-p` keeps the mode `0600`. Then start a daemon on a new state directory, in its own shell on that host:
+
+```bash
+cd "$HOME/handover-test-credentials"
+ls -l
 export AGENT_SESSION_STATE_DIR="$HOME/handover-test-state"
 export AGENT_SESSION_RELAY_URL="<origin of the test relay>"
 export AGENT_SESSION_RELAY_TOKEN="$(cat host-a.origin)" AGENT_SESSION_RELAY_INGRESS_TOKEN="$(cat host-a.ingress)"
@@ -121,12 +136,24 @@ loopback port. Set the handover stage of the daemon as its release describes.
 
 1. Start P and S as domain coordinators without a parent, C as a coordinator, and the children with P or S as their
    parent. Give every session a title that says that it is a test. Turn automatic resume off for P and S.
-2. Give each session to the test owner with
-   [`import-owner --claim-session`](../operator-runbooks.md#re-bind-through-the-existing-owner-maintenance-command),
-   with the settings of the test relay.
-3. Write down the identity of each session. `agent-session list --format json` has `id`, `created_at` and
-   `session_incarnation`. Look it up again after every start.
-4. As root, install the designation of C. Replace it after every start of C.
+2. Write down the identity of each session. `agent-session list --format json` has `id`, `created_at` and
+   `session_incarnation`.
+3. Give each session to the test owner. Run this on the relay host, in the same shell as `handover`:
+
+   ```bash
+   # claim <machine> <id> <incarnation>
+   claim() {
+     node --env-file="$T/edge.env" --conditions=source packages/edge/scripts/import-owner.ts \
+       --principal test-owner --machine "$1" --claim-session "$2" --expected-incarnation "$3"
+   }
+   ```
+
+4. As root, install the designation of C.
+
+**After every start of a session**, look up its identity again and run `claim` with the new incarnation while the session
+still runs. The handover needs a grant for exactly this launch. Without it, the answer is 403 with
+`handover-owner-mismatch`, and a stopped session cannot be claimed any more. After a start of C, also replace the
+designation.
 
 Run the commands of the next sections inside C. They need its capability. Set `H` once for the whole pair, and a new
 request key for each new request. Both are UUIDv7:
@@ -184,7 +211,8 @@ Check the request log of `host-x`, or a listener on its port. It got no handover
 
 ## Run 3: an earlier carry
 
-1. Forward a message from another host to P. Resume P while this message is unread, and stop P again.
+1. Forward a message from another host to P. Resume P while this message is unread. Run `claim` for its new launch, and
+   stop P again.
 2. Apply a transfer to a new S on another host.
 3. S has one copy. In the copy, the earlier hop has the resume in `recipient_transfers`, and the new hop has an empty
    list.
@@ -194,7 +222,14 @@ Check the request log of `host-x`, or a listener on its port. It got no handover
 1. Stop the relay directly after an apply was sent. Resume, delete or change the role of P on its host. Each command is
    refused with `handover-reconcile-required`, also after a restart of the daemon.
 2. Start the relay. Nothing changes on the hosts. Repeat the request: it finishes, and every message has one copy.
-3. Interrupt an apply again and disconnect `host-b`. Revoke the designation. Then run on the relay host:
+3. On the relay host, make the backup for step 4. Then interrupt an apply again, disconnect `host-b` and revoke the
+   designation:
+
+   ```bash
+   handover backup --journal-dir "$T/journal" --output "$T/journal-before.sqlite"
+   ```
+
+   After that, run on the relay host:
 
    ```bash
    handover reconcile
@@ -202,7 +237,7 @@ Check the request log of `host-x`, or a listener on its port. It got no handover
 
    The command exits 1 and names `host-b`. Connect the host and repeat the command. `unresolved` is empty, and it exits
    0. A third run changes no row of the journal. Compare `last_sequence` in `handover status`.
-4. Stop the relay. Put an older backup in place of the journal as in
+4. Stop the relay. Put the backup of step 3 in place of the journal as in
    [Restore the journal](../handover-evidence.md#restore-the-journal). `handover reconcile` is refused with
    `handover-evidence-unavailable`, and every reservation stays. Put the original files back.
 5. Replace and remove the designation while the relay runs. The next request sees each change.
@@ -213,7 +248,7 @@ Check the request log of `host-x`, or a listener on its port. It got no handover
    handle another one.
 2. Revoke the designation and run `handover reconcile`. Then upgrade the same installation. Set every daemon to
    `reversible`, write the relay settings again with `node "$T/settings.mjs" reversible`, and start the relay.
-3. Designate C again. Send S one message of its own. Stop S, and resume P.
+3. Designate C again. Send S one message of its own. Stop S. Resume P and run `claim` for its new launch.
 4. Run `rollback "$R1"` without `--apply`. It lists the unread copy, the own message and the children to return. It does
    not list the handled copy.
 5. Run `rollback "$R2" --apply` with a new key. Both messages are `delivered` at P, each once.
@@ -221,8 +256,8 @@ Check the request log of `host-x`, or a listener on its port. It got no handover
    these requests: the answer and the revision stay the same.
 7. Change the parent of the last child as the operator. It is no longer listed, and a return is refused with
    `handover-rollback-forbidden`.
-8. Restart P in the middle of the rollback. The old key is refused. A new key with the current launch of P continues,
-   and no message arrives twice.
+8. Restart P in the middle of the rollback, and run `claim` for its new launch. The old key is refused. A new key with the
+   current launch of P continues, and no message arrives twice.
 9. Apply the rollback until `complete` is `true`. Repeat the last request: the answer is the same. Then hand over S as
    the predecessor of a new handover: nothing of the old one blocks it.
 
@@ -263,7 +298,7 @@ decision. Use a new handover that has moved a child on `host-d`, and do this twi
    relay.
 3. Do steps 3 to 8 of this run. Then run `touch "$T/miss-release"`, and apply the rollback until `complete` is `true`. A
    new handover of S is refused with `handover-binding-conflict`.
-4. Restart P, or designate another coordinator. Then run `rm "$T/miss-release"`.
+4. Restart P and run `claim` for its new launch, or designate another coordinator. Then run `rm "$T/miss-release"`.
 5. Run `rollback "$R9" --apply` with a new key and the current launches. It is refused with
    `handover-rollback-forbidden`, but the relay sends the decision first.
 6. `handover_audit_effects` now has the row with the target `close`. The new handover of S works.
@@ -305,4 +340,6 @@ credentials or real host names into a public record.
 2. As root, remove both protected files.
 3. Run `handover reconcile` until `unresolved` is empty.
 4. Delete the test sessions on every host, stop the daemons and remove their state directories.
-5. Stop the relay and remove `$T`. This deletes its journal, so do it only after the record is complete.
+5. On every host, remove `handover-test-credentials` and close the shell that started the daemon. It still has the
+   credentials in its environment.
+6. Stop the relay and the filter, and remove `$T`. This deletes its journal, so do it only after the record is complete.
