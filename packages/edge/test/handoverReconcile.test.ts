@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { handoverCommand } from "../scripts/handover.ts";
+import { LIMITS } from "../src/handover/clock.ts";
 import type { Identity } from "../src/handover/events.ts";
 import { HandoverEvidence } from "../src/handover/evidence.ts";
 import { reconcileRevoked } from "../src/handover/reconcile.ts";
@@ -18,7 +19,7 @@ import {
 
 type Json = Record<string, unknown>;
 const OTHER = id(5);
-const reconcile = (relay: Relay) => reconcileRevoked(relay.config, { records: relay.tree.records });
+const reconcile = (relay: Relay, limits = LIMITS) => reconcileRevoked(relay.config, { records: relay.tree.records, limits });
 const calls = (relay: Relay) => MACHINES.flatMap(machine => relay.daemons[machine].calls.map(({ step }) => `${machine} ${step}`));
 const forget = (relay: Relay): void => { for (const { calls } of Object.values(relay.daemons)) calls.length = 0; };
 const online = (relay: Relay): void => { for (const { state } of Object.values(relay.daemons)) state.intercept = null; };
@@ -109,6 +110,31 @@ test("a host that contradicts the journal stays in the list", async t => {
   assert.deepEqual(await reconcile(relay), { unresolved: [unresolved(row, "mail", "commit", ["host-a", "host-c"], { cause: "missing-evidence" })] });
 });
 
+test("an effect that runs out of time stays in the list", async t => {
+  const { relay, row, pair } = await interrupted(t);
+  online(relay);
+  relay.revoke();
+  const late = { code: "handover-in-progress", machine: null, cause: null };
+  assert.deepEqual(await reconcile(relay, { ...LIMITS, workMs: 0 }), { unresolved: [unresolved(row, "mail", "commit", ["host-a", "host-c"], late),
+    unresolved(pair, "pair", "abort", ["host-b", "host-c", "host-d"], { handover_id: OTHER, ...late })] });
+  assert.deepEqual([await reconcile(relay), held(relay)], [{ unresolved: [] }, []]);
+});
+
+test("a failure of the command itself is not reported as work that is left", async t => {
+  const { relay } = await interrupted(t);
+  online(relay);
+  relay.revoke();
+  const { append } = HandoverEvidence.prototype;
+  const failing = t.mock.method(HandoverEvidence.prototype, "append", function (this: HandoverEvidence, event: Parameters<typeof append>[0]) {
+    if (event.kind === "effect-settled") throw new Error("unexpected");
+    return append.call(this, event);
+  });
+  await assert.rejects(reconcile(relay), { message: "unexpected" });
+  failing.mock.restore();
+  assert.deepEqual(relay.audit().filter(({ operation }) => operation === "reconcile").map(({ result, reason }) => [result, reason]), [["refused", null]]);
+  assert.deepEqual(await reconcile(relay), { unresolved: [] });
+});
+
 test("only an absent designation allows it, also during the run", async t => {
   const { relay, pair } = await interrupted(t);
   online(relay);
@@ -194,11 +220,12 @@ test("a recorded release is finished, and then the handover ends", async t => {
   relay.revoke();
   assert.deepEqual(await reconcile(relay), { unresolved: [unresolved(effectOf(relay, "close"), "close", "commit", ["host-b"])] });
   assert.equal(kinds(relay, "handover-closed").length, 0);
+  assert.deepEqual(calls(relay), ["host-b commit", "host-b inspect"], "the host is asked once in each run");
   online(relay);
   assert.deepEqual([await reconcile(relay), kinds(relay, "handover-closed").map(({ payload }) => payload)], [{ unresolved: [] }, [{ reason: "rollback-complete" }]]);
-  const sequence = relay.sequence();
+  const sequence = relay.sequence(), records = relay.audit().length;
   forget(relay);
-  assert.deepEqual([await reconcile(relay), calls(relay), relay.sequence()], [{ unresolved: [] }, [], sequence]);
+  assert.deepEqual([await reconcile(relay), calls(relay), relay.sequence(), relay.audit().length], [{ unresolved: [] }, [], sequence, records]);
 });
 
 test("a release that every host confirmed still ends the handover", async t => {

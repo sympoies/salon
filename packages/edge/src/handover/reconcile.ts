@@ -89,9 +89,8 @@ async function finish(ctx: EffectContext, audit: HandoverAudit, records: Protect
           failures.set(id, { code, machine, cause, refused });
         }
       }
-      // Every host has released the sessions, so only the journal has to learn it.
-      const ledger = evidence.ledger(handover_id)!;
-      if (ledger.released && !ledger.ended && unconfirmed(ledger).length === 0) await release({ ctx, clock: new Clock(ctx.limits), request: { handover_id }, recover: () => {} });
+      // If the release is recorded, every host has confirmed it by now, and only the journal has to learn it.
+      if (unconfirmed(evidence.ledger(handover_id)!).length === 0) await release({ ctx, clock: new Clock(ctx.limits), request: { handover_id }, recover: () => {} });
     }
   } catch (error) {
     audit.complete(intent, { operation: "reconcile", result: "refused", reason: error instanceof HandoverError ? error.code : null, record: record() });
