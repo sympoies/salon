@@ -366,10 +366,10 @@ test("the switch is off by default, and its directories are ignored while it is 
   assert.equal(loadConfig(env).handover, null);
   assert.equal(loadConfig({ ...env, AGENT_CONSOLE_HANDOVER_JOURNAL_DIR: "relative" }).handover, null);
   assert.deepEqual(loadConfig({ ...env, ...directories, AGENT_CONSOLE_HANDOVER: "1" }).handover, { journal: "/srv/journal", witness: "/srv/witness", authorityKey: "relay-authority", stage: "forward" });
-  assert.equal(loadConfig({ ...env, ...directories, AGENT_CONSOLE_HANDOVER: "1", AGENT_CONSOLE_HANDOVER_STAGE: "reversible" }).handover!.stage, "reversible");
-  for (const stage of [undefined, "", "backward"]) {
+  for (const stage of [undefined, "", "backward", "reversible"]) {
     assert.throws(() => loadConfig({ ...env, ...directories, AGENT_CONSOLE_HANDOVER: "1", AGENT_CONSOLE_HANDOVER_STAGE: stage }), /AGENT_CONSOLE_HANDOVER_STAGE/);
   }
+  assert.throws(() => loadConfig({ ...env, ...directories, AGENT_CONSOLE_HANDOVER: "1", AGENT_CONSOLE_HANDOVER_STAGE: "reversible" }), /cannot close a handover/);
   for (const key of ["", " ", "a".repeat(129), "line\nbreak"]) {
     assert.throws(() => loadConfig({ ...env, ...directories, AGENT_CONSOLE_HANDOVER: "1", AGENT_CONSOLE_HANDOVER_AUTHORITY_KEY: key }), /AGENT_CONSOLE_HANDOVER_AUTHORITY_KEY/);
     assert.equal(loadConfig({ ...env, AGENT_CONSOLE_HANDOVER_AUTHORITY_KEY: key }).handover, null);

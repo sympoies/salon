@@ -52,7 +52,7 @@ mount cannot start an empty history.
 | `AGENT_CONSOLE_HANDOVER_JOURNAL_DIR` | none | Absolute path of the journal directory. |
 | `AGENT_CONSOLE_HANDOVER_WITNESS_DIR` | none | Absolute path of the witness directory. |
 | `AGENT_CONSOLE_HANDOVER_AUTHORITY_KEY` | none | The name of this relay in reports of its own failures. |
-| `AGENT_CONSOLE_HANDOVER_STAGE` | none | What every host must support: `forward` or `reversible`. Only `reversible` allows a rollback. |
+| `AGENT_CONSOLE_HANDOVER_STAGE` | none | What every host must support: `forward` or `reversible`. Only `forward` is possible for now. |
 
 While the switch is off, the edge opens none of the files, has no handover route and does not check the other values.
 
@@ -60,7 +60,8 @@ While it is on, the edge refuses to start if:
 
 - a directory value is missing or relative, or both name the same directory;
 - the authority key is missing, is longer than 128 bytes or has control characters;
-- the stage is missing or unknown.
+- the stage is missing or unknown, or it is `reversible`. This version can return the mail and the children of a
+  handover, but it cannot close the handover, so an installation must not promise a rollback yet.
 
 Each host reports its own stage. A host with another stage than the edge stops the step with `stage-mismatch` and its
 name. A change of the stage leaves the journal as it is.
@@ -217,8 +218,8 @@ participants again. A host that is offline stops only this check. Messages and c
 ### Return the mail
 
 A transfer with `direction` set to `rollback` gives the unread mail back to the predecessor. It needs the stage
-`reversible` on the edge and on every host. With the stage `forward`, the answer is `handover-rollback-unavailable`,
-before any call.
+`reversible`, which no installation can have yet. With the stage `forward`, the answer is
+`handover-rollback-unavailable`, before any call.
 
 The source is now the stopped successor, and the destination is the predecessor. The predecessor must have started again
 successfully since the handover began. Use the same handover ID and a new request key.

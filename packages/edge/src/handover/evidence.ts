@@ -28,9 +28,10 @@ export interface HandoverConfig extends HandoverDirectories {
   readonly stage: Stage;
 }
 
-/** Reads the stage of a deployment. */
+/** Reads the stage of a deployment. The relay cannot close a handover yet, so none may be reversible. */
 export function requireStage(value: string): Stage {
-  if (value !== "forward" && value !== "reversible") throw new Error("AGENT_CONSOLE_HANDOVER_STAGE must be forward or reversible");
+  if (value === "reversible") throw new Error("AGENT_CONSOLE_HANDOVER_STAGE cannot be reversible yet: this version cannot close a handover");
+  if (value !== "forward") throw new Error("AGENT_CONSOLE_HANDOVER_STAGE must be forward or reversible");
   return value;
 }
 
