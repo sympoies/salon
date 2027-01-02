@@ -567,6 +567,18 @@ test("a copy whose effect another copy has given up names no host as the cause",
   assertMoved(relay, true);
 });
 
+test("a host that decides without the journal is named, and the journal decides nothing", async t => {
+  for (const state of ["committed", "aborted"]) {
+    const relay = await readyRelay(t);
+    const host = relay.daemons["host-a"].state;
+    host.intercept = (call, res) => { if (call.step !== "prepare") return false; refuse(res, 409, "handover-binding-conflict"); return true; };
+    host.behavior = (call, _res, data) => call.step === "inspect" ? { ...data, state } : data;
+    assertRefused(await move(relay), ...unavailable("host-a", "missing-evidence"), state);
+    assert.deepEqual(decisions(relay), [null], state);
+    assert.deepEqual(relay.owned.moves, [], state);
+  }
+});
+
 test("an attempt that is still open blocks a second one for the same child", async t => {
   const relay = await readyRelay(t);
   let release = (): void => {};
