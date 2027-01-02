@@ -258,7 +258,7 @@ test("a request key and a pair accept only their first content", async t => {
 });
 
 test("no step starts after the work limit, and the progress is disclosed only to the current coordinator", async t => {
-  const relay = await relayWith(t, 40, { limits: { callMs: 300, workMs: 350 } });
+  const relay = await relayWith(t, 40, { limits: { callMs: 600, workMs: 350 } });
   const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
   relay.daemons["host-b"].state.behavior = async (_call, _res, data) => { await wait(60); return data; };
   const started = performance.now();
@@ -267,25 +267,33 @@ test("no step starts after the work limit, and the progress is disclosed only to
   assert.equal(reply.status, 202, reply.text);
   const { apply: _apply, final: _final, ...common } = relay.transfer();
   assert.deepEqual(reply.body, { ok: true, data: { ...common, state: "in-progress" } });
-  assert.ok(elapsed >= 350 && elapsed < 350 + 300 + 250, `${elapsed} ms`);
+  assert.ok(elapsed >= 350 && elapsed < 350 + 600 + 250, `${elapsed} ms`);
   const count = Object.values(relay.daemons).reduce((sum, daemon) => sum + daemon.calls.length, 0);
   await wait(200);
   assert.equal(Object.values(relay.daemons).reduce((sum, daemon) => sum + daemon.calls.length, 0), count, "nothing continues after the answer");
 
-  const again = performance.now();
-  relay.daemons["host-b"].state.behavior = async (_call, _res, data) => {
-    await wait(60);
-    // One call lasts beyond the limit, and the designation changes before its answer.
-    const elapsed = performance.now() - again;
-    if (elapsed > 200) { await wait(Math.max(0, 420 - elapsed)); relay.designate(session("host-c", "someone-else")); }
-    return data;
+  const revokeLate = (relay: Relay): void => {
+    relay.daemons["host-b"].state.behavior = async (call, _res, data) => {
+      if (call.step === "commit") { await wait(420); relay.designate(session("host-c", "someone-else")); }
+      return data;
+    };
   };
-  const withheld = await apply(relay);
-  assertRefused(withheld, 403, "coordinator-not-current");
+  revokeLate(relay);
+  assertRefused(await apply(relay), 403, "coordinator-not-current");
   relay.designate(relay.coordinator);
   relay.daemons["host-b"].state.behavior = null;
   for (let attempt = 0; attempt < 60; attempt += 1) if ((await apply(relay)).status === 200) break;
   assertSettled(relay, 40);
+
+  // A repeat first finishes a recorded decision. The limit ends this before any other step checks the designation.
+  const repeated = await relayWith(t, 0, { limits: { callMs: 600, workMs: 350 } });
+  assert.equal((await apply(repeated)).status, 200);
+  repeated.daemons["host-a"].state.messages = [mailRow(100)];
+  repeated.daemons["host-b"].state.intercept = (call, res) => { if (call.step !== "commit" && call.step !== "inspect") return false; res.destroy(); return true; };
+  assert.deepEqual(states((await apply(repeated, 3)).body), ["delivery-unknown"]);
+  repeated.daemons["host-b"].state.intercept = null;
+  revokeLate(repeated);
+  assertRefused(await apply(repeated, 3), 403, "coordinator-not-current");
 });
 
 const ROW_STATES = { "message-forward-loop": "blocked", "message-forward-invalid": "blocked", "message-forward-depth-exceeded": "blocked",
