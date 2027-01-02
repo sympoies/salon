@@ -318,6 +318,17 @@ test("an older carry of a copy names that copy", async t => {
   state.delivery = value => value;
   assert.deepEqual(states((await rollback(relay, 11)).body), ["delivered"]);
 });
+test("every carry under the handover names the copy, not only the last one", async t => {
+  const relay = await bound(t);
+  for (const name of ["successor", "successor", "predecessor"] as const) relay.resume(name);
+  offerBack(relay);
+  const { state } = relay.daemons["host-b"];
+  state.delivery = firstCarry({ message_id: id(301) });
+  assertRefused(await rollback(relay, 10), 409, "handover-reconcile-required");
+  assert.equal(relay.audit().at(-1)!.failure, "return-invalid");
+  state.delivery = value => value;
+  assert.deepEqual(states((await rollback(relay, 11)).body), ["delivered"]);
+});
 test("a copy forwarded before the handover needs the rest of its proof", async t => {
   const relay = await foundEarlier(t, EARLIER[1]![1]);
   relay.resume("successor");
