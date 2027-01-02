@@ -238,6 +238,36 @@ test("a successor whose last start failed is no endpoint, and the caller gets th
   }
 });
 
+test("a start that a host reports only on prepare still decides what the caller learns", async t => {
+  const extra = { "failed-kept": {}, "failed-restored": { restored: { identity: destination, runtime_generation: 4 } }, "failed-record-only": { launch_state: "never-launched" }, resumed: {} };
+  for (const [endpoint, outcome, state, text, failure] of [
+    ...(["failed-kept", "failed-restored", "failed-record-only"] as const).map(outcome => ["successor", outcome, { stopped: true, ready: false }, FAILED, "resume-failed"] as const),
+    ["predecessor", "resumed", { stopped: false, ready: true }, "A session of the handover runs under another identity.", null],
+  ] as const) {
+    const relay = await bound(t);
+    offer(relay, 101);
+    const from = { predecessor: source, successor: destination }[endpoint];
+    const step = { from, from_generation: 4, to: { ...from, session_incarnation: "launch-2" }, to_generation: 5, outcome, ...extra[outcome] };
+    const host = relay.daemons[ENDPOINTS[endpoint]];
+    host.state.behavior = (call, _res, data) => call.step !== "prepare" ? data
+      : { ...data, [`${endpoint}_resumes`]: [step], runtimes: (data.runtimes as Json[]).map(entry => ({ ...entry, ...state })) };
+    const reply = await apply(relay, 3);
+    assertRefused(reply, 409, "session-incarnation-conflict", {}, outcome);
+    assert.equal(message(reply), text, outcome);
+    assert.deepEqual([relay.audit().at(-1)!.machine, relay.audit().at(-1)!.failure], [ENDPOINTS[endpoint], failure]);
+    assert.equal(relay.daemons["host-b"].inbox.size, 1, "nothing has moved");
+  }
+});
+
+test("a successor with a whole chain that is only not ready stays unavailable", async t => {
+  const relay = await bound(t);
+  const tip = relay.resume("successor");
+  for (const change of [{ stopped: true, ready: false }, { ready: false }]) {
+    attest(relay, "successor", change);
+    for (const applied of [false, true]) assertRefused(await apply(relay, 3, tip, { apply: applied }), 503, "coordination-unavailable");
+  }
+});
+
 test("a chain that ends at another launch than the running one is refused", async t => {
   const relay = await bound(t);
   const tip = relay.resume("successor");
