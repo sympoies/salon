@@ -47,8 +47,9 @@ export function assertBindable({ caller, request }: Applying, ledger: Ledger | u
   const stored = ledger?.requests.get(request_id);
   if ((key !== undefined && key !== handover_id) || (stored && stored.request_sha256 !== digestOf(caller, request))) throw new Refusal("handover-binding-conflict");
   assertDirection(ledger, direction);
+  // A released handover only answers, so its sessions can be in another one by now.
   if ((ledger && !ledger.joins(request))
-    || [...state.ledgers].some(([other, held]) => other !== handover_id && held.holds([source, destination]))) throw new Refusal("handover-binding-conflict");
+    || (!ledger?.released && [...state.ledgers].some(([other, held]) => other !== handover_id && held.holds([source, destination])))) throw new Refusal("handover-binding-conflict");
   if (ledger?.released && !stored) throw new Refusal("handover-rollback-forbidden");
 }
 

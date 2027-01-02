@@ -234,7 +234,7 @@ async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagemen
           if (settled.state === "prepared" && settled.delivery && isDestination) {
             const envelope = settled.delivery.envelope as Json;
             // A copy that was forwarded before keeps its own way here.
-            if (!settled.delivery.already_forwarded) {
+            if (!inbox.has(envelope.message_id as string)) {
               inbox.set(envelope.message_id as string, envelope);
               unread.set(envelope.message_id as string, 1);
             }

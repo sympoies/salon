@@ -216,6 +216,11 @@ test("a host that misses the decision stays bound, and so do both sessions until
   assert.deepEqual([released(relay).length, kinds(relay, "handover-closed").length], [4, 1]);
   const moved = data(await onward(true));
   assert.deepEqual([moved.applied, moved.handover_id], [true, id(5)], "the successor hands over in its turn");
+  forget(relay);
+  const again = await pass(relay, 32);
+  assert.deepEqual([again.status, again.body, calls(relay)], [200, first.body, []], "the old handover still answers its request");
+  assertRefused(await pass(relay, 40), ...FORBIDDEN, "and still takes no new one");
+  assert.deepEqual(data(await back(relay, 31, owned)).lineage, recorded(owned));
 });
 
 test("an offline endpoint does not keep the other hosts bound", async t => {
