@@ -78,6 +78,25 @@ test("a message that reached an earlier launch of the successor keeps its receip
   relay.daemons["host-a"].state.messages = [row("another-launch")];
   assertRefused(await relay.send("transfer", relay.transfer({ destination: first })), ...unavailable("host-a", "missing-evidence"));
   assertRefused(await apply(relay, 4, first), ...unavailable("host-a", "missing-evidence"));
+
+  const second = relay.resume("successor");
+  for (const [index, launch] of [destination, first].entries()) {
+    relay.daemons["host-a"].state.messages = [row(launch.session_incarnation)];
+    const reply = await apply(relay, 5 + index, second);
+    assert.equal(reply.status, 200, reply.text);
+  }
+});
+
+test("a restart before the handover is bound proves nothing", async t => {
+  const relay = await handoverRelay(t);
+  relay.startAt("successor", "4");
+  offer(relay, 100);
+  const step = { from: launch("earlier"), from_generation: 3, to: destination, to_generation: 4, outcome: "resumed" };
+  relay.daemons["host-b"].state.behavior = (_call, _res, data) => ({ ...data, successor_resumes: [step] });
+  for (const applied of [false, true]) {
+    assertRefused(await relay.send("transfer", relay.transfer({ apply: applied, request_id: id(2) })), ...unavailable("host-b", "missing-evidence"));
+  }
+  assert.equal(events(relay).filter(event => event.handover_id !== null).length, 0, "no handover was recorded");
 });
 
 test("every outcome moves the record and the broker as the contract says", async t => {
@@ -111,6 +130,20 @@ test("a generation near the largest integer stays exact, and one above it is ref
   relay.daemons["host-b"].state.behavior = (_call, _res, data) => ({ ...data, runtimes: (data.runtimes as Json[]).map(entry => ({ ...entry, runtime_generation: 1 })) });
   assertRefused(await apply(relay, 4, beyond), ...unavailable("host-b", "missing-evidence"), "its chain has no valid generation");
   assert.equal(relay.sequence(), sequence);
+});
+
+test("a skipped generation is found where a number is no longer exact", async t => {
+  const relay = await handoverRelay(t);
+  relay.startAt("successor", (BigInt(MAX_U64) - 3n).toString());
+  assert.equal((await apply(relay, 2)).status, 200);
+  const tip = relay.resume("successor");
+  const skipped = u64((BigInt(MAX_U64) - 1n).toString());
+  relay.daemons["host-b"].state.behavior = (_call, _res, data) => ({ ...data, runtimes: (data.runtimes as Json[]).map(entry => ({ ...entry, runtime_generation: skipped })),
+    successor_resumes: at(0, { to_generation: skipped })(data.successor_resumes as Steps) });
+  assertRefused(await apply(relay, 3, tip), 409, "session-incarnation-conflict", {});
+  assert.equal(relay.audit().at(-1)!.failure, "resume-chain-invalid");
+  relay.daemons["host-b"].state.behavior = null;
+  assert.equal((await apply(relay, 3, tip)).status, 200);
 });
 
 /** Changes of a proved chain: two failures and a resume after one recorded resume. */
@@ -205,6 +238,7 @@ test("a chain that ends at another launch than the running one is refused", asyn
   for (const [name, change] of [
     ["a generation above the chain", (data: Json) => ({ ...data, runtimes: (data.runtimes as Json[]).map(entry => ({ ...entry, runtime_generation: 6 })) })],
     ["a launch without its resume", (data: Json) => ({ ...data, successor_resumes: [] })],
+    ["another launch at the same generation", (data: Json) => ({ ...data, successor_resumes: at(0, { to: launch("successor-launch-9") })(data.successor_resumes as Steps) })],
   ] as const) {
     state.behavior = (_call, _res, data) => change(data);
     assertRefused(await apply(relay, 3, tip), 409, "session-incarnation-conflict", {}, name);
@@ -227,6 +261,17 @@ test("the predecessor must not have started again, and a false chain of it is to
     assert.deepEqual([relay.audit().at(-1)!.machine, relay.audit().at(-1)!.failure], ["host-a", "resume-chain-invalid"]);
     assert.equal(relay.sequence(), sequence);
   }
+});
+
+test("the audit keeps the cause of a false chain after the request has moved a message", async t => {
+  const relay = await bound(t);
+  const sequence = relay.sequence();
+  const step = { from: launch("other"), from_generation: 4, to: launch("successor-launch-2"), to_generation: 5, outcome: "resumed" };
+  relay.daemons["host-b"].state.behavior = (_call, _res, data) => ({ ...data, successor_resumes: [step] });
+  assertRefused(await apply(relay, 2), 409, "handover-reconcile-required", {}, "the refusal does not say that nothing has changed");
+  const { machine, refused, failure } = relay.audit().at(-1)!;
+  assert.deepEqual([machine, refused, failure], ["host-b", "session-incarnation-conflict", "resume-chain-invalid"]);
+  assert.equal(relay.sequence(), sequence);
 });
 
 test("open work for an earlier launch ends before the new launch gets any", async t => {
