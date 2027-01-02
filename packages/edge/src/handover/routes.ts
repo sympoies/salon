@@ -9,6 +9,7 @@ import { Clock, Unfinished } from "./clock.ts";
 import type { Identity } from "./events.ts";
 import { applyParent } from "./parent.ts";
 import { invalidRequest, missing, Refusal, toRefusal, unresolved } from "./refusal.ts";
+import type { ScanRecord } from "./scan.ts";
 import { previewTransfer } from "./transfer.ts";
 import { commonOf, encodeExact, MAX_CALLER_CHARS, MAX_REQUEST_BYTES, parseCaller, parseRequest, type ClientRequest, type Operation } from "./wire.ts";
 
@@ -31,6 +32,8 @@ interface Attempt {
   intent: number | null;
   /** It finished decided work, which can be without a record if the audit failed. */
   recovered: boolean;
+  /** The completion check of a final pass. */
+  scan: ScanRecord | null;
   /** Time ran out. The same request continues the work. */
   unfinished: boolean;
 }
@@ -64,16 +67,16 @@ async function run(ctx: HandoverContext, operation: Operation, attempt: Attempt,
     attempt.owned = attempt.admitted = true;
     return admission;
   };
-  const admission = check();
+  check();
   if (request.direction === "rollback") throw new Refusal("handover-rollback-unavailable");
-  if ("final" in request && request.final) throw missing(ctx.authorityKey, "incomplete-scan");
-  if ("apply" in request && !request.apply) return await previewTransfer(ctx, caller, request, admission, check);
+  const reading = { ctx, clock, caller, admit: check, scanned: (record: ScanRecord): void => { attempt.scan = record; } };
+  if ("apply" in request && !request.apply) return await previewTransfer({ ...reading, request });
   const intend = (): void => { attempt.intent ??= ctx.audit.intend(operation, auditRecord(attempt, null)); };
   const work: Omit<Applying, "request"> = { ctx, clock, caller, intend,
     check: () => { const current = check(); ctx.authority.checkParticipants(current.owner, current.machines); return current; },
     recover: () => { attempt.recovered = true; try { intend(); } catch { /* The answer tries it once more. */ } },
   };
-  return await ("child" in request ? applyParent({ ...work, request }) : applyTransfer({ ...work, request })).catch(error => {
+  return await ("child" in request ? applyParent({ ...work, request }) : applyTransfer({ ...reading, ...work, request })).catch(error => {
     // No failure and no progress is disclosed to a caller that is no longer the coordinator.
     check();
     if (!(error instanceof Unfinished)) throw isTouched(ctx.authority.evidence.ledger(request.handover_id), caller, request) ? unresolved(error) : error;
@@ -82,14 +85,14 @@ async function run(ctx: HandoverContext, operation: Operation, attempt: Attempt,
   });
 }
 
-function auditRecord({ caller, request, owned }: Attempt, refusal: Refusal | null): Record<string, unknown> {
+function auditRecord({ caller, request, owned, scan }: Attempt, refusal: Refusal | null): Record<string, unknown> {
   const owner = owned ? request : null;
   const child = owner && "child" in owner ? owner : null;
   return {
     caller, handover_id: request?.handover_id ?? null, request_id: request?.request_id ?? null, direction: request?.direction ?? null,
     source: owner?.source ?? null, destination: owner?.destination ?? null,
     child: child?.child ?? null, runtime_generation: child?.runtime_generation ?? null, if_revision: child?.if_revision ?? null,
-    machine: refusal?.machine ?? null, cause: refusal?.cause ?? null, failure: refusal?.failure ?? null, refused: refusal?.refused ?? null,
+    machine: refusal?.machine ?? null, cause: refusal?.cause ?? null, failure: refusal?.failure ?? null, refused: refusal?.refused ?? null, scan,
   };
 }
 
@@ -99,7 +102,7 @@ function* settledEffects(ctx: HandoverContext, handoverId: string): Iterable<[st
   for (const effect of ledger?.effects.values() ?? []) {
     const { id, opened, reserved, decided, settled } = effect;
     const { caller } = ledger!.requests.get(opened.request_id)!;
-    if (!decided || settled.size < ledger!.hosts(effect).length) continue;
+    if (!decided || !ledger!.closed(effect)) continue;
     yield [id, { handover_id: handoverId, caller, ...opened, destination_message_id: reserved?.delivery?.destination_message_id
       ?? settled.get(opened.destination.identity.machine)?.receipt?.message_id ?? null, parent_revision: opened.target.kind === "child" ? settled.get(opened.target.child.machine)?.lineage?.parent_revision ?? null : null,
       result: decided.result, reason: decided.reason }];
@@ -107,7 +110,7 @@ function* settledEffects(ctx: HandoverContext, handoverId: string): Iterable<[st
 }
 
 export async function handleHandover(ctx: HandoverContext, operation: Operation, req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
-  const attempt: Attempt = { caller: null, request: null, owned: false, admitted: false, intent: null, recovered: false, unfinished: false };
+  const attempt: Attempt = { caller: null, request: null, owned: false, admitted: false, intent: null, recovered: false, scan: null, unfinished: false };
   let data: object | null = null;
   let refusal: Refusal | null = null;
   try { data = await run(ctx, operation, attempt, req, url); }

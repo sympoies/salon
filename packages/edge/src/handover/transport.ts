@@ -65,6 +65,8 @@ export interface Step {
   readonly row?: boolean;
   /** The destination should already have its copy of this message. Only then can it say that the copy is missing. */
   readonly copied?: boolean | undefined;
+  /** The step asks a participant for its children. An answer that is cut off or too large is then a failed scan. */
+  readonly scan?: boolean;
   /** What only this step and this host needs, for example the selected row. */
   readonly members?: object | undefined;
 }
@@ -75,12 +77,12 @@ export interface Step {
  * own binding. A refusal names the machine, and a failure never says that the step had no effect.
  */
 export async function callDaemon<T>(ctx: HandoverContext, { owner }: Pick<Admission, "owner">, machine: string, call: Step, parse: (data: unknown) => T): Promise<T> {
-  const { operation, caller, request, step, effectId, members } = call;
+  const { operation, caller, request, step, effectId, scan, members } = call;
   const peer = destinationFor(ctx.config, machine);
   if (!peer) throw missing(machine, "missing-evidence");
   const attesting = step === "observe" || step === "prepare";
   const body = Buffer.from(encodeExact({
-    request: wireRequest(request), step, effect_id: effectId, ...members,
+    request: wireRequest(request), step, effect_id: effectId, ...(scan ? { scan } : {}), ...members,
     ...(attesting && request.source.machine === machine ? { predecessor_base: request.source } : {}),
     ...(attesting && request.destination.machine === machine ? { successor_base: request.destination } : {}),
   }));
@@ -91,7 +93,7 @@ export async function callDaemon<T>(ctx: HandoverContext, { owner }: Pick<Admiss
     caller, owner, machine, op: operation, body_sha256: createHash("sha256").update(body).digest("hex"), nonce, issued_at: issued, expires_at: issued + BINDING_SECONDS,
   })).toString("base64url");
 
-  let status: number;
+  let status: number | undefined;
   let encoding: string | null;
   const chunks: Uint8Array[] = [];
   try {
@@ -105,15 +107,16 @@ export async function callDaemon<T>(ctx: HandoverContext, { owner }: Pick<Admiss
     // Leaving the loop early cancels the rest of the answer.
     for await (const chunk of response.body ?? []) {
       length += chunk.byteLength;
-      if (length > MAX_REPLY_BYTES) throw missing(machine, "limit-exceeded");
+      if (length > MAX_REPLY_BYTES) throw missing(machine, scan ? "incomplete-scan" : "limit-exceeded");
       chunks.push(chunk);
     }
-  } catch (error) { throw error instanceof Refusal ? error : missing(machine, "unreachable"); }
+  } catch (error) { throw error instanceof Refusal ? error : missing(machine, scan && status !== undefined ? "incomplete-scan" : "unreachable"); }
 
   let reply: Json | null = null;
   try { reply = object(parseExact(Buffer.concat(chunks))); } catch { /* Not an answer of this contract. */ }
   const error = object(reply?.error);
   if (reply?.ok === false && error) throw peerRefusal(machine, call, status, error);
+  if (scan && status === 200 && !reply) throw missing(machine, "incomplete-scan");
   if (reply?.ok !== true || status !== 200 || encoding !== null) throw missing(machine, "stage-mismatch");
   const data = object(reply.data);
   let parsed: T;

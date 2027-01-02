@@ -1,13 +1,14 @@
 import { createHash } from "node:crypto";
 import type { Admission, HandoverContext } from "./admission.ts";
-import type { Clock } from "./clock.ts";
+import { Unfinished, type Clock } from "./clock.ts";
 import { RelayEffect, wireReceipt } from "./effects.ts";
 import type { HandoverEvent, HandoverState, Identity } from "./events.ts";
 import { COPY_MISSING, MAX_EFFECTS, type Effect, type Ledger } from "./ledger.ts";
 import { isRowReason, MissingCopy, missing, Refusal, RowRefusal, unresolved } from "./refusal.ts";
+import { scanChildren, wireChildren, type Reading } from "./scan.ts";
 import { settled, verifiedReceipt, verifyEndpoints } from "./transfer.ts";
 import { newUuidV7 } from "./transport.ts";
-import { commonOf, type ClientRequest, type Observation, type SourceRow, type TransferRequest } from "./wire.ts";
+import { commonOf, type ClientRequest, type Observation, type ScannedChild, type SourceRow, type TransferRequest } from "./wire.ts";
 
 type ClientRow = Omit<SourceRow, "source_revision">;
 
@@ -47,7 +48,7 @@ export function assertBindable({ caller, request }: Applying, ledger: Ledger | u
 }
 
 /** Applies one mail batch. Every step is in the journal first, so the same request continues after any interruption. */
-export async function applyTransfer(work: Applying<TransferRequest>): Promise<object> {
+export async function applyTransfer(work: Applying<TransferRequest> & Reading): Promise<object> {
   const { ctx, clock, caller, request, check } = work;
   const { handover_id, request_id, source, destination } = request;
   const { evidence } = ctx.authority;
@@ -118,11 +119,29 @@ export async function applyTransfer(work: Applying<TransferRequest>): Promise<ob
 
   const observed = sourceOf(await observe(effect(newUuidV7())));
   if (!observed.messages!.every(row => verifiedReceipt(row, destination))) throw missing(source.machine, "missing-evidence");
+  const { remaining_unread, other_incarnation_unread } = observed;
+  const messages = batchRows(ledger()!, request_id, observed.messages!);
   const { apply, final } = request;
-  return {
-    ...commonOf(request), applied: apply, final, complete: false, remaining_unread: observed.remaining_unread, other_incarnation_unread: observed.other_incarnation_unread,
-    messages: batchRows(ledger()!, request_id, observed.messages!), children: null, scan_error: null, rollback_available: false,
-  };
+  let children: ScannedChild[] | null = null;
+  let scanError: Refusal | null = null;
+  if (final) {
+    // Without time for a scan, the same request first has to finish its batch.
+    if (clock.over && messages.some(row => row.state === "queued" || row.state === "delivery-unknown")) throw new Unfinished();
+    try {
+      children = await scanChildren(work, admission => {
+        ctx.authority.checkParticipants(admission.owner, admission.machines);
+        return ctx.authority.participants(admission.owner);
+      }, endpoints => assertBound(ledger()?.bound, endpoints));
+    } catch (failure) {
+      // The messages have moved, so only a failure that is not about evidence refuses the request.
+      if (!(failure instanceof Refusal) || failure.cause === null) throw failure;
+      scanError = failure;
+    }
+  }
+  const complete = children?.length === 0 && remaining_unread === 0 && other_incarnation_unread === 0 && messages.every(row => row.state === "delivered")
+    && [...ledger()!.effects.values()].every(effect => ledger()!.closed(effect));
+  return { ...commonOf(request), applied: apply, final, complete, remaining_unread, other_incarnation_unread, messages,
+    children: children && wireChildren(children), scan_error: scanError && scanError.error(true), rollback_available: false };
 }
 
 /** A restart raises the generation, also when a session keeps its identity. */

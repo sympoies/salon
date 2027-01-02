@@ -83,8 +83,9 @@ export class RelayEffect {
     catch (failure) {
       // Without an answer the refusal is not settled, so the caller learns that the question is still open.
       const { state } = await this.#inspect(machine).catch(error => { throw new Pending(error); });
-      // Only the journal decides. A host that decided on its own contradicts it.
-      if (state === "committed" || state === "aborted") throw new Pending(missing(machine, "missing-evidence"));
+      // Only the journal decides. Another copy of the request can have recorded that in the meantime. A host that
+      // decided on its own contradicts the journal.
+      if (state === "committed" || state === "aborted") throw this.#recorded().decided ? new Refusal("handover-reconcile-required") : new Pending(missing(machine, "missing-evidence"));
       if (state === "absent" || settledRefusal(failure)) throw failure;
       return await ask().catch(again => { throw unanswered(again) ? new Pending(again) : again; });
     }

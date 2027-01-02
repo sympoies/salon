@@ -1,8 +1,8 @@
-import type { Admission, HandoverContext } from "./admission.ts";
 import type { Identity } from "./events.ts";
 import { missing, Refusal } from "./refusal.ts";
+import { scanChildren, wireChildren, type Reading } from "./scan.ts";
 import { callDaemon, newUuidV7 } from "./transport.ts";
-import { commonOf, parseTransferObservation, ROLE, sameIdentity, type ClientRequest, type Observation, type ParentRequest, type Runtime, type SourceRow, type TransferRequest } from "./wire.ts";
+import { commonOf, parseTransferObservation, ROLE, sameIdentity, type ClientRequest, type Observation, type ParentRequest, type Runtime, type SourceRow } from "./wire.ts";
 
 /** Throws the first evidence failure in machine order, then the first other refusal. A lost proof of the coordinator comes before both. */
 export function settled<T>(results: readonly PromiseSettledResult<T>[]): T[] {
@@ -46,22 +46,25 @@ export function verifiedReceipt({ state, receipt, destination_message_id }: Sour
 }
 
 /** Reads the mail that a transfer would move. It sends only `observe` and records nothing in the journal. */
-export async function previewTransfer(ctx: HandoverContext, caller: Identity, request: TransferRequest, { owner, machines }: Admission, recheck: () => void): Promise<object> {
+export async function previewTransfer(reading: Reading): Promise<object> {
+  const { ctx, caller, request, admit } = reading;
   const { source, destination } = request;
+  const { owner, machines } = admit();
   ctx.authority.checkParticipants(owner, machines);
   const effectId = newUuidV7();
   const results = await Promise.allSettled(machines.map(machine => callDaemon(ctx, { owner }, machine, { operation: "transfer", caller, request, step: "observe", effectId },
     data => parseTransferObservation(data, machine, request))));
   // Nothing that a host said is used or disclosed unless the request would still be admitted now.
-  recheck();
+  admit();
   ctx.authority.checkParticipants(owner, machines);
   const observations = settled(results);
   verifyEndpoints(machines, observations, caller, request);
   const { messages, remaining_unread, other_incarnation_unread } = observations[machines.indexOf(source.machine)]!;
   if (!messages!.every(row => verifiedReceipt(row, destination))) throw missing(source.machine, "missing-evidence");
   const { apply, final } = request;
+  const children = final ? await scanChildren(reading, admission => ctx.authority.checkParticipants(admission.owner, admission.machines)) : null;
   return {
     ...commonOf(request), applied: apply, final, complete: false, remaining_unread, other_incarnation_unread,
-    messages: messages!.map(({ source_revision: _revision, ...row }) => row), children: null, scan_error: null, rollback_available: false,
+    messages: messages!.map(({ source_revision: _revision, ...row }) => row), children: children && wireChildren(children), scan_error: null, rollback_available: false,
   };
 }

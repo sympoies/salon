@@ -20,6 +20,8 @@ export class Clock {
   readonly limits: Limits;
   readonly #started = performance.now();
   constructor(limits: Limits) { this.limits = limits; }
+  /** No further step may start. */
+  get over(): boolean { return performance.now() - this.#started >= this.limits.workMs; }
   /** Called before each daemon call. */
-  start(): void { if (performance.now() - this.#started >= this.limits.workMs) throw new Unfinished(); }
+  start(): void { if (this.over) throw new Unfinished(); }
 }
