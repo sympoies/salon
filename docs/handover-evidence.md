@@ -292,10 +292,10 @@ operation and code, with the first and last time.
 
 If the edge cannot write the record, it refuses the request with `handover-evidence-unavailable`. A `mutation` record is
 written as `started` before the first change and gets its result at the end. After an interruption, the next answer to
-the same request marks it `interrupted`. The table `handover_audit_effects` has each finished effect once. It also
-has each child that an applied rollback found changed (`diverged`) or `deleted`, with the forward effect, the revision and
-the child. A failed
-write of either table does not stop the recovery of a recorded decision, and a later answer adds what is missing.
+the same request marks it `interrupted`. The table `handover_audit_effects` has each finished effect once. It also has
+each child that an applied rollback found changed (`diverged`) or `deleted`, with the forward effect, the revision and the
+child. A failed write of either table does not stop the recovery of a recorded decision, and a later answer adds what is
+missing.
 
 ## How continuity is proved
 
