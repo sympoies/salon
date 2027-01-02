@@ -7,6 +7,8 @@ Keep `AGENT_CONSOLE_HANDOVER` unset in every deployment for now. The routes cann
 only after all three relay changes of [issue 1635][issue] are merged and the matching `agent-session` release is
 installed.
 
+Before you turn it on, run the [acceptance recipe](testing/handover.md) with the same versions.
+
 The [domain handover contract][contract] defines the handover itself. It wins over this page.
 
 [issue]: https://github.com/sympoies/salon/issues/1635
