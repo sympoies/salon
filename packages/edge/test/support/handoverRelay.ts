@@ -364,6 +364,7 @@ export async function handoverRelay(t: TestContext, options: RelayOptions = {}) 
   return {
     coordinator, daemons, endpoints, startAt, resume, owned, adopt, directories, tree, db, access, claim, designate, place, participants, transfer, parent, send, query,
     stop: (): Promise<void> => edge.shutdown(),
+    port: (): number => port,
     /** Starts one more edge on the same files and returns its port. */
     second: async (): Promise<number> => { const other = await start(); t.after(() => other.edge.shutdown()); return other.port; },
     /** Ends the edge and starts a new one on the same files. */

@@ -46,7 +46,7 @@ export function verifyEndpoints(machines: readonly string[], observations: reado
 export function verifiedReceipt({ state, receipt, destination_message_id }: SourceRow, destination: Identity, ledger: Ledger | undefined): boolean {
   if (receipt === null || state !== "delivered") return receipt === null && state !== "delivered";
   const { machine, session_id, session_incarnation } = receipt.recipient;
-  return receipt.message_id === destination_message_id && (ledger?.launched(receipt.recipient)
+  return receipt.message_id === destination_message_id && ((ledger !== undefined && ledger.launchOf(receipt.recipient) >= 0)
     || (machine === destination.machine && session_id === destination.session_id && session_incarnation === destination.session_incarnation));
 }
 
