@@ -4,7 +4,7 @@ import type { Clock } from "./clock.ts";
 import { TransferEffect, wireReceipt } from "./effects.ts";
 import type { HandoverEvent, HandoverState, Identity } from "./events.ts";
 import { MAX_EFFECTS, type Effect, type Ledger } from "./ledger.ts";
-import { missing, Refusal, RowRefusal } from "./refusal.ts";
+import { MissingCopy, missing, Refusal, RowRefusal } from "./refusal.ts";
 import { settled, verifiedReceipt, verifyEndpoints } from "./transfer.ts";
 import { newUuidV7 } from "./transport.ts";
 import type { Observation, SourceRow, TransferRequest } from "./wire.ts";
@@ -80,18 +80,27 @@ export async function applyTransfer(work: Applying): Promise<object> {
 
   const refused = new Map<string, RowRefusal>();
   let moved = false;
+  let missingCopy: MissingCopy | null = null;
   for (const row of ledger()!.batches.get(request_id)!) {
+    // Only a new key asks the destination again.
+    if (ledger()!.missesCopy(request_id, row.source_message_id)) { missingCopy = new MissingCopy(destination.machine); continue; }
     if (ledger()!.mail(row.source_message_id)?.decided?.result === "commit") continue;
     try { if (await moveRow(work, effect(newUuidV7()), row, observe, sourceOf)) moved = true; }
     catch (failure) {
+      check();
       if (failure instanceof RowRefusal) { refused.set(row.source_message_id, failure); continue; }
+      if (failure instanceof MissingCopy) { missingCopy = failure; continue; }
       // A lost admission or a spent deadline ends the request. After any other failure the caller still learns
       // about the rows that this request has moved. Without one, the caller learns the failure.
-      check();
       moved ||= ledger()!.mail(row.source_message_id)?.decided?.result === "commit";
       if (!moved || !(failure instanceof Refusal)) throw failure;
       break;
     }
+  }
+
+  if (missingCopy) {
+    check();
+    throw missingCopy;
   }
 
   const observed = sourceOf(await observe(effect(newUuidV7())));
@@ -154,6 +163,8 @@ async function moveRow({ ctx, request, check, intend }: Applying, effect: Transf
   intend();
   let opened = false;
   ctx.authority.evidence.next(handover_id, recorded => {
+    // The same request can run twice at the same time.
+    if (recorded!.missesCopy(request_id, row.source_message_id)) throw new MissingCopy(request.destination.machine);
     const other = recorded!.mail(row.source_message_id);
     if (other && other.decided?.result !== "abort") return null;
     assertRoom(ctx, recorded!);

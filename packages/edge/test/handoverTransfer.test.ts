@@ -259,10 +259,8 @@ test("a request key and a pair accept only their first content", async t => {
 
 test("no step starts after the work limit, and the progress is disclosed only to the current coordinator", async t => {
   const relay = await relayWith(t, 40, { limits: { callMs: 300, workMs: 350 } });
-  const slow = (change?: () => void): void => {
-    relay.daemons["host-b"].state.behavior = async (_call, _res, data) => { await new Promise(resolve => setTimeout(resolve, 60)); change?.(); return data; };
-  };
-  slow();
+  const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+  relay.daemons["host-b"].state.behavior = async (_call, _res, data) => { await wait(60); return data; };
   const started = performance.now();
   const reply = await apply(relay);
   const elapsed = performance.now() - started;
@@ -271,11 +269,17 @@ test("no step starts after the work limit, and the progress is disclosed only to
   assert.deepEqual(reply.body, { ok: true, data: { ...common, state: "in-progress" } });
   assert.ok(elapsed >= 350 && elapsed < 350 + 300 + 250, `${elapsed} ms`);
   const count = Object.values(relay.daemons).reduce((sum, daemon) => sum + daemon.calls.length, 0);
-  await new Promise(resolve => setTimeout(resolve, 200));
+  await wait(200);
   assert.equal(Object.values(relay.daemons).reduce((sum, daemon) => sum + daemon.calls.length, 0), count, "nothing continues after the answer");
 
   const again = performance.now();
-  slow(() => { if (performance.now() - again > 350) relay.designate(session("host-c", "someone-else")); });
+  relay.daemons["host-b"].state.behavior = async (_call, _res, data) => {
+    await wait(60);
+    // One call lasts beyond the limit, and the designation changes before its answer.
+    const elapsed = performance.now() - again;
+    if (elapsed > 200) { await wait(Math.max(0, 420 - elapsed)); relay.designate(session("host-c", "someone-else")); }
+    return data;
+  };
   const withheld = await apply(relay);
   assertRefused(withheld, 403, "coordinator-not-current");
   relay.designate(relay.coordinator);
@@ -439,6 +443,143 @@ test("the largest message fits, and an existing copy is recorded as such", async
   assert.equal([...relay.daemons["host-b"].inbox.values()][0]!.body, body);
   const reserved = kinds(relay, "effect-reserved").at(-1)!.payload as { delivery: Json };
   assert.deepEqual([reserved.delivery.already_forwarded, reserved.delivery.body_sha256], [true, body_sha256]);
+});
+
+/** Row 101 was forwarded before, and the destination no longer has its copy. */
+async function relayWithMissingCopy(t: TestContext): Promise<Relay> {
+  const relay = await relayWith(t, 3);
+  relay.daemons["host-a"].state.delivery = value => value.source_message_id === id(101) ? { ...value, already_forwarded: true } : value;
+  relay.daemons["host-b"].state.intercept = (call, res) => {
+    if (call.step !== "prepare" || (call.body.delivery as Json | undefined)?.source_message_id !== id(101)) return false;
+    answer(res, 503, { ok: false, error: { code: "handover-evidence-unavailable", message: PEER_TEXT, details: { machine: "host-e", cause: "missing-evidence" } } });
+    return true;
+  };
+  return relay;
+}
+const effectsOf = (relay: Relay, row: number) => kinds(relay, "effect-opened").filter(({ payload }) => {
+  const { target } = payload as { target: Json };
+  return target.source_message_id === id(row);
+});
+const MISSING_COPY = unavailable("host-b", "missing-evidence");
+
+test("a forwarded message without its copy fails the request only after the other rows have moved", async t => {
+  const relay = await relayWithMissingCopy(t);
+  assertRefused(await apply(relay), ...MISSING_COPY);
+  assertSettled(relay, 2, 1);
+  assert.equal(relay.daemons["host-a"].state.messages[0]!.source_message_id, id(101), "the message stays unread");
+  const audited = relay.query("SELECT record FROM handover_audit_effects").map(row => JSON.parse(row.record as string) as Json)
+    .filter(({ target }) => (target as Json).source_message_id === id(101));
+  assert.deepEqual(audited.map(({ result, reason }) => [result, reason]), [["abort", "forwarded-copy-missing"]]);
+
+  // The result belongs to the key: no retry asks a host again, also after a restart or once the copy is back.
+  const calls = () => MACHINES.map(machine => relay.daemons[machine].calls.length);
+  const before = [calls(), relay.sequence()];
+  assertRefused(await apply(relay), ...MISSING_COPY);
+  await relay.restart();
+  relay.daemons["host-b"].state.intercept = null;
+  assertRefused(await apply(relay), ...MISSING_COPY);
+  assert.deepEqual([calls(), relay.sequence()], before);
+
+  assert.deepEqual(states((await apply(relay, 3)).body), ["delivered"]);
+  assert.equal(effectsOf(relay, 101).length, 2);
+  assertSettled(relay, 3);
+  assertRefused(await apply(relay), ...MISSING_COPY, "the first key keeps its result");
+});
+
+test("each new key asks once for a forwarded message without its copy", async t => {
+  const relay = await relayWithMissingCopy(t);
+  for (const [index, key] of [2, 3, 2, 3, 4, 2].entries()) {
+    assertRefused(await apply(relay, key), ...MISSING_COPY);
+    assert.equal(effectsOf(relay, 101).length, [1, 2, 2, 2, 3, 3][index], `after request ${index}`);
+  }
+  assertSettled(relay, 2, 1);
+
+  // Two attempts of one key at the same time: the first waits before it opens its effect, and the second ends.
+  let release = (): void => {};
+  const waiting = new Promise<void>(reached => {
+    let observed = 0;
+    relay.daemons["host-c"].state.behavior = async (call, _res, data) => {
+      if (call.step === "observe" && (observed += 1) === 2) await new Promise<void>(resolve => { release = resolve; reached(); });
+      return data;
+    };
+  });
+  const first = apply(relay, 5);
+  await waiting;
+  assertRefused(await apply(relay, 5), ...MISSING_COPY);
+  release();
+  assertRefused(await first, ...MISSING_COPY);
+  assert.equal(effectsOf(relay, 101).length, 4, "both share one effect");
+});
+
+test("the rows after a missing copy wait until every host has confirmed its abort", async t => {
+  for (const silent of ["host-a", "host-b", "host-c"] as const) {
+    await t.test(silent, async t => {
+      const relay = await relayWithMissingCopy(t);
+      const missing = relay.daemons["host-b"].state.intercept!;
+      const { state } = relay.daemons[silent];
+      state.intercept = (call, res) => {
+        if (silent === "host-b" && missing(call, res)) return true;
+        if (call.step !== "abort") return false;
+        res.destroy();
+        return true;
+      };
+      await apply(relay);
+      assert.equal(effectsOf(relay, 102).length, 0, "the next row did not start");
+      assert.equal(relay.daemons["host-b"].inbox.size, 1);
+      state.intercept = silent === "host-b" ? missing : null;
+      assertRefused(await apply(relay), ...MISSING_COPY);
+      assert.equal(effectsOf(relay, 101).length, 1);
+      assertSettled(relay, 2, 1);
+    });
+  }
+});
+
+test("any other refusal of a forwarded message still stops the batch", async t => {
+  const refuse = (relay: Relay, machine: Machine, status: number, code: string, details: Json = {}): void => {
+    relay.daemons[machine].state.intercept = (call, res) => {
+      if (call.step !== "prepare" || [...relay.daemons["host-a"].effects.values()].at(-1)?.row !== id(101)) return false;
+      answer(res, status, { ok: false, error: { code, message: PEER_TEXT, details } });
+      return true;
+    };
+  };
+  const cases: Record<string, (relay: Relay) => void> = {
+    "a message that was not forwarded before": relay => { relay.daemons["host-a"].state.delivery = value => value; },
+    "a second host that refuses too": relay => refuse(relay, "host-c", 403, "handover-role-invalid"),
+    "only another host lacks a proof": relay => {
+      relay.daemons["host-b"].state.intercept = null;
+      refuse(relay, "host-c", 503, "handover-evidence-unavailable", { cause: "missing-evidence" });
+    },
+    "another cause at the destination": relay => refuse(relay, "host-b", 503, "handover-evidence-unavailable", { cause: "coverage-gap" }),
+  };
+  for (const [name, arrange] of Object.entries(cases)) {
+    await t.test(name, async t => {
+      const relay = await relayWithMissingCopy(t);
+      arrange(relay);
+      assert.deepEqual(states((await apply(relay)).body), ["delivered", "queued", "queued"]);
+      assert.deepEqual([effectsOf(relay, 101).length, effectsOf(relay, 102).length], [1, 0]);
+    });
+  }
+});
+
+test("a designation that is lost while the last row moves hides the missing copy", async t => {
+  const relay = await relayWithMissingCopy(t);
+  relay.daemons["host-a"].state.behavior = (call, _res, data) => {
+    if (call.step === "commit" && call.effect === effectsOf(relay, 102)[0]?.effect_id) relay.designate(session("host-c", "next-coordinator"));
+    return data;
+  };
+  assertRefused(await apply(relay), 403, "coordinator-not-current");
+  assertSettled(relay, 2, 1);
+});
+
+test("a lost designation ends the batch before the row after a missing copy", async t => {
+  const relay = await relayWithMissingCopy(t);
+  relay.daemons["host-b"].state.behavior = (call, _res, data) => {
+    if (call.step === "abort") relay.designate(session("host-c", "next-coordinator"));
+    return data;
+  };
+  assertRefused(await apply(relay), 403, "coordinator-not-current");
+  assert.equal(effectsOf(relay, 102).length, 0);
+  assert.equal(steps(relay, "host-a", "observe").at(-1)!.effect, effectsOf(relay, 101)[0]!.effect_id, "no host is asked about the next row");
 });
 
 test("a receipt must belong to exactly this copy at exactly this successor", async t => {

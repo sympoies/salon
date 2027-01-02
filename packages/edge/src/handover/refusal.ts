@@ -65,6 +65,14 @@ export class Refusal extends HandoverError {
 export const missing = (machine: string, cause: Cause, text?: string): Refusal => new Refusal(EVIDENCE, { machine, cause, text });
 export const invalidRequest = (status: 400 | 413 | 431 = 400): Refusal => new Refusal(INVALID, { status });
 
+/**
+ * The destination lacks its copy of a message that was forwarded before. The request fails with it after its other
+ * rows, and it is the result of this row for the request key.
+ */
+export class MissingCopy extends Refusal {
+  constructor(machine: string) { super(EVIDENCE, { machine, cause: "missing-evidence" }); }
+}
+
 /** Maps anything that a check throws. An unexpected error can hold a path, so only its effect is reported: a proof is missing. */
 export function toRefusal(error: unknown, authorityKey: string): Refusal {
   if (error instanceof Refusal) return error;

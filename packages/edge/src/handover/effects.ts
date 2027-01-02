@@ -3,8 +3,8 @@ import type { HandoverContext } from "./admission.ts";
 import { Unfinished, type Clock } from "./clock.ts";
 import { HandoverError, type HandoverEvent, type Identity } from "./events.ts";
 import { EvidenceUnavailable } from "./journal.ts";
-import type { Effect, Ledger } from "./ledger.ts";
-import { missing, Refusal, RowRefusal } from "./refusal.ts";
+import { COPY_MISSING, type Effect, type Ledger } from "./ledger.ts";
+import { MissingCopy, missing, Refusal, RowRefusal } from "./refusal.ts";
 import { verifyEndpoints } from "./transfer.ts";
 import { callDaemon, type Step } from "./transport.ts";
 import {
@@ -97,7 +97,11 @@ export class TransferEffect {
       // An unclear host outweighs a clear refusal, because an abort needs no open question.
       const failures = results.flatMap(result => result.status === "rejected" ? [result.reason as unknown] : []);
       const failure = failures.find(reason => reason instanceof Pending) ?? failures[0];
-      if (failure) throw failure;
+      if (failure) {
+        const copyMissing = delivery?.alreadyForwarded && failures.length === 1 && failure instanceof Refusal
+          && failure.machine === destination.machine && failure.cause === "missing-evidence";
+        throw copyMissing ? new MissingCopy(destination.machine) : failure;
+      }
       for (const [index, machine] of rest.entries()) prepared.set(machine, (results[index] as PromiseFulfilledResult<Prepared>).value);
       const reservations = this.machines.map(machine => prepared.get(machine)!);
       const { predecessor, successor } = verifyEndpoints(this.machines, reservations, this.caller, this.request);
@@ -112,7 +116,8 @@ export class TransferEffect {
       if (failure instanceof Pending) throw failure.reason;
       // A lost admission or a changed placement also ends here. Without a provable journal nothing can be decided.
       if (!(failure instanceof HandoverError) || failure instanceof Unfinished || failure instanceof EvidenceUnavailable || this.#recorded().decided) throw failure;
-      await this.abort(failure.code, failure instanceof RowRefusal);
+      // After these two the batch goes on, so every host has to confirm first.
+      await this.abort(failure instanceof MissingCopy ? COPY_MISSING : failure.code, failure instanceof RowRefusal || failure instanceof MissingCopy);
       throw failure;
     }
   }

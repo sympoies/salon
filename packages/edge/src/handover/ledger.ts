@@ -7,6 +7,9 @@ type Payload<K extends HandoverEvent["kind"]> = HandoverEvent<K>["payload"];
 /** How many effects one direction of a handover can hold on a daemon: 1,024 children, 256 mail rows and one pair. */
 export const MAX_EFFECTS = 1281;
 
+/** The reason of an abort because the destination lacks its copy of a message that was forwarded before. */
+export const COPY_MISSING = "forwarded-copy-missing";
+
 export interface Effect {
   readonly id: string;
   readonly opened: Payload<"effect-opened">;
@@ -51,6 +54,12 @@ export class Ledger {
 
   /** The newest effect of a message, from any request, because a message moves only once. */
   mail(messageId: string): Effect | undefined { return this.#mail.get(messageId); }
+
+  /** Whether this request has learned that the destination lacks its copy of a message. */
+  missesCopy(requestId: string, messageId: string): boolean {
+    return [...this.effects.values()].some(({ opened, decided }) => decided?.reason === COPY_MISSING && opened.request_id === requestId
+      && opened.target.kind === "mail" && opened.target.source_message_id === messageId);
+  }
 
   /** Whether this handover holds one of the sessions, under any incarnation. */
   holds(sessions: readonly Identity[]): boolean {
