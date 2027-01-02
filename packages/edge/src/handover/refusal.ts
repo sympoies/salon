@@ -9,15 +9,21 @@ export const isCause = (value: unknown): value is Cause => CAUSES.includes(value
 
 const EVIDENCE = "handover-evidence-unavailable";
 const INVALID = "handover-invalid";
+const REVISION_CONFLICT = "lineage-revision-conflict";
 
 /** The status and the text of each code that these routes can return. */
 const CODES: Readonly<Record<string, readonly [number, string]>> = {
   [INVALID]: [400, "The handover request is not valid."],
   "role-requires-root": [400, "Both endpoints of a handover must have no parent session."],
+  "lineage-invalid": [400, "The child cannot have this parent."],
+  "lineage-depth-exceeded": [400, "The child would be too deep below its root."],
   "coordination-unauthorized": [401, "The capability of the coordinator is no longer valid."],
   "coordinator-not-current": [403, "The caller is not the designated coordinator."],
   "handover-owner-mismatch": [403, "The sessions and machines of a handover must belong to one owner."],
   "handover-role-invalid": [403, "Both endpoints of a handover must be domain coordinators."],
+  "lineage-set-parent-forbidden": [403, "The child does not belong to the predecessor."],
+  "handover-lifecycle-denied": [403, "The lifecycle authority denied the change."],
+  [REVISION_CONFLICT]: [409, "The parent of the child changed."],
   "session-incarnation-conflict": [409, "A session of the handover runs under another identity."],
   "session-state-mismatch": [409, "The predecessor is not stopped."],
   "handover-binding-conflict": [409, "The request conflicts with a recorded handover."],
@@ -34,10 +40,19 @@ const CODES: Readonly<Record<string, readonly [number, string]>> = {
 };
 
 /** The codes that a daemon may report for its own sessions. Every other answer is a proof that failed. */
-const PEER_CODES: ReadonlySet<string> = new Set(["role-requires-root", "handover-owner-mismatch", "handover-role-invalid", "session-incarnation-conflict",
+const PEER_CODES: ReadonlySet<string> = new Set(["handover-owner-mismatch", "handover-role-invalid", "session-incarnation-conflict",
   "session-state-mismatch", "handover-binding-conflict", "handover-order-invalid", "lifecycle-changed", "session-termination-in-progress",
   "handover-reconcile-required", "session-status-unknown", "coordination-unavailable"]);
-export const isPeerRefusal = (status: number, code: unknown): code is string => typeof code === "string" && PEER_CODES.has(code) && CODES[code]![0] === status;
+/** The codes that count only from a host with the matching part in the request. One host can have several parts. */
+const PART_CODES = {
+  endpoint: ["role-requires-root"],
+  writer: ["lineage-invalid", "lineage-depth-exceeded", "lineage-set-parent-forbidden", REVISION_CONFLICT],
+  /** The owner of a session whose lifecycle authority has to approve the change. */
+  approver: ["handover-lifecycle-denied"],
+} as const;
+export type Part = keyof typeof PART_CODES;
+export const isPeerRefusal = (status: number, code: unknown, parts: readonly Part[]): code is string => typeof code === "string"
+  && (PEER_CODES.has(code) || parts.some(part => (PART_CODES[part] as readonly string[]).includes(code))) && CODES[code]![0] === status;
 
 export class Refusal extends HandoverError {
   readonly status: number;
@@ -47,21 +62,26 @@ export class Refusal extends HandoverError {
   readonly text: string;
   /** What the operator has to correct at this relay. Only the audit has it. */
   readonly failure: string | null;
-  constructor(code: string, { status, machine = null, cause = null, text, failure = null }:
-    { status?: number; machine?: string | null; cause?: Cause | null; text?: string; failure?: string | null } = {}) {
+  /** The revision that a child has now. It is set for a revision conflict only. */
+  readonly revision: bigint | null;
+  constructor(code: string, { status, machine = null, cause = null, text, failure = null, revision = null }:
+    { status?: number; machine?: string | null; cause?: Cause | null; text?: string; failure?: string | null; revision?: bigint | null } = {}) {
     super(code);
     this.status = status ?? CODES[code]![0];
     this.machine = machine;
     this.cause = cause;
     this.text = text ?? CODES[code]![1];
     this.failure = failure;
+    this.revision = revision;
   }
   /** Details name the owner's machines, so only an admitted coordinator gets them. */
   body(admitted: boolean): object {
-    const details = admitted && this.cause !== null ? { machine: this.machine, cause: this.cause } : {};
+    const details = !admitted ? {} : this.cause !== null ? { machine: this.machine, cause: this.cause } : this.revision !== null ? { current_revision: this.revision } : {};
     return { ok: false, error: { code: this.code, message: this.text, details } };
   }
 }
+export const revisionConflict = (revision: bigint): Refusal => new Refusal(REVISION_CONFLICT, { revision });
+export const isRevisionConflict = (code: string): boolean => code === REVISION_CONFLICT;
 export const missing = (machine: string, cause: Cause, text?: string): Refusal => new Refusal(EVIDENCE, { machine, cause, text });
 export const invalidRequest = (status: 400 | 413 | 431 = 400): Refusal => new Refusal(INVALID, { status });
 

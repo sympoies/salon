@@ -12,8 +12,8 @@ Changes in each Salon core SDK release, newest first.
   decision witness (#1635). The edge opens them only with `AGENT_CONSOLE_HANDOVER=1`. Keep the switch
   off. See [Handover evidence](handover-evidence.md).
 - With that switch, the edge serves the two relay routes of a coordinator handover (#1636). They
-  preview a transfer and move a batch of mail. They do not change a parent yet. The switch also needs
-  the new `AGENT_CONSOLE_HANDOVER_AUTHORITY_KEY`.
+  preview a transfer, move a batch of mail and give a child its new parent. They cannot finish a
+  handover yet. The switch also needs the new `AGENT_CONSOLE_HANDOVER_AUTHORITY_KEY`.
 - Upgrade to `agent-session` v1.47.20 or later for readers with `grant --history` (#1318).
   Older daemons provide no authorship information, so these readers see no user text from them.
   In mixed messages, readers see only the parts the daemon attributes to a person.

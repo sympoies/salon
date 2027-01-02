@@ -23,6 +23,8 @@ export class Ledger {
   readonly bound: Payload<"handover-bound">;
   readonly requests = new Map<string, Payload<"request-bound">>();
   readonly batches = new Map<string, Payload<"batch-recorded">["rows"]>();
+  /** The requests whose source had messages that cannot move. */
+  readonly #unresolved = new Set<string>();
   /** In the order in which they were opened. */
   readonly effects = new Map<string, Effect>();
   #pair: Effect | undefined;
@@ -35,7 +37,10 @@ export class Ledger {
     const effect = event.effect_id === null ? undefined : this.effects.get(event.effect_id);
     switch (event.kind) {
       case "request-bound": this.requests.set(event.payload.request_id, event.payload); break;
-      case "batch-recorded": this.batches.set(event.payload.request_id, event.payload.rows); break;
+      case "batch-recorded":
+        this.batches.set(event.payload.request_id, event.payload.rows);
+        if (event.payload.unresolved) this.#unresolved.add(event.payload.request_id);
+        break;
       case "effect-opened": {
         const opened: Effect = { id: event.effect_id!, opened: event.payload, reserved: null, decided: null, settled: new Map() };
         this.effects.set(opened.id, opened);
@@ -59,6 +64,28 @@ export class Ledger {
   abortReason(requestId: string, messageId: string): string | null {
     return [...this.effects.values()].findLast(({ opened }) => opened.request_id === requestId
       && opened.target.kind === "mail" && opened.target.source_message_id === messageId)?.decided?.reason ?? null;
+  }
+
+  /** The hosts that hold an effect, in key order. */
+  hosts({ opened }: Effect): string[] {
+    const { caller } = this.requests.get(opened.request_id)!;
+    const sessions = [caller, opened.source.identity, opened.destination.identity, ...(opened.target.kind === "child" ? [opened.target.child] : [])];
+    return [...new Set(sessions.map(({ machine }) => machine))].sort();
+  }
+
+  /** Every host of a committed effect has confirmed it. */
+  done(effect: Effect | undefined): boolean {
+    return effect?.decided?.result === "commit" && this.hosts(effect).every(machine => effect.settled.has(machine));
+  }
+
+  /** Children may move once the pair is held and one recorded batch left no unread message of its moment behind. */
+  get childrenMayMove(): boolean {
+    return this.done(this.pair) && [...this.batches].some(([request, rows]) => !this.#unresolved.has(request) && rows.every(row => this.done(this.mail(row.source_message_id))));
+  }
+
+  /** The newest effect of a parent request. */
+  childEffect(requestId: string): Effect | undefined {
+    return [...this.effects.values()].findLast(({ opened }) => opened.request_id === requestId && opened.target.kind === "child");
   }
 
   /** Whether this handover holds one of the sessions, under any incarnation. */

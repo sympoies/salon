@@ -60,6 +60,8 @@ export const uuid = matching(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
 export const uuidV7 = matching(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 const sha256 = matching(/^[0-9a-f]{64}$/);
 const code = matching(/^[a-z][a-z0-9-]{0,63}$/);
+/** A role is a configured identifier, and a child can have any. */
+export const role = matching(/^[A-Za-z0-9_.-]{1,128}$/);
 const safeId = matching(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/);
 const timestamp = matching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,18})?(?:Z|[+-]\d{2}:\d{2})$/);
 /**
@@ -72,6 +74,8 @@ export const positive64: Check<string> = value => value === "0" ? invalid() : un
 
 export const identity = shape({ machine: label, session_id: safeId, session_created_at: timestamp, session_incarnation: safeId });
 export type Identity = Checked<typeof identity>;
+/** A lineage can name a session without its launch. */
+export const reference = shape({ machine: label, session_id: safeId, session_created_at: timestamp });
 /** Mail provenance and delivery receipts name a session without its creation time. */
 export const address = shape({ machine: label, session_id: safeId, session_incarnation: safeId });
 const runtime = shape({ identity, runtime_generation: positive64 });
@@ -105,7 +109,7 @@ const delivery = shape({
 const reservation = shape({
   machine: label, lifecycle_enforced: nullable(flag),
   runtimes: list(shape({
-    identity, runtime_generation: positive64, role: nullable(code), display_revision: unsigned64,
+    identity, runtime_generation: positive64, role: nullable(role), display_revision: unsigned64,
     lifecycle_managed: nullable(flag), stopped: flag, ready: flag,
   }), 8),
 });
@@ -123,9 +127,12 @@ const payloads = {
   "request-bound": shape({
     request_id: uuidV7, caller: identity, operation: oneOf("transfer", "parent"), direction, final: flag, request_sha256: sha256,
   }),
-  /** The eligible rows of a transfer request, recorded even when there are none. */
+  /**
+   * The eligible rows of a transfer request, recorded even when there are none. `unresolved` says that the source had
+   * other unread messages that cannot move.
+   */
   "batch-recorded": shape({
-    request_id: uuidV7, rows: list(shape({ source_message_id: uuid, source_revision: positive64 }), 256),
+    request_id: uuidV7, rows: list(shape({ source_message_id: uuid, source_revision: positive64 }), 256), unresolved: flag,
   }),
   "endpoint-resumed": shape({
     endpoint: oneOf("predecessor", "successor"), position: count,

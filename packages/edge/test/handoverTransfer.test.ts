@@ -2,14 +2,13 @@
 import { strict as assert } from "node:assert";
 import { createHash } from "node:crypto";
 import type { ServerResponse } from "node:http";
-import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { HandoverAudit } from "../src/handover/audit.ts";
 import { HandoverEvidence } from "../src/handover/evidence.ts";
 import type { HandoverEvent } from "../src/handover/events.ts";
-import { insertEvent, journalHead } from "../src/handover/journal.ts";
 import { id } from "./support/handoverFixture.ts";
+import { fillJournal, kinds, events, stopAfter } from "./support/handoverJournal.ts";
 import { answer, assertRefused, AUTHORITY, handoverRelay, mailRow, MACHINES, PEER_TEXT, refusal, session, source, type Machine, type Relay, type RelayOptions } from "./support/handoverRelay.ts";
 
 type Json = Record<string, unknown>;
@@ -22,30 +21,8 @@ async function relayWith(t: TestContext, rows: number, options: RelayOptions = {
   return relay;
 }
 const apply = (relay: Relay, request = 2, overrides: Json = {}) => relay.send("transfer", relay.transfer({ apply: true, request_id: id(request), ...overrides }));
-function events(relay: Relay): (HandoverEvent & { sequence: number })[] {
-  const evidence = new HandoverEvidence(relay.directories);
-  try { return evidence.events(id(1)); } finally { evidence.close(); }
-}
-const kinds = (relay: Relay, kind: string) => events(relay).filter(event => event.kind === kind);
 const states = (body: Json) => ((body.data as Json).messages as Json[]).map(row => row.state);
 const steps = (relay: Relay, machine: Machine, step: string) => relay.daemons[machine].calls.filter(call => call.step === step);
-
-/** Writes many events in one commit for each database, as single appends would leave them. */
-function fillJournal(relay: Relay, added: readonly HandoverEvent[]): void {
-  const journal = new DatabaseSync(join(relay.directories.journal, "handover-journal.sqlite"));
-  const witness = new DatabaseSync(join(relay.directories.witness, "handover-witness.sqlite"));
-  try {
-    for (const db of [journal, witness]) db.exec("BEGIN IMMEDIATE");
-    const decision = witness.prepare("INSERT INTO handover_decisions(effect_id,handover_id,sequence,result) VALUES(?,?,?,?)");
-    let head = journalHead(journal);
-    for (const event of added) {
-      head = insertEvent(journal, head, event);
-      if (event.kind === "effect-decided") decision.run(event.effect_id, event.handover_id, head.sequence, event.payload.result);
-    }
-    witness.prepare("UPDATE handover_witness SET sequence=?, digest=?").run(head.sequence, head.digest);
-    for (const db of [journal, witness]) db.exec("COMMIT");
-  } finally { journal.close(); witness.close(); }
-}
 
 /** Every message is unread at the source or stored once at the destination, and no effect is half done. */
 function assertSettled(relay: Relay, delivered: number, left = 0): void {
@@ -177,29 +154,18 @@ test("an unreachable host leaves the question open, and the same request continu
 
 test("a stop of the edge after each journal record resumes the recorded work", async t => {
   const relay = await relayWith(t, 0);
-  const methods = ["append", "next", "decide"] as const;
-  let left = Infinity;
-  for (const method of methods) {
-    const original = HandoverEvidence.prototype[method] as (this: HandoverEvidence, ...values: unknown[]) => unknown;
-    t.mock.method(HandoverEvidence.prototype, method, function (this: HandoverEvidence, ...values: unknown[]) {
-      if (left <= 0) throw new Error("the process has ended");
-      const before = relay.sequence();
-      const result = original.apply(this, values);
-      if (relay.sequence() !== before && (left -= 1) === 0) throw new Error("the process has ended");
-      return result;
-    });
-  }
+  const records = stopAfter(t, relay);
   // Three records bind the request, six belong to the pair and six to the row.
   for (let stop = 1; stop <= 15; stop += 1) {
     const [from, to] = [session("host-a", `predecessor-${stop}`), session("host-b", `successor-${stop}`)];
     for (const identity of [from, to]) relay.claim("owner-1", identity);
     relay.daemons["host-a"].state.messages = [mailRow(100 + stop)];
     const request = () => apply(relay, 2000 + stop, { handover_id: id(1000 + stop), source: from, destination: to });
-    left = stop + (stop === 1 ? 1 : 0);
+    records.left = stop + (stop === 1 ? 1 : 0);
     await request();
-    assert.equal(left, 0, `the edge stopped after record ${stop}`);
+    assert.equal(records.left, 0, `the edge stopped after record ${stop}`);
     await relay.restart();
-    left = Infinity;
+    records.left = Infinity;
     const reply = await request();
     assert.deepEqual([reply.status, reply.status === 200 && states(reply.body)], [200, ["delivered"]], `record ${stop}: ${reply.text}`);
     assertSettled(relay, stop);

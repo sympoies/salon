@@ -10,8 +10,10 @@ export interface Limits {
   readonly callMs: number;
   /** After this much work no further call starts. The last call then still ends before the caller stops waiting. */
   readonly workMs: number;
+  /** All hosts must repeat their reservation of a child within this time, directly before the decision. */
+  readonly roundMs: number;
 }
-export const LIMITS: Limits = { callMs: 15_000, workMs: 100_000 };
+export const LIMITS: Limits = { callMs: 15_000, workMs: 100_000, roundMs: 15_000 };
 
 /** The time of one client request, from its arrival. */
 export class Clock {

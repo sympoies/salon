@@ -5,43 +5,47 @@ import { HandoverError, type HandoverEvent, type Identity } from "./events.ts";
 import { EvidenceUnavailable } from "./journal.ts";
 import { COPY_MISSING, type Effect, type Ledger } from "./ledger.ts";
 import { MissingCopy, missing, Refusal, RowRefusal } from "./refusal.ts";
+import { verifyPolicy } from "./policy.ts";
 import { verifyEndpoints } from "./transfer.ts";
 import { callDaemon, type Step } from "./transport.ts";
 import {
-  encodeExact, parsePrepared, parseSettlement, parseTransferObservation, SCHEMA, type Delivery, type Observation, type Prepared, type Receipt, type Settlement, type TransferRequest,
+  encodeExact, parseParentAttestation, parsePrepared, parseSettlement, parseTransferObservation, SCHEMA, sameIdentity, wireRuntime,
+  type ClientRequest, type Delivery, type Lineage, type Observation, type ParentAttestation, type ParentRequest, type Prepared, type Receipt, type Settlement,
 } from "./wire.ts";
 
-// One effect of an applied transfer, from its first call to its last confirmation. The journal has each step
+// One effect of an applied transfer or of a parent change, from its first call to its last confirmation. The journal has each step
 // before a daemon hears of it. A missing answer is never read as an abort: the daemon is asked what it stored.
 
 type Call = Pick<Step, "step" | "members" | "row" | "copied">;
 
 /** One effect with everything that its calls need. It is rebuilt from the journal after an interruption. */
-export class TransferEffect {
+export class RelayEffect {
   readonly id: string;
   readonly caller: Identity;
-  readonly request: TransferRequest;
+  readonly request: ClientRequest;
   readonly machines: readonly string[];
   readonly #ctx: HandoverContext;
   readonly #owner: string;
   readonly #clock: Clock;
+  #lineage: Lineage | undefined;
 
-  constructor(ctx: HandoverContext, clock: Clock, owner: string, id: string, caller: Identity, request: TransferRequest) {
+  constructor(ctx: HandoverContext, clock: Clock, owner: string, id: string, caller: Identity, request: ClientRequest) {
     this.#ctx = ctx; this.#clock = clock; this.#owner = owner;
     this.id = id; this.caller = caller; this.request = request;
-    this.machines = [...new Set([caller, request.source, request.destination].map(({ machine }) => machine))].sort();
+    this.machines = [...new Set([caller, request.source, request.destination, ...("child" in request ? [request.child] : [])].map(({ machine }) => machine))].sort();
   }
 
-  static recorded(ctx: HandoverContext, clock: Clock, handoverId: string, ledger: Ledger, { id, opened }: Effect): TransferEffect {
+  static recorded(ctx: HandoverContext, clock: Clock, handoverId: string, ledger: Ledger, { id, opened }: Effect): RelayEffect {
     const { request_id, caller, direction, final } = ledger.requests.get(opened.request_id)!;
-    return new TransferEffect(ctx, clock, ledger.bound.owner, id, caller, {
-      schema_version: SCHEMA, handover_id: handoverId, request_id, direction, source: opened.source.identity, destination: opened.destination.identity, apply: true, final,
-    });
+    const common = { schema_version: SCHEMA, handover_id: handoverId, request_id, direction, source: opened.source.identity, destination: opened.destination.identity } as const;
+    const { target } = opened;
+    return new RelayEffect(ctx, clock, ledger.bound.owner, id, caller, target.kind === "child"
+      ? { ...common, child: target.child, runtime_generation: target.runtime_generation, if_revision: target.if_revision } : { ...common, apply: true, final });
   }
 
   async #call<T>(machine: string, call: Call, parse: (data: unknown) => T): Promise<T> {
     this.#clock.start();
-    return await callDaemon(this.#ctx, { owner: this.#owner }, machine, { operation: "transfer", caller: this.caller, request: this.request, effectId: this.id, ...call }, parse);
+    return await callDaemon(this.#ctx, { owner: this.#owner }, machine, { operation: "child" in this.request ? "parent" : "transfer", caller: this.caller, request: this.request, effectId: this.id, ...call }, parse);
   }
 
   #record(event: Omit<HandoverEvent, "handover_id" | "effect_id">): void {
@@ -54,17 +58,22 @@ export class TransferEffect {
     return this.#call(machine, { step: "observe" }, data => parseTransferObservation(data, machine, this.request));
   }
 
+  observeParent(machine: string): Promise<ParentAttestation> {
+    return this.#call(machine, { step: "observe" }, data => parseParentAttestation(data, "observed", machine === this.request.source.machine, machine === this.request.destination.machine));
+  }
+
   #inspect(machine: string): Promise<Settlement> { return this.#call(machine, { step: "inspect" }, parseSettlement); }
 
   /**
    * Asks one host to reserve. Any other answer leaves open what the host stored, so it is asked again. A host that
    * holds the reservation gets one more chance to attest it.
    */
-  async #prepare(machine: string, members: Call["members"], copied = false): Promise<Prepared> {
+  async #prepare(machine: string, members: Call["members"], copied = false): Promise<Prepared | ParentAttestation> {
     const { source, destination } = this.request;
     const row = this.#recorded().opened.target.kind === "mail";
-    const ask = (): Promise<Prepared> => this.#call(machine, { step: "prepare", members, row, copied },
-      data => parsePrepared(data, machine === source.machine, machine === destination.machine, row));
+    const ask = (): Promise<Prepared | ParentAttestation> => this.#call(machine, { step: "prepare", members, row, copied }, data => "child" in this.request
+      ? parseParentAttestation(data, "prepared", machine === source.machine, machine === destination.machine)
+      : parsePrepared(data, machine === source.machine, machine === destination.machine, row));
     try { return await ask(); }
     catch (failure) {
       // Without an answer the refusal is not settled, so the caller learns which host did not answer.
@@ -72,7 +81,7 @@ export class TransferEffect {
       // Only the journal decides. A host that decided on its own contradicts it.
       if (state === "committed" || state === "aborted") throw new Pending(missing(machine, "missing-evidence"));
       if (state === "absent" || settledRefusal(failure)) throw failure;
-      return await ask().catch(again => { throw settledRefusal(again) ? again : new Pending(again); });
+      return await ask().catch(again => { throw unanswered(again) ? new Pending(again) : again; });
     }
   }
 
@@ -84,30 +93,35 @@ export class TransferEffect {
     const { source, destination } = this.request;
     const { target } = this.#recorded().opened;
     try {
-      const prepared = new Map<string, Prepared>();
+      const prepared = new Map<string, Prepared | ParentAttestation>();
       let delivery: Delivery | undefined;
       if (target.kind === "mail") {
-        const first = await this.#prepare(source.machine, { source_message_id: target.source_message_id, source_revision: BigInt(target.source_revision) });
+        const first = await this.#prepare(source.machine, { source_message_id: target.source_message_id, source_revision: BigInt(target.source_revision) }) as Prepared;
         prepared.set(source.machine, first);
         delivery = first.delivery;
         if (delivery) this.#verifyDelivery(delivery, target);
       }
-      const rest = this.machines.filter(machine => !prepared.has(machine));
-      const results = await Promise.allSettled(rest.map(machine => this.#prepare(machine,
-        machine === destination.machine && delivery ? this.#forDestination(delivery) : undefined, machine === destination.machine && delivery?.alreadyForwarded)));
-      // An unclear host outweighs a clear refusal, because an abort needs no open question. A missing copy is only a
-      // result of the row when nothing else failed.
-      const failures = results.flatMap(result => result.status === "rejected" ? [result.reason as unknown] : []);
-      const failure = failures.find(reason => reason instanceof Pending) ?? failures.find(reason => !(reason instanceof MissingCopy)) ?? failures[0];
-      if (failure) throw failure;
-      for (const [index, machine] of rest.entries()) prepared.set(machine, (results[index] as PromiseFulfilledResult<Prepared>).value);
+      const reserve = async (): Promise<void> => {
+        const rest = this.machines.filter(machine => !prepared.has(machine));
+        const results = await Promise.allSettled(rest.map(machine => this.#prepare(machine,
+          machine === destination.machine && delivery ? this.#forDestination(delivery) : undefined, machine === destination.machine && delivery?.alreadyForwarded)));
+        // An unclear host outweighs a clear refusal, because an abort needs no open question. A missing copy is
+        // only a result of the row when nothing else failed.
+        const failures = results.flatMap(result => result.status === "rejected" ? [result.reason as unknown] : []);
+        const failure = failures.find(reason => reason instanceof Pending) ?? failures.find(reason => !(reason instanceof MissingCopy)) ?? failures[0];
+        if (failure) throw failure;
+        for (const [index, machine] of rest.entries()) prepared.set(machine, (results[index] as PromiseFulfilledResult<Prepared | ParentAttestation>).value);
+      };
+      await reserve();
+      if (target.kind === "child") await this.#repeat(() => { prepared.clear(); return reserve(); });
       const reservations = this.machines.map(machine => prepared.get(machine)!);
       const { predecessor, successor } = verifyEndpoints(this.machines, reservations, this.caller, this.request);
       this.#verifyBound(predecessor.runtime_generation, successor.runtime_generation);
+      const policies = target.kind === "child" ? verifyPolicy(this.machines, reservations as ParentAttestation[], target.child.machine) : null;
       recheck();
       this.#record({ kind: "effect-reserved", payload: {
-        reservations: this.machines.map((machine, index) => ({ machine, lifecycle_enforced: null, runtimes: reservations[index]!.runtimes })),
-        delivery: delivery ? this.#evidence(delivery) : null, parent_before: null,
+        reservations: this.machines.map((machine, index) => ({ machine, lifecycle_enforced: policies?.[index] ?? null, runtimes: reservations[index]!.runtimes })),
+        delivery: delivery ? this.#evidence(delivery) : null, parent_before: target.kind === "child" ? source : null,
       } });
       this.#decide("commit", null);
     } catch (failure) {
@@ -115,9 +129,22 @@ export class TransferEffect {
       // A lost admission or a changed placement also ends here. Without a provable journal nothing can be decided.
       if (!(failure instanceof HandoverError) || failure instanceof Unfinished || failure instanceof EvidenceUnavailable || this.#recorded().decided) throw failure;
       // These two are the result of the row, and the batch goes on. So every host has to confirm first.
-      await this.abort(failure instanceof MissingCopy ? COPY_MISSING : failure.code, failure instanceof RowRefusal || failure instanceof MissingCopy);
+      // A child has no result for its key, so its next attempt must not meet this one.
+      await this.abort(failure instanceof MissingCopy ? COPY_MISSING : failure.code, failure instanceof RowRefusal || failure instanceof MissingCopy || target.kind === "child");
       throw failure;
     }
+  }
+
+  /**
+   * The host of a child cannot refuse after the decision. So every host checks everything once more directly before
+   * it, and a round that took too long proves nothing.
+   */
+  async #repeat(reserve: () => Promise<void>): Promise<void> {
+    let started: number;
+    do {
+      started = performance.now();
+      await reserve();
+    } while (performance.now() - started > this.#clock.limits.roundMs);
   }
 
   /** Each restart raises the generation, also under the same identity. */
@@ -193,8 +220,20 @@ export class TransferEffect {
     await this.settle().catch(failure => { if (confirmed) throw failure; });
   }
 
-  /** Brings every host to the recorded decision. The destination stores the copy before the source gives up its row. */
+  /**
+   * Brings every host to the recorded decision. The destination stores the copy before the source gives up its row,
+   * and the host of a child writes the new parent before the others end their reservations.
+   */
   async settle(): Promise<void> {
+    try { await this.#settleAll(); }
+    catch (failure) {
+      // A child that is not settled has no result yet, whatever its host says. Only the audit names the host.
+      if (failure instanceof Refusal && "child" in this.request) throw new Refusal("handover-reconcile-required", { machine: failure.machine });
+      throw failure;
+    }
+  }
+
+  async #settleAll(): Promise<void> {
     const { decided, settled, opened } = this.#recorded();
     const open = this.machines.filter(machine => !settled.has(machine));
     if (decided!.result === "abort" || opened.target.kind === "pair") {
@@ -204,7 +243,7 @@ export class TransferEffect {
       return;
     }
     const { source, destination } = this.request;
-    const order = [...new Set([destination.machine, source.machine, ...this.machines])];
+    const order = [...new Set([...(opened.target.kind === "child" ? [opened.target.child.machine] : [destination.machine, source.machine]), ...this.machines])];
     for (const machine of order) if (open.includes(machine)) await this.#settle(machine);
   }
 
@@ -213,10 +252,14 @@ export class TransferEffect {
     const { source, destination } = this.request;
     const commit = decided!.result === "commit";
     const row = opened.target.kind === "mail";
+    const writes = commit && opened.target.kind === "child" && machine === opened.target.child.machine;
     const stored = settled.get(destination.machine)?.receipt;
-    const members = commit && row && machine === source.machine && machine !== destination.machine ? { receipt: wireReceipt(stored!) } : undefined;
+    const members = commit && row && machine === source.machine && machine !== destination.machine ? { receipt: wireReceipt(stored!) }
+      : writes ? { runtimes: [source, destination].map(identity => this.#attested(identity)) } : undefined;
     const wanted = commit ? "committed" : "aborted";
     const send = (): Promise<Settlement> => this.#call(machine, { step: commit ? "commit" : "abort", members }, parseSettlement);
+    // The decision stands, so a refusal of it must not read as one that changed nothing.
+    const again = (failure: unknown): unknown => failure instanceof Refusal && failure.cause === null ? new Refusal("handover-reconcile-required") : failure;
     let answer: Settlement;
     try {
       answer = await send();
@@ -224,15 +267,35 @@ export class TransferEffect {
     } catch (failure) {
       answer = await this.#inspect(machine);
       // The host still waits for the decision, or an abort has to exclude a prepare that is still under way.
-      if (answer.state === "prepared" || (!commit && answer.state === "absent")) answer = await send();
-      if (answer.state !== wanted) throw answer.state === "prepared" ? failure : missing(machine, "missing-evidence");
+      if (answer.state === "prepared" || (!commit && answer.state === "absent")) answer = await send().catch(failure => { throw again(failure); });
+      if (answer.state !== wanted) throw answer.state === "prepared" ? again(failure) : missing(machine, "missing-evidence");
     }
     const receipt = commit && row && machine === destination.machine ? answer.receipt : undefined;
     if (commit && row && machine === destination.machine && !this.#ownReceipt(receipt)) throw missing(machine, "missing-evidence");
+    const lineage = writes ? this.#verifyLineage(answer) : null;
     this.#record({ kind: "effect-settled", payload: {
-      machine, state: wanted, lineage: null,
+      machine, state: wanted, lineage: lineage && { parent: lineage.parent, parent_revision: lineage.parent_revision },
       receipt: receipt ? { message_id: receipt.message_id, recipient: receipt.recipient, persisted_at_epoch: receipt.persisted_at_epoch, notification_suppressed: "notification_suppressed" in receipt } : null,
     } });
+  }
+
+  /** The runtime of an endpoint exactly as its own host attested it for this effect. */
+  #attested(identity: Identity): object {
+    const reservation = this.#recorded().reserved!.reservations.find(({ machine }) => machine === identity.machine)!;
+    return wireRuntime(reservation.runtimes.find(runtime => sameIdentity(runtime.identity, identity))!);
+  }
+
+  /** The child must have exactly this successor as its parent, at the next revision. */
+  #verifyLineage({ lineage }: Settlement): Lineage {
+    const { child, if_revision } = this.request as ParentRequest;
+    if (!lineage || !sameIdentity(lineage.parent, this.request.destination) || BigInt(lineage.parent_revision) !== BigInt(if_revision) + 1n) throw missing(child.machine, "missing-evidence");
+    return this.#lineage = lineage;
+  }
+
+  /** The recorded change of a committed child effect. After an interruption its host is asked for it. */
+  async lineage(): Promise<object> {
+    const { child } = this.request as ParentRequest;
+    return (this.#lineage ?? this.#verifyLineage(await this.#inspect(child.machine))).sent;
   }
 
   #ownReceipt(receipt: Receipt | undefined): boolean {
@@ -251,6 +314,7 @@ class Pending extends Error {
 
 /** The host answered with a fixed refusal of its own state. Anything else can be a passing fault. */
 const settledRefusal = (failure: unknown): boolean => failure instanceof RowRefusal || failure instanceof MissingCopy || (failure instanceof Refusal && failure.cause === null);
+const unanswered = (failure: unknown): boolean => !(failure instanceof RowRefusal || (failure instanceof Refusal && failure.cause !== "unreachable"));
 
 export function wireReceipt({ message_id, recipient, persisted_at_epoch, notification_suppressed }: NonNullable<HandoverEvent<"effect-settled">["payload"]["receipt"]>): Receipt {
   return { schema_version: "agent-session.remote-delivery.v1", message_id, state: "delivered", recipient, persisted_at_epoch, ...(notification_suppressed ? { notification_suppressed } : {}) };

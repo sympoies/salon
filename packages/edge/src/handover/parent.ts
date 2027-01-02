@@ -1,0 +1,70 @@
+import { assertBindable, assertBound, assertRoom, digestOf, reconcile, type Applying } from "./apply.ts";
+import { RelayEffect } from "./effects.ts";
+import type { HandoverEvent } from "./events.ts";
+import type { Ledger } from "./ledger.ts";
+import { verifyPolicy } from "./policy.ts";
+import { Refusal } from "./refusal.ts";
+import { settled, verifyEndpoints } from "./transfer.ts";
+import { newUuidV7 } from "./transport.ts";
+import { commonOf, type ParentRequest } from "./wire.ts";
+
+/** Gives one direct child of the predecessor to the successor. The same request continues after any interruption and then returns the recorded change. */
+export async function applyParent(work: Applying<ParentRequest>): Promise<object> {
+  const { ctx, clock, caller, request, check } = work;
+  const { handover_id, request_id, child } = request;
+  const { evidence } = ctx.authority;
+  const { owner } = check();
+  evidence.next(handover_id, (ledger, state) => {
+    assertBindable(work, ledger, state);
+    if (!ledger?.pair) throw new Refusal("handover-order-invalid");
+    return null;
+  });
+  await reconcile(work);
+
+  const ledger = (): Ledger => evidence.ledger(handover_id)!;
+  const recorded = ledger().childEffect(request_id);
+  let effect: RelayEffect;
+  if (recorded?.decided?.result === "commit") effect = RelayEffect.recorded(ctx, clock, handover_id, ledger(), recorded);
+  else {
+    if (!ledger().childrenMayMove) throw new Refusal("handover-order-invalid");
+    effect = new RelayEffect(ctx, clock, owner, newUuidV7(), caller, request);
+    const results = await Promise.allSettled(effect.machines.map(machine => effect.observeParent(machine)));
+    check();
+    const attestations = settled(results);
+    assertBound(ledger().bound, verifyEndpoints(effect.machines, attestations, caller, request));
+    verifyPolicy(effect.machines, attestations, child.machine);
+    open(work, effect);
+    await effect.prepare(check);
+    await effect.settle();
+  }
+  const lineage = await effect.lineage();
+  check();
+  return { ...commonOf(request), session_id: child.session_id, lineage };
+}
+
+/** Records the request and its effect, after the placement that names the host of the child. */
+function open(work: Applying<ParentRequest>, effect: RelayEffect): void {
+  const { ctx, caller, request, check, intend } = work;
+  const { handover_id, request_id, child, runtime_generation, if_revision } = request;
+  const { evidence } = ctx.authority;
+  intend();
+  ctx.authority.participants(check().owner);
+  const step = (derive: (recorded: Ledger) => Pick<HandoverEvent, "kind" | "payload"> & { effect_id?: string } | null): void =>
+    evidence.next(handover_id, (recorded, state) => {
+      assertBindable(work, recorded, state);
+      const event = derive(recorded!);
+      return event && { effect_id: null, ...event, handover_id } as HandoverEvent;
+    });
+  step(recorded => recorded.requests.has(request_id) ? null : { kind: "request-bound", payload: {
+    request_id, caller, operation: "parent", direction: "forward", final: false, request_sha256: digestOf(caller, request) } });
+  step(recorded => {
+    // Another attempt for this child, or for this key, is still on its way or has just ended.
+    const busy = recorded.childEffect(request_id)?.decided?.result === "commit" || [...recorded.effects.values()].some(({ opened: { target }, decided }) =>
+      !decided && target.kind === "child" && target.child.machine === child.machine && target.child.session_id === child.session_id);
+    if (busy) throw new Refusal("handover-reconcile-required");
+    assertRoom(ctx, recorded);
+    const { predecessor, successor } = recorded.bound;
+    return { kind: "effect-opened", effect_id: effect.id, payload: {
+      request_id, direction: "forward", source: predecessor, destination: successor, target: { kind: "child", child, runtime_generation, if_revision } } };
+  });
+}

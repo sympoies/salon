@@ -72,11 +72,11 @@ The daemon of the coordinator sends each request to one of two routes:
 | Route | Supported now |
 | --- | --- |
 | `POST /api/coordination/handover/transfer/v1` | A forward preview of the mail, and the move of one batch. |
-| `POST /api/coordination/handover/parent/v1` | Nothing. |
+| `POST /api/coordination/handover/parent/v1` | The forward move of one direct child. |
 
 Before it calls any daemon, the edge checks the origin credential, the caller, the designation, the ownership of every
 session and the placement. It repeats the last three before each change and before it returns a result. It calls only
-the hosts of the coordinator and of the two endpoints, and a preview writes nothing to the journal.
+the hosts of the coordinator, of the two endpoints and of the child. A preview writes nothing to the journal.
 
 ### Move a batch
 
@@ -108,17 +108,47 @@ gets this answer again. After the destination has the copy back, use a new reque
 An answer that is lost never counts as a refusal. The edge asks the host what it stored. Only the decision in the
 journal ends a reservation. If a first reservation is aborted, the sessions are free again.
 
+### Move a child
+
+A parent request gives one direct child of the predecessor to the successor. Move the mail first. A child can move only
+when both of these are true:
+
+- every required host has confirmed the reservation of the two sessions;
+- one recorded batch is clean. All its messages are delivered, and the source reported no blocked or rejected message.
+
+If not, the answer is `handover-order-invalid`. Correct the messages, then send a transfer with a new request key. Mail
+that arrives after a clean batch does not stop the children.
+
+A parent request works in this order:
+
+1. It looks at all required hosts. They must have the same lifecycle setting, and the child must match the request.
+2. It reserves the change on each host, then asks each host a second time within 15 seconds.
+3. It records the decision, and sends it to the host of the child first. Only this host writes the new parent.
+
+Send the same request again after any interruption. After the decision, it always returns the recorded change, also when
+the child has moved on since then.
+
+| Answer | Meaning |
+| --- | --- |
+| 200 | The new parent of the child and its new revision. |
+| 202 | Time ran out after 100 seconds of work. Send the same request again. |
+| `lineage-revision-conflict` | The child has another revision. `current_revision` in the details has it, if it is known. |
+| `handover-evidence-unavailable` with `policy-mismatch` | The host `machine` has another lifecycle setting than the host of the child. |
+| `handover-reconcile-required` | An earlier step is not resolved on a host. Send the same request again. |
+
+A refusal before the decision aborts the reservation on every host. The same request key can then try again. If a host
+did not confirm the abort, the next answer is `handover-reconcile-required` until it does.
+
 ### Not supported yet
 
 Every other operation is refused before any call:
 
 | Request | Refusal | Cause |
 | --- | --- | --- |
-| A parent change | `handover-evidence-unavailable` | `missing-evidence`, with the authority key |
 | A transfer with `final` | `handover-evidence-unavailable` | `incomplete-scan`, with the authority key |
 | `direction` is `rollback` | `handover-rollback-unavailable` | none |
 
-A transfer is also refused with `missing-evidence` if an endpoint reports a resume. The `machine` is then its host.
+A request is also refused with `missing-evidence` if an endpoint reports a resume. The `machine` is then its host.
 
 ## Audit
 
