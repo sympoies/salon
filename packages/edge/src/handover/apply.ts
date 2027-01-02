@@ -20,7 +20,13 @@ export interface Applying {
   readonly check: () => Admission;
   /** Persists the audit intent once, before the first change. */
   readonly intend: () => void;
+  /** The same before the end of a decided effect, which an audit that fails must not stop. */
+  readonly recover: () => void;
 }
+
+/** Whether the journal has exactly this request. */
+export const isRecorded = (ledger: Ledger | undefined, caller: Identity, request: TransferRequest): boolean =>
+  ledger?.requests.get(request.request_id)?.request_sha256 === digestOf(caller, request);
 
 const digestOf = (caller: Identity, request: TransferRequest): string =>
   createHash("sha256").update(JSON.stringify(["transfer", caller, request])).digest("hex");
@@ -65,11 +71,16 @@ export async function applyTransfer(work: Applying): Promise<object> {
   // it with what they saw then, so after a change it is given up and the pair opens once more under a new ID.
   const pair = ledger()?.pair;
   if (pair && !pair.decided) {
+    // Another request opened it since the recovery. Only that request may continue it.
+    if (pair.opened.request_id !== request_id) throw new Refusal("handover-reconcile-required");
     const current = effect(pair.id);
     try { await openPair(work, current, await observe(current), sourceOf); }
     catch (failure) {
       if (!(failure instanceof Refusal && CHANGED.has(failure.code))) throw failure;
-      if (!ledger()!.effects.get(pair.id)!.decided) await current.giveUp(failure.code);
+      if (!ledger()!.effects.get(pair.id)!.decided) {
+        work.intend();
+        await current.giveUp(failure.code);
+      }
       if (!current.confirmed) throw failure;
     }
   }
@@ -190,13 +201,18 @@ async function moveRow({ ctx, request, check, intend }: Applying, effect: Transf
  * Finishes what earlier attempts left. A recorded decision is sent again to every host that has not confirmed it.
  * An undecided effect is aborted, except the pair effect of the same request, which continues under its ID.
  */
-async function reconcile({ ctx, clock, request }: Applying): Promise<void> {
+async function reconcile({ ctx, clock, request, intend, recover }: Applying): Promise<void> {
   const ledger = ctx.authority.evidence.ledger(request.handover_id);
   for (const effect of ledger?.effects.values() ?? []) {
     const current = TransferEffect.recorded(ctx, clock, request.handover_id, ledger!, effect);
     if (effect.decided) {
-      if (effect.settled.size < current.machines.length) await current.settle();
-    } else if (effect.opened.target.kind !== "pair" || effect.opened.request_id !== request.request_id) await current.abort("handover-reconcile-required", true);
+      if (effect.settled.size === current.machines.length) continue;
+      recover();
+      await current.settle();
+    } else if (effect.opened.target.kind !== "pair" || effect.opened.request_id !== request.request_id) {
+      intend();
+      await current.abort("handover-reconcile-required", true);
+    }
   }
 }
 

@@ -2,7 +2,7 @@ import type { Admission, HandoverContext } from "./admission.ts";
 import type { Identity } from "./events.ts";
 import { missing, Refusal } from "./refusal.ts";
 import { callDaemon, newUuidV7 } from "./transport.ts";
-import { MAX_ROWS, parseTransferObservation, ROLE, sameIdentity, type Observation, type Runtime, type SourceRow, type TransferRequest } from "./wire.ts";
+import { parseTransferObservation, ROLE, sameIdentity, type Observation, type Runtime, type SourceRow, type TransferRequest } from "./wire.ts";
 
 /** Throws the first evidence failure in machine order, then the first other refusal. A lost proof of the coordinator comes before both. */
 export function settled(results: readonly PromiseSettledResult<Observation>[]): Observation[] {
@@ -45,11 +45,7 @@ export async function previewTransfer(ctx: HandoverContext, caller: Identity, re
   ctx.authority.checkParticipants(owner, machines);
   const effectId = newUuidV7();
   const results = await Promise.allSettled(machines.map(machine => callDaemon(ctx, { owner }, machine, { operation: "transfer", caller, request, step: "observe", effectId },
-    data => {
-      const messages = (data as { messages?: unknown } | null)?.messages;
-      if (Array.isArray(messages) && messages.length > MAX_ROWS) throw missing(machine, "limit-exceeded");
-      return parseTransferObservation(data, machine === source.machine, machine === destination.machine);
-    })));
+    data => parseTransferObservation(data, machine, request))));
   // Nothing that a host said is used or disclosed unless the request would still be admitted now.
   recheck();
   ctx.authority.checkParticipants(owner, machines);

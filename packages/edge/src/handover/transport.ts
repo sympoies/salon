@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { destinationFor } from "../successionStop.ts";
 import type { Admission, HandoverContext } from "./admission.ts";
 import type { Identity } from "./events.ts";
-import { invalidRequest, isCause, isPeerRefusal, isRowReason, missing, Refusal, RowRefusal } from "./refusal.ts";
+import { invalidRequest, isCause, isPeerRefusal, isRowReason, MissingCopy, missing, Refusal, RowRefusal } from "./refusal.ts";
 import { encodeExact, MAX_REPLY_BYTES, parseExact, type ClientRequest, type Operation } from "./wire.ts";
 
 const BINDING_SECONDS = 15;
@@ -25,7 +25,7 @@ const UNSETTLED_SOURCE = "Resolve any pending resume. Resume the predecessor suc
 const UNSETTLED_DESTINATION = "Resolve any pending resume and verify the successor is running with a matching ready broker.";
 
 /** Keeps only the fixed part of a refusal. The machine is the one that was called, whatever the daemon says. */
-function peerRefusal(machine: string, { caller, request, step, row }: Step, status: number, error: Json): Refusal | RowRefusal {
+function peerRefusal(machine: string, { caller, request, step, row, copied }: Step, status: number, error: Json): Refusal | RowRefusal {
   const { code, message } = error;
   if (step === "prepare" && row && isRowReason(code)) return new RowRefusal(code);
   if (code === "coordination-unauthorized" && status === 401 && machine === caller.machine) return new Refusal(code);
@@ -34,6 +34,7 @@ function peerRefusal(machine: string, { caller, request, step, row }: Step, stat
   if (code === invalidRequest().code) return missing(machine, status === 400 ? "stage-mismatch" : "limit-exceeded");
   const cause = code === "handover-evidence-unavailable" ? object(error.details)?.cause : undefined;
   if (!isCause(cause)) return missing(machine, "missing-evidence");
+  if (step === "prepare" && copied && status === 503 && cause === "missing-evidence") return new MissingCopy(machine);
   const hint = cause === "endpoint-unsettled" && ((message === UNSETTLED_SOURCE && machine === request.source.machine)
     || (message === UNSETTLED_DESTINATION && machine === request.destination.machine));
   return missing(machine, cause, hint ? message as string : undefined);
@@ -47,6 +48,8 @@ export interface Step {
   readonly effectId: string;
   /** The effect moves one message. Only its reservation can be refused for a reason of that message. */
   readonly row?: boolean;
+  /** The destination should already have its copy of this message. Only then can it say that the copy is missing. */
+  readonly copied?: boolean | undefined;
   /** What only this step and this host needs, for example the selected row. */
   readonly members?: object | undefined;
 }

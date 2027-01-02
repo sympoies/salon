@@ -2,6 +2,7 @@ import { uniqueKeys } from "../resumeMove.ts";
 import {
   address, direction, epoch, flag, HandoverError, identity, list, matching, nullable, oneOf, positive64, shape, unsigned64, uuid, uuidV7, type Check, type Identity,
 } from "./events.ts";
+import { missing } from "./refusal.ts";
 
 // The JSON shapes of domain-handover-v1. Every object is exact, so no peer text and no unknown member gets past a check here.
 
@@ -106,7 +107,10 @@ const observedBoth = shape({ ...observed, ...predecessor, ...successor, ...mail 
 export type Observation = ReturnType<typeof observedCoordinator> & Partial<ReturnType<typeof observedBoth>>;
 
 /** The answer to `observe` on the transfer route. The host of each endpoint must attest it, and no other host may. */
-export function parseTransferObservation(value: unknown, isSource: boolean, isDestination: boolean): Observation {
+export function parseTransferObservation(value: unknown, machine: string, { source, destination }: TransferRequest): Observation {
+  const [isSource, isDestination] = [machine === source.machine, machine === destination.machine];
+  const messages = (value as { messages?: unknown } | null)?.messages;
+  if (Array.isArray(messages) && messages.length > MAX_ROWS) throw missing(machine, "limit-exceeded");
   if (isSource) return (isDestination ? observedBoth : observedSource)(value);
   return (isDestination ? observedDestination : observedCoordinator)(value);
 }

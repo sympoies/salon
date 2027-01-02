@@ -128,9 +128,9 @@ and nothing that a daemon wrote. A refused request never adds a row to the journ
 
 | `retention` | Records | Kept |
 | --- | --- | --- |
-| `routine` | Finished previews, and refusals of an authenticated caller | The newest 4096 |
+| `routine` | Finished previews, repeats with nothing left to do, and refusals of an authenticated caller | The newest 4096 |
 | `unverified` | Requests without a valid origin credential and caller | The newest 256 |
-| `mutation` | Requests that may change state | All |
+| `mutation` | Requests that may change state, also those that only finish earlier work | All |
 
 The classes never push each other out. The table `handover_audit_dropped` counts what was removed, by class,
 operation and code, with the first and last time.
@@ -138,7 +138,7 @@ operation and code, with the first and last time.
 If the edge cannot write the record, it refuses the request with `handover-evidence-unavailable`. A `mutation` record is
 written as `started` before the first change and gets its result at the end. After an interruption, the next answer to
 the same request marks it `interrupted`. The table `handover_audit_effects` has each finished effect once. A failed
-write there does not stop the recovery of a recorded decision, and the next request adds what is missing.
+write of either table does not stop the recovery of a recorded decision, and a later answer adds what is missing.
 
 ## How continuity is proved
 

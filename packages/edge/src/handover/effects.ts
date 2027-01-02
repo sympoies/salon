@@ -14,7 +14,7 @@ import {
 // One effect of an applied transfer, from its first call to its last confirmation. The journal has each step
 // before a daemon hears of it. A missing answer is never read as an abort: the daemon is asked what it stored.
 
-type Call = Pick<Step, "step" | "members" | "row">;
+type Call = Pick<Step, "step" | "members" | "row" | "copied">;
 
 /** One effect with everything that its calls need. It is rebuilt from the journal after an interruption. */
 export class TransferEffect {
@@ -51,7 +51,7 @@ export class TransferEffect {
   #recorded(): Effect { return this.#ctx.authority.evidence.ledger(this.request.handover_id)!.effects.get(this.id)!; }
 
   observe(machine: string): Promise<Observation> {
-    return this.#call(machine, { step: "observe" }, data => parseTransferObservation(data, machine === this.request.source.machine, machine === this.request.destination.machine));
+    return this.#call(machine, { step: "observe" }, data => parseTransferObservation(data, machine, this.request));
   }
 
   #inspect(machine: string): Promise<Settlement> { return this.#call(machine, { step: "inspect" }, parseSettlement); }
@@ -60,10 +60,10 @@ export class TransferEffect {
    * Asks one host to reserve. Any other answer leaves open what the host stored, so it is asked again. A host that
    * holds the reservation gets one more chance to attest it.
    */
-  async #prepare(machine: string, members: Call["members"]): Promise<Prepared> {
+  async #prepare(machine: string, members: Call["members"], copied = false): Promise<Prepared> {
     const { source, destination } = this.request;
     const row = this.#recorded().opened.target.kind === "mail";
-    const ask = (): Promise<Prepared> => this.#call(machine, { step: "prepare", members, row },
+    const ask = (): Promise<Prepared> => this.#call(machine, { step: "prepare", members, row, copied },
       data => parsePrepared(data, machine === source.machine, machine === destination.machine, row));
     try { return await ask(); }
     catch (failure) {
@@ -94,15 +94,12 @@ export class TransferEffect {
       }
       const rest = this.machines.filter(machine => !prepared.has(machine));
       const results = await Promise.allSettled(rest.map(machine => this.#prepare(machine,
-        machine === destination.machine && delivery ? this.#forDestination(delivery) : undefined)));
-      // An unclear host outweighs a clear refusal, because an abort needs no open question.
+        machine === destination.machine && delivery ? this.#forDestination(delivery) : undefined, machine === destination.machine && delivery?.alreadyForwarded)));
+      // An unclear host outweighs a clear refusal, because an abort needs no open question. A missing copy is only a
+      // result of the row when nothing else failed.
       const failures = results.flatMap(result => result.status === "rejected" ? [result.reason as unknown] : []);
-      const failure = failures.find(reason => reason instanceof Pending) ?? failures[0];
-      if (failure) {
-        const copyMissing = delivery?.alreadyForwarded && failures.length === 1 && failure instanceof Refusal
-          && failure.machine === destination.machine && failure.cause === "missing-evidence";
-        throw copyMissing ? new MissingCopy(destination.machine) : failure;
-      }
+      const failure = failures.find(reason => reason instanceof Pending) ?? failures.find(reason => !(reason instanceof MissingCopy)) ?? failures[0];
+      if (failure) throw failure;
       for (const [index, machine] of rest.entries()) prepared.set(machine, (results[index] as PromiseFulfilledResult<Prepared>).value);
       const reservations = this.machines.map(machine => prepared.get(machine)!);
       const { predecessor, successor } = verifyEndpoints(this.machines, reservations, this.caller, this.request);
@@ -253,7 +250,7 @@ class Pending extends Error {
 }
 
 /** The host answered with a fixed refusal of its own state. Anything else can be a passing fault. */
-const settledRefusal = (failure: unknown): boolean => failure instanceof RowRefusal || (failure instanceof Refusal && failure.cause === null);
+const settledRefusal = (failure: unknown): boolean => failure instanceof RowRefusal || failure instanceof MissingCopy || (failure instanceof Refusal && failure.cause === null);
 
 export function wireReceipt({ message_id, recipient, persisted_at_epoch, notification_suppressed }: NonNullable<HandoverEvent<"effect-settled">["payload"]["receipt"]>): Receipt {
   return { schema_version: "agent-session.remote-delivery.v1", message_id, state: "delivered", recipient, persisted_at_epoch, ...(notification_suppressed ? { notification_suppressed } : {}) };

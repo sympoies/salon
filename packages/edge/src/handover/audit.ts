@@ -69,11 +69,16 @@ export class HandoverAudit {
       .run(Date.now(), operation, JSON.stringify(record)).lastInsertRowid);
   }
 
-  /** Completes an intent, and each earlier one of the same request that an interruption left without a result. */
+  /** Completes an intent, and the earlier ones of the same request. */
   complete(id: number, { result, reason, record }: AuditEntry): void {
     this.#db.prepare("UPDATE handover_audit SET result=?, reason=?, record=? WHERE id=?").run(result, reason, JSON.stringify(record), id);
+    this.interrupt(record.handover_id as string, record.request_id as string, id);
+  }
+
+  /** Marks each intent of one request that an interruption left without a result. */
+  interrupt(handoverId: string, requestId: string, before = Number.MAX_SAFE_INTEGER): void {
     this.#db.prepare(`UPDATE handover_audit SET result='interrupted' WHERE retention='mutation' AND result='started' AND id<?
-      AND record->>'handover_id'=? AND record->>'request_id'=?`).run(id, record.handover_id as string, record.request_id as string);
+      AND record->>'handover_id'=? AND record->>'request_id'=?`).run(before, handoverId, requestId);
   }
 
   /** Records each settled effect once. A later attempt adds what an interruption left out. */

@@ -201,6 +201,8 @@ export interface Send {
   readonly headers?: OutgoingHttpHeaders;
   readonly method?: string;
   readonly query?: string;
+  /** Another edge on the same files. */
+  readonly to?: number;
 }
 
 /**
@@ -252,10 +254,10 @@ export async function handoverRelay(t: TestContext, options: RelayOptions = {}) 
     const { apply: _apply, final: _final, ...common } = transfer();
     return { ...common, child, runtime_generation: u64(MAX_U64), if_revision: u64(MAX_U64), ...overrides };
   };
-  const send = (op: string, body: unknown, { token = `origin-${coordinator.machine}`, caller = coordinator, headers = {}, method = "POST", query = "" }: Send = {}) =>
+  const send = (op: string, body: unknown, { token = `origin-${coordinator.machine}`, caller = coordinator, headers = {}, method = "POST", query = "", to = port }: Send = {}) =>
     new Promise<{ status: number; headers: IncomingMessage["headers"]; text: string; body: Json }>((resolve, reject) => {
       const attested = caller === null ? undefined : typeof caller === "string" || Array.isArray(caller) ? caller as string | string[] : base64url(caller);
-      const req = httpRequest({ host: "127.0.0.1", port, method, path: `/api/coordination/handover/${op}/v1${query}`, headers: {
+      const req = httpRequest({ host: "127.0.0.1", port: to, method, path: `/api/coordination/handover/${op}/v1${query}`, headers: {
         "content-type": "application/json", ...(token === null ? {} : { authorization: `Bearer ${token}` }),
         ...(attested === undefined ? {} : { "x-agent-session-handover-caller": attested }), ...headers,
       } }, res => {
@@ -278,6 +280,8 @@ export async function handoverRelay(t: TestContext, options: RelayOptions = {}) 
   return {
     coordinator, daemons, directories, tree, db, access, claim, designate, place, participants, transfer, parent, send, query,
     stop: (): Promise<void> => edge.shutdown(),
+    /** Starts one more edge on the same files and returns its port. */
+    second: async (): Promise<number> => { const other = await start(); t.after(() => other.edge.shutdown()); return other.port; },
     /** Ends the edge and starts a new one on the same files. */
     restart: async (): Promise<void> => { await edge.shutdown(); ({ edge, port } = await start()); },
     /** The machines that got a call, in name order, and nothing but the given step. */

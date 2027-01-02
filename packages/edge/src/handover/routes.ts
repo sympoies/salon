@@ -3,13 +3,13 @@ import { relayForRequest } from "../coordinationRelay.ts";
 import { readRawBody, RequestBodyTooLargeError } from "../http.ts";
 import { headerCount } from "../successionStop.ts";
 import { admit, type Admission, type HandoverContext } from "./admission.ts";
-import { applyTransfer } from "./apply.ts";
+import { applyTransfer, isRecorded } from "./apply.ts";
 import type { AuditEntry } from "./audit.ts";
 import { Clock, Unfinished } from "./clock.ts";
 import type { Identity } from "./events.ts";
 import { invalidRequest, missing, Refusal, toRefusal } from "./refusal.ts";
 import { previewTransfer } from "./transfer.ts";
-import { MAX_CALLER_CHARS, MAX_REQUEST_BYTES, parseCaller, parseRequest, type ClientRequest, type Operation } from "./wire.ts";
+import { MAX_CALLER_CHARS, MAX_REQUEST_BYTES, parseCaller, parseRequest, type ClientRequest, type Operation, type TransferRequest } from "./wire.ts";
 
 // The two relay routes of domain-handover-v1: the admission, the audit and the answer. A parent change is refused
 // here, before any daemon is called.
@@ -29,6 +29,8 @@ interface Attempt {
   admitted: boolean;
   /** The audit record of an operation that may change state. */
   intent: number | null;
+  /** It finished decided work, which can be without a record if the audit failed. */
+  recovered: boolean;
   /** Time ran out. The same request continues the work. */
   unfinished: boolean;
 }
@@ -68,12 +70,14 @@ async function run(ctx: HandoverContext, operation: Operation, attempt: Attempt,
   if (request.final) throw missing(ctx.authorityKey, "incomplete-scan");
   if (request.apply) {
     ctx.authority.checkParticipants(admission.owner, admission.machines);
-    return await applyTransfer({ ctx, clock, caller, request,
+    const intend = (): void => { attempt.intent ??= ctx.audit.intend(operation, auditRecord(attempt, null)); };
+    return await applyTransfer({ ctx, clock, caller, request, intend,
       check: () => { const current = check(); ctx.authority.checkParticipants(current.owner, current.machines); return current; },
-      intend: () => { attempt.intent ??= ctx.audit.intend(operation, auditRecord(attempt, null)); },
+      recover: () => { attempt.recovered = true; try { intend(); } catch { /* The answer tries it once more. */ } },
     }).catch(error => {
-      if (!(error instanceof Unfinished)) throw error;
+      // No failure and no progress is disclosed to a caller that is no longer the coordinator.
       check();
+      if (!(error instanceof Unfinished)) throw error;
       const { apply: _apply, final: _final, ...common } = request;
       attempt.unfinished = true;
       return { ...common, state: "in-progress" };
@@ -106,7 +110,7 @@ function* settledEffects(ctx: HandoverContext, handoverId: string): Iterable<[st
 }
 
 export async function handleHandover(ctx: HandoverContext, operation: Operation, req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
-  const attempt: Attempt = { caller: null, request: null, owned: false, admitted: false, intent: null, unfinished: false };
+  const attempt: Attempt = { caller: null, request: null, owned: false, admitted: false, intent: null, recovered: false, unfinished: false };
   let data: object | null = null;
   let refusal: Refusal | null = null;
   try { data = await run(ctx, operation, attempt, req, url); }
@@ -115,14 +119,21 @@ export async function handleHandover(ctx: HandoverContext, operation: Operation,
   const entry: AuditEntry = { operation, result: refusal ? "refused" : attempt.unfinished ? "in-progress" : applying ? "applied" : "observed",
     reason: refusal?.code ?? null, record: auditRecord(attempt, refusal) };
   if (attempt.intent === null) {
-    try { ctx.audit.record(attempt.caller ? "routine" : "unverified", entry); }
-    catch { refusal = missing(ctx.authorityKey, "missing-evidence"); }
-  } else {
+    try {
+      if (attempt.recovered) attempt.intent = ctx.audit.intend(operation, entry.record);
+      else ctx.audit.record(attempt.caller ? "routine" : "unverified", entry);
+    } catch { refusal = missing(ctx.authorityKey, "missing-evidence"); }
+  }
+  if (attempt.intent !== null) {
     // The intent is stored, and the journal has every effect. A later attempt completes what this cannot write.
     try { ctx.audit.complete(attempt.intent, entry); } catch { console.warn("handover: the audit result is not recorded yet"); }
   }
   if (attempt.owned && applying) {
-    try { ctx.audit.settled(settledEffects(ctx, attempt.request!.handover_id)); } catch { console.warn("handover: the settlement audit is not complete yet"); }
+    try {
+      const { handover_id, request_id } = attempt.request!;
+      if (attempt.intent === null && isRecorded(ctx.authority.evidence.ledger(handover_id), attempt.caller!, attempt.request as TransferRequest)) ctx.audit.interrupt(handover_id, request_id);
+      ctx.audit.settled(settledEffects(ctx, handover_id));
+    } catch { console.warn("handover: the settlement audit is not complete yet"); }
   }
   res.writeHead(refusal?.status ?? (attempt.unfinished ? 202 : 200), { "content-type": "application/json", "cache-control": "no-store" })
     .end(JSON.stringify(refusal ? refusal.body(attempt.admitted) : { ok: true, data }));
