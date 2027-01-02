@@ -8,7 +8,9 @@ import { test, type TestContext } from "node:test";
 import { AccessStore } from "../src/accessStore.ts";
 import { loadConfig, type EdgeConfig, type PrincipalConfig } from "../src/config.ts";
 import { HandoverAuthority } from "../src/handover/authority.ts";
-import { initializeHandoverEvidence, type HandoverDirectories } from "../src/handover/evidence.ts";
+import type { HandoverEvent } from "../src/handover/events.ts";
+import { initializeHandoverEvidence, readHandoverStatus, type HandoverDirectories } from "../src/handover/evidence.ts";
+import { insertEvent, journalHead } from "../src/handover/journal.ts";
 import { ProtectedRecords } from "../src/handover/protectedRecord.ts";
 import { createEdgeServer } from "../src/server.ts";
 import { bound, HANDOVER, pairDirectories, predecessor } from "./support/handoverFixture.ts";
@@ -248,6 +250,42 @@ test("an open handover keeps its participants and accepts new ones", t => {
   withZ.evidence.append({ kind: "handover-closed", handover_id: HANDOVER, effect_id: null, payload: { reason: "predecessor-deleted" } });
   tree.install(PLACEMENT, placement(4));
   assert.equal(withZ.participants("owner-1").placement_revision, 4, "a closed handover no longer holds its participants");
+});
+
+test("a late writer of an older placement cannot shrink an open handover", t => {
+  const { authority, tree, directories } = authorityFixture(t);
+  const wide = (...machines: string[]) => [{ ...entry, excluded: [], participants: [...entry.participants, ...machines] }];
+  tree.install(PLACEMENT, placement(1));
+  authority.participants("owner-1");
+  authority.evidence.append({ ...bound, payload: { ...bound.payload, participants: entry.participants } });
+  const machines = [...config().machines, { name: "host-e", url: "http://127.0.0.1:1", token: "machine-token" }];
+  const other = new HandoverAuthority(directories, { ...config(), machines }, { ownershipMachines: () => [] }, tree.records);
+  t.after(() => other.close());
+
+  // A second edge accepts revision 3 right after this one has recorded revision 2.
+  tree.install(PLACEMENT, placement(2, wide("host-d")));
+  const exec = DatabaseSync.prototype.exec;
+  let commits = 0;
+  DatabaseSync.prototype.exec = function (sql: string) {
+    exec.call(this, sql);
+    if (sql !== "COMMIT" || ++commits !== 2) return;
+    tree.install(PLACEMENT, placement(3, wide("host-d", "host-e")));
+    other.participants("owner-1");
+  };
+  try { assert.throws(() => authority.participants("owner-1"), gap("revision-lower")); }
+  finally { DatabaseSync.prototype.exec = exec; }
+  const expansions = () => other.evidence.events(HANDOVER).filter(event => event.kind === "participants-expanded").map(event => event.payload.placement_revision);
+  assert.deepEqual(expansions(), [3]);
+  tree.install(PLACEMENT, placement(4, wide("host-d")));
+  assert.throws(() => other.participants("owner-1"), gap("participant-removed"));
+
+  const shrunk: HandoverEvent<"participants-expanded"> = { kind: "participants-expanded", handover_id: HANDOVER, effect_id: null,
+    payload: { participants: wide("host-d")[0]!.participants, placement_revision: 4 } };
+  assert.throws(() => other.evidence.append(shrunk), code("handover-record-invalid"));
+  assert.equal(readHandoverStatus(directories).continuity, "proved");
+  const journal = new DatabaseSync(join(directories.journal, "handover-journal.sqlite"));
+  try { insertEvent(journal, journalHead(journal), shrunk); } finally { journal.close(); }
+  assert.equal(readHandoverStatus(directories).continuity, "unavailable", "a replay refuses it too");
 });
 
 test("without continuity no placement is accepted", t => {

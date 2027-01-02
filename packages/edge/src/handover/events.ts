@@ -209,6 +209,10 @@ export class HandoverState {
     if ((event.kind === "batch-recorded" || event.kind === "effect-opened")
       && this.#requests.get(event.payload.request_id) !== event.handover_id) return invalid();
     if (event.effect_id !== null && event.kind !== "effect-opened" && this.#effects.get(event.effect_id) !== event.handover_id) return invalid();
+    if (event.kind === "participants-expanded") {
+      const kept = this.open.get(event.handover_id!)?.participants ?? [];
+      if (!kept.every(machine => event.payload.participants.includes(machine))) return invalid();
+    }
     if (event.kind === "effect-settled") {
       const decided = this.decisions.get(event.effect_id!)?.result;
       if (decided !== (event.payload.state === "committed" ? "commit" : "abort")) return invalid();

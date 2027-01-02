@@ -224,33 +224,32 @@ export class HandoverEvidence {
   }
 
   /**
-   * Records a placement before its first use. A new revision must be higher and must keep every
-   * participant of an open handover. The same revision must have the same content.
+   * Records a placement before its first use, then adds its new participants to each open handover. A new
+   * revision must be higher. The same revision must have the same content. No open handover may lose a participant.
    */
   acceptPlacement({ revision, sha256, owners }: Placement): void {
     const accepted = parseEvent({ kind: "placement-accepted", handover_id: null, effect_id: null,
       payload: { placement_revision: revision, placement_sha256: sha256, owners } });
     const participants = (owner: string): string[] => owners.find(entry => entry.owner === owner)?.participants ?? [];
-    this.#proved(pair => {
+    // One event per lock. Each step compares again, because another edge can accept a newer revision in between.
+    // After a crash, the next use of this revision adds what is missing.
+    const step = (): boolean => this.#proved(pair => {
       const { placement, open } = pair.replay.state;
       if (placement && revision < placement.revision) throw new CoverageGap("revision-lower");
-      if (placement?.revision === revision) {
-        if (placement.sha256 !== sha256) throw new CoverageGap("revision-reused");
-        return;
-      }
+      if (placement?.revision === revision && placement.sha256 !== sha256) throw new CoverageGap("revision-reused");
       for (const handover of open.values()) {
         if (!handover.participants.every(machine => participants(handover.owner).includes(machine))) throw new CoverageGap("participant-removed");
       }
-      pair.append(accepted);
+      if (placement?.revision !== revision) { pair.append(accepted); return true; }
+      for (const [handoverId, handover] of open) {
+        if (participants(handover.owner).length === handover.participants.length) continue;
+        pair.append(parseEvent({ kind: "participants-expanded", handover_id: handoverId, effect_id: null,
+          payload: { participants: participants(handover.owner), placement_revision: revision } }));
+        return true;
+      }
+      return false;
     });
-    // Each open handover keeps its own set. After a crash, the next use of this revision adds what is missing.
-    const expansions = this.#proved(pair => [...pair.replay.state.open]
-      .filter(([, handover]) => participants(handover.owner).length > handover.participants.length)
-      .map(([handoverId, handover]) => ({ handoverId, participants: participants(handover.owner) })));
-    for (const expansion of expansions) {
-      this.append({ kind: "participants-expanded", handover_id: expansion.handoverId, effect_id: null,
-        payload: { participants: expansion.participants, placement_revision: revision } });
-    }
+    while (step());
   }
 
   /** The recorded events of one handover, oldest first. */
