@@ -200,29 +200,30 @@ test("a decided child gets its parent, and an undecided one stays", async t => {
   assert.deepEqual([await reconcile(relay), decisionsOf(relay, open), owned.moves, held(relay)], [{ unresolved: [] }, ["abort"], [], []]);
 });
 
-/** Starts the rollback that ends a handover without messages and children. One host is lost during the release. */
-async function releasing(t: TestContext, step: string): Promise<{ relay: Relay; back: Identity; rollback: () => ReturnType<Relay["send"]> }> {
+/** Starts the rollback, or the final pass after a deletion, that ends a handover without messages and children. One host is lost during the release. */
+async function releasing(t: TestContext, step: string, deleted = false): Promise<{ relay: Relay; back: Identity; last: () => ReturnType<Relay["send"]> }> {
   const relay = await handoverRelay(t, { stage: "reversible" });
   relay.daemons["host-d"].state.children.length = 0;
   for (const name of ["predecessor", "successor"] as const) relay.startAt(name, "4");
   assert.equal((await relay.send("transfer", relay.transfer({ apply: true }))).status, 200);
   const back = relay.resume("predecessor");
   lose(relay, "host-b", call => call.body.close !== undefined && call.step === step);
-  const rollback = () => relay.send("transfer", relay.transfer({ direction: "rollback", apply: true, request_id: id(30), source: destination, destination: back }));
-  await rollback();
+  if (deleted) relay.remove();
+  const last = () => relay.send("transfer", relay.transfer({ apply: true, request_id: id(30), ...(deleted ? { final: true, source: back } : { direction: "rollback", source: destination, destination: back }) }));
+  await last();
   assert.equal(kinds(relay, "handover-closed").length, 0);
   forget(relay);
-  return { relay, back, rollback };
+  return { relay, back, last };
 }
 
-test("a recorded release is finished, and then the handover ends", async t => {
-  const { relay } = await releasing(t, "commit");
+for (const reason of ["rollback-complete", "predecessor-deleted"]) test(`a recorded release (${reason}) is finished, and then the handover ends`, async t => {
+  const { relay } = await releasing(t, "commit", reason === "predecessor-deleted");
   relay.revoke();
   assert.deepEqual(await reconcile(relay), { unresolved: [unresolved(effectOf(relay, "close"), "close", "commit", ["host-b"])] });
   assert.equal(kinds(relay, "handover-closed").length, 0);
   assert.deepEqual(calls(relay), ["host-b commit", "host-b inspect"], "the host is asked once in each run");
   online(relay);
-  assert.deepEqual([await reconcile(relay), kinds(relay, "handover-closed").map(({ payload }) => payload)], [{ unresolved: [] }, [{ reason: "rollback-complete" }]]);
+  assert.deepEqual([await reconcile(relay), kinds(relay, "handover-closed").map(({ payload }) => payload)], [{ unresolved: [] }, [{ reason }]]);
   const sequence = relay.sequence(), records = relay.audit().length;
   forget(relay);
   assert.deepEqual([await reconcile(relay), calls(relay), relay.sequence(), relay.audit().length], [{ unresolved: [] }, [], sequence, records]);
@@ -245,13 +246,13 @@ test("a release that every host confirmed still ends the handover", async t => {
 });
 
 test("an undecided release is given up, and no new one starts without a request", async t => {
-  const { relay, rollback } = await releasing(t, "prepare");
+  const { relay, last } = await releasing(t, "prepare");
   online(relay);
   relay.revoke();
   assert.deepEqual([await reconcile(relay), decisionsOf(relay, effectOf(relay, "close")), kinds(relay, "effect-opened").filter(({ payload }) => ((payload as Json).target as Json).kind === "close").length, kinds(relay, "handover-closed").length],
     [{ unresolved: [] }, ["abort"], 1, 0]);
   relay.designate(relay.coordinator);
-  assert.deepEqual([((await rollback()).body.data as Json).complete, kinds(relay, "handover-closed").length], [true, 1]);
+  assert.deepEqual([((await last()).body.data as Json).complete, kinds(relay, "handover-closed").length], [true, 1]);
 });
 
 test("a restart releases nothing, and the sessions stay reserved until one of the two triggers", async t => {
