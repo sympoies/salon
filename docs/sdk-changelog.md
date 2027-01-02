@@ -17,7 +17,8 @@ Changes in each Salon core SDK release, newest first.
 - The switch now also needs `AGENT_CONSOLE_HANDOVER_STAGE`, `forward` or `reversible` (#1637). Without it,
   the edge does not start while the switch is on. With `reversible`, the edge can give the unread mail and
   the children of a handover back to the predecessor, and then it releases both sessions. Every host must
-  have the same stage. An earlier edge cannot read a journal with such a release.
+  have the same stage. After the predecessor was deleted, a final transfer releases both sessions in either
+  stage. An earlier edge cannot read a journal with a release.
 - Upgrade to `agent-session` v1.47.20 or later for readers with `grant --history` (#1318).
   Older daemons provide no authorship information, so these readers see no user text from them.
   In mixed messages, readers see only the parts the daemon attributes to a person.

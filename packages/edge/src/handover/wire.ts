@@ -112,16 +112,25 @@ const observed = {
 const observedCoordinator = shape(observed);
 // The steps of a resume chain are checked together with the recorded ones.
 const chain = list(value => value, 1024);
-type Place = Pick<ClientRequest, "direction" | "source" | "destination">;
+type Place = Pick<ClientRequest, "direction" | "source" | "destination"> & { readonly final?: boolean };
+const record: Check<Readonly<Record<string, unknown>>> = value =>
+  value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : invalid();
 /** The host of each endpoint must attest its chain, and no other host may. */
 function chainsAt(machine: string, request: Place) {
   const { predecessor, successor } = endpointsOf(request);
   return { ...(machine === predecessor.machine ? { predecessor_resumes: chain } : {}), ...(machine === successor.machine ? { successor_resumes: chain } : {}) };
 }
+/** In place of its runtime, the host of the predecessor can prove that it was deleted. Only a final pass may meet that, and a rollback has none. */
+function deletionAt(value: unknown, machine: string, { source, final }: Place) {
+  const proved = final && machine === source.machine && Object.hasOwn(record(value), "predecessor_deleted");
+  return { ...(proved ? { predecessor_deleted: identity } : {}) };
+}
 const mail = { messages: list(sourceRow, MAX_ROWS), remaining_unread: small(epoch), other_incarnation_unread: small(epoch) };
 const observedAll = shape({ ...observed, predecessor_resumes: chain, successor_resumes: chain, ...mail });
 
-export type Observation = ReturnType<typeof observedCoordinator> & Partial<ReturnType<typeof observedAll>>;
+export type Observation = ReturnType<typeof observedCoordinator> & Partial<ReturnType<typeof observedAll>> & { readonly predecessor_deleted?: Identity };
+/** What a host says about the two sessions of a handover. */
+export type Attested = Pick<Observation, "runtimes" | "predecessor_resumes" | "successor_resumes" | "predecessor_deleted">;
 
 const resumeMembers = { from: identity, from_generation: generation, to: identity, to_generation: generation, outcome: oneOf("resumed", "failed-kept", "failed-restored", "failed-record-only") };
 const plainResume = shape(resumeMembers);
@@ -143,7 +152,7 @@ export const parseResume: Check<Resume> = value => {
 export function parseTransferObservation(value: unknown, machine: string, request: Place): Observation {
   const messages = (value as { messages?: unknown } | null)?.messages;
   if (Array.isArray(messages) && messages.length > MAX_ROWS) throw missing(machine, "limit-exceeded");
-  return shape({ ...observed, ...chainsAt(machine, request), ...(machine === request.source.machine ? mail : {}) })(value);
+  return shape({ ...observed, ...chainsAt(machine, request), ...deletionAt(value, machine, request), ...(machine === request.source.machine ? mail : {}) })(value);
 }
 
 const scannedChild = shape({ child: identity, runtime_generation: generation, if_revision: decimal(unsigned64) });
@@ -155,7 +164,7 @@ export type SettledChild = ReturnType<typeof settledChild>;
 const settledChildren = list(settledChild, MAX_EFFECTS);
 
 /** The answer of one participant to a scan. Only a host of the coordinator or of an endpoint also attests runtimes. */
-export type Scanned = Pick<Observation, "runtimes" | "predecessor_resumes" | "successor_resumes"> & { readonly children: ScannedChild[]; readonly settled_children?: SettledChild[] };
+export type Scanned = Attested & { readonly children: ScannedChild[]; readonly settled_children?: SettledChild[] };
 export function parseScan(value: unknown, machine: string, request: Place, required: boolean): Scanned {
   const { scan_complete, children, settled_children } = record(value);
   // Only a rollback has settled children. A host that leaves them out has another stage.
@@ -166,19 +175,17 @@ export function parseScan(value: unknown, machine: string, request: Place, requi
   } catch { listed = null; }
   if (scan_complete !== true || !listed?.every(({ child }) => child.machine === machine)
     || new Set(listed.map(({ child }) => child.session_id)).size !== listed.length) throw missing(machine, "incomplete-scan");
-  return shape({ ...observed, runtimes: list(runtime, required ? 8 : 0), children: scannedChildren, scan_complete: flag, ...(request.direction === "rollback" ? { settled_children: settledChildren } : {}), ...chainsAt(machine, request) })(value);
+  return shape({ ...observed, runtimes: list(runtime, required ? 8 : 0), children: scannedChildren, scan_complete: flag, ...(request.direction === "rollback" ? { settled_children: settledChildren } : {}), ...chainsAt(machine, request), ...deletionAt(value, machine, request) })(value);
 }
 
 /** What each required host attests for a parent change, on `observe` and on `prepare`. */
-export type ParentAttestation = Pick<Observation, "runtimes" | "predecessor_resumes" | "successor_resumes"> & { readonly lifecycle_enforced: boolean };
+export type ParentAttestation = Attested & { readonly lifecycle_enforced: boolean };
 export function parseParentAttestation(value: unknown, state: "observed" | "prepared", machine: string, request: Place): ParentAttestation {
   return shape({ ...observed, state: oneOf(state), lifecycle_enforced: flag, ...chainsAt(machine, request) })(value);
 }
 
 const attested = { ...observed, state: oneOf("prepared") };
 const preparedCoordinator = shape(attested);
-const record: Check<Readonly<Record<string, unknown>>> = value =>
-  value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : invalid();
 const ordinary = { envelope: record, source_message_id: uuid, source_revision: generation, kind: oneOf("ordinary") };
 const ordinaryDelivery = shape(ordinary);
 const replyDelivery = shape({ ...ordinary, kind: oneOf("reply"), forward_effect_id: uuidV7, reply_copy_id: uuid });
@@ -198,11 +205,11 @@ const deliveryOf = (direction: ClientRequest["direction"]): Check<Delivery> => v
   if (alreadyForwarded && (already_forwarded !== true || link.kind === "return")) return invalid();
   return { sent: record(value), link: link.kind === "ordinary" ? ordinaryDelivery(link) : linked(link), alreadyForwarded };
 };
-export type Prepared = ReturnType<typeof preparedCoordinator> & Pick<Observation, "predecessor_resumes" | "successor_resumes"> & { readonly delivery?: Delivery };
+export type Prepared = ReturnType<typeof preparedCoordinator> & Attested & { readonly delivery?: Delivery };
 
 /** The answer to `prepare` on the transfer route. For a message the host of the source returns its delivery. */
 export function parsePrepared(value: unknown, machine: string, request: Place, row: boolean): Prepared {
-  return shape({ ...attested, ...chainsAt(machine, request), ...(row && machine === request.source.machine ? { delivery: deliveryOf(request.direction) } : {}) })(value);
+  return shape({ ...attested, ...chainsAt(machine, request), ...deletionAt(value, machine, request), ...(row && machine === request.source.machine ? { delivery: deliveryOf(request.direction) } : {}) })(value);
 }
 
 /** The recorded parent of a moved child. `sent` is the complete lineage as its host returned it. */

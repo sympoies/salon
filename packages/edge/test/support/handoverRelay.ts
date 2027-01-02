@@ -90,7 +90,7 @@ export const LAST_REVISION = "18446744073709551614";
 interface Launch { readonly identity: Identity; readonly runtime_generation: string }
 export type Outcome = "resumed" | "failed-kept" | "failed-restored" | "failed-record-only";
 /** One of the two sessions as its host knows it: the launch that the handover was bound to, and every resume since then. */
-export interface Endpoint { base: Identity; record: Launch; broker: Launch; readonly steps: Json[] }
+export interface Endpoint { base: Identity; record: Launch; broker: Launch; readonly steps: Json[]; deleted?: boolean }
 const endpoint = (identity: Identity): Endpoint => ({ base: identity, record: { identity, runtime_generation: MAX_U64 }, broker: { identity, runtime_generation: MAX_U64 }, steps: [] });
 export const sameSession = (left: Identity, right: Identity): boolean =>
   left.machine === right.machine && left.session_id === right.session_id && left.session_created_at === right.session_created_at;
@@ -155,7 +155,7 @@ async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagemen
       const body = decode(raw.toString()) as Json;
       const { step, effect_id } = body as { step: string; effect_id: string };
       assert.match(effect_id, UUID_V7);
-      const request = body.request as { handover_id: string; direction: string; source: Identity; destination: Identity; child?: Identity; runtime_generation: unknown; if_revision: unknown };
+      const request = body.request as { handover_id: string; direction: string; source: Identity; destination: Identity; final?: boolean; child?: Identity; runtime_generation: unknown; if_revision: unknown };
       const isSource = request.source.machine === machine, isDestination = request.destination.machine === machine;
       const [predecessor, successor] = request.direction === "rollback" ? [request.destination, request.source] : [request.source, request.destination];
       const isPredecessor = predecessor.machine === machine, isSuccessor = successor.machine === machine;
@@ -168,7 +168,7 @@ async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagemen
       if (scan) assert.deepEqual([body.scan, step, op], [true, "observe", "transfer"]);
       assert.ok(calls.every(earlier => earlier.effect !== effect_id || (earlier.body.scan !== undefined) === scan), "a scan has its own effect");
       if (body.close !== undefined) assert.deepEqual([body.close, op, request.direction, scan, step === "observe", Object.keys(body).filter(key => !["request", "step", "effect_id", "close", "predecessor_base", "successor_base"].includes(key))],
-        ["rollback-complete", "transfer", "rollback", false, false, []]);
+        request.direction === "rollback" ? ["rollback-complete", "transfer", "rollback", false, false, []] : ["predecessor-deleted", "transfer", "forward", false, false, []]);
       assert.ok(calls.every(earlier => earlier.effect !== effect_id || earlier.body.close === body.close), "every step of a close says so");
       assert.ok(!released.has(request.handover_id) || step === "inspect" || effects.get(effect_id)?.close, "a released handover is not read or changed again");
       assert.ok(calls.every(earlier => earlier.effect !== effect_id || encode(earlier.body.request) === encode(body.request)), "an effect keeps its request");
@@ -179,6 +179,13 @@ async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagemen
       if (attesting && [request.source, request.destination].some(identity => identity.machine === machine
         && (known(identity)?.record.identity.session_incarnation ?? identity.session_incarnation) !== identity.session_incarnation)) {
         answer(res, 409, { ok: false, error: { code: "session-incarnation-conflict", message: PEER_TEXT, details: {} } });
+        return;
+      }
+      // The proof of the deletion exists for a final pass in the forward direction only.
+      const gone = attesting && endpoints.predecessor.deleted === true && sameSession(predecessor, endpoints.predecessor.base) && isPredecessor;
+      if (gone && !(request.direction === "forward" && request.final)) {
+        if (request.direction === "rollback") answer(res, 403, { ok: false, error: { code: "handover-rollback-forbidden", message: PEER_TEXT, details: {} } });
+        else answer(res, 503, { ok: false, error: { code: "handover-evidence-unavailable", message: PEER_TEXT, details: { machine, cause: "missing-evidence" } } });
         return;
       }
       const caller = binding.caller as Identity;
@@ -206,7 +213,7 @@ async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagemen
           return;
         }
         if (!settled && body.close && (mine.some(({ state: held }) => held === "prepared")
-          || ((isSource || isDestination) && !mine.some(({ state: held, direction }) => held === "committed" && direction === "rollback")))) {
+          || ((isSource || isDestination) && !mine.some(({ state: held, direction }) => held === "committed" && direction === request.direction)))) {
           answer(res, 409, { ok: false, error: { code: "handover-order-invalid", message: PEER_TEXT, details: {} } });
           return;
         }
@@ -272,10 +279,11 @@ async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagemen
           .map(({ identity, generation, revision }) => ({ child: identity, runtime_generation: u64(generation), if_revision: u64(revision) })),
         ...(scan ? { scan_complete: true } : {}), ...(scan && request.direction === "rollback" ? { settled_children: settledChildren(successor) } : {}),
         runtimes: [
-          ...(isSource ? [runtime(request.source, true)] : []), ...(isDestination ? [runtime(request.destination, false)] : []),
+          ...(isSource && !gone ? [runtime(request.source, true)] : []), ...(isDestination ? [runtime(request.destination, false)] : []),
           ...(caller.machine === machine && !same(caller, request.destination) ? [runtime(caller, false)] : []),
           ...(owned ? [{ ...runtime(owned.identity, false), runtime_generation: u64(owned.generation), role: "Reviewer_1" }] : []),
         ],
+        ...(gone ? { predecessor_deleted: endpoints.predecessor.record.identity } : {}),
         ...(op === "parent" ? { lifecycle_enforced: state.enforced } : {}),
         ...(isPredecessor ? { predecessor_resumes: known(predecessor)?.steps ?? [] } : {}), ...(isSuccessor ? { successor_resumes: known(successor)?.steps ?? [] } : {}),
         ...(isSource && step === "observe" && op === "transfer" && !scan ? { messages: state.messages, remaining_unread: state.remaining, other_incarnation_unread: state.other } : {}),
@@ -377,6 +385,11 @@ export async function handoverRelay(t: TestContext, options: RelayOptions = {}) 
     claim("owner-1", state.record.identity);
     return state.record.identity;
   };
+  /** The guarded delete of the predecessor: it has no unread mail, and its host keeps the proof. */
+  const remove = (): void => {
+    Object.assign(daemons[endpoints.predecessor.base.machine as Machine].state, { messages: [], remaining: 0, other: 0 });
+    endpoints.predecessor.deleted = true;
+  };
   t.after(() => access.close());
 
   const config: EdgeConfig = makeEdgeConfig({
@@ -427,7 +440,7 @@ export async function handoverRelay(t: TestContext, options: RelayOptions = {}) 
     try { return reader.prepare(sql).all() as Json[]; } finally { reader.close(); }
   };
   return {
-    coordinator, daemons, endpoints, startAt, resume, owned, adopt, directories, tree, db, access, claim, designate, place, participants, transfer, parent, send, query,
+    coordinator, daemons, endpoints, startAt, resume, remove, owned, adopt, directories, tree, db, access, claim, designate, place, participants, transfer, parent, send, query,
     stop: (): Promise<void> => edge.shutdown(),
     port: (): number => port,
     /** Starts one more edge on the same files and returns its port. */

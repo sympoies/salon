@@ -109,7 +109,8 @@ function* settledEffects(ctx: HandoverContext, handoverId: string): Iterable<[st
     const { id, opened, reserved, decided, settled } = effect;
     const { caller } = ledger!.requests.get(opened.request_id)!;
     if (!decided || !ledger!.closed(effect)) continue;
-    yield [id, { handover_id: handoverId, caller, ...opened, destination_message_id: reserved?.delivery?.destination_message_id
+    const target = opened.target.kind === "close" ? { kind: opened.target.kind, reason: opened.target.reason } : opened.target;
+    yield [id, { handover_id: handoverId, caller, ...opened, target, destination_message_id: reserved?.delivery?.destination_message_id
       ?? settled.get(opened.destination.identity.machine)?.receipt?.message_id ?? null, parent_revision: opened.target.kind === "child" ? settled.get(opened.target.child.machine)?.lineage?.parent_revision ?? null : null,
       result: decided.result, reason: decided.reason }];
   }
