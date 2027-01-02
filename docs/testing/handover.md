@@ -228,6 +228,46 @@ Check the request log of `host-x`, or a listener on its port. It got no handover
 
 Do steps 3 to 9 once more with a new coordinator. Designate it after step 6, and use new request keys.
 
+### A host that misses the release
+
+The last request of a rollback tells every host to release both sessions. Here `host-d` agrees to it and then misses the
+decision. Use a new handover that has moved a child on `host-d`, and do this twice: once with each change of step 4.
+
+1. Write a filter for the calls from the relay to `host-d`, and start it in its own terminal. While the file
+   `miss-release` exists, it drops the decision:
+
+   ```bash
+   cat > "$T/filter.mjs" <<'FILTER'
+   import { existsSync } from "node:fs";
+   import { createServer, request } from "node:http";
+   const [port, target] = process.argv.slice(2), marker = `${process.env.T}/miss-release`;
+   const dropped = body => {
+     try { const { close, step } = JSON.parse(body); return close !== undefined && step !== "prepare" && existsSync(marker); }
+     catch { return false; }
+   };
+   createServer(async (req, res) => {
+     const chunks = [];
+     for await (const chunk of req) chunks.push(chunk);
+     const body = Buffer.concat(chunks);
+     if (dropped(body)) return res.destroy();
+     request(new URL(req.url, target), { method: req.method, headers: req.headers }, answer => {
+       res.writeHead(answer.statusCode, answer.headers);
+       answer.pipe(res);
+     }).on("error", () => res.destroy()).end(body);
+   }).listen(Number(port), "127.0.0.1");
+   FILTER
+   node "$T/filter.mjs" 18794 http://127.0.0.1:18784
+   ```
+
+2. Put `http://127.0.0.1:18794` as the address of `host-d` in `settings.mjs`. Write the settings again and restart the
+   relay.
+3. Do steps 3 to 8 of this run. Then run `touch "$T/miss-release"`, and apply the rollback until `complete` is `true`. A
+   new handover of S is refused with `handover-binding-conflict`.
+4. Restart P, or designate another coordinator. Then run `rm "$T/miss-release"`.
+5. Run `rollback "$R9" --apply` with a new key and the current launches. It is refused with
+   `handover-rollback-forbidden`, but the relay sends the decision first.
+6. `handover_audit_effects` now has the row with the target `close`. The new handover of S works.
+
 ## Run 6: C on a third host
 
 Repeat runs 2 and 5 with C on `host-c`. Neither endpoint is then on the host of C.
@@ -260,7 +300,9 @@ credentials or real host names into a public record.
 
 ## Clean up
 
-1. As root, remove both protected files.
-2. Run `handover reconcile` until `unresolved` is empty.
-3. Delete the test sessions on every host, stop the daemons and remove their state directories.
-4. Stop the relay and remove `$T`. This deletes its journal, so do it only after the record is complete.
+1. End every handover that is still open: complete its rollback, or delete P and send one more final transfer as in run 7.
+   Until then S stays bound, and its host refuses to delete it. This needs the designation, so do it first.
+2. As root, remove both protected files.
+3. Run `handover reconcile` until `unresolved` is empty.
+4. Delete the test sessions on every host, stop the daemons and remove their state directories.
+5. Stop the relay and remove `$T`. This deletes its journal, so do it only after the record is complete.
