@@ -97,7 +97,7 @@ The host must:
 
 ## Run the installed owner commands
 
-The installed edge package exposes four owner-local commands:
+The installed edge package exposes five owner-local commands:
 
 - `agent-console-test-credential` creates, revokes and audits tester and sender credentials,
   and grants or removes a sender's session access.
@@ -108,6 +108,8 @@ The installed edge package exposes four owner-local commands:
   outbox lifecycle fence. See [Outbox lifecycle recovery](outbox-lifecycle-recovery.md).
 - `agent-console-outbox-pause` pauses new replies while an edge is replaced.
   See [Reply maintenance pause](reply-maintenance-pause.md).
+- `agent-console-handover` creates, inspects and backs up the relay's handover journal.
+  The edge does not use the journal yet. Run the command with `--help` for its arguments.
 
 The first two:
 

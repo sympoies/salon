@@ -85,6 +85,7 @@ test("installed compiled core starts an authenticated edge and composes a generi
       "agent-console-machine-preferences",
       /machine preference failed: usage:/,
     );
+    expectHarmlessOwnerCommandProbe("agent-console-handover", /^\{"code":"handover-invalid-request"\}\n$/);
     // Node 24 rejects TypeScript modules in node_modules on the source-only base.
     run(process.execPath, ["--input-type=module", "--eval", "await import('@agent-console/edge/start')"]);
     const consumerPrefix = `${realpathSync(consumer)}/`;
