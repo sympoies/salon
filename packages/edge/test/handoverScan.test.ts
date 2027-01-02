@@ -2,9 +2,10 @@
 import { strict as assert } from "node:assert";
 import type { ServerResponse } from "node:http";
 import { test, type TestContext } from "node:test";
+import type { HandoverEvent } from "../src/handover/events.ts";
 import { MachinePreferencesStore } from "../src/machinePreferences.ts";
 import { id } from "./support/handoverFixture.ts";
-import { events } from "./support/handoverJournal.ts";
+import { events, fillJournal } from "./support/handoverJournal.ts";
 import {
   answer, assertRefused, AUTHORITY, child, encode, handoverRelay, LAST_REVISION, mailRow, MACHINES, MAX_U64, PEER_TEXT, refusal, session, u64, type Machine, type Relay, type RelayOptions,
 } from "./support/handoverRelay.ts";
@@ -96,6 +97,7 @@ test("a message without a final result keeps a pass from being complete", async 
 const FAILURES: readonly [string, Machine, (data: Json, res: ServerResponse) => unknown, string][] = [
   ["a dropped call", "host-d", (_data, res) => { res.destroy(); }, "unreachable"],
   ["another stage", "host-d", data => ({ ...data, handover_stage: "reversible" }), "stage-mismatch"],
+  ["another stage without an end mark", "host-d", data => ({ ...data, handover_stage: "reversible", scan_complete: false }), "stage-mismatch"],
   ["an unknown route", "host-d", (_data, res) => { answer(res, 404, "not found"); }, "stage-mismatch"],
   ["an unknown member", "host-d", data => ({ ...data, note: PEER_TEXT }), "stage-mismatch"],
   ["its own failed scan", "host-d", (_data, res) => { answer(res, 503, { ok: false, error: { code: "handover-evidence-unavailable", message: PEER_TEXT, details: { machine: "host-a", cause: "incomplete-scan" } } }); }, "incomplete-scan"],
@@ -178,6 +180,11 @@ test("a placement that changes during a scan makes it incomplete", async t => {
   onScan(relay, "host-d", data => { relay.place(revision += 1, { participants: ["host-a", "host-b", "host-c"] }); return data; });
   assert.deepEqual(summary(await final(relay, 2)), gap, "a participant that is gone");
   assert.equal((relay.audit().at(-1)!.scan as Json).failure, "participant-removed");
+  relay.place(revision += 1);
+  onScan(relay, "host-d", data => { relay.place(revision += 1, { participants: ["host-a", "host-c", "host-d"] }); return data; });
+  assertRefused(await preview(relay), ...unavailable("host-b", "coverage-gap"));
+  relay.place(revision += 1);
+  assert.deepEqual(summary(await final(relay, 2)).at(-2), { machine: "host-b", cause: "coverage-gap" }, "a host that the handover needs is named");
   relay.daemons["host-d"].state.behavior = null;
   relay.place(revision += 1);
   assert.equal(((await final(relay, 2)).body.data as Json).complete, true);
@@ -194,7 +201,24 @@ test("children and the result of a batch are only for the coordinator of this mo
     const reply = await (apply ? final(relay, 2) : preview(relay));
     assertRefused(reply, 403, code);
     assert.equal(scans(relay, "host-d").length, 1);
+    assert.equal(relay.audit().at(-1)!.scan, null, "this scan has no result");
   });
+});
+
+test("an effect that another request has open keeps a pass from being complete", async t => {
+  const relay = await relayWith(t, 1);
+  relay.daemons["host-d"].state.children.length = 0;
+  onScan(relay, "host-d", data => {
+    const [requested, opened] = ["request-bound", "effect-opened"].map(kind => events(relay).find(event => event.kind === kind)!);
+    fillJournal(relay, [
+      { ...requested!, payload: { ...requested!.payload, request_id: id(8) } } as HandoverEvent,
+      { ...opened!, effect_id: id(60), payload: { ...opened!.payload, request_id: id(8), target: { kind: "mail", source_message_id: id(500), source_revision: "1" } } } as HandoverEvent,
+    ]);
+    return data;
+  });
+  assert.deepEqual(summary(await final(relay, 2)), [true, true, false, ["delivered"], [], null, false]);
+  relay.daemons["host-d"].state.behavior = null;
+  assert.equal(((await final(relay, 2)).body.data as Json).complete, true, "the next pass ends that effect first");
 });
 
 test("an endpoint that restarts before the scan is not a failed scan", async t => {

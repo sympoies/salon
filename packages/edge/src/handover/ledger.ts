@@ -85,7 +85,7 @@ export class Ledger {
   }
 
   /** An effect is decided, and every host has confirmed that. */
-  closed(effect: Effect): boolean { return effect.decided !== null && this.hosts(effect).every(machine => effect.settled.has(machine)); }
+  closed(effect: Effect): boolean { return this.hosts(effect).every(machine => effect.settled.has(machine)); }
 
   /** Every host of a committed effect has confirmed it. */
   done(effect: Effect | undefined): boolean {
