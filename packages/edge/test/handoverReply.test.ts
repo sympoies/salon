@@ -61,6 +61,7 @@ test("a reply without the whole proof stays unread at the source", async t => {
     ["an unknown launch of the successor", replyBy({ ...successor, session_incarnation: "unknown-launch" }, forward)],
     ["a service as author", replyBy({ machine: "host-b", service_id: "service", service_generation: "one" }, forward)],
     ["a reply to another session", replyBy(successor, forward, { original_recipient: address(other) })],
+    ["a reply that another session forwarded", replyBy(successor, forward, { original_recipient: address(other), hops: [hop(other, destination, 300)] })],
     ["a longer way", replyBy(successor, forward, { original_message_id: id(299), original_recipient: address(other), hops: [hop(other, source, 299), hop(source, destination, 300)] })],
     ["another copy", replyBy(successor, { ...forward, copy: id(8) })],
     ["an unknown forward effect", replyBy(successor, { ...forward, effect: id(7) })],

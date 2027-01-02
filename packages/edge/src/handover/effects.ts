@@ -178,17 +178,16 @@ export class RelayEffect {
 
   /**
    * The successor wrote the reply to the predecessor itself, after it had received the copy, and the copy is not such a
-   * reply. An earlier launch can have received the copy. Only a final pass collects replies.
+   * reply. An earlier launch can have received the copy. Only a final pass collects replies. The envelope check proved
+   * that the first hop starts at the original recipient and the last one at the source, so one hop has both.
    */
   #provedReply(link: Delivery["link"] & { readonly kind: "reply" }): boolean {
     const ledger = this.#ctx.authority.evidence.ledger(this.request.handover_id)!;
-    const { original_sender, original_recipient, hops } = (link.envelope as { forwarding: Record<"original_sender" | "original_recipient", Address> & { hops: unknown[] } }).forwarding;
-    const { machine, session_id, session_incarnation } = this.request.source;
+    const { original_sender, hops } = (link.envelope as { forwarding: { original_sender: Address; hops: unknown[] } }).forwarding;
     const receipt = this.#forwardReceipt(link);
     const holder = receipt ? ledger.launchOf(receipt.recipient) : -1;
     return "final" in this.request && this.request.final && holder >= 0
       && ledger.effects.get(link.forward_effect_id)!.reserved?.delivery?.kind === "ordinary" && hops.length === 1
-      && original_recipient.machine === machine && original_recipient.session_id === session_id && original_recipient.session_incarnation === session_incarnation
       && ledger.launchOf(original_sender) >= holder;
   }
 
