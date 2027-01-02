@@ -219,6 +219,9 @@ test("a rollback without its proofs is refused and leaves no trace", async t => 
     const sequence = relay.sequence();
     for (const apply of [false, true]) assertRefused(await rollback(relay, 3, { apply }), 409, "handover-reconcile-required");
     assert.equal(relay.sequence(), sequence);
+    // Only a forward request ends the pair. Nothing has moved then, so nothing can go back.
+    assertRefused(await forward(relay, 4, { source: relay.endpoints.predecessor.record.identity }), 409, "session-incarnation-conflict");
+    for (const apply of [false, true]) assertRefused(await rollback(relay, 3, { apply }), 403, "handover-rollback-forbidden");
   });
   await t.test("a reversal without mail that a host refuses", async t => {
     const relay = await bound(t);
@@ -303,7 +306,7 @@ test("a copy without the whole proof of its way stays at the successor", async t
   const [pair, , second] = kinds(relay, "effect-opened");
   const other = address(session("host-b", "other"));
   const forbidden = [403, "handover-rollback-forbidden", {}] as const;
-  const mismatch = unavailable("host-b", "stage-mismatch"), missing = unavailable("host-b", "missing-evidence");
+  const mismatch = unavailable("host-b", "stage-mismatch");
   const expiry = (value: Json) => ({ ...value, envelope: { ...value.envelope as Json, expires_at_epoch: (value.envelope as { expires_at_epoch: number }).expires_at_epoch - 1 } });
   const cases: [string, (value: Json) => Json, readonly [number, string, unknown]][] = [
     ["an unknown forward effect", value => ({ ...value, forward_effect_id: id(7) }), forbidden],
@@ -335,7 +338,9 @@ test("a copy without the whole proof of its way stays at the successor", async t
       forwarder: address(relay.endpoints.successor.record.identity), recipient: address(predecessor), forwarded_at_epoch: (value.envelope as Json).created_at_epoch }] })(value), forbidden],
     ["a copy that is already there", value => ({ ...value, already_forwarded: true }), mismatch],
     ["a reply", value => ({ ...value, kind: "reply", reply_copy_id: value.source_message_id }), mismatch],
-    ["an ordinary message", ({ forward_effect_id: _effect, ...value }) => ({ ...value, kind: "ordinary" }), missing],
+    ["the copy as a message of its own", ({ source_message_id, source_revision, envelope }) => ({ source_message_id, source_revision, kind: "ordinary",
+      envelope: transferEnvelope({ source_message_id, source_revision }, relay.endpoints.successor.record.identity, predecessor, (envelope as Json).message_id as string) }), forbidden],
+    ["an ordinary message", ({ forward_effect_id: _effect, ...value }) => ({ ...value, kind: "ordinary" }), forbidden],
   ];
   for (const [index, [name, change, expected]] of cases.entries()) {
     state.delivery = change;

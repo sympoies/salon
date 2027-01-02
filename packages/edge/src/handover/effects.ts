@@ -173,15 +173,17 @@ export class RelayEffect {
     const { source, destination } = this.request;
     // The checks of the ordinary relay use numbers. A value beyond their exact range is refused there.
     const returned = link.kind === "return";
+    // A copy that this handover delivered goes back with its whole way, never as a message of its own.
+    const copied = this.request.direction === "rollback" && link.kind === "ordinary" && this.#ctx.authority.evidence.ledger(this.request.handover_id)!.delivered(source_message_id);
     const collectedReply = link.kind === "reply" || (returned && this.#forward(link)?.reserved?.delivery?.kind === "reply");
     const envelope = parseEnvelope(JSON.parse(encodeExact(link.envelope)), { collectedReply, returned, withoutBody: source.machine === destination.machine });
     const same = (left: object, right: Identity): boolean => "session_id" in left && sameAddress(left as Address, right);
     const hop = (link.envelope as { forwarding?: { hops: { source_message_id: string; source_revision: bigint }[] } }).forwarding?.hops.at(-1);
-    const proved = envelope?.schema_version === "agent-session.remote-transfer.v1" && same(envelope.from, source) && same(envelope.to, destination)
+    const proved = !copied && envelope?.schema_version === "agent-session.remote-transfer.v1" && same(envelope.from, source) && same(envelope.to, destination)
       && link.source_message_id === source_message_id && link.source_revision === source_revision
       && (link.kind === "return" ? this.#provedReturn(link) : hop?.source_message_id === source_message_id && String(hop.source_revision) === source_revision)
       && (link.kind !== "reply" || this.#provedReply(link));
-    if (!proved) throw returned ? new Refusal("handover-rollback-forbidden", { machine: source.machine, failure: "return-invalid" }) : missing(source.machine, "missing-evidence");
+    if (!proved) throw returned || copied ? new Refusal("handover-rollback-forbidden", { machine: source.machine, failure: "return-invalid" }) : missing(source.machine, "missing-evidence");
   }
 
   /**

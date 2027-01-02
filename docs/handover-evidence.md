@@ -236,7 +236,7 @@ successfully since the handover began. Use the same handover ID and a new reques
 | --- | --- |
 | `handover-rollback-forbidden` | No handover with this ID holds the two sessions, or a copy has no complete proof of its way. In the second case, the audit has `failure` `return-invalid` and the host in `machine`. |
 | `handover-order-invalid` for a forward request | A rollback has closed the forward direction. |
-| `handover-reconcile-required` | A step of the other direction is not resolved. Send the request again. A forward request that had already changed something also gets this answer after the rollback began, and keeps it. The audit then has `handover-order-invalid` in `refused`. |
+| `handover-reconcile-required` | A step of the other direction is not resolved. Send the request again. If the answer stays, the handover may not have held both sessions yet. Only a forward request can end that, so repeat the forward request first. If the rollback then answers `handover-rollback-forbidden`, nothing had moved, and nothing has to go back. A forward request that had already changed something also gets this answer after the rollback began, and keeps it. The audit then has `handover-order-invalid` in `refused`. |
 
 A journal from before this version needs no conversion, and its mail can go back.
 

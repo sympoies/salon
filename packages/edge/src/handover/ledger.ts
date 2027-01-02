@@ -110,6 +110,11 @@ export class Ledger {
   /** The newest effect of a message, from any request, because a message moves only once. */
   mail(messageId: string): Effect | undefined { return this.#mail.get(messageId); }
 
+  /** Whether an effect of this handover has delivered this copy. */
+  delivered(messageId: string): boolean {
+    return [...this.effects.values()].some(({ settled }) => [...settled.values()].some(({ receipt }) => receipt?.message_id === messageId));
+  }
+
   /** Why the newest attempt of one request to move a message was given up. */
   abortReason(requestId: string, messageId: string): string | null {
     return [...this.effects.values()].findLast(({ opened }) => opened.request_id === requestId
