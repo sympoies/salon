@@ -28,10 +28,9 @@ export interface HandoverConfig extends HandoverDirectories {
   readonly stage: Stage;
 }
 
-/** Reads the stage of a deployment. The relay cannot close a handover yet, so none may be reversible. */
+/** Reads the stage of a deployment. */
 export function requireStage(value: string): Stage {
-  if (value === "reversible") throw new Error("AGENT_CONSOLE_HANDOVER_STAGE cannot be reversible yet: this version cannot close a handover");
-  if (value !== "forward") throw new Error("AGENT_CONSOLE_HANDOVER_STAGE must be forward or reversible");
+  if (value !== "forward" && value !== "reversible") throw new Error("AGENT_CONSOLE_HANDOVER_STAGE must be forward or reversible");
   return value;
 }
 
@@ -303,7 +302,7 @@ export class HandoverEvidence {
     });
   }
 
-  /** The recorded state of one open handover. */
+  /** The recorded state of one handover. */
   ledger(handoverId: string): Ledger | undefined { return this.#proved(pair => pair.replay.state.ledgers.get(handoverId)); }
 
   /** The recorded events of one handover, oldest first. */

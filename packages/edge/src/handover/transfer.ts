@@ -1,6 +1,6 @@
 import { verifyChain } from "./chain.ts";
 import type { Identity } from "./events.ts";
-import { endpointsOf, type Direction, type Endpoint, type Ledger, type Resume } from "./ledger.ts";
+import { endpointsOf, sinceCreation, type Direction, type Endpoint, type Ledger, type Resume } from "./ledger.ts";
 import { missing, Refusal } from "./refusal.ts";
 import { scanChildren, wireChildren, type Reading } from "./scan.ts";
 import { callDaemon, newUuidV7 } from "./transport.ts";
@@ -15,10 +15,10 @@ export function settled<T>(results: readonly PromiseSettledResult<T>[]): T[] {
   return results.map(result => (result as PromiseFulfilledResult<T>).value);
 }
 
-/** A rollback needs the handover that it reverses, and the first one closes the forward direction for good. */
+/** A rollback needs the handover that it reverses. The first one closes the forward direction for good, and so does the end of the handover. */
 export function assertDirection(ledger: Ledger | undefined, direction: Direction): void {
   const reversal = ledger?.pair("rollback");
-  if (direction === "forward" && reversal) throw new Refusal(reversal.decided ? "handover-order-invalid" : "handover-reconcile-required");
+  if (direction === "forward" && (reversal || ledger?.released)) throw new Refusal(!reversal || reversal.decided ? "handover-order-invalid" : "handover-reconcile-required");
   const held = ledger?.pair("forward");
   if (direction === "rollback" && !held?.decided) throw new Refusal(held ? "handover-reconcile-required" : "handover-rollback-forbidden");
 }
@@ -54,11 +54,14 @@ export function verifyEndpoints(machines: readonly string[], observations: reado
   return { source: stopped, destination: ready, resumes };
 }
 
-/** Exactly a delivered row carries a receipt, and it is of exactly this copy at this destination or at an earlier launch of it. */
-export function verifiedReceipt({ state, receipt, destination_message_id }: SourceRow, { direction, destination }: Pick<ClientRequest, "direction" | "destination">, ledger: Ledger | undefined): boolean {
+/**
+ * Exactly a delivered row carries a receipt, and it is of exactly this copy at this destination or at an earlier launch of
+ * it. A copy that was forwarded before is not older than the session that has it.
+ */
+export function verifiedReceipt({ state, reason, receipt, destination_message_id }: SourceRow, { direction, destination }: Pick<ClientRequest, "direction" | "destination">, ledger: Ledger | undefined): boolean {
   if (receipt === null || state !== "delivered") return receipt === null && state !== "delivered";
   const { machine, session_id, session_incarnation } = receipt.recipient;
-  return receipt.message_id === destination_message_id && ((ledger !== undefined && ledger.launchOf(direction === "forward" ? "successor" : "predecessor", receipt.recipient) >= 0)
+  return receipt.message_id === destination_message_id && (reason !== "already-forwarded" || sinceCreation(destination, receipt.persisted_at_epoch)) && ((ledger !== undefined && ledger.launchOf(direction === "forward" ? "successor" : "predecessor", receipt.recipient) >= 0)
     || (machine === destination.machine && session_id === destination.session_id && session_incarnation === destination.session_incarnation));
 }
 
@@ -71,6 +74,8 @@ export async function previewTransfer(reading: Reading): Promise<object> {
   const ledger = ctx.authority.evidence.ledger(request.handover_id);
   assertDirection(ledger, request.direction);
   if (ledger && !ledger.joins(request)) throw new Refusal("handover-binding-conflict");
+  // No host counts or scans for a released handover.
+  if (ledger?.released) throw new Refusal(ledger.requests.has(request.request_id) ? "handover-binding-conflict" : "handover-rollback-forbidden");
   const effectId = newUuidV7();
   const results = await Promise.allSettled(machines.map(machine => callDaemon(ctx, { owner }, machine, { operation: "transfer", caller, request, step: "observe", effectId },
     data => parseTransferObservation(data, machine, request))));

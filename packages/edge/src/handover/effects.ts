@@ -1,9 +1,9 @@
 import { envelope as parseEnvelope } from "../coordinationRelay.ts";
 import type { HandoverContext } from "./admission.ts";
 import { Unfinished, type Clock } from "./clock.ts";
-import { HandoverError, type HandoverEvent, type Identity } from "./events.ts";
+import { HandoverError, type CloseReason, type HandoverEvent, type Identity } from "./events.ts";
 import { EvidenceUnavailable } from "./journal.ts";
-import { COPY_MISSING, endpointsOf, sameAddress, type Address, type Effect, type Ledger } from "./ledger.ts";
+import { COPY_MISSING, endpointsOf, sameAddress, sinceCreation, type Address, type Effect, type Ledger } from "./ledger.ts";
 import { MissingCopy, missing, Refusal, RowRefusal, stillOpen, unresolved } from "./refusal.ts";
 import { verifyPolicy } from "./policy.ts";
 import { verifyEndpoints } from "./transfer.ts";
@@ -20,7 +20,7 @@ import {
 interface SentEnvelope {
   readonly message_id: string; readonly body_sha256: string; readonly expires_at_epoch: bigint;
   readonly forwarding: { readonly original_message_id: string; readonly hops: readonly {
-    readonly source_message_id: string; readonly source_revision: bigint; readonly forwarder: Address; readonly recipient: Address;
+    readonly source_message_id: string; readonly source_revision: bigint; readonly forwarder: Address; readonly recipient: Address; readonly forwarded_at_epoch: bigint;
     readonly recipient_transfers?: readonly { readonly message_id: string; readonly from: Address; readonly to: Address; readonly controller: Address; readonly source_revision: bigint; readonly transferred_at_epoch: bigint }[];
   }[] };
 }
@@ -35,25 +35,28 @@ export class RelayEffect {
   readonly #ctx: HandoverContext;
   readonly #owner: string;
   readonly #clock: Clock;
+  readonly #close: CloseReason | undefined;
   #lineage: Lineage | undefined;
 
-  constructor(ctx: HandoverContext, clock: Clock, owner: string, id: string, caller: Identity, request: ClientRequest) {
-    this.#ctx = ctx; this.#clock = clock; this.#owner = owner;
+  constructor(ctx: HandoverContext, clock: Clock, owner: string, id: string, caller: Identity, request: ClientRequest, close?: { readonly reason: CloseReason; readonly machines: readonly string[] }) {
+    this.#ctx = ctx; this.#clock = clock; this.#owner = owner; this.#close = close?.reason;
     this.id = id; this.caller = caller; this.request = request;
-    this.machines = [...new Set([caller, request.source, request.destination, ...("child" in request ? [request.child] : [])].map(({ machine }) => machine))].sort();
+    this.machines = close?.machines ?? [...new Set([caller, request.source, request.destination, ...("child" in request ? [request.child] : [])].map(({ machine }) => machine))].sort();
   }
 
-  static recorded(ctx: HandoverContext, clock: Clock, handoverId: string, ledger: Ledger, { id, opened }: Effect): RelayEffect {
+  static recorded(ctx: HandoverContext, clock: Clock, handoverId: string, ledger: Ledger, effect: Effect): RelayEffect {
+    const { id, opened } = effect;
     const { request_id, caller, direction, final } = ledger.requests.get(opened.request_id)!;
     const common = { schema_version: SCHEMA, handover_id: handoverId, request_id, direction, source: opened.source.identity, destination: opened.destination.identity } as const;
     const { target } = opened;
     return new RelayEffect(ctx, clock, ledger.bound.owner, id, caller, target.kind === "child"
-      ? { ...common, child: target.child, runtime_generation: target.runtime_generation, if_revision: target.if_revision } : { ...common, apply: true, final });
+      ? { ...common, child: target.child, runtime_generation: target.runtime_generation, if_revision: target.if_revision } : { ...common, apply: true, final },
+      target.kind === "close" ? { reason: target.reason, machines: ledger.hosts(effect) } : undefined);
   }
 
   async #call<T>(machine: string, call: Call, parse: (data: unknown) => T): Promise<T> {
     this.#clock.start();
-    return await callDaemon(this.#ctx, { owner: this.#owner }, machine, { operation: "child" in this.request ? "parent" : "transfer", caller: this.caller, request: this.request, effectId: this.id, ...call }, parse);
+    return await callDaemon(this.#ctx, { owner: this.#owner }, machine, { operation: "child" in this.request ? "parent" : "transfer", caller: this.caller, request: this.request, effectId: this.id, close: this.#close, ...call }, parse);
   }
 
   #record(event: Omit<HandoverEvent, "handover_id" | "effect_id">): void {
@@ -204,7 +207,9 @@ export class RelayEffect {
   /**
    * The copy is exactly the one that a forward effect delivered. Every launch of the successor since then has handed it
    * on, in order, and nothing else has. The way back is no hop, so its last hop is still the one of that effect. The
-   * envelope check proved that each carry starts where the one before it ended.
+   * envelope check proved that each carry starts where the one before it ended, for the same message. Only a copy that
+   * the journal has as already forwarded can have an older way, and for that part the word of the successor's host has
+   * to do.
    */
   #provedReturn(link: Delivery["link"] & { readonly kind: "return" }): boolean {
     const { opened, reserved } = this.#forward(link) ?? {};
@@ -212,14 +217,19 @@ export class RelayEffect {
     const delivered = reserved?.delivery;
     if (!receipt || !delivered || opened?.target.kind !== "mail") return false;
     const { expires_at_epoch, body_sha256, forwarding } = link.envelope as unknown as SentEnvelope;
-    const { source_message_id, source_revision, forwarder, recipient, recipient_transfers = [] } = forwarding.hops.at(-1)!;
     const carriers = this.#ctx.authority.evidence.ledger(this.request.handover_id)!.carriers(receipt.recipient);
-    return forwarding.original_message_id === delivered.original_message_id && body_sha256 === delivered.body_sha256 && Number(expires_at_epoch) === delivered.expires_at_epoch
-      && source_message_id === opened.target.source_message_id && String(source_revision) === opened.target.source_revision
-      && sameAddress(forwarder, opened.source.identity) && sameAddress(recipient, receipt.recipient)
-      && carriers?.length === recipient_transfers.length && recipient_transfers.every(({ message_id, from, to, controller }, index) =>
-        message_id === receipt.message_id && sameAddress(to, carriers[index]!) && sameAddress(controller, from))
-      && (recipient_transfers.at(-1)?.source_revision ?? 0n) < BigInt(link.source_revision);
+    if (!carriers) return false;
+    const { source_message_id, source_revision } = opened.target, { identity } = opened.source;
+    const { recipient, recipient_transfers: carries = [] } = forwarding.hops.at(-1)!;
+    const older = delivered.already_forwarded ? Math.max(0, carries.length - carriers.length) : 0;
+    const forwarded = delivered.already_forwarded
+      ? forwarding.hops.some(hop => hop.source_message_id === source_message_id && hop.forwarder.machine === identity.machine
+        && hop.forwarder.session_id === identity.session_id && sinceCreation(identity, Number(hop.forwarded_at_epoch)))
+      : forwarding.hops.slice(-1).every(hop => hop.source_message_id === source_message_id && String(hop.source_revision) === source_revision && sameAddress(hop.forwarder, identity));
+    return forwarded && forwarding.original_message_id === delivered.original_message_id && body_sha256 === delivered.body_sha256 && Number(expires_at_epoch) === delivered.expires_at_epoch
+      && carries.length === older + carriers.length && sameAddress(carries[older - 1]?.to ?? recipient, receipt.recipient)
+      && carries.slice(older).every(({ from, to, controller }, index) => sameAddress(to, carriers[index]!) && sameAddress(controller, from))
+      && carries.slice(-1).every(({ message_id, source_revision: carried }) => message_id === receipt.message_id && carried < BigInt(link.source_revision));
   }
 
   /** The effect that a reply or a return names. Only one of the forward direction has a launch of the successor as its recipient. */
@@ -296,7 +306,7 @@ export class RelayEffect {
   async #settleAll(): Promise<void> {
     const { decided, settled, opened } = this.#recorded();
     const open = this.machines.filter(machine => !settled.has(machine));
-    if (decided!.result === "abort" || opened.target.kind === "pair") {
+    if (decided!.result === "abort" || opened.target.kind === "pair" || opened.target.kind === "close") {
       const results = await Promise.allSettled(open.map(machine => this.#settle(machine)));
       const failed = results.find(result => result.status === "rejected");
       if (failed) throw failed.reason;
@@ -357,10 +367,11 @@ export class RelayEffect {
     return (this.#lineage ?? this.#verifyLineage(await this.#inspect(child.machine))).sent;
   }
 
+  /** The receipt is of this copy at this destination. A copy that was forwarded before is not older than its session. */
   #ownReceipt(receipt: Receipt | undefined): boolean {
-    const copy = this.#recorded().reserved?.delivery?.destination_message_id;
+    const delivery = this.#recorded().reserved?.delivery;
     const { machine, session_id, session_incarnation } = this.request.destination;
-    return receipt !== undefined && receipt.message_id === copy && receipt.recipient.machine === machine
+    return receipt !== undefined && receipt.message_id === delivery?.destination_message_id && (!delivery.already_forwarded || sinceCreation(this.request.destination, receipt.persisted_at_epoch)) && receipt.recipient.machine === machine
       && receipt.recipient.session_id === session_id && receipt.recipient.session_incarnation === session_incarnation;
   }
 }

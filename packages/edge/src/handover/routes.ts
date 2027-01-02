@@ -37,6 +37,8 @@ interface Attempt {
   scan: ScanRecord | null;
   /** The children that a rollback no longer returns. */
   left: readonly LeftChild[];
+  /** The handover was released, so the answer came from the journal. */
+  replayed: boolean;
   /** Time ran out. The same request continues the work. */
   unfinished: boolean;
 }
@@ -77,6 +79,7 @@ async function run(ctx: HandoverContext, operation: Operation, attempt: Attempt,
   const intend = (): void => { attempt.intent ??= ctx.audit.intend(operation, auditRecord(attempt, null)); };
   const work: Omit<Applying, "request"> = { ctx, clock, caller, intend,
     check: () => { const current = check(); ctx.authority.checkParticipants(current.owner, current.machines); return current; },
+    replayed: () => { attempt.replayed = true; },
     recover: () => { attempt.recovered = true; try { intend(); } catch { /* The answer tries it once more. */ } },
   };
   return await ("child" in request ? applyParent({ ...work, request }) : applyTransfer({ ...reading, ...work, request })).catch(error => {
@@ -88,14 +91,14 @@ async function run(ctx: HandoverContext, operation: Operation, attempt: Attempt,
   });
 }
 
-function auditRecord({ caller, request, owned, scan }: Attempt, refusal: Refusal | null): Record<string, unknown> {
+function auditRecord({ caller, request, owned, scan, replayed }: Attempt, refusal: Refusal | null): Record<string, unknown> {
   const owner = owned ? request : null;
   const child = owner && "child" in owner ? owner : null;
   return {
     caller, handover_id: request?.handover_id ?? null, request_id: request?.request_id ?? null, direction: request?.direction ?? null,
     source: owner?.source ?? null, destination: owner?.destination ?? null,
     child: child?.child ?? null, runtime_generation: child?.runtime_generation ?? null, if_revision: child?.if_revision ?? null,
-    machine: refusal?.machine ?? null, cause: refusal?.cause ?? null, failure: refusal?.failure ?? null, refused: refusal?.refused ?? null, scan,
+    machine: refusal?.machine ?? null, cause: refusal?.cause ?? null, failure: refusal?.failure ?? null, refused: refusal?.refused ?? null, scan, ...(replayed ? { from_journal: true } : {}),
   };
 }
 
@@ -113,7 +116,7 @@ function* settledEffects(ctx: HandoverContext, handoverId: string): Iterable<[st
 }
 
 export async function handleHandover(ctx: HandoverContext, operation: Operation, req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
-  const attempt: Attempt = { caller: null, request: null, owned: false, admitted: false, intent: null, recovered: false, scan: null, left: [], unfinished: false };
+  const attempt: Attempt = { caller: null, request: null, owned: false, admitted: false, intent: null, recovered: false, scan: null, left: [], replayed: false, unfinished: false };
   let data: object | null = null;
   let refusal: Refusal | null = null;
   try { data = await run(ctx, operation, attempt, req, url); }

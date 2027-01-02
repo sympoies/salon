@@ -1,5 +1,6 @@
 import { assertBindable, assertRoom, digestOf, reconcile, type Applying } from "./apply.ts";
 import { recordResumes } from "./chain.ts";
+import { continueRelease } from "./close.ts";
 import { RelayEffect } from "./effects.ts";
 import type { HandoverEvent } from "./events.ts";
 import type { Endpoint, Ledger, Resume } from "./ledger.ts";
@@ -16,6 +17,7 @@ export async function applyParent(work: Applying<ParentRequest>): Promise<object
   const { handover_id, request_id, direction, child } = request;
   const { evidence } = ctx.authority;
   const { owner } = check();
+  await continueRelease(work);
   evidence.next(handover_id, (ledger, state) => {
     assertBindable(work, ledger, state);
     if (!ledger?.pair(direction)) throw new Refusal("handover-order-invalid");

@@ -36,8 +36,8 @@ export function accountFor(ledger: Ledger, hosts: readonly string[], answers: re
   return { children: present.filter(listed => outstanding.has(listed)), left };
 }
 
-/** Only a child that this handover moved can go back, only once, and with `exact` only from the revision of its receipt. */
+/** Only a child that this handover moved can go back, only once, only before the handover is released, and with `exact` only from the revision of its receipt. */
 export function assertReturnable(ledger: Ledger, { child, if_revision }: ParentRequest, exact: boolean): void {
   const moved = ledger.movedChildren().find(entry => sameSession(entry.child, child));
-  if (!moved || moved.returned || (exact && moved.revision !== if_revision)) throw new Refusal("handover-rollback-forbidden", { machine: child.machine });
+  if (ledger.released || !moved || moved.returned || (exact && moved.revision !== if_revision)) throw new Refusal("handover-rollback-forbidden", { machine: child.machine });
 }

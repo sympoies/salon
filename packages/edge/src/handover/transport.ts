@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { destinationFor } from "../successionStop.ts";
 import type { Admission, HandoverContext } from "./admission.ts";
-import type { Identity } from "./events.ts";
+import type { CloseReason, Identity } from "./events.ts";
 import { endpointsOf, sameSession } from "./ledger.ts";
 import { FAILED_SUCCESSOR, invalidRequest, isCause, isPeerRefusal, isRevisionConflict, isRowReason, MissingCopy, missing, Refusal, revisionConflict, RowRefusal, type Part } from "./refusal.ts";
 import { encodeExact, MAX_REPLY_BYTES, parseExact, wireRequest, type ClientRequest, type Operation } from "./wire.ts";
@@ -77,6 +77,8 @@ export interface Step {
   readonly copied?: boolean | undefined;
   /** The step asks a participant for its children. An answer that is cut off or too large is then a failed scan. */
   readonly scan?: boolean;
+  /** The effect releases the handover. Every step of it says so, and no other one. */
+  readonly close?: CloseReason | undefined;
   /** What only this step and this host needs, for example the selected row. */
   readonly members?: object | undefined;
 }
@@ -87,7 +89,7 @@ export interface Step {
  * own binding. A refusal names the machine, and a failure never says that the step had no effect.
  */
 export async function callDaemon<T>(ctx: HandoverContext, { owner }: Pick<Admission, "owner">, machine: string, call: Step, parse: (data: unknown) => T): Promise<T> {
-  const { operation, caller, request, step, effectId, scan, members } = call;
+  const { operation, caller, request, step, effectId, scan, close, members } = call;
   const peer = destinationFor(ctx.config, machine);
   if (!peer) throw missing(machine, "missing-evidence");
   const attesting = step === "observe" || step === "prepare";
@@ -96,7 +98,7 @@ export async function callDaemon<T>(ctx: HandoverContext, { owner }: Pick<Admiss
   const base = (identity: Identity, held: Identity | undefined): Identity => held && sameSession(held, identity) ? held : identity;
   const { predecessor, successor } = endpointsOf(request);
   const body = Buffer.from(encodeExact({
-    request: wireRequest(request), step, effect_id: effectId, ...(scan ? { scan } : {}), ...members,
+    request: wireRequest(request), step, effect_id: effectId, ...(scan ? { scan } : {}), ...(close ? { close } : {}), ...members,
     ...(attesting && predecessor.machine === machine ? { predecessor_base: base(predecessor, bound?.predecessor.identity) } : {}),
     ...(attesting && successor.machine === machine ? { successor_base: base(successor, bound?.successor.identity) } : {}),
   }));

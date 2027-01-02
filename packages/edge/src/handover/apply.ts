@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { Admission, HandoverContext } from "./admission.ts";
 import { recordResumes } from "./chain.ts";
 import { Unfinished, type Clock } from "./clock.ts";
+import { close, continueRelease } from "./close.ts";
 import { RelayEffect, wireReceipt } from "./effects.ts";
 import type { HandoverEvent, HandoverState, Identity } from "./events.ts";
 import { COPY_MISSING, MAX_EFFECTS, type Direction, type Effect, type Ledger } from "./ledger.ts";
@@ -24,6 +25,8 @@ export interface Applying<R extends ClientRequest = ClientRequest> {
   readonly intend: () => void;
   /** The same before the end of a decided effect, which an audit that fails must not stop. */
   readonly recover: () => void;
+  /** Tells the audit that the answer comes from the journal and not from the hosts. */
+  readonly replayed: () => void;
 }
 
 /** Whether the journal has exactly this request. */
@@ -40,12 +43,14 @@ export const digestOf = (caller: Identity, request: ClientRequest): string =>
 /** Refuses a key or an endpoint pair that the journal already knows with other content. */
 export function assertBindable({ caller, request }: Applying, ledger: Ledger | undefined, state: HandoverState): void {
   const { handover_id, request_id, direction, source, destination } = request;
-  assertDirection(ledger, direction);
   const key = state.requestOwner(request_id);
   const stored = ledger?.requests.get(request_id);
-  if ((key !== undefined && key !== handover_id) || (stored && stored.request_sha256 !== digestOf(caller, request))
-    || (ledger && !ledger.joins(request))
-    || [...state.ledgers].some(([other, held]) => other !== handover_id && held.holds([source, destination]))) throw new Refusal("handover-binding-conflict");
+  if ((key !== undefined && key !== handover_id) || (stored && stored.request_sha256 !== digestOf(caller, request))) throw new Refusal("handover-binding-conflict");
+  assertDirection(ledger, direction);
+  // A released handover only answers, so its sessions can be in another one by now.
+  if ((ledger && !ledger.joins(request))
+    || (!ledger?.released && [...state.ledgers].some(([other, held]) => other !== handover_id && held.holds([source, destination])))) throw new Refusal("handover-binding-conflict");
+  if (ledger?.released && !stored) throw new Refusal("handover-rollback-forbidden");
 }
 
 /** Applies one mail batch. Every step is in the journal first, so the same request continues after any interruption. */
@@ -54,8 +59,10 @@ export async function applyTransfer(work: Applying<TransferRequest> & Reading): 
   const { handover_id, request_id, direction, source } = request;
   const { evidence } = ctx.authority;
   const { owner, machines } = check();
+  await continueRelease(work);
   evidence.next(handover_id, (ledger, state) => { assertBindable(work, ledger, state); return null; });
   await reconcile(work);
+  if (evidence.ledger(handover_id)?.released) return answerReleased(work);
 
   const observe = async (effect: RelayEffect): Promise<readonly Observation[]> => {
     const results = await Promise.allSettled(machines.map(machine => effect.observe(machine)));
@@ -118,6 +125,7 @@ export async function applyTransfer(work: Applying<TransferRequest> & Reading): 
     throw missingCopy;
   }
 
+  const batches = ledger()!.batches.size;
   const observed = sourceOf(await observe(effect(newUuidV7())));
   if (!observed.messages!.every(row => verifiedReceipt(row, request, ledger()))) throw missing(source.machine, "missing-evidence");
   const { remaining_unread, other_incarnation_unread } = observed;
@@ -141,8 +149,25 @@ export async function applyTransfer(work: Applying<TransferRequest> & Reading): 
   }
   const complete = children?.length === 0 && remaining_unread === 0 && other_incarnation_unread === 0 && messages.every(row => row.state === "delivered")
     && [...ledger()!.effects.values()].every(effect => ledger()!.closed(effect));
+  if (complete && direction === "rollback") {
+    await close(work, batches);
+    check();
+  }
   return { ...commonOf(request), applied: apply, final, complete, remaining_unread, other_incarnation_unread, messages,
     children: children && wireChildren(children), scan_error: scanError && scanError.error(true), rollback_available: ctx.config.handover!.stage === "reversible" };
+}
+
+/**
+ * Answers a recorded rollback request once the handover is released. Its hosts no longer count or scan for it, so the
+ * answer has what was proved when the release began.
+ */
+function answerReleased({ ctx, request, check, replayed }: Applying<TransferRequest>): object {
+  const ledger = ctx.authority.evidence.ledger(request.handover_id)!;
+  if (!ledger.batches.has(request.request_id)) throw new Refusal("handover-rollback-forbidden");
+  check();
+  replayed();
+  return { ...commonOf(request), applied: true, final: false, complete: true, remaining_unread: 0, other_incarnation_unread: 0,
+    messages: batchRows(ledger, request.request_id, []), children: [], scan_error: null, rollback_available: ctx.config.handover!.stage === "reversible" };
 }
 
 /** A refused row has one result for each request key. Only a new key asks the hosts again. */
@@ -172,6 +197,8 @@ async function openPair(work: Applying<TransferRequest>, effect: RelayEffect, ob
   const step = (derive: (recorded: Ledger | undefined) => Pick<HandoverEvent, "kind" | "payload"> & { effect_id?: string } | null): void =>
     evidence.next(handover_id, (recorded, state) => {
       assertBindable(work, recorded, state);
+      // A batch that starts now would be missing from the proof on which the release relies.
+      if (recorded?.closing) throw new Refusal("handover-reconcile-required");
       const event = derive(recorded);
       return event && { effect_id: null, ...event, handover_id } as HandoverEvent;
     });
@@ -195,9 +222,10 @@ async function openPair(work: Applying<TransferRequest>, effect: RelayEffect, ob
   await effect.settle();
 }
 
-/** The effects of one direction never take the room of the other one. */
+/** The effects of one direction never take the room of the other one, and a close takes none. Nothing starts beside a close. */
 export function assertRoom(ctx: HandoverContext, ledger: Ledger, direction: Direction): void {
-  if ([...ledger.effects.values()].filter(({ opened }) => opened.direction === direction).length >= MAX_EFFECTS) throw missing(ctx.authorityKey, "limit-exceeded");
+  if (ledger.closing) throw new Refusal("handover-reconcile-required");
+  if ([...ledger.effects.values()].filter(({ opened }) => opened.direction === direction && opened.target.kind !== "close").length >= MAX_EFFECTS) throw missing(ctx.authorityKey, "limit-exceeded");
 }
 
 /** Moves one message. False means that its source no longer offers exactly this row. */
@@ -230,8 +258,11 @@ async function moveRow({ ctx, request, check, intend }: Applying<TransferRequest
  * Finishes what earlier attempts left. A recorded decision is sent again to every host that has not confirmed it.
  * An undecided effect is aborted, except the pair effect of the same request, which continues under its ID.
  */
-export async function reconcile({ ctx, clock, request, intend, recover }: Applying): Promise<void> {
+export async function reconcile(work: Applying): Promise<void> {
+  const { ctx, clock, request, intend, recover } = work;
   const ledger = ctx.authority.evidence.ledger(request.handover_id);
+  // Every other effect was closed before the release began, and that one has been sent by now.
+  if (ledger?.released) return;
   for (const effect of ledger?.effects.values() ?? []) {
     const current = RelayEffect.recorded(ctx, clock, request.handover_id, ledger!, effect);
     if (effect.decided) {
