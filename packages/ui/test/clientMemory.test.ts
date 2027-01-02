@@ -19,6 +19,8 @@ const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)
 
 function setup(t: TestContext, overrides: Partial<ClientMemorySources> = {}, readProcessFootprintBytes?: ReadProcessFootprintBytes) {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 0 });
+  const timers = new Set<unknown>();
+  const started = <T>(handle: T) => { timers.add(handle); return handle; };
   const recorder = createClientMemoryRecorder({
     app,
     sources: {
@@ -29,12 +31,16 @@ function setup(t: TestContext, overrides: Partial<ClientMemorySources> = {}, rea
     },
     readProcessFootprintBytes,
     // defaultScheduler binds the real timers when it loads.
-    scheduler: { setTimeout: (run, ms) => setTimeout(run, ms), clearTimeout: handle => clearTimeout(handle),
-      setInterval: (run, ms) => setInterval(run, ms), clearInterval: handle => clearInterval(handle) },
+    scheduler: {
+      setTimeout: (run, ms) => { const handle = started(setTimeout(() => { timers.delete(handle); run(); }, ms)); return handle; },
+      clearTimeout: handle => { timers.delete(handle); clearTimeout(handle); },
+      setInterval: (run, ms) => started(setInterval(run, ms)),
+      clearInterval: handle => { timers.delete(handle); clearInterval(handle); },
+    },
   });
   t.after(() => recorder.dispose());
   const ticks = (count: number) => { for (let i = 0; i < count; i++) t.mock.timers.tick(CLIENT_MEMORY_INTERVAL_MS); };
-  return { recorder, ticks, latest: () => recorder.snapshot().at(-1)! };
+  return { recorder, ticks, timers, latest: () => recorder.snapshot().at(-1)! };
 }
 
 function imageCache(t: TestContext, maxCount?: number) {
@@ -154,6 +160,13 @@ test("disposal stops the timers, the host read and the notifications, and drops 
   resolve(42); await flush(); ticks(3);
   assert.deepEqual([readings, notified], [2, 1]);
   assert.deepEqual(recorder.snapshot(), []);
+});
+
+test("disposal during a host read that ignores the signal leaves no timer", t => {
+  const { recorder, timers } = setup(t, {}, () => new Promise<number>(() => {}));
+  assert.equal(timers.size, 2, "the interval and the limit of the host read");
+  recorder.dispose();
+  assert.equal(timers.size, 0);
 });
 
 test("drafts with text or attachments count once per map in use", () => {

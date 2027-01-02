@@ -114,7 +114,7 @@ export function createClientMemoryRecorder({ app, sources, readProcessFootprintB
   const client = exportedClientInfo(app);
   const listeners = new Set<() => void>();
   let samples: readonly ClientMemorySample[] = [];
-  let hostRead: AbortController | null = null;
+  let cancelHostRead: (() => void) | null = null;
 
   const publish = (next: readonly ClientMemorySample[]) => {
     samples = next;
@@ -152,13 +152,14 @@ export function createClientMemoryRecorder({ app, sources, readProcessFootprintB
 
   /** One read at a time: a host that ignores the signal gets no second call until it settles. */
   const readHost = async (sample: ClientMemorySample) => {
-    if (!readProcessFootprintBytes || hostRead) return;
-    const controller = hostRead = new AbortController();
+    if (!readProcessFootprintBytes || cancelHostRead) return;
+    const controller = new AbortController();
     const timer = scheduler.setTimeout(() => controller.abort(), HOST_READ_TIMEOUT_MS);
+    cancelHostRead = () => { scheduler.clearTimeout(timer); controller.abort(); };
     let value: Reading = null;
     try { value = valid(await readProcessFootprintBytes(controller.signal)); } catch { /* The reading stays unknown. */ }
     scheduler.clearTimeout(timer);
-    hostRead = null;
+    cancelHostRead = null;
     if (value === null || controller.signal.aborted) return;
     publish(samples.map(current => current === sample ? { ...sample, host_process_bytes: value } : current));
   };
@@ -180,7 +181,7 @@ export function createClientMemoryRecorder({ app, sources, readProcessFootprintB
     },
     dispose() {
       scheduler.clearInterval(interval);
-      hostRead?.abort();
+      cancelHostRead?.();
       listeners.clear();
       samples = [];
     },
