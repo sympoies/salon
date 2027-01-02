@@ -6,7 +6,7 @@ import { id } from "./support/handoverFixture.ts";
 import type { HandoverEvent } from "../src/handover/events.ts";
 import { fillJournal, kinds, stopAfter } from "./support/handoverJournal.ts";
 import {
-  assertRefused, child, destination, handoverRelay, lineage, mailRow, MACHINES, MAX_U64, PEER_TEXT, refusal, session, source, u64,
+  assertRefused, AUTHORITY, child, destination, handoverRelay, lineage, mailRow, MACHINES, MAX_U64, PEER_TEXT, refusal, session, source, u64,
   type Child, type Machine, type Relay, type RelayOptions,
 } from "./support/handoverRelay.ts";
 
@@ -107,6 +107,18 @@ test("a rollback lists every child that it still has to return, and no other chi
   assert.ok(relay.audit().every(record => !JSON.stringify(record).includes("unrelated") || record.operation === "parent"));
 });
 
+test("other children of the successor count towards the limit of all hosts together", async t => {
+  const { relay, children: [owned] } = await reversed(t);
+  const add = (machine: Machine, count: number): void => {
+    for (let index = 0; index < count; index += 1) relay.adopt(session(machine, `unrelated-${index}`), "1").parent = destination;
+  };
+  add("host-b", 511);
+  add("host-c", 512);
+  assert.deepEqual(summary(await pass(relay, 31)), [false, [[owned!.identity.session_id, 8]], null], "1,024 children are still one whole list");
+  add("host-a", 1);
+  assert.deepEqual(summary(await pass(relay, 32)), [false, null, { machine: AUTHORITY, cause: "incomplete-scan" }]);
+});
+
 test("a child that has left the successor since then is settled, and the audit has it once", async t => {
   const elsewhere = session("host-c", "another-parent");
   const cases: [string, (relay: Relay, owned: Child) => void, string, number, readonly [number, string, unknown?]][] = [
@@ -124,6 +136,7 @@ test("a child that has left the successor since then is settled, and the audit h
       const reply = await pass(relay, 30, { apply: applied });
       assert.deepEqual(summary(reply), [false, [], null], reply.text);
       assert.ok(!reply.text.includes("child-0") && !reply.text.includes("another-parent"));
+      if (!applied) assert.deepEqual(audited(relay), [], "a preview leaves no record of it");
     }
     assert.deepEqual(audited(relay), [{ key: `${effect} ${state}`, handover_id: id(1), effect_id: effect, child: owned!.identity, state, parent_revision: String(parent_revision) }]);
     const sequence = relay.sequence();
