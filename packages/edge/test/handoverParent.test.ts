@@ -551,6 +551,22 @@ test("identical and competing requests at the same time move the child once", as
   assertMoved(relay, true);
 });
 
+test("a copy whose effect another copy has given up names no host as the cause", async t => {
+  const relay = await readyRelay(t);
+  const late = holdFirst(relay.daemons["host-a"], "prepare");
+  const first = move(relay);
+  await late.reached;
+  const done = await move(relay);
+  assert.equal(done.status, 200, done.text);
+  const sequence = relay.sequence();
+  late.release((_call, res) => { refuse(res, 409, "handover-binding-conflict"); });
+  assertRefused(await first, 409, "handover-reconcile-required");
+  assert.equal(relay.sequence(), sequence);
+  assert.deepEqual((await move(relay)).body, done.body);
+  assert.deepEqual(decisions(relay), ["abort", "commit"]);
+  assertMoved(relay, true);
+});
+
 test("an attempt that is still open blocks a second one for the same child", async t => {
   const relay = await readyRelay(t);
   let release = (): void => {};
