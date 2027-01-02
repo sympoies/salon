@@ -2,8 +2,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { destinationFor } from "../successionStop.ts";
 import type { Admission, HandoverContext } from "./admission.ts";
 import type { Identity } from "./events.ts";
-import { invalidRequest, isCause, isPeerRefusal, isRowReason, MissingCopy, missing, Refusal, RowRefusal } from "./refusal.ts";
-import { encodeExact, MAX_REPLY_BYTES, parseExact, type ClientRequest, type Operation } from "./wire.ts";
+import { invalidRequest, isCause, isPeerRefusal, isRevisionConflict, isRowReason, MissingCopy, missing, Refusal, revisionConflict, RowRefusal, type Part } from "./refusal.ts";
+import { encodeExact, MAX_REPLY_BYTES, parseExact, wireRequest, type ClientRequest, type Operation } from "./wire.ts";
 
 const BINDING_SECONDS = 15;
 const MAX_BODY_BYTES = 256 * 1024;
@@ -24,12 +24,27 @@ const object = (value: unknown): Json | null => value !== null && typeof value =
 const UNSETTLED_SOURCE = "Resolve any pending resume. Resume the predecessor successfully and stop it again.";
 const UNSETTLED_DESTINATION = "Resolve any pending resume and verify the successor is running with a matching ready broker.";
 
+function partsOf(machine: string, request: ClientRequest, step: Step["step"]): Part[] {
+  const parts: Part[] = [];
+  if (machine === request.source.machine || machine === request.destination.machine) parts.push("endpoint");
+  if ("child" in request && (step === "observe" || step === "prepare")) {
+    const writer = machine === request.child.machine;
+    if (writer) parts.push("writer");
+    if (step === "prepare" && (writer || machine === request.destination.machine)) parts.push("approver");
+  }
+  return parts;
+}
+
 /** Keeps only the fixed part of a refusal. The machine is the one that was called, whatever the daemon says. */
 function peerRefusal(machine: string, { caller, request, step, row, copied }: Step, status: number, error: Json): Refusal | RowRefusal {
   const { code, message } = error;
   if (step === "prepare" && row && isRowReason(code)) return new RowRefusal(code);
-  if (code === "coordination-unauthorized" && status === 401 && machine === caller.machine) return new Refusal(code);
-  if (isPeerRefusal(status, code)) return new Refusal(code);
+  if (code === "coordination-unauthorized" && status === 401 && machine === caller.machine) return new Refusal(code, { machine });
+  if (isPeerRefusal(status, code, partsOf(machine, request, step))) {
+    if (!isRevisionConflict(code)) return new Refusal(code, { machine });
+    const current = object(error.details)?.current_revision;
+    return typeof current === "bigint" && current < 1n << 64n ? revisionConflict(current) : missing(machine, "missing-evidence");
+  }
   // The relay built the request, so a complaint about its form is about the version, and one about its size is a limit.
   if (code === invalidRequest().code) return missing(machine, status === 400 ? "stage-mismatch" : "limit-exceeded");
   const cause = code === "handover-evidence-unavailable" ? object(error.details)?.cause : undefined;
@@ -65,7 +80,7 @@ export async function callDaemon<T>(ctx: HandoverContext, { owner }: Pick<Admiss
   if (!peer) throw missing(machine, "missing-evidence");
   const attesting = step === "observe" || step === "prepare";
   const body = Buffer.from(encodeExact({
-    request, step, effect_id: effectId, ...members,
+    request: wireRequest(request), step, effect_id: effectId, ...members,
     ...(attesting && request.source.machine === machine ? { predecessor_base: request.source } : {}),
     ...(attesting && request.destination.machine === machine ? { successor_base: request.destination } : {}),
   }));

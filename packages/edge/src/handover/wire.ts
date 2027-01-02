@@ -1,6 +1,6 @@
 import { uniqueKeys } from "../resumeMove.ts";
 import {
-  address, direction, epoch, flag, HandoverError, identity, list, matching, nullable, oneOf, positive64, shape, unsigned64, uuid, uuidV7, type Check, type Identity,
+  address, direction, epoch, flag, HandoverError, identity, label, launchedOpener, list, nullable, oneOf, positive64, reference, role, shape, unsigned64, uuid, uuidV7, type Check, type Identity,
 } from "./events.ts";
 import { missing } from "./refusal.ts";
 
@@ -60,6 +60,18 @@ export function parseRequest(operation: Operation, bytes: Uint8Array): ClientReq
   return request;
 }
 
+/** The six members that every request has and every answer repeats. */
+export const commonOf = ({ schema_version, handover_id, request_id, direction, source, destination }: ClientRequest): object =>
+  ({ schema_version, handover_id, request_id, direction, source, destination });
+
+/** The complete client object again, with its exact integers. */
+export const wireRequest = (request: ClientRequest): object => "child" in request
+  ? { ...request, runtime_generation: BigInt(request.runtime_generation), if_revision: BigInt(request.if_revision) } : request;
+
+/** What a host attested about one session, in the form in which it said so. */
+export const wireRuntime = (attested: Omit<Runtime, "role"> & { readonly role: string | null }): object =>
+  ({ ...attested, runtime_generation: BigInt(attested.runtime_generation), display_revision: BigInt(attested.display_revision) });
+
 /** The identity that the origin daemon authenticated. The encoding must be the canonical one. */
 export function parseCaller(encoded: string): Identity {
   const bytes = Buffer.from(encoded, "base64url");
@@ -69,7 +81,6 @@ export function parseCaller(encoded: string): Identity {
 export const sameIdentity = (left: Identity, right: Identity): boolean => left.machine === right.machine && left.session_id === right.session_id
   && left.session_created_at === right.session_created_at && left.session_incarnation === right.session_incarnation;
 
-const role = matching(/^[A-Za-z0-9_.-]{1,128}$/);
 const runtime = shape({
   identity, runtime_generation: generation, role: nullable(role), lifecycle_managed: nullable(flag), display_revision: decimal(unsigned64), stopped: flag, ready: flag,
 });
@@ -107,12 +118,18 @@ const observedBoth = shape({ ...observed, ...predecessor, ...successor, ...mail 
 export type Observation = ReturnType<typeof observedCoordinator> & Partial<ReturnType<typeof observedBoth>>;
 
 /** The answer to `observe` on the transfer route. The host of each endpoint must attest it, and no other host may. */
-export function parseTransferObservation(value: unknown, machine: string, { source, destination }: TransferRequest): Observation {
+export function parseTransferObservation(value: unknown, machine: string, { source, destination }: Pick<ClientRequest, "source" | "destination">): Observation {
   const [isSource, isDestination] = [machine === source.machine, machine === destination.machine];
   const messages = (value as { messages?: unknown } | null)?.messages;
   if (Array.isArray(messages) && messages.length > MAX_ROWS) throw missing(machine, "limit-exceeded");
   if (isSource) return (isDestination ? observedBoth : observedSource)(value);
   return (isDestination ? observedDestination : observedCoordinator)(value);
+}
+
+/** What each required host attests for a parent change, on `observe` and on `prepare`. */
+export type ParentAttestation = Pick<Observation, "runtimes" | "predecessor_resumes" | "successor_resumes"> & { readonly lifecycle_enforced: boolean };
+export function parseParentAttestation(value: unknown, state: "observed" | "prepared", isSource: boolean, isDestination: boolean): ParentAttestation {
+  return shape({ ...observed, state: oneOf(state), lifecycle_enforced: flag, ...(isSource ? predecessor : {}), ...(isDestination ? successor : {}) })(value);
 }
 
 const attested = { ...observed, state: oneOf("prepared") };
@@ -152,12 +169,26 @@ export function parsePrepared(value: unknown, isSource: boolean, isDestination: 
   return (isDestination ? preparedDestination : preparedCoordinator)(value);
 }
 
+/** The recorded parent of a moved child. `sent` is the complete lineage as its host returned it. */
+export interface Lineage { readonly sent: object; readonly parent: Identity; readonly parent_revision: string }
+const opener: Check<unknown> = value => (value !== null && typeof value === "object" && Object.hasOwn(value, "session_incarnation") ? launchedOpener : reference)(value);
+const lineageRecord = shape({
+  schema_version: oneOf("agent-session.session-lineage.v2"), machine: label, opener: nullable(opener), parent: identity, parent_revision: generation,
+  starter: shape({ kind: oneOf("session", "console", "operator"), via: oneOf("cli", "console", "http") }), budget: value => value === null ? value : invalid(),
+});
+const lineage: Check<Lineage> = value => {
+  const { parent, parent_revision } = lineageRecord(value);
+  return { sent: value as object, parent, parent_revision };
+};
+
 const settlement = { effect_id: uuidV7, nonce: uuidV7, state: oneOf("prepared", "committed", "aborted", "absent") };
 const plainSettlement = shape(settlement);
 const receiptSettlement = shape({ ...settlement, state: oneOf("committed"), receipt });
-export type Settlement = ReturnType<typeof plainSettlement> & { readonly receipt?: Receipt };
+const lineageSettlement = shape({ ...settlement, state: oneOf("committed"), lineage });
+export type Settlement = ReturnType<typeof plainSettlement> & { readonly receipt?: Receipt; readonly lineage?: Lineage };
 
 /** The answer to `commit`, `abort` and `inspect`. */
 export function parseSettlement(value: unknown): Settlement {
-  return value !== null && typeof value === "object" && Object.hasOwn(value, "receipt") ? receiptSettlement(value) : plainSettlement(value);
+  const has = (member: string): boolean => value !== null && typeof value === "object" && Object.hasOwn(value, member);
+  return (has("receipt") ? receiptSettlement : has("lineage") ? lineageSettlement : plainSettlement)(value);
 }

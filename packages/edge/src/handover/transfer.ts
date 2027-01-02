@@ -2,25 +2,30 @@ import type { Admission, HandoverContext } from "./admission.ts";
 import type { Identity } from "./events.ts";
 import { missing, Refusal } from "./refusal.ts";
 import { callDaemon, newUuidV7 } from "./transport.ts";
-import { parseTransferObservation, ROLE, sameIdentity, type Observation, type Runtime, type SourceRow, type TransferRequest } from "./wire.ts";
+import { commonOf, parseTransferObservation, ROLE, sameIdentity, type ClientRequest, type Observation, type ParentRequest, type Runtime, type SourceRow, type TransferRequest } from "./wire.ts";
 
 /** Throws the first evidence failure in machine order, then the first other refusal. A lost proof of the coordinator comes before both. */
-export function settled(results: readonly PromiseSettledResult<Observation>[]): Observation[] {
+export function settled<T>(results: readonly PromiseSettledResult<T>[]): T[] {
   const refusals = results.flatMap(result => result.status === "rejected" ? [result.reason as unknown] : []);
   const unproved = refusals.find(reason => !(reason instanceof Refusal) || reason.code === "coordination-unauthorized")
     ?? refusals.find(reason => (reason as Refusal).cause !== null) ?? refusals[0];
   if (unproved) throw unproved;
-  return results.map(result => (result as PromiseFulfilledResult<Observation>).value);
+  return results.map(result => (result as PromiseFulfilledResult<T>).value);
 }
 
-/** What the answers must prove together: a live coordinator, a stopped predecessor and a ready successor without an earlier resume. */
+/**
+ * What the answers must prove together: a live coordinator, a stopped predecessor and a ready successor without an
+ * earlier resume, and the exact runtime of a child that moves.
+ */
 export function verifyEndpoints(machines: readonly string[], observations: readonly Pick<Observation, "runtimes" | "predecessor_resumes" | "successor_resumes">[], caller: Identity,
-  { source, destination }: TransferRequest): { readonly predecessor: Runtime; readonly successor: Runtime } {
+  request: ClientRequest): { readonly predecessor: Runtime; readonly successor: Runtime } {
+  const { source, destination } = request;
+  const child = "child" in request ? request.child : null;
   const entry = (identity: Identity): Runtime | undefined =>
     observations[machines.indexOf(identity.machine)]!.runtimes.find(runtime => sameIdentity(runtime.identity, identity));
   for (const [index, machine] of machines.entries()) {
     const { runtimes, predecessor_resumes = [], successor_resumes = [] } = observations[index]!;
-    const expected = [caller, source, destination].filter(identity => identity.machine === machine);
+    const expected = [caller, source, destination, ...(child ? [child] : [])].filter(identity => identity.machine === machine);
     const live = machine !== caller.machine || runtimes.some(runtime => sameIdentity(runtime.identity, caller) && !runtime.stopped && runtime.ready);
     if (!live || !expected.every(entry) || !runtimes.every(runtime => runtime.identity.machine === machine)
       || predecessor_resumes.length + successor_resumes.length > 0) throw missing(machine, "missing-evidence");
@@ -29,6 +34,7 @@ export function verifyEndpoints(machines: readonly string[], observations: reado
   if (predecessor.role !== ROLE || successor.role !== ROLE) throw new Refusal("handover-role-invalid");
   if (!predecessor.stopped || predecessor.ready) throw new Refusal("session-state-mismatch");
   if (successor.stopped || !successor.ready) throw new Refusal("coordination-unavailable");
+  if (child && entry(child)!.runtime_generation !== (request as ParentRequest).runtime_generation) throw new Refusal("session-incarnation-conflict");
   return { predecessor, successor };
 }
 
@@ -53,9 +59,9 @@ export async function previewTransfer(ctx: HandoverContext, caller: Identity, re
   verifyEndpoints(machines, observations, caller, request);
   const { messages, remaining_unread, other_incarnation_unread } = observations[machines.indexOf(source.machine)]!;
   if (!messages!.every(row => verifiedReceipt(row, destination))) throw missing(source.machine, "missing-evidence");
-  const { apply, final, ...common } = request;
+  const { apply, final } = request;
   return {
-    ...common, applied: apply, final, complete: false, remaining_unread, other_incarnation_unread,
+    ...commonOf(request), applied: apply, final, complete: false, remaining_unread, other_incarnation_unread,
     messages: messages!.map(({ source_revision: _revision, ...row }) => row), children: null, scan_error: null, rollback_available: false,
   };
 }

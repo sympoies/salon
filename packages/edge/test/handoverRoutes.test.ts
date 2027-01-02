@@ -8,7 +8,7 @@ import { HandoverEvidence } from "../src/handover/evidence.ts";
 import { MachinePreferencesStore } from "../src/machinePreferences.ts";
 import { bound, HANDOVER, id } from "./support/handoverFixture.ts";
 import {
-  answer, assertRefused, AUTHORITY, base64url, child, destination, encode, handoverRelay, mailRow, MAX_U64, PEER_TEXT, refusal, session, source, u64,
+  answer, assertRefused, AUTHORITY, base64url, child, destination, encode, handoverRelay, mailRow, LAST_REVISION, MAX_U64, PEER_TEXT, refusal, session, source, u64,
   type Call, type Machine, type Relay, type Send,
 } from "./support/handoverRelay.ts";
 
@@ -216,16 +216,15 @@ test("every operation that is not supported yet is refused before any call", asy
   const requests: [string, string, Json, readonly [number, string, object]][] = [
     ["rollback preview", "transfer", relay.transfer({ direction: "rollback" }), [503, "handover-rollback-unavailable", {}]],
     ["rollback apply", "transfer", relay.transfer({ direction: "rollback", apply: true }), [503, "handover-rollback-unavailable", {}]],
-    ["rollback of a child", "parent", relay.parent({ direction: "rollback" }), [503, "handover-rollback-unavailable", {}]],
     ["final preview", "transfer", relay.transfer({ final: true }), unavailable(AUTHORITY, "incomplete-scan")],
     ["final apply", "transfer", relay.transfer({ final: true, apply: true }), unavailable(AUTHORITY, "incomplete-scan")],
-    ["parent change", "parent", relay.parent(), unavailable(AUTHORITY, "missing-evidence")],
+    ["rollback of a child", "parent", relay.parent({ direction: "rollback" }), [503, "handover-rollback-unavailable", {}]],
   ];
   for (const [name, op, body, expected] of requests) assertRefused(await relay.send(op, body), ...expected, name);
   assertNoEffect(relay, sequence);
   const change = relay.audit().at(-1)!;
   assert.deepEqual([change.operation, change.child, change.runtime_generation, change.if_revision, change.machine, change.cause],
-    ["parent", child, MAX_U64, MAX_U64, AUTHORITY, "missing-evidence"]);
+    ["parent", child, MAX_U64, LAST_REVISION, null, null]);
 });
 
 test("a placement must name every required host, and a preview records no placement", async t => {

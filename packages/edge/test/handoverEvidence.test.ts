@@ -348,7 +348,7 @@ test("every record of the contract is read back unchanged after a restart", t =>
   const ready = { ...successor, role: "domain-coordinator", display_revision: "0", lifecycle_managed: null, stopped: false, ready: true };
   const records: HandoverEvent[] = [
     { kind: "participants-expanded", handover_id: HANDOVER, effect_id: null, payload: { participants: ["host-a", "host-b", "host-c"], placement_revision: 2 } },
-    { kind: "batch-recorded", handover_id: HANDOVER, effect_id: null, payload: { request_id: REQUEST, rows: [] } },
+    { kind: "batch-recorded", handover_id: HANDOVER, effect_id: null, payload: { request_id: REQUEST, rows: [], unresolved: false } },
     { kind: "endpoint-resumed", handover_id: HANDOVER, effect_id: null, payload: {
       endpoint: "successor", position: 1, from: successor, to: { ...successor, runtime_generation: "2" }, outcome: "failed-restored",
       restored: successor, launch_state: null,

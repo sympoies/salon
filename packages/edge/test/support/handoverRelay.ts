@@ -48,6 +48,9 @@ type Behavior = (call: Call, res: ServerResponse, data: Json) => unknown;
 
 /** Serializes `{ u64: text }` as a bare integer, because a JavaScript number cannot hold it. */
 export const u64 = (text: string) => ({ u64: text });
+/** Parses like `JSON.parse`, but keeps an integer that is too large for a number in the same form. */
+export const decode = (text: string): unknown => JSON.parse(text, ((_key: string, value: unknown, { source }: { source?: string }) =>
+  typeof value === "number" && !Number.isSafeInteger(value) ? u64(source!) : value) as (key: string, value: unknown) => unknown);
 export const encode = (value: unknown): string => JSON.stringify(value).replace(/\{"u64":"(\d+)"\}/g, "$1");
 export const answer = (res: ServerResponse, status: number, body: unknown): void => {
   res.writeHead(status, { "content-type": "application/json" }).end(typeof body === "string" ? body : encode(body));
@@ -73,9 +76,18 @@ export function transferEnvelope(row: Json, from: Identity, to: Identity, copy: 
   };
 }
 
-interface StoredEffect { state: "prepared" | "committed" | "aborted"; readonly row: string | null; readonly delivery: Json | null; receipt: Json | null }
+interface StoredEffect { state: "prepared" | "committed" | "aborted"; readonly row: string | null; readonly delivery: Json | null; receipt: Json | null; lineage?: Json }
+/** A session of this host that has a parent. The revision is decimal text. */
+export interface Child { readonly identity: Identity; parent: Identity; revision: string; generation: string; readonly moves: string[] }
+/** The record that the child's host keeps and returns. */
+export const lineage = (owned: Child): Json => ({
+  schema_version: "agent-session.session-lineage.v2", machine: owned.identity.machine, opener: null, parent: owned.parent, parent_revision: u64(owned.revision),
+  starter: { kind: "operator", via: "cli" }, budget: null,
+});
+/** The largest revision that can still increase. */
+export const LAST_REVISION = "18446744073709551614";
 
-async function fixtureDaemon(t: TestContext, machine: Machine) {
+async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagement: Map<string, boolean | null>) {
   const calls: Call[] = [];
   const nonces = new Set<unknown>();
   const faults: unknown[] = [];
@@ -86,7 +98,9 @@ async function fixtureDaemon(t: TestContext, machine: Machine) {
     /** Runs before the call has any effect. True means that it took over the reply. */
     intercept: null as ((call: Call, res: ServerResponse) => boolean) | null, minted: 0,
     delivery: (value: Json): Json => value,
-    behavior: null as Behavior | null, messages: [] as Json[], remaining: 0, other: 0 };
+    behavior: null as Behavior | null, messages: [] as Json[], remaining: 0, other: 0,
+    /** The lifecycle policy of this host, and the classification of its sessions. */
+    enforced: false, managed: null as boolean | null, children: [] as Child[] };
   const count = (req: IncomingMessage, name: string) => req.rawHeaders.filter((value, index) => index % 2 === 0 && value.toLowerCase() === name).length;
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
@@ -111,10 +125,10 @@ async function fixtureDaemon(t: TestContext, machine: Machine) {
       const now = Date.now() / 1000;
       const { issued_at, expires_at } = binding as { issued_at: number; expires_at: number };
       assert.ok(issued_at <= now && expires_at > now && expires_at - issued_at <= 15);
-      const body = JSON.parse(raw.toString()) as Json;
+      const body = decode(raw.toString()) as Json;
       const { step, effect_id } = body as { step: string; effect_id: string };
       assert.match(effect_id, UUID_V7);
-      const request = body.request as { source: Identity; destination: Identity };
+      const request = body.request as { source: Identity; destination: Identity; child?: Identity; runtime_generation: unknown; if_revision: unknown };
       const isSource = request.source.machine === machine, isDestination = request.destination.machine === machine;
       const attesting = step === "observe" || step === "prepare";
       assert.deepEqual([body.predecessor_base, body.successor_base],
@@ -125,9 +139,18 @@ async function fixtureDaemon(t: TestContext, machine: Machine) {
 
       const caller = binding.caller as Identity;
       const runtime = (identity: Identity, stopped: boolean) => ({
-        identity, runtime_generation: u64(MAX_U64), role: "domain-coordinator", lifecycle_managed: null, display_revision: 0, stopped, ready: !stopped,
+        identity, runtime_generation: u64(MAX_U64), role: "domain-coordinator", lifecycle_managed: state.managed, display_revision: 0, stopped, ready: !stopped,
       });
       const same = (left: Identity, right: Identity) => JSON.stringify(left) === JSON.stringify(right);
+      const owned = request.child?.machine === machine ? state.children.find(({ identity }) => same(identity, request.child!)) : undefined;
+      assert.equal(request.child !== undefined, op === "parent");
+      const exact = (value: unknown, text: string) => encode(value) === text;
+      if (request.child?.machine === machine && attesting && effects.get(effect_id)?.state !== "prepared") {
+        const refuse = (status: number, code: string, details: Json = {}) => answer(res, status, { ok: false, error: { code, message: PEER_TEXT, details } });
+        if (!owned || !exact(request.runtime_generation, owned.generation)) { refuse(409, "session-incarnation-conflict"); return; }
+        if (owned.parent.session_id !== request.source.session_id || owned.parent.session_created_at !== request.source.session_created_at) { refuse(403, "lineage-set-parent-forbidden"); return; }
+        if (!exact(request.if_revision, owned.revision)) { refuse(409, "lineage-revision-conflict", { current_revision: u64(owned.revision) }); return; }
+      }
       const settled = effects.get(effect_id);
       if (step === "prepare") {
         if (settled && settled.state !== "prepared") { answer(res, 409, { ok: false, error: { code: "handover-binding-conflict", message: PEER_TEXT, details: {} } }); return; }
@@ -140,6 +163,7 @@ async function fixtureDaemon(t: TestContext, machine: Machine) {
             ? offered ? state.delivery({ envelope: { ...transferEnvelope(offered, request.source, request.destination, copy), ...(isDestination ? { body: undefined } : {}) },
               source_message_id: row, source_revision: offered.source_revision, kind: "ordinary" }) : null
             : (body.delivery ?? null) as Json | null });
+          attestedManagement.set(machine, state.managed);
         }
       } else if (step === "commit" || step === "abort" || step === "inspect") {
         if (step === "abort") {
@@ -158,10 +182,19 @@ async function fixtureDaemon(t: TestContext, machine: Machine) {
             state.messages = state.messages.filter(message => message.source_message_id !== settled.row);
             state.remaining = Math.max(0, state.remaining - 1);
           }
+          if (settled.state === "prepared" && owned) {
+            assert.deepEqual(body.runtimes, [{ ...runtime(request.source, true), lifecycle_managed: attestedManagement.get(request.source.machine) ?? null },
+              { ...runtime(request.destination, false), lifecycle_managed: attestedManagement.get(request.destination.machine) ?? null }], "the writer gets both endpoints as their hosts attested them");
+            owned.parent = request.destination;
+            owned.revision = (BigInt(owned.revision) + 1n).toString();
+            owned.moves.push(effect_id);
+            settled.lineage = lineage(owned);
+          } else if (settled.state === "prepared") assert.equal(body.runtimes, undefined, "only the writer needs the endpoints");
           settled.state = "committed";
         }
         const now = effects.get(effect_id);
-        const data: Json = { effect_id, nonce: binding.nonce, state: now?.state ?? "absent", ...(now?.state === "committed" && now.receipt ? { receipt: now.receipt } : {}) };
+        const data: Json = { effect_id, nonce: binding.nonce, state: now?.state ?? "absent", ...(now?.state === "committed" && now.receipt ? { receipt: now.receipt } : {}),
+          ...(now?.state === "committed" && now.lineage ? { lineage: now.lineage } : {}) };
         const replied = state.behavior ? await state.behavior(call, res, data) : data;
         if (replied) answer(res, 200, { ok: true, data: replied });
         return;
@@ -172,8 +205,10 @@ async function fixtureDaemon(t: TestContext, machine: Machine) {
         runtimes: [
           ...(isSource ? [runtime(request.source, true)] : []), ...(isDestination ? [runtime(request.destination, false)] : []),
           ...(caller.machine === machine && !same(caller, request.destination) ? [runtime(caller, false)] : []),
+          ...(owned ? [{ ...runtime(owned.identity, false), runtime_generation: u64(owned.generation), role: "Reviewer_1" }] : []),
         ],
-        ...(isSource ? { predecessor_resumes: [], ...(step === "observe" ? { messages: state.messages, remaining_unread: state.remaining, other_incarnation_unread: state.other } : {}) } : {}),
+        ...(op === "parent" ? { lifecycle_enforced: state.enforced } : {}),
+        ...(isSource ? { predecessor_resumes: [], ...(step === "observe" && op === "transfer" ? { messages: state.messages, remaining_unread: state.remaining, other_incarnation_unread: state.other } : {}) } : {}),
         ...(delivery ? { delivery } : {}),
         ...(isDestination ? { successor_resumes: [] } : {}),
       };
@@ -211,7 +246,9 @@ export interface Send {
  */
 export async function handoverRelay(t: TestContext, options: RelayOptions = {}) {
   const coordinator = session(options.coordinator ?? "host-c", "coordinator");
-  const daemons = Object.fromEntries(await Promise.all(MACHINES.map(async machine => [machine, await fixtureDaemon(t, machine)]))) as Record<Machine, Daemon>;
+  /** What each host said about its sessions on its last prepare. */
+  const attestedManagement = new Map<string, boolean | null>();
+  const daemons = Object.fromEntries(await Promise.all(MACHINES.map(async machine => [machine, await fixtureDaemon(t, machine, attestedManagement)]))) as Record<Machine, Daemon>;
   const directories = pairDirectories(t);
   initializeHandoverEvidence(directories);
   const tree = protectedTree(t);
@@ -228,6 +265,13 @@ export async function handoverRelay(t: TestContext, options: RelayOptions = {}) 
   const claim = (owner: string, { machine, session_id, session_incarnation }: Identity): void =>
     access.claimSession({ principalId: owner, machine, sessionId: session_id, incarnation: session_incarnation });
   for (const identity of [coordinator, source, destination, child]) claim("owner-1", identity);
+  /** Adds a child of the predecessor on its own machine. */
+  const adopt = (identity: Identity, revision = "0"): Child => {
+    const owned: Child = { identity, parent: source, revision, generation: MAX_U64, moves: [] };
+    daemons[identity.machine as Machine].state.children.push(owned);
+    return owned;
+  };
+  const owned = adopt(child, LAST_REVISION);
   t.after(() => access.close());
 
   const config: EdgeConfig = makeEdgeConfig({
@@ -252,7 +296,7 @@ export async function handoverRelay(t: TestContext, options: RelayOptions = {}) 
   });
   const parent = (overrides: Json = {}): Json => {
     const { apply: _apply, final: _final, ...common } = transfer();
-    return { ...common, child, runtime_generation: u64(MAX_U64), if_revision: u64(MAX_U64), ...overrides };
+    return { ...common, child, runtime_generation: u64(MAX_U64), if_revision: u64(LAST_REVISION), ...overrides };
   };
   const send = (op: string, body: unknown, { token = `origin-${coordinator.machine}`, caller = coordinator, headers = {}, method = "POST", query = "", to = port }: Send = {}) =>
     new Promise<{ status: number; headers: IncomingMessage["headers"]; text: string; body: Json }>((resolve, reject) => {
@@ -265,7 +309,7 @@ export async function handoverRelay(t: TestContext, options: RelayOptions = {}) 
         res.on("data", (chunk: Buffer) => chunks.push(chunk)).once("error", reject).once("end", () => {
           const text = Buffer.concat(chunks).toString();
           let parsed: Json = {};
-          try { parsed = JSON.parse(text) as Json; } catch { /* The assertion on the body shows it. */ }
+          try { parsed = decode(text) as Json; } catch { /* The assertion on the body shows it. */ }
           resolve({ status: res.statusCode!, headers: res.headers, text, body: parsed });
         });
       });
@@ -278,7 +322,7 @@ export async function handoverRelay(t: TestContext, options: RelayOptions = {}) 
     try { return reader.prepare(sql).all() as Json[]; } finally { reader.close(); }
   };
   return {
-    coordinator, daemons, directories, tree, db, access, claim, designate, place, participants, transfer, parent, send, query,
+    coordinator, daemons, owned, adopt, directories, tree, db, access, claim, designate, place, participants, transfer, parent, send, query,
     stop: (): Promise<void> => edge.shutdown(),
     /** Starts one more edge on the same files and returns its port. */
     second: async (): Promise<number> => { const other = await start(); t.after(() => other.edge.shutdown()); return other.port; },
