@@ -3,7 +3,7 @@ import type { HandoverContext } from "./admission.ts";
 import { Unfinished, type Clock } from "./clock.ts";
 import { HandoverError, type HandoverEvent, type Identity } from "./events.ts";
 import { EvidenceUnavailable } from "./journal.ts";
-import { COPY_MISSING, type Effect, type Ledger } from "./ledger.ts";
+import { COPY_MISSING, type Address, type Effect, type Ledger } from "./ledger.ts";
 import { MissingCopy, missing, Refusal, RowRefusal, stillOpen, unresolved } from "./refusal.ts";
 import { verifyPolicy } from "./policy.ts";
 import { verifyEndpoints } from "./transfer.ts";
@@ -172,8 +172,23 @@ export class RelayEffect {
     const proved = envelope?.schema_version === "agent-session.remote-transfer.v1" && same(envelope.from, source) && same(envelope.to, destination)
       && link.source_message_id === source_message_id && link.source_revision === source_revision
       && hop?.source_message_id === source_message_id && String(hop.source_revision) === source_revision
-      && (link.kind !== "reply" || this.#forwardReceipt(link) !== undefined);
+      && (link.kind !== "reply" || this.#provedReply(link));
     if (!proved) throw missing(source.machine, "missing-evidence");
+  }
+
+  /**
+   * The successor wrote the reply to the predecessor itself, after it had received the copy, and the copy is not such a
+   * reply. An earlier launch can have received the copy. Only a final pass collects replies. The envelope check proved
+   * that the first hop starts at the original recipient and the last one at the source, so one hop has both.
+   */
+  #provedReply(link: Delivery["link"] & { readonly kind: "reply" }): boolean {
+    const ledger = this.#ctx.authority.evidence.ledger(this.request.handover_id)!;
+    const { original_sender, hops } = (link.envelope as { forwarding: { original_sender: Address; hops: unknown[] } }).forwarding;
+    const receipt = this.#forwardReceipt(link);
+    const holder = receipt ? ledger.launchOf(receipt.recipient) : -1;
+    return "final" in this.request && this.request.final && holder >= 0
+      && ledger.effects.get(link.forward_effect_id)!.reserved?.delivery?.kind === "ordinary" && hops.length === 1
+      && ledger.launchOf(original_sender) >= holder;
   }
 
   /** The receipt of the committed effect that delivered the message which this reply answers. */

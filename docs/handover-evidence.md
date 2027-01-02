@@ -166,6 +166,16 @@ the child has moved on since then.
 A refusal before the decision aborts the reservation on every host. The same request key can then try again. If a host
 did not confirm the abort, the next answer is `handover-reconcile-required` until it does.
 
+### Replies of the successor
+
+The successor can answer a message that it received through the handover. If the predecessor stopped before it read the
+answer, a transfer with `final` brings the answer back to the successor. A transfer without `final` leaves it unread and
+still counts it.
+
+The edge accepts an answer only with its whole proof: its author, the copy that it answers and the recorded delivery
+of that copy. Each answer comes back once. Every other message that would return to a session that already had it is
+refused. An answer that came back cannot be forwarded again. Let the successor handle it before it stops.
+
 ### Check that a handover is complete
 
 A transfer with `final` also asks every participant of the placement for its direct children of the predecessor. This

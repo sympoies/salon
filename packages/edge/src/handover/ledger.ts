@@ -1,6 +1,6 @@
 import type { HandoverEvent, Identity } from "./events.ts";
 
-type Address = Pick<Identity, "machine" | "session_id" | "session_incarnation">;
+export type Address = Pick<Identity, "machine" | "session_id" | "session_incarnation">;
 /** The same session, whatever its launch is. */
 export const sameSession = (left: Identity, right: Identity): boolean =>
   left.machine === right.machine && left.session_id === right.session_id && left.session_created_at === right.session_created_at;
@@ -81,9 +81,9 @@ export class Ledger {
     return sameSession(this.bound.predecessor.identity, source) && sameSession(this.bound.successor.identity, destination);
   }
 
-  /** Whether the handover was bound to this launch of the successor, or it started successfully since then. */
-  launched({ machine, session_id, session_incarnation }: Address): boolean {
-    return [this.bound.successor, ...this.resumes.successor.filter(resume => resume.outcome === "resumed").map(resume => resume.to)].some(({ identity }) =>
+  /** The position of a launch of the successor among those that ran since the handover was bound, or -1. */
+  launchOf({ machine, session_id, session_incarnation }: Address): number {
+    return [this.bound.successor, ...this.resumes.successor.filter(resume => resume.outcome === "resumed").map(resume => resume.to)].findIndex(({ identity }) =>
       identity.machine === machine && identity.session_id === session_id && identity.session_incarnation === session_incarnation);
   }
 

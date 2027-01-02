@@ -648,11 +648,11 @@ test("a reply of the successor to a delivered copy is collected with the receipt
   };
   state.messages = [mailRow(300)];
   state.delivery = value => ({ ...collected({})(value), kind: "ordinary", forward_effect_id: undefined, reply_copy_id: undefined });
-  assertRefused(await apply(relay, 3), ...unavailable("host-a", "missing-evidence"), "without the link it is a loop");
+  assertRefused(await apply(relay, 3, { final: true }), ...unavailable("host-a", "missing-evidence"), "without the link it is a loop");
   state.delivery = collected({ reply_copy_id: id(8) });
-  assertRefused(await apply(relay, 4), ...unavailable("host-a", "missing-evidence"), "another copy");
+  assertRefused(await apply(relay, 4, { final: true }), ...unavailable("host-a", "missing-evidence"), "another copy");
   state.delivery = collected({});
-  assert.deepEqual(states((await apply(relay, 5)).body), ["delivered"]);
+  assert.deepEqual(states((await apply(relay, 5, { final: true })).body), ["delivered"]);
   const sent = steps(relay, "host-b", "prepare").at(-1)!.body;
   assert.deepEqual([(sent.delivery as Json).forward_effect_id, (sent.forward_receipt as Json).message_id], [forward, copy]);
   assert.ok(steps(relay, "host-b", "prepare").slice(0, -1).every(call => !("forward_receipt" in call.body)), "an ordinary message has no such receipt");
