@@ -355,6 +355,26 @@ test("the last round decides what is compared and what the writer gets", async t
   assert.deepEqual(sent.map(({ identity, display_revision }) => [identity, display_revision]), [[source, 0], [destination, u64(MAX_U64)]]);
 });
 
+test("a refusal counts only once the host has said what it holds, and a retry opens a new effect", async t => {
+  for (const [machine, status, code] of [["host-d", 409, "lineage-revision-conflict"], ["host-b", 403, "handover-lifecycle-denied"], ["host-a", 400, "role-requires-root"]] as const) {
+    const relay = await readyRelay(t);
+    let refused = false;
+    relay.daemons[machine].state.intercept = (call, res) => {
+      if (call.step === "observe") return false;
+      if (refused || call.step !== "prepare") res.destroy();
+      else { refused = true; refuse(res, status, code, { current_revision: u64("9") }); }
+      return true;
+    };
+    assertRefused(await move(relay), ...unavailable(machine, "unreachable"), machine);
+    assert.deepEqual(decisions(relay), [null], "the open question is not decided");
+    relay.daemons[machine].state.intercept = null;
+    assert.equal((await move(relay)).status, 200, machine);
+    assert.deepEqual(decisions(relay), ["abort", "commit"], "an undecided effect is never continued");
+    assert.equal(new Set(childEffects(relay).map(({ effect_id }) => effect_id)).size, 2);
+    assertMoved(relay, true);
+  }
+});
+
 test("a retry waits until every host has confirmed the abort of the earlier attempt", async t => {
   const relay = await readyRelay(t);
   relay.daemons["host-d"].state.intercept = (call, res) => { if (call.step !== "prepare") return false; refuse(res, 409, "lifecycle-changed"); return true; };
