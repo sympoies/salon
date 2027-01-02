@@ -162,6 +162,11 @@ test("a rollback without its proofs is refused and leaves no trace", async t => 
     relay.resume("predecessor");
     relay.daemons[machine].state.behavior = (_call, _res, data) => ({ ...data, [member]: change(data[member] as Json[]) });
   };
+  /** A start that failed leaves the predecessor stopped. */
+  const failedStart = (relay: Relay): void => {
+    outcomes("predecessor", "resumed", "failed-kept")(relay);
+    relay.daemons["host-a"].state.behavior = (_call, _res, data) => ({ ...data, runtimes: (data.runtimes as Json[]).map(entry => ({ ...entry, stopped: true, ready: false })) });
+  };
   const other = session("host-a", "other");
   const conflict = [409, "session-incarnation-conflict", {}] as const;
   const cases: [string, (relay: Relay) => void, Json, readonly [number, string, unknown], string | null][] = [
@@ -170,7 +175,7 @@ test("a rollback without its proofs is refused and leaves no trace", async t => 
     ["a recreated predecessor", outcomes("predecessor", "resumed"), { destination: { ...source, session_created_at: "2027-01-03T03:04:05Z", session_incarnation: "predecessor-launch-2" } }, [409, "handover-binding-conflict", {}], null],
     ["the direction of the handover", () => {}, { source, destination }, [409, "handover-binding-conflict", {}], null],
     ["a predecessor that did not start again", () => {}, {}, conflict, "resume-missing"],
-    ["a predecessor whose last start failed", outcomes("predecessor", "resumed", "failed-kept"), {}, conflict, "resume-failed"],
+    ["a predecessor whose last start failed", failedStart, {}, conflict, "resume-failed"],
     ["a successor whose last start failed", relay => { outcomes("predecessor", "resumed")(relay); outcomes("successor", "failed-record-only")(relay); }, {}, conflict, "resume-failed"],
     ["a predecessor with a broken chain", chain("host-a", "predecessor_resumes", ([step]) => [{ ...step, from_generation: 3 }]), {}, conflict, "resume-chain-invalid"],
     ["a successor with a broken chain", chain("host-b", "successor_resumes", () => []), {}, conflict, null],
