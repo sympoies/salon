@@ -52,7 +52,7 @@ mount cannot start an empty history.
 | `AGENT_CONSOLE_HANDOVER_JOURNAL_DIR` | none | Absolute path of the journal directory. |
 | `AGENT_CONSOLE_HANDOVER_WITNESS_DIR` | none | Absolute path of the witness directory. |
 | `AGENT_CONSOLE_HANDOVER_AUTHORITY_KEY` | none | The name of this relay in reports of its own failures. |
-| `AGENT_CONSOLE_HANDOVER_STAGE` | none | What every host must support: `forward` or `reversible`. Only `reversible` allows a rollback. |
+| `AGENT_CONSOLE_HANDOVER_STAGE` | none | What every host must support: `forward` or `reversible`. Only `reversible` allows a rollback. Do not use it before every host refuses a copy that is older than its session. |
 
 While the switch is off, the edge opens none of the files, has no handover route and does not check the other values.
 
@@ -228,6 +228,9 @@ successfully since the handover began. Use the same handover ID and a new reques
   that is still open. It is refused while a host does not confirm one.
 - A copy that the successor has not read goes back once. So does unread mail that was sent to the successor itself.
   Mail that the successor has handled stays there.
+- A message that the predecessor had forwarded to the successor before the handover also goes back, if the successor has
+  not read its copy. The edge cannot check what happened to that copy before the handover. It relies on the host of the
+  successor for that part, and only for a copy that its own journal has as `already-forwarded`.
 - After either session starts again, send a new request key that names both current launches. The same rollback
   continues.
 

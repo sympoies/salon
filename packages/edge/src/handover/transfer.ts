@@ -1,6 +1,6 @@
 import { verifyChain } from "./chain.ts";
 import type { Identity } from "./events.ts";
-import { endpointsOf, type Direction, type Endpoint, type Ledger, type Resume } from "./ledger.ts";
+import { endpointsOf, sinceCreation, type Direction, type Endpoint, type Ledger, type Resume } from "./ledger.ts";
 import { missing, Refusal } from "./refusal.ts";
 import { scanChildren, wireChildren, type Reading } from "./scan.ts";
 import { callDaemon, newUuidV7 } from "./transport.ts";
@@ -54,11 +54,14 @@ export function verifyEndpoints(machines: readonly string[], observations: reado
   return { source: stopped, destination: ready, resumes };
 }
 
-/** Exactly a delivered row carries a receipt, and it is of exactly this copy at this destination or at an earlier launch of it. */
-export function verifiedReceipt({ state, receipt, destination_message_id }: SourceRow, { direction, destination }: Pick<ClientRequest, "direction" | "destination">, ledger: Ledger | undefined): boolean {
+/**
+ * Exactly a delivered row carries a receipt, and it is of exactly this copy at this destination or at an earlier launch of
+ * it. A copy that was forwarded before is not older than the session that has it.
+ */
+export function verifiedReceipt({ state, reason, receipt, destination_message_id }: SourceRow, { direction, destination }: Pick<ClientRequest, "direction" | "destination">, ledger: Ledger | undefined): boolean {
   if (receipt === null || state !== "delivered") return receipt === null && state !== "delivered";
   const { machine, session_id, session_incarnation } = receipt.recipient;
-  return receipt.message_id === destination_message_id && ((ledger !== undefined && ledger.launchOf(direction === "forward" ? "successor" : "predecessor", receipt.recipient) >= 0)
+  return receipt.message_id === destination_message_id && (reason !== "already-forwarded" || sinceCreation(destination, receipt.persisted_at_epoch)) && ((ledger !== undefined && ledger.launchOf(direction === "forward" ? "successor" : "predecessor", receipt.recipient) >= 0)
     || (machine === destination.machine && session_id === destination.session_id && session_incarnation === destination.session_incarnation));
 }
 

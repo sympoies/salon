@@ -7,6 +7,12 @@ export const sameAddress = (left: Address, right: Address): boolean =>
 export const sameSession = (left: Identity, right: Identity): boolean =>
   left.machine === right.machine && left.session_id === right.session_id && left.session_created_at === right.session_created_at;
 
+/**
+ * Whether something happened in the lifetime of a session. Mail names a session without its creation time, so a session
+ * that was created again under the same ID shows only by this. Mail has whole seconds, and the same second counts.
+ */
+export const sinceCreation = ({ session_created_at }: Identity, epoch: number): boolean => epoch >= Date.parse(session_created_at.replace(/\.\d+/, "")) / 1000;
+
 // What the journal says about one handover, as the relay needs it to continue after any interruption.
 
 type Payload<K extends HandoverEvent["kind"]> = HandoverEvent<K>["payload"];

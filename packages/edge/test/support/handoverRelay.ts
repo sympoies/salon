@@ -233,8 +233,11 @@ async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagemen
           if (!settled || settled.state === "aborted") { answer(res, 409, { ok: false, error: { code: "handover-reconcile-required", message: PEER_TEXT, details: {} } }); return; }
           if (settled.state === "prepared" && settled.delivery && isDestination) {
             const envelope = settled.delivery.envelope as Json;
-            inbox.set(envelope.message_id as string, envelope);
-            unread.set(envelope.message_id as string, 1);
+            // A copy that was forwarded before keeps its own way here.
+            if (!settled.delivery.already_forwarded) {
+              inbox.set(envelope.message_id as string, envelope);
+              unread.set(envelope.message_id as string, 1);
+            }
             settled.receipt = { schema_version: "agent-session.remote-delivery.v1", message_id: envelope.message_id, state: "delivered", recipient: address(request.destination), persisted_at_epoch: NOW };
           }
           if (settled.state === "prepared" && settled.row) {
