@@ -2,10 +2,10 @@ import type { Admission, HandoverContext } from "./admission.ts";
 import type { Identity } from "./events.ts";
 import { missing, Refusal } from "./refusal.ts";
 import { callDaemon, newUuidV7 } from "./transport.ts";
-import { MAX_ROWS, parseTransferObservation, ROLE, sameIdentity, type Observation, type Runtime, type SourceRow, type TransferRequest } from "./wire.ts";
+import { parseTransferObservation, ROLE, sameIdentity, type Observation, type Runtime, type SourceRow, type TransferRequest } from "./wire.ts";
 
 /** Throws the first evidence failure in machine order, then the first other refusal. A lost proof of the coordinator comes before both. */
-function settled(results: readonly PromiseSettledResult<Observation>[]): Observation[] {
+export function settled(results: readonly PromiseSettledResult<Observation>[]): Observation[] {
   const refusals = results.flatMap(result => result.status === "rejected" ? [result.reason as unknown] : []);
   const unproved = refusals.find(reason => !(reason instanceof Refusal) || reason.code === "coordination-unauthorized")
     ?? refusals.find(reason => (reason as Refusal).cause !== null) ?? refusals[0];
@@ -14,7 +14,8 @@ function settled(results: readonly PromiseSettledResult<Observation>[]): Observa
 }
 
 /** What the answers must prove together: a live coordinator, a stopped predecessor and a ready successor without an earlier resume. */
-function verifyEndpoints(machines: readonly string[], observations: readonly Observation[], caller: Identity, { source, destination }: TransferRequest): void {
+export function verifyEndpoints(machines: readonly string[], observations: readonly Pick<Observation, "runtimes" | "predecessor_resumes" | "successor_resumes">[], caller: Identity,
+  { source, destination }: TransferRequest): { readonly predecessor: Runtime; readonly successor: Runtime } {
   const entry = (identity: Identity): Runtime | undefined =>
     observations[machines.indexOf(identity.machine)]!.runtimes.find(runtime => sameIdentity(runtime.identity, identity));
   for (const [index, machine] of machines.entries()) {
@@ -28,12 +29,14 @@ function verifyEndpoints(machines: readonly string[], observations: readonly Obs
   if (predecessor.role !== ROLE || successor.role !== ROLE) throw new Refusal("handover-role-invalid");
   if (!predecessor.stopped || predecessor.ready) throw new Refusal("session-state-mismatch");
   if (successor.stopped || !successor.ready) throw new Refusal("coordination-unavailable");
+  return { predecessor, successor };
 }
 
-/** A delivered row must carry the receipt of exactly this copy at exactly this successor. */
-function verifiedReceipt({ receipt, destination_message_id }: SourceRow, destination: Identity): boolean {
-  return receipt === null || (receipt.message_id === destination_message_id && receipt.recipient.machine === destination.machine
-    && receipt.recipient.session_id === destination.session_id && receipt.recipient.session_incarnation === destination.session_incarnation);
+/** Exactly a delivered row carries a receipt, and it is of exactly this copy at exactly this successor. */
+export function verifiedReceipt({ state, receipt, destination_message_id }: SourceRow, destination: Identity): boolean {
+  if (receipt === null || state !== "delivered") return receipt === null && state !== "delivered";
+  return receipt.message_id === destination_message_id && receipt.recipient.machine === destination.machine
+    && receipt.recipient.session_id === destination.session_id && receipt.recipient.session_incarnation === destination.session_incarnation;
 }
 
 /** Reads the mail that a transfer would move. It sends only `observe` and records nothing in the journal. */
@@ -41,12 +44,8 @@ export async function previewTransfer(ctx: HandoverContext, caller: Identity, re
   const { source, destination } = request;
   ctx.authority.checkParticipants(owner, machines);
   const effectId = newUuidV7();
-  const results = await Promise.allSettled(machines.map(machine => callDaemon(ctx, { owner, machines }, machine, { operation: "transfer", caller, request, step: "observe", effectId },
-    data => {
-      const messages = (data as { messages?: unknown } | null)?.messages;
-      if (Array.isArray(messages) && messages.length > MAX_ROWS) throw missing(machine, "limit-exceeded");
-      return parseTransferObservation(data, machine === source.machine, machine === destination.machine);
-    })));
+  const results = await Promise.allSettled(machines.map(machine => callDaemon(ctx, { owner }, machine, { operation: "transfer", caller, request, step: "observe", effectId },
+    data => parseTransferObservation(data, machine, request))));
   // Nothing that a host said is used or disclosed unless the request would still be admitted now.
   recheck();
   ctx.authority.checkParticipants(owner, machines);

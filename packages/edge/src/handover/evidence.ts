@@ -9,6 +9,7 @@ import {
   advanceWitness, assertSameDecisions, createJournal, createWitness, EvidenceUnavailable, insertEvent, journalHead,
   journalIsOneAhead, readEvents, readWitness, replayJournal, witnessHead, type EvidenceFailure, type Replay, type Witness,
 } from "./journal.ts";
+import type { Ledger } from "./ledger.ts";
 import type { Placement } from "./placement.ts";
 
 // The handover journal and its decision witness. A restored journal looks valid on its own, so a second
@@ -280,6 +281,20 @@ export class HandoverEvidence {
   checkPlacement(placement: Placement, owner: string, assertCovered: AssertCovered): void {
     this.#proved(pair => { nextPlacementEvent(pair.replay.state, placement, owner, assertCovered); });
   }
+
+  /**
+   * Derives the next event of one handover from everything recorded so far, and records it under the same lock.
+   * Another request or another edge can therefore not open a second effect for the same work. Null records nothing.
+   */
+  next(handoverId: string, derive: (ledger: Ledger | undefined, state: HandoverState) => HandoverEvent | null): void {
+    this.#proved(pair => {
+      const event = derive(pair.replay.state.ledgers.get(handoverId), pair.replay.state);
+      if (event) pair.append(parseEvent(event));
+    });
+  }
+
+  /** The recorded state of one open handover. */
+  ledger(handoverId: string): Ledger | undefined { return this.#proved(pair => pair.replay.state.ledgers.get(handoverId)); }
 
   /** The recorded events of one handover, oldest first. */
   events(handoverId: string): (HandoverEvent & { readonly sequence: number })[] {

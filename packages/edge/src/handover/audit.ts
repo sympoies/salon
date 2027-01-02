@@ -12,7 +12,7 @@ export type Retention = keyof typeof BOUNDS;
 
 export interface AuditEntry {
   readonly operation: string;
-  readonly result: "observed" | "refused";
+  readonly result: "observed" | "refused" | "applied" | "in-progress";
   readonly reason: string | null;
   /** Checked identifiers, counters and codes only. Null stands for a value that was not verified. */
   readonly record: Readonly<Record<string, unknown>>;
@@ -35,6 +35,9 @@ export class HandoverAudit {
         dropped INTEGER NOT NULL, first_at INTEGER NOT NULL, last_at INTEGER NOT NULL,
         PRIMARY KEY (retention, operation, reason)
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS handover_audit_effects (
+        effect_id TEXT PRIMARY KEY, recorded_at INTEGER NOT NULL, record TEXT NOT NULL
+      ) STRICT;
     `);
   }
 
@@ -53,6 +56,37 @@ export class HandoverAudit {
             dropped=dropped+excluded.dropped, first_at=min(first_at,excluded.first_at), last_at=max(last_at,excluded.last_at)`).run(retention, oldest.id);
         this.#db.prepare("DELETE FROM handover_audit WHERE retention=? AND id<=?").run(retention, oldest.id);
       }
+      this.#db.exec("COMMIT");
+    } catch (error) {
+      if (this.#db.isTransaction) this.#db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  /** Persists the intent of an operation that can change state. This record has no bound. */
+  intend(operation: string, record: AuditEntry["record"]): number {
+    return Number(this.#db.prepare("INSERT INTO handover_audit(retention,recorded_at,operation,result,record) VALUES('mutation',?,?,'started',?)")
+      .run(Date.now(), operation, JSON.stringify(record)).lastInsertRowid);
+  }
+
+  /** Completes an intent, and the earlier ones of the same request. */
+  complete(id: number, { result, reason, record }: AuditEntry): void {
+    this.#db.prepare("UPDATE handover_audit SET result=?, reason=?, record=? WHERE id=?").run(result, reason, JSON.stringify(record), id);
+    this.interrupt(record.handover_id as string, record.request_id as string, id);
+  }
+
+  /** Marks each intent of one request that an interruption left without a result. */
+  interrupt(handoverId: string, requestId: string, before = Number.MAX_SAFE_INTEGER): void {
+    this.#db.prepare(`UPDATE handover_audit SET result='interrupted' WHERE retention='mutation' AND result='started' AND id<?
+      AND record->>'handover_id'=? AND record->>'request_id'=?`).run(before, handoverId, requestId);
+  }
+
+  /** Records each settled effect once. A later attempt adds what an interruption left out. */
+  settled(effects: Iterable<readonly [id: string, record: AuditEntry["record"]]>): void {
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      const insert = this.#db.prepare("INSERT OR IGNORE INTO handover_audit_effects(effect_id,recorded_at,record) VALUES(?,?,?)");
+      for (const [id, record] of effects) insert.run(id, Date.now(), JSON.stringify(record));
       this.#db.exec("COMMIT");
     } catch (error) {
       if (this.#db.isTransaction) this.#db.exec("ROLLBACK");

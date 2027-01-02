@@ -2,6 +2,7 @@ import { uniqueKeys } from "../resumeMove.ts";
 import {
   address, direction, epoch, flag, HandoverError, identity, list, matching, nullable, oneOf, positive64, shape, unsigned64, uuid, uuidV7, type Check, type Identity,
 } from "./events.ts";
+import { missing } from "./refusal.ts";
 
 // The JSON shapes of domain-handover-v1. Every object is exact, so no peer text and no unknown member gets past a check here.
 
@@ -26,6 +27,12 @@ export function parseExact(bytes: Uint8Array): unknown {
     typeof value === "number" && /^(?:0|[1-9]\d{0,19})$/.test(source!) ? BigInt(source!) : value;
   const value: unknown = JSON.parse(text, revive as (key: string, value: unknown) => unknown);
   return uniqueKeys(text) ? value : invalid();
+}
+
+/** Serializes what `parseExact` returned. A BigInt becomes the same bare integer again. */
+export function encodeExact(value: unknown): string {
+  const { rawJSON } = JSON as unknown as { rawJSON(text: string): unknown };
+  return JSON.stringify(value, (_key, member: unknown) => typeof member === "bigint" ? rawJSON(member.toString()) : member);
 }
 
 function invalid(): never { throw new HandoverError("handover-record-invalid"); }
@@ -81,6 +88,7 @@ const sourceRow = shape({
     "quota-exceeded", "delivery-unknown", "already-forwarded")),
   receipt: nullable(receipt), source_revision: generation,
 });
+export type Receipt = ReturnType<typeof receipt>;
 export type SourceRow = ReturnType<typeof sourceRow>;
 
 const observed = {
@@ -99,7 +107,57 @@ const observedBoth = shape({ ...observed, ...predecessor, ...successor, ...mail 
 export type Observation = ReturnType<typeof observedCoordinator> & Partial<ReturnType<typeof observedBoth>>;
 
 /** The answer to `observe` on the transfer route. The host of each endpoint must attest it, and no other host may. */
-export function parseTransferObservation(value: unknown, isSource: boolean, isDestination: boolean): Observation {
+export function parseTransferObservation(value: unknown, machine: string, { source, destination }: TransferRequest): Observation {
+  const [isSource, isDestination] = [machine === source.machine, machine === destination.machine];
+  const messages = (value as { messages?: unknown } | null)?.messages;
+  if (Array.isArray(messages) && messages.length > MAX_ROWS) throw missing(machine, "limit-exceeded");
   if (isSource) return (isDestination ? observedBoth : observedSource)(value);
   return (isDestination ? observedDestination : observedCoordinator)(value);
+}
+
+const attested = { ...observed, state: oneOf("prepared") };
+const preparedCoordinator = shape(attested);
+const record: Check<Readonly<Record<string, unknown>>> = value =>
+  value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : invalid();
+const ordinary = { envelope: record, source_message_id: uuid, source_revision: generation, kind: oneOf("ordinary") };
+const ordinaryDelivery = shape(ordinary);
+const replyDelivery = shape({ ...ordinary, kind: oneOf("reply"), forward_effect_id: uuidV7, reply_copy_id: uuid });
+/**
+ * What a source offers for one message. `sent` is exactly what it returned, for the destination. This stage has no
+ * rollback, so nothing can be a return.
+ */
+export interface Delivery {
+  readonly sent: object;
+  readonly link: ReturnType<typeof ordinaryDelivery> | ReturnType<typeof replyDelivery>;
+  /** The destination already has this copy from an earlier forward. */
+  readonly alreadyForwarded: boolean;
+}
+const delivery: Check<Delivery> = value => {
+  const { already_forwarded, ...link } = record(value);
+  const alreadyForwarded = Object.hasOwn(record(value), "already_forwarded");
+  if (alreadyForwarded && already_forwarded !== true) return invalid();
+  return { sent: record(value), link: link.kind === "reply" ? replyDelivery(link) : ordinaryDelivery(link), alreadyForwarded };
+};
+const preparedSource = shape({ ...attested, ...predecessor });
+const preparedDelivery = shape({ ...attested, ...predecessor, delivery });
+const preparedDestination = shape({ ...attested, ...successor });
+const preparedBoth = shape({ ...attested, ...predecessor, ...successor });
+const preparedBothDelivery = shape({ ...attested, ...predecessor, ...successor, delivery });
+export type Prepared = ReturnType<typeof preparedCoordinator> & Partial<ReturnType<typeof preparedBoth>> & { readonly delivery?: Delivery };
+
+/** The answer to `prepare` on the transfer route. For a message the host of the source returns its delivery. */
+export function parsePrepared(value: unknown, isSource: boolean, isDestination: boolean, row: boolean): Prepared {
+  if (isSource && isDestination) return (row ? preparedBothDelivery : preparedBoth)(value);
+  if (isSource) return (row ? preparedDelivery : preparedSource)(value);
+  return (isDestination ? preparedDestination : preparedCoordinator)(value);
+}
+
+const settlement = { effect_id: uuidV7, nonce: uuidV7, state: oneOf("prepared", "committed", "aborted", "absent") };
+const plainSettlement = shape(settlement);
+const receiptSettlement = shape({ ...settlement, state: oneOf("committed"), receipt });
+export type Settlement = ReturnType<typeof plainSettlement> & { readonly receipt?: Receipt };
+
+/** The answer to `commit`, `abort` and `inspect`. */
+export function parseSettlement(value: unknown): Settlement {
+  return value !== null && typeof value === "object" && Object.hasOwn(value, "receipt") ? receiptSettlement(value) : plainSettlement(value);
 }

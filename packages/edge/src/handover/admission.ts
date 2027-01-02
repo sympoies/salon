@@ -1,6 +1,7 @@
 import type { AccessStore } from "../accessStore.ts";
 import type { EdgeConfig, PrincipalConfig } from "../config.ts";
 import type { HandoverAudit } from "./audit.ts";
+import type { Limits } from "./clock.ts";
 import type { HandoverAuthority } from "./authority.ts";
 import type { Identity } from "./events.ts";
 import { Refusal } from "./refusal.ts";
@@ -14,7 +15,7 @@ export interface HandoverContext {
   readonly authorityKey: string;
   readonly audit: HandoverAudit;
   readonly disabledMachines: (principal: PrincipalConfig) => ReadonlySet<string>;
-  readonly callTimeoutMs: number;
+  readonly limits: Limits;
 }
 
 export interface Admission {

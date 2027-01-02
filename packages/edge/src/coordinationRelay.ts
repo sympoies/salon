@@ -95,7 +95,7 @@ function serviceOrigin(value: unknown): value is ServiceOrigin {
 }
 // Historical identities are untrusted daemon-attested provenance. Only the
 // immediate envelope sender/recipient participate in ownership and live checks.
-function validForwarding(value: unknown, entry: Record<string, unknown>, now: number): boolean {
+function validForwarding(value: unknown, entry: Record<string, unknown>, now: number, collectedReply: boolean): boolean {
   const root = object(value);
   if (!root || !exactKeys(root, ["attestation", "original_message_id", "original_sender", "original_recipient",
     "original_created_at_epoch", "original_expires_at_epoch", "body_sha256", "hops"])
@@ -112,6 +112,7 @@ function validForwarding(value: unknown, entry: Record<string, unknown>, now: nu
   const participants: Identity[] = originalSender ? [originalSender, originalRecipient] : [originalRecipient];
   let previousRecipient = originalRecipient;
   let previousTime = root.original_created_at_epoch;
+  const hops: readonly unknown[] = root.hops;
   let transferCount = 0;
   let lastTransfer: { messageId: string; revision: number } | null = null;
   for (const [index, value] of root.hops.entries()) {
@@ -127,7 +128,8 @@ function validForwarding(value: unknown, entry: Record<string, unknown>, now: nu
     const forwarder = identity(hop.forwarder);
     const recipient = identity(hop.recipient);
     if (!forwarder || !recipient || !sameIdentity(forwarder, previousRecipient)
-      || participants.some(prior => prior.machine === recipient.machine && prior.session_id === recipient.session_id)) return false;
+      || participants.some((prior, position) => prior.machine === recipient.machine && prior.session_id === recipient.session_id
+        && !(collectedReply && originalSender && position === 0 && index === hops.length - 1))) return false;
     if (index === root.hops.length - 1
       && (!sameIdentity(forwarder, entry.from as Identity) || !sameIdentity(recipient, entry.to as Identity))) return false;
     participants.push(recipient);
@@ -166,7 +168,12 @@ function validForwarding(value: unknown, entry: Record<string, unknown>, now: nu
   }
   return true;
 }
-function envelope(value: unknown): Envelope | null {
+/**
+ * Both options are only for a coordinator handover. With `collectedReply` the caller has proved the link of the
+ * reply, so its original sender may be the final recipient. Every other repeated participant stays refused. With
+ * `withoutBody` the message stays on its host, and the envelope must not show it.
+ */
+export function envelope(value: unknown, { collectedReply = false, withoutBody = false } = {}): Envelope | null {
   const entry = object(value);
   if (!entry) return null;
   const service = entry.schema_version === SERVICE_MESSAGE_SCHEMA_V1 || entry.schema_version === SERVICE_MESSAGE_SCHEMA_V2;
@@ -183,8 +190,9 @@ function envelope(value: unknown): Envelope | null {
     || !(service ? serviceOrigin(entry.from) : identity(entry.from)) || !identity(entry.to)
     || (transfer && entry.forwarding == null)
     || (service && (entry.reply_to != null || entry.reply_depth !== 0 || entry.forwarding != null))
-    || typeof entry.body !== "string" || Buffer.byteLength(entry.body) > MAX_BODY_BYTES || entry.body.length === 0
-    || typeof entry.body_sha256 !== "string" || createHash("sha256").update(entry.body).digest("hex") !== entry.body_sha256
+    || typeof entry.body_sha256 !== "string" || (withoutBody ? Object.hasOwn(entry, "body") || !/^[a-f0-9]{64}$/.test(entry.body_sha256)
+      : typeof entry.body !== "string" || Buffer.byteLength(entry.body) > MAX_BODY_BYTES || entry.body.length === 0
+        || createHash("sha256").update(entry.body).digest("hex") !== entry.body_sha256)
     || !Number.isSafeInteger(entry.created_at_epoch) || !Number.isSafeInteger(entry.expires_at_epoch)
     || (entry.created_at_epoch as number) > now + 60 || (entry.created_at_epoch as number) < 0
     || (entry.expires_at_epoch as number) <= (entry.created_at_epoch as number)
@@ -196,7 +204,7 @@ function envelope(value: unknown): Envelope | null {
     || (entry.reply_to !== undefined && entry.reply_to !== null && (typeof entry.reply_to !== "string" || !SAFE_ID.test(entry.reply_to)))) return null;
   if ((v2 || v3) && ((!v3 && entry.category == null && entry.forwarding == null)
     || (entry.category != null && (typeof entry.category !== "string" || !CATEGORIES.has(entry.category)))
-    || (entry.forwarding != null && !validForwarding(entry.forwarding, entry, now)))) return null;
+    || (entry.forwarding != null && !validForwarding(entry.forwarding, entry, now, collectedReply)))) return null;
   if (v3) {
     const label = object(entry.expect_label);
     if (!label || !exactKeys(label, ["key", "value"])
