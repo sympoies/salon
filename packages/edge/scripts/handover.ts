@@ -11,7 +11,7 @@ const usage = `Create, inspect and back up the relay's handover evidence.
 
 init    Creates an empty journal and its witness. Both directories must exist, must belong to the
         current user and must differ. It refuses when a file of an earlier pair is still there.
-status  Prints the journal ID, the last sequence and digest, and the continuity. It changes nothing.
+status  Prints the journal ID, the last sequence and digest, and the continuity. It changes no record.
         "proved" and "recoverable" are usable. "unavailable" exits 1, and failure says why.
 backup  Copies the live journal into a new private file, checks the copy and prints its last sequence
         and SHA-256. It never copies the witness. Do not back up or restore the witness.

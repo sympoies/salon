@@ -95,6 +95,50 @@ test("opening a pair never creates it", t => {
   assertRefused({ journal: join(directories.root, "unmounted"), witness: directories.witness }, "missing");
 });
 
+test("a file that others can read or that is a link is refused and left unchanged", t => {
+  const directories = preparedPair(t, [EFFECT]);
+  const moved = join(directories.root, "moved");
+  for (const path of [journalFile(directories), witnessFile(directories)]) {
+    const before = readFileSync(path);
+    chmodSync(path, 0o640);
+    assertRefused(directories, "unreadable");
+    assert.equal(statSync(path).mode & 0o777, 0o640);
+    chmodSync(path, 0o600);
+
+    renameSync(path, moved);
+    symlinkSync(moved, path);
+    assertRefused(directories, "unreadable");
+    rmSync(path);
+    renameSync(moved, path);
+    assert.deepEqual(readFileSync(path), before);
+
+    using(directories, evidence => {
+      evidence.verify();
+      chmodSync(path, 0o640);
+      assert.throws(() => evidence.decide(HANDOVER, EFFECT, "commit"), unavailable, "also while the pair is open");
+      chmodSync(path, 0o600);
+    });
+  }
+  assert.equal(readHandoverStatus(directories).continuity, "proved");
+});
+
+test("an existing pair in a directory that others can write is refused, and its journal is not copied", t => {
+  const directories = preparedPair(t, [EFFECT]);
+  const output = join(directories.root, "copy.sqlite");
+  for (const path of [directories.journal, directories.witness]) {
+    chmodSync(path, 0o770);
+    assert.throws(() => readHandoverStatus(directories), refusal("handover-directory-unsafe"));
+    using(directories, evidence => assert.throws(() => evidence.decide(HANDOVER, EFFECT, "commit"), unavailable));
+    if (path === directories.journal) {
+      const backup = runCli("backup", "--journal-dir", path, "--output", output);
+      assert.deepEqual([backup.status, backup.stderr], [1, '{"code":"handover-directory-unsafe"}\n']);
+      assert.equal(existsSync(output), false);
+    }
+    chmodSync(path, 0o700);
+  }
+  assert.equal(readHandoverStatus(directories).continuity, "proved");
+});
+
 for (const [name, continuity] of [["journal", "recoverable"], ["witness", "proved"]] as const) {
   test(`a process killed after the ${name} commit keeps the decision`, t => {
     const directories = preparedPair(t, [EFFECT, ...LATER]);

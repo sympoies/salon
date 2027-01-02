@@ -271,7 +271,10 @@ function snapshotPair(journal: DatabaseSync, witness: DatabaseSync): Witness {
   throw new HandoverError("handover-evidence-busy");
 }
 
-/** Reports the pair through read-only connections. It advances, repairs and creates nothing. */
+/**
+ * Reports the pair through read-only connections. It advances and repairs nothing. SQLite can leave an
+ * empty `-wal` file and a `-shm` file next to a database that it reads.
+ */
 export function readHandoverStatus(directories: HandoverDirectories): HandoverStatus {
   const databases: DatabaseSync[] = [];
   const open = (path: string): DatabaseSync => { const db = openExisting(path, true); databases.push(db); return db; };
@@ -310,7 +313,10 @@ function syncPath(path: string): void {
 /** Copies one snapshot of a live journal into a new private file and verifies the copy, not the source. */
 export function backupHandoverJournal(journalDirectory: string, output: string): HandoverBackup {
   const destination = resolve(output);
-  const source = openExisting(join(resolve(journalDirectory), "handover-journal.sqlite"), true);
+  const directory = resolve(journalDirectory);
+  // The digest chain has no key. Another writer could add a side file with a forged history that replays.
+  ownedDirectory(directory);
+  const source = openExisting(join(directory, "handover-journal.sqlite"), true);
   try {
     if (exists(destination)) throw new HandoverError("handover-output-exists");
     createPrivateFile(destination, "");
