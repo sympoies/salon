@@ -235,6 +235,17 @@ Repeat runs 2 and 5 with C on `host-c`. Neither endpoint is then on the host of 
 Do one forward run with the lifecycle enforcement of the daemons on, and one with it off. A mixed setting refuses a
 child with `policy-mismatch`.
 
+## Run 7: end after the predecessor was deleted
+
+Use a forward run with a new handover ID that has moved every message. Leave one child of P on `host-d` where it is.
+
+1. Delete P with the guarded delete of its host. Move nothing else.
+2. Run `transfer "$K9" --apply` with a new key. It is refused with `missing-evidence` and the host of P.
+3. Run `transfer "$K10" --apply --final` with a new key, and keep the answer. `children` lists the child on `host-d`, and
+   `complete` is `false`.
+4. Move that child as the operator. Restart the relay and repeat step 3 with the same key. The answer is the same.
+5. Hand over S as the predecessor of a new handover. Nothing of the old one blocks it.
+
 ## Record the result
 
 For each run, write down:
