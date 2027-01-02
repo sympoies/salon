@@ -260,7 +260,7 @@ The edge compares each moved child with its recorded move:
 | The child still belongs to the successor, with the recorded revision | It is listed in `children`. |
 | The child has a later revision, whatever its parent is now | It does not go back and is not listed. |
 | The child was deleted after the move | The same. |
-| Nothing, or something that contradicts the record | `children` is `null`, and `scan_error` has `missing-evidence` and the host. |
+| Nothing, or something that contradicts the record | With `apply`, `children` is `null`, and `scan_error` has `missing-evidence` and the host. Without `apply`, the request is refused with the same cause and host. |
 
 The edge records each child of the second and third row in the audit. Compare these records with your own changes before
 you finish. There is no way to skip a child without proof. The rollback then stays open until its host can answer.

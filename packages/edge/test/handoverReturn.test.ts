@@ -1,6 +1,7 @@
 // A rollback gives each child that the handover moved back to the predecessor, and only those.
 import { strict as assert } from "node:assert";
 import { test, type TestContext } from "node:test";
+import { HandoverAudit } from "../src/handover/audit.ts";
 import { id } from "./support/handoverFixture.ts";
 import type { HandoverEvent } from "../src/handover/events.ts";
 import { fillJournal, kinds, stopAfter } from "./support/handoverJournal.ts";
@@ -310,6 +311,43 @@ test("a preview waits for the receipt of a child that is still on its way", asyn
   const reply = await pass(relay, 30);
   assert.equal(reply.status, 200, reply.text);
   assert.deepEqual(summary(reply), [false, [["child-0", 8]], null], "the rollback settles it first");
+});
+
+test("what another edge records directly before a return opens decides", async t => {
+  const common = { handover_id: id(1) };
+  const bind = (relay: Relay, operation: "parent" | "transfer"): HandoverEvent => ({ ...common, effect_id: null, kind: "request-bound", payload: {
+    request_id: id(20), caller: relay.coordinator, operation, direction: "rollback", final: false, request_sha256: "a".repeat(64) } });
+  const opened = (relay: Relay, target: Json): HandoverEvent => ({ ...common, effect_id: id(60), kind: "effect-opened", payload: {
+    ...(kinds(relay, "effect-opened").at(-1)!.payload as HandoverEvent<"effect-opened">["payload"]), request_id: id(20), target } } as HandoverEvent);
+  /** Nothing of this edge runs between its last check and the record of the request, but another edge can. */
+  const overtaken = async (t: TestContext, relay: Relay, owned: Child, added: () => readonly HandoverEvent[]) => {
+    const { intend } = HandoverAudit.prototype;
+    const late = t.mock.method(HandoverAudit.prototype, "intend", function (this: HandoverAudit, ...values: Parameters<typeof intend>) {
+      late.mock.restore();
+      fillJournal(relay, added());
+      return intend.apply(this, values);
+    });
+    for (const daemon of Object.values(relay.daemons)) daemon.calls.length = 0;
+    const reply = await back(relay, 31, owned);
+    assert.deepEqual(Object.values(relay.daemons).flatMap(({ calls }) => calls).filter(({ step }) => step !== "observe"), [], "no host reserves anything");
+    assert.deepEqual(owned.moves.length, 1);
+    return reply;
+  };
+  await t.test("the same child has gone back", async t => {
+    const { relay, children: [owned] } = await reversed(t);
+    const reply = await overtaken(t, relay, owned!, () => [bind(relay, "parent"), opened(relay, { kind: "child", child: owned!.identity, runtime_generation: owned!.generation, if_revision: owned!.revision }),
+      { ...common, effect_id: id(60), kind: "effect-decided", payload: { result: "commit", reason: null } }]);
+    assertRefused(reply, ...FORBIDDEN);
+    assert.equal(childEffects(relay).filter(({ payload }) => (payload as Json).direction === "rollback").length, 1);
+  });
+  await t.test("a message of the clean batch is open again", async t => {
+    const { relay, children: [owned] } = await moved(t);
+    relay.resume("predecessor");
+    Object.assign(relay.daemons["host-b"].state, { messages: [mailRow(200)], remaining: 1 });
+    assert.equal((await pass(relay, 30)).status, 200);
+    assertRefused(await overtaken(t, relay, owned!, () => [bind(relay, "transfer"), opened(relay, { kind: "mail", source_message_id: id(200), source_revision: "1" })]), 409, "handover-order-invalid");
+    assert.equal(childEffects(relay).length, 1);
+  });
 });
 
 test("an interrupted return continues with the same request, and the child goes back once", async t => {
