@@ -617,7 +617,7 @@
   "adaptedFiles": {
     "packages/edge/package.json": {
       "upstreamSha256": "d82a9e32d4f81d79a55a7a44f89af8a965816df6058f5329aba16c93ad87cb1f",
-      "importedSha256": "7abb7a3d658daf13851719eaeb05057da65b16c6b933f90fb234ed81dfad838d"
+      "importedSha256": "b15f8e508b4a926700f653901627cc3ca7de508e5b7f80f67367bf1c6c7e5f95"
     },
     "packages/edge/scripts/test-credential.ts": {
       "upstreamSha256": "6aa6702c19b3dcb2a3ade9d639c7606a6cf4f2b29e9106df1c2af706826347f4",
