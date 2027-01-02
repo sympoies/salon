@@ -1,6 +1,8 @@
 import type { HandoverEvent, Identity } from "./events.ts";
 
 export type Address = Pick<Identity, "machine" | "session_id" | "session_incarnation">;
+export const sameAddress = (left: Address, right: Address): boolean =>
+  left.machine === right.machine && left.session_id === right.session_id && left.session_incarnation === right.session_incarnation;
 /** The same session, whatever its launch is. */
 export const sameSession = (left: Identity, right: Identity): boolean =>
   left.machine === right.machine && left.session_id === right.session_id && left.session_created_at === right.session_created_at;
@@ -18,6 +20,10 @@ export const COPY_MISSING = "forwarded-copy-missing";
 export type Endpoint = Payload<"endpoint-resumed">["endpoint"];
 /** One start of an endpoint with its generation. */
 export type Launch = Payload<"handover-bound">["successor"];
+export type Direction = Payload<"effect-opened">["direction"];
+/** The two sides of a request or an effect by their part in the handover. A rollback goes from the successor to the predecessor. */
+export const endpointsOf = <T>({ direction, source, destination }: { readonly direction: Direction; readonly source: T; readonly destination: T }): Readonly<Record<Endpoint, T>> =>
+  direction === "forward" ? { predecessor: source, successor: destination } : { predecessor: destination, successor: source };
 export type Resume = Omit<Payload<"endpoint-resumed">, "endpoint" | "position">;
 
 export interface Effect {
@@ -39,7 +45,7 @@ export class Ledger {
   readonly #unresolved = new Set<string>();
   /** In the order in which they were opened. */
   readonly effects = new Map<string, Effect>();
-  #pair: Effect | undefined;
+  readonly #pairs = new Map<Direction, Effect>();
   /** The newest effect of each message. */
   readonly #mail = new Map<string, Effect>();
 
@@ -61,7 +67,7 @@ export class Ledger {
       case "effect-opened": {
         const opened: Effect = { id: event.effect_id!, opened: event.payload, reserved: null, decided: null, settled: new Map() };
         this.effects.set(opened.id, opened);
-        if (event.payload.target.kind === "pair") this.#pair = opened;
+        if (event.payload.target.kind === "pair") this.#pairs.set(event.payload.direction, opened);
         if (event.payload.target.kind === "mail") this.#mail.set(event.payload.target.source_message_id, opened);
         break;
       }
@@ -71,24 +77,35 @@ export class Ledger {
     }
   }
 
-  /** The launch of each endpoint that new effects are for. */
-  get current(): Readonly<Record<Endpoint, Launch>> {
-    return { predecessor: this.resumes.predecessor.at(-1)?.to ?? this.bound.predecessor, successor: this.resumes.successor.at(-1)?.to ?? this.bound.successor };
+  /** The launches that new effects of one direction are for. */
+  current(direction: Direction): { readonly source: Launch; readonly destination: Launch } {
+    const predecessor = this.resumes.predecessor.at(-1)?.to ?? this.bound.predecessor, successor = this.resumes.successor.at(-1)?.to ?? this.bound.successor;
+    return direction === "forward" ? { source: predecessor, destination: successor } : { source: successor, destination: predecessor };
   }
 
-  /** Whether the two sessions are the endpoints, under any launch. */
-  joins(source: Identity, destination: Identity): boolean {
-    return sameSession(this.bound.predecessor.identity, source) && sameSession(this.bound.successor.identity, destination);
+  /** Whether the two sessions of a request are the endpoints, under any launch. */
+  joins(request: { readonly direction: Direction; readonly source: Identity; readonly destination: Identity }): boolean {
+    const { predecessor, successor } = endpointsOf(request);
+    return sameSession(this.bound.predecessor.identity, predecessor) && sameSession(this.bound.successor.identity, successor);
   }
 
-  /** The position of a launch of the successor among those that ran since the handover was bound, or -1. */
-  launchOf({ machine, session_id, session_incarnation }: Address): number {
-    return [this.bound.successor, ...this.resumes.successor.filter(resume => resume.outcome === "resumed").map(resume => resume.to)].findIndex(({ identity }) =>
-      identity.machine === machine && identity.session_id === session_id && identity.session_incarnation === session_incarnation);
+  /** The position of a launch of an endpoint among those that ran since the handover was bound, or -1. */
+  launchOf(endpoint: Endpoint, address: Address): number {
+    return [this.bound[endpoint], ...this.resumes[endpoint].filter(resume => resume.outcome === "resumed").map(resume => resume.to)].findIndex(({ identity }) => sameAddress(identity, address));
   }
 
-  /** The effect that holds the two endpoints. An aborted one holds nothing. */
-  get pair(): Effect | undefined { return this.#pair?.decided?.result === "abort" ? undefined : this.#pair; }
+  /** The launches of the successor that handed its unread mail on, one after the other, since it got a message. Null if it never ran so. */
+  carriers(recipient: Address): readonly { readonly from: Identity; readonly to: Identity }[] | null {
+    const moves = this.resumes.successor.filter(({ outcome }) => outcome !== "failed-record-only").map(({ from, to }) => ({ from: from.identity, to: to.identity }));
+    const start = [this.bound.successor.identity, ...moves.map(({ to }) => to)].findIndex(identity => sameAddress(identity, recipient));
+    return start < 0 ? null : moves.slice(start);
+  }
+
+  /** The effect that holds the two endpoints for one direction. An aborted one holds nothing. */
+  pair(direction: Direction): Effect | undefined {
+    const pair = this.#pairs.get(direction);
+    return pair?.decided?.result === "abort" ? undefined : pair;
+  }
 
   /** The newest effect of a message, from any request, because a message moves only once. */
   mail(messageId: string): Effect | undefined { return this.#mail.get(messageId); }
@@ -106,7 +123,7 @@ export class Ledger {
   touched(requestId: string): boolean {
     if ([...this.effects.values()].some(({ opened, decided }) => opened.request_id === requestId && decided?.result !== "abort")) return true;
     const batch = this.batches.get(requestId);
-    return batch !== undefined && (batch.length === 0 ? this.pair?.decided?.result === "commit"
+    return batch !== undefined && (batch.length === 0 ? this.pair(this.requests.get(requestId)!.direction)?.decided?.result === "commit"
       : batch.some(row => this.mail(row.source_message_id)?.decided?.result === "commit"));
   }
 
@@ -127,7 +144,7 @@ export class Ledger {
 
   /** Children may move once the pair is held and one recorded batch left no unread message of its moment behind. */
   get childrenMayMove(): boolean {
-    return this.done(this.pair) && [...this.batches].some(([request, rows]) => !this.#unresolved.has(request) && rows.every(row => this.done(this.mail(row.source_message_id))));
+    return this.done(this.pair("forward")) && [...this.batches].some(([request, rows]) => !this.#unresolved.has(request) && rows.every(row => this.done(this.mail(row.source_message_id))));
   }
 
   /** The newest effect of a parent request. */
@@ -137,6 +154,6 @@ export class Ledger {
 
   /** Whether this handover holds one of the sessions, under any incarnation. */
   holds(sessions: readonly Identity[]): boolean {
-    return this.pair !== undefined && [this.bound.predecessor.identity, this.bound.successor.identity].some(held => sessions.some(session => sameSession(held, session)));
+    return this.pair("forward") !== undefined && [this.bound.predecessor.identity, this.bound.successor.identity].some(held => sessions.some(session => sameSession(held, session)));
   }
 }

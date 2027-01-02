@@ -1,5 +1,5 @@
 import type { HandoverEvent } from "./events.ts";
-import { sameSession, type Endpoint, type Launch, type Ledger, type Resume } from "./ledger.ts";
+import { sameSession, type Direction, type Endpoint, type Launch, type Ledger, type Resume } from "./ledger.ts";
 import { FAILED_SUCCESSOR, missing, Refusal } from "./refusal.ts";
 import { parseResume, sameIdentity } from "./wire.ts";
 
@@ -23,10 +23,11 @@ function follow(base: Launch, steps: readonly Resume[]): { readonly tip: Launch;
 }
 
 /**
- * Checks what a host reports about the resumes of its endpoint. The recorded ones must come first, unchanged. In the
- * forward direction only the successor can have any, and the last one must have succeeded with the running launch.
+ * Checks what a host reports about the resumes of its endpoint. The recorded ones must come first, unchanged, and the
+ * last one must have succeeded with the launch that the host attests. The predecessor has none in the forward
+ * direction, and at least one in a rollback.
  */
-export function verifyChain(machine: string, ledger: Ledger | undefined, endpoint: Endpoint, reported: readonly unknown[], current: Launch): readonly Resume[] {
+export function verifyChain(machine: string, ledger: Ledger | undefined, direction: Direction, endpoint: Endpoint, reported: readonly unknown[], current: Launch): readonly Resume[] {
   let steps: Resume[];
   try { steps = reported.map(parseResume); }
   catch { throw missing(machine, "missing-evidence"); }
@@ -39,17 +40,17 @@ export function verifyChain(machine: string, ledger: Ledger | undefined, endpoin
   const end = same(recorded, steps.slice(0, recorded.length)) ? follow(ledger.bound[endpoint], steps) : null;
   const conflict = (options: { text?: string; failure?: string } = {}) => new Refusal("session-incarnation-conflict", { machine, ...options });
   if (!end) throw conflict({ failure: "resume-chain-invalid", text: "The reported restarts of a session do not match the handover." });
-  if (endpoint === "predecessor" && steps.length > 0) throw conflict();
-  if (!end.started) throw conflict({ failure: "resume-failed", text: FAILED_SUCCESSOR });
+  if (endpoint === "predecessor" && (direction === "forward") !== (steps.length === 0)) throw conflict(direction === "forward" ? {} : { failure: "resume-missing" });
+  if (!end.started) throw conflict({ failure: "resume-failed", ...(endpoint === "successor" ? { text: FAILED_SUCCESSOR } : {}) });
   if (!sameIdentity(end.tip.identity, current.identity) || end.tip.runtime_generation !== current.runtime_generation) throw conflict();
   return steps;
 }
 
 /** Records the verified resumes that the journal does not have yet, before anything refers to the new launch. */
-export function recordResumes(steps: readonly Resume[], record: (derive: (recorded: Ledger | undefined) => Pick<HandoverEvent, "kind" | "payload"> | null) => void): void {
-  for (const [index, step] of steps.entries()) record(recorded => {
-    const stored = recorded!.resumes.successor[index];
+export function recordResumes(resumes: Readonly<Record<Endpoint, readonly Resume[]>>, record: (derive: (recorded: Ledger | undefined) => Pick<HandoverEvent, "kind" | "payload"> | null) => void): void {
+  for (const endpoint of ["predecessor", "successor"] as const) for (const [index, step] of resumes[endpoint].entries()) record(recorded => {
+    const stored = recorded!.resumes[endpoint][index];
     if (stored && !same(stored, step)) throw new Refusal("handover-reconcile-required");
-    return stored ? null : { kind: "endpoint-resumed", payload: { endpoint: "successor", position: index + 1, ...step } };
+    return stored ? null : { kind: "endpoint-resumed", payload: { endpoint, position: index + 1, ...step } };
   });
 }

@@ -2,14 +2,15 @@ import { uniqueKeys } from "../resumeMove.ts";
 import {
   address, direction, epoch, flag, HandoverError, identity, label, launchedOpener, list, nullable, oneOf, positive64, reference, role, shape, unsigned64, uuid, uuidV7, type Check, type Identity,
 } from "./events.ts";
-import type { Resume } from "./ledger.ts";
+import { endpointsOf, type Resume } from "./ledger.ts";
 import { missing } from "./refusal.ts";
 
 // The JSON shapes of domain-handover-v1. Every object is exact, so no peer text and no unknown member gets past a check here.
 
 export const SCHEMA = "agent-session.domain-handover.v1";
-/** The relay supports only the forward direction. A daemon of another stage takes no part. */
-export const STAGE = "forward";
+/** Whether an installation can also reverse a handover. */
+const STAGES = ["forward", "reversible"] as const;
+export type Stage = (typeof STAGES)[number];
 export const ROLE = "domain-coordinator";
 export const MAX_REQUEST_BYTES = 64 * 1024;
 export const MAX_REPLY_BYTES = 1024 * 1024;
@@ -106,19 +107,21 @@ export type Receipt = ReturnType<typeof receipt>;
 export type SourceRow = ReturnType<typeof sourceRow>;
 
 const observed = {
-  effect_id: uuidV7, nonce: uuidV7, state: oneOf("observed"), handover_stage: oneOf(STAGE), children: list(identity, 0), runtimes: list(runtime, 8),
+  effect_id: uuidV7, nonce: uuidV7, state: oneOf("observed"), handover_stage: oneOf(...STAGES), children: list(identity, 0), runtimes: list(runtime, 8),
 };
 const observedCoordinator = shape(observed);
 // The steps of a resume chain are checked together with the recorded ones.
 const chain = list(value => value, 1024);
-const predecessor = { predecessor_resumes: chain };
-const successor = { successor_resumes: chain };
+type Place = Pick<ClientRequest, "direction" | "source" | "destination">;
+/** The host of each endpoint must attest its chain, and no other host may. */
+function chainsAt(machine: string, request: Place) {
+  const { predecessor, successor } = endpointsOf(request);
+  return { ...(machine === predecessor.machine ? { predecessor_resumes: chain } : {}), ...(machine === successor.machine ? { successor_resumes: chain } : {}) };
+}
 const mail = { messages: list(sourceRow, MAX_ROWS), remaining_unread: small(epoch), other_incarnation_unread: small(epoch) };
-const observedSource = shape({ ...observed, ...predecessor, ...mail });
-const observedDestination = shape({ ...observed, ...successor });
-const observedBoth = shape({ ...observed, ...predecessor, ...successor, ...mail });
+const observedAll = shape({ ...observed, predecessor_resumes: chain, successor_resumes: chain, ...mail });
 
-export type Observation = ReturnType<typeof observedCoordinator> & Partial<ReturnType<typeof observedBoth>>;
+export type Observation = ReturnType<typeof observedCoordinator> & Partial<ReturnType<typeof observedAll>>;
 
 const resumeMembers = { from: identity, from_generation: generation, to: identity, to_generation: generation, outcome: oneOf("resumed", "failed-kept", "failed-restored", "failed-record-only") };
 const plainResume = shape(resumeMembers);
@@ -136,13 +139,11 @@ export const parseResume: Check<Resume> = value => {
   };
 };
 
-/** The answer to `observe` on the transfer route. The host of each endpoint must attest it, and no other host may. */
-export function parseTransferObservation(value: unknown, machine: string, { source, destination }: Pick<ClientRequest, "source" | "destination">): Observation {
-  const [isSource, isDestination] = [machine === source.machine, machine === destination.machine];
+/** The answer to `observe` on the transfer route. Only the host of the source lists mail. */
+export function parseTransferObservation(value: unknown, machine: string, request: Place): Observation {
   const messages = (value as { messages?: unknown } | null)?.messages;
   if (Array.isArray(messages) && messages.length > MAX_ROWS) throw missing(machine, "limit-exceeded");
-  if (isSource) return (isDestination ? observedBoth : observedSource)(value);
-  return (isDestination ? observedDestination : observedCoordinator)(value);
+  return shape({ ...observed, ...chainsAt(machine, request), ...(machine === request.source.machine ? mail : {}) })(value);
 }
 
 const scannedChild = shape({ child: identity, runtime_generation: generation, if_revision: decimal(unsigned64) });
@@ -151,22 +152,19 @@ const scannedChildren = list(scannedChild, MAX_CHILDREN);
 
 /** The answer of one participant to a scan. Only a host of the coordinator or of an endpoint also attests runtimes. */
 export type Scanned = Pick<Observation, "runtimes" | "predecessor_resumes" | "successor_resumes"> & { readonly children: ScannedChild[] };
-export function parseScan(value: unknown, machine: string, { source, destination }: Pick<ClientRequest, "source" | "destination">, required: boolean): Scanned {
-  const { handover_stage, scan_complete, children } = record(value);
-  if (handover_stage === STAGE) {
-    let listed: ScannedChild[] | null = null;
-    try { listed = scannedChildren(children); } catch { /* Refused below. */ }
-    if (scan_complete !== true || !listed?.every(({ child }) => child.machine === machine)
-      || new Set(listed.map(({ child }) => child.session_id)).size !== listed.length) throw missing(machine, "incomplete-scan");
-  }
-  return shape({ ...observed, runtimes: list(runtime, required ? 8 : 0), children: scannedChildren, scan_complete: flag,
-    ...(machine === source.machine ? predecessor : {}), ...(machine === destination.machine ? successor : {}) })(value);
+export function parseScan(value: unknown, machine: string, request: Place, required: boolean): Scanned {
+  const { scan_complete, children } = record(value);
+  let listed: ScannedChild[] | null = null;
+  try { listed = scannedChildren(children); } catch { /* Refused below. */ }
+  if (scan_complete !== true || !listed?.every(({ child }) => child.machine === machine)
+    || new Set(listed.map(({ child }) => child.session_id)).size !== listed.length) throw missing(machine, "incomplete-scan");
+  return shape({ ...observed, runtimes: list(runtime, required ? 8 : 0), children: scannedChildren, scan_complete: flag, ...chainsAt(machine, request) })(value);
 }
 
 /** What each required host attests for a parent change, on `observe` and on `prepare`. */
 export type ParentAttestation = Pick<Observation, "runtimes" | "predecessor_resumes" | "successor_resumes"> & { readonly lifecycle_enforced: boolean };
-export function parseParentAttestation(value: unknown, state: "observed" | "prepared", isSource: boolean, isDestination: boolean): ParentAttestation {
-  return shape({ ...observed, state: oneOf(state), lifecycle_enforced: flag, ...(isSource ? predecessor : {}), ...(isDestination ? successor : {}) })(value);
+export function parseParentAttestation(value: unknown, state: "observed" | "prepared", machine: string, request: Place): ParentAttestation {
+  return shape({ ...observed, state: oneOf(state), lifecycle_enforced: flag, ...chainsAt(machine, request) })(value);
 }
 
 const attested = { ...observed, state: oneOf("prepared") };
@@ -176,34 +174,27 @@ const record: Check<Readonly<Record<string, unknown>>> = value =>
 const ordinary = { envelope: record, source_message_id: uuid, source_revision: generation, kind: oneOf("ordinary") };
 const ordinaryDelivery = shape(ordinary);
 const replyDelivery = shape({ ...ordinary, kind: oneOf("reply"), forward_effect_id: uuidV7, reply_copy_id: uuid });
-/**
- * What a source offers for one message. `sent` is exactly what it returned, for the destination. This stage has no
- * rollback, so nothing can be a return.
- */
+const returnDelivery = shape({ ...ordinary, kind: oneOf("return"), forward_effect_id: uuidV7 });
+/** What a source offers for one message. `sent` is exactly what it returned, for the destination. */
 export interface Delivery {
   readonly sent: object;
-  readonly link: ReturnType<typeof ordinaryDelivery> | ReturnType<typeof replyDelivery>;
+  readonly link: ReturnType<typeof ordinaryDelivery> | ReturnType<typeof replyDelivery> | ReturnType<typeof returnDelivery>;
   /** The destination already has this copy from an earlier forward. */
   readonly alreadyForwarded: boolean;
 }
-const delivery: Check<Delivery> = value => {
+/** Only the forward direction collects replies, and only a rollback returns copies. A returned copy was never there before. */
+const deliveryOf = (direction: ClientRequest["direction"]): Check<Delivery> => value => {
   const { already_forwarded, ...link } = record(value);
   const alreadyForwarded = Object.hasOwn(record(value), "already_forwarded");
-  if (alreadyForwarded && already_forwarded !== true) return invalid();
-  return { sent: record(value), link: link.kind === "reply" ? replyDelivery(link) : ordinaryDelivery(link), alreadyForwarded };
+  const linked = direction === "forward" ? replyDelivery : returnDelivery;
+  if (alreadyForwarded && (already_forwarded !== true || link.kind === "return")) return invalid();
+  return { sent: record(value), link: link.kind === "ordinary" ? ordinaryDelivery(link) : linked(link), alreadyForwarded };
 };
-const preparedSource = shape({ ...attested, ...predecessor });
-const preparedDelivery = shape({ ...attested, ...predecessor, delivery });
-const preparedDestination = shape({ ...attested, ...successor });
-const preparedBoth = shape({ ...attested, ...predecessor, ...successor });
-const preparedBothDelivery = shape({ ...attested, ...predecessor, ...successor, delivery });
-export type Prepared = ReturnType<typeof preparedCoordinator> & Partial<ReturnType<typeof preparedBoth>> & { readonly delivery?: Delivery };
+export type Prepared = ReturnType<typeof preparedCoordinator> & Pick<Observation, "predecessor_resumes" | "successor_resumes"> & { readonly delivery?: Delivery };
 
 /** The answer to `prepare` on the transfer route. For a message the host of the source returns its delivery. */
-export function parsePrepared(value: unknown, isSource: boolean, isDestination: boolean, row: boolean): Prepared {
-  if (isSource && isDestination) return (row ? preparedBothDelivery : preparedBoth)(value);
-  if (isSource) return (row ? preparedDelivery : preparedSource)(value);
-  return (isDestination ? preparedDestination : preparedCoordinator)(value);
+export function parsePrepared(value: unknown, machine: string, request: Place, row: boolean): Prepared {
+  return shape({ ...attested, ...chainsAt(machine, request), ...(row && machine === request.source.machine ? { delivery: deliveryOf(request.direction) } : {}) })(value);
 }
 
 /** The recorded parent of a moved child. `sent` is the complete lineage as its host returned it. */

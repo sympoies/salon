@@ -2,7 +2,7 @@ import { assertBindable, assertRoom, digestOf, reconcile, type Applying } from "
 import { recordResumes } from "./chain.ts";
 import { RelayEffect } from "./effects.ts";
 import type { HandoverEvent } from "./events.ts";
-import type { Ledger, Resume } from "./ledger.ts";
+import type { Endpoint, Ledger, Resume } from "./ledger.ts";
 import { verifyPolicy } from "./policy.ts";
 import { Refusal } from "./refusal.ts";
 import { settled, verifyEndpoints } from "./transfer.ts";
@@ -17,7 +17,7 @@ export async function applyParent(work: Applying<ParentRequest>): Promise<object
   const { owner } = check();
   evidence.next(handover_id, (ledger, state) => {
     assertBindable(work, ledger, state);
-    if (!ledger?.pair) throw new Refusal("handover-order-invalid");
+    if (!ledger?.pair("forward")) throw new Refusal("handover-order-invalid");
     return null;
   });
   await reconcile(work);
@@ -44,7 +44,7 @@ export async function applyParent(work: Applying<ParentRequest>): Promise<object
 }
 
 /** Records the request and its effect, after the placement that names the host of the child. */
-function open(work: Applying<ParentRequest>, effect: RelayEffect, resumes: readonly Resume[]): void {
+function open(work: Applying<ParentRequest>, effect: RelayEffect, resumes: Readonly<Record<Endpoint, readonly Resume[]>>): void {
   const { ctx, caller, request, check, intend } = work;
   const { handover_id, request_id, child, runtime_generation, if_revision } = request;
   const { evidence } = ctx.authority;
@@ -65,9 +65,8 @@ function open(work: Applying<ParentRequest>, effect: RelayEffect, resumes: reado
     const busy = recorded.childEffect(request_id)?.decided?.result === "commit" || [...recorded.effects.values()].some(({ opened: { target }, decided }) =>
       !decided && target.kind === "child" && target.child.machine === child.machine && target.child.session_id === child.session_id);
     if (busy) throw new Refusal("handover-reconcile-required");
-    assertRoom(ctx, recorded);
-    const { predecessor, successor } = recorded.current;
+    assertRoom(ctx, recorded, "forward");
     return { kind: "effect-opened", effect_id: effect.id, payload: {
-      request_id, direction: "forward", source: predecessor, destination: successor, target: { kind: "child", child, runtime_generation, if_revision } } };
+      request_id, direction: "forward", ...recorded.current("forward"), target: { kind: "child", child, runtime_generation, if_revision } } };
   });
 }

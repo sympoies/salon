@@ -95,7 +95,7 @@ function serviceOrigin(value: unknown): value is ServiceOrigin {
 }
 // Historical identities are untrusted daemon-attested provenance. Only the
 // immediate envelope sender/recipient participate in ownership and live checks.
-function validForwarding(value: unknown, entry: Record<string, unknown>, now: number, collectedReply: boolean): boolean {
+function validForwarding(value: unknown, entry: Record<string, unknown>, now: number, { collectedReply, returned }: { collectedReply: boolean; returned: boolean }): boolean {
   const root = object(value);
   if (!root || !exactKeys(root, ["attestation", "original_message_id", "original_sender", "original_recipient",
     "original_created_at_epoch", "original_expires_at_epoch", "body_sha256", "hops"])
@@ -130,7 +130,7 @@ function validForwarding(value: unknown, entry: Record<string, unknown>, now: nu
     if (!forwarder || !recipient || !sameIdentity(forwarder, previousRecipient)
       || participants.some((prior, position) => prior.machine === recipient.machine && prior.session_id === recipient.session_id
         && !(collectedReply && originalSender && position === 0 && index === hops.length - 1))) return false;
-    if (index === root.hops.length - 1
+    if (index === root.hops.length - 1 && !returned
       && (!sameIdentity(forwarder, entry.from as Identity) || !sameIdentity(recipient, entry.to as Identity))) return false;
     participants.push(recipient);
     previousRecipient = recipient;
@@ -141,7 +141,7 @@ function validForwarding(value: unknown, entry: Record<string, unknown>, now: nu
       // Incoming claims cannot retarget the authenticated destination. Carry
       // evidence is appended locally by the receiving controller, then retained
       // on historical hops when the resumed recipient forwards a fresh hop.
-      || (index === root.hops.length - 1 && transfers.length !== 0)) return false;
+      || (index === root.hops.length - 1 && !returned && transfers.length !== 0)) return false;
     for (const value of transfers) {
       const transfer = object(value);
       if (!transfer || !exactKeys(transfer, ["message_id", "from", "to", "controller", "source_revision", "transferred_at_epoch"])
@@ -166,14 +166,15 @@ function validForwarding(value: unknown, entry: Record<string, unknown>, now: nu
       lastTransfer = { messageId: transfer.message_id, revision: transfer.source_revision as number };
     }
   }
-  return true;
+  return !returned || sameIdentity(previousRecipient, entry.from as Identity);
 }
 /**
- * Both options are only for a coordinator handover. With `collectedReply` the caller has proved the link of the
+ * These options are only for a coordinator handover. With `collectedReply` the caller has proved the link of the
  * reply, so its original sender may be the final recipient. Every other repeated participant stays refused. With
- * `withoutBody` the message stays on its host, and the envelope must not show it.
+ * `returned` the chain ends at the sender, because a return is no hop of it. The caller then checks the recipient.
+ * With `withoutBody` the message stays on its host, and the envelope must not show it.
  */
-export function envelope(value: unknown, { collectedReply = false, withoutBody = false } = {}): Envelope | null {
+export function envelope(value: unknown, { collectedReply = false, returned = false, withoutBody = false } = {}): Envelope | null {
   const entry = object(value);
   if (!entry) return null;
   const service = entry.schema_version === SERVICE_MESSAGE_SCHEMA_V1 || entry.schema_version === SERVICE_MESSAGE_SCHEMA_V2;
@@ -204,7 +205,7 @@ export function envelope(value: unknown, { collectedReply = false, withoutBody =
     || (entry.reply_to !== undefined && entry.reply_to !== null && (typeof entry.reply_to !== "string" || !SAFE_ID.test(entry.reply_to)))) return null;
   if ((v2 || v3) && ((!v3 && entry.category == null && entry.forwarding == null)
     || (entry.category != null && (typeof entry.category !== "string" || !CATEGORIES.has(entry.category)))
-    || (entry.forwarding != null && !validForwarding(entry.forwarding, entry, now, collectedReply)))) return null;
+    || (entry.forwarding != null && !validForwarding(entry.forwarding, entry, now, { collectedReply, returned })))) return null;
   if (v3) {
     const label = object(entry.expect_label);
     if (!label || !exactKeys(label, ["key", "value"])

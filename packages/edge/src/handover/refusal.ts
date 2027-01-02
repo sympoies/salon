@@ -22,10 +22,11 @@ const CODES: Readonly<Record<string, readonly [number, string]>> = {
   "handover-owner-mismatch": [403, "The sessions and machines of a handover must belong to one owner."],
   "handover-role-invalid": [403, "Both endpoints of a handover must be domain coordinators."],
   "lineage-set-parent-forbidden": [403, "The child does not belong to the predecessor."],
+  "handover-rollback-forbidden": [403, "The handover does not allow this return."],
   "handover-lifecycle-denied": [403, "The lifecycle authority denied the change."],
   [REVISION_CONFLICT]: [409, "The parent of the child changed."],
   "session-incarnation-conflict": [409, "A session of the handover runs under another identity."],
-  "session-state-mismatch": [409, "The predecessor is not stopped."],
+  "session-state-mismatch": [409, "The source session is not stopped."],
   "handover-binding-conflict": [409, "The request conflicts with a recorded handover."],
   "handover-order-invalid": [409, "An earlier step of the handover is missing, or automatic recovery is still on."],
   "lifecycle-changed": [409, "The sessions changed during the request."],
@@ -34,7 +35,7 @@ const CODES: Readonly<Record<string, readonly [number, string]>> = {
   "coordinator-record-missing": [503, "No coordinator is designated."],
   "coordinator-record-invalid": [503, "The coordinator designation cannot be used."],
   "session-status-unknown": [503, "The state of a session cannot be verified."],
-  "coordination-unavailable": [503, "The successor cannot receive messages."],
+  "coordination-unavailable": [503, "The destination session cannot receive messages."],
   [EVIDENCE]: [503, "Required handover evidence is not available."],
   "handover-rollback-unavailable": [503, "This installation cannot reverse a handover."],
 };
@@ -52,6 +53,8 @@ const PART_CODES = {
   writer: ["lineage-invalid", "lineage-depth-exceeded", "lineage-set-parent-forbidden", REVISION_CONFLICT],
   /** The owner of a session whose lifecycle authority has to approve the change. */
   approver: ["handover-lifecycle-denied"],
+  /** An endpoint of a rollback. */
+  returner: ["handover-rollback-forbidden"],
 } as const;
 export type Part = keyof typeof PART_CODES;
 export const isPeerRefusal = (status: number, code: unknown, parts: readonly Part[]): code is string => typeof code === "string"

@@ -362,10 +362,13 @@ test("the switch is off by default, and its directories are ignored while it is 
     AGENT_CONSOLE_PRINCIPALS: JSON.stringify([{ id: "owner-1", token: "browser", machines: ["host-a"], permissions: [] }]),
     AGENT_CONSOLE_STATE_DB: "/tmp/handover-config-test.sqlite",
   };
-  const directories = { AGENT_CONSOLE_HANDOVER_JOURNAL_DIR: "/srv/journal", AGENT_CONSOLE_HANDOVER_WITNESS_DIR: "/srv/witness", AGENT_CONSOLE_HANDOVER_AUTHORITY_KEY: "relay-authority" };
+  const directories = { AGENT_CONSOLE_HANDOVER_JOURNAL_DIR: "/srv/journal", AGENT_CONSOLE_HANDOVER_WITNESS_DIR: "/srv/witness", AGENT_CONSOLE_HANDOVER_AUTHORITY_KEY: "relay-authority", AGENT_CONSOLE_HANDOVER_STAGE: "forward" };
   assert.equal(loadConfig(env).handover, null);
   assert.equal(loadConfig({ ...env, AGENT_CONSOLE_HANDOVER_JOURNAL_DIR: "relative" }).handover, null);
-  assert.deepEqual(loadConfig({ ...env, ...directories, AGENT_CONSOLE_HANDOVER: "1" }).handover, { journal: "/srv/journal", witness: "/srv/witness", authorityKey: "relay-authority" });
+  assert.deepEqual(loadConfig({ ...env, ...directories, AGENT_CONSOLE_HANDOVER: "1" }).handover, { journal: "/srv/journal", witness: "/srv/witness", authorityKey: "relay-authority", stage: "forward" });
+  for (const stage of [undefined, "", "backward", "reversible"]) {
+    assert.throws(() => loadConfig({ ...env, ...directories, AGENT_CONSOLE_HANDOVER: "1", AGENT_CONSOLE_HANDOVER_STAGE: stage }), /AGENT_CONSOLE_HANDOVER_STAGE/);
+  }
   for (const key of ["", " ", "a".repeat(129), "line\nbreak"]) {
     assert.throws(() => loadConfig({ ...env, ...directories, AGENT_CONSOLE_HANDOVER: "1", AGENT_CONSOLE_HANDOVER_AUTHORITY_KEY: key }), /AGENT_CONSOLE_HANDOVER_AUTHORITY_KEY/);
     assert.equal(loadConfig({ ...env, AGENT_CONSOLE_HANDOVER_AUTHORITY_KEY: key }).handover, null);
@@ -382,7 +385,7 @@ test("the edge opens the pair only when it is switched on, and serves without co
   t.mock.method(console, "warn", (line: string) => { warnings.push(line); });
   const start = async (handover: HandoverDirectories | null, name: string) => {
     const server = createEdgeServer({ ...config(), accessDbPath: join(directories.root, `${name}.sqlite`),
-      handover: handover && { ...handover, authorityKey: "relay-authority" } });
+      handover: handover && { ...handover, authorityKey: "relay-authority", stage: "forward" } });
     try {
       const { base } = await listenOnLoopback(server);
       assert.equal((await fetch(`${base}/api/auth/status`)).ok, true);
@@ -403,6 +406,6 @@ test("the edge opens the pair only when it is switched on, and serves without co
   const alias = join(directories.root, "alias");
   symlinkSync(directories.journal, alias);
   for (const witness of [directories.journal, alias]) {
-    assert.throws(() => createEdgeServer({ ...config(), handover: { journal: directories.journal, witness, authorityKey: "relay-authority" } }), /must be different directories/);
+    assert.throws(() => createEdgeServer({ ...config(), handover: { journal: directories.journal, witness, authorityKey: "relay-authority", stage: "forward" } }), /must be different directories/);
   }
 });

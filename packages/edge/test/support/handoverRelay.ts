@@ -95,18 +95,20 @@ const endpoint = (identity: Identity): Endpoint => ({ base: identity, record: { 
 export const sameSession = (left: Identity, right: Identity): boolean =>
   left.machine === right.machine && left.session_id === right.session_id && left.session_created_at === right.session_created_at;
 
-async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagement: Map<string, boolean | null>, endpoints: Record<"predecessor" | "successor", Endpoint>) {
+async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagement: Map<string, boolean | null>, endpoints: Record<"predecessor" | "successor", Endpoint>, stage: string) {
   const calls: Call[] = [];
   const nonces = new Set<unknown>();
   const faults: unknown[] = [];
   const effects = new Map<string, StoredEffect>();
   /** Every copy that this host has stored, by its message ID. */
   const inbox = new Map<string, Json>();
+  /** The revision of each copy that is still unread here. */
+  const unread = new Map<string, number>();
   const state = {
     /** Runs before the call has any effect. True means that it took over the reply. */
     intercept: null as ((call: Call, res: ServerResponse) => boolean) | null, minted: 0,
     delivery: (value: Json): Json => value,
-    behavior: null as Behavior | null, messages: [] as Json[], remaining: 0, other: 0,
+    stage, behavior: null as Behavior | null, messages: [] as Json[], remaining: 0, other: 0,
     /** The lifecycle policy of this host, and the classification of its sessions. */
     enforced: false, managed: null as boolean | null, children: [] as Child[] };
   const count = (req: IncomingMessage, name: string) => req.rawHeaders.filter((value, index) => index % 2 === 0 && value.toLowerCase() === name).length;
@@ -136,13 +138,15 @@ async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagemen
       const body = decode(raw.toString()) as Json;
       const { step, effect_id } = body as { step: string; effect_id: string };
       assert.match(effect_id, UUID_V7);
-      const request = body.request as { source: Identity; destination: Identity; child?: Identity; runtime_generation: unknown; if_revision: unknown };
+      const request = body.request as { direction: string; source: Identity; destination: Identity; child?: Identity; runtime_generation: unknown; if_revision: unknown };
       const isSource = request.source.machine === machine, isDestination = request.destination.machine === machine;
+      const [predecessor, successor] = request.direction === "rollback" ? [request.destination, request.source] : [request.source, request.destination];
+      const isPredecessor = predecessor.machine === machine, isSuccessor = successor.machine === machine;
       const attesting = step === "observe" || step === "prepare";
       const known = (identity: Identity): Endpoint | undefined => Object.values(endpoints).find(({ base }) => sameSession(base, identity));
       const baseOf = (identity: Identity): Identity => known(identity)?.base ?? identity;
       assert.deepEqual([body.predecessor_base, body.successor_base],
-        [attesting && isSource ? baseOf(request.source) : undefined, attesting && isDestination ? baseOf(request.destination) : undefined], "the launches that the handover was bound to");
+        [attesting && isPredecessor ? baseOf(predecessor) : undefined, attesting && isSuccessor ? baseOf(successor) : undefined], "the launches that the handover was bound to");
       const scan = body.scan !== undefined;
       if (scan) assert.deepEqual([body.scan, step, op], [true, "observe", "transfer"]);
       assert.ok(calls.every(earlier => earlier.effect !== effect_id || (earlier.body.scan !== undefined) === scan), "a scan has its own effect");
@@ -177,9 +181,12 @@ async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagemen
           const offered = row && state.messages.find(message => message.source_message_id === row);
           if (row) assert.deepEqual([offered && offered.state, offered && offered.source_revision], ["eligible", body.source_revision]);
           const copy = `01900000-0000-7000-9000-${machine.slice(-1)}${String(state.minted += 1).padStart(11, "0")}`;
+          // A copy that an earlier effect delivered here goes back with its whole way.
+          const forward = [...effects].find(([, { receipt }]) => row !== null && receipt?.message_id === row && inbox.has(row))?.[0];
           effects.set(effect_id, { state: "prepared", row, receipt: null, delivery: isSource
-            ? offered ? state.delivery({ envelope: { ...transferEnvelope(offered, request.source, request.destination, copy), ...(isDestination ? { body: undefined } : {}) },
-              source_message_id: row, source_revision: offered.source_revision, kind: "ordinary" }) : null
+            ? offered ? state.delivery({ envelope: { ...(forward ? { ...inbox.get(row!), message_id: copy, from: address(request.source), to: address(request.destination) }
+              : transferEnvelope(offered, request.source, request.destination, copy)), ...(isDestination ? { body: undefined } : {}) },
+              source_message_id: row, source_revision: offered.source_revision, ...(forward ? { kind: "return", forward_effect_id: forward } : { kind: "ordinary" }) }) : null
             : (body.delivery ?? null) as Json | null });
           attestedManagement.set(machine, state.managed);
         }
@@ -193,11 +200,13 @@ async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagemen
           if (settled.state === "prepared" && settled.delivery && isDestination) {
             const envelope = settled.delivery.envelope as Json;
             inbox.set(envelope.message_id as string, envelope);
+            unread.set(envelope.message_id as string, 1);
             settled.receipt = { schema_version: "agent-session.remote-delivery.v1", message_id: envelope.message_id, state: "delivered", recipient: address(request.destination), persisted_at_epoch: NOW };
           }
           if (settled.state === "prepared" && settled.row) {
             if (!isDestination) assert.equal((body.receipt as Json | undefined)?.message_id, (settled.delivery!.envelope as Json).message_id, "the source settles only against the stored copy");
             state.messages = state.messages.filter(message => message.source_message_id !== settled.row);
+            unread.delete(settled.row);
             state.remaining = Math.max(0, state.remaining - 1);
           }
           if (settled.state === "prepared" && owned) {
@@ -219,7 +228,7 @@ async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagemen
       }
       const delivery = step === "prepare" && isSource ? effects.get(effect_id)!.delivery : null;
       const data: Json = {
-        effect_id, nonce: binding.nonce, state: step === "prepare" ? "prepared" : "observed", handover_stage: "forward",
+        effect_id, nonce: binding.nonce, state: step === "prepare" ? "prepared" : "observed", handover_stage: state.stage,
         children: !scan ? [] : state.children.filter(({ parent }) => parent.session_id === request.source.session_id && parent.session_created_at === request.source.session_created_at)
           .map(({ identity, generation, revision }) => ({ child: identity, runtime_generation: u64(generation), if_revision: u64(revision) })),
         ...(scan ? { scan_complete: true } : {}),
@@ -229,9 +238,9 @@ async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagemen
           ...(owned ? [{ ...runtime(owned.identity, false), runtime_generation: u64(owned.generation), role: "Reviewer_1" }] : []),
         ],
         ...(op === "parent" ? { lifecycle_enforced: state.enforced } : {}),
-        ...(isSource ? { predecessor_resumes: known(request.source)?.steps ?? [], ...(step === "observe" && op === "transfer" && !scan ? { messages: state.messages, remaining_unread: state.remaining, other_incarnation_unread: state.other } : {}) } : {}),
+        ...(isPredecessor ? { predecessor_resumes: known(predecessor)?.steps ?? [] } : {}), ...(isSuccessor ? { successor_resumes: known(successor)?.steps ?? [] } : {}),
+        ...(isSource && step === "observe" && op === "transfer" && !scan ? { messages: state.messages, remaining_unread: state.remaining, other_incarnation_unread: state.other } : {}),
         ...(delivery ? { delivery } : {}),
-        ...(isDestination ? { successor_resumes: known(request.destination)?.steps ?? [] } : {}),
       };
       const replied = state.behavior ? await state.behavior(call, res, data) : data;
       if (replied) answer(res, 200, { ok: true, data: replied });
@@ -239,7 +248,18 @@ async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagemen
   });
   const { base } = await listenOnLoopback(server);
   t.after(() => { server.closeAllConnections(); server.close(); });
-  return { machine, base, calls, state, effects, inbox, faults };
+  /** Gives every unread copy to the next launch of its holder, as a broker that replaces another one does. */
+  const carry = (from: Identity, to: Identity): void => {
+    for (const [copy, revision] of unread) {
+      const envelope = inbox.get(copy)!, forwarding = envelope.forwarding as { hops: Json[] };
+      if ((envelope.to as Json).session_id !== from.session_id) continue;
+      const last = forwarding.hops.at(-1)!;
+      const transfer = { message_id: copy, from: address(from), to: address(to), controller: address(from), source_revision: revision, transferred_at_epoch: NOW };
+      inbox.set(copy, { ...envelope, forwarding: { ...forwarding, hops: [...forwarding.hops.slice(0, -1), { ...last, recipient_transfers: [...last.recipient_transfers as Json[] ?? [], transfer] }] } });
+      unread.set(copy, revision + 1);
+    }
+  };
+  return { machine, base, calls, state, effects, inbox, unread, carry, faults };
 }
 export type Daemon = Awaited<ReturnType<typeof fixtureDaemon>>;
 
@@ -249,6 +269,8 @@ export interface RelayOptions {
   /** Where the coordinator runs. Its session ID is `coordinator`. */
   readonly coordinator?: Machine;
   readonly limits?: Partial<Limits>;
+  /** The activated stage of the relay and of every host. */
+  readonly stage?: "forward" | "reversible";
   readonly configure?: (config: EdgeConfig) => EdgeConfig;
 }
 export interface Send {
@@ -267,10 +289,11 @@ export interface Send {
  */
 export async function handoverRelay(t: TestContext, options: RelayOptions = {}) {
   const coordinator = session(options.coordinator ?? "host-c", "coordinator");
+  const stage = options.stage ?? "forward";
   /** What each host said about its sessions on its last prepare. */
   const attestedManagement = new Map<string, boolean | null>();
   const endpoints = { predecessor: endpoint(source), successor: endpoint(destination) };
-  const daemons = Object.fromEntries(await Promise.all(MACHINES.map(async machine => [machine, await fixtureDaemon(t, machine, attestedManagement, endpoints)]))) as Record<Machine, Daemon>;
+  const daemons = Object.fromEntries(await Promise.all(MACHINES.map(async machine => [machine, await fixtureDaemon(t, machine, attestedManagement, endpoints, stage)]))) as Record<Machine, Daemon>;
   const directories = pairDirectories(t);
   initializeHandoverEvidence(directories);
   const tree = protectedTree(t);
@@ -308,14 +331,17 @@ export async function handoverRelay(t: TestContext, options: RelayOptions = {}) 
       ...(outcome === "failed-restored" ? { restored: { identity: record.identity, runtime_generation: u64(record.runtime_generation) } } : {}),
       ...(outcome === "failed-record-only" ? { launch_state: "never-launched" } : {}) });
     if (outcome !== "failed-restored") state.record = to;
-    if (outcome !== "failed-record-only") state.broker = to;
+    if (outcome !== "failed-record-only") {
+      daemons[base.machine as Machine].carry(state.broker.identity, to.identity);
+      state.broker = to;
+    }
     claim("owner-1", state.record.identity);
     return state.record.identity;
   };
   t.after(() => access.close());
 
   const config: EdgeConfig = makeEdgeConfig({
-    multiUser: true, openAccess: false, accessDbPath: db, handover: { journal: directories.journal, witness: directories.witness, authorityKey: AUTHORITY },
+    multiUser: true, openAccess: false, accessDbPath: db, handover: { journal: directories.journal, witness: directories.witness, authorityKey: AUTHORITY, stage },
     machines: MACHINES.map(name => ({ name, url: daemons[name].base, token: `operator-${name}` })),
     principals: [principal("owner-1", participants), principal("owner-2", ["host-e"])],
     coordinationRelays: MACHINES.map(machine => ({ machine, token: `origin-${machine}`, ingress_token: `ingress-${machine}` })),
