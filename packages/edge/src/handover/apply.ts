@@ -3,8 +3,8 @@ import type { Admission, HandoverContext } from "./admission.ts";
 import type { Clock } from "./clock.ts";
 import { TransferEffect, wireReceipt } from "./effects.ts";
 import type { HandoverEvent, HandoverState, Identity } from "./events.ts";
-import { MAX_EFFECTS, type Effect, type Ledger } from "./ledger.ts";
-import { MissingCopy, missing, Refusal, RowRefusal } from "./refusal.ts";
+import { COPY_MISSING, MAX_EFFECTS, type Effect, type Ledger } from "./ledger.ts";
+import { isRowReason, MissingCopy, missing, Refusal, RowRefusal } from "./refusal.ts";
 import { settled, verifiedReceipt, verifyEndpoints } from "./transfer.ts";
 import { newUuidV7 } from "./transport.ts";
 import type { Observation, SourceRow, TransferRequest } from "./wire.ts";
@@ -78,17 +78,16 @@ export async function applyTransfer(work: Applying): Promise<object> {
     await openPair(work, current, await observe(current), sourceOf);
   }
 
-  const refused = new Map<string, RowRefusal>();
   let moved = false;
   let missingCopy: MissingCopy | null = null;
   for (const row of ledger()!.batches.get(request_id)!) {
-    // Only a new key asks the destination again.
-    if (ledger()!.missesCopy(request_id, row.source_message_id)) { missingCopy = new MissingCopy(destination.machine); continue; }
-    if (ledger()!.mail(row.source_message_id)?.decided?.result === "commit") continue;
-    try { if (await moveRow(work, effect(newUuidV7()), row, observe, sourceOf)) moved = true; }
-    catch (failure) {
+    try {
+      assertNotRefused(ledger()!, request, row.source_message_id);
+      if (ledger()!.mail(row.source_message_id)?.decided?.result === "commit") continue;
+      if (await moveRow(work, effect(newUuidV7()), row, observe, sourceOf)) moved = true;
+    } catch (failure) {
       check();
-      if (failure instanceof RowRefusal) { refused.set(row.source_message_id, failure); continue; }
+      if (failure instanceof RowRefusal) continue;
       if (failure instanceof MissingCopy) { missingCopy = failure; continue; }
       // A lost admission or a spent deadline ends the request. After any other failure the caller still learns
       // about the rows that this request has moved. Without one, the caller learns the failure.
@@ -108,8 +107,15 @@ export async function applyTransfer(work: Applying): Promise<object> {
   const { apply, final, ...common } = request;
   return {
     ...common, applied: apply, final, complete: false, remaining_unread: observed.remaining_unread, other_incarnation_unread: observed.other_incarnation_unread,
-    messages: batchRows(ledger()!, request_id, observed.messages!, refused), children: null, scan_error: null, rollback_available: false,
+    messages: batchRows(ledger()!, request_id, observed.messages!), children: null, scan_error: null, rollback_available: false,
   };
+}
+
+/** A refused row has one result for each request key. Only a new key asks the hosts again. */
+function assertNotRefused(ledger: Ledger, { request_id, destination }: TransferRequest, messageId: string): void {
+  const reason = ledger.abortReason(request_id, messageId);
+  if (isRowReason(reason)) throw new RowRefusal(reason);
+  if (reason === COPY_MISSING) throw new MissingCopy(destination.machine);
 }
 
 /** What a daemon answers when an undecided effect no longer matches what it saw before. */
@@ -164,7 +170,7 @@ async function moveRow({ ctx, request, check, intend }: Applying, effect: Transf
   let opened = false;
   ctx.authority.evidence.next(handover_id, recorded => {
     // The same request can run twice at the same time.
-    if (recorded!.missesCopy(request_id, row.source_message_id)) throw new MissingCopy(request.destination.machine);
+    assertNotRefused(recorded!, request, row.source_message_id);
     const other = recorded!.mail(row.source_message_id);
     if (other && other.decided?.result !== "abort") return null;
     assertRoom(ctx, recorded!);
@@ -195,18 +201,18 @@ async function reconcile({ ctx, clock, request }: Applying): Promise<void> {
 }
 
 /** The batch of this request in its recorded order, then the rows that this source cannot move. */
-function batchRows(ledger: Ledger, requestId: string, current: readonly SourceRow[], refused: ReadonlyMap<string, RowRefusal>): ClientRow[] {
+function batchRows(ledger: Ledger, requestId: string, current: readonly SourceRow[]): ClientRow[] {
   const batch = ledger.batches.get(requestId)!;
   const visible = new Map(current.map(({ source_revision, ...row }) => [row.source_message_id, { revision: source_revision, row }]));
   const rows = batch.flatMap(({ source_message_id, source_revision }): ClientRow[] => {
-    const effect = ledger.mail(source_message_id);
     const row = { source_message_id, destination_message_id: null, state: "queued" as const, reason: null, receipt: null };
+    const reason = ledger.abortReason(requestId, source_message_id);
+    if (isRowReason(reason)) return [{ ...row, state: new RowRefusal(reason).state, reason }];
+    const effect = ledger.mail(source_message_id);
     const copy = effect?.reserved?.delivery?.destination_message_id ?? null;
     const receipt = effect && receiptOf(effect, ledger);
     if (receipt) return [{ ...row, destination_message_id: receipt.message_id, state: "delivered", reason: effect.reserved?.delivery?.already_forwarded ? "already-forwarded" : null, receipt: wireReceipt(receipt) }];
     if (effect?.decided?.result === "commit") return [{ ...row, destination_message_id: copy, state: "delivery-unknown", reason: "delivery-unknown" }];
-    const refusal = refused.get(source_message_id);
-    if (refusal) return [{ ...row, state: refusal.state, reason: refusal.reason }];
     const shown = visible.get(source_message_id);
     // A row that is gone has expired, and a changed one needs a new batch. The unread count still has the latter.
     return shown?.revision === source_revision ? [shown.row.state === "eligible" ? row : shown.row] : [];

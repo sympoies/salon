@@ -288,21 +288,57 @@ test("no step starts after the work limit, and the progress is disclosed only to
   assertSettled(relay, 40);
 });
 
-test("a row that cannot move is reported, and the others still move", async t => {
-  const relay = await relayWith(t, 3);
-  relay.daemons["host-a"].state.messages.push(mailRow(200, { state: "blocked", reason: "message-forward-loop" }));
+const ROW_STATES = { "message-forward-loop": "blocked", "message-forward-invalid": "blocked", "message-forward-depth-exceeded": "blocked",
+  "message-transfer-destination-conflict": "blocked", "quota-exceeded": "rejected" } as const;
+const rowsOf = ({ body }: { body: Json }) => ((body.data as Json).messages as Json[]).map(row => [row.source_message_id, row.state, row.reason]);
+
+test("a row that cannot move has one result for each request key, and the others still move", async t => {
+  const codes = Object.keys(ROW_STATES) as (keyof typeof ROW_STATES)[];
+  const relay = await relayWith(t, codes.length + 1);
+  const { state } = relay.daemons["host-a"];
+  state.messages.push(mailRow(200, { state: "blocked", reason: "message-forward-loop" }));
   relay.daemons["host-b"].state.intercept = (call, res) => {
-    const row = (call.body.delivery as Json | undefined)?.source_message_id;
-    if (row !== id(101)) return false;
+    const code = codes.find((_, index) => id(100 + index) === (call.body.delivery as Json | undefined)?.source_message_id);
+    // Only the code counts. The status is not part of the rule.
+    if (code) answer(res, code === "quota-exceeded" ? 429 : 422, { ok: false, error: { code, message: PEER_TEXT, details: {} } });
+    return code !== undefined;
+  };
+  const expected = [...codes.map((code, index) => [id(100 + index), ROW_STATES[code], code]), [id(105), "delivered", null], [id(200), "blocked", "message-forward-loop"]];
+  assert.deepEqual(rowsOf(await apply(relay)), expected);
+  assertSettled(relay, 1, 6);
+
+  relay.daemons["host-b"].state.intercept = null;
+  const recorded = () => [relay.sequence(), ...MACHINES.map(machine => relay.daemons[machine].calls.filter(call => call.step !== "observe").length)];
+  const before = recorded();
+  state.remaining = 77;
+  const again = await apply(relay);
+  assert.deepEqual([rowsOf(again), (again.body.data as Json).remaining_unread], [expected, 77], "the counts are fresh");
+  await relay.restart();
+  assert.deepEqual(rowsOf(await apply(relay)), expected);
+  assert.deepEqual(recorded(), before, "nothing was sent or recorded for the rows");
+
+  assert.deepEqual(states((await apply(relay, 3)).body), [...codes.map(() => "delivered"), "blocked"]);
+  assert.equal(kinds(relay, "effect-opened").length, 1 + 6 + 5);
+  assert.deepEqual(rowsOf(await apply(relay)), expected, "the first key keeps its result");
+});
+
+test("a row whose refusal was never learned is tried again under the same key", async t => {
+  const relay = await relayWith(t, 1);
+  relay.daemons["host-b"].state.intercept = (call, res) => {
+    if (call.step === "observe" || (call.step === "prepare" && !call.body.delivery) || kinds(relay, "effect-opened").length < 2) return false;
+    res.destroy();
+    return true;
+  };
+  assertRefused(await apply(relay), ...unavailable("host-b", "unreachable"));
+  relay.daemons["host-b"].state.intercept = (call, res) => {
+    if (!call.body.delivery) return false;
     answer(res, 422, { ok: false, error: { code: "quota-exceeded", message: PEER_TEXT, details: {} } });
     return true;
   };
-  const reply = await apply(relay);
-  assert.deepEqual(((reply.body.data as Json).messages as Json[]).map(row => [row.source_message_id, row.state, row.reason]),
-    [[id(100), "delivered", null], [id(101), "rejected", "quota-exceeded"], [id(102), "delivered", null], [id(200), "blocked", "message-forward-loop"]]);
-  assertSettled(relay, 2, 2);
-  relay.daemons["host-b"].state.intercept = null;
-  assert.deepEqual(states((await apply(relay)).body), ["delivered", "delivered", "delivered", "blocked"]);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    assert.deepEqual(rowsOf(await apply(relay)), [[id(100), "rejected", "quota-exceeded"]]);
+    assert.deepEqual(kinds(relay, "effect-decided").map(({ payload }) => (payload as Json).reason), [null, "handover-reconcile-required", "quota-exceeded"]);
+  }
 });
 
 test("only the exact selected message may leave the source host", async t => {
@@ -640,8 +676,8 @@ test("a reason of a message counts only for its own reservation, and the next ro
   assertRefused(reply, ...unavailable("host-b", "unreachable"));
   assert.equal(steps(relay, "host-b", "prepare").filter(call => call.body.delivery).length, 1, "the second row did not start");
   state.intercept = null;
-  assert.deepEqual(states((await apply(relay)).body), ["delivered", "delivered"]);
-  assertSettled(relay, 2);
+  assert.deepEqual(states((await apply(relay)).body), ["rejected", "delivered"]);
+  assertSettled(relay, 1, 1);
 });
 
 test("an unclear host outweighs a clear refusal of another host", async t => {

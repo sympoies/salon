@@ -55,10 +55,10 @@ export class Ledger {
   /** The newest effect of a message, from any request, because a message moves only once. */
   mail(messageId: string): Effect | undefined { return this.#mail.get(messageId); }
 
-  /** Whether this request has learned that the destination lacks its copy of a message. */
-  missesCopy(requestId: string, messageId: string): boolean {
-    return [...this.effects.values()].some(({ opened, decided }) => decided?.reason === COPY_MISSING && opened.request_id === requestId
-      && opened.target.kind === "mail" && opened.target.source_message_id === messageId);
+  /** Why the newest attempt of one request to move a message was given up. */
+  abortReason(requestId: string, messageId: string): string | null {
+    return [...this.effects.values()].findLast(({ opened }) => opened.request_id === requestId
+      && opened.target.kind === "mail" && opened.target.source_message_id === messageId)?.decided?.reason ?? null;
   }
 
   /** Whether this handover holds one of the sessions, under any incarnation. */

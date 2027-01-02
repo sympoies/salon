@@ -98,6 +98,8 @@ continues with the recorded decisions and never makes a second copy. Mail that a
 | `handover-reconcile-required` | Another request is working on the same handover. Send the request again. |
 | A refusal that names a `machine` | That host did not confirm a step. Restore it, then send the same request again. |
 
+A message that is `blocked` or `rejected` keeps this result for its request key. Correct the reason, then use a new key.
+
 A message that was forwarded before can lack its copy at the destination. The edge then aborts the move of this message
 on every host and moves the others. At the end, the request fails with `handover-evidence-unavailable`, the cause
 `missing-evidence` and the destination as `machine`. The message stays unread at the source. The same request key always

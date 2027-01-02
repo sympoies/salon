@@ -116,7 +116,7 @@ export class TransferEffect {
       if (failure instanceof Pending) throw failure.reason;
       // A lost admission or a changed placement also ends here. Without a provable journal nothing can be decided.
       if (!(failure instanceof HandoverError) || failure instanceof Unfinished || failure instanceof EvidenceUnavailable || this.#recorded().decided) throw failure;
-      // After these two the batch goes on, so every host has to confirm first.
+      // These two are the result of the row, and the batch goes on. So every host has to confirm first.
       await this.abort(failure instanceof MissingCopy ? COPY_MISSING : failure.code, failure instanceof RowRefusal || failure instanceof MissingCopy);
       throw failure;
     }
