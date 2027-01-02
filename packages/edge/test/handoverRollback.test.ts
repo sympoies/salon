@@ -1,8 +1,11 @@
 // A rollback gives the unread mail of a handover back to the predecessor, and the first one closes the forward direction.
 import { strict as assert } from "node:assert";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test, type TestContext } from "node:test";
+import { envelope as parseEnvelope } from "../src/coordinationRelay.ts";
 import type { HandoverEvent } from "../src/handover/events.ts";
+import { Ledger } from "../src/handover/ledger.ts";
 import { id } from "./support/handoverFixture.ts";
 import { events, fillJournal, kinds, restoreJournal, stopAfter, storedEvents, type FrozenJournal } from "./support/handoverJournal.ts";
 import {
@@ -58,7 +61,7 @@ for (const shared of [false, true]) test(`unread copies and the mail of the succ
   const sequence = relay.sequence();
 
   const preview = await rollback(relay, 3, { apply: false });
-  assert.deepEqual([preview.status, states(preview.body), relay.sequence()], [200, ["eligible", "eligible", "eligible"], sequence], preview.text);
+  assert.deepEqual([preview.status, states(preview.body), (preview.body.data as Json).rollback_available, relay.sequence()], [200, ["eligible", "eligible", "eligible"], true, sequence], preview.text);
   const reply = await rollback(relay, 3);
   const { applied, final, complete, remaining_unread, children, scan_error, rollback_available } = (reply.body.data ?? {}) as Json;
   assert.deepEqual([reply.status, reply.status === 200 && states(reply.body)], [200, ["delivered", "delivered", "delivered"]], reply.text);
@@ -184,7 +187,7 @@ test("a rollback without its proofs is refused and leaves no trace", async t => 
       const reply = await rollback(relay, 3, { apply, ...overrides });
       assertRefused(reply, ...expected);
       assert.equal(relay.audit().at(-1)!.failure, failure);
-      if (name.startsWith("a successor whose")) assert.equal((reply.body.error as Json).message, FAILED);
+      assert.equal((reply.body.error as Json).message === FAILED, name.startsWith("a successor whose"));
     }
     assert.equal(relay.sequence(), sequence);
     for (const { calls } of Object.values(relay.daemons)) assert.ok(calls.every(call => (call.body.request as Json).direction === "forward" || call.step === "observe"));
@@ -198,6 +201,27 @@ test("a rollback without its proofs is refused and leaves no trace", async t => 
     const sequence = relay.sequence();
     for (const apply of [false, true]) assertRefused(await rollback(relay, 3, { apply }), 403, "handover-rollback-forbidden");
     assert.equal(relay.sequence(), sequence);
+  });
+  await t.test("a handover whose pair is still undecided", async t => {
+    const relay = await handoverRelay(t, { stage: "reversible" });
+    for (const name of ["predecessor", "successor"] as const) relay.startAt(name, "4");
+    const { state } = relay.daemons["host-b"];
+    state.behavior = (call, res, data) => { if (call.step !== "prepare") return data; res.destroy(); return undefined; };
+    state.intercept = (call, res) => { if (call.step !== "inspect") return false; res.destroy(); return true; };
+    assertRefused(await forward(relay, 2), ...unavailable("host-b", "unreachable"));
+    Object.assign(state, { behavior: null, intercept: null });
+    relay.resume("predecessor");
+    const sequence = relay.sequence();
+    for (const apply of [false, true]) assertRefused(await rollback(relay, 3, { apply }), 409, "handover-reconcile-required");
+    assert.equal(relay.sequence(), sequence);
+  });
+  await t.test("a reversal without mail that a host refuses", async t => {
+    const relay = await bound(t);
+    relay.resume("predecessor");
+    relay.daemons["host-c"].state.intercept = (call, res) => call.step === "prepare" && (void refusal(409, "handover-binding-conflict")(call, res, {}), true);
+    assertRefused(await rollback(relay, 3), 409, "handover-binding-conflict", {}, "nothing has changed");
+    relay.daemons["host-c"].state.intercept = null;
+    assert.equal((await rollback(relay, 3)).status, 200);
   });
 });
 
@@ -217,6 +241,31 @@ test("a copy goes back through every launch that carried it", async t => {
   });
 });
 
+test("only the launches after its delivery carried a copy", async t => {
+  const relay = await bound(t);
+  const second = relay.resume("successor");
+  Object.assign(relay.daemons["host-a"].state, { messages: [mailRow(101)], remaining: 1 });
+  assert.deepEqual(states((await forward(relay, 3, { destination: second })).body), ["delivered"]);
+  const third = relay.resume("successor");
+  relay.resume("predecessor");
+  offerBack(relay);
+  const reply = await rollback(relay, 4);
+  assert.deepEqual([reply.status, reply.status === 200 && states(reply.body)], [200, ["delivered", "delivered"]], reply.text);
+  assert.deepEqual(payloads(relay, "effect-reserved").slice(-2).map(({ delivery }) => ((delivery as Json).carries as Json[]).map(({ to }) => to)), [[address(second), address(third)], [address(third)]]);
+});
+
+test("a session that is no launch of the successor carried nothing", () => {
+  const ledger = new Ledger({ owner: "owner-1", participants: [], placement_revision: 1, predecessor: { identity: source, runtime_generation: "4" }, successor: { identity: destination, runtime_generation: "4" } });
+  assert.deepEqual([ledger.carriers(destination), ledger.carriers(source)], [[], null]);
+});
+
+test("the way of a returned copy ends at its sender", () => {
+  const way = (from: Identity) => ({ ...transferEnvelope(mailRow(100), source, destination, id(90)), from: address(from), to: address(source) });
+  assert.notEqual(parseEnvelope(way(destination), { returned: true }), null);
+  assert.equal(parseEnvelope(way({ ...destination, session_incarnation: "successor-launch-2" }), { returned: true }), null);
+  assert.equal(parseEnvelope(way(destination)), null, "the ordinary relay knows no return");
+});
+
 type Hop = Json & { recipient_transfers?: Json[] };
 const forwarding = (value: Json) => (value.envelope as Json).forwarding as { hops: Hop[] } & Json;
 const way = (change: Json) => (value: Json): Json => ({ ...value, envelope: { ...value.envelope as Json, forwarding: { ...forwarding(value), ...change } } });
@@ -228,14 +277,24 @@ const carry = (change: (transfers: Json[]) => Json[]) => lastHop(({ recipient_tr
 const firstCarry = (change: Json) => carry(([first, ...rest]) => [{ ...first, ...change }, ...rest]);
 
 test("a copy without the whole proof of its way stays at the successor", async t => {
-  const relay = await bound(t, [100, 101]);
+  const relay = await handoverRelay(t, { stage: "reversible" });
+  for (const name of ["predecessor", "successor"] as const) relay.startAt(name, "4");
+  // Another session had received the messages first and had forwarded them to the predecessor.
+  const earlier = address(session("host-c", "earlier"));
+  relay.daemons["host-a"].state.delivery = value => {
+    const { hops } = forwarding(value);
+    return way({ original_message_id: id(400), original_recipient: earlier, hops: [{ ...hops[0]!, source_message_id: id(400), forwarder: earlier, recipient: address(source) }, ...hops] })(value);
+  };
+  await moved(relay, 100, 101);
   for (const outcome of ["failed-record-only", "resumed", "resumed"] as const) relay.resume("successor", outcome);
   const predecessor = relay.resume("predecessor");
   const empty = await rollback(relay, 3);
   assert.equal(empty.status, 200, "the reversal is bound first, so that a refusal is about the message");
   offerBack(relay);
   const { state, unread } = relay.daemons["host-b"];
-  state.messages = state.messages.slice(0, 1);
+  // The revision of the row leaves room for two more carries.
+  state.messages = [{ ...state.messages[0], source_revision: 5 }];
+  const never = address({ ...destination, session_incarnation: "successor-launch-9" });
   const [pair, , second] = kinds(relay, "effect-opened");
   const other = address(session("host-b", "other"));
   const forbidden = [403, "handover-rollback-forbidden", {}] as const;
@@ -245,18 +304,27 @@ test("a copy without the whole proof of its way stays at the successor", async t
     ["an unknown forward effect", value => ({ ...value, forward_effect_id: id(7) }), forbidden],
     ["the pair as forward effect", value => ({ ...value, forward_effect_id: pair!.effect_id }), forbidden],
     ["the forward effect of another copy", value => ({ ...value, forward_effect_id: second!.effect_id }), forbidden],
-    ["another original message", value => way({ original_message_id: id(300) })(lastHop(() => ({ source_message_id: id(300) }))(value)), forbidden],
+    ["another original message", value => way({ original_message_id: id(300), hops: [{ ...forwarding(value).hops[0]!, source_message_id: id(300) }, forwarding(value).hops[1]!] })(value), forbidden],
+    ["another message of the predecessor", lastHop(() => ({ source_message_id: id(300) })), forbidden],
+    ["another body", value => {
+      const body = "another body", body_sha256 = createHash("sha256").update(body).digest("hex");
+      return { ...value, envelope: { ...way({ body_sha256 })(value).envelope as Json, body, body_sha256 } };
+    }, forbidden],
+    ["the successor as the author of an ordinary message", way({ original_sender: address(destination) }), forbidden],
     ["another revision of the original", lastHop(() => ({ source_revision: 2 })), forbidden],
-    ["another launch of the predecessor as forwarder", value => way({ original_recipient: address(predecessor) })(lastHop(() => ({ forwarder: address(predecessor) }))(value)), forbidden],
+    ["another launch of the predecessor as forwarder", value => way({ hops: [{ ...forwarding(value).hops[0]!, recipient: address(predecessor) }, { ...forwarding(value).hops[1]!, forwarder: address(predecessor) }] })(value), forbidden],
     ["another expiry", expiry, forbidden],
     ["another first recipient at the successor", lastHop(({ recipient_transfers }) => ({ recipient: (recipient_transfers![0]!.to), recipient_transfers: recipient_transfers!.slice(1) })), forbidden],
+    ["a first recipient that never ran", lastHop(({ recipient_transfers: [first, ...rest] = [] }) => ({ recipient: never, recipient_transfers: [{ ...first, from: never, controller: never }, ...rest] })), forbidden],
+    ["a launch in between that never ran", carry(([first, last]) => [{ ...first, to: never }, { ...last, from: never, controller: never }]), forbidden],
+    ["a detour after the last launch", carry(([first, last]) => [first!, last!, { ...last, from: last!.to, controller: last!.to, to: never, source_revision: 3 }, { ...last, from: never, controller: never, to: last!.to, source_revision: 4 }]), forbidden],
     ["no carries", lastHop(() => ({ recipient: address(relay.endpoints.successor.record.identity), recipient_transfers: [] })), forbidden],
     ["a carry that is missing at the end", carry(transfers => transfers.slice(0, -1)), forbidden],
     ["a skipped launch", carry(([first, last]) => [{ ...first, to: last!.to }]), forbidden],
     ["a carry by the forwarder", firstCarry({ controller: address(source) }), forbidden],
     ["a carry of another copy", carry(transfers => transfers.map(transfer => ({ ...transfer, message_id: id(301) }))), forbidden],
     ["carries without a rising revision", firstCarry({ source_revision: 2 }), forbidden],
-    ["a carry at the revision of the row", carry(([first, last]) => [first!, { ...last, source_revision: 3 }]), forbidden],
+    ["a carry at the revision of the row", carry(([first, last]) => [first!, { ...last, source_revision: 5 }]), forbidden],
     ["a carry to another session", carry(([first, last]) => [first!, { ...last, to: other }]), forbidden],
     ["the last way as a hop", value => way({ hops: [...forwarding(value).hops, { source_message_id: value.source_message_id, source_revision: value.source_revision,
       forwarder: address(relay.endpoints.successor.record.identity), recipient: address(predecessor), forwarded_at_epoch: (value.envelope as Json).created_at_epoch }] })(value), forbidden],
@@ -267,10 +335,28 @@ test("a copy without the whole proof of its way stays at the successor", async t
   for (const [index, [name, change, expected]] of cases.entries()) {
     state.delivery = change;
     assertRefused(await rollback(relay, 10 + index), ...expected, name);
+    assert.equal(relay.audit().at(-1)!.failure, expected === forbidden ? "return-invalid" : null, name);
   }
   assert.deepEqual([relay.daemons["host-a"].inbox.size, unread.size], [0, 2]);
   state.delivery = value => value;
   assert.deepEqual(states((await rollback(relay, 50)).body), ["delivered"]);
+});
+
+test("only the successor itself carried its copies, also beside the predecessor on one host", async t => {
+  const relay = await handoverRelay(t, { stage: "reversible" });
+  relay.endpoints.successor.base = session("host-a", "successor");
+  for (const name of ["predecessor", "successor"] as const) relay.startAt(name, "4");
+  relay.claim("owner-1", relay.endpoints.successor.base);
+  await moved(relay, 100);
+  for (const name of ["successor", "predecessor"] as const) relay.resume(name);
+  offerBack(relay);
+  const { state } = relay.daemons["host-a"];
+  state.delivery = firstCarry({ controller: address(source) });
+  assertRefused(await rollback(relay, 3), 409, "handover-reconcile-required", {}, "the request has bound the reversal");
+  const { refused, failure } = relay.audit().at(-1)!;
+  assert.deepEqual([refused, failure], ["handover-rollback-forbidden", "return-invalid"]);
+  state.delivery = value => value;
+  assert.deepEqual(states((await rollback(relay, 4)).body), ["delivered"]);
 });
 
 test("a collected reply goes back to the predecessor", async t => {
@@ -334,7 +420,7 @@ test("an interrupted rollback continues with the same request, and each message 
 
 test("the two directions never have open effects at the same time", async t => {
   const common = { handover_id: id(1) };
-  const launch = (identity: Identity) => ({ identity, runtime_generation: "4" });
+  const launch = (identity: Identity) => ({ identity, runtime_generation: identity.session_incarnation === "predecessor-launch-2" ? "5" : "4" });
   const request = (relay: Relay, direction: string): HandoverEvent => ({ ...common, effect_id: null, kind: "request-bound", payload: {
     request_id: id(20), caller: relay.coordinator, operation: "transfer", direction, final: false, request_sha256: "a".repeat(64) } }) as HandoverEvent;
   const opened = (direction: string, from: Identity, to: Identity, target: Json): HandoverEvent => ({ ...common, effect_id: id(60), kind: "effect-opened", payload: {
@@ -384,6 +470,19 @@ test("the two directions never have open effects at the same time", async t => {
     assertRefused(await reply, 409, "handover-reconcile-required");
     assert.deepEqual(pairs(relay), ["forward"]);
   });
+  await t.test("a message waits until every host has confirmed the reversal of another request", async t => {
+    const relay = await bound(t);
+    const predecessor = relay.resume("predecessor");
+    offerBack(relay);
+    const reached = Promise.withResolvers<void>(), go = Promise.withResolvers<void>();
+    relay.daemons["host-c"].state.behavior = async (_call, _res, data) => { reached.resolve(); await go.promise; return data; };
+    const reply = rollback(relay, 3);
+    await Promise.race([reached.promise, reply]);
+    fillJournal(relay, [request(relay, "rollback"), opened("rollback", destination, predecessor, { kind: "pair" }), { ...common, effect_id: id(60), kind: "effect-decided", payload: { result: "commit", reason: null } } as HandoverEvent]);
+    go.resolve();
+    assertRefused(await reply, 409, "handover-reconcile-required");
+    assert.equal(kinds(relay, "effect-opened").at(-1)!.effect_id, id(60), "no message was opened after it");
+  });
 });
 
 test("each direction has its own room for effects", async t => {
@@ -422,8 +521,35 @@ test("a message that a host blocks stays at the successor, and the others go bac
   assert.equal(relay.daemons["host-b"].state.messages.length, 1);
 });
 
+test("each endpoint of a rollback gives the guidance for its own part only", async t => {
+  const relay = await bound(t);
+  relay.resume("predecessor");
+  const guidance = {
+    predecessor: "Resolve any pending resume. Resume the predecessor successfully and stop it again.",
+    successor: "Resolve any pending resume and verify the successor is running with a matching ready broker.",
+  } as const;
+  const message = async (machine: "host-a" | "host-b", status: number, code: string, text: string): Promise<unknown> => {
+    relay.daemons[machine].state.behavior = refusal(status, code, { machine, cause: "endpoint-unsettled" }, text);
+    const reply = await rollback(relay, 3, { apply: false });
+    relay.daemons[machine].state.behavior = null;
+    assert.deepEqual([reply.status, (reply.body.error as Json).code], [status, code]);
+    return (reply.body.error as Json).message;
+  };
+  for (const [owner, other, status, code, text] of [
+    ["host-a", "host-b", 503, "handover-evidence-unavailable", guidance.predecessor],
+    ["host-b", "host-a", 503, "handover-evidence-unavailable", guidance.successor],
+    ["host-b", "host-a", 409, "session-incarnation-conflict", FAILED],
+  ] as const) {
+    assert.equal(await message(owner, status, code, text), text);
+    assert.notEqual(await message(other, status, code, text), text);
+  }
+});
+
 test("every host must have the stage of the relay", async t => {
   const relay = await bound(t);
+  relay.daemons["host-a"].state.behavior = refusal(403, "handover-rollback-forbidden");
+  assertRefused(await forward(relay, 4, { apply: false }), ...unavailable("host-a", "missing-evidence"), "no answer to a forward request");
+  relay.daemons["host-a"].state.behavior = null;
   relay.resume("predecessor");
   offerBack(relay);
   for (const machine of ["host-a", "host-b", "host-c"] as const) {

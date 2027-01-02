@@ -150,6 +150,7 @@ async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagemen
       const scan = body.scan !== undefined;
       if (scan) assert.deepEqual([body.scan, step, op], [true, "observe", "transfer"]);
       assert.ok(calls.every(earlier => earlier.effect !== effect_id || (earlier.body.scan !== undefined) === scan), "a scan has its own effect");
+      assert.ok(calls.every(earlier => earlier.effect !== effect_id || encode(earlier.body.request) === encode(body.request)), "an effect keeps its request");
       const call = { op, step, effect: effect_id, body, binding };
       calls.push(call);
       if (state.intercept?.(call, res)) return;
