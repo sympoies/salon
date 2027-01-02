@@ -261,6 +261,11 @@ test("Shell Reconnect reports an unreachable machine while the browser still say
       await status("open");
       assert.equal(notice(), null);
     });
+    await t.test("an automatic read refused by the server shows its reason", async () => {
+      const request = await hangingClose();
+      await act(async () => { request.reject(new Error("Shell is unavailable on this machine.")); });
+      assert.equal(notice(), "Shell is unavailable on this machine.");
+    });
     await t.test("an automatic read that answers after the message removes it", async () => {
       const request = await hangingClose();
       await tick(3_000);
