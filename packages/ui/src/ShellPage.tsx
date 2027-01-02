@@ -50,7 +50,7 @@ export function ShellPage({ machines, onExit }: {
   const operationSeq = useRef(0);
   const closedCheck = useRef<string | null>(null);
   const openCount = useRef(0);
-  // The current error came from Reconnect, so a return to "open" clears it.
+  // The current error came from Reconnect or the automatic read, so a return to "open" clears it.
   const reconnectError = useRef(false);
   const selectedMachine = machines.includes(machine) ? machine : machines[0] ?? "";
   // An assistant CLI in the tmux foreground is named and blocks every terminal
@@ -109,11 +109,20 @@ export function ShellPage({ machines, onExit }: {
     closedCheck.current = shell.incarnation;
     operation.current = true; operationSeq.current += 1; setBusy(true);
     const current = epoch.current;
+    const opened = openCount.current;
+    // The buttons stay disabled during this read, so it reports like a pressed Reconnect.
+    const report = (message: string) => {
+      if (current !== epoch.current || openCount.current !== opened) return;
+      reconnectError.current = true; setError(message);
+    };
+    const unanswered = setTimeout(() => report(SHELL_UNREACHABLE), SHELL_RECONNECT_NOTICE_MS);
     // A terminal exit reconciles status once; it never creates a replacement.
     void readEmergencyShell(selectedMachine).then((state) => {
-      if (current === epoch.current) setShell(state);
-    }).catch(() => { /* transport may recover when the host returns */ })
-      .finally(() => { operation.current = false; operationSeq.current += 1; setBusy(false); });
+      if (current !== epoch.current) return;
+      setShell(state);
+      if (reconnectError.current) setError(null);
+    }).catch((failure: unknown) => report(failure instanceof Error ? failure.message : "Shell request failed."))
+      .finally(() => { clearTimeout(unanswered); operation.current = false; operationSeq.current += 1; setBusy(false); });
   }, [connection, shell?.status, shell?.incarnation, selectedMachine, busy]);
 
   // The daemon does not push: while a running shell is open and the page is
@@ -142,7 +151,10 @@ export function ShellPage({ machines, onExit }: {
         // Drop it too when the poller stopped mid-flight — the page hid and
         // resumed, and the resumed read replaced it: the tick is no longer
         // current, so its snapshot is older than the state on screen now.
-        if (tick.isCurrent() && epoch.current === current && operationSeq.current === sequence) setShell(state);
+        if (!tick.isCurrent() || epoch.current !== current || operationSeq.current !== sequence) return;
+        setShell(state);
+        // A stopped shell never returns to "open", so its answer clears the message.
+        if (state.status !== "running" && reconnectError.current) setError(null);
       },
     });
     const syncVisibility = () => {

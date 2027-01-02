@@ -167,10 +167,9 @@ test("Shell Reconnect reports an unreachable machine while the browser still say
   const previous = keys.map(key => Object.getOwnPropertyDescriptor(globalThis,key));
   Object.assign(globalThis, {window, document:window.document, HTMLElement:window.HTMLElement, Element:window.Element, IS_REACT_ACT_ENVIRONMENT:true});
   const container = window.document.createElement("div"); window.document.body.append(container); const root = createRoot(container);
-  const status = (state: "open" | "connecting") => act(async () => { (globalThis as any).__shellPageStatus(state); });
-  const pressReconnect = () => act(async () => {
-    [...container.querySelectorAll("button")].find(el => el.textContent === "Reconnect")!.click();
-  });
+  const status = (state: "open" | "connecting" | "closed") => act(async () => { (globalThis as any).__shellPageStatus(state); });
+  const button = (text: string) => [...container.querySelectorAll("button")].find(el => el.textContent === text)!;
+  const pressReconnect = () => act(async () => { button("Reconnect").click(); });
   const notice = () => container.querySelector(".connection-notice-message")?.textContent ?? null;
   const unreachable = "Shell is unreachable. Check the network connection.";
   let settle: { resolve(value: unknown): void; reject(error: Error): void };
@@ -179,6 +178,17 @@ test("Shell Reconnect reports an unreachable machine while the browser still say
     respond = () => request;
     await status("connecting");
     await pressReconnect();
+    return settle;
+  };
+  let reads = 0;
+  // The terminal was open and closes: the page reads the status once by itself.
+  const hangingClose = async () => {
+    const request = new Promise((resolve, reject) => { settle = { resolve, reject }; });
+    reads = 0;
+    respond = () => { reads += 1; return request; };
+    await status("open");
+    await status("closed");
+    assert.equal(reads, 1, "closing starts one automatic read");
     return settle;
   };
   try {
@@ -218,6 +228,67 @@ test("Shell Reconnect reports an unreachable machine while the browser still say
       await tick(3_000);
       assert.equal(notice(), unreachable);
       await act(async () => { request.resolve(running); });
+      assert.equal(notice(), null);
+    });
+    await t.test("a hanging automatic read shows the message at 3 seconds and open clears it", async () => {
+      const request = await hangingClose();
+      await tick(2_999);
+      assert.equal(notice(), null, "a slow but working network shows nothing yet");
+      await tick(1);
+      assert.equal(notice(), unreachable);
+      assert.ok(button("Reconnect").disabled && button("End Shell").disabled, "no second request can start");
+      await status("connecting");
+      assert.equal(notice(), unreachable, "a connection attempt keeps the message");
+      await status("open");
+      assert.equal(notice(), null);
+      await act(async () => { request.reject(new Error(unreachable)); });
+      assert.equal(notice(), null, "a late failure does not cover a recovered terminal");
+    });
+    await t.test("a late automatic read timer does not cover a recovered terminal", async () => {
+      await hangingClose();
+      await status("open");
+      await tick(3_000);
+      assert.equal(notice(), null);
+    });
+    await t.test("a failing automatic read shows the message at once, is not repeated, and open clears it", async () => {
+      const request = await hangingClose();
+      await act(async () => { request.reject(new Error(unreachable)); });
+      assert.equal(notice(), unreachable);
+      assert.ok(!button("Reconnect").disabled && !button("End Shell").disabled);
+      await status("connecting");
+      await status("closed");
+      assert.equal(reads, 1, "one automatic read per closed shell");
+      await status("open");
+      assert.equal(notice(), null);
+    });
+    await t.test("an automatic read that answers after the message removes it", async () => {
+      const request = await hangingClose();
+      await tick(3_000);
+      assert.equal(notice(), unreachable);
+      await act(async () => { request.resolve(running); });
+      assert.equal(notice(), null);
+    });
+    await t.test("a shell found stopped after a failed automatic read drops the message", async () => {
+      const request = await hangingClose();
+      await act(async () => { request.reject(new Error(unreachable)); });
+      assert.equal(notice(), unreachable);
+      respond = async () => stopped;
+      // Returning to the page reads the status at once instead of on the interval.
+      for (const visibility of ["hidden", "visible"]) await act(async () => {
+        Object.defineProperty(window.document, "visibilityState", { configurable: true, value: visibility });
+        window.document.dispatchEvent(new window.Event("visibilitychange"));
+      });
+      assert.match(container.querySelector(".shell-page-chip")!.textContent!, /Stopped/);
+      assert.equal(notice(), null, "a stopped shell never returns to open");
+      respond = async () => running;
+      await act(async () => { button("Open Shell").click(); });
+    });
+    await t.test("an automatic read that answers in time shows only that the shell stopped", async () => {
+      const request = await hangingClose();
+      await tick(2_999);
+      await act(async () => { request.resolve(stopped); });
+      await tick(3_000);
+      assert.match(container.querySelector(".shell-page-chip")!.textContent!, /Stopped/);
       assert.equal(notice(), null);
     });
   } finally {

@@ -24,6 +24,9 @@ Changes in each Salon core SDK release, newest first.
 - `SessionAccountRequest.provider` now includes `agy` (issue #1549). Extensions receive
   `checkSessionAccount` for an explicit Antigravity account on a fresh create. Omitting
   `account` keeps the default login and skips the hook.
+- The Shell page now says "Shell is unreachable. Check the network connection." by itself when a shell
+  disconnects and its automatic status check gets no answer within 3 seconds or fails to connect
+  (issue #1523). The message goes away when the terminal opens again or the check succeeds.
 
 ## SDK 0.1.177
 
