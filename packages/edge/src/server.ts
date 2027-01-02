@@ -105,6 +105,8 @@ import { createExtensionOutbox, type ExtensionOutboxOptions } from "./extensionO
 import { createCsrfExempt, forbidCrossOrigin, sameOrigin, sameOriginOrNativeApp } from "./csrf.ts";
 import { endEarlierSignIns } from "./mainTokenChange.ts";
 import { secureStateDatabase } from "./stateDatabase.ts";
+import { openHandoverAuthority } from "./handover/authority.ts";
+import { sameDirectory } from "./handover/evidence.ts";
 import { MachinePreferenceInitializedError, MachinePreferencesStore, applyMachinePreferences, validPreferenceReason } from "./machinePreferences.ts";
 import {
   forwardAutoResumeDaemon,
@@ -398,6 +400,9 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
   const failedCreateLookupIntervalMs = options.failedCreateLookupIntervalMs ?? FAILED_CREATE_LOOKUP_INTERVAL_MS;
   // Validated before anything starts, so a bad extension fails startup.
   const extensions = createEdgeExtensionRegistry(options.extensions ?? []);
+  if (config.handover && sameDirectory(config.handover)) {
+    throw new Error("AGENT_CONSOLE_HANDOVER_JOURNAL_DIR and AGENT_CONSOLE_HANDOVER_WITNESS_DIR must be different directories");
+  }
   if (config.accessDbPath) secureStateDatabase(config.accessDbPath);
   const store = new SessionStore(config.accessDbPath ?? ":memory:", options.authNow);
   const devicePrincipals = new WeakMap<PrincipalConfig, DeviceIdentity>();
@@ -1075,6 +1080,8 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     store.close(); testCredentials?.close(); deviceCredentials.close(); companionInbox.close();
   });
   if (accessStore) server.once("close", () => accessStore.close());
+  const handoverAuthority = openHandoverAuthority(config, accessStore);
+  if (handoverAuthority) server.once("close", () => handoverAuthority.close());
   if (machinePreferences) server.once("close", () => machinePreferences.close());
   const board = openBoardService(config, { ...options.board, removeExpiredLayoutKeys: keys => accessStore?.removeLayoutKeys(keys) });
   let boardClose: Promise<void> | undefined;

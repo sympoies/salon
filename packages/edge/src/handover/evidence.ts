@@ -4,11 +4,12 @@ import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { createPrivateFile, requirePrivateFile } from "../operatorFile.ts";
-import { HandoverError, parseEvent, type DecisionResult, type HandoverEvent } from "./events.ts";
+import { CoverageGap, HandoverError, parseEvent, type DecisionResult, type HandoverEvent } from "./events.ts";
 import {
   advanceWitness, assertSameDecisions, createJournal, createWitness, EvidenceUnavailable, insertEvent, journalHead,
   journalIsOneAhead, readEvents, readWitness, replayJournal, witnessHead, type EvidenceFailure, type Replay, type Witness,
 } from "./journal.ts";
+import type { Placement } from "./placement.ts";
 
 // The handover journal and its decision witness. A restored journal looks valid on its own, so a second
 // database in a second directory says which row must be the last one. Every append commits the journal,
@@ -19,18 +20,29 @@ const SIDE_FILES = ["", "-wal", "-shm", "-journal"];
 
 export interface HandoverDirectories { readonly journal: string; readonly witness: string }
 
-function ownedDirectory(path: string): { dev: number; ino: number } {
+function ownedDirectory(path: string): void {
   const directory = statSync(path);
   if (!directory.isDirectory() || directory.uid !== process.getuid?.() || (directory.mode & 0o022) !== 0) {
     throw new HandoverError("handover-directory-unsafe");
   }
-  return directory;
+}
+
+/**
+ * True for one directory under two names. Device and inode also find it behind a link or a second
+ * mount. A directory that cannot be read is not the same: the pair reports it as missing evidence.
+ */
+export function sameDirectory({ journal, witness }: HandoverDirectories): boolean {
+  if (resolve(journal) === resolve(witness)) return true;
+  try {
+    const [first, second] = [statSync(journal), statSync(witness)];
+    return first.dev === second.dev && first.ino === second.ino;
+  } catch { return false; }
 }
 
 function pairFiles(directories: HandoverDirectories): HandoverDirectories {
-  const [journal, witness] = [ownedDirectory(directories.journal), ownedDirectory(directories.witness)];
-  // Device and inode also find the same directory behind a link or a second mount.
-  if (journal.dev === witness.dev && journal.ino === witness.ino) throw new HandoverError("handover-directories-not-separate");
+  ownedDirectory(directories.journal);
+  ownedDirectory(directories.witness);
+  if (sameDirectory(directories)) throw new HandoverError("handover-directories-not-separate");
   return { journal: resolve(directories.journal, "handover-journal.sqlite"), witness: resolve(directories.witness, "handover-witness.sqlite") };
 }
 
@@ -209,6 +221,36 @@ export class HandoverEvidence {
       }
       return { sequence: stored.sequence, ...stored.payload };
     });
+  }
+
+  /**
+   * Records a placement before its first use. A new revision must be higher and must keep every
+   * participant of an open handover. The same revision must have the same content.
+   */
+  acceptPlacement({ revision, sha256, owners }: Placement): void {
+    const accepted = parseEvent({ kind: "placement-accepted", handover_id: null, effect_id: null,
+      payload: { placement_revision: revision, placement_sha256: sha256, owners } });
+    const participants = (owner: string): string[] => owners.find(entry => entry.owner === owner)?.participants ?? [];
+    this.#proved(pair => {
+      const { placement, open } = pair.replay.state;
+      if (placement && revision < placement.revision) throw new CoverageGap("revision-lower");
+      if (placement?.revision === revision) {
+        if (placement.sha256 !== sha256) throw new CoverageGap("revision-reused");
+        return;
+      }
+      for (const handover of open.values()) {
+        if (!handover.participants.every(machine => participants(handover.owner).includes(machine))) throw new CoverageGap("participant-removed");
+      }
+      pair.append(accepted);
+    });
+    // Each open handover keeps its own set. After a crash, the next use of this revision adds what is missing.
+    const expansions = this.#proved(pair => [...pair.replay.state.open]
+      .filter(([, handover]) => participants(handover.owner).length > handover.participants.length)
+      .map(([handoverId, handover]) => ({ handoverId, participants: participants(handover.owner) })));
+    for (const expansion of expansions) {
+      this.append({ kind: "participants-expanded", handover_id: expansion.handoverId, effect_id: null,
+        payload: { participants: expansion.participants, placement_revision: revision } });
+    }
   }
 
   /** The recorded events of one handover, oldest first. */

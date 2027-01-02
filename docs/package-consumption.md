@@ -109,7 +109,7 @@ The installed edge package exposes five owner-local commands:
 - `agent-console-outbox-pause` pauses new replies while an edge is replaced.
   See [Reply maintenance pause](reply-maintenance-pause.md).
 - `agent-console-handover` creates, inspects and backs up the relay's handover journal.
-  The edge does not use the journal yet. Run the command with `--help` for its arguments.
+  See [Handover evidence](handover-evidence.md).
 
 The first two:
 
