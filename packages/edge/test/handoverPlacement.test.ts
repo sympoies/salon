@@ -1,7 +1,6 @@
 import { strict as assert } from "node:assert";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, readdirSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
@@ -13,7 +12,7 @@ import { initializeHandoverEvidence, readHandoverStatus, type HandoverDirectorie
 import { insertEvent, journalHead } from "../src/handover/journal.ts";
 import { ProtectedRecords } from "../src/handover/protectedRecord.ts";
 import { createEdgeServer } from "../src/server.ts";
-import { bound, HANDOVER, pairDirectories, predecessor } from "./support/handoverFixture.ts";
+import { bound, HANDOVER, pairDirectories, predecessor, protectedTree } from "./support/handoverFixture.ts";
 import { listenOnLoopback, makeEdgeConfig } from "./support.ts";
 
 const uid = process.getuid!();
@@ -22,22 +21,6 @@ const PLACEMENT = "handover-placement.json";
 const designation = { schema_version: "agent-session.current-coordinator.v1", coordinator: predecessor.identity };
 const entry = { owner: "owner-1", participants: ["host-a", "host-b", "host-c"], excluded: ["host-z"] };
 const placement = (revision: number, owners: unknown[] = [entry]) => ({ schema_version: "salon.handover-placement.v1", revision, owners });
-
-/** A protected tree that belongs to the test user, as the system tree belongs to root. */
-function protectedTree(t: TestContext) {
-  const root = mkdtempSync(join(tmpdir(), "salon-protected-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const parents = process.platform === "darwin" ? ["private", "private/etc"] : ["etc"];
-  for (const path of [...parents, `${parents.at(-1)}/agent-session`]) mkdirSync(join(root, path), { mode: 0o755 });
-  const parent = join(root, parents.at(-1)!);
-  const directory = join(parent, "agent-session");
-  /** Replaces a file the way the contract tells the operator to: a new file, then a rename over the old one. */
-  const install = (name: string, content: unknown): void => {
-    writeFileSync(join(directory, "new"), typeof content === "string" || Buffer.isBuffer(content) ? content : JSON.stringify(content), { mode: 0o644 });
-    renameSync(join(directory, "new"), join(directory, name));
-  };
-  return { root, parent, directory, install, records: new ProtectedRecords(root, uid) };
-}
 
 const principal = (value: string, machines: string[], dispatchMachines: string[] = []): PrincipalConfig =>
   ({ id: value, token: `${value}-token`, machines, dispatchMachines, permissions: [] });
@@ -292,7 +275,31 @@ test("a placement is refused for every owner while it would expand an open hando
 
   // A handover that needs no expansion is not checked, so a problem of its owner does not block the other one.
   assert.equal(authority.participants("owner-2").placement_revision, 4);
-  assert.throws(() => authority.participants("owner-1"), gap("machine-unknown"));
+  // The handover holds host-e now, so the edge that does not know the machine accepts it too.
+  assert.equal(authority.participants("owner-1").placement_revision, 4);
+});
+
+test("an open handover keeps a participant valid after its configuration and last record are gone", t => {
+  const { authority, tree, retained } = authorityFixture(t);
+  const second = { owner: "owner-2", participants: ["host-d"], excluded: [] };
+  const old = { ...entry, participants: [...entry.participants, "host-old"] };
+  retained.push("host-old");
+  tree.install(PLACEMENT, placement(1, [old, second]));
+  authority.participants("owner-1");
+  retained.length = 0;
+  assert.throws(() => authority.participants("owner-1"), gap("machine-unknown"), "no handover holds it");
+  authority.evidence.append({ ...bound, payload: { ...bound.payload, participants: old.participants } });
+  assert.deepEqual(authority.participants("owner-1"), { placement_revision: 1, participants: old.participants });
+  tree.install(PLACEMENT, placement(2, [{ ...old, excluded: [] }, second]));
+  assert.equal(authority.participants("owner-1").placement_revision, 2, "a new revision keeps it too");
+
+  tree.install(PLACEMENT, placement(3, [entry, second]));
+  assert.throws(() => authority.participants("owner-1"), gap("participant-removed"));
+  tree.install(PLACEMENT, placement(3, [old, { ...second, participants: ["host-d", "host-old"] }]));
+  assert.throws(() => authority.participants("owner-2"), gap("machine-unknown"), "the handover of another owner does not count");
+  tree.install(PLACEMENT, placement(3, [old, second]));
+  authority.evidence.append({ kind: "handover-closed", handover_id: HANDOVER, effect_id: null, payload: { reason: "predecessor-deleted" } });
+  assert.throws(() => authority.participants("owner-1"), gap("machine-unknown"), "a closed handover holds nothing");
 });
 
 test("a late writer of an older placement cannot shrink an open handover", t => {
@@ -355,10 +362,14 @@ test("the switch is off by default, and its directories are ignored while it is 
     AGENT_CONSOLE_PRINCIPALS: JSON.stringify([{ id: "owner-1", token: "browser", machines: ["host-a"], permissions: [] }]),
     AGENT_CONSOLE_STATE_DB: "/tmp/handover-config-test.sqlite",
   };
-  const directories = { AGENT_CONSOLE_HANDOVER_JOURNAL_DIR: "/srv/journal", AGENT_CONSOLE_HANDOVER_WITNESS_DIR: "/srv/witness" };
+  const directories = { AGENT_CONSOLE_HANDOVER_JOURNAL_DIR: "/srv/journal", AGENT_CONSOLE_HANDOVER_WITNESS_DIR: "/srv/witness", AGENT_CONSOLE_HANDOVER_AUTHORITY_KEY: "relay-authority" };
   assert.equal(loadConfig(env).handover, null);
   assert.equal(loadConfig({ ...env, AGENT_CONSOLE_HANDOVER_JOURNAL_DIR: "relative" }).handover, null);
-  assert.deepEqual(loadConfig({ ...env, ...directories, AGENT_CONSOLE_HANDOVER: "1" }).handover, { journal: "/srv/journal", witness: "/srv/witness" });
+  assert.deepEqual(loadConfig({ ...env, ...directories, AGENT_CONSOLE_HANDOVER: "1" }).handover, { journal: "/srv/journal", witness: "/srv/witness", authorityKey: "relay-authority" });
+  for (const key of ["", " ", "a".repeat(129), "line\nbreak"]) {
+    assert.throws(() => loadConfig({ ...env, ...directories, AGENT_CONSOLE_HANDOVER: "1", AGENT_CONSOLE_HANDOVER_AUTHORITY_KEY: key }), /AGENT_CONSOLE_HANDOVER_AUTHORITY_KEY/);
+    assert.equal(loadConfig({ ...env, AGENT_CONSOLE_HANDOVER_AUTHORITY_KEY: key }).handover, null);
+  }
   assert.throws(() => loadConfig({ ...env, AGENT_CONSOLE_HANDOVER: "1" }), /must be absolute paths/);
   assert.throws(() => loadConfig({ ...env, ...directories, AGENT_CONSOLE_HANDOVER: "1", AGENT_CONSOLE_HANDOVER_WITNESS_DIR: "witness" }), /must be absolute paths/);
   assert.throws(() => loadConfig({ AGENT_CONSOLE_MACHINES: env.AGENT_CONSOLE_MACHINES, AGENT_CONSOLE_TOKEN: "token", ...directories, AGENT_CONSOLE_HANDOVER: "1" }),
@@ -370,7 +381,8 @@ test("the edge opens the pair only when it is switched on, and serves without co
   const warnings: string[] = [];
   t.mock.method(console, "warn", (line: string) => { warnings.push(line); });
   const start = async (handover: HandoverDirectories | null, name: string) => {
-    const server = createEdgeServer({ ...config(), accessDbPath: join(directories.root, `${name}.sqlite`), handover });
+    const server = createEdgeServer({ ...config(), accessDbPath: join(directories.root, `${name}.sqlite`),
+      handover: handover && { ...handover, authorityKey: "relay-authority" } });
     try {
       const { base } = await listenOnLoopback(server);
       assert.equal((await fetch(`${base}/api/auth/status`)).ok, true);
@@ -391,6 +403,6 @@ test("the edge opens the pair only when it is switched on, and serves without co
   const alias = join(directories.root, "alias");
   symlinkSync(directories.journal, alias);
   for (const witness of [directories.journal, alias]) {
-    assert.throws(() => createEdgeServer({ ...config(), handover: { journal: directories.journal, witness } }), /must be different directories/);
+    assert.throws(() => createEdgeServer({ ...config(), handover: { journal: directories.journal, witness, authorityKey: "relay-authority" } }), /must be different directories/);
   }
 });

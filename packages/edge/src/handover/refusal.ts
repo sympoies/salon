@@ -1,0 +1,75 @@
+import { CoverageGap, HandoverError } from "./events.ts";
+import { EvidenceUnavailable } from "./journal.ts";
+
+// What a caller may learn from a refusal: a code and a cause from fixed lists, and the configured key of a machine.
+
+const CAUSES = ["unreachable", "stage-mismatch", "incomplete-scan", "coverage-gap", "policy-mismatch", "limit-exceeded", "endpoint-unsettled", "missing-evidence"] as const;
+export type Cause = (typeof CAUSES)[number];
+export const isCause = (value: unknown): value is Cause => CAUSES.includes(value as Cause);
+
+const EVIDENCE = "handover-evidence-unavailable";
+const INVALID = "handover-invalid";
+
+/** The status and the text of each code that these routes can return. */
+const CODES: Readonly<Record<string, readonly [number, string]>> = {
+  [INVALID]: [400, "The handover request is not valid."],
+  "role-requires-root": [400, "Both endpoints of a handover must have no parent session."],
+  "coordination-unauthorized": [401, "The capability of the coordinator is no longer valid."],
+  "coordinator-not-current": [403, "The caller is not the designated coordinator."],
+  "handover-owner-mismatch": [403, "The sessions and machines of a handover must belong to one owner."],
+  "handover-role-invalid": [403, "Both endpoints of a handover must be domain coordinators."],
+  "session-incarnation-conflict": [409, "A session of the handover runs under another identity."],
+  "session-state-mismatch": [409, "The predecessor is not stopped."],
+  "handover-binding-conflict": [409, "The request conflicts with a recorded handover."],
+  "handover-order-invalid": [409, "An earlier step of the handover is missing, or automatic recovery is still on."],
+  "lifecycle-changed": [409, "The sessions changed during the request."],
+  "session-termination-in-progress": [409, "The stop of a session is not complete."],
+  "handover-reconcile-required": [409, "An earlier effect of the handover is not resolved."],
+  "coordinator-record-missing": [503, "No coordinator is designated."],
+  "coordinator-record-invalid": [503, "The coordinator designation cannot be used."],
+  "session-status-unknown": [503, "The state of a session cannot be verified."],
+  "coordination-unavailable": [503, "The successor cannot receive messages."],
+  [EVIDENCE]: [503, "Required handover evidence is not available."],
+  "handover-rollback-unavailable": [503, "This installation cannot reverse a handover."],
+};
+
+/** The codes that a daemon may report for its own sessions. Every other answer is a proof that failed. */
+const PEER_CODES: ReadonlySet<string> = new Set(["role-requires-root", "handover-owner-mismatch", "handover-role-invalid", "session-incarnation-conflict",
+  "session-state-mismatch", "handover-binding-conflict", "handover-order-invalid", "lifecycle-changed", "session-termination-in-progress",
+  "handover-reconcile-required", "session-status-unknown", "coordination-unavailable"]);
+export const isPeerRefusal = (status: number, code: unknown): code is string => typeof code === "string" && PEER_CODES.has(code) && CODES[code]![0] === status;
+
+export class Refusal extends HandoverError {
+  readonly status: number;
+  /** Both are set for missing evidence only. */
+  readonly machine: string | null;
+  readonly cause: Cause | null;
+  readonly text: string;
+  /** What the operator has to correct at this relay. Only the audit has it. */
+  readonly failure: string | null;
+  constructor(code: string, { status, machine = null, cause = null, text, failure = null }:
+    { status?: number; machine?: string | null; cause?: Cause | null; text?: string; failure?: string | null } = {}) {
+    super(code);
+    this.status = status ?? CODES[code]![0];
+    this.machine = machine;
+    this.cause = cause;
+    this.text = text ?? CODES[code]![1];
+    this.failure = failure;
+  }
+  /** Details name the owner's machines, so only an admitted coordinator gets them. */
+  body(admitted: boolean): object {
+    const details = admitted && this.cause !== null ? { machine: this.machine, cause: this.cause } : {};
+    return { ok: false, error: { code: this.code, message: this.text, details } };
+  }
+}
+export const missing = (machine: string, cause: Cause, text?: string): Refusal => new Refusal(EVIDENCE, { machine, cause, text });
+export const invalidRequest = (status: 400 | 413 | 431 = 400): Refusal => new Refusal(INVALID, { status });
+
+/** Maps anything that a check throws. An unexpected error can hold a path, so only its effect is reported: a proof is missing. */
+export function toRefusal(error: unknown, authorityKey: string): Refusal {
+  if (error instanceof Refusal) return error;
+  if (error instanceof CoverageGap) return new Refusal(EVIDENCE, { machine: error.machine ?? authorityKey, cause: error.cause, failure: error.failure });
+  if (error instanceof EvidenceUnavailable) return new Refusal(EVIDENCE, { machine: authorityKey, cause: error.cause, failure: error.failure });
+  if (error instanceof HandoverError && Object.hasOwn(CODES, error.code)) return new Refusal(error.code);
+  return missing(authorityKey, "missing-evidence");
+}

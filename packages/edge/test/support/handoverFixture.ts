@@ -1,9 +1,10 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import type { HandoverEvent } from "../../src/handover/events.ts";
 import { HandoverEvidence, initializeHandoverEvidence, type HandoverDirectories } from "../../src/handover/evidence.ts";
+import { ProtectedRecords } from "../../src/handover/protectedRecord.ts";
 
 /** A deterministic UUIDv7. */
 export const id = (value: number): string => `01900000-0000-7000-8000-${value.toString(16).padStart(12, "0")}`;
@@ -34,6 +35,22 @@ export function pairDirectories(t: TestContext): HandoverDirectories & { readonl
   const directories = { root, journal: join(root, "journal"), witness: join(root, "witness") };
   for (const path of [directories.journal, directories.witness]) mkdirSync(path, { mode: 0o700 });
   return directories;
+}
+
+/** A protected tree that belongs to the test user, as the system tree belongs to root. */
+export function protectedTree(t: TestContext) {
+  const root = mkdtempSync(join(tmpdir(), "salon-protected-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const parents = process.platform === "darwin" ? ["private", "private/etc"] : ["etc"];
+  for (const path of [...parents, `${parents.at(-1)}/agent-session`]) mkdirSync(join(root, path), { mode: 0o755 });
+  const parent = join(root, parents.at(-1)!);
+  const directory = join(parent, "agent-session");
+  /** Replaces a file the way the contract tells the operator to: a new file, then a rename over the old one. */
+  const install = (name: string, content: unknown): void => {
+    writeFileSync(join(directory, "new"), typeof content === "string" || Buffer.isBuffer(content) ? content : JSON.stringify(content), { mode: 0o644 });
+    renameSync(join(directory, "new"), join(directory, name));
+  };
+  return { root, parent, directory, install, records: new ProtectedRecords(root, process.getuid!()) };
 }
 
 /** An initialized pair with one handover, one request and the given open effects. */

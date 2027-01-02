@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { createPrivateFile, requirePrivateFile } from "../operatorFile.ts";
-import { CoverageGap, HandoverError, parseEvent, type DecisionResult, type HandoverEvent } from "./events.ts";
+import { CoverageGap, HandoverError, label, parseEvent, type DecisionResult, type HandoverEvent, type HandoverState } from "./events.ts";
 import {
   advanceWitness, assertSameDecisions, createJournal, createWitness, EvidenceUnavailable, insertEvent, journalHead,
   journalIsOneAhead, readEvents, readWitness, replayJournal, witnessHead, type EvidenceFailure, type Replay, type Witness,
@@ -19,6 +19,15 @@ const LOCK_TIMEOUT_MS = 5000;
 const SIDE_FILES = ["", "-wal", "-shm", "-journal"];
 
 export interface HandoverDirectories { readonly journal: string; readonly witness: string }
+export interface HandoverConfig extends HandoverDirectories {
+  /** The name of this relay in reports of its own failures. It need not be a configured machine. */
+  readonly authorityKey: string;
+}
+
+export function requireAuthorityKey(value: unknown): string {
+  try { return label(value); }
+  catch { throw new Error("AGENT_CONSOLE_HANDOVER_AUTHORITY_KEY must have 1 to 128 bytes and no control characters"); }
+}
 
 function ownedDirectory(path: string): void {
   const directory = statSync(path);
@@ -179,6 +188,36 @@ class OpenPair {
   }
 }
 
+/**
+ * Refuses an owner whose machines are not proved. `held` lists the participants of its open handovers. It runs
+ * under the lock, for the requesting owner and for the owner of each handover that would expand, because a
+ * participant can never be removed again.
+ */
+export type AssertCovered = (owner: string, held: readonly string[]) => void;
+
+/**
+ * Compares a placement with the recorded one and returns the next event that it needs, if any. A new revision
+ * must be higher, and the same revision must have the same content. No open handover may lose a participant.
+ */
+function nextPlacementEvent({ placement, open }: HandoverState, { revision, sha256, owners }: Placement, requesting: string, assertCovered: AssertCovered): HandoverEvent | null {
+  const participants = (owner: string): string[] => owners.find(entry => entry.owner === owner)?.participants ?? [];
+  const held = (owner: string): string[] => [...open.values()].filter(handover => handover.owner === owner).flatMap(handover => handover.participants);
+  if (placement && revision < placement.revision) throw new CoverageGap("revision-lower");
+  if (placement?.revision === revision && placement.sha256 !== sha256) throw new CoverageGap("revision-reused");
+  for (const handover of open.values()) {
+    if (!handover.participants.every(machine => participants(handover.owner).includes(machine))) throw new CoverageGap("participant-removed");
+  }
+  const expanding = [...open].filter(([, handover]) => participants(handover.owner).length > handover.participants.length);
+  for (const owner of [requesting, ...expanding.map(([, handover]) => handover.owner)]) assertCovered(owner, held(owner));
+  if (placement?.revision !== revision) {
+    return parseEvent({ kind: "placement-accepted", handover_id: null, effect_id: null,
+      payload: { placement_revision: revision, placement_sha256: sha256, owners } });
+  }
+  const [next] = expanding;
+  return next ? parseEvent({ kind: "participants-expanded", handover_id: next[0], effect_id: null,
+    payload: { participants: participants(next[1].owner), placement_revision: revision } }) : null;
+}
+
 export interface StoredDecision { readonly sequence: number; readonly result: DecisionResult; readonly reason: string | null }
 
 /**
@@ -224,34 +263,22 @@ export class HandoverEvidence {
   }
 
   /**
-   * Records a placement before its first use, then adds its new participants to each open handover. A new
-   * revision must be higher. The same revision must have the same content. No open handover may lose a participant.
-   * `assertCovered` refuses an owner whose machines are not proved. It runs under the lock for each handover that
-   * would expand, because a participant can never be removed again.
+   * Records a placement before its first use, then adds its new participants to each open handover of every owner.
+   * One event per lock. Each step compares again, because another edge can accept a newer revision in between.
+   * After a crash, the next use of this revision adds what is missing.
    */
-  acceptPlacement({ revision, sha256, owners }: Placement, assertCovered: (owner: string) => void): void {
-    const accepted = parseEvent({ kind: "placement-accepted", handover_id: null, effect_id: null,
-      payload: { placement_revision: revision, placement_sha256: sha256, owners } });
-    const participants = (owner: string): string[] => owners.find(entry => entry.owner === owner)?.participants ?? [];
-    // One event per lock. Each step compares again, because another edge can accept a newer revision in between.
-    // After a crash, the next use of this revision adds what is missing.
+  acceptPlacement(placement: Placement, owner: string, assertCovered: AssertCovered): void {
     const step = (): boolean => this.#proved(pair => {
-      const { placement, open } = pair.replay.state;
-      if (placement && revision < placement.revision) throw new CoverageGap("revision-lower");
-      if (placement?.revision === revision && placement.sha256 !== sha256) throw new CoverageGap("revision-reused");
-      for (const handover of open.values()) {
-        if (!handover.participants.every(machine => participants(handover.owner).includes(machine))) throw new CoverageGap("participant-removed");
-      }
-      const expanding = [...open].filter(([, handover]) => participants(handover.owner).length > handover.participants.length);
-      for (const [, handover] of expanding) assertCovered(handover.owner);
-      if (placement?.revision !== revision) { pair.append(accepted); return true; }
-      const [next] = expanding;
-      if (!next) return false;
-      pair.append(parseEvent({ kind: "participants-expanded", handover_id: next[0], effect_id: null,
-        payload: { participants: participants(next[1].owner), placement_revision: revision } }));
-      return true;
+      const event = nextPlacementEvent(pair.replay.state, placement, owner, assertCovered);
+      if (event) pair.append(event);
+      return event !== null;
     });
     while (step());
+  }
+
+  /** The same checks for a request that is not admitted yet. It records nothing. */
+  checkPlacement(placement: Placement, owner: string, assertCovered: AssertCovered): void {
+    this.#proved(pair => { nextPlacementEvent(pair.replay.state, placement, owner, assertCovered); });
   }
 
   /** The recorded events of one handover, oldest first. */

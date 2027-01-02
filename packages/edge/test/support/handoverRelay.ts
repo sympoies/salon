@@ -1,0 +1,223 @@
+// A real edge in front of fixture daemons that speak the private side of domain-handover-v1. Every
+// daemon checks the two credentials and the binding of each call, and keeps its own call log.
+import { strict as assert } from "node:assert";
+import { createHash } from "node:crypto";
+import { createServer, request as httpRequest, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import type { TestContext } from "node:test";
+import { AccessStore } from "../../src/accessStore.ts";
+import type { EdgeConfig, PrincipalConfig } from "../../src/config.ts";
+import type { Identity } from "../../src/handover/events.ts";
+import { initializeHandoverEvidence, readHandoverStatus } from "../../src/handover/evidence.ts";
+import { createEdgeServer } from "../../src/server.ts";
+import { listenOnLoopback, makeEdgeConfig } from "../support.ts";
+import { id, pairDirectories, protectedTree } from "./handoverFixture.ts";
+
+export const MACHINES = ["host-a", "host-b", "host-c", "host-d", "host-e"] as const;
+export type Machine = (typeof MACHINES)[number];
+export const AUTHORITY = "relay-authority";
+export const MAX_U64 = "18446744073709551615";
+/** Text that only a daemon writes. It must never leave the relay. */
+export const PEER_TEXT = "peer-diagnostic /srv/private/session.json";
+const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+export const session = (machine: string, name: string): Identity => ({
+  machine, session_id: name, session_created_at: "2027-01-02T03:04:05.123456789Z", session_incarnation: `${name}-launch`,
+});
+export const source = session("host-a", "predecessor");
+export const destination = session("host-b", "successor");
+export const child = session("host-d", "child");
+export const base64url = (value: unknown): string => Buffer.from(typeof value === "string" ? value : JSON.stringify(value)).toString("base64url");
+
+export const mailRow = (value: number, overrides: Record<string, unknown> = {}) => ({
+  source_message_id: id(value), destination_message_id: null, state: "eligible", reason: null, receipt: null, source_revision: 1, ...overrides,
+});
+
+export interface Call {
+  readonly op: string;
+  readonly step: string;
+  readonly effect: string;
+  readonly body: Record<string, unknown>;
+  readonly binding: Record<string, unknown>;
+}
+type Json = Record<string, unknown>;
+/** Writes the reply itself, or returns data to answer with. Returning nothing leaves the call open. */
+type Behavior = (call: Call, res: ServerResponse, data: Json) => unknown;
+
+/** Serializes `{ u64: text }` as a bare integer, because a JavaScript number cannot hold it. */
+export const u64 = (text: string) => ({ u64: text });
+export const encode = (value: unknown): string => JSON.stringify(value).replace(/\{"u64":"(\d+)"\}/g, "$1");
+export const answer = (res: ServerResponse, status: number, body: unknown): void => {
+  res.writeHead(status, { "content-type": "application/json" }).end(typeof body === "string" ? body : encode(body));
+};
+export const refusal = (status: number, code: string, details: unknown = {}, message = PEER_TEXT): Behavior =>
+  (_call, res) => answer(res, status, { ok: false, error: { code, message, details } });
+
+async function fixtureDaemon(t: TestContext, machine: Machine) {
+  const calls: Call[] = [];
+  const nonces = new Set<unknown>();
+  const faults: unknown[] = [];
+  const state = { behavior: null as Behavior | null, messages: [] as Json[], remaining: 0, other: 0 };
+  const count = (req: IncomingMessage, name: string) => req.rawHeaders.filter((value, index) => index % 2 === 0 && value.toLowerCase() === name).length;
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    const raw = Buffer.concat(chunks);
+    try {
+      const op = /^\/coordination\/handover\/(transfer|parent)\/v1$/.exec(req.url ?? "")?.[1];
+      assert.ok(op, `unexpected call ${req.url}`);
+      assert.equal(req.method, "POST");
+      for (const [name, value] of Object.entries({
+        authorization: `Bearer operator-${machine}`, "x-agent-session-relay-token": `ingress-${machine}`, "content-type": "application/json", "accept-encoding": "identity",
+      })) assert.deepEqual([req.headers[name], count(req, name)], [value, 1]);
+      assert.equal(req.headers["x-agent-session-handover-caller"], undefined, "the origin header stays at the relay");
+      assert.equal(count(req, "x-agent-session-handover-binding"), 1);
+      const binding = JSON.parse(Buffer.from(req.headers["x-agent-session-handover-binding"] as string, "base64url").toString()) as Json;
+      assert.deepEqual(Object.keys(binding).sort(), ["body_sha256", "caller", "expires_at", "issued_at", "machine", "nonce", "op", "owner"]);
+      assert.deepEqual([binding.owner, binding.machine, binding.op], ["owner-1", machine, op]);
+      assert.equal(binding.body_sha256, createHash("sha256").update(raw).digest("hex"));
+      assert.match(binding.nonce as string, UUID_V7);
+      assert.ok(!nonces.has(binding.nonce), "every attempt has a fresh binding");
+      nonces.add(binding.nonce);
+      const now = Date.now() / 1000;
+      const { issued_at, expires_at } = binding as { issued_at: number; expires_at: number };
+      assert.ok(issued_at <= now && expires_at > now && expires_at - issued_at <= 15);
+      const body = JSON.parse(raw.toString()) as Json;
+      const { step, effect_id } = body as { step: string; effect_id: string };
+      assert.match(effect_id, UUID_V7);
+      const request = body.request as { source: Identity; destination: Identity };
+      const isSource = request.source.machine === machine, isDestination = request.destination.machine === machine;
+      assert.deepEqual([body.predecessor_base, body.successor_base], [isSource ? request.source : undefined, isDestination ? request.destination : undefined]);
+      const call = { op, step, effect: effect_id, body, binding };
+      calls.push(call);
+
+      const caller = binding.caller as Identity;
+      const runtime = (identity: Identity, stopped: boolean) => ({
+        identity, runtime_generation: u64(MAX_U64), role: "domain-coordinator", lifecycle_managed: null, display_revision: 0, stopped, ready: !stopped,
+      });
+      const same = (left: Identity, right: Identity) => JSON.stringify(left) === JSON.stringify(right);
+      const data: Json = {
+        effect_id, nonce: binding.nonce, state: "observed", handover_stage: "forward", children: [],
+        runtimes: [
+          ...(isSource ? [runtime(request.source, true)] : []), ...(isDestination ? [runtime(request.destination, false)] : []),
+          ...(caller.machine === machine && !same(caller, request.destination) ? [runtime(caller, false)] : []),
+        ],
+        ...(isSource ? { predecessor_resumes: [], messages: state.messages, remaining_unread: state.remaining, other_incarnation_unread: state.other } : {}),
+        ...(isDestination ? { successor_resumes: [] } : {}),
+      };
+      const replied = state.behavior ? await state.behavior(call, res, data) : data;
+      if (replied) answer(res, 200, { ok: true, data: replied });
+    } catch (error) { faults.push(error); res.destroy(); }
+  });
+  const { base } = await listenOnLoopback(server);
+  t.after(() => { server.closeAllConnections(); server.close(); assert.deepEqual(faults, [], `${machine} saw only valid calls`); });
+  return { machine, base, calls, state };
+}
+export type Daemon = Awaited<ReturnType<typeof fixtureDaemon>>;
+
+const principal = (owner: string, machines: string[]): PrincipalConfig => ({ id: owner, token: `${owner}-token`, machines, permissions: [] });
+
+export interface RelayOptions {
+  /** Where the coordinator runs. Its session ID is `coordinator`. */
+  readonly coordinator?: Machine;
+  readonly callTimeoutMs?: number;
+  readonly configure?: (config: EdgeConfig) => EdgeConfig;
+}
+export interface Send {
+  readonly token?: string | null;
+  readonly caller?: Identity | string | readonly string[] | null;
+  readonly headers?: OutgoingHttpHeaders;
+  readonly method?: string;
+  readonly query?: string;
+}
+
+/**
+ * owner-1 can use host-a to host-d, and owner-2 host-e. The predecessor runs on host-a, the successor on
+ * host-b and the child on host-d. Nothing but a request that needs a host may call its daemon.
+ */
+export async function handoverRelay(t: TestContext, options: RelayOptions = {}) {
+  const coordinator = session(options.coordinator ?? "host-c", "coordinator");
+  const daemons = Object.fromEntries(await Promise.all(MACHINES.map(async machine => [machine, await fixtureDaemon(t, machine)]))) as Record<Machine, Daemon>;
+  const directories = pairDirectories(t);
+  initializeHandoverEvidence(directories);
+  const tree = protectedTree(t);
+  const designate = (identity: Identity): void => tree.install("current-coordinator.json", { schema_version: "agent-session.current-coordinator.v1", coordinator: identity });
+  const participants = ["host-a", "host-b", "host-c", "host-d"];
+  const place = (revision: number, owner: object = {}): void => tree.install("handover-placement.json", {
+    schema_version: "salon.handover-placement.v1", revision, owners: [{ owner: "owner-1", participants, excluded: [], ...owner }],
+  });
+  designate(coordinator);
+  place(1);
+
+  const db = join(directories.root, "access.sqlite");
+  const access = new AccessStore(db);
+  const claim = (owner: string, { machine, session_id, session_incarnation }: Identity): void =>
+    access.claimSession({ principalId: owner, machine, sessionId: session_id, incarnation: session_incarnation });
+  for (const identity of [coordinator, source, destination, child]) claim("owner-1", identity);
+  t.after(() => access.close());
+
+  const config: EdgeConfig = makeEdgeConfig({
+    multiUser: true, openAccess: false, accessDbPath: db, handover: { journal: directories.journal, witness: directories.witness, authorityKey: AUTHORITY },
+    machines: MACHINES.map(name => ({ name, url: daemons[name].base, token: `operator-${name}` })),
+    principals: [principal("owner-1", participants), principal("owner-2", ["host-e"])],
+    coordinationRelays: MACHINES.map(machine => ({ machine, token: `origin-${machine}`, ingress_token: `ingress-${machine}` })),
+  });
+  const edge = createEdgeServer(options.configure ? options.configure(config) : config, { handoverRecords: tree.records, handoverCallTimeoutMs: options.callTimeoutMs });
+  t.after(() => edge.shutdown());
+  const { port } = await listenOnLoopback(edge);
+
+  const transfer = (overrides: Json = {}): Json => ({
+    schema_version: "agent-session.domain-handover.v1", handover_id: id(1), request_id: id(2), direction: "forward", source, destination,
+    apply: false, final: false, ...overrides,
+  });
+  const parent = (overrides: Json = {}): Json => {
+    const { apply: _apply, final: _final, ...common } = transfer();
+    return { ...common, child, runtime_generation: u64(MAX_U64), if_revision: u64(MAX_U64), ...overrides };
+  };
+  const send = (op: string, body: unknown, { token = `origin-${coordinator.machine}`, caller = coordinator, headers = {}, method = "POST", query = "" }: Send = {}) =>
+    new Promise<{ status: number; headers: IncomingMessage["headers"]; text: string; body: Json }>((resolve, reject) => {
+      const attested = caller === null ? undefined : typeof caller === "string" || Array.isArray(caller) ? caller as string | string[] : base64url(caller);
+      const req = httpRequest({ host: "127.0.0.1", port, method, path: `/api/coordination/handover/${op}/v1${query}`, headers: {
+        "content-type": "application/json", ...(token === null ? {} : { authorization: `Bearer ${token}` }),
+        ...(attested === undefined ? {} : { "x-agent-session-handover-caller": attested }), ...headers,
+      } }, res => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer) => chunks.push(chunk)).once("error", reject).once("end", () => {
+          const text = Buffer.concat(chunks).toString();
+          let parsed: Json = {};
+          try { parsed = JSON.parse(text) as Json; } catch { /* The assertion on the body shows it. */ }
+          resolve({ status: res.statusCode!, headers: res.headers, text, body: parsed });
+        });
+      });
+      req.once("error", reject);
+      req.end(Buffer.isBuffer(body) || typeof body === "string" ? body : encode(body));
+    });
+
+  const query = (sql: string): Json[] => {
+    const reader = new DatabaseSync(db, { readOnly: true });
+    try { return reader.prepare(sql).all() as Json[]; } finally { reader.close(); }
+  };
+  return {
+    coordinator, daemons, directories, tree, db, access, claim, designate, place, participants, transfer, parent, send, edge, query,
+    /** The machines that got a call, in name order, and nothing but the given step. */
+    called: (step = "observe"): string[] => MACHINES.filter(machine => {
+      assert.ok(daemons[machine].calls.every(call => call.step === step));
+      return daemons[machine].calls.length > 0;
+    }),
+    audit: (): Json[] => query("SELECT * FROM handover_audit ORDER BY id").map(row => ({ ...row, ...JSON.parse(row.record as string) as Json })),
+    dropped: (): Json[] => query("SELECT * FROM handover_audit_dropped ORDER BY retention, operation, reason"),
+    /** The last journal sequence, or null when the pair cannot be read. */
+    sequence: (): number | null => readHandoverStatus(directories).last_sequence,
+  };
+}
+export type Relay = Awaited<ReturnType<typeof handoverRelay>>;
+
+/** Checks a whole refusal: the status, the code, the exact details, and that nothing of a peer came through. */
+export function assertRefused(reply: { status: number; text: string; body: Json; headers: IncomingMessage["headers"] }, status: number, code: string, details: unknown = {}, name = ""): void {
+  const error = reply.body.error as Json | undefined;
+  assert.deepEqual([reply.status, error?.code, error?.details], [status, code, details], name);
+  assert.deepEqual([Object.keys(reply.body).sort(), Object.keys(error!).sort(), reply.body.ok], [["error", "ok"], ["code", "details", "message"], false], name);
+  assert.deepEqual([reply.headers["content-type"], reply.headers["cache-control"]], ["application/json", "no-store"], name);
+  assert.ok(!reply.text.includes("peer-diagnostic") && !reply.text.includes("/srv/"), name);
+}

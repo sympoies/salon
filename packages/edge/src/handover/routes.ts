@@ -1,0 +1,89 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { relayForRequest } from "../coordinationRelay.ts";
+import { readRawBody, RequestBodyTooLargeError } from "../http.ts";
+import { headerCount } from "../successionStop.ts";
+import { admit, type Admission, type HandoverContext } from "./admission.ts";
+import type { Identity } from "./events.ts";
+import { invalidRequest, missing, Refusal, toRefusal } from "./refusal.ts";
+import { previewTransfer } from "./transfer.ts";
+import { MAX_CALLER_CHARS, MAX_REQUEST_BYTES, parseCaller, parseRequest, type ClientRequest, type Operation } from "./wire.ts";
+
+// The two relay routes of domain-handover-v1. This is the admission, the audit and the transfer preview. Every
+// operation that would change state is refused here, before any daemon is called.
+
+const ROUTE = /^\/api\/coordination\/handover\/(transfer|parent)\/v1$/;
+const CALLER_HEADER = "x-agent-session-handover-caller";
+
+export function handoverOperation(pathname: string): Operation | null { return (ROUTE.exec(pathname)?.[1] ?? null) as Operation | null; }
+
+/** What is known about one attempt so far. The audit gets null for everything that is not verified yet. */
+interface Attempt {
+  caller: Identity | null;
+  request: ClientRequest | null;
+  /** One check proved the owner of every session. */
+  owned: boolean;
+  /** The last check passed. Without it the caller gets no details. */
+  admitted: boolean;
+}
+
+/** The origin machine comes from its credential. The header of its daemon must name a session on that machine. */
+function authenticate({ config }: HandoverContext, req: IncomingMessage): Identity {
+  const relay = relayForRequest(config, req);
+  const encoded = req.headers[CALLER_HEADER];
+  if (!relay || headerCount(req, CALLER_HEADER) !== 1 || typeof encoded !== "string") throw new Refusal("handover-owner-mismatch");
+  if (encoded.length > MAX_CALLER_CHARS) throw invalidRequest(431);
+  let caller: Identity | null = null;
+  try { caller = parseCaller(encoded); } catch { /* Refused below. */ }
+  if (caller?.machine !== relay.machine) throw new Refusal("handover-owner-mismatch");
+  return caller;
+}
+
+async function readRequest(operation: Operation, req: IncomingMessage, url: URL): Promise<ClientRequest> {
+  if (req.method !== "POST" || url.search || headerCount(req, "content-type") !== 1 || req.headers["content-type"] !== "application/json"
+    || req.headers["content-encoding"] !== undefined) throw invalidRequest();
+  try { return parseRequest(operation, await readRawBody(req, MAX_REQUEST_BYTES)); }
+  catch (error) { throw invalidRequest(error instanceof RequestBodyTooLargeError ? 413 : 400); }
+}
+
+async function run(ctx: HandoverContext, operation: Operation, attempt: Attempt, req: IncomingMessage, url: URL): Promise<object> {
+  const caller = attempt.caller = authenticate(ctx, req);
+  const request = attempt.request = await readRequest(operation, req, url);
+  const check = (): Admission => {
+    attempt.admitted = false;
+    const admission = admit(ctx, caller, request);
+    attempt.owned = attempt.admitted = true;
+    return admission;
+  };
+  const admission = check();
+  if (request.direction === "rollback") throw new Refusal("handover-rollback-unavailable");
+  if (!("apply" in request)) throw missing(ctx.authorityKey, "missing-evidence");
+  if (request.final) throw missing(ctx.authorityKey, "incomplete-scan");
+  if (request.apply) throw missing(ctx.authorityKey, "missing-evidence");
+  return await previewTransfer(ctx, caller, request, admission, check);
+}
+
+function auditRecord({ caller, request, owned }: Attempt, refusal: Refusal | null): Record<string, unknown> {
+  const owner = owned ? request : null;
+  const child = owner && "child" in owner ? owner : null;
+  return {
+    caller, handover_id: request?.handover_id ?? null, request_id: request?.request_id ?? null, direction: request?.direction ?? null,
+    source: owner?.source ?? null, destination: owner?.destination ?? null,
+    child: child?.child ?? null, runtime_generation: child?.runtime_generation ?? null, if_revision: child?.if_revision ?? null,
+    machine: refusal?.machine ?? null, cause: refusal?.cause ?? null, failure: refusal?.failure ?? null,
+  };
+}
+
+export async function handleHandover(ctx: HandoverContext, operation: Operation, req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+  const attempt: Attempt = { caller: null, request: null, owned: false, admitted: false };
+  let data: object | null = null;
+  let refusal: Refusal | null = null;
+  try { data = await run(ctx, operation, attempt, req, url); }
+  catch (error) { refusal = toRefusal(error, ctx.authorityKey); }
+  try {
+    ctx.audit.record(attempt.caller ? "routine" : "unverified", {
+      operation, result: refusal ? "refused" : "observed", reason: refusal?.code ?? null, record: auditRecord(attempt, refusal),
+    });
+  } catch { refusal = missing(ctx.authorityKey, "missing-evidence"); }
+  res.writeHead(refusal?.status ?? 200, { "content-type": "application/json", "cache-control": "no-store" })
+    .end(JSON.stringify(refusal ? refusal.body(attempt.admitted) : { ok: true, data }));
+}
