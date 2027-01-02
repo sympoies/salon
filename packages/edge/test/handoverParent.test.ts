@@ -370,6 +370,7 @@ test("a refusal counts only once the host has said what it holds, and a retry op
     assert.deepEqual(decisions(relay), [null], "the open question is not decided");
     relay.daemons[machine].state.intercept = null;
     assert.equal((await move(relay)).status, 200, machine);
+    assert.equal((await move(relay)).status, 200, "a repeat returns the later, decided effect");
     assert.deepEqual(decisions(relay), ["abort", "commit"], "an undecided effect is never continued");
     assert.equal(new Set(childEffects(relay).map(({ effect_id }) => effect_id)).size, 2);
     assertMoved(relay, true);
