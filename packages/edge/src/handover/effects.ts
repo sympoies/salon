@@ -67,7 +67,8 @@ export class TransferEffect {
       data => parsePrepared(data, machine === source.machine, machine === destination.machine, row));
     try { return await ask(); }
     catch (failure) {
-      const { state } = await this.#inspect(machine).catch(unknown => { throw new Pending(unknown instanceof Unfinished ? unknown : failure); });
+      // Without an answer the refusal is not settled, so the caller learns which host did not answer.
+      const { state } = await this.#inspect(machine).catch(error => { throw new Pending(error); });
       // Only the journal decides. A host that decided on its own contradicts it.
       if (state === "committed" || state === "aborted") throw new Pending(missing(machine, "missing-evidence"));
       if (state === "absent" || settledRefusal(failure)) throw failure;

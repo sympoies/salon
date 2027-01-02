@@ -349,6 +349,31 @@ test("a row whose refusal was never learned is tried again under the same key", 
   }
 });
 
+for (const host of ["host-a", "host-b", "host-c"] as const) {
+  test(`a row code of ${host} counts only once the host has said what it holds`, async t => {
+    const relay = await relayWith(t, 2);
+    let refused: unknown;
+    relay.daemons[host].state.intercept = (call, res) => {
+      const [, row] = kinds(relay, "effect-opened");
+      if (call.effect !== row?.effect_id) return false;
+      if (refused === undefined && call.step === "prepare") {
+        refused = call.effect;
+        answer(res, 422, { ok: false, error: { code: "quota-exceeded", message: PEER_TEXT, details: {} } });
+      } else res.destroy();
+      return true;
+    };
+    assertRefused(await apply(relay), ...unavailable(host, "unreachable"));
+    assert.deepEqual(kinds(relay, "effect-opened").map(({ effect_id }) => effect_id).slice(1), [refused], "the next row does not start");
+    assert.equal(kinds(relay, "effect-decided").length, 1, "the open question is not decided");
+    assertRefused(await apply(relay), ...unavailable(host, "unreachable"), "nothing starts before the abort is confirmed");
+    assert.equal(kinds(relay, "effect-opened").length, 2);
+
+    relay.daemons[host].state.intercept = null;
+    assert.deepEqual(states((await apply(relay)).body), ["delivered", "delivered"]);
+    assertSettled(relay, 2);
+  });
+}
+
 test("only the exact selected message may leave the source host", async t => {
   const relay = await relayWith(t, 1);
   const { state } = relay.daemons["host-a"];
