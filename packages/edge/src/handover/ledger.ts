@@ -66,6 +66,17 @@ export class Ledger {
       && opened.target.kind === "mail" && opened.target.source_message_id === messageId)?.decided?.reason ?? null;
   }
 
+  /**
+   * Whether a request has changed something or still can: one of its effects is not given up, or its batch has moved.
+   * An empty batch has moved once the pair is held.
+   */
+  touched(requestId: string): boolean {
+    if ([...this.effects.values()].some(({ opened, decided }) => opened.request_id === requestId && decided?.result !== "abort")) return true;
+    const batch = this.batches.get(requestId);
+    return batch !== undefined && (batch.length === 0 ? this.pair?.decided?.result === "commit"
+      : batch.some(row => this.mail(row.source_message_id)?.decided?.result === "commit"));
+  }
+
   /** The hosts that hold an effect, in key order. */
   hosts({ opened }: Effect): string[] {
     const { caller } = this.requests.get(opened.request_id)!;

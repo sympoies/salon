@@ -8,7 +8,7 @@ import { Ledger } from "../src/handover/ledger.ts";
 import { id } from "./support/handoverFixture.ts";
 import { events, fillJournal, kinds, stopAfter } from "./support/handoverJournal.ts";
 import {
-  answer, assertRefused, AUTHORITY, child, destination, handoverRelay, LAST_REVISION, lineage, mailRow, MACHINES, MAX_U64, PEER_TEXT, session, source, u64,
+  answer, assertRefused, AUTHORITY, child, destination, handoverRelay, holdFirst, LAST_REVISION, lineage, mailRow, MACHINES, MAX_U64, PEER_TEXT, session, source, u64,
   type Machine, type Relay, type RelayOptions,
 } from "./support/handoverRelay.ts";
 
@@ -448,6 +448,26 @@ test("a repeat of a finished move never looks like a refused move when its host 
   relay.daemons["host-d"].state.intercept = null;
   assert.deepEqual((await move(relay)).body, first.body);
   assertMoved(relay, true);
+});
+
+test("a late copy of a move that another edge has finished never looks like a refused one", async t => {
+  for (const [machine, status, code] of [["host-d", 409, "lineage-revision-conflict"], ["host-b", 403, "handover-owner-mismatch"], ["host-a", 409, "session-incarnation-conflict"]] as const) {
+    const relay = await readyRelay(t);
+    const other = await relay.second();
+    const late = holdFirst(relay.daemons[machine], "observe");
+    const first = move(relay);
+    await late.reached;
+    const done = await relay.send("parent", relay.parent({ request_id: id(50) }), { to: other });
+    assert.equal(done.status, 200, done.text);
+    const sequence = relay.sequence();
+    late.release((_call, res) => { refuse(res, status, code, { current_revision: u64(MAX_U64) }); });
+    assertRefused(await first, 409, "handover-reconcile-required", {}, code);
+    const { machine: host, refused } = relay.audit().at(-1)!;
+    assert.deepEqual([host, refused], [machine, code], "the audit has the original refusal");
+    assert.equal(relay.sequence(), sequence, code);
+    assert.deepEqual((await move(relay)).body, done.body);
+    assertMoved(relay, true);
+  }
 });
 
 test("the opener of a child can have any launch that the lineage contract allows", async t => {

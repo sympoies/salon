@@ -341,6 +341,19 @@ export async function handoverRelay(t: TestContext, options: RelayOptions = {}) 
 }
 export type Relay = Awaited<ReturnType<typeof handoverRelay>>;
 
+/** Holds the first call of a step at a host, before it has any effect. `release` answers it. */
+export function holdFirst({ state }: Daemon, step: string): { readonly reached: Promise<void>; release: (behavior: Behavior) => void } {
+  const reached = Promise.withResolvers<void>();
+  let held: { call: Call; res: ServerResponse } | null = null;
+  state.intercept = (call, res) => {
+    if (held || call.step !== step) return false;
+    held = { call, res };
+    reached.resolve();
+    return true;
+  };
+  return { reached: reached.promise, release: behavior => { state.intercept = null; void behavior(held!.call, held!.res, {}); } };
+}
+
 /** Checks a whole refusal: the status, the code, the exact details, and that nothing of a peer came through. */
 export function assertRefused(reply: { status: number; text: string; body: Json; headers: IncomingMessage["headers"] }, status: number, code: string, details: unknown = {}, name = ""): void {
   const error = reply.body.error as Json | undefined;

@@ -9,7 +9,7 @@ import { HandoverEvidence } from "../src/handover/evidence.ts";
 import type { HandoverEvent } from "../src/handover/events.ts";
 import { id } from "./support/handoverFixture.ts";
 import { fillJournal, kinds, events, stopAfter } from "./support/handoverJournal.ts";
-import { answer, assertRefused, AUTHORITY, handoverRelay, mailRow, MACHINES, PEER_TEXT, refusal, session, source, type Machine, type Relay, type RelayOptions } from "./support/handoverRelay.ts";
+import { answer, assertRefused, AUTHORITY, handoverRelay, holdFirst, mailRow, MACHINES, PEER_TEXT, refusal, session, source, type Machine, type Relay, type RelayOptions } from "./support/handoverRelay.ts";
 
 type Json = Record<string, unknown>;
 const unavailable = (machine: string, cause: string) => [503, "handover-evidence-unavailable", { machine, cause }] as const;
@@ -169,7 +169,8 @@ test("a host that refuses to say what it holds never makes an open step look lik
     };
     const assertOpen = async (request: number, name: string): Promise<void> => {
       assertRefused(await apply(relay, request), 409, "handover-reconcile-required", {}, `${code}: ${name}`);
-      assert.equal(relay.audit().at(-1)!.machine, "host-b", `${name}: the audit names the host`);
+      const { machine, refused } = relay.audit().at(-1)!;
+      assert.deepEqual([machine, refused], ["host-b", code], `${name}: the audit names the host and its code`);
     };
     const assertDelivered = async (request: number): Promise<void> => {
       state.behavior = null;
@@ -238,6 +239,95 @@ test("a refusal after a message has moved never looks like a refused batch", asy
     await assertOpen("a repeat of the finished batch");
     assertRefused(await apply(relay, 3), status, code, {}, "a request that has moved nothing");
     assertSettled(relay, 2);
+  }
+});
+
+test("a late copy of a request that another edge has finished never looks like a refused one", async t => {
+  for (const rows of [0, 2]) for (const [status, code] of REFUSALS) {
+    const relay = await relayWith(t, rows);
+    const other = await relay.second();
+    const name = `${rows} messages, ${code}`;
+    const late = holdFirst(relay.daemons["host-b"], "observe");
+    const first = apply(relay);
+    await late.reached;
+    assert.equal((await relay.send("transfer", relay.transfer({ apply: true }), { to: other })).status, 200);
+    const sequence = relay.sequence();
+    late.release(refusal(status, code));
+    assertRefused(await first, 409, "handover-reconcile-required", {}, name);
+    const { machine, refused } = relay.audit().at(-1)!;
+    assert.deepEqual([machine, refused], ["host-b", code], `${name}: the audit has the original refusal`);
+    assert.equal(relay.sequence(), sequence, name);
+    assert.equal((await apply(relay)).status, 200, name);
+    assertSettled(relay, rows);
+  }
+});
+
+test("a late copy of a request that is still at work never looks like a refused one", async t => {
+  const relay = await relayWith(t, 1);
+  const other = await relay.second();
+  const late = holdFirst(relay.daemons["host-b"], "observe");
+  const first = apply(relay);
+  await late.reached;
+  const working = holdFirst(relay.daemons["host-a"], "prepare");
+  const second = relay.send("transfer", relay.transfer({ apply: true }), { to: other });
+  await working.reached;
+  late.release(refusal(403, "handover-owner-mismatch"));
+  assertRefused(await first, 409, "handover-reconcile-required");
+  working.release((_call, res) => { res.destroy(); });
+  await second;
+  assert.equal((await apply(relay)).status, 200);
+  assertSettled(relay, 1);
+});
+
+test("a batch is also done when another key moved its messages, or when it was empty", async t => {
+  const relay = await relayWith(t, 0);
+  const { state } = relay.daemons["host-b"];
+  const refuse = (step: string): void => { state.behavior = (call, res, data) => call.step === step ? refusal(403, "handover-owner-mismatch")(call, res, data) : data; };
+  state.intercept = (call, res) => { if (call.step !== "prepare") return false; void refusal(403, "handover-owner-mismatch")(call, res, {}); return true; };
+  assertRefused(await apply(relay), 403, "handover-owner-mismatch", {}, "the pair is given up");
+  state.intercept = null;
+  refuse("observe");
+  assertRefused(await apply(relay), 403, "handover-owner-mismatch", {}, "an empty batch without a pair has done nothing");
+  state.behavior = null;
+  for (const request of [3, 4]) assert.equal((await apply(relay, request)).status, 200);
+
+  relay.daemons["host-a"].state.messages = [mailRow(101)];
+  state.intercept = (call, res) => { if (!call.body.delivery) return false; void refusal(403, "handover-owner-mismatch")(call, res, {}); return true; };
+  assertRefused(await apply(relay, 5), 403, "handover-owner-mismatch", {}, "its message stays");
+  state.intercept = null;
+  assert.deepEqual(states((await apply(relay, 6)).body), ["delivered"]);
+  refuse("observe");
+  for (const [request, name] of [[4, "an empty batch"], [5, "a message that another key moved"]] as const) {
+    assertRefused(await apply(relay, request), 409, "handover-reconcile-required", {}, name);
+  }
+  const other = session("host-b", "other-successor");
+  relay.claim("owner-1", other);
+  assertRefused(await apply(relay, 6, { destination: other }), 409, "handover-binding-conflict", {}, "other content under the key of a finished request");
+});
+
+test("after an endpoint restarts in the middle of a transfer the audit has the original code and the host", async t => {
+  for (const machine of ["host-a", "host-b"] as const) {
+    const relay = await relayWith(t, 2);
+    const { state } = relay.daemons[machine];
+    const assertOpen = async (name: string): Promise<void> => {
+      assertRefused(await apply(relay), 409, "handover-reconcile-required", {}, `${machine}: ${name}`);
+      const { machine: host, refused } = relay.audit().at(-1)!;
+      assert.deepEqual([host, refused], [machine, "session-incarnation-conflict"], `${machine}: ${name}`);
+    };
+    let restarted = false;
+    relay.daemons["host-a"].state.intercept = call => { restarted ||= call.step === "commit" && relay.daemons["host-b"].inbox.size === 1; return false; };
+    state.behavior = (call, res, data) => !restarted || call.step === "commit" ? data : refusal(409, "session-incarnation-conflict")(call, res, data);
+    await apply(relay);
+    assertSettled(relay, 1, 1);
+    await assertOpen("the host refuses the earlier launch");
+    state.behavior = (_call, _res, data) => data.runtimes ? { ...data, runtimes: (data.runtimes as Json[]).map(entry => ({ ...entry, runtime_generation: 7 })) } : data;
+    await assertOpen("the host names another generation");
+    state.behavior = (call, _res, data) => call.step === "prepare" ? { ...data, runtimes: (data.runtimes as Json[]).map(entry => ({ ...entry, runtime_generation: 7 })) } : data;
+    await assertOpen("only the reservation names another generation");
+    state.behavior = (_call, _res, data) => data.runtimes ? { ...data, runtimes: (data.runtimes as Json[]).map(entry => ({ ...entry, runtime_generation: 7 })) } : data;
+    assertRefused(await apply(relay, 3), 409, "session-incarnation-conflict", {}, `${machine}: a new key`);
+    assert.equal(relay.audit().at(-1)!.machine, machine, `${machine}: a new key`);
+    assertSettled(relay, 1, 1);
   }
 });
 

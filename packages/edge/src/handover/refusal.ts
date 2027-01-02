@@ -65,8 +65,10 @@ export class Refusal extends HandoverError {
   readonly failure: string | null;
   /** The revision that a child has now. It is set for a revision conflict only. */
   readonly revision: bigint | null;
-  constructor(code: string, { status, machine = null, cause = null, text, failure = null, revision = null }:
-    { status?: number; machine?: string | null; cause?: Cause | null; text?: string; failure?: string | null; revision?: bigint | null } = {}) {
+  /** The code before the caller got an unresolved effect instead. Only the audit has it. */
+  readonly refused: string | null;
+  constructor(code: string, { status, machine = null, cause = null, text, failure = null, revision = null, refused = null }:
+    { status?: number; machine?: string | null; cause?: Cause | null; text?: string; failure?: string | null; revision?: bigint | null; refused?: string | null } = {}) {
     super(code);
     this.status = status ?? CODES[code]![0];
     this.machine = machine;
@@ -74,6 +76,7 @@ export class Refusal extends HandoverError {
     this.text = text ?? CODES[code]![1];
     this.failure = failure;
     this.revision = revision;
+    this.refused = refused;
   }
   /** Details name the owner's machines, so only an admitted coordinator gets them. */
   body(admitted: boolean): object {
@@ -82,9 +85,10 @@ export class Refusal extends HandoverError {
   }
 }
 /** What the caller learns from a refusal while an effect is open or after one is decided. The plain code would read as if nothing had changed. */
-export const unresolved = (failure: unknown): unknown =>
-  failure instanceof Refusal && failure.cause === null ? new Refusal("handover-reconcile-required", { machine: failure.machine }) : failure;
-export const revisionConflict = (revision: bigint): Refusal => new Refusal(REVISION_CONFLICT, { revision });
+export const unresolved = (failure: unknown): unknown => failure instanceof Refusal && failure.cause === null ? stillOpen(failure) : failure;
+/** The same for a failure with a cause, which then only the audit names. */
+export const stillOpen = ({ code, machine, refused }: Refusal): Refusal => new Refusal("handover-reconcile-required", { machine, refused: refused ?? code });
+export const revisionConflict = (machine: string, revision: bigint): Refusal => new Refusal(REVISION_CONFLICT, { machine, revision });
 export const isRevisionConflict = (code: string): boolean => code === REVISION_CONFLICT;
 export const missing = (machine: string, cause: Cause, text?: string): Refusal => new Refusal(EVIDENCE, { machine, cause, text });
 export const invalidRequest = (status: 400 | 413 | 431 = 400): Refusal => new Refusal(INVALID, { status });

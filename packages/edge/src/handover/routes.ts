@@ -3,12 +3,12 @@ import { relayForRequest } from "../coordinationRelay.ts";
 import { readRawBody, RequestBodyTooLargeError } from "../http.ts";
 import { headerCount } from "../successionStop.ts";
 import { admit, type Admission, type HandoverContext } from "./admission.ts";
-import { applyTransfer, isRecorded, type Applying } from "./apply.ts";
+import { applyTransfer, isRecorded, isTouched, type Applying } from "./apply.ts";
 import type { AuditEntry } from "./audit.ts";
 import { Clock, Unfinished } from "./clock.ts";
 import type { Identity } from "./events.ts";
 import { applyParent } from "./parent.ts";
-import { invalidRequest, missing, Refusal, toRefusal } from "./refusal.ts";
+import { invalidRequest, missing, Refusal, toRefusal, unresolved } from "./refusal.ts";
 import { previewTransfer } from "./transfer.ts";
 import { commonOf, encodeExact, MAX_CALLER_CHARS, MAX_REQUEST_BYTES, parseCaller, parseRequest, type ClientRequest, type Operation } from "./wire.ts";
 
@@ -76,7 +76,7 @@ async function run(ctx: HandoverContext, operation: Operation, attempt: Attempt,
   return await ("child" in request ? applyParent({ ...work, request }) : applyTransfer({ ...work, request })).catch(error => {
     // No failure and no progress is disclosed to a caller that is no longer the coordinator.
     check();
-    if (!(error instanceof Unfinished)) throw error;
+    if (!(error instanceof Unfinished)) throw isTouched(ctx.authority.evidence.ledger(request.handover_id), caller, request) ? unresolved(error) : error;
     attempt.unfinished = true;
     return { ...commonOf(request), state: "in-progress" };
   });
@@ -89,7 +89,7 @@ function auditRecord({ caller, request, owned }: Attempt, refusal: Refusal | nul
     caller, handover_id: request?.handover_id ?? null, request_id: request?.request_id ?? null, direction: request?.direction ?? null,
     source: owner?.source ?? null, destination: owner?.destination ?? null,
     child: child?.child ?? null, runtime_generation: child?.runtime_generation ?? null, if_revision: child?.if_revision ?? null,
-    machine: refusal?.machine ?? null, cause: refusal?.cause ?? null, failure: refusal?.failure ?? null,
+    machine: refusal?.machine ?? null, cause: refusal?.cause ?? null, failure: refusal?.failure ?? null, refused: refusal?.refused ?? null,
   };
 }
 
