@@ -2,6 +2,7 @@
 import { strict as assert } from "node:assert";
 import type { ServerResponse } from "node:http";
 import { test, type TestContext } from "node:test";
+import { HandoverAudit } from "../src/handover/audit.ts";
 import type { HandoverEvent } from "../src/handover/events.ts";
 import { Ledger } from "../src/handover/ledger.ts";
 import { id } from "./support/handoverFixture.ts";
@@ -558,6 +559,38 @@ test("a coordinator that lost its designation does not get the result of a decid
   assertRefused(await move(relay), 403, "coordinator-not-current");
   relay.designate(relay.coordinator);
   assert.equal((await move(relay)).status, 200);
+});
+
+test("a lost answer of a move is not disclosed to a coordinator that lost its designation before it", async t => {
+  for (const lost of ["prepare", "commit"]) {
+    const relay = await readyRelay(t);
+    relay.daemons["host-d"].state.intercept = (call, res) => {
+      if (call.step === "observe" || (lost === "commit" && call.step === "prepare")) return false;
+      relay.designate(session("host-c", "someone-else"));
+      res.destroy();
+      return true;
+    };
+    for (const attempt of ["the move", "its recovery"]) {
+      relay.designate(relay.coordinator);
+      assertRefused(await move(relay), 403, "coordinator-not-current", {}, `${attempt}, ${lost}`);
+    }
+  }
+});
+
+test("a retry that only finishes a decided move has its own lasting audit record", async t => {
+  const relay = await readyRelay(t);
+  const records = stopAfter(t, relay);
+  const complete = t.mock.method(HandoverAudit.prototype, "complete", () => { throw new Error("the process has ended"); });
+  records.left = 4;
+  await move(relay);
+  assert.deepEqual(decisions(relay), ["commit"]);
+  assert.equal(relay.owned.moves.length, 0);
+  complete.mock.restore();
+  await relay.restart();
+  records.left = Infinity;
+  assert.equal((await move(relay)).status, 200);
+  assert.deepEqual(relay.audit().filter(({ operation }) => operation === "parent").map(({ retention, result }) => [retention, result]), [["mutation", "interrupted"], ["mutation", "applied"]]);
+  assertMoved(relay, true);
 });
 
 test("a coordinator that lost its designation does not learn what the hosts answered", async t => {
