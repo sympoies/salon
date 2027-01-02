@@ -242,6 +242,18 @@ test("the successor must still be a live coordinator", async t => {
   }
 });
 
+test("the restarts of the successor are checked next to the proof", async t => {
+  const { relay } = await moved(t);
+  const again = { destination: relay.resume("successor") };
+  relay.remove();
+  relay.daemons["host-b"].state.behavior = (call, _res, value) => call.step !== "observe" ? value
+    : { ...value as Json, successor_resumes: [{ ...relay.endpoints.successor.steps[0]!, to_generation: u64("9") }] };
+  assertRefused(await final(relay, 20, again), 409, "session-incarnation-conflict");
+  assertOpen(relay);
+  relay.daemons["host-b"].state.behavior = null;
+  assert.deepEqual(summary(await final(relay, 20, again)), [true, 0, 0, [], null]);
+});
+
 test("a predecessor that is deleted while its message moves stops this message", async t => {
   const { relay } = await moved(t);
   const { state } = relay.daemons["host-a"];
@@ -269,6 +281,27 @@ test("the proof means nothing before the handover holds both sessions", async t 
   const sequence = relay.sequence();
   assertRefused(await final(relay, 2), ...NO_PROOF);
   assertRefused(await final(relay, 2, { apply: false }), ...NO_PROOF);
+  assert.equal(relay.sequence(), sequence, "nothing was recorded");
+});
+
+test("a host that sends the proof before the handover holds both sessions starts nothing", async t => {
+  const relay = await handoverRelay(t);
+  for (const name of ["predecessor", "successor"] as const) relay.startAt(name, "4");
+  const proved = (): void => says(relay, ({ runtimes: _runtimes, ...value }) => ({ ...value, runtimes: [], predecessor_deleted: source, predecessor_resumes: [] }));
+  const empty = relay.sequence();
+  proved();
+  assertRefused(await final(relay, 2), ...NO_PROOF);
+  assert.equal(relay.sequence(), empty);
+  relay.daemons["host-a"].state.behavior = null;
+  const records = stopAfter(t, relay);
+  records.left = 1;
+  await forward(relay, 2);
+  records.left = Infinity;
+  assert.equal(events(relay).at(-1)!.kind, "handover-bound");
+  await relay.restart();
+  const sequence = relay.sequence();
+  proved();
+  assertRefused(await final(relay, 20), ...NO_PROOF);
   assert.equal(relay.sequence(), sequence, "nothing was recorded");
 });
 
@@ -452,7 +485,7 @@ test("an earlier request gets its own rows after the end, and never the scan of 
   assert.deepEqual([calls(relay), relay.audit().slice(-2).map(({ from_journal }) => from_journal)], [[], [true, true]]);
   const change = data(await relay.send("parent", relay.parent({ request_id: id(10), child: owned.identity, runtime_generation: u64(owned.generation), if_revision: 7 })));
   assert.deepEqual(change.lineage, decode(encode(lineage(owned))));
-  assert.deepEqual([calls(relay), relay.sequence()], [["host-d inspect"], sequence]);
+  assert.deepEqual([calls(relay), relay.sequence(), relay.audit().at(-1)!.from_journal], [["host-d inspect"], sequence, true]);
   offline(relay, "host-d");
   assertRefused(await relay.send("parent", relay.parent({ request_id: id(10), child: owned.identity, runtime_generation: u64(owned.generation), if_revision: 7 })), ...unavailable("host-d", "unreachable"));
 });

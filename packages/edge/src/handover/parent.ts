@@ -13,7 +13,7 @@ import { commonOf, type ParentRequest } from "./wire.ts";
 
 /** Gives one direct child of the source to the destination. A rollback returns only what this handover has moved. The same request continues after any interruption and then returns the recorded change. */
 export async function applyParent(work: Applying<ParentRequest>): Promise<object> {
-  const { ctx, clock, caller, request, check } = work;
+  const { ctx, clock, caller, request, check, replayed } = work;
   const { handover_id, request_id, direction, child } = request;
   const { evidence } = ctx.authority;
   const { owner } = check();
@@ -47,6 +47,7 @@ export async function applyParent(work: Applying<ParentRequest>): Promise<object
   }
   const lineage = await effect.lineage();
   check();
+  if (ledger().released) replayed();
   return { ...commonOf(request), session_id: child.session_id, lineage };
 }
 

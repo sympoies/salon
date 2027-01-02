@@ -25,7 +25,7 @@ export interface Applying<R extends ClientRequest = ClientRequest> {
   readonly intend: () => void;
   /** The same before the end of a decided effect, which an audit that fails must not stop. */
   readonly recover: () => void;
-  /** Tells the audit that the answer comes from the journal and not from the hosts. */
+  /** Tells the audit that a released handover answers again with what its journal has. */
   readonly replayed: () => void;
 }
 

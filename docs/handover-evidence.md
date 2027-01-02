@@ -325,6 +325,9 @@ The edge records the answer together with the release.
 | `handover-evidence-unavailable` with `missing-evidence` and the host of the predecessor | The host has no proof of the deletion. A session that is only missing proves nothing, and nothing was released. |
 | `session-incarnation-conflict` | The request names another launch than the last one of the deleted session. |
 
+Do not delete the predecessor after a rollback has begun. The rollback would have no destination, and the forward
+direction is closed by then. Nothing could end the handover, and both sessions would stay bound.
+
 Keep the ownership record of the predecessor in Salon until the handover has ended. The edge checks it before this
 request, and a cleanup of the records of deleted sessions would remove it.
 
@@ -349,9 +352,9 @@ not open the handover again and does not undo that result.
 The edge records every attempt in the table `handover_audit` of its state database, `AGENT_CONSOLE_STATE_DB`. The record
 has the operation, the result, the code, what to correct and only those names that were verified. If the caller got
 `handover-reconcile-required` instead of the code of a host, `refused` has the original code. For a transfer that
-asked for children, `scan` has the placement revision and, if the scan failed, its `machine` and `cause`. If the journal
-alone gave the answer, because the handover was released, `from_journal` is `true`. The record has no message text and
-nothing that a daemon wrote. A refused request never adds a row to the journal.
+asked for children, `scan` has the placement revision and, if the scan failed, its `machine` and `cause`. If a released
+handover answered a request again from its journal, `from_journal` is `true`. The record has no message text and nothing
+that a daemon wrote. A refused request never adds a row to the journal.
 
 | `retention` | Records | Kept |
 | --- | --- | --- |
