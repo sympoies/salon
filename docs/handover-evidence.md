@@ -76,8 +76,8 @@ The daemon of the coordinator sends each request to one of two routes:
 
 | Route | Supported now |
 | --- | --- |
-| `POST /api/coordination/handover/transfer/v1` | A forward preview of the mail, and the move of one batch. |
-| `POST /api/coordination/handover/parent/v1` | The forward move of one direct child. |
+| `POST /api/coordination/handover/transfer/v1` | A preview of the mail, and the move of one batch, in both directions. |
+| `POST /api/coordination/handover/parent/v1` | The move of one direct child, and its return. |
 
 Before it calls any daemon, the edge checks the origin credential, the caller, the designation, the ownership of every
 session and the placement. It repeats the last three before each change and before it returns a result. It calls only
