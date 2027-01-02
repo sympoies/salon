@@ -3,13 +3,16 @@ import { relayForRequest } from "../coordinationRelay.ts";
 import { readRawBody, RequestBodyTooLargeError } from "../http.ts";
 import { headerCount } from "../successionStop.ts";
 import { admit, type Admission, type HandoverContext } from "./admission.ts";
+import { applyTransfer } from "./apply.ts";
+import type { AuditEntry } from "./audit.ts";
+import { Clock, Unfinished } from "./clock.ts";
 import type { Identity } from "./events.ts";
 import { invalidRequest, missing, Refusal, toRefusal } from "./refusal.ts";
 import { previewTransfer } from "./transfer.ts";
 import { MAX_CALLER_CHARS, MAX_REQUEST_BYTES, parseCaller, parseRequest, type ClientRequest, type Operation } from "./wire.ts";
 
-// The two relay routes of domain-handover-v1. This is the admission, the audit and the transfer preview. Every
-// operation that would change state is refused here, before any daemon is called.
+// The two relay routes of domain-handover-v1: the admission, the audit and the answer. A parent change is refused
+// here, before any daemon is called.
 
 const ROUTE = /^\/api\/coordination\/handover\/(transfer|parent)\/v1$/;
 const CALLER_HEADER = "x-agent-session-handover-caller";
@@ -24,6 +27,10 @@ interface Attempt {
   owned: boolean;
   /** The last check passed. Without it the caller gets no details. */
   admitted: boolean;
+  /** The audit record of an operation that may change state. */
+  intent: number | null;
+  /** Time ran out. The same request continues the work. */
+  unfinished: boolean;
 }
 
 /** The origin machine comes from its credential. The header of its daemon must name a session on that machine. */
@@ -46,6 +53,7 @@ async function readRequest(operation: Operation, req: IncomingMessage, url: URL)
 }
 
 async function run(ctx: HandoverContext, operation: Operation, attempt: Attempt, req: IncomingMessage, url: URL): Promise<object> {
+  const clock = new Clock(ctx.limits);
   const caller = attempt.caller = authenticate(ctx, req);
   const request = attempt.request = await readRequest(operation, req, url);
   const check = (): Admission => {
@@ -58,7 +66,19 @@ async function run(ctx: HandoverContext, operation: Operation, attempt: Attempt,
   if (request.direction === "rollback") throw new Refusal("handover-rollback-unavailable");
   if (!("apply" in request)) throw missing(ctx.authorityKey, "missing-evidence");
   if (request.final) throw missing(ctx.authorityKey, "incomplete-scan");
-  if (request.apply) throw missing(ctx.authorityKey, "missing-evidence");
+  if (request.apply) {
+    ctx.authority.checkParticipants(admission.owner, admission.machines);
+    return await applyTransfer({ ctx, clock, caller, request,
+      check: () => { const current = check(); ctx.authority.checkParticipants(current.owner, current.machines); return current; },
+      intend: () => { attempt.intent ??= ctx.audit.intend(operation, auditRecord(attempt, null)); },
+    }).catch(error => {
+      if (!(error instanceof Unfinished)) throw error;
+      check();
+      const { apply: _apply, final: _final, ...common } = request;
+      attempt.unfinished = true;
+      return { ...common, state: "in-progress" };
+    });
+  }
   return await previewTransfer(ctx, caller, request, admission, check);
 }
 
@@ -73,17 +93,37 @@ function auditRecord({ caller, request, owned }: Attempt, refusal: Refusal | nul
   };
 }
 
+/** Every effect that all its hosts have confirmed, as the journal has it. */
+function* settledEffects(ctx: HandoverContext, handoverId: string): Iterable<[string, Record<string, unknown>]> {
+  const ledger = ctx.authority.evidence.ledger(handoverId);
+  for (const { id, opened, reserved, decided, settled } of ledger?.effects.values() ?? []) {
+    const { caller } = ledger!.requests.get(opened.request_id)!;
+    const machines = new Set([caller.machine, opened.source.identity.machine, opened.destination.identity.machine]);
+    if (!decided || settled.size < machines.size) continue;
+    yield [id, { handover_id: handoverId, caller, ...opened, destination_message_id: reserved?.delivery?.destination_message_id
+      ?? settled.get(opened.destination.identity.machine)?.receipt?.message_id ?? null, result: decided.result, reason: decided.reason }];
+  }
+}
+
 export async function handleHandover(ctx: HandoverContext, operation: Operation, req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
-  const attempt: Attempt = { caller: null, request: null, owned: false, admitted: false };
+  const attempt: Attempt = { caller: null, request: null, owned: false, admitted: false, intent: null, unfinished: false };
   let data: object | null = null;
   let refusal: Refusal | null = null;
   try { data = await run(ctx, operation, attempt, req, url); }
   catch (error) { refusal = toRefusal(error, ctx.authorityKey); }
-  try {
-    ctx.audit.record(attempt.caller ? "routine" : "unverified", {
-      operation, result: refusal ? "refused" : "observed", reason: refusal?.code ?? null, record: auditRecord(attempt, refusal),
-    });
-  } catch { refusal = missing(ctx.authorityKey, "missing-evidence"); }
-  res.writeHead(refusal?.status ?? 200, { "content-type": "application/json", "cache-control": "no-store" })
+  const applying = attempt.request !== null && "apply" in attempt.request && attempt.request.apply;
+  const entry: AuditEntry = { operation, result: refusal ? "refused" : attempt.unfinished ? "in-progress" : applying ? "applied" : "observed",
+    reason: refusal?.code ?? null, record: auditRecord(attempt, refusal) };
+  if (attempt.intent === null) {
+    try { ctx.audit.record(attempt.caller ? "routine" : "unverified", entry); }
+    catch { refusal = missing(ctx.authorityKey, "missing-evidence"); }
+  } else {
+    // The intent is stored, and the journal has every effect. A later attempt completes what this cannot write.
+    try { ctx.audit.complete(attempt.intent, entry); } catch { console.warn("handover: the audit result is not recorded yet"); }
+  }
+  if (attempt.owned && applying) {
+    try { ctx.audit.settled(settledEffects(ctx, attempt.request!.handover_id)); } catch { console.warn("handover: the settlement audit is not complete yet"); }
+  }
+  res.writeHead(refusal?.status ?? (attempt.unfinished ? 202 : 200), { "content-type": "application/json", "cache-control": "no-store" })
     .end(JSON.stringify(refusal ? refusal.body(attempt.admitted) : { ok: true, data }));
 }

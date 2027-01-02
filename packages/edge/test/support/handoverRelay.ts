@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { TestContext } from "node:test";
 import { AccessStore } from "../../src/accessStore.ts";
 import type { EdgeConfig, PrincipalConfig } from "../../src/config.ts";
+import { LIMITS, type Limits } from "../../src/handover/clock.ts";
 import type { Identity } from "../../src/handover/events.ts";
 import { initializeHandoverEvidence, readHandoverStatus } from "../../src/handover/evidence.ts";
 import { createEdgeServer } from "../../src/server.ts";
@@ -54,11 +55,38 @@ export const answer = (res: ServerResponse, status: number, body: unknown): void
 export const refusal = (status: number, code: string, details: unknown = {}, message = PEER_TEXT): Behavior =>
   (_call, res) => answer(res, status, { ok: false, error: { code, message, details } });
 
+const NOW = Math.floor(Date.now() / 1000);
+const address = ({ machine, session_id, session_incarnation }: Identity) => ({ machine, session_id, session_incarnation });
+/** The copy that a stopped source offers to the successor. */
+export function transferEnvelope(row: Json, from: Identity, to: Identity, copy: string, forwarding: Json = {}): Json {
+  const body = `body of ${row.source_message_id as string}`;
+  const body_sha256 = createHash("sha256").update(body).digest("hex");
+  return {
+    schema_version: "agent-session.remote-transfer.v1", message_id: copy, from: address(from), to: address(to), body, body_sha256,
+    created_at_epoch: NOW, expires_at_epoch: NOW + 3600, reply_to: null, reply_depth: 0, category: "progress",
+    forwarding: {
+      attestation: "forwarder", original_message_id: row.source_message_id, original_sender: address(session("host-e", "writer")), original_recipient: address(from),
+      original_created_at_epoch: NOW - 60, original_expires_at_epoch: NOW + 3600, body_sha256,
+      hops: [{ source_message_id: row.source_message_id, source_revision: row.source_revision, forwarder: address(from), recipient: address(to), forwarded_at_epoch: NOW }],
+      ...forwarding,
+    },
+  };
+}
+
+interface StoredEffect { state: "prepared" | "committed" | "aborted"; readonly row: string | null; readonly delivery: Json | null; receipt: Json | null }
+
 async function fixtureDaemon(t: TestContext, machine: Machine) {
   const calls: Call[] = [];
   const nonces = new Set<unknown>();
   const faults: unknown[] = [];
-  const state = { behavior: null as Behavior | null, messages: [] as Json[], remaining: 0, other: 0 };
+  const effects = new Map<string, StoredEffect>();
+  /** Every copy that this host has stored, by its message ID. */
+  const inbox = new Map<string, Json>();
+  const state = {
+    /** Runs before the call has any effect. True means that it took over the reply. */
+    intercept: null as ((call: Call, res: ServerResponse) => boolean) | null, minted: 0,
+    delivery: (value: Json): Json => value,
+    behavior: null as Behavior | null, messages: [] as Json[], remaining: 0, other: 0 };
   const count = (req: IncomingMessage, name: string) => req.rawHeaders.filter((value, index) => index % 2 === 0 && value.toLowerCase() === name).length;
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
@@ -88,22 +116,65 @@ async function fixtureDaemon(t: TestContext, machine: Machine) {
       assert.match(effect_id, UUID_V7);
       const request = body.request as { source: Identity; destination: Identity };
       const isSource = request.source.machine === machine, isDestination = request.destination.machine === machine;
-      assert.deepEqual([body.predecessor_base, body.successor_base], [isSource ? request.source : undefined, isDestination ? request.destination : undefined]);
+      const attesting = step === "observe" || step === "prepare";
+      assert.deepEqual([body.predecessor_base, body.successor_base],
+        [attesting && isSource ? request.source : undefined, attesting && isDestination ? request.destination : undefined]);
       const call = { op, step, effect: effect_id, body, binding };
       calls.push(call);
+      if (state.intercept?.(call, res)) return;
 
       const caller = binding.caller as Identity;
       const runtime = (identity: Identity, stopped: boolean) => ({
         identity, runtime_generation: u64(MAX_U64), role: "domain-coordinator", lifecycle_managed: null, display_revision: 0, stopped, ready: !stopped,
       });
       const same = (left: Identity, right: Identity) => JSON.stringify(left) === JSON.stringify(right);
+      const settled = effects.get(effect_id);
+      if (step === "prepare") {
+        if (settled && settled.state !== "prepared") { answer(res, 409, { ok: false, error: { code: "handover-binding-conflict", message: PEER_TEXT, details: {} } }); return; }
+        if (!settled) {
+          const row = isSource && body.source_message_id ? body.source_message_id as string : null;
+          const offered = row && state.messages.find(message => message.source_message_id === row);
+          if (row) assert.deepEqual([offered && offered.state, offered && offered.source_revision], ["eligible", body.source_revision]);
+          const copy = `01900000-0000-7000-9000-${machine.slice(-1)}${String(state.minted += 1).padStart(11, "0")}`;
+          effects.set(effect_id, { state: "prepared", row, receipt: null, delivery: isSource
+            ? offered && !isDestination ? state.delivery({ envelope: transferEnvelope(offered, request.source, request.destination, copy), source_message_id: row, source_revision: offered.source_revision, kind: "ordinary" })
+              : offered ? { envelope: { message_id: copy } } : null
+            : (body.delivery ?? null) as Json | null });
+        }
+      } else if (step === "commit" || step === "abort" || step === "inspect") {
+        if (step === "abort") {
+          if (settled?.state === "committed") { answer(res, 409, { ok: false, error: { code: "handover-binding-conflict", message: PEER_TEXT, details: {} } }); return; }
+          effects.set(effect_id, { ...(settled ?? { row: null, delivery: null, receipt: null }), state: "aborted" });
+        }
+        if (step === "commit") {
+          if (!settled || settled.state === "aborted") { answer(res, 409, { ok: false, error: { code: "handover-reconcile-required", message: PEER_TEXT, details: {} } }); return; }
+          if (settled.state === "prepared" && settled.delivery && isDestination) {
+            const envelope = settled.delivery.envelope as Json;
+            inbox.set(envelope.message_id as string, envelope);
+            settled.receipt = { schema_version: "agent-session.remote-delivery.v1", message_id: envelope.message_id, state: "delivered", recipient: address(request.destination), persisted_at_epoch: NOW };
+          }
+          if (settled.state === "prepared" && settled.row) {
+            if (!isDestination) assert.equal((body.receipt as Json | undefined)?.message_id, (settled.delivery!.envelope as Json).message_id, "the source settles only against the stored copy");
+            state.messages = state.messages.filter(message => message.source_message_id !== settled.row);
+            state.remaining = Math.max(0, state.remaining - 1);
+          }
+          settled.state = "committed";
+        }
+        const now = effects.get(effect_id);
+        const data: Json = { effect_id, nonce: binding.nonce, state: now?.state ?? "absent", ...(now?.state === "committed" && now.receipt ? { receipt: now.receipt } : {}) };
+        const replied = state.behavior ? await state.behavior(call, res, data) : data;
+        if (replied) answer(res, 200, { ok: true, data: replied });
+        return;
+      }
+      const delivery = step === "prepare" && isSource && !isDestination ? effects.get(effect_id)!.delivery : null;
       const data: Json = {
-        effect_id, nonce: binding.nonce, state: "observed", handover_stage: "forward", children: [],
+        effect_id, nonce: binding.nonce, state: step === "prepare" ? "prepared" : "observed", handover_stage: "forward", children: [],
         runtimes: [
           ...(isSource ? [runtime(request.source, true)] : []), ...(isDestination ? [runtime(request.destination, false)] : []),
           ...(caller.machine === machine && !same(caller, request.destination) ? [runtime(caller, false)] : []),
         ],
-        ...(isSource ? { predecessor_resumes: [], messages: state.messages, remaining_unread: state.remaining, other_incarnation_unread: state.other } : {}),
+        ...(isSource ? { predecessor_resumes: [], ...(step === "observe" ? { messages: state.messages, remaining_unread: state.remaining, other_incarnation_unread: state.other } : {}) } : {}),
+        ...(delivery ? { delivery } : {}),
         ...(isDestination ? { successor_resumes: [] } : {}),
       };
       const replied = state.behavior ? await state.behavior(call, res, data) : data;
@@ -111,8 +182,8 @@ async function fixtureDaemon(t: TestContext, machine: Machine) {
     } catch (error) { faults.push(error); res.destroy(); }
   });
   const { base } = await listenOnLoopback(server);
-  t.after(() => { server.closeAllConnections(); server.close(); assert.deepEqual(faults, [], `${machine} saw only valid calls`); });
-  return { machine, base, calls, state };
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  return { machine, base, calls, state, effects, inbox, faults };
 }
 export type Daemon = Awaited<ReturnType<typeof fixtureDaemon>>;
 
@@ -121,7 +192,7 @@ const principal = (owner: string, machines: string[]): PrincipalConfig => ({ id:
 export interface RelayOptions {
   /** Where the coordinator runs. Its session ID is `coordinator`. */
   readonly coordinator?: Machine;
-  readonly callTimeoutMs?: number;
+  readonly limits?: Partial<Limits>;
   readonly configure?: (config: EdgeConfig) => EdgeConfig;
 }
 export interface Send {
@@ -163,9 +234,15 @@ export async function handoverRelay(t: TestContext, options: RelayOptions = {}) 
     principals: [principal("owner-1", participants), principal("owner-2", ["host-e"])],
     coordinationRelays: MACHINES.map(machine => ({ machine, token: `origin-${machine}`, ingress_token: `ingress-${machine}` })),
   });
-  const edge = createEdgeServer(options.configure ? options.configure(config) : config, { handoverRecords: tree.records, handoverCallTimeoutMs: options.callTimeoutMs });
+  const start = async () => {
+    const edge = createEdgeServer(options.configure ? options.configure(config) : config, { handoverRecords: tree.records, handoverLimits: { ...LIMITS, ...options.limits } });
+    return { edge, port: (await listenOnLoopback(edge)).port };
+  };
+  let { edge, port } = await start();
   t.after(() => edge.shutdown());
-  const { port } = await listenOnLoopback(edge);
+
+  // The last hook, because a hook that fails keeps the later ones from closing their servers.
+  t.after(() => { for (const { machine, faults } of Object.values(daemons)) assert.deepEqual(faults, [], `${machine} saw only valid calls`); });
 
   const transfer = (overrides: Json = {}): Json => ({
     schema_version: "agent-session.domain-handover.v1", handover_id: id(1), request_id: id(2), direction: "forward", source, destination,
@@ -199,7 +276,10 @@ export async function handoverRelay(t: TestContext, options: RelayOptions = {}) 
     try { return reader.prepare(sql).all() as Json[]; } finally { reader.close(); }
   };
   return {
-    coordinator, daemons, directories, tree, db, access, claim, designate, place, participants, transfer, parent, send, edge, query,
+    coordinator, daemons, directories, tree, db, access, claim, designate, place, participants, transfer, parent, send, query,
+    stop: (): Promise<void> => edge.shutdown(),
+    /** Ends the edge and starts a new one on the same files. */
+    restart: async (): Promise<void> => { await edge.shutdown(); ({ edge, port } = await start()); },
     /** The machines that got a call, in name order, and nothing but the given step. */
     called: (step = "observe"): string[] => MACHINES.filter(machine => {
       assert.ok(daemons[machine].calls.every(call => call.step === step));

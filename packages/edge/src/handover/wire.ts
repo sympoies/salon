@@ -28,6 +28,12 @@ export function parseExact(bytes: Uint8Array): unknown {
   return uniqueKeys(text) ? value : invalid();
 }
 
+/** Serializes what `parseExact` returned. A BigInt becomes the same bare integer again. */
+export function encodeExact(value: unknown): string {
+  const { rawJSON } = JSON as unknown as { rawJSON(text: string): unknown };
+  return JSON.stringify(value, (_key, member: unknown) => typeof member === "bigint" ? rawJSON(member.toString()) : member);
+}
+
 function invalid(): never { throw new HandoverError("handover-record-invalid"); }
 
 /** Exact 64-bit integers travel as decimal text inside the relay, as in the journal. */
@@ -81,6 +87,7 @@ const sourceRow = shape({
     "quota-exceeded", "delivery-unknown", "already-forwarded")),
   receipt: nullable(receipt), source_revision: generation,
 });
+export type Receipt = ReturnType<typeof receipt>;
 export type SourceRow = ReturnType<typeof sourceRow>;
 
 const observed = {
@@ -102,4 +109,39 @@ export type Observation = ReturnType<typeof observedCoordinator> & Partial<Retur
 export function parseTransferObservation(value: unknown, isSource: boolean, isDestination: boolean): Observation {
   if (isSource) return (isDestination ? observedBoth : observedSource)(value);
   return (isDestination ? observedDestination : observedCoordinator)(value);
+}
+
+const attested = { ...observed, state: oneOf("prepared") };
+const preparedCoordinator = shape(attested);
+const record: Check<Readonly<Record<string, unknown>>> = value =>
+  value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : invalid();
+const ordinary = { envelope: record, source_message_id: uuid, source_revision: generation, kind: oneOf("ordinary") };
+const ordinaryDelivery = shape(ordinary);
+const replyDelivery = shape({ ...ordinary, kind: oneOf("reply"), forward_effect_id: uuidV7, reply_copy_id: uuid });
+/** This stage has no rollback, so nothing can be a return. */
+const delivery: Check<ReturnType<typeof ordinaryDelivery> | ReturnType<typeof replyDelivery>> = value =>
+  record(value).kind === "reply" ? replyDelivery(value) : ordinaryDelivery(value);
+export type Delivery = ReturnType<typeof delivery>;
+const preparedSource = shape({ ...attested, ...predecessor });
+const preparedDelivery = shape({ ...attested, ...predecessor, delivery });
+const preparedDestination = shape({ ...attested, ...successor });
+const preparedBoth = shape({ ...attested, ...predecessor, ...successor });
+const preparedLocalDelivery = shape({ ...attested, ...predecessor, ...successor, delivery });
+export type Prepared = ReturnType<typeof preparedCoordinator> & Partial<ReturnType<typeof preparedBoth>> & { readonly delivery?: Delivery };
+
+/** The answer to `prepare` on the transfer route. The host of a source returns the delivery. It may leave it out if it is also the destination. */
+export function parsePrepared(value: unknown, isSource: boolean, isDestination: boolean, row: boolean): Prepared {
+  if (isSource && isDestination) return (row && Object.hasOwn(record(value), "delivery") ? preparedLocalDelivery : preparedBoth)(value);
+  if (isSource) return (row ? preparedDelivery : preparedSource)(value);
+  return (isDestination ? preparedDestination : preparedCoordinator)(value);
+}
+
+const settlement = { effect_id: uuidV7, nonce: uuidV7, state: oneOf("prepared", "committed", "aborted", "absent") };
+const plainSettlement = shape(settlement);
+const receiptSettlement = shape({ ...settlement, state: oneOf("committed"), receipt });
+export type Settlement = ReturnType<typeof plainSettlement> & { readonly receipt?: Receipt };
+
+/** The answer to `commit`, `abort` and `inspect`. */
+export function parseSettlement(value: unknown): Settlement {
+  return value !== null && typeof value === "object" && Object.hasOwn(value, "receipt") ? receiptSettlement(value) : plainSettlement(value);
 }

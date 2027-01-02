@@ -73,3 +73,15 @@ export function toRefusal(error: unknown, authorityKey: string): Refusal {
   if (error instanceof HandoverError && Object.hasOwn(CODES, error.code)) return new Refusal(error.code);
   return missing(authorityKey, "missing-evidence");
 }
+
+/** Why the daemons do not move one message. The other rows of the batch are not affected. */
+const ROW_REASONS = { "message-forward-loop": "blocked", "message-forward-invalid": "blocked", "message-forward-depth-exceeded": "blocked",
+  "message-transfer-destination-conflict": "blocked", "quota-exceeded": "rejected" } as const;
+export type RowReason = keyof typeof ROW_REASONS;
+export const isRowReason = (code: unknown): code is RowReason => typeof code === "string" && Object.hasOwn(ROW_REASONS, code);
+
+export class RowRefusal extends HandoverError {
+  readonly reason: RowReason;
+  readonly state: "blocked" | "rejected";
+  constructor(reason: RowReason) { super(reason); this.reason = reason; this.state = ROW_REASONS[reason]; }
+}

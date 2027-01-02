@@ -3,8 +3,9 @@
 The relay must be able to prove what it decided before it hands work from one coordinator session to another.
 This page explains the files it needs, how to keep them apart, and what to do when the proof is missing.
 
-Keep `AGENT_CONSOLE_HANDOVER` unset in every deployment for now. The routes can only preview a transfer. Turn it on only
-after all three relay changes of [issue 1635][issue] are merged and the matching `agent-session` release is installed.
+Keep `AGENT_CONSOLE_HANDOVER` unset in every deployment for now. The routes cannot finish a handover yet. Turn it on
+only after all three relay changes of [issue 1635][issue] are merged and the matching `agent-session` release is
+installed.
 
 The [domain handover contract][contract] defines the handover itself. It wins over this page.
 
@@ -70,22 +71,47 @@ The daemon of the coordinator sends each request to one of two routes:
 
 | Route | Supported now |
 | --- | --- |
-| `POST /api/coordination/handover/transfer/v1` | A forward preview of the mail. |
+| `POST /api/coordination/handover/transfer/v1` | A forward preview of the mail, and the move of one batch. |
 | `POST /api/coordination/handover/parent/v1` | Nothing. |
 
 Before it calls any daemon, the edge checks the origin credential, the caller, the designation, the ownership of every
-session and the placement. It repeats the last three before it returns a result. It calls only the hosts of the
-coordinator and of the two endpoints, and a preview writes nothing to the journal.
+session and the placement. It repeats the last three before each change and before it returns a result. It calls only
+the hosts of the coordinator and of the two endpoints, and a preview writes nothing to the journal.
+
+### Move a batch
+
+A transfer with `apply` works in this order:
+
+1. It looks at all required hosts. A problem here leaves no record in the journal.
+2. It records the handover, the request and the unread messages of this moment.
+3. It reserves the two sessions on each host, also when there is no mail.
+4. It moves one message at a time. The destination stores its copy before the source gives up the message.
+
+Each step is in the journal before a daemon hears of it. Send the same request again after any interruption. It
+continues with the recorded decisions and never makes a second copy. Mail that arrives later needs a new request key.
+
+| Answer | Meaning |
+| --- | --- |
+| 200 | The batch result. A message that is `queued` or `delivery-unknown` needs the same request again. |
+| 202 | Time ran out after 100 seconds of work. Send the same request again. |
+| `handover-binding-conflict` | The key has other content, or another handover holds one of the sessions. |
+| `handover-reconcile-required` | Another request is working on the same handover. Send the request again. |
+| A refusal that names a `machine` | That host did not confirm a step. Restore it, then send the same request again. |
+
+An answer that is lost never counts as a refusal. The edge asks the host what it stored. Only the decision in the
+journal ends a reservation. If a first reservation is aborted, the sessions are free again.
+
+### Not supported yet
 
 Every other operation is refused before any call:
 
 | Request | Refusal | Cause |
 | --- | --- | --- |
-| A transfer with `apply`, or a parent change | `handover-evidence-unavailable` | `missing-evidence`, with the authority key |
+| A parent change | `handover-evidence-unavailable` | `missing-evidence`, with the authority key |
 | A transfer with `final` | `handover-evidence-unavailable` | `incomplete-scan`, with the authority key |
 | `direction` is `rollback` | `handover-rollback-unavailable` | none |
 
-A preview is also refused with `missing-evidence` if an endpoint reports a resume. The `machine` is then its host.
+A transfer is also refused with `missing-evidence` if an endpoint reports a resume. The `machine` is then its host.
 
 ## Audit
 
@@ -97,11 +123,15 @@ and nothing that a daemon wrote. A refused request never adds a row to the journ
 | --- | --- | --- |
 | `routine` | Finished previews, and refusals of an authenticated caller | The newest 4096 |
 | `unverified` | Requests without a valid origin credential and caller | The newest 256 |
+| `mutation` | Requests that may change state | All |
 
-The two classes never push each other out. The table `handover_audit_dropped` counts what was removed, by class,
+The classes never push each other out. The table `handover_audit_dropped` counts what was removed, by class,
 operation and code, with the first and last time.
 
-If the edge cannot write the record, it refuses the request with `handover-evidence-unavailable`.
+If the edge cannot write the record, it refuses the request with `handover-evidence-unavailable`. A `mutation` record is
+written as `started` before the first change and gets its result at the end. After an interruption, the next answer to
+the same request marks it `interrupted`. The table `handover_audit_effects` has each finished effect once. A failed
+write there does not stop the recovery of a recorded decision, and the next request adds what is missing.
 
 ## How continuity is proved
 

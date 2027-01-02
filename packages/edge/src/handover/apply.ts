@@ -1,0 +1,207 @@
+import { createHash } from "node:crypto";
+import type { Admission, HandoverContext } from "./admission.ts";
+import type { Clock } from "./clock.ts";
+import { TransferEffect, wireReceipt } from "./effects.ts";
+import type { HandoverEvent, HandoverState, Identity } from "./events.ts";
+import { MAX_EFFECTS, type Effect, type Ledger } from "./ledger.ts";
+import { missing, Refusal, RowRefusal } from "./refusal.ts";
+import { settled, verifiedReceipt, verifyEndpoints } from "./transfer.ts";
+import { newUuidV7 } from "./transport.ts";
+import type { Observation, SourceRow, TransferRequest } from "./wire.ts";
+
+type ClientRow = Omit<SourceRow, "source_revision">;
+
+export interface Applying {
+  readonly ctx: HandoverContext;
+  readonly clock: Clock;
+  readonly caller: Identity;
+  readonly request: TransferRequest;
+  /** Repeats the admission. It throws as soon as the caller, the ownership or the placement is no longer valid. */
+  readonly check: () => Admission;
+  /** Persists the audit intent once, before the first change. */
+  readonly intend: () => void;
+}
+
+const digestOf = (caller: Identity, request: TransferRequest): string =>
+  createHash("sha256").update(JSON.stringify(["transfer", caller, request])).digest("hex");
+
+/** Refuses a key or an endpoint pair that the journal already knows with other content. */
+function assertBindable({ caller, request }: Applying, ledger: Ledger | undefined, state: HandoverState): void {
+  const { handover_id, request_id, source, destination } = request;
+  const same = (left: Identity, right: Identity): boolean => JSON.stringify(left) === JSON.stringify(right);
+  const key = state.requestOwner(request_id);
+  const stored = ledger?.requests.get(request_id);
+  if ((key !== undefined && key !== handover_id) || (stored && stored.request_sha256 !== digestOf(caller, request))
+    || (ledger && !(same(ledger.bound.predecessor.identity, source) && same(ledger.bound.successor.identity, destination)))
+    || [...state.ledgers].some(([other, held]) => other !== handover_id && held.holds([source, destination]))) throw new Refusal("handover-binding-conflict");
+}
+
+/** Applies one mail batch. Every step is in the journal first, so the same request continues after any interruption. */
+export async function applyTransfer(work: Applying): Promise<object> {
+  const { ctx, clock, caller, request, check } = work;
+  const { handover_id, request_id, source, destination } = request;
+  const { evidence } = ctx.authority;
+  const { owner, machines } = check();
+  evidence.next(handover_id, (ledger, state) => { assertBindable(work, ledger, state); return null; });
+  await reconcile(work);
+
+  const observe = async (effect: TransferEffect): Promise<readonly Observation[]> => {
+    const results = await Promise.allSettled(machines.map(machine => effect.observe(machine)));
+    check();
+    const observations = settled(results);
+    const { predecessor, successor } = verifyEndpoints(machines, observations, caller, request);
+    // A restart raises the generation, also when a session keeps its identity.
+    const bound = ledger()?.bound;
+    if (bound && (bound.predecessor.runtime_generation !== predecessor.runtime_generation || bound.successor.runtime_generation !== successor.runtime_generation)) {
+      throw new Refusal("session-incarnation-conflict");
+    }
+    return observations;
+  };
+  const sourceOf = (observations: readonly Observation[]): Observation => observations[machines.indexOf(source.machine)]!;
+  const effect = (id: string): TransferEffect => new TransferEffect(ctx, clock, owner, id, caller, request);
+  const ledger = (): Ledger | undefined => evidence.ledger(handover_id);
+
+  // The pair is held before any row moves. An undecided pair effect of this request keeps its ID. Its hosts compare
+  // it with what they saw then, so after a change it is given up and the pair opens once more under a new ID.
+  const pair = ledger()?.pair;
+  if (pair && !pair.decided) {
+    const current = effect(pair.id);
+    try { await openPair(work, current, await observe(current), sourceOf); }
+    catch (failure) {
+      if (!(failure instanceof Refusal && CHANGED.has(failure.code))) throw failure;
+      if (!ledger()!.effects.get(pair.id)!.decided) await current.giveUp(failure.code);
+      if (!current.confirmed) throw failure;
+    }
+  }
+  if (!ledger()?.pair || !ledger()!.batches.has(request_id)) {
+    const current = effect(newUuidV7());
+    await openPair(work, current, await observe(current), sourceOf);
+  }
+
+  const refused = new Map<string, RowRefusal>();
+  let moved = false;
+  for (const row of ledger()!.batches.get(request_id)!) {
+    if (ledger()!.mail(row.source_message_id)?.decided?.result === "commit") continue;
+    try { if (await moveRow(work, effect(newUuidV7()), row, observe, sourceOf)) moved = true; }
+    catch (failure) {
+      if (failure instanceof RowRefusal) { refused.set(row.source_message_id, failure); continue; }
+      // A lost admission or a spent deadline ends the request. After any other failure the caller still learns
+      // about the rows that this request has moved. Without one, the caller learns the failure.
+      check();
+      moved ||= ledger()!.mail(row.source_message_id)?.decided?.result === "commit";
+      if (!moved || !(failure instanceof Refusal)) throw failure;
+      break;
+    }
+  }
+
+  const observed = sourceOf(await observe(effect(newUuidV7())));
+  if (!observed.messages!.every(row => verifiedReceipt(row, destination))) throw missing(source.machine, "missing-evidence");
+  const { apply, final, ...common } = request;
+  return {
+    ...common, applied: apply, final, complete: false, remaining_unread: observed.remaining_unread, other_incarnation_unread: observed.other_incarnation_unread,
+    messages: batchRows(ledger()!, request_id, observed.messages!, refused), children: null, scan_error: null, rollback_available: false,
+  };
+}
+
+/** What a daemon answers when an undecided effect no longer matches what it saw before. */
+const CHANGED: ReadonlySet<string> = new Set(["lifecycle-changed", "handover-reconcile-required"]);
+
+/** Records the handover, the request and its batch, and holds the pair unless an earlier request did. */
+async function openPair(work: Applying, effect: TransferEffect, observations: readonly Observation[], sourceOf: (observations: readonly Observation[]) => Observation): Promise<void> {
+  const { ctx, caller, request, check, intend } = work;
+  const { handover_id, request_id } = request;
+  const { evidence } = ctx.authority;
+  const { predecessor, successor } = verifyEndpoints(effect.machines, observations, caller, request);
+  intend();
+  const { owner } = check();
+  const { placement_revision, participants } = ctx.authority.participants(owner);
+  const versions = { source: { identity: predecessor.identity, runtime_generation: predecessor.runtime_generation },
+    destination: { identity: successor.identity, runtime_generation: successor.runtime_generation } };
+  const rows = sourceOf(observations).messages!.filter(row => row.state === "eligible").map(({ source_message_id, source_revision }) => ({ source_message_id, source_revision }));
+  const step = (derive: (recorded: Ledger | undefined) => Pick<HandoverEvent, "kind" | "payload"> & { effect_id?: string } | null): void =>
+    evidence.next(handover_id, (recorded, state) => {
+      assertBindable(work, recorded, state);
+      const event = derive(recorded);
+      return event && { effect_id: null, ...event, handover_id } as HandoverEvent;
+    });
+  step(recorded => recorded ? null : { kind: "handover-bound", payload: { owner, participants: [...participants], placement_revision, predecessor: versions.source, successor: versions.destination } });
+  step(recorded => recorded!.requests.has(request_id) ? null : { kind: "request-bound", payload: {
+    request_id, caller, operation: "transfer", direction: "forward", final: request.final, request_sha256: digestOf(caller, request) } });
+  step(recorded => recorded!.batches.has(request_id) ? null : { kind: "batch-recorded", payload: { request_id, rows } });
+  step(recorded => {
+    if (recorded!.pair) return null;
+    assertRoom(ctx, recorded!);
+    return { kind: "effect-opened", effect_id: effect.id, payload: { request_id, direction: "forward", ...versions, target: { kind: "pair" } } };
+  });
+  const pair = evidence.ledger(handover_id)!.pair!;
+  if (pair.decided) return;
+  // Another request can have opened the pair first. Its effect is not this one.
+  if (pair.id !== effect.id) throw new Refusal("handover-reconcile-required");
+  await effect.prepare(check);
+  await effect.settle();
+}
+
+function assertRoom(ctx: HandoverContext, ledger: Ledger): void {
+  if (ledger.effects.size >= MAX_EFFECTS) throw missing(ctx.authorityKey, "limit-exceeded");
+}
+
+/** Moves one message. False means that its source no longer offers exactly this row. */
+async function moveRow({ ctx, request, check, intend }: Applying, effect: TransferEffect, row: { source_message_id: string; source_revision: string },
+  observe: (effect: TransferEffect) => Promise<readonly Observation[]>, sourceOf: (observations: readonly Observation[]) => Observation): Promise<boolean> {
+  const { handover_id, request_id } = request;
+  const offered = sourceOf(await observe(effect)).messages!.find(({ source_message_id }) => source_message_id === row.source_message_id);
+  if (offered?.state !== "eligible" || offered.source_revision !== row.source_revision) return false;
+  intend();
+  let opened = false;
+  ctx.authority.evidence.next(handover_id, recorded => {
+    const other = recorded!.mail(row.source_message_id);
+    if (other && other.decided?.result !== "abort") return null;
+    assertRoom(ctx, recorded!);
+    opened = true;
+    const { predecessor, successor } = recorded!.bound;
+    return { kind: "effect-opened", handover_id, effect_id: effect.id, payload: {
+      request_id, direction: "forward", source: predecessor, destination: successor, target: { kind: "mail", ...row } } };
+  });
+  // The same message is already on its way for another request.
+  if (!opened) throw new Refusal("handover-reconcile-required");
+  await effect.prepare(check, offered.reason === "already-forwarded");
+  await effect.settle();
+  return true;
+}
+
+/**
+ * Finishes what earlier attempts left. A recorded decision is sent again to every host that has not confirmed it.
+ * An undecided effect is aborted, except the pair effect of the same request, which continues under its ID.
+ */
+async function reconcile({ ctx, clock, request }: Applying): Promise<void> {
+  const ledger = ctx.authority.evidence.ledger(request.handover_id);
+  for (const effect of ledger?.effects.values() ?? []) {
+    const current = TransferEffect.recorded(ctx, clock, request.handover_id, ledger!, effect);
+    if (effect.decided) {
+      if (effect.settled.size < current.machines.length) await current.settle();
+    } else if (effect.opened.target.kind !== "pair" || effect.opened.request_id !== request.request_id) await current.abort("handover-reconcile-required", true);
+  }
+}
+
+/** The batch of this request in its recorded order, then the rows that this source cannot move. */
+function batchRows(ledger: Ledger, requestId: string, current: readonly SourceRow[], refused: ReadonlyMap<string, RowRefusal>): ClientRow[] {
+  const batch = ledger.batches.get(requestId)!;
+  const visible = new Map(current.map(({ source_revision, ...row }) => [row.source_message_id, { revision: source_revision, row }]));
+  const rows = batch.flatMap(({ source_message_id, source_revision }): ClientRow[] => {
+    const effect = ledger.mail(source_message_id);
+    const row = { source_message_id, destination_message_id: null, state: "queued" as const, reason: null, receipt: null };
+    const copy = effect?.reserved?.delivery?.destination_message_id ?? null;
+    const receipt = effect && receiptOf(effect, ledger);
+    if (receipt) return [{ ...row, destination_message_id: receipt.message_id, state: "delivered", receipt: wireReceipt(receipt) }];
+    if (effect?.decided?.result === "commit") return [{ ...row, destination_message_id: copy, state: "delivery-unknown", reason: "delivery-unknown" }];
+    const refusal = refused.get(source_message_id);
+    if (refusal) return [{ ...row, state: refusal.state, reason: refusal.reason }];
+    const shown = visible.get(source_message_id);
+    // A row that is gone has expired, and a changed one needs a new batch. The unread count still has the latter.
+    return shown?.revision === source_revision ? [shown.row.state === "eligible" ? row : shown.row] : [];
+  });
+  const batched = new Set(batch.map(row => row.source_message_id));
+  return [...rows, ...[...visible.values()].map(({ row }) => row).filter(row => !batched.has(row.source_message_id) && (row.state === "blocked" || row.state === "rejected"))];
+}
+
+const receiptOf = (effect: Effect, ledger: Ledger) => effect.settled.get(ledger.bound.successor.identity.machine)?.receipt ?? null;

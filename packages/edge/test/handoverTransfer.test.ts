@@ -1,0 +1,594 @@
+// The applied mail transfer over real HTTP. The fixture daemons keep a real reservation per effect.
+import { strict as assert } from "node:assert";
+import { createHash } from "node:crypto";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { test, type TestContext } from "node:test";
+import { HandoverEvidence } from "../src/handover/evidence.ts";
+import type { HandoverEvent } from "../src/handover/events.ts";
+import { insertEvent, journalHead } from "../src/handover/journal.ts";
+import { id } from "./support/handoverFixture.ts";
+import { answer, assertRefused, AUTHORITY, handoverRelay, mailRow, MACHINES, PEER_TEXT, refusal, session, source, transferEnvelope, type Machine, type Relay, type RelayOptions } from "./support/handoverRelay.ts";
+
+type Json = Record<string, unknown>;
+const unavailable = (machine: string, cause: string) => [503, "handover-evidence-unavailable", { machine, cause }] as const;
+
+async function relayWith(t: TestContext, rows: number, options: RelayOptions = {}): Promise<Relay> {
+  const relay = await handoverRelay(t, options);
+  relay.daemons["host-a"].state.messages = Array.from({ length: rows }, (_, index) => mailRow(100 + index));
+  relay.daemons["host-a"].state.remaining = rows;
+  return relay;
+}
+const apply = (relay: Relay, request = 2, overrides: Json = {}) => relay.send("transfer", relay.transfer({ apply: true, request_id: id(request), ...overrides }));
+function events(relay: Relay): (HandoverEvent & { sequence: number })[] {
+  const evidence = new HandoverEvidence(relay.directories);
+  try { return evidence.events(id(1)); } finally { evidence.close(); }
+}
+const kinds = (relay: Relay, kind: string) => events(relay).filter(event => event.kind === kind);
+const states = (body: Json) => ((body.data as Json).messages as Json[]).map(row => row.state);
+const steps = (relay: Relay, machine: Machine, step: string) => relay.daemons[machine].calls.filter(call => call.step === step);
+
+/** Writes many events in one commit for each database, as single appends would leave them. */
+function fillJournal(relay: Relay, added: readonly HandoverEvent[]): void {
+  const journal = new DatabaseSync(join(relay.directories.journal, "handover-journal.sqlite"));
+  const witness = new DatabaseSync(join(relay.directories.witness, "handover-witness.sqlite"));
+  try {
+    for (const db of [journal, witness]) db.exec("BEGIN IMMEDIATE");
+    const decision = witness.prepare("INSERT INTO handover_decisions(effect_id,handover_id,sequence,result) VALUES(?,?,?,?)");
+    let head = journalHead(journal);
+    for (const event of added) {
+      head = insertEvent(journal, head, event);
+      if (event.kind === "effect-decided") decision.run(event.effect_id, event.handover_id, head.sequence, event.payload.result);
+    }
+    witness.prepare("UPDATE handover_witness SET sequence=?, digest=?").run(head.sequence, head.digest);
+    for (const db of [journal, witness]) db.exec("COMMIT");
+  } finally { journal.close(); witness.close(); }
+}
+
+/** Every message is unread at the source or stored once at the destination, and no effect is half done. */
+function assertSettled(relay: Relay, delivered: number, left = 0): void {
+  assert.equal(relay.daemons["host-b"].inbox.size, delivered, "one copy of each message");
+  assert.equal(relay.daemons["host-a"].state.messages.length, left);
+  for (const daemon of Object.values(relay.daemons)) {
+    for (const effect of daemon.effects.values()) assert.notEqual(effect.state, "prepared", `${daemon.machine} holds an open reservation`);
+  }
+}
+
+for (const coordinator of ["host-a", "host-b", "host-c"] as const) {
+  test(`a batch moves once with the coordinator on ${coordinator}, and a repeat changes nothing`, async t => {
+    const relay = await relayWith(t, 3, { coordinator });
+    const first = await apply(relay);
+    assert.equal(first.status, 200, first.text);
+    const data = first.body.data as Json;
+    assert.deepEqual(states(first.body), ["delivered", "delivered", "delivered"]);
+    assert.deepEqual([data.applied, data.final, data.complete, data.remaining_unread, data.children, data.scan_error, data.rollback_available, "state" in data],
+      [true, false, false, 0, null, null, false, false]);
+    assert.ok(!first.text.includes("body of") && !first.text.includes("source_revision"));
+    assertSettled(relay, 3);
+    const required = [...new Set(["host-a", "host-b", coordinator])].sort();
+    assert.deepEqual(MACHINES.filter(machine => relay.daemons[machine].calls.length > 0), required);
+    const sequence = relay.sequence();
+
+    const again = await apply(relay);
+    assert.deepEqual([again.status, again.body], [200, first.body]);
+    assert.equal(relay.sequence(), sequence);
+    assertSettled(relay, 3);
+  });
+}
+
+test("an empty batch still holds the pair, before any row", async t => {
+  const relay = await relayWith(t, 0);
+  const reply = await apply(relay);
+  assert.deepEqual([reply.status, states(reply.body)], [200, []]);
+  assert.deepEqual(events(relay).map(event => event.kind), ["handover-bound", "request-bound", "batch-recorded", "effect-opened", "effect-reserved", "effect-decided", ...Array(3).fill("effect-settled")]);
+  for (const machine of ["host-a", "host-b", "host-c"] as const) {
+    assert.deepEqual(relay.daemons[machine].calls.map(call => call.step), ["observe", "prepare", "commit", "observe"]);
+    assert.ok(steps(relay, machine, "prepare").every(call => !("source_message_id" in call.body) && !("delivery" in call.body)));
+  }
+
+  relay.daemons["host-a"].state.messages = [mailRow(100)];
+  assert.deepEqual(states((await apply(relay)).body), [], "the batch of a request does not grow");
+  assert.deepEqual(states((await apply(relay, 3)).body), ["delivered"]);
+  assert.equal(kinds(relay, "effect-opened").filter(event => (event.payload as { target: Json }).target.kind === "pair").length, 1);
+});
+
+test("both endpoints on one host need one call for each step", async t => {
+  const relay = await relayWith(t, 2);
+  const local = session("host-a", "successor");
+  relay.claim("owner-1", local);
+  const reply = await apply(relay, 2, { destination: local });
+  assert.deepEqual([reply.status, states(reply.body)], [200, ["delivered", "delivered"]], reply.text);
+  assert.equal(relay.daemons["host-a"].inbox.size, 2);
+  assert.equal(relay.daemons["host-b"].calls.length, 0);
+});
+
+test("a commit that answers 403 is read back and never aborted", async t => {
+  const relay = await relayWith(t, 1);
+  for (const machine of ["host-a", "host-b", "host-c"] as const) {
+    relay.daemons[machine].state.behavior = (call, res, data) => call.step === "commit" ? refusal(403, "handover-owner-mismatch")(call, res, data) : data;
+  }
+  const reply = await apply(relay);
+  assert.deepEqual([reply.status, states(reply.body)], [200, ["delivered"]], reply.text);
+  for (const daemon of Object.values(relay.daemons)) assert.equal(daemon.calls.filter(call => call.step === "abort").length, 0);
+  assertSettled(relay, 1);
+});
+
+test("an aborted pair holds nothing, and a new effect opens it", async t => {
+  const relay = await relayWith(t, 1);
+  relay.daemons["host-b"].state.intercept = (call, res) => { if (call.step !== "prepare") return false; answer(res, 409, { ok: false, error: { code: "lifecycle-changed", message: PEER_TEXT, details: {} } }); return true; };
+  assertRefused(await apply(relay), 409, "lifecycle-changed");
+  assertSettled(relay, 0, 1);
+  const [aborted] = kinds(relay, "effect-opened");
+  assert.equal(steps(relay, "host-a", "prepare").length, 1, "only the pair was prepared");
+  assert.deepEqual(steps(relay, "host-b", "abort").map(call => call.effect), [aborted!.effect_id]);
+  relay.daemons["host-b"].state.intercept = null;
+
+  const other = session("host-b", "other-successor");
+  relay.claim("owner-1", other);
+  assert.equal((await apply(relay, 9, { handover_id: id(8), destination: other })).status, 200, "another handover can use the source");
+  assertRefused(await apply(relay), 409, "handover-binding-conflict");
+});
+
+test("after an absent answer the abort excludes the late prepare", async t => {
+  const relay = await relayWith(t, 0);
+  relay.daemons["host-b"].state.intercept = (call, res) => { if (call.step !== "prepare") return false; res.destroy(); return true; };
+  assertRefused(await apply(relay), ...unavailable("host-b", "unreachable"));
+  const effect = kinds(relay, "effect-opened")[0]!.effect_id!;
+  assert.deepEqual(relay.daemons["host-b"].calls.filter(call => call.effect === effect).map(call => call.step), ["observe", "prepare", "inspect", "abort"]);
+  assert.equal(relay.daemons["host-b"].effects.get(effect)!.state, "aborted", "a late prepare finds the abort");
+  relay.daemons["host-b"].state.intercept = null;
+  assert.equal((await apply(relay)).status, 200);
+  assert.notEqual(kinds(relay, "effect-opened")[1]!.effect_id, effect);
+});
+
+test("no abort follows a recorded commit, also when a host says that it knows nothing", async t => {
+  const relay = await relayWith(t, 1);
+  const { effects, state } = relay.daemons["host-b"];
+  state.intercept = (call, res) => { if (call.step !== "commit") return false; effects.delete(call.effect); res.destroy(); return true; };
+  assertRefused(await apply(relay), ...unavailable("host-b", "missing-evidence"));
+  state.intercept = null;
+  assertRefused(await apply(relay), ...unavailable("host-b", "missing-evidence"));
+  assert.equal(steps(relay, "host-b", "abort").length, 0);
+  assert.equal(relay.daemons["host-a"].state.messages.length, 1);
+});
+
+test("an unreachable host leaves the question open, and the same request continues with the same effect", async t => {
+  const relay = await relayWith(t, 1);
+  const { state } = relay.daemons["host-b"];
+  state.intercept = (call, res) => { if (call.step === "observe") return false; res.destroy(); return true; };
+  assertRefused(await apply(relay), ...unavailable("host-b", "unreachable"));
+  assert.equal(kinds(relay, "effect-decided").length, 0, "a missing answer is not an abort");
+  const [pair] = kinds(relay, "effect-opened");
+  state.intercept = null;
+  const reply = await apply(relay);
+  assert.deepEqual(states(reply.body), ["delivered"], reply.text);
+  assert.equal(kinds(relay, "effect-opened").filter(event => (event.payload as { target: Json }).target.kind === "pair")[0]!.effect_id, pair!.effect_id);
+  assertSettled(relay, 1);
+});
+
+test("a stop of the edge after each journal record resumes the recorded work", async t => {
+  const relay = await relayWith(t, 0);
+  const methods = ["append", "next", "decide"] as const;
+  let left = Infinity;
+  for (const method of methods) {
+    const original = HandoverEvidence.prototype[method] as (this: HandoverEvidence, ...values: unknown[]) => unknown;
+    t.mock.method(HandoverEvidence.prototype, method, function (this: HandoverEvidence, ...values: unknown[]) {
+      if (left <= 0) throw new Error("the process has ended");
+      const before = relay.sequence();
+      const result = original.apply(this, values);
+      if (relay.sequence() !== before && (left -= 1) === 0) throw new Error("the process has ended");
+      return result;
+    });
+  }
+  // Three records bind the request, six belong to the pair and six to the row.
+  for (let stop = 1; stop <= 15; stop += 1) {
+    const [from, to] = [session("host-a", `predecessor-${stop}`), session("host-b", `successor-${stop}`)];
+    for (const identity of [from, to]) relay.claim("owner-1", identity);
+    relay.daemons["host-a"].state.messages = [mailRow(100 + stop)];
+    const request = () => apply(relay, 2000 + stop, { handover_id: id(1000 + stop), source: from, destination: to });
+    left = stop + (stop === 1 ? 1 : 0);
+    await request();
+    assert.equal(left, 0, `the edge stopped after record ${stop}`);
+    await relay.restart();
+    left = Infinity;
+    const reply = await request();
+    assert.deepEqual([reply.status, reply.status === 200 && states(reply.body)], [200, ["delivered"]], `record ${stop}: ${reply.text}`);
+    assertSettled(relay, stop);
+  }
+});
+
+test("a new designation stops the queued rows, and the next coordinator continues with a fresh key", async t => {
+  const relay = await relayWith(t, 3);
+  const next = session("host-c", "next-coordinator");
+  relay.claim("owner-1", next);
+  let commits = 0;
+  relay.daemons["host-a"].state.behavior = (call, _res, data) => { if (call.step === "commit" && (commits += 1) === 2) relay.designate(next); return data; };
+  assertRefused(await apply(relay), 403, "coordinator-not-current");
+  assertSettled(relay, 1, 2);
+  assertRefused(await apply(relay), 403, "coordinator-not-current");
+  const asNext = (request: number) => relay.send("transfer", relay.transfer({ apply: true, request_id: id(request) }), { caller: next });
+  assertRefused(await asNext(2), 409, "handover-binding-conflict");
+  const reply = await asNext(3);
+  assert.deepEqual([reply.status, states(reply.body)], [200, ["delivered", "delivered"]], reply.text);
+  assertSettled(relay, 3);
+});
+
+test("a revocation while a row is prepared aborts it before any copy", async t => {
+  for (const change of [(relay: Relay) => relay.claim("owner-1", { ...source, session_incarnation: "resumed-launch" }), (relay: Relay) => relay.place(2, { participants: ["host-a", "host-c", "host-d"] }), (relay: Relay) => relay.designate(session("host-c", "someone-else"))]) {
+    const relay = await relayWith(t, 1);
+    relay.daemons["host-b"].state.behavior = (call, _res, data) => { if (call.step === "prepare" && call.body.delivery) change(relay); return data; };
+    const reply = await apply(relay);
+    assert.notEqual(reply.status, 200);
+    assertSettled(relay, 0, 1);
+    assert.equal(kinds(relay, "effect-decided").at(-1)!.payload && (kinds(relay, "effect-decided").at(-1)!.payload as Json).result, "abort");
+  }
+});
+
+test("two identical requests at the same time give one effect for each message", async t => {
+  const relay = await relayWith(t, 3);
+  const replies = await Promise.all([apply(relay), apply(relay), apply(relay, 3)]);
+  for (const reply of replies) assert.ok(reply.status === 200 || (reply.body.error as Json).code === "handover-reconcile-required", reply.text);
+  for (const request of [2, 3]) assert.equal((await apply(relay, request)).status, 200);
+  assertSettled(relay, 3);
+});
+
+test("a request key and a pair accept only their first content", async t => {
+  const relay = await relayWith(t, 1);
+  const other = session("host-b", "other-successor");
+  const resumed = { ...source, session_incarnation: "another-launch" };
+  relay.claim("owner-1", other);
+  assert.equal((await apply(relay)).status, 200);
+  const sequence = relay.sequence();
+  assertRefused(await apply(relay, 2, { handover_id: id(8) }), 409, "handover-binding-conflict");
+  const free = [session("host-a", "free-predecessor"), session("host-b", "free-successor")] as const;
+  for (const identity of free) relay.claim("owner-1", identity);
+  assertRefused(await apply(relay, 2, { handover_id: id(8), source: free[0], destination: free[1] }), 409, "handover-binding-conflict");
+  assertRefused(await apply(relay, 3, { destination: other }), 409, "handover-binding-conflict");
+  assertRefused(await apply(relay, 3, { handover_id: id(8), destination: other }), 409, "handover-binding-conflict");
+  relay.claim("owner-1", resumed);
+  assertRefused(await apply(relay, 3, { handover_id: id(8), source: resumed, destination: other }), 409, "handover-binding-conflict");
+  assert.equal(relay.sequence(), sequence, "a refused request leaves no row");
+});
+
+test("no step starts after the work limit, and the progress is disclosed only to the current coordinator", async t => {
+  const relay = await relayWith(t, 40, { limits: { callMs: 300, workMs: 350 } });
+  const slow = (change?: () => void): void => {
+    relay.daemons["host-b"].state.behavior = async (_call, _res, data) => { await new Promise(resolve => setTimeout(resolve, 60)); change?.(); return data; };
+  };
+  slow();
+  const started = performance.now();
+  const reply = await apply(relay);
+  const elapsed = performance.now() - started;
+  assert.equal(reply.status, 202, reply.text);
+  const { apply: _apply, final: _final, ...common } = relay.transfer();
+  assert.deepEqual(reply.body, { ok: true, data: { ...common, state: "in-progress" } });
+  assert.ok(elapsed >= 350 && elapsed < 350 + 300 + 250, `${elapsed} ms`);
+  const count = Object.values(relay.daemons).reduce((sum, daemon) => sum + daemon.calls.length, 0);
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.equal(Object.values(relay.daemons).reduce((sum, daemon) => sum + daemon.calls.length, 0), count, "nothing continues after the answer");
+
+  const again = performance.now();
+  slow(() => { if (performance.now() - again > 350) relay.designate(session("host-c", "someone-else")); });
+  const withheld = await apply(relay);
+  assertRefused(withheld, 403, "coordinator-not-current");
+  relay.designate(relay.coordinator);
+  relay.daemons["host-b"].state.behavior = null;
+  for (let attempt = 0; attempt < 60; attempt += 1) if ((await apply(relay)).status === 200) break;
+  assertSettled(relay, 40);
+});
+
+test("a row that cannot move is reported, and the others still move", async t => {
+  const relay = await relayWith(t, 3);
+  relay.daemons["host-a"].state.messages.push(mailRow(200, { state: "blocked", reason: "message-forward-loop" }));
+  relay.daemons["host-b"].state.intercept = (call, res) => {
+    const row = (call.body.delivery as Json | undefined)?.source_message_id;
+    if (row !== id(101)) return false;
+    answer(res, 409, { ok: false, error: { code: "quota-exceeded", message: PEER_TEXT, details: {} } });
+    return true;
+  };
+  const reply = await apply(relay);
+  assert.deepEqual(((reply.body.data as Json).messages as Json[]).map(row => [row.source_message_id, row.state, row.reason]),
+    [[id(100), "delivered", null], [id(101), "rejected", "quota-exceeded"], [id(102), "delivered", null], [id(200), "blocked", "message-forward-loop"]]);
+  assertSettled(relay, 2, 2);
+  relay.daemons["host-b"].state.intercept = null;
+  assert.deepEqual(states((await apply(relay)).body), ["delivered", "delivered", "delivered", "blocked"]);
+});
+
+test("only the exact selected message may leave the source host", async t => {
+  const relay = await relayWith(t, 1);
+  const { state } = relay.daemons["host-a"];
+  const envelopeWith = (change: Json) => (value: Json): Json => ({ ...value, envelope: { ...value.envelope as Json, ...change } });
+  const hop = (change: Json) => (value: Json): Json => {
+    const envelope = value.envelope as Json, forwarding = envelope.forwarding as Json;
+    return { ...value, envelope: { ...envelope, forwarding: { ...forwarding, hops: [{ ...(forwarding.hops as Json[])[0], ...change }] } } };
+  };
+  const forged: [string, (value: Json) => Json][] = [
+    ["another row", value => ({ ...value, source_message_id: id(999) })], ["another revision", value => ({ ...value, source_revision: 2 })],
+    ["a changed body", envelopeWith({ body: "other text" })], ["another sender", envelopeWith({ from: { ...source, session_created_at: undefined, session_id: "other" } })],
+    ["another recipient", envelopeWith({ to: { machine: "host-b", session_id: "other", session_incarnation: "other-launch" } })],
+    ["an ordinary message", envelopeWith({ schema_version: "agent-session.remote-message.v2" })], ["another hop revision", hop({ source_revision: 2 })],
+    ["an unproved reply", value => ({ ...value, kind: "reply", forward_effect_id: id(7), reply_copy_id: id(8) })],
+  ];
+  for (const [index, [name, change]] of forged.entries()) {
+    state.delivery = change;
+    assertRefused(await apply(relay, 10 + index), ...unavailable("host-a", "missing-evidence"), name);
+    assert.equal(relay.daemons["host-b"].calls.filter(call => call.body.delivery).length, 0, name);
+  }
+  state.delivery = value => ({ ...value, kind: "return" });
+  assertRefused(await apply(relay, 30), ...unavailable("host-a", "stage-mismatch"), "a return needs rollback");
+  state.delivery = value => value;
+  assert.deepEqual(states((await apply(relay, 31)).body), ["delivered"]);
+  assertSettled(relay, 1);
+});
+
+test("a reply of the successor to a delivered copy is collected with the receipt of that copy", async t => {
+  const relay = await relayWith(t, 1);
+  const { state } = relay.daemons["host-a"];
+  const first = await apply(relay);
+  const copy = ((first.body.data as Json).messages as Json[])[0]!.destination_message_id;
+  const forward = kinds(relay, "effect-opened")[1]!.effect_id;
+  const successor = { machine: "host-b", session_id: "successor", session_incarnation: "successor-launch" };
+  const collected = (link: Json) => (value: Json): Json => {
+    const envelope = value.envelope as Json;
+    return { ...value, kind: "reply", forward_effect_id: forward, reply_copy_id: copy, ...link,
+      envelope: { ...envelope, forwarding: { ...envelope.forwarding as Json, original_sender: successor } } };
+  };
+  state.messages = [mailRow(300)];
+  state.delivery = value => ({ ...collected({})(value), kind: "ordinary", forward_effect_id: undefined, reply_copy_id: undefined });
+  assertRefused(await apply(relay, 3), ...unavailable("host-a", "missing-evidence"), "without the link it is a loop");
+  state.delivery = collected({ reply_copy_id: id(8) });
+  assertRefused(await apply(relay, 4), ...unavailable("host-a", "missing-evidence"), "another copy");
+  state.delivery = collected({});
+  assert.deepEqual(states((await apply(relay, 5)).body), ["delivered"]);
+  const sent = steps(relay, "host-b", "prepare").at(-1)!.body.delivery as Json;
+  assert.deepEqual([sent.forward_effect_id, (sent.forward_receipt as Json).message_id], [forward, copy]);
+});
+
+test("the intent is stored before the first change, and the audit has every settlement", async t => {
+  const relay = await relayWith(t, 2);
+  const intents = () => relay.audit().filter(row => row.retention === "mutation").map(row => [row.result, row.reason]);
+  let seen: unknown;
+  relay.daemons["host-b"].state.intercept = call => { if (call.step === "prepare") seen ??= intents(); return false; };
+  await apply(relay);
+  assert.deepEqual([seen, intents()], [[["started", null]], [["applied", null]]]);
+  const effects = relay.query("SELECT * FROM handover_audit_effects").map(row => JSON.parse(row.record as string) as Json);
+  assert.deepEqual(effects.map(row => [(row.target as Json).kind, row.result]), [["pair", "commit"], ["mail", "commit"], ["mail", "commit"]]);
+  assert.ok(!JSON.stringify([relay.audit(), effects]).includes("body of"));
+  await apply(relay);
+  assert.equal(relay.query("SELECT * FROM handover_audit_effects").length, 3);
+});
+
+test("a failed audit refuses new effects but not the recovery of a decided one", async t => {
+  const relay = await relayWith(t, 1);
+  const block = (when: string): void => { const db = new DatabaseSync(relay.db); db.exec(when); db.close(); };
+  const trigger = "CREATE TRIGGER no_audit BEFORE INSERT ON handover_audit BEGIN SELECT RAISE(ABORT, 'full'); END";
+  block(trigger);
+  const sequence = relay.sequence();
+  assertRefused(await apply(relay), ...unavailable(AUTHORITY, "missing-evidence"));
+  assert.equal(relay.sequence(), sequence);
+  assertSettled(relay, 0, 1);
+  block("DROP TRIGGER no_audit");
+
+  relay.daemons["host-b"].state.intercept = (call, res) => { if (call.step === "observe" || (call.step === "prepare")) return false; res.destroy(); return true; };
+  assertRefused(await apply(relay), ...unavailable("host-b", "unreachable"));
+  assert.equal(relay.daemons["host-b"].effects.values().next().value!.state, "prepared");
+  relay.daemons["host-b"].state.intercept = null;
+  block(trigger);
+  await apply(relay);
+  assert.equal(relay.daemons["host-b"].effects.values().next().value!.state, "committed", "the decided pair is finished");
+  assert.equal(relay.daemons["host-b"].inbox.size, 0, "and no new effect starts");
+});
+
+test("an effect that the direction cannot hold is refused before any row is prepared", async t => {
+  const relay = await relayWith(t, 1);
+  assert.equal((await apply(relay)).status, 200);
+  await relay.stop();
+  const [opened] = kinds(relay, "effect-opened");
+  fillJournal(relay, Array.from({ length: 1279 }, (_, index): HandoverEvent[] => {
+    const effect = { handover_id: id(1), effect_id: id(50_000 + index) };
+    return [
+      { ...effect, kind: "effect-opened", payload: { ...opened!.payload, target: { kind: "mail", source_message_id: id(90_000 + index), source_revision: "1" } } } as HandoverEvent,
+      { ...effect, kind: "effect-decided", payload: { result: "abort", reason: null } },
+      ...["host-a", "host-b", "host-c"].map((machine): HandoverEvent => ({ ...effect, kind: "effect-settled", payload: { machine, state: "aborted", receipt: null, lineage: null } })),
+    ];
+  }).flat());
+  await relay.restart();
+  relay.daemons["host-a"].state.messages = [mailRow(400)];
+  assertRefused(await apply(relay, 3), ...unavailable(AUTHORITY, "limit-exceeded"));
+  assert.equal(steps(relay, "host-a", "prepare").length, 2);
+});
+
+test("a restart of an endpoint under the same identity stops the handover", async t => {
+  const relay = await relayWith(t, 0);
+  assert.equal((await apply(relay)).status, 200);
+  const sequence = relay.sequence();
+  for (const machine of ["host-a", "host-b"] as const) {
+    relay.daemons[machine].state.behavior = (_call, _res, data) => ({ ...data, runtimes: (data.runtimes as Json[]).map(entry => ({ ...entry, runtime_generation: 7 })) });
+    assertRefused(await apply(relay, 3), 409, "session-incarnation-conflict", {}, machine);
+    relay.daemons[machine].state.behavior = null;
+  }
+  assert.equal(relay.sequence(), sequence);
+
+  const other = await relayWith(t, 1);
+  other.daemons["host-b"].state.behavior = (call, _res, data) => call.step === "prepare" ? { ...data, runtimes: (data.runtimes as Json[]).map(entry => ({ ...entry, runtime_generation: 7 })) } : data;
+  assertRefused(await apply(other), 409, "session-incarnation-conflict", {}, "between the first look and the reservation");
+  assertSettled(other, 0, 1);
+});
+
+test("the largest message fits, and an existing copy is recorded as such", async t => {
+  const relay = await relayWith(t, 1);
+  const body = "\u0001".repeat(16 * 1024);
+  const body_sha256 = createHash("sha256").update(body).digest("hex");
+  relay.daemons["host-a"].state.messages[0]!.reason = "already-forwarded";
+  relay.daemons["host-a"].state.delivery = value => {
+    const envelope = value.envelope as Json;
+    return { ...value, envelope: { ...envelope, body, body_sha256, forwarding: { ...envelope.forwarding as Json, body_sha256 } } };
+  };
+  const reply = await apply(relay);
+  assert.deepEqual(states(reply.body), ["delivered"], reply.text);
+  assert.equal([...relay.daemons["host-b"].inbox.values()][0]!.body, body);
+  const reserved = kinds(relay, "effect-reserved").at(-1)!.payload as { delivery: Json };
+  assert.deepEqual([reserved.delivery.already_forwarded, reserved.delivery.body_sha256], [true, body_sha256]);
+});
+
+test("a receipt must belong to exactly this copy at exactly this successor", async t => {
+  const successor = { machine: "host-b", session_id: "successor", session_incarnation: "successor-launch" };
+  for (const change of [{ message_id: id(5) }, { recipient: { ...successor, session_incarnation: "other-launch" } }, { recipient: { ...successor, machine: "host-d" } }]) {
+    const relay = await relayWith(t, 1);
+    relay.daemons["host-b"].state.behavior = (_call, _res, data) => data.receipt ? { ...data, receipt: { ...data.receipt as Json, ...change } } : data;
+    const unclear = await apply(relay);
+    assert.deepEqual(((unclear.body.data as Json).messages as Json[]).map(row => [row.state, row.reason, row.receipt]), [["delivery-unknown", "delivery-unknown", null]], unclear.text);
+    assertRefused(await apply(relay), ...unavailable("host-b", "missing-evidence"));
+    assert.equal(relay.daemons["host-a"].state.messages.length, 1, "the source keeps its row");
+    relay.daemons["host-b"].state.behavior = null;
+    assert.deepEqual(states((await apply(relay)).body), ["delivered"]);
+  }
+});
+
+test("a pair that changed since the last look is given up on every host and opens under a new ID", async t => {
+  for (const [step, code] of [["observe", "lifecycle-changed"], ["prepare", "handover-reconcile-required"]] as const) {
+    const relay = await relayWith(t, 1);
+    const { state } = relay.daemons["host-b"];
+    // The first attempt leaves the pair reserved and undecided.
+    state.intercept = (call, res) => { if (call.step === "observe") return false; if (call.step === "prepare") return false; res.destroy(); return true; };
+    state.behavior = (call, res, data) => { if (call.step !== "prepare") return data; res.destroy(); return undefined; };
+    assertRefused(await apply(relay), ...unavailable("host-b", "unreachable"), code);
+    const [first] = kinds(relay, "effect-opened");
+    assert.equal(kinds(relay, "effect-decided").length, 0);
+    state.behavior = null;
+    state.intercept = (call, res) => {
+      if (call.step !== step || call.effect !== first!.effect_id) return false;
+      answer(res, 409, { ok: false, error: { code, message: PEER_TEXT, details: {} } });
+      return true;
+    };
+    const reply = await apply(relay);
+    assert.deepEqual([reply.status, states(reply.body)], [200, ["delivered"]], `${code}: ${reply.text}`);
+    for (const machine of ["host-a", "host-b", "host-c"] as const) {
+      const calls = relay.daemons[machine].calls.filter(call => call.effect === first!.effect_id).map(call => call.step);
+      // A host that has just confirmed its reservation needs no second question.
+      assert.deepEqual(calls.slice(-2), [step === "observe" || machine === "host-b" ? "inspect" : "prepare", "abort"], `${machine} ${code}`);
+    }
+    assert.deepEqual(kinds(relay, "effect-decided").map(event => (event.payload as Json).result), ["abort", "commit", "commit"]);
+    assertSettled(relay, 1);
+  }
+});
+
+test("a reason of a message counts only for its own reservation, and the next row waits for the abort", async t => {
+  const relay = await relayWith(t, 2);
+  const { state } = relay.daemons["host-b"];
+  const quota = (res: import("node:http").ServerResponse) => answer(res, 409, { ok: false, error: { code: "quota-exceeded", message: PEER_TEXT, details: {} } });
+  state.intercept = (call, res) => { if (call.step !== "prepare") return false; quota(res); return true; };
+  assertRefused(await apply(relay), ...unavailable("host-b", "missing-evidence"), "the pair has no message");
+  state.intercept = (call, res) => {
+    if (call.step === "prepare" && call.body.delivery) { quota(res); return true; }
+    if (call.step !== "abort") return false;
+    res.destroy();
+    return true;
+  };
+  const reply = await apply(relay);
+  assertRefused(reply, ...unavailable("host-b", "unreachable"));
+  assert.equal(steps(relay, "host-b", "prepare").filter(call => call.body.delivery).length, 1, "the second row did not start");
+  state.intercept = null;
+  assert.deepEqual(states((await apply(relay)).body), ["delivered", "delivered"]);
+  assertSettled(relay, 2);
+});
+
+test("an unclear host outweighs a clear refusal of another host", async t => {
+  const relay = await relayWith(t, 0);
+  relay.daemons["host-a"].state.intercept = (call, res) => { if (call.step !== "prepare") return false; answer(res, 403, { ok: false, error: { code: "handover-role-invalid", message: PEER_TEXT, details: {} } }); return true; };
+  relay.daemons["host-b"].state.intercept = (call, res) => { if (call.step === "observe") return false; res.destroy(); return true; };
+  assertRefused(await apply(relay), ...unavailable("host-b", "unreachable"));
+  assert.equal(kinds(relay, "effect-decided").length, 0);
+});
+
+test("one host for both endpoints may return the delivery too", async t => {
+  const relay = await relayWith(t, 1);
+  const local = session("host-a", "successor");
+  relay.claim("owner-1", local);
+  relay.daemons["host-a"].state.behavior = (call, _res, data) => {
+    if (call.step !== "prepare" || !call.body.source_message_id) return data;
+    const copy = (relay.daemons["host-a"].effects.get(call.effect)!.delivery!.envelope as Json).message_id as string;
+    return { ...data, delivery: { envelope: transferEnvelope(mailRow(100), source, local, copy), source_message_id: id(100), source_revision: 1, kind: "ordinary" } };
+  };
+  const reply = await apply(relay, 2, { destination: local });
+  assert.deepEqual([reply.status, states(reply.body)], [200, ["delivered"]], reply.text);
+  assert.equal((kinds(relay, "effect-reserved").at(-1)!.payload as { delivery: Json }).delivery.original_message_id, id(100));
+});
+
+test("a changed pair is not given up against a host that has committed it, or before every host confirms", async t => {
+  const relay = await relayWith(t, 0);
+  const { state, effects } = relay.daemons["host-b"];
+  const drop = (...kept: string[]) => { state.intercept = (call, res) => { if (kept.includes(call.step)) return false; res.destroy(); return true; }; };
+  drop("observe");
+  assertRefused(await apply(relay), ...unavailable("host-b", "unreachable"));
+  const effect = kinds(relay, "effect-opened")[0]!.effect_id!;
+  const changed = (...lost: string[]) => { state.intercept = (call, res) => {
+    if (lost.includes(call.step)) { res.destroy(); return true; }
+    if (call.step !== "observe") return false;
+    answer(res, 409, { ok: false, error: { code: "lifecycle-changed", message: PEER_TEXT, details: {} } });
+    return true;
+  }; };
+  effects.set(effect, { state: "committed", row: null, delivery: null, receipt: null });
+  changed();
+  assertRefused(await apply(relay), ...unavailable("host-b", "missing-evidence"));
+  assert.equal(kinds(relay, "effect-decided").length, 0);
+  effects.delete(effect);
+  state.intercept = (call, res) => {
+    if (call.step === "abort") { res.destroy(); return true; }
+    if (call.step !== "prepare") return false;
+    answer(res, 409, { ok: false, error: { code: "handover-reconcile-required", message: PEER_TEXT, details: {} } });
+    return true;
+  };
+  assertRefused(await apply(relay), 409, "handover-reconcile-required");
+  assert.equal(kinds(relay, "effect-opened").length, 1, "no new pair before every host has confirmed the abort");
+  state.intercept = null;
+  assert.equal((await apply(relay)).status, 200);
+  assertSettled(relay, 0);
+});
+
+test("a message that changed after the batch was recorded needs a new batch", async t => {
+  const relay = await relayWith(t, 2);
+  const { state } = relay.daemons["host-a"];
+  state.behavior = (call, _res, data) => {
+    if (call.step === "commit") state.messages = state.messages.map(row => row.source_message_id === id(101) ? { ...row, source_revision: 2 } : row);
+    return data;
+  };
+  const reply = await apply(relay);
+  assert.deepEqual([states(reply.body), (reply.body.data as Json).remaining_unread], [["delivered"], 1], reply.text);
+  assert.ok(steps(relay, "host-a", "prepare").every(call => call.body.source_message_id !== id(101)));
+  state.behavior = null;
+  assert.deepEqual(states((await apply(relay, 3)).body), ["delivered"]);
+});
+
+test("a message that another request is moving is not moved a second time", async t => {
+  const relay = await relayWith(t, 1);
+  assert.equal((await apply(relay, 9, {})).status, 200);
+  relay.daemons["host-a"].state.messages = [mailRow(300)];
+  let other: Promise<{ status: number; body: Json }> | undefined;
+  relay.daemons["host-b"].state.behavior = async (call, _res, data) => {
+    // The first request has seen the message. Now the second one moves it completely.
+    const looks = relay.daemons["host-b"].calls.filter(({ step, body }) => step === "observe" && (body.request as Json).request_id === id(2)).length;
+    if (!other && call.step === "observe" && looks === 2) { other = apply(relay, 3); assert.deepEqual(states((await other).body), ["delivered"]); }
+    return data;
+  };
+  assert.deepEqual(states((await apply(relay)).body), ["delivered"], "the result of the other request counts");
+  assert.ok(other);
+  assertSettled(relay, 2);
+  assert.equal(kinds(relay, "effect-opened").filter(event => (event.payload as { target: Json }).target.source_message_id === id(300)).length, 1);
+});
+
+test("a fresh key never continues the open pair of another key", async t => {
+  const relay = await relayWith(t, 1);
+  const { state } = relay.daemons["host-b"];
+  state.intercept = (call, res) => { if (call.step === "observe") return false; res.destroy(); return true; };
+  assertRefused(await apply(relay), ...unavailable("host-b", "unreachable"));
+  state.intercept = null;
+  assert.deepEqual(states((await apply(relay, 3)).body), ["delivered"]);
+  const requests = new Map<string, unknown>();
+  for (const { effect, body } of relay.daemons["host-a"].calls) {
+    const { request_id } = body.request as Json;
+    assert.equal(requests.get(effect) ?? request_id, request_id, "an effect belongs to one request");
+    requests.set(effect, request_id);
+  }
+  assertSettled(relay, 1);
+});

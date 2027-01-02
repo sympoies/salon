@@ -210,7 +210,7 @@ test("a machine that is switched off or not granted cannot take part", async t =
   assertNoEffect(relay, relay.sequence());
 });
 
-test("everything that would change state is refused before any call", async t => {
+test("every operation that is not supported yet is refused before any call", async t => {
   const relay = await handoverRelay(t);
   const sequence = relay.sequence();
   const requests: [string, string, Json, readonly [number, string, object]][] = [
@@ -219,7 +219,6 @@ test("everything that would change state is refused before any call", async t =>
     ["rollback of a child", "parent", relay.parent({ direction: "rollback" }), [503, "handover-rollback-unavailable", {}]],
     ["final preview", "transfer", relay.transfer({ final: true }), unavailable(AUTHORITY, "incomplete-scan")],
     ["final apply", "transfer", relay.transfer({ final: true, apply: true }), unavailable(AUTHORITY, "incomplete-scan")],
-    ["apply", "transfer", relay.transfer({ apply: true }), unavailable(AUTHORITY, "missing-evidence")],
     ["parent change", "parent", relay.parent(), unavailable(AUTHORITY, "missing-evidence")],
   ];
   for (const [name, op, body, expected] of requests) assertRefused(await relay.send(op, body), ...expected, name);
@@ -313,7 +312,7 @@ test("a change during the calls withholds the result and the details", async t =
 });
 
 test("a failed or incompatible daemon is reported under its configured key with a fixed cause", async t => {
-  const relay = await handoverRelay(t, { callTimeoutMs: 400 });
+  const relay = await handoverRelay(t, { limits: { callMs: 400 } });
   const sequence = relay.sequence();
   const injected = { machine: PEER_TEXT, cause: "missing-evidence", note: PEER_TEXT };
   const failures: [string, NonNullable<Relay["daemons"]["host-a"]["state"]["behavior"]>, string][] = [
@@ -486,7 +485,7 @@ test("routine and unauthenticated records have their own bounds and durable coun
   assert.deepEqual(kept(), { mutation: 3, routine: 4096, unverified: 256 });
   assert.equal(relay.dropped().find(row => row.retention === "unverified")!.dropped, 3);
   assert.equal(relay.sequence(), sequence);
-  await relay.edge.shutdown();
+  await relay.stop();
   const routine = relay.dropped().filter(row => row.retention === "routine").map(row => [row.operation, row.reason, row.dropped]);
   assert.deepEqual(routine, [["transfer", "handover-invalid", 2], ["transfer", "observed", 1]]);
 });

@@ -107,6 +107,7 @@ import { endEarlierSignIns } from "./mainTokenChange.ts";
 import { secureStateDatabase } from "./stateDatabase.ts";
 import { HandoverAudit } from "./handover/audit.ts";
 import { openHandoverAuthority } from "./handover/authority.ts";
+import { LIMITS, type Limits } from "./handover/clock.ts";
 import { requireAuthorityKey, sameDirectory } from "./handover/evidence.ts";
 import type { ProtectedRecords } from "./handover/protectedRecord.ts";
 import { handleHandover, handoverOperation } from "./handover/routes.ts";
@@ -327,9 +328,9 @@ export interface EdgeServerOptions {
   readonly pendingRecoveryIntervalMs?: number;
   readonly attachHealth?: MachineHealth;
   readonly board?: BoardServiceOptions;
-  /** Tests only: another root for the protected handover files, and a shorter daemon deadline. */
+  /** Tests only: another root for the protected handover files, and shorter deadlines. */
   readonly handoverRecords?: ProtectedRecords;
-  readonly handoverCallTimeoutMs?: number;
+  readonly handoverLimits?: Limits;
   /** Edge extensions from the distribution entry; core passes none. */
   readonly extensions?: readonly EdgeExtension[];
 }
@@ -1092,7 +1093,7 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
   const handoverAuthority = openHandoverAuthority(config, accessStore, options.handoverRecords);
   const handover = handoverAuthority && accessStore ? {
     config, store: accessStore, authority: handoverAuthority, authorityKey: config.handover!.authorityKey, audit: new HandoverAudit(config.accessDbPath!),
-    disabledMachines: (principal: PrincipalConfig) => machinePreferences?.disabled(principal.id) ?? new Set<string>(), callTimeoutMs: options.handoverCallTimeoutMs ?? 15_000,
+    disabledMachines: (principal: PrincipalConfig) => machinePreferences?.disabled(principal.id) ?? new Set<string>(), limits: options.handoverLimits ?? LIMITS,
   } : null;
   if (handover) server.once("close", () => { handover.authority.close(); handover.audit.close(); });
   if (machinePreferences) server.once("close", () => machinePreferences.close());
