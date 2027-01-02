@@ -313,13 +313,17 @@ test("a copy forwarded before the handover needs the rest of its proof", async t
   relay.resume("predecessor");
   offerBack(relay);
   const { state, unread } = relay.daemons["host-b"];
-  const earlier = before(relay.endpoints.successor.base), never = address(session("host-b", "never"));
+  const earlier = before(relay.endpoints.successor.base), { base: predecessor } = relay.endpoints.predecessor;
+  const sentBy = (forwarder: Json) => (value: Json): Json => way({ original_recipient: forwarder, hops: [{ ...forwarding(value).hops[0]!, forwarder }] })(value);
   const changed = (change: Json) => (value: Json): Json => ({ ...value, envelope: { ...value.envelope as Json, ...change } });
   const cases: [string, (value: Json) => Json][] = [
     ["another message", lastHop(() => ({ source_message_id: id(300) }))],
+    ["another message of the predecessor", value => way({ original_recipient: address(session("host-e", "first")), hops: [
+      { ...forwarding(value).hops[0]!, forwarder: address(session("host-e", "first")), recipient: address(predecessor), recipient_transfers: undefined }, { ...forwarding(value).hops[0]!, source_message_id: id(150) }] })(value)],
     ["another original message", value => way({ original_message_id: id(300), hops: [{ ...forwarding(value).hops[0]!, source_message_id: id(300) }] })(value)],
     ["another expiry", value => changed({ expires_at_epoch: Number((value.envelope as Json).expires_at_epoch) - 1 })(value)],
-    ["another forwarder", value => way({ original_recipient: never, hops: [{ ...forwarding(value).hops[0]!, forwarder: never }] })(value)],
+    ["another session of the predecessor's host", sentBy(address(session(predecessor.machine, "never")))],
+    ["the same session ID on another host", sentBy({ ...address(predecessor), machine: "host-e" })],
     ["no carry under the handover", carry(transfers => transfers.slice(0, 1))],
     ["no carry at all", lastHop(() => ({ recipient: address(relay.endpoints.successor.record.identity), recipient_transfers: [] }))],
     ["a carry before the handover that ends elsewhere", carry(([first, second]) => [{ ...first, to: { ...address(earlier), session_incarnation: "another" } }, { ...second, from: { ...address(earlier), session_incarnation: "another" }, controller: { ...address(earlier), session_incarnation: "another" } }])],
@@ -343,10 +347,13 @@ test("a copy that the journal does not have as already forwarded gets no easier 
   relay.resume("predecessor");
   offerBack(relay);
   const { state } = relay.daemons["host-b"];
+  // The row has room for one more carry before the recorded one.
+  for (const copy of relay.daemons["host-b"].unread.keys()) relay.daemons["host-b"].unread.set(copy, 3);
+  offerBack(relay);
   const successor = relay.endpoints.successor.base, { base: predecessor } = relay.endpoints.predecessor;
   const cases: [string, (value: Json) => Json][] = [
     ["an older carry", value => lastHop(({ recipient_transfers }) => ({ recipient: address(before(successor)),
-      recipient_transfers: [{ ...recipient_transfers![0]!, from: address(before(successor)), to: address(successor), controller: address(before(successor)) }, { ...recipient_transfers![0]!, source_revision: 2 }] }))({ ...value, source_revision: 9 })],
+      recipient_transfers: [{ ...recipient_transfers![0]!, from: address(before(successor)), to: address(successor), controller: address(before(successor)) }, { ...recipient_transfers![0]!, source_revision: 2 }] }))(value)],
     ["an earlier launch of the predecessor", value => way({ original_recipient: address(before(predecessor)), hops: [{ ...forwarding(value).hops[0]!, forwarder: address(before(predecessor)) }] })(value)],
     ["another revision", lastHop(() => ({ source_revision: 2 }))],
     ["a way through another session", value => way({ hops: [{ ...forwarding(value).hops[0]!, recipient: address(session("host-e", "between")), recipient_transfers: undefined },
