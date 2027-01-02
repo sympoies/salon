@@ -1,7 +1,8 @@
-import { assertBindable, assertBound, assertRoom, digestOf, reconcile, type Applying } from "./apply.ts";
+import { assertBindable, assertRoom, digestOf, reconcile, type Applying } from "./apply.ts";
+import { recordResumes } from "./chain.ts";
 import { RelayEffect } from "./effects.ts";
 import type { HandoverEvent } from "./events.ts";
-import type { Ledger } from "./ledger.ts";
+import type { Ledger, Resume } from "./ledger.ts";
 import { verifyPolicy } from "./policy.ts";
 import { Refusal } from "./refusal.ts";
 import { settled, verifyEndpoints } from "./transfer.ts";
@@ -31,9 +32,9 @@ export async function applyParent(work: Applying<ParentRequest>): Promise<object
     const results = await Promise.allSettled(effect.machines.map(machine => effect.observeParent(machine)));
     check();
     const attestations = settled(results);
-    assertBound(ledger().bound, verifyEndpoints(effect.machines, attestations, caller, request));
+    const { resumes } = verifyEndpoints(effect.machines, attestations, caller, request, ledger());
     verifyPolicy(effect.machines, attestations, child.machine);
-    open(work, effect);
+    open(work, effect, resumes);
     await effect.prepare(check);
     await effect.settle();
   }
@@ -43,27 +44,29 @@ export async function applyParent(work: Applying<ParentRequest>): Promise<object
 }
 
 /** Records the request and its effect, after the placement that names the host of the child. */
-function open(work: Applying<ParentRequest>, effect: RelayEffect): void {
+function open(work: Applying<ParentRequest>, effect: RelayEffect, resumes: readonly Resume[]): void {
   const { ctx, caller, request, check, intend } = work;
   const { handover_id, request_id, child, runtime_generation, if_revision } = request;
   const { evidence } = ctx.authority;
   intend();
   ctx.authority.participants(check().owner);
-  const step = (derive: (recorded: Ledger) => Pick<HandoverEvent, "kind" | "payload"> & { effect_id?: string } | null): void =>
+  const step = (derive: (recorded: Ledger | undefined) => Pick<HandoverEvent, "kind" | "payload"> & { effect_id?: string } | null): void =>
     evidence.next(handover_id, (recorded, state) => {
       assertBindable(work, recorded, state);
-      const event = derive(recorded!);
+      const event = derive(recorded);
       return event && { effect_id: null, ...event, handover_id } as HandoverEvent;
     });
-  step(recorded => recorded.requests.has(request_id) ? null : { kind: "request-bound", payload: {
+  recordResumes(resumes, step);
+  step(recorded => recorded!.requests.has(request_id) ? null : { kind: "request-bound", payload: {
     request_id, caller, operation: "parent", direction: "forward", final: false, request_sha256: digestOf(caller, request) } });
-  step(recorded => {
+  step(found => {
+    const recorded = found!;
     // Another attempt for this child, or for this key, is still on its way or has just ended.
     const busy = recorded.childEffect(request_id)?.decided?.result === "commit" || [...recorded.effects.values()].some(({ opened: { target }, decided }) =>
       !decided && target.kind === "child" && target.child.machine === child.machine && target.child.session_id === child.session_id);
     if (busy) throw new Refusal("handover-reconcile-required");
     assertRoom(ctx, recorded);
-    const { predecessor, successor } = recorded.bound;
+    const { predecessor, successor } = recorded.current;
     return { kind: "effect-opened", effect_id: effect.id, payload: {
       request_id, direction: "forward", source: predecessor, destination: successor, target: { kind: "child", child, runtime_generation, if_revision } } };
   });

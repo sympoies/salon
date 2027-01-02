@@ -2,7 +2,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { destinationFor } from "../successionStop.ts";
 import type { Admission, HandoverContext } from "./admission.ts";
 import type { Identity } from "./events.ts";
-import { invalidRequest, isCause, isPeerRefusal, isRevisionConflict, isRowReason, MissingCopy, missing, Refusal, revisionConflict, RowRefusal, type Part } from "./refusal.ts";
+import { sameSession } from "./ledger.ts";
+import { FAILED_SUCCESSOR, invalidRequest, isCause, isPeerRefusal, isRevisionConflict, isRowReason, MissingCopy, missing, Refusal, revisionConflict, RowRefusal, type Part } from "./refusal.ts";
 import { encodeExact, MAX_REPLY_BYTES, parseExact, wireRequest, type ClientRequest, type Operation } from "./wire.ts";
 
 const BINDING_SECONDS = 15;
@@ -24,6 +25,9 @@ const object = (value: unknown): Json | null => value !== null && typeof value =
 const UNSETTLED_SOURCE = "Resolve any pending resume. Resume the predecessor successfully and stop it again.";
 const UNSETTLED_DESTINATION = "Resolve any pending resume and verify the successor is running with a matching ready broker.";
 
+/** Native launch evidence is gone for good. It counts only from the host of an endpoint. */
+const LOST_EVIDENCE = "Launch evidence is missing. Both sessions remain locked. Nothing was deleted. Manual reactivation is unavailable.";
+
 function partsOf(machine: string, request: ClientRequest, step: Step["step"]): Part[] {
   const parts: Part[] = [];
   if (machine === request.source.machine || machine === request.destination.machine) parts.push("endpoint");
@@ -41,7 +45,8 @@ function peerRefusal(machine: string, { caller, request, step, row, copied }: St
   if (step === "prepare" && row && isRowReason(code)) return new RowRefusal(code);
   if (code === "coordination-unauthorized" && status === 401 && machine === caller.machine) return new Refusal(code, { machine });
   if (isPeerRefusal(status, code, partsOf(machine, request, step))) {
-    if (!isRevisionConflict(code)) return new Refusal(code, { machine });
+    const failed = code === "session-incarnation-conflict" && message === FAILED_SUCCESSOR && machine === request.destination.machine;
+    if (!isRevisionConflict(code)) return new Refusal(code, { machine, ...(failed ? { text: FAILED_SUCCESSOR } : {}) });
     const current = object(error.details)?.current_revision;
     return typeof current === "bigint" && current < 1n << 64n ? revisionConflict(machine, current) : missing(machine, "missing-evidence");
   }
@@ -52,7 +57,8 @@ function peerRefusal(machine: string, { caller, request, step, row, copied }: St
   if (step === "prepare" && copied && status === 503 && cause === "missing-evidence") return new MissingCopy(machine);
   const hint = cause === "endpoint-unsettled" && ((message === UNSETTLED_SOURCE && machine === request.source.machine)
     || (message === UNSETTLED_DESTINATION && machine === request.destination.machine));
-  return missing(machine, cause, hint ? message as string : undefined);
+  const lost = cause === "missing-evidence" && message === LOST_EVIDENCE && partsOf(machine, request, step).includes("endpoint");
+  return missing(machine, cause, hint || lost ? message as string : undefined);
 }
 
 export interface Step {
@@ -81,10 +87,13 @@ export async function callDaemon<T>(ctx: HandoverContext, { owner }: Pick<Admiss
   const peer = destinationFor(ctx.config, machine);
   if (!peer) throw missing(machine, "missing-evidence");
   const attesting = step === "observe" || step === "prepare";
+  // The resumes of an endpoint count from the launch that the handover was bound to.
+  const bound = attesting ? ctx.authority.evidence.ledger(request.handover_id)?.bound : undefined;
+  const base = (identity: Identity, held: Identity | undefined): Identity => held && sameSession(held, identity) ? held : identity;
   const body = Buffer.from(encodeExact({
     request: wireRequest(request), step, effect_id: effectId, ...(scan ? { scan } : {}), ...members,
-    ...(attesting && request.source.machine === machine ? { predecessor_base: request.source } : {}),
-    ...(attesting && request.destination.machine === machine ? { successor_base: request.destination } : {}),
+    ...(attesting && request.source.machine === machine ? { predecessor_base: base(request.source, bound?.predecessor.identity) } : {}),
+    ...(attesting && request.destination.machine === machine ? { successor_base: base(request.destination, bound?.successor.identity) } : {}),
   }));
   if (body.length > MAX_BODY_BYTES) throw missing(machine, "limit-exceeded");
   const nonce = newUuidV7();

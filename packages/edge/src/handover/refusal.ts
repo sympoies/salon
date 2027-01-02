@@ -39,6 +39,9 @@ const CODES: Readonly<Record<string, readonly [number, string]>> = {
   "handover-rollback-unavailable": [503, "This installation cannot reverse a handover."],
 };
 
+/** The guidance of the contract after a failed start of the successor. */
+export const FAILED_SUCCESSOR = "Rollback requires the same successor to launch and stop again. If it cannot start, see ‘Reactivate the predecessor without rollback’ in the session lifecycle runbook.";
+
 /** The codes that a daemon may report for its own sessions. Every other answer is a proof that failed. */
 const PEER_CODES: ReadonlySet<string> = new Set(["handover-owner-mismatch", "handover-role-invalid", "session-incarnation-conflict",
   "session-state-mismatch", "handover-binding-conflict", "handover-order-invalid", "lifecycle-changed", "session-termination-in-progress",
@@ -61,7 +64,7 @@ export class Refusal extends HandoverError {
   /** It is set for missing evidence only. */
   readonly cause: Cause | null;
   readonly text: string;
-  /** What the operator has to correct at this relay. Only the audit has it. */
+  /** What the operator has to correct at this relay, or what is wrong with a resume chain. Only the audit has it. */
   readonly failure: string | null;
   /** The revision that a child has now. It is set for a revision conflict only. */
   readonly revision: bigint | null;
@@ -88,7 +91,7 @@ export class Refusal extends HandoverError {
 /** What the caller learns from a refusal while an effect is open or after one is decided. The plain code would read as if nothing had changed. */
 export const unresolved = (failure: unknown): unknown => failure instanceof Refusal && failure.cause === null ? stillOpen(failure) : failure;
 /** The same for a failure with a cause, which then only the audit names. */
-export const stillOpen = ({ code, machine, refused }: Refusal): Refusal => new Refusal("handover-reconcile-required", { machine, refused: refused ?? code });
+export const stillOpen = ({ code, machine, refused, failure }: Refusal): Refusal => new Refusal("handover-reconcile-required", { machine, refused: refused ?? code, failure });
 export const revisionConflict = (machine: string, revision: bigint): Refusal => new Refusal(REVISION_CONFLICT, { machine, revision });
 export const isRevisionConflict = (code: string): boolean => code === REVISION_CONFLICT;
 export const missing = (machine: string, cause: Cause, text?: string): Refusal => new Refusal(EVIDENCE, { machine, cause, text });

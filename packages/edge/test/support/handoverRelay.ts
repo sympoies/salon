@@ -87,7 +87,15 @@ export const lineage = (owned: Child): Json => ({
 /** The largest revision that can still increase. */
 export const LAST_REVISION = "18446744073709551614";
 
-async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagement: Map<string, boolean | null>) {
+interface Launch { readonly identity: Identity; readonly runtime_generation: string }
+export type Outcome = "resumed" | "failed-kept" | "failed-restored" | "failed-record-only";
+/** One of the two sessions as its host knows it: the launch that the handover was bound to, and every resume since then. */
+export interface Endpoint { base: Identity; record: Launch; broker: Launch; readonly steps: Json[] }
+const endpoint = (identity: Identity): Endpoint => ({ base: identity, record: { identity, runtime_generation: MAX_U64 }, broker: { identity, runtime_generation: MAX_U64 }, steps: [] });
+export const sameSession = (left: Identity, right: Identity): boolean =>
+  left.machine === right.machine && left.session_id === right.session_id && left.session_created_at === right.session_created_at;
+
+async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagement: Map<string, boolean | null>, endpoints: Record<"predecessor" | "successor", Endpoint>) {
   const calls: Call[] = [];
   const nonces = new Set<unknown>();
   const faults: unknown[] = [];
@@ -131,8 +139,10 @@ async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagemen
       const request = body.request as { source: Identity; destination: Identity; child?: Identity; runtime_generation: unknown; if_revision: unknown };
       const isSource = request.source.machine === machine, isDestination = request.destination.machine === machine;
       const attesting = step === "observe" || step === "prepare";
+      const known = (identity: Identity): Endpoint | undefined => Object.values(endpoints).find(({ base }) => sameSession(base, identity));
+      const baseOf = (identity: Identity): Identity => known(identity)?.base ?? identity;
       assert.deepEqual([body.predecessor_base, body.successor_base],
-        [attesting && isSource ? request.source : undefined, attesting && isDestination ? request.destination : undefined]);
+        [attesting && isSource ? baseOf(request.source) : undefined, attesting && isDestination ? baseOf(request.destination) : undefined], "the launches that the handover was bound to");
       const scan = body.scan !== undefined;
       if (scan) assert.deepEqual([body.scan, step, op], [true, "observe", "transfer"]);
       assert.ok(calls.every(earlier => earlier.effect !== effect_id || (earlier.body.scan !== undefined) === scan), "a scan has its own effect");
@@ -140,9 +150,14 @@ async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagemen
       calls.push(call);
       if (state.intercept?.(call, res)) return;
 
+      if (attesting && [request.source, request.destination].some(identity => identity.machine === machine
+        && (known(identity)?.record.identity.session_incarnation ?? identity.session_incarnation) !== identity.session_incarnation)) {
+        answer(res, 409, { ok: false, error: { code: "session-incarnation-conflict", message: PEER_TEXT, details: {} } });
+        return;
+      }
       const caller = binding.caller as Identity;
       const runtime = (identity: Identity, stopped: boolean) => ({
-        identity, runtime_generation: u64(MAX_U64), role: "domain-coordinator", lifecycle_managed: state.managed, display_revision: 0, stopped, ready: !stopped,
+        identity, runtime_generation: u64(known(identity)?.record.runtime_generation ?? MAX_U64), role: "domain-coordinator", lifecycle_managed: state.managed, display_revision: 0, stopped, ready: !stopped,
       });
       const same = (left: Identity, right: Identity) => JSON.stringify(left) === JSON.stringify(right);
       const owned = request.child?.machine === machine ? state.children.find(({ identity }) => same(identity, request.child!)) : undefined;
@@ -186,8 +201,8 @@ async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagemen
             state.remaining = Math.max(0, state.remaining - 1);
           }
           if (settled.state === "prepared" && owned) {
-            assert.deepEqual(body.runtimes, [{ ...runtime(request.source, true), lifecycle_managed: attestedManagement.get(request.source.machine) ?? null },
-              { ...runtime(request.destination, false), lifecycle_managed: attestedManagement.get(request.destination.machine) ?? null }], "the writer gets both endpoints as their hosts attested them");
+            assert.deepEqual(body.runtimes, decode(encode([{ ...runtime(request.source, true), lifecycle_managed: attestedManagement.get(request.source.machine) ?? null },
+              { ...runtime(request.destination, false), lifecycle_managed: attestedManagement.get(request.destination.machine) ?? null }])), "the writer gets both endpoints as their hosts attested them");
             owned.parent = request.destination;
             owned.revision = (BigInt(owned.revision) + 1n).toString();
             owned.moves.push(effect_id);
@@ -214,9 +229,9 @@ async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagemen
           ...(owned ? [{ ...runtime(owned.identity, false), runtime_generation: u64(owned.generation), role: "Reviewer_1" }] : []),
         ],
         ...(op === "parent" ? { lifecycle_enforced: state.enforced } : {}),
-        ...(isSource ? { predecessor_resumes: [], ...(step === "observe" && op === "transfer" && !scan ? { messages: state.messages, remaining_unread: state.remaining, other_incarnation_unread: state.other } : {}) } : {}),
+        ...(isSource ? { predecessor_resumes: known(request.source)?.steps ?? [], ...(step === "observe" && op === "transfer" && !scan ? { messages: state.messages, remaining_unread: state.remaining, other_incarnation_unread: state.other } : {}) } : {}),
         ...(delivery ? { delivery } : {}),
-        ...(isDestination ? { successor_resumes: [] } : {}),
+        ...(isDestination ? { successor_resumes: known(request.destination)?.steps ?? [] } : {}),
       };
       const replied = state.behavior ? await state.behavior(call, res, data) : data;
       if (replied) answer(res, 200, { ok: true, data: replied });
@@ -254,7 +269,8 @@ export async function handoverRelay(t: TestContext, options: RelayOptions = {}) 
   const coordinator = session(options.coordinator ?? "host-c", "coordinator");
   /** What each host said about its sessions on its last prepare. */
   const attestedManagement = new Map<string, boolean | null>();
-  const daemons = Object.fromEntries(await Promise.all(MACHINES.map(async machine => [machine, await fixtureDaemon(t, machine, attestedManagement)]))) as Record<Machine, Daemon>;
+  const endpoints = { predecessor: endpoint(source), successor: endpoint(destination) };
+  const daemons = Object.fromEntries(await Promise.all(MACHINES.map(async machine => [machine, await fixtureDaemon(t, machine, attestedManagement, endpoints)]))) as Record<Machine, Daemon>;
   const directories = pairDirectories(t);
   initializeHandoverEvidence(directories);
   const tree = protectedTree(t);
@@ -278,6 +294,24 @@ export async function handoverRelay(t: TestContext, options: RelayOptions = {}) 
     return owned;
   };
   const owned = adopt(child, LAST_REVISION);
+  /** Sets the generation at which the handover finds an endpoint. */
+  const startAt = (name: keyof typeof endpoints, runtime_generation: string): void => {
+    const { base } = endpoints[name];
+    endpoints[name].record = endpoints[name].broker = { identity: base, runtime_generation };
+  };
+  /** Lets an endpoint try to start again, and gives the owner the launch that its record then names. */
+  const resume = (name: keyof typeof endpoints, outcome: Outcome = "resumed"): Identity => {
+    const state = endpoints[name];
+    const { record, broker, base, steps } = state;
+    const to = { identity: { ...base, session_incarnation: `${base.session_id}-launch-${steps.length + 2}` }, runtime_generation: (BigInt(record.runtime_generation) + 1n).toString() };
+    steps.push({ from: broker.identity, from_generation: u64(broker.runtime_generation), to: to.identity, to_generation: u64(to.runtime_generation), outcome,
+      ...(outcome === "failed-restored" ? { restored: { identity: record.identity, runtime_generation: u64(record.runtime_generation) } } : {}),
+      ...(outcome === "failed-record-only" ? { launch_state: "never-launched" } : {}) });
+    if (outcome !== "failed-restored") state.record = to;
+    if (outcome !== "failed-record-only") state.broker = to;
+    claim("owner-1", state.record.identity);
+    return state.record.identity;
+  };
   t.after(() => access.close());
 
   const config: EdgeConfig = makeEdgeConfig({
@@ -328,7 +362,7 @@ export async function handoverRelay(t: TestContext, options: RelayOptions = {}) 
     try { return reader.prepare(sql).all() as Json[]; } finally { reader.close(); }
   };
   return {
-    coordinator, daemons, owned, adopt, directories, tree, db, access, claim, designate, place, participants, transfer, parent, send, query,
+    coordinator, daemons, endpoints, startAt, resume, owned, adopt, directories, tree, db, access, claim, designate, place, participants, transfer, parent, send, query,
     stop: (): Promise<void> => edge.shutdown(),
     /** Starts one more edge on the same files and returns its port. */
     second: async (): Promise<number> => { const other = await start(); t.after(() => other.edge.shutdown()); return other.port; },

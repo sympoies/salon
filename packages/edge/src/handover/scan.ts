@@ -28,10 +28,9 @@ export interface Reading {
 
 /**
  * Asks every participant of the owner for its children of the source. The result is the whole list or a refusal,
- * never a part of the list. `place` returns the participants as they are now, and `verify` compares the endpoints.
+ * never a part of the list. `place` returns the participants as they are now.
  */
-export async function scanChildren({ ctx, clock, caller, request, admit, scanned }: Reading, place: (admission: Admission) => Participants,
-  verify: (endpoints: ReturnType<typeof verifyEndpoints>) => void = () => {}): Promise<ScannedChild[]> {
+export async function scanChildren({ ctx, clock, caller, request, admit, scanned }: Reading, place: (admission: Admission) => Participants): Promise<ScannedChild[]> {
   let placement: Participants | null = null;
   const report = (refusal: Refusal | null): void => scanned({ placement_revision: placement?.placement_revision ?? null,
     machine: refusal?.machine ?? null, cause: refusal?.cause ?? null, failure: refusal?.failure ?? null });
@@ -51,7 +50,7 @@ export async function scanChildren({ ctx, clock, caller, request, admit, scanned
     }));
     if (JSON.stringify(place(admit())) !== JSON.stringify(placement)) throw missing(ctx.authorityKey, "coverage-gap");
     const answers = settled(results);
-    verify(verifyEndpoints(machines, machines.map(machine => answers[hosts.indexOf(machine)]!), caller, request));
+    verifyEndpoints(machines, machines.map(machine => answers[hosts.indexOf(machine)]!), caller, request, ctx.authority.evidence.ledger(request.handover_id));
     const children = answers.flatMap(answer => answer.children);
     if (children.length > MAX_CHILDREN) throw missing(ctx.authorityKey, "incomplete-scan");
     for (const { child } of children) {
