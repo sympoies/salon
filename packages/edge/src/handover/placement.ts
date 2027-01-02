@@ -32,10 +32,11 @@ export function readPlacement(records: ProtectedRecords): Placement {
 
 /**
  * Checks one listed owner against the machines that can hold its sessions now: each machine that the
- * edge configuration lets the owner use, and each one with a retained ownership record. It never asks
- * whether a machine is online.
+ * edge configuration lets the owner use, and each one with a retained ownership record. A machine that
+ * an open handover of the owner holds stays valid after both are gone. That gives no access to it.
+ * The check never asks whether a machine is online.
  */
-export function coveredOwner(placement: Placement, owner: string, config: EdgeConfig, retained: readonly string[]): PlacementOwner {
+export function coveredOwner(placement: Placement, owner: string, config: EdgeConfig, retained: readonly string[], held: readonly string[]): PlacementOwner {
   const entry = placement.owners.find(candidate => candidate.owner === owner);
   const principal = config.principals.find(candidate => candidate.id === owner);
   if (!entry || !principal) throw new CoverageGap("owner-not-listed");
@@ -44,6 +45,6 @@ export function coveredOwner(placement: Placement, owner: string, config: EdgeCo
     principalCanAccessMachine(principal, machine) || principal.dispatchMachines?.includes(machine))]);
   if (entry.excluded.some(machine => inventory.has(machine))) throw new CoverageGap("machine-excluded");
   for (const machine of inventory) if (!entry.participants.includes(machine)) throw new CoverageGap("machine-uncovered");
-  if (!entry.participants.every(machine => inventory.has(machine) || registered.includes(machine))) throw new CoverageGap("machine-unknown");
+  if (!entry.participants.every(machine => inventory.has(machine) || registered.includes(machine) || held.includes(machine))) throw new CoverageGap("machine-unknown");
   return entry;
 }

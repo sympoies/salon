@@ -9,8 +9,10 @@ Changes in each Salon core SDK release, newest first.
 ## Unreleased
 
 - The new command `agent-console-handover` creates, inspects and backs up a handover journal and its
-  decision witness (#1635). The edge opens them only with `AGENT_CONSOLE_HANDOVER=1`, and no route
-  uses them yet. Keep the switch off. See [Handover evidence](handover-evidence.md).
+  decision witness (#1635). The edge opens them only with `AGENT_CONSOLE_HANDOVER=1`. Keep the switch
+  off. See [Handover evidence](handover-evidence.md).
+- With that switch, the edge serves the two relay routes of a coordinator handover (#1636). For now they
+  only preview a transfer. The switch also needs the new `AGENT_CONSOLE_HANDOVER_AUTHORITY_KEY`.
 - Upgrade to `agent-session` v1.47.20 or later for readers with `grant --history` (#1318).
   Older daemons provide no authorship information, so these readers see no user text from them.
   In mixed messages, readers see only the parts the daemon attributes to a person.

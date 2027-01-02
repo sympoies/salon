@@ -105,8 +105,11 @@ import { createExtensionOutbox, type ExtensionOutboxOptions } from "./extensionO
 import { createCsrfExempt, forbidCrossOrigin, sameOrigin, sameOriginOrNativeApp } from "./csrf.ts";
 import { endEarlierSignIns } from "./mainTokenChange.ts";
 import { secureStateDatabase } from "./stateDatabase.ts";
+import { HandoverAudit } from "./handover/audit.ts";
 import { openHandoverAuthority } from "./handover/authority.ts";
-import { sameDirectory } from "./handover/evidence.ts";
+import { requireAuthorityKey, sameDirectory } from "./handover/evidence.ts";
+import type { ProtectedRecords } from "./handover/protectedRecord.ts";
+import { handleHandover, handoverOperation } from "./handover/routes.ts";
 import { MachinePreferenceInitializedError, MachinePreferencesStore, applyMachinePreferences, validPreferenceReason } from "./machinePreferences.ts";
 import {
   forwardAutoResumeDaemon,
@@ -324,6 +327,9 @@ export interface EdgeServerOptions {
   readonly pendingRecoveryIntervalMs?: number;
   readonly attachHealth?: MachineHealth;
   readonly board?: BoardServiceOptions;
+  /** Tests only: another root for the protected handover files, and a shorter daemon deadline. */
+  readonly handoverRecords?: ProtectedRecords;
+  readonly handoverCallTimeoutMs?: number;
   /** Edge extensions from the distribution entry; core passes none. */
   readonly extensions?: readonly EdgeExtension[];
 }
@@ -400,8 +406,11 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
   const failedCreateLookupIntervalMs = options.failedCreateLookupIntervalMs ?? FAILED_CREATE_LOOKUP_INTERVAL_MS;
   // Validated before anything starts, so a bad extension fails startup.
   const extensions = createEdgeExtensionRegistry(options.extensions ?? []);
-  if (config.handover && sameDirectory(config.handover)) {
-    throw new Error("AGENT_CONSOLE_HANDOVER_JOURNAL_DIR and AGENT_CONSOLE_HANDOVER_WITNESS_DIR must be different directories");
+  if (config.handover) {
+    requireAuthorityKey(config.handover.authorityKey);
+    if (sameDirectory(config.handover)) {
+      throw new Error("AGENT_CONSOLE_HANDOVER_JOURNAL_DIR and AGENT_CONSOLE_HANDOVER_WITNESS_DIR must be different directories");
+    }
   }
   if (config.accessDbPath) secureStateDatabase(config.accessDbPath);
   const store = new SessionStore(config.accessDbPath ?? ":memory:", options.authNow);
@@ -1080,8 +1089,12 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     store.close(); testCredentials?.close(); deviceCredentials.close(); companionInbox.close();
   });
   if (accessStore) server.once("close", () => accessStore.close());
-  const handoverAuthority = openHandoverAuthority(config, accessStore);
-  if (handoverAuthority) server.once("close", () => handoverAuthority.close());
+  const handoverAuthority = openHandoverAuthority(config, accessStore, options.handoverRecords);
+  const handover = handoverAuthority && accessStore ? {
+    config, store: accessStore, authority: handoverAuthority, authorityKey: config.handover!.authorityKey, audit: new HandoverAudit(config.accessDbPath!),
+    disabledMachines: (principal: PrincipalConfig) => machinePreferences?.disabled(principal.id) ?? new Set<string>(), callTimeoutMs: options.handoverCallTimeoutMs ?? 15_000,
+  } : null;
+  if (handover) server.once("close", () => { handover.authority.close(); handover.audit.close(); });
   if (machinePreferences) server.once("close", () => machinePreferences.close());
   const board = openBoardService(config, { ...options.board, removeExpiredLayoutKeys: keys => accessStore?.removeLayoutKeys(keys) });
   let boardClose: Promise<void> | undefined;
@@ -1188,6 +1201,8 @@ export function createEdgeServer(config: EdgeConfig, options: EdgeServerOptions 
     // Daemon-only authentication is separate from browser/device auth, including
     // open-access mode. Relay traffic bypasses browser debug projections.
     if (isCoordinationRoute(path)) {
+      const handoverRoute = handover && handoverOperation(path);
+      if (handoverRoute) { await handleHandover(handover, handoverRoute, req, res, url); return; }
       await handleCoordinationRelay(config, accessStore, req, res, url, board, async (principal, machine, body, startMark, lineage, reserve, recovery, onClaimed) => {
         const projectedBody = projectCreateSessionBody(body);
         const invalidField = (field: string) => {

@@ -15,21 +15,23 @@ export type CoverageFailure = "placement-missing" | "placement-invalid" | "owner
 export class CoverageGap extends HandoverError {
   readonly cause = "coverage-gap";
   readonly failure: CoverageFailure;
-  constructor(failure: CoverageFailure) { super("handover-evidence-unavailable"); this.failure = failure; }
+  /** A required host of the checked request that the placement does not name. */
+  readonly machine: string | null;
+  constructor(failure: CoverageFailure, machine: string | null = null) { super("handover-evidence-unavailable"); this.failure = failure; this.machine = machine; }
 }
 
-type Check<T> = (value: unknown) => T;
+export type Check<T> = (value: unknown) => T;
 type Checked<C> = C extends Check<infer T> ? T : never;
 
 function invalid(): never { throw new HandoverError("handover-record-invalid"); }
 
-function matching(pattern: RegExp): Check<string> {
+export function matching(pattern: RegExp): Check<string> {
   return value => typeof value === "string" && pattern.test(value) ? value : invalid();
 }
 export function oneOf<const T extends string>(...values: readonly T[]): Check<T> {
   return value => values.includes(value as T) ? value as T : invalid();
 }
-function nullable<T>(check: Check<T>): Check<T | null> {
+export function nullable<T>(check: Check<T>): Check<T | null> {
   return value => value === null ? null : check(value);
 }
 export function list<T>(check: Check<T>, max: number, min = 0): Check<T[]> {
@@ -46,14 +48,14 @@ export function shape<S extends Record<string, Check<unknown>>>(members: S): Che
   };
 }
 
-const flag: Check<boolean> = value => typeof value === "boolean" ? value : invalid();
+export const flag: Check<boolean> = value => typeof value === "boolean" ? value : invalid();
 export const count: Check<number> = value => Number.isSafeInteger(value) && (value as number) > 0 ? value as number : invalid();
-const epoch: Check<number> = value => Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : invalid();
+export const epoch: Check<number> = value => Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : invalid();
 // Configured machine keys and principal IDs keep their exact spelling.
 export const label: Check<string> = value => typeof value === "string" && value.length > 0 && Buffer.byteLength(value) <= 128
   && !/[\u0000-\u001f\u007f-\u009f]/u.test(value) ? value : invalid();
-const uuid = matching(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
-const uuidV7 = matching(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+export const uuid = matching(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
+export const uuidV7 = matching(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 const sha256 = matching(/^[0-9a-f]{64}$/);
 const code = matching(/^[a-z][a-z0-9-]{0,63}$/);
 const safeId = matching(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/);
@@ -62,17 +64,17 @@ const timestamp = matching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,18})?(
  * The contract uses exact unsigned 64-bit integers for generations and revisions. A JavaScript number
  * loses precision above 2^53, so the journal keeps them as decimal text.
  */
-const unsigned64: Check<string> = value => typeof value === "string" && /^(?:0|[1-9]\d{0,19})$/.test(value)
+export const unsigned64: Check<string> = value => typeof value === "string" && /^(?:0|[1-9]\d{0,19})$/.test(value)
   && BigInt(value) < 1n << 64n ? value : invalid();
-const positive64: Check<string> = value => value === "0" ? invalid() : unsigned64(value);
+export const positive64: Check<string> = value => value === "0" ? invalid() : unsigned64(value);
 
 export const identity = shape({ machine: label, session_id: safeId, session_created_at: timestamp, session_incarnation: safeId });
 export type Identity = Checked<typeof identity>;
 /** Mail provenance and delivery receipts name a session without its creation time. */
-const address = shape({ machine: label, session_id: safeId, session_incarnation: safeId });
+export const address = shape({ machine: label, session_id: safeId, session_incarnation: safeId });
 const runtime = shape({ identity, runtime_generation: positive64 });
 const participants = list(label, 1024, 1);
-const direction = oneOf("forward", "rollback");
+export const direction = oneOf("forward", "rollback");
 
 const target = {
   mail: shape({ kind: oneOf("mail"), source_message_id: uuid, source_revision: positive64 }),

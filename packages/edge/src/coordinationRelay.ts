@@ -692,7 +692,7 @@ export function assertResumeOwnership(store: AccessStore, principal: PrincipalCo
   }
 }
 
-function relayForRequest(config: EdgeConfig, req: IncomingMessage) {
+export function relayForRequest(config: EdgeConfig, req: IncomingMessage) {
   const token = singleBearerToken(req);
   return token ? config.coordinationRelays?.find(relay => timingSafeEqualStr(relay.token, token)) : undefined;
 }

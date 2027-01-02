@@ -3,8 +3,8 @@
 The relay must be able to prove what it decided before it hands work from one coordinator session to another.
 This page explains the files it needs, how to keep them apart, and what to do when the proof is missing.
 
-Keep `AGENT_CONSOLE_HANDOVER` unset in every deployment for now. No route uses these files yet. Turn it on only after
-all three relay changes of [issue 1635][issue] are merged and the matching `agent-session` release is installed.
+Keep `AGENT_CONSOLE_HANDOVER` unset in every deployment for now. The routes can only preview a transfer. Turn it on only
+after all three relay changes of [issue 1635][issue] are merged and the matching `agent-session` release is installed.
 
 The [domain handover contract][contract] defines the handover itself. It wins over this page.
 
@@ -50,11 +50,58 @@ mount cannot start an empty history.
 | `AGENT_CONSOLE_HANDOVER` | off | `1` turns the handover evidence on. It requires `AGENT_CONSOLE_PRINCIPALS`. |
 | `AGENT_CONSOLE_HANDOVER_JOURNAL_DIR` | none | Absolute path of the journal directory. |
 | `AGENT_CONSOLE_HANDOVER_WITNESS_DIR` | none | Absolute path of the witness directory. |
+| `AGENT_CONSOLE_HANDOVER_AUTHORITY_KEY` | none | The name of this relay in reports of its own failures. |
 
-While the switch is off, the edge opens none of the files and does not check the two directory values.
+While the switch is off, the edge opens none of the files, has no handover route and does not check the other values.
 
-While it is on, the edge refuses to start if a directory value is missing or relative, or if both name the same
-directory. A pair without continuity does not stop the edge. It logs one line with the code, and refuses only handovers.
+While it is on, the edge refuses to start if:
+
+- a directory value is missing or relative, or both name the same directory;
+- the authority key is missing, is longer than 128 bytes or has control characters.
+
+Choose any fixed name for the authority key. It does not have to be one of the configured machines. An operator sees it
+as the `machine` of a failure that the relay itself has to fix, for example a wrong placement file.
+
+A pair without continuity does not stop the edge. It logs one line with the code, and refuses only handovers.
+
+## Routes
+
+The daemon of the coordinator sends each request to one of two routes:
+
+| Route | Supported now |
+| --- | --- |
+| `POST /api/coordination/handover/transfer/v1` | A forward preview of the mail. |
+| `POST /api/coordination/handover/parent/v1` | Nothing. |
+
+Before it calls any daemon, the edge checks the origin credential, the caller, the designation, the ownership of every
+session and the placement. It repeats the last three before it returns a result. It calls only the hosts of the
+coordinator and of the two endpoints, and a preview writes nothing to the journal.
+
+Every other operation is refused before any call:
+
+| Request | Refusal | Cause |
+| --- | --- | --- |
+| A transfer with `apply`, or a parent change | `handover-evidence-unavailable` | `missing-evidence`, with the authority key |
+| A transfer with `final` | `handover-evidence-unavailable` | `incomplete-scan`, with the authority key |
+| `direction` is `rollback` | `handover-rollback-unavailable` | none |
+
+A preview is also refused with `missing-evidence` if an endpoint reports a resume. The `machine` is then its host.
+
+## Audit
+
+The edge records every attempt in the table `handover_audit` of its state database, `AGENT_CONSOLE_STATE_DB`. The record
+has the operation, the result, the code, what to correct and only those names that were verified. It has no message text
+and nothing that a daemon wrote. A refused request never adds a row to the journal.
+
+| `retention` | Records | Kept |
+| --- | --- | --- |
+| `routine` | Finished previews, and refusals of an authenticated caller | The newest 4096 |
+| `unverified` | Requests without a valid origin credential and caller | The newest 256 |
+
+The two classes never push each other out. The table `handover_audit_dropped` counts what was removed, by class,
+operation and code, with the first and last time.
+
+If the edge cannot write the record, it refuses the request with `handover-evidence-unavailable`.
 
 ## How continuity is proved
 
@@ -134,7 +181,8 @@ of 4096 bytes. The edge reports `coordinator-record-missing` or `coordinator-rec
 
 - List only owners whose coordinator can be handed over. Other owners are refused, and nothing else changes for them.
 - List every machine that the owner may use in the edge configuration as a participant, including dispatch machines.
-- Keep a former machine as a participant while Salon still has an ownership record of that owner for it.
+- Keep a former machine as a participant while Salon still has an ownership record of that owner for it, or while a
+  handover of that owner is open. It stays valid there without its configuration, but the edge never calls it.
 - Use `excluded` only for machines that were never provisioned for the owner.
 - Raise `revision` for every content change. White space and the order of object members do not count as content.
   The order inside a list does.
@@ -143,7 +191,9 @@ of 4096 bytes. The edge reports `coordinator-record-missing` or `coordinator-rec
 
 A participant may be offline. Reading the file never contacts a machine.
 
-A refusal is `handover-evidence-unavailable` with the cause `coverage-gap`. Its `failure` says what to correct:
+A refusal is `handover-evidence-unavailable` with the cause `coverage-gap`. The `machine` is a required host that the
+owner's entry does not name, or else the authority key. The `failure` in the audit record says
+what to correct:
 
 | `failure` | Meaning |
 | --- | --- |
@@ -151,7 +201,7 @@ A refusal is `handover-evidence-unavailable` with the cause `coverage-gap`. Its 
 | `owner-not-listed` | The owner is not in the file, or is not a configured principal. |
 | `machine-uncovered` | The owner can use a machine, or has records on it, that is not a participant. |
 | `machine-excluded` | The same, for a machine in `excluded`. |
-| `machine-unknown` | A participant is not a configured machine and has no record of the owner. |
+| `machine-unknown` | A participant is not a configured machine, has no record of the owner and is in no open handover of the owner. |
 | `revision-lower`, `revision-reused` | The revision is older than the accepted one, or has other content. |
 | `participant-removed` | An open handover still needs the machine. |
 

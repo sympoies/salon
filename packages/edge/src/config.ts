@@ -13,7 +13,7 @@ import {
 import type { SpeechSynthesisCapabilities, SpeechSynthesisVoice } from "@agent-console/shared/speech";
 import { parseBoardRetention, type BoardRetention } from "./board/record.ts";
 import { parseHostReader, parseHostReaderWithPath, type HostReader } from "./hostReader.ts";
-import type { HandoverDirectories } from "./handover/evidence.ts";
+import { requireAuthorityKey, type HandoverConfig } from "./handover/evidence.ts";
 
 // One configured `agent-session serve` endpoint. The array keeps machine
 // selection data-driven: adding a daemon is a configuration change, not a code
@@ -183,7 +183,7 @@ export interface EdgeConfig {
   readonly multiUser: boolean;
   readonly accessDbPath: string | null;
   /** Coordinator handover evidence (AGENT_CONSOLE_HANDOVER). Off unless set. */
-  readonly handover?: HandoverDirectories | null;
+  readonly handover?: HandoverConfig | null;
   // Skip the client-facing auth gate entirely (AGENT_CONSOLE_NO_AUTH). For a
   // private-network deploy where network access is already the trust boundary and the
   // login token is just friction. The edge still injects each machine's bearer
@@ -753,8 +753,8 @@ function parseSuccessionStop(env: Env, reserved: readonly string[], machines: re
   return { successionStopEnabled: true, successionStopIssuerToken: token, successionStopDestinations: destinations };
 }
 
-// Opt-in. While the switch is off, the two directories are not read or validated.
-function parseHandover(env: Env, multiUser: boolean): HandoverDirectories | null {
+// Opt-in. While the switch is off, the other three values are not read or validated.
+function parseHandover(env: Env, multiUser: boolean): HandoverConfig | null {
   if (!truthy(env.AGENT_CONSOLE_HANDOVER)) return null;
   const journal = (env.AGENT_CONSOLE_HANDOVER_JOURNAL_DIR ?? "").trim();
   const witness = (env.AGENT_CONSOLE_HANDOVER_WITNESS_DIR ?? "").trim();
@@ -762,7 +762,7 @@ function parseHandover(env: Env, multiUser: boolean): HandoverDirectories | null
   if (!isAbsolute(journal) || !isAbsolute(witness)) {
     throw new Error("AGENT_CONSOLE_HANDOVER_JOURNAL_DIR and AGENT_CONSOLE_HANDOVER_WITNESS_DIR must be absolute paths");
   }
-  return { journal, witness };
+  return { journal, witness, authorityKey: requireAuthorityKey((env.AGENT_CONSOLE_HANDOVER_AUTHORITY_KEY ?? "").trim()) };
 }
 
 export interface LoadConfigOptions {

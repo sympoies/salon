@@ -72,7 +72,7 @@ function nullFree(value: unknown): boolean {
   const entry = object(value);
   return entry ? Object.values(entry).every(nullFree) : true;
 }
-function headerCount(req: IncomingMessage, name: string): number {
+export function headerCount(req: IncomingMessage, name: string): number {
   return req.rawHeaders.filter((value, index) => index % 2 === 0 && value.toLowerCase() === name).length;
 }
 const canonicalUuid = (value: unknown): value is string => typeof value === "string" && CANONICAL_UUID.test(value) && value !== NIL_UUID;
@@ -320,7 +320,8 @@ function bindingHeader(scope: "stop" | "receipt" | "reconcile", owner: string, o
   return encoded.length <= MAX_BINDING_CHARS ? encoded : null;
 }
 
-function destinationFor(config: EdgeConfig, machineName: string): { machine: MachineConfig; ingress: string } | null {
+/** The configured and protected peer of a machine, with its separate ingress credential. */
+export function destinationFor(config: EdgeConfig, machineName: string): { machine: MachineConfig; ingress: string } | null {
   const machine = config.machines.find(item => item.name === machineName && item.active !== false);
   const ingress = config.coordinationRelays?.find(item => item.machine === machineName)?.ingress_token;
   return machine && ingress && secureDestination(machine) ? { machine, ingress } : null;
