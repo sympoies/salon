@@ -147,14 +147,36 @@ export class Ledger {
     return effect?.decided?.result === "commit" && this.closed(effect);
   }
 
-  /** Children may move once the pair is held and one recorded batch left no unread message of its moment behind. */
+  /**
+   * Children may move once the pair is held and one recorded batch left no unread message of its moment behind. After the
+   * first rollback, both must be of the rollback.
+   */
   get childrenMayMove(): boolean {
-    return this.done(this.pair("forward")) && [...this.batches].some(([request, rows]) => !this.#unresolved.has(request) && rows.every(row => this.done(this.mail(row.source_message_id))));
+    const direction = this.pair("rollback") ? "rollback" : "forward";
+    return this.done(this.pair(direction)) && [...this.batches].some(([request, rows]) => this.requests.get(request)!.direction === direction && !this.#unresolved.has(request) && rows.every(row => this.done(this.mail(row.source_message_id))));
   }
 
   /** The newest effect of a parent request. */
   childEffect(requestId: string): Effect | undefined {
     return [...this.effects.values()].findLast(({ opened }) => opened.request_id === requestId && opened.target.kind === "child");
+  }
+
+  /**
+   * Each child that the forward direction moved, with the effect that has its highest revision. The revision is null while
+   * the host of the child has not confirmed the move. A decided return stands, also before its host has confirmed it.
+   */
+  movedChildren(): { readonly id: string; readonly child: Identity; readonly revision: string | null; readonly returned: boolean }[] {
+    const moved: { id: string; child: Identity; revision: string | null; returned: boolean }[] = [];
+    for (const { id, opened: { direction, target }, decided, settled } of this.effects.values()) {
+      if (target.kind !== "child" || decided?.result !== "commit") continue;
+      const { child } = target;
+      const earlier = moved.findIndex(entry => sameSession(entry.child, child));
+      if (direction === "rollback") { moved[earlier]!.returned = true; continue; }
+      const entry = { id, child, revision: settled.get(child.machine)?.lineage?.parent_revision ?? null, returned: false };
+      // A child moves again only after someone else gave it back, so the later effect has the higher revision.
+      if (earlier < 0) moved.push(entry); else moved[earlier] = entry;
+    }
+    return moved;
   }
 
   /** Whether this handover holds one of the sessions, under any incarnation. */

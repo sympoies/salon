@@ -33,7 +33,8 @@ function partsOf(machine: string, request: ClientRequest, step: Step["step"]): P
   if (machine === request.source.machine || machine === request.destination.machine) parts.push("endpoint", ...(request.direction === "rollback" ? ["returner" as const] : []));
   if ("child" in request && (step === "observe" || step === "prepare")) {
     const writer = machine === request.child.machine;
-    if (writer) parts.push("writer");
+    // The host of the child also has the receipt that allows its return.
+    if (writer) parts.push("writer", ...(request.direction === "rollback" ? ["returner" as const] : []));
     if (step === "prepare" && (writer || machine === request.destination.machine)) parts.push("approver");
   }
   return parts;

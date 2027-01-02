@@ -65,7 +65,7 @@ for (const shared of [false, true]) test(`unread copies and the mail of the succ
   const reply = await rollback(relay, 3);
   const { applied, final, complete, remaining_unread, children, scan_error, rollback_available } = (reply.body.data ?? {}) as Json;
   assert.deepEqual([reply.status, reply.status === 200 && states(reply.body)], [200, ["delivered", "delivered", "delivered"]], reply.text);
-  assert.deepEqual([applied, final, complete, remaining_unread, children, scan_error, rollback_available], [true, false, false, 0, null, null, true]);
+  assert.deepEqual([applied, final, complete, remaining_unread, children, scan_error, rollback_available], [true, false, true, 0, [], null, true]);
   assert.deepEqual(messages(reply.body).map(row => [row.source_message_id, (row.receipt as Json).recipient]), [...copies, id(200)].map(copy => [copy, address(predecessor)]));
 
   const forwards = kinds(relay, "effect-opened").filter(({ payload }) => (payload as Json).direction === "forward" && ((payload as Json).target as Json).kind === "mail").map(event => event.effect_id);
@@ -573,5 +573,4 @@ test("every host must have the stage of the relay", async t => {
     relay.daemons[machine].state.behavior = null;
   }
   assert.deepEqual(pairs(relay), ["forward"]);
-  assertRefused(await relay.send("parent", relay.parent({ direction: "rollback", source: destination, destination: relay.endpoints.predecessor.record.identity, runtime_generation: u64("1") })), 503, "handover-rollback-unavailable");
 });

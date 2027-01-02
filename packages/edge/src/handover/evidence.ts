@@ -28,10 +28,9 @@ export interface HandoverConfig extends HandoverDirectories {
   readonly stage: Stage;
 }
 
-/** Reads the stage of a deployment. The relay can return mail but no child yet, so none may be reversible. */
+/** Reads the stage of a deployment. */
 export function requireStage(value: string): Stage {
-  if (value === "reversible") throw new Error("AGENT_CONSOLE_HANDOVER_STAGE cannot be reversible yet: this version cannot return children");
-  if (value !== "forward") throw new Error("AGENT_CONSOLE_HANDOVER_STAGE must be forward or reversible");
+  if (value !== "forward" && value !== "reversible") throw new Error("AGENT_CONSOLE_HANDOVER_STAGE must be forward or reversible");
   return value;
 }
 

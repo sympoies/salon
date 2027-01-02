@@ -82,7 +82,7 @@ export async function previewTransfer(reading: Reading): Promise<object> {
   const { messages, remaining_unread, other_incarnation_unread } = observations[machines.indexOf(source.machine)]!;
   if (!messages!.every(row => verifiedReceipt(row, request, ledger))) throw missing(source.machine, "missing-evidence");
   const { apply, final } = request;
-  const children = final ? await scanChildren(reading, admission => ctx.authority.checkParticipants(admission.owner, admission.machines)) : null;
+  const children = final || request.direction === "rollback" ? await scanChildren(reading, admission => ctx.authority.checkParticipants(admission.owner, admission.machines)) : null;
   return {
     ...commonOf(request), applied: apply, final, complete: false, remaining_unread, other_incarnation_unread,
     messages: messages!.map(({ source_revision: _revision, ...row }) => row), children: children && wireChildren(children), scan_error: null, rollback_available: ctx.config.handover!.stage === "reversible",

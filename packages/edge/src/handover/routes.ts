@@ -9,6 +9,7 @@ import { Clock, Unfinished } from "./clock.ts";
 import type { Identity } from "./events.ts";
 import { applyParent } from "./parent.ts";
 import { invalidRequest, missing, Refusal, toRefusal, unresolved } from "./refusal.ts";
+import type { LeftChild } from "./returns.ts";
 import type { ScanRecord } from "./scan.ts";
 import { previewTransfer } from "./transfer.ts";
 import { commonOf, encodeExact, MAX_CALLER_CHARS, MAX_REQUEST_BYTES, parseCaller, parseRequest, type ClientRequest, type Operation } from "./wire.ts";
@@ -34,6 +35,8 @@ interface Attempt {
   recovered: boolean;
   /** The completion check of a final pass. */
   scan: ScanRecord | null;
+  /** The children that a rollback no longer returns. */
+  left: readonly LeftChild[];
   /** Time ran out. The same request continues the work. */
   unfinished: boolean;
 }
@@ -68,8 +71,8 @@ async function run(ctx: HandoverContext, operation: Operation, attempt: Attempt,
     return admission;
   };
   check();
-  if (request.direction === "rollback" && (ctx.config.handover!.stage !== "reversible" || "child" in request)) throw new Refusal("handover-rollback-unavailable");
-  const reading = { ctx, clock, caller, admit: check, scanned: (record: ScanRecord): void => { attempt.scan = record; } };
+  if (request.direction === "rollback" && ctx.config.handover!.stage !== "reversible") throw new Refusal("handover-rollback-unavailable");
+  const reading = { ctx, clock, caller, admit: check, scanned: (record: ScanRecord, left: readonly LeftChild[] = []): void => { attempt.scan = record; attempt.left = left; } };
   if ("apply" in request && !request.apply) return await previewTransfer({ ...reading, request });
   const intend = (): void => { attempt.intent ??= ctx.audit.intend(operation, auditRecord(attempt, null)); };
   const work: Omit<Applying, "request"> = { ctx, clock, caller, intend,
@@ -110,7 +113,7 @@ function* settledEffects(ctx: HandoverContext, handoverId: string): Iterable<[st
 }
 
 export async function handleHandover(ctx: HandoverContext, operation: Operation, req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
-  const attempt: Attempt = { caller: null, request: null, owned: false, admitted: false, intent: null, recovered: false, scan: null, unfinished: false };
+  const attempt: Attempt = { caller: null, request: null, owned: false, admitted: false, intent: null, recovered: false, scan: null, left: [], unfinished: false };
   let data: object | null = null;
   let refusal: Refusal | null = null;
   try { data = await run(ctx, operation, attempt, req, url); }
@@ -133,6 +136,8 @@ export async function handleHandover(ctx: HandoverContext, operation: Operation,
       const { handover_id, request_id } = attempt.request!;
       if (attempt.intent === null && isRecorded(ctx.authority.evidence.ledger(handover_id), attempt.caller!, attempt.request!)) ctx.audit.interrupt(handover_id, request_id);
       ctx.audit.settled(settledEffects(ctx, handover_id));
+      // Each child once for each way in which it left.
+      ctx.audit.settled(attempt.left.map(left => [`${left.effect_id} ${left.state}`, { handover_id, ...left }]));
     } catch { console.warn("handover: the settlement audit is not complete yet"); }
   }
   res.writeHead(refusal?.status ?? (attempt.unfinished ? 202 : 200), { "content-type": "application/json", "cache-control": "no-store" })

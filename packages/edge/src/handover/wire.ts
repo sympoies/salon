@@ -2,7 +2,7 @@ import { uniqueKeys } from "../resumeMove.ts";
 import {
   address, direction, epoch, flag, HandoverError, identity, label, launchedOpener, list, nullable, oneOf, positive64, reference, role, shape, unsigned64, uuid, uuidV7, type Check, type Identity,
 } from "./events.ts";
-import { endpointsOf, type Resume } from "./ledger.ts";
+import { endpointsOf, MAX_EFFECTS, type Resume } from "./ledger.ts";
 import { missing } from "./refusal.ts";
 
 // The JSON shapes of domain-handover-v1. Every object is exact, so no peer text and no unknown member gets past a check here.
@@ -149,16 +149,24 @@ export function parseTransferObservation(value: unknown, machine: string, reques
 const scannedChild = shape({ child: identity, runtime_generation: generation, if_revision: decimal(unsigned64) });
 export type ScannedChild = ReturnType<typeof scannedChild>;
 const scannedChildren = list(scannedChild, MAX_CHILDREN);
+/** A child that the forward direction moved and that the successor no longer has. */
+const settledChild = shape({ effect_id: uuidV7, child: identity, state: oneOf("moved", "deleted"), parent_revision: generation });
+export type SettledChild = ReturnType<typeof settledChild>;
+const settledChildren = list(settledChild, MAX_EFFECTS);
 
 /** The answer of one participant to a scan. Only a host of the coordinator or of an endpoint also attests runtimes. */
-export type Scanned = Pick<Observation, "runtimes" | "predecessor_resumes" | "successor_resumes"> & { readonly children: ScannedChild[] };
+export type Scanned = Pick<Observation, "runtimes" | "predecessor_resumes" | "successor_resumes"> & { readonly children: ScannedChild[]; readonly settled_children?: SettledChild[] };
 export function parseScan(value: unknown, machine: string, request: Place, required: boolean): Scanned {
-  const { scan_complete, children } = record(value);
+  const { scan_complete, children, settled_children } = record(value);
+  // Only a rollback has settled children. A host that leaves them out has another stage.
   let listed: ScannedChild[] | null = null;
-  try { listed = scannedChildren(children); } catch { /* Refused below. */ }
+  try {
+    listed = scannedChildren(children);
+    if (request.direction === "rollback" && settled_children !== undefined) settledChildren(settled_children);
+  } catch { listed = null; }
   if (scan_complete !== true || !listed?.every(({ child }) => child.machine === machine)
     || new Set(listed.map(({ child }) => child.session_id)).size !== listed.length) throw missing(machine, "incomplete-scan");
-  return shape({ ...observed, runtimes: list(runtime, required ? 8 : 0), children: scannedChildren, scan_complete: flag, ...chainsAt(machine, request) })(value);
+  return shape({ ...observed, runtimes: list(runtime, required ? 8 : 0), children: scannedChildren, scan_complete: flag, ...(request.direction === "rollback" ? { settled_children: settledChildren } : {}), ...chainsAt(machine, request) })(value);
 }
 
 /** What each required host attests for a parent change, on `observe` and on `prepare`. */

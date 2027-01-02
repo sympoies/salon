@@ -52,7 +52,7 @@ mount cannot start an empty history.
 | `AGENT_CONSOLE_HANDOVER_JOURNAL_DIR` | none | Absolute path of the journal directory. |
 | `AGENT_CONSOLE_HANDOVER_WITNESS_DIR` | none | Absolute path of the witness directory. |
 | `AGENT_CONSOLE_HANDOVER_AUTHORITY_KEY` | none | The name of this relay in reports of its own failures. |
-| `AGENT_CONSOLE_HANDOVER_STAGE` | none | What every host must support: `forward` or `reversible`. Only `forward` is possible for now. |
+| `AGENT_CONSOLE_HANDOVER_STAGE` | none | What every host must support: `forward` or `reversible`. Only `reversible` allows a rollback. |
 
 While the switch is off, the edge opens none of the files, has no handover route and does not check the other values.
 
@@ -60,8 +60,7 @@ While it is on, the edge refuses to start if:
 
 - a directory value is missing or relative, or both name the same directory;
 - the authority key is missing, is longer than 128 bytes or has control characters;
-- the stage is missing or unknown, or it is `reversible`. This version can return the mail of a handover, but not its
-  children, so an installation must not promise a rollback yet.
+- the stage is missing or unknown.
 
 Each host reports its own stage. A host with another stage than the edge stops the step with `stage-mismatch` and its
 name. A change of the stage leaves the journal as it is.
@@ -218,8 +217,8 @@ participants again. A host that is offline stops only this check. Messages and c
 ### Return the mail
 
 A transfer with `direction` set to `rollback` gives the unread mail back to the predecessor. It needs the stage
-`reversible`, which no installation can have yet. With the stage `forward`, the answer is
-`handover-rollback-unavailable`, before any call.
+`reversible` on the edge and on every host. With the stage `forward`, the answer is `handover-rollback-unavailable`,
+before any call.
 
 The source is now the stopped successor, and the destination is the predecessor. The predecessor must have started again
 successfully since the handover began. Use the same handover ID and a new request key.
@@ -240,18 +239,46 @@ successfully since the handover began. Use the same handover ID and a new reques
 
 A journal from before this version needs no conversion, and its mail can go back.
 
+### Return the children
+
+Every transfer with the direction `rollback` also asks all participants for children, with and without `apply`. Do not
+send `final`. `children` lists only the children that this handover moved and that still have to go back. Other children
+of the successor are never listed.
+
+Send a parent request with `direction` set to `rollback` for each listed child, with its `runtime_generation` and
+`if_revision` from the list. As in the forward direction, one batch of the rollback must be clean first. Each child goes
+back once.
+
+`handover-rollback-forbidden` means that this handover did not move the child, has already returned it, or that the child
+was changed since then. `handover-order-invalid` means that the first rollback or its clean batch is missing.
+
+The edge compares each moved child with its recorded move:
+
+| What the host of the child proves | Result |
+| --- | --- |
+| The child still belongs to the successor, with the recorded revision | It is listed in `children`. |
+| The child has a later revision, whatever its parent is now | It does not go back and is not listed. |
+| The child was deleted after the move | The same. |
+| Nothing, or something that contradicts the record | `children` is `null`, and `scan_error` has `missing-evidence` and the host. |
+
+The edge records each child of the second and third row in the audit. Compare these records with your own changes before
+you finish. There is no way to skip a child without proof. The rollback then stays open until its host can answer.
+
+`complete` is `true` when both unread counts are zero, every message is delivered, every step is confirmed and no child is
+left to return.
+
 ### Not supported yet
 
-A rollback does not return children and does not check whether it is complete. A parent request with `direction` set to
-`rollback` is always refused with `handover-rollback-unavailable`, before any call.
+A handover stays open after it is complete, in both directions. Its two sessions stay bound, so the successor cannot be the
+predecessor of another handover yet.
 
 ## Audit
 
 The edge records every attempt in the table `handover_audit` of its state database, `AGENT_CONSOLE_STATE_DB`. The record
 has the operation, the result, the code, what to correct and only those names that were verified. If the caller got
-`handover-reconcile-required` instead of the code of a host, `refused` has the original code. For a transfer with
-`final`, `scan` has the placement revision and, if the scan failed, its `machine` and `cause`. The record has no message
-text and nothing that a daemon wrote. A refused request never adds a row to the journal.
+`handover-reconcile-required` instead of the code of a host, `refused` has the original code. For a transfer that
+asked for children, `scan` has the placement revision and, if the scan failed, its `machine` and `cause`. The record has
+no message text and nothing that a daemon wrote. A refused request never adds a row to the journal.
 
 | `retention` | Records | Kept |
 | --- | --- | --- |
@@ -264,7 +291,9 @@ operation and code, with the first and last time.
 
 If the edge cannot write the record, it refuses the request with `handover-evidence-unavailable`. A `mutation` record is
 written as `started` before the first change and gets its result at the end. After an interruption, the next answer to
-the same request marks it `interrupted`. The table `handover_audit_effects` has each finished effect once. A failed
+the same request marks it `interrupted`. The table `handover_audit_effects` has each finished effect once. It also
+has each child that an applied rollback found changed (`diverged`) or `deleted`, with the forward effect, the revision and
+the child. A failed
 write of either table does not stop the recovery of a recorded decision, and a later answer adds what is missing.
 
 ## How continuity is proved

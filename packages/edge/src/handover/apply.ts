@@ -125,7 +125,7 @@ export async function applyTransfer(work: Applying<TransferRequest> & Reading): 
   const { apply, final } = request;
   let children: ScannedChild[] | null = null;
   let scanError: Refusal | null = null;
-  if (final) {
+  if (final || direction === "rollback") {
     // Without time for a scan, the same request first has to finish its batch.
     if (clock.over && messages.some(row => row.state === "queued" || row.state === "delivery-unknown")) throw new Unfinished();
     try {
