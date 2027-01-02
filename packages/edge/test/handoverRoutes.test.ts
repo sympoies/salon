@@ -216,8 +216,6 @@ test("every operation that is not supported yet is refused before any call", asy
   const requests: [string, string, Json, readonly [number, string, object]][] = [
     ["rollback preview", "transfer", relay.transfer({ direction: "rollback" }), [503, "handover-rollback-unavailable", {}]],
     ["rollback apply", "transfer", relay.transfer({ direction: "rollback", apply: true }), [503, "handover-rollback-unavailable", {}]],
-    ["final preview", "transfer", relay.transfer({ final: true }), unavailable(AUTHORITY, "incomplete-scan")],
-    ["final apply", "transfer", relay.transfer({ final: true, apply: true }), unavailable(AUTHORITY, "incomplete-scan")],
     ["rollback of a child", "parent", relay.parent({ direction: "rollback" }), [503, "handover-rollback-unavailable", {}]],
   ];
   for (const [name, op, body, expected] of requests) assertRefused(await relay.send(op, body), ...expected, name);

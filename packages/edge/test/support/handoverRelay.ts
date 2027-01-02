@@ -133,6 +133,9 @@ async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagemen
       const attesting = step === "observe" || step === "prepare";
       assert.deepEqual([body.predecessor_base, body.successor_base],
         [attesting && isSource ? request.source : undefined, attesting && isDestination ? request.destination : undefined]);
+      const scan = body.scan !== undefined;
+      if (scan) assert.deepEqual([body.scan, step, op], [true, "observe", "transfer"]);
+      assert.ok(calls.every(earlier => earlier.effect !== effect_id || (earlier.body.scan !== undefined) === scan), "a scan has its own effect");
       const call = { op, step, effect: effect_id, body, binding };
       calls.push(call);
       if (state.intercept?.(call, res)) return;
@@ -201,14 +204,17 @@ async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagemen
       }
       const delivery = step === "prepare" && isSource ? effects.get(effect_id)!.delivery : null;
       const data: Json = {
-        effect_id, nonce: binding.nonce, state: step === "prepare" ? "prepared" : "observed", handover_stage: "forward", children: [],
+        effect_id, nonce: binding.nonce, state: step === "prepare" ? "prepared" : "observed", handover_stage: "forward",
+        children: !scan ? [] : state.children.filter(({ parent }) => parent.session_id === request.source.session_id && parent.session_created_at === request.source.session_created_at)
+          .map(({ identity, generation, revision }) => ({ child: identity, runtime_generation: u64(generation), if_revision: u64(revision) })),
+        ...(scan ? { scan_complete: true } : {}),
         runtimes: [
           ...(isSource ? [runtime(request.source, true)] : []), ...(isDestination ? [runtime(request.destination, false)] : []),
           ...(caller.machine === machine && !same(caller, request.destination) ? [runtime(caller, false)] : []),
           ...(owned ? [{ ...runtime(owned.identity, false), runtime_generation: u64(owned.generation), role: "Reviewer_1" }] : []),
         ],
         ...(op === "parent" ? { lifecycle_enforced: state.enforced } : {}),
-        ...(isSource ? { predecessor_resumes: [], ...(step === "observe" && op === "transfer" ? { messages: state.messages, remaining_unread: state.remaining, other_incarnation_unread: state.other } : {}) } : {}),
+        ...(isSource ? { predecessor_resumes: [], ...(step === "observe" && op === "transfer" && !scan ? { messages: state.messages, remaining_unread: state.remaining, other_incarnation_unread: state.other } : {}) } : {}),
         ...(delivery ? { delivery } : {}),
         ...(isDestination ? { successor_resumes: [] } : {}),
       };

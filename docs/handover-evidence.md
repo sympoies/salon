@@ -149,14 +149,41 @@ the child has moved on since then.
 A refusal before the decision aborts the reservation on every host. The same request key can then try again. If a host
 did not confirm the abort, the next answer is `handover-reconcile-required` until it does.
 
+### Check that a handover is complete
+
+A transfer with `final` also asks every participant of the placement for its direct children of the predecessor. This
+is the only way to learn that nothing is left.
+
+- Without `apply`, it lists the messages and the `children`. It changes nothing. Use it to find the children to move.
+- With `apply`, it first moves the mail like any other transfer. Then it asks for the children.
+
+`complete` is `true` only when all of these are true in one applied pass:
+
+- both unread counts are zero, and every listed message is delivered;
+- every step of the handover is confirmed on its hosts;
+- every participant answered completely, and `children` is an empty list.
+
+The result covers the moment of the scan. Mail or a child can arrive later. Run a pass with a new request key directly
+before you delete the predecessor, and keep placements, starts and restores paused in between.
+
+If a participant cannot answer completely, `children` is `null`. It is never a part of the list. Without `apply`, the
+request is refused. With `apply`, the answer is still 200 with the result of the messages, and `scan_error` has the
+`machine` and the `cause`:
+
+| Cause | Meaning |
+| --- | --- |
+| `unreachable` | The host did not answer. Restore it. |
+| `stage-mismatch` | The host has no handover service, or another version of it. |
+| `incomplete-scan` with a host | The host could not read all its sessions, its answer was cut off, the owner has switched it off, or a child there has no matching ownership record. |
+| `incomplete-scan` with the authority key | All hosts together have more than 1,024 children, or no time was left. |
+| `coverage-gap` | The placement does not cover the owner, or it changed during the scan. |
+
+Correct the cause, then send the same request again. It does not move a message twice, and it always asks all
+participants again. A host that is offline stops only this check. Messages and children on other hosts can still move.
+
 ### Not supported yet
 
-Every other operation is refused before any call:
-
-| Request | Refusal | Cause |
-| --- | --- | --- |
-| A transfer with `final` | `handover-evidence-unavailable` | `incomplete-scan`, with the authority key |
-| `direction` is `rollback` | `handover-rollback-unavailable` | none |
+A request with `direction` set to `rollback` is refused with `handover-rollback-unavailable`, before any call.
 
 A request is also refused with `missing-evidence` if an endpoint reports a resume. The `machine` is then its host.
 
@@ -164,7 +191,8 @@ A request is also refused with `missing-evidence` if an endpoint reports a resum
 
 The edge records every attempt in the table `handover_audit` of its state database, `AGENT_CONSOLE_STATE_DB`. The record
 has the operation, the result, the code, what to correct and only those names that were verified. If the caller got
-`handover-reconcile-required` instead of the code of a host, `refused` has the original code. The record has no message
+`handover-reconcile-required` instead of the code of a host, `refused` has the original code. For a transfer with
+`final`, `scan` has the placement revision and, if the scan failed, its `machine` and `cause`. The record has no message
 text and nothing that a daemon wrote. A refused request never adds a row to the journal.
 
 | `retention` | Records | Kept |

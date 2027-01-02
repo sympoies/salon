@@ -6,6 +6,9 @@ import { EvidenceUnavailable } from "./journal.ts";
 import { coveredOwner, readPlacement, type Placement } from "./placement.ts";
 import { ProtectedRecords } from "./protectedRecord.ts";
 
+/** The machines that the operator lists for one owner. */
+export interface Participants { readonly placement_revision: number; readonly participants: readonly string[] }
+
 /** What the relay must know before it may route a handover step. */
 export class HandoverAuthority {
   readonly evidence: HandoverEvidence;
@@ -27,19 +30,20 @@ export class HandoverAuthority {
   }
 
   /** The participant set of an owner under the current placement, after the journal has recorded that revision. */
-  participants(owner: string): { readonly placement_revision: number; readonly participants: readonly string[] } {
+  participants(owner: string): Participants {
     const placement = readPlacement(this.#records);
     this.evidence.acceptPlacement(placement, owner, this.#covered(placement));
     return { placement_revision: placement.revision, participants: placement.owners.find(entry => entry.owner === owner)!.participants };
   }
 
   /** Refuses unless the current placement is valid for the owner and names every given host. It records nothing. */
-  checkParticipants(owner: string, machines: readonly string[]): void {
+  checkParticipants(owner: string, machines: readonly string[]): Participants {
     const placement = readPlacement(this.#records);
     const listed = placement.owners.find(entry => entry.owner === owner)?.participants;
     const outside = listed && machines.find(machine => !listed.includes(machine));
     if (outside) throw new CoverageGap("machine-uncovered", outside);
     this.evidence.checkPlacement(placement, owner, this.#covered(placement));
+    return { placement_revision: placement.revision, participants: listed! };
   }
 
   close(): void { this.evidence.close(); }

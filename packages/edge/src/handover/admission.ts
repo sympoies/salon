@@ -22,6 +22,8 @@ export interface Admission {
   readonly owner: string;
   /** The hosts that this operation needs, in key order. No other host gets a call. */
   readonly machines: readonly string[];
+  /** Every machine that the owner can use now. */
+  readonly usable: readonly string[];
 }
 
 /**
@@ -35,10 +37,10 @@ export function admit({ config, store, authority, disabledMachines }: HandoverCo
   const grants = sessions.map(({ machine, session_id }) => store.sessionGrant(machine, session_id));
   const owner = config.principals.find(principal => principal.id === grants[0]?.principalId);
   const disabled = owner ? disabledMachines(owner) : new Set<string>();
+  const usable = owner ? owner.machines.filter(key => !disabled.has(key) && config.machines.some(item => item.name === key && item.active !== false)) : [];
   const allowed = owner && sessions.every(({ machine, session_incarnation }, index) => grants[index]?.principalId === owner.id
-    && grants[index].incarnation === session_incarnation && owner.machines.includes(machine) && !disabled.has(machine)
-    && config.machines.some(item => item.name === machine && item.active !== false));
+    && grants[index].incarnation === session_incarnation && usable.includes(machine));
   if (!allowed) throw new Refusal("handover-owner-mismatch");
   // The keys that a refusal may show come from the configured owner mapping.
-  return { owner: owner.id, machines: owner.machines.filter(key => sessions.some(({ machine }) => machine === key)).sort() };
+  return { owner: owner.id, machines: usable.filter(key => sessions.some(({ machine }) => machine === key)).sort(), usable };
 }

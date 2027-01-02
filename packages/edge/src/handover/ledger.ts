@@ -84,9 +84,12 @@ export class Ledger {
     return [...new Set(sessions.map(({ machine }) => machine))].sort();
   }
 
+  /** An effect is decided, and every host has confirmed that. */
+  closed(effect: Effect): boolean { return effect.decided !== null && this.hosts(effect).every(machine => effect.settled.has(machine)); }
+
   /** Every host of a committed effect has confirmed it. */
   done(effect: Effect | undefined): boolean {
-    return effect?.decided?.result === "commit" && this.hosts(effect).every(machine => effect.settled.has(machine));
+    return effect?.decided?.result === "commit" && this.closed(effect);
   }
 
   /** Children may move once the pair is held and one recorded batch left no unread message of its moment behind. */

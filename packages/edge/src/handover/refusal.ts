@@ -79,10 +79,11 @@ export class Refusal extends HandoverError {
     this.refused = refused;
   }
   /** Details name the owner's machines, so only an admitted coordinator gets them. */
-  body(admitted: boolean): object {
+  error(admitted: boolean): object {
     const details = !admitted ? {} : this.cause !== null ? { machine: this.machine, cause: this.cause } : this.revision !== null ? { current_revision: this.revision } : {};
-    return { ok: false, error: { code: this.code, message: this.text, details } };
+    return { code: this.code, message: this.text, details };
   }
+  body(admitted: boolean): object { return { ok: false, error: this.error(admitted) }; }
 }
 /** What the caller learns from a refusal while an effect is open or after one is decided. The plain code would read as if nothing had changed. */
 export const unresolved = (failure: unknown): unknown => failure instanceof Refusal && failure.cause === null ? stillOpen(failure) : failure;

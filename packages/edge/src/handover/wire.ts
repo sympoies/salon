@@ -14,6 +14,8 @@ export const MAX_REQUEST_BYTES = 64 * 1024;
 export const MAX_REPLY_BYTES = 1024 * 1024;
 export const MAX_CALLER_CHARS = 2048;
 export const MAX_ROWS = 256;
+/** In one scan of all participants together. */
+export const MAX_CHILDREN = 1024;
 
 export type Operation = "transfer" | "parent";
 
@@ -124,6 +126,24 @@ export function parseTransferObservation(value: unknown, machine: string, { sour
   if (Array.isArray(messages) && messages.length > MAX_ROWS) throw missing(machine, "limit-exceeded");
   if (isSource) return (isDestination ? observedBoth : observedSource)(value);
   return (isDestination ? observedDestination : observedCoordinator)(value);
+}
+
+const scannedChild = shape({ child: identity, runtime_generation: generation, if_revision: decimal(unsigned64) });
+export type ScannedChild = ReturnType<typeof scannedChild>;
+const scannedChildren = list(scannedChild, MAX_CHILDREN);
+
+/** The answer of one participant to a scan. Only a host of the coordinator or of an endpoint also attests runtimes. */
+export type Scanned = Pick<Observation, "runtimes" | "predecessor_resumes" | "successor_resumes"> & { readonly children: ScannedChild[] };
+export function parseScan(value: unknown, machine: string, { source, destination }: Pick<ClientRequest, "source" | "destination">, required: boolean): Scanned {
+  const { handover_stage, scan_complete, children } = record(value);
+  if (handover_stage === STAGE) {
+    let listed: ScannedChild[] | null = null;
+    try { listed = scannedChildren(children); } catch { /* Refused below. */ }
+    if (scan_complete !== true || !listed?.every(({ child }) => child.machine === machine)
+      || new Set(listed.map(({ child }) => child.session_id)).size !== listed.length) throw missing(machine, "incomplete-scan");
+  }
+  return shape({ ...observed, runtimes: list(runtime, required ? 8 : 0), children: scannedChildren, scan_complete: flag,
+    ...(machine === source.machine ? predecessor : {}), ...(machine === destination.machine ? successor : {}) })(value);
 }
 
 /** What each required host attests for a parent change, on `observe` and on `prepare`. */
