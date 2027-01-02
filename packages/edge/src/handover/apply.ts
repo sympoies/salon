@@ -154,9 +154,10 @@ export async function applyTransfer(work: Applying<TransferRequest> & Reading): 
     && [...ledger()!.effects.values()].every(effect => ledger()!.closed(effect));
   const scan_error = scanError && scanFailure(scanError);
   // The deletion has ended the rollback, so nothing that the scan found can delay the end. The operator moves those children.
-  if (endpoints.deleted) await close(work, batches, { kind: "close", reason: "predecessor-deleted", children, scan_error }, endpoints);
-  else if (complete && direction === "rollback") await close(work, batches, { kind: "close", reason: "rollback-complete" });
-  check();
+  if (endpoints.deleted || (complete && direction === "rollback")) {
+    await (endpoints.deleted ? close(work, batches, { kind: "close", reason: "predecessor-deleted", children, scan_error }, endpoints) : close(work, batches, { kind: "close", reason: "rollback-complete" }));
+    check();
+  }
   return { ...commonOf(request), applied: apply, final, complete, remaining_unread, other_incarnation_unread, messages,
     children: children && wireChildren(children), scan_error, rollback_available: ctx.config.handover!.stage === "reversible" };
 }

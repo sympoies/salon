@@ -398,6 +398,23 @@ test("a request that moved its messages before the deletion keeps them in its an
   assert.deepEqual([(await final(relay, 2)).body, calls(relay)], [first.body, []]);
 });
 
+test("a message that never moved keeps the last answer incomplete, also when it is repeated", async t => {
+  const { relay } = await moved(t);
+  Object.assign(relay.daemons["host-a"].state, { messages: [mailRow(101)], remaining: 1 });
+  relay.daemons["host-b"].state.intercept = (call, res) => call.step === "prepare" && call.body.delivery !== undefined && (void refusal(409, "quota-exceeded")(call, res, {}), true);
+  const rows = (reply: Awaited<ReturnType<typeof final>>) => (data(reply).messages as Json[]).map(({ state, reason }) => [state, reason]);
+  assert.deepEqual(rows(await final(relay, 20)), [["rejected", "quota-exceeded"]]);
+  relay.daemons["host-b"].state.intercept = null;
+  // The message has expired, so the predecessor can be deleted.
+  relay.remove();
+  for (const from of ["the hosts", "the journal"]) {
+    const reply = await final(relay, 20);
+    assert.deepEqual([rows(reply), summary(reply)], [[["rejected", "quota-exceeded"]], [false, 0, 0, [], null]], from);
+    assert.equal(released(relay).length, 4);
+  }
+  assert.equal(relay.audit().at(-1)!.from_journal, true);
+});
+
 test("an earlier request gets its own rows after the end, and never the scan of another one", async t => {
   const { relay, owned } = await moved(t);
   const checked = data(await final(relay, 15));
