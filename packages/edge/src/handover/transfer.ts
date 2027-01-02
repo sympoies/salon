@@ -15,10 +15,10 @@ export function settled<T>(results: readonly PromiseSettledResult<T>[]): T[] {
   return results.map(result => (result as PromiseFulfilledResult<T>).value);
 }
 
-/** A rollback needs the handover that it reverses, and the first one closes the forward direction for good. */
+/** A rollback needs the handover that it reverses. The first one closes the forward direction for good, and so does the end of the handover. */
 export function assertDirection(ledger: Ledger | undefined, direction: Direction): void {
   const reversal = ledger?.pair("rollback");
-  if (direction === "forward" && reversal) throw new Refusal(reversal.decided ? "handover-order-invalid" : "handover-reconcile-required");
+  if (direction === "forward" && (reversal || ledger?.released)) throw new Refusal(!reversal || reversal.decided ? "handover-order-invalid" : "handover-reconcile-required");
   const held = ledger?.pair("forward");
   if (direction === "rollback" && !held?.decided) throw new Refusal(held ? "handover-reconcile-required" : "handover-rollback-forbidden");
 }
@@ -71,6 +71,8 @@ export async function previewTransfer(reading: Reading): Promise<object> {
   const ledger = ctx.authority.evidence.ledger(request.handover_id);
   assertDirection(ledger, request.direction);
   if (ledger && !ledger.joins(request)) throw new Refusal("handover-binding-conflict");
+  // No host counts or scans for a released handover.
+  if (ledger?.released) throw new Refusal(ledger.requests.has(request.request_id) ? "handover-binding-conflict" : "handover-rollback-forbidden");
   const effectId = newUuidV7();
   const results = await Promise.allSettled(machines.map(machine => callDaemon(ctx, { owner }, machine, { operation: "transfer", caller, request, step: "observe", effectId },
     data => parseTransferObservation(data, machine, request))));

@@ -76,7 +76,7 @@ export function transferEnvelope(row: Json, from: Identity, to: Identity, copy: 
   };
 }
 
-interface StoredEffect { state: "prepared" | "committed" | "aborted"; readonly row: string | null; readonly delivery: Json | null; receipt: Json | null; lineage?: Json; moved?: { readonly direction: string; readonly child: Identity; readonly revision: string } }
+interface StoredEffect { state: "prepared" | "committed" | "aborted"; readonly handover: string; readonly direction: string; readonly close: boolean; readonly row: string | null; readonly delivery: Json | null; receipt: Json | null; lineage?: Json; moved?: { readonly direction: string; readonly child: Identity; readonly revision: string } }
 /** A session of this host that has a parent. The revision is decimal text. */
 export interface Child { readonly identity: Identity; parent: Identity; revision: string; generation: string; readonly moves: string[] }
 /** The record that the child's host keeps and returns. */
@@ -100,6 +100,8 @@ async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagemen
   const nonces = new Set<unknown>();
   const faults: unknown[] = [];
   const effects = new Map<string, StoredEffect>();
+  /** The handovers that a close has released here. They accept only `inspect` and a repeated decision. */
+  const released = new Set<string>();
   /** Every copy that this host has stored, by its message ID. */
   const inbox = new Map<string, Json>();
   /** The revision of each copy that is still unread here. */
@@ -153,7 +155,7 @@ async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagemen
       const body = decode(raw.toString()) as Json;
       const { step, effect_id } = body as { step: string; effect_id: string };
       assert.match(effect_id, UUID_V7);
-      const request = body.request as { direction: string; source: Identity; destination: Identity; child?: Identity; runtime_generation: unknown; if_revision: unknown };
+      const request = body.request as { handover_id: string; direction: string; source: Identity; destination: Identity; child?: Identity; runtime_generation: unknown; if_revision: unknown };
       const isSource = request.source.machine === machine, isDestination = request.destination.machine === machine;
       const [predecessor, successor] = request.direction === "rollback" ? [request.destination, request.source] : [request.source, request.destination];
       const isPredecessor = predecessor.machine === machine, isSuccessor = successor.machine === machine;
@@ -165,6 +167,10 @@ async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagemen
       const scan = body.scan !== undefined;
       if (scan) assert.deepEqual([body.scan, step, op], [true, "observe", "transfer"]);
       assert.ok(calls.every(earlier => earlier.effect !== effect_id || (earlier.body.scan !== undefined) === scan), "a scan has its own effect");
+      if (body.close !== undefined) assert.deepEqual([body.close, op, request.direction, scan, step === "observe", Object.keys(body).filter(key => !["request", "step", "effect_id", "close", "predecessor_base", "successor_base"].includes(key))],
+        ["rollback-complete", "transfer", "rollback", false, false, []]);
+      assert.ok(calls.every(earlier => earlier.effect !== effect_id || earlier.body.close === body.close), "every step of a close says so");
+      assert.ok(!released.has(request.handover_id) || step === "inspect" || effects.get(effect_id)?.close, "a released handover is not read or changed again");
       assert.ok(calls.every(earlier => earlier.effect !== effect_id || encode(earlier.body.request) === encode(body.request)), "an effect keeps its request");
       const call = { op, step, effect: effect_id, body, binding };
       calls.push(call);
@@ -194,6 +200,12 @@ async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagemen
       const settled = effects.get(effect_id);
       if (step === "prepare") {
         if (settled && settled.state !== "prepared") { answer(res, 409, { ok: false, error: { code: "handover-binding-conflict", message: PEER_TEXT, details: {} } }); return; }
+        const mine = [...effects.values()].filter(({ handover }) => handover === request.handover_id);
+        if (!settled && body.close && (mine.some(({ state: held }) => held === "prepared")
+          || ((isSource || isDestination) && !mine.some(({ state: held, direction }) => held === "committed" && direction === "rollback")))) {
+          answer(res, 409, { ok: false, error: { code: "handover-order-invalid", message: PEER_TEXT, details: {} } });
+          return;
+        }
         if (!settled) {
           const row = isSource && body.source_message_id ? body.source_message_id as string : null;
           const offered = row && state.messages.find(message => message.source_message_id === row);
@@ -201,7 +213,7 @@ async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagemen
           const copy = `01900000-0000-7000-9000-${machine.slice(-1)}${String(state.minted += 1).padStart(11, "0")}`;
           // A copy that an earlier effect delivered here goes back with its whole way.
           const forward = [...effects].find(([, { receipt }]) => row !== null && receipt?.message_id === row && inbox.has(row))?.[0];
-          effects.set(effect_id, { state: "prepared", row, receipt: null, delivery: isSource
+          effects.set(effect_id, { state: "prepared", handover: request.handover_id, direction: request.direction, close: body.close !== undefined, row, receipt: null, delivery: isSource
             ? offered ? state.delivery({ envelope: { ...(forward ? { ...inbox.get(row!), message_id: copy, from: address(request.source), to: address(request.destination) }
               : transferEnvelope(offered, request.source, request.destination, copy)), ...(isDestination ? { body: undefined } : {}) },
               source_message_id: row, source_revision: offered.source_revision, ...(forward ? { kind: "return", forward_effect_id: forward } : { kind: "ordinary" }) }) : null
@@ -211,7 +223,7 @@ async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagemen
       } else if (step === "commit" || step === "abort" || step === "inspect") {
         if (step === "abort") {
           if (settled?.state === "committed") { answer(res, 409, { ok: false, error: { code: "handover-binding-conflict", message: PEER_TEXT, details: {} } }); return; }
-          effects.set(effect_id, { ...(settled ?? { row: null, delivery: null, receipt: null }), state: "aborted" });
+          effects.set(effect_id, { ...(settled ?? { handover: request.handover_id, direction: request.direction, close: body.close !== undefined, row: null, delivery: null, receipt: null }), state: "aborted" });
         }
         if (step === "commit") {
           if (!settled || settled.state === "aborted") { answer(res, 409, { ok: false, error: { code: "handover-reconcile-required", message: PEER_TEXT, details: {} } }); return; }
@@ -237,6 +249,7 @@ async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagemen
             settled.moved = { direction: request.direction, child: owned.identity, revision: owned.revision };
           } else if (settled.state === "prepared") assert.equal(body.runtimes, undefined, "only the writer needs the endpoints");
           settled.state = "committed";
+          if (settled.close) released.add(request.handover_id);
         }
         const now = effects.get(effect_id);
         const data: Json = { effect_id, nonce: binding.nonce, state: now?.state ?? "absent", ...(now?.state === "committed" && now.receipt ? { receipt: now.receipt } : {}),
@@ -278,7 +291,7 @@ async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagemen
       unread.set(copy, revision + 1);
     }
   };
-  return { machine, base, calls, state, effects, inbox, unread, carry, faults };
+  return { machine, base, calls, state, effects, released, inbox, unread, carry, faults };
 }
 export type Daemon = Awaited<ReturnType<typeof fixtureDaemon>>;
 

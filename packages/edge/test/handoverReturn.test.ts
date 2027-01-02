@@ -26,6 +26,8 @@ const summary = ({ body }: { body: Json }) => {
   const data = body.data as Json;
   return [data.complete, data.children && (data.children as Json[]).map(({ child: listed, if_revision }) => [(listed as Identity).session_id, if_revision]), data.scan_error && (data.scan_error as Json).details];
 };
+/** Unread mail of another launch keeps the handover open, so a later pass still asks the hosts. */
+const keepOpen = (relay: Relay, open = true): void => { relay.daemons["host-b"].state.other = open ? 1 : 0; };
 const childEffects = (relay: Relay) => kinds(relay, "effect-opened").filter(({ payload }) => ((payload as Json).target as Json).kind === "child");
 const audited = (relay: Relay) => relay.query("SELECT effect_id, record FROM handover_audit_effects ORDER BY rowid").map(row => ({ key: row.effect_id as string, ...JSON.parse(row.record as string) as Json }) as Json).filter(record => record.state !== undefined);
 
@@ -98,10 +100,11 @@ test("a rollback lists every child that it still has to return, and no other chi
     assert.equal((await back(relay, 40 + index, owned)).status, 200);
   }
   relay.daemons["host-b"].state.messages = [];
-  assert.deepEqual(summary(await pass(relay, 30)), [true, [], null], "the unrelated child does not hold it open");
-  assert.ok(relay.audit().every(record => !JSON.stringify(record).includes("unrelated") || record.operation === "parent"));
   Object.assign(relay.daemons["host-b"].state, { remaining: 1 });
-  assert.deepEqual(summary(await pass(relay, 30)), [false, [], null], "unread mail still does");
+  assert.deepEqual(summary(await pass(relay, 30)), [false, [], null], "unread mail holds it open");
+  Object.assign(relay.daemons["host-b"].state, { remaining: 0 });
+  assert.deepEqual(summary(await pass(relay, 30)), [true, [], null], "the unrelated child does not");
+  assert.ok(relay.audit().every(record => !JSON.stringify(record).includes("unrelated") || record.operation === "parent"));
 });
 
 test("a child that has left the successor since then is settled, and the audit has it once", async t => {
@@ -116,9 +119,10 @@ test("a child that has left the successor since then is settled, and the audit h
     const { relay, children: [owned] } = await reversed(t);
     const effect = childEffects(relay)[0]!.effect_id!;
     change(relay, owned!);
+    keepOpen(relay);
     for (const applied of [false, true, true]) {
       const reply = await pass(relay, 30, { apply: applied });
-      assert.deepEqual(summary(reply), [applied, [], null], reply.text);
+      assert.deepEqual(summary(reply), [false, [], null], reply.text);
       assert.ok(!reply.text.includes("child-0") && !reply.text.includes("another-parent"));
     }
     assert.deepEqual(audited(relay), [{ key: `${effect} ${state}`, handover_id: id(1), effect_id: effect, child: owned!.identity, state, parent_revision: String(parent_revision) }]);
@@ -126,6 +130,8 @@ test("a child that has left the successor since then is settled, and the audit h
     assertRefused(await back(relay, 31, owned!), ...refused);
     assert.equal(relay.sequence(), sequence);
     if (name === "moved away and back") assertRefused(await back(relay, 31, { ...owned!, revision: "8" }), 409, "lineage-revision-conflict", { current_revision: 10 });
+    keepOpen(relay, false);
+    assert.deepEqual(summary(await pass(relay, 30)), [true, [], null]);
   });
 });
 
@@ -133,12 +139,13 @@ test("a returned child stays returned, whatever happens to it later", async t =>
   const { relay, children: [owned] } = await reversed(t);
   const effect = childEffects(relay)[0]!.effect_id!;
   assert.equal((await back(relay, 31, owned!)).status, 200);
+  keepOpen(relay);
   for (const change of [{}, { parent: session("host-c", "another-parent"), revision: "10" }, { parent: destination, revision: "11" }]) {
     Object.assign(owned!, change);
-    assert.deepEqual(summary(await pass(relay, 30)), [true, [], null], JSON.stringify(change));
+    assert.deepEqual(summary(await pass(relay, 30)), [false, [], null], JSON.stringify(change));
   }
   onScan(relay, "host-d", data => ({ ...data, settled_children: [{ effect_id: effect, child: owned!.identity, state: "moved", parent_revision: 11 }] }));
-  assert.deepEqual(summary(await pass(relay, 30)), [true, [], null], "the receipt of the return comes first");
+  assert.deepEqual(summary(await pass(relay, 30)), [false, [], null], "the receipt of the return comes first");
   assert.deepEqual(audited(relay), []);
 });
 
@@ -154,7 +161,8 @@ test("a child that was moved forward twice is compared with its newest receipt",
   onScan(relay, "host-d", entry(first!));
   assertRefused(await pass(relay, 30, { apply: false }), ...unavailable("host-d", "missing-evidence"));
   onScan(relay, "host-d", entry(second!));
-  assert.deepEqual(summary(await pass(relay, 30)), [true, [], null]);
+  keepOpen(relay);
+  assert.deepEqual(summary(await pass(relay, 30)), [false, [], null]);
   relay.daemons["host-d"].state.behavior = null;
   assert.equal((await back(relay, 31, owned!)).status, 200);
 });

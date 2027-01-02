@@ -48,6 +48,8 @@ export class Ledger {
   readonly #pairs = new Map<Direction, Effect>();
   /** The newest effect of each message. */
   readonly #mail = new Map<string, Effect>();
+  #close: Effect | undefined;
+  #ended = false;
 
   constructor(bound: Payload<"handover-bound">) { this.bound = bound; }
 
@@ -69,11 +71,13 @@ export class Ledger {
         this.effects.set(opened.id, opened);
         if (event.payload.target.kind === "pair") this.#pairs.set(event.payload.direction, opened);
         if (event.payload.target.kind === "mail") this.#mail.set(event.payload.target.source_message_id, opened);
+        if (event.payload.target.kind === "close") this.#close = opened;
         break;
       }
       case "effect-reserved": effect!.reserved = event.payload; break;
       case "effect-decided": effect!.decided = event.payload; break;
-      case "effect-settled": effect!.settled.set(event.payload.machine, event.payload);
+      case "effect-settled": effect!.settled.set(event.payload.machine, event.payload); break;
+      case "handover-closed": this.#ended = true;
     }
   }
 
@@ -107,6 +111,15 @@ export class Ledger {
     return pair?.decided?.result === "abort" ? undefined : pair;
   }
 
+  /** The effect that releases the two sessions. An aborted one releases nothing. */
+  get closing(): Effect | undefined { return this.#close?.decided?.result === "abort" ? undefined : this.#close; }
+
+  /** The release is decided. From then on, the handover only answers what the journal has. */
+  get released(): boolean { return this.#ended || this.closing?.decided?.result === "commit"; }
+
+  /** Every host has confirmed the release, so the two sessions are free. */
+  get ended(): boolean { return this.#ended; }
+
   /** The newest effect of a message, from any request, because a message moves only once. */
   mail(messageId: string): Effect | undefined { return this.#mail.get(messageId); }
 
@@ -132,11 +145,17 @@ export class Ledger {
       : batch.some(row => this.mail(row.source_message_id)?.decided?.result === "commit"));
   }
 
-  /** The hosts that hold an effect, in key order. */
-  hosts({ opened }: Effect): string[] {
+  /** The hosts that hold an effect, in key order. A close also goes to every host of an earlier committed effect. */
+  hosts(effect: Effect): string[] {
+    const { opened } = effect;
     const { caller } = this.requests.get(opened.request_id)!;
     const sessions = [caller, opened.source.identity, opened.destination.identity, ...(opened.target.kind === "child" ? [opened.target.child] : [])];
-    return [...new Set(sessions.map(({ machine }) => machine))].sort();
+    const machines = new Set(sessions.map(({ machine }) => machine));
+    if (opened.target.kind === "close") for (const earlier of this.effects.values()) {
+      if (earlier === effect) break;
+      if (earlier.decided?.result === "commit") for (const machine of this.hosts(earlier)) machines.add(machine);
+    }
+    return [...machines].sort();
   }
 
   /** An effect is decided, and every host has confirmed that. */
@@ -179,8 +198,8 @@ export class Ledger {
     return moved;
   }
 
-  /** Whether this handover holds one of the sessions, under any incarnation. */
+  /** Whether this handover still holds one of the sessions, under any incarnation. */
   holds(sessions: readonly Identity[]): boolean {
-    return this.pair("forward") !== undefined && [this.bound.predecessor.identity, this.bound.successor.identity].some(held => sessions.some(session => sameSession(held, session)));
+    return !this.#ended && this.pair("forward") !== undefined && [this.bound.predecessor.identity, this.bound.successor.identity].some(held => sessions.some(session => sameSession(held, session)));
   }
 }

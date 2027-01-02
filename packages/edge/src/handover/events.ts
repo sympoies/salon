@@ -84,16 +84,22 @@ const runtime = shape({ identity, runtime_generation: positive64 });
 const participants = list(label, 1024, 1);
 export const direction = oneOf("forward", "rollback");
 
+/** Why a handover ends. This relay writes only `rollback-complete`. */
+const closeReason = oneOf("predecessor-deleted", "rollback-complete");
+export type CloseReason = Checked<typeof closeReason>;
+
 const target = {
   /** The first effect of a handover. It holds the two endpoints and moves nothing. */
   pair: shape({ kind: oneOf("pair") }),
   mail: shape({ kind: oneOf("mail"), source_message_id: uuid, source_revision: positive64 }),
   child: shape({ kind: oneOf("child"), child: identity, runtime_generation: positive64, if_revision: unsigned64 }),
   scan: shape({ kind: oneOf("scan"), placement_revision: count }),
+  /** The last effect of a handover. It releases both sessions on every host that holds something, and moves nothing. */
+  close: shape({ kind: oneOf("close"), reason: closeReason }),
 };
-const effectTarget: Check<Checked<typeof target.pair> | Checked<typeof target.mail> | Checked<typeof target.child> | Checked<typeof target.scan>> = value => {
+const effectTarget: Check<Checked<typeof target.pair> | Checked<typeof target.mail> | Checked<typeof target.child> | Checked<typeof target.scan> | Checked<typeof target.close>> = value => {
   const kind = (value as { kind?: unknown } | null | undefined)?.kind;
-  return target[oneOf("pair", "mail", "child", "scan")(kind)](value);
+  return target[oneOf("pair", "mail", "child", "scan", "close")(kind)](value);
 };
 
 /** One same-session resume carry between a delivered copy and the copy that exists now. */
@@ -142,7 +148,7 @@ const payloads = {
     restored: nullable(runtime), launch_state: nullable(oneOf("stopped", "never-launched")),
   }),
   "rollback-bound": shape({ predecessor: runtime, successor: runtime }),
-  "handover-closed": shape({ reason: oneOf("predecessor-deleted", "rollback-complete") }),
+  "handover-closed": shape({ reason: closeReason }),
   "effect-opened": shape({ request_id: uuidV7, direction, source: runtime, destination: runtime, target: effectTarget }),
   "effect-reserved": shape({
     reservations: list(reservation, 1024, 1), delivery: nullable(delivery), parent_before: nullable(identity),
@@ -210,7 +216,7 @@ export class HandoverState {
   /** The newest accepted placement, and the owner and participants of each handover that is not closed. */
   placement: { readonly revision: number; readonly sha256: string } | null = null;
   readonly open = new Map<string, { readonly owner: string; readonly participants: readonly string[] }>();
-  /** The history of each handover that is not closed. */
+  /** The history of each handover. A closed one still answers its recorded requests and never opens again. */
   readonly ledgers = new Map<string, Ledger>();
   readonly #requests = new Map<string, string>();
   readonly #effects = new Map<string, string>();
@@ -253,10 +259,7 @@ export class HandoverState {
       const handover = this.open.get(event.handover_id!);
       if (handover) this.open.set(event.handover_id!, { ...handover, participants: event.payload.participants });
     }
-    if (event.kind === "handover-closed") {
-      this.open.delete(event.handover_id!);
-      this.ledgers.delete(event.handover_id!);
-    }
+    if (event.kind === "handover-closed") this.open.delete(event.handover_id!);
     if (event.handover_id !== null) this.ledgers.get(event.handover_id)?.apply(event);
     if (event.kind === "request-bound") this.#requests.set(event.payload.request_id, event.handover_id!);
     if (event.kind === "effect-opened") this.#effects.set(event.effect_id!, event.handover_id!);

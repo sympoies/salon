@@ -256,12 +256,14 @@ test("a participant that only an open handover still holds keeps the placement v
   evidence.append({ kind: "handover-closed", handover_id: HANDOVER, effect_id: null, payload: { reason: "predecessor-deleted" } });
   evidence.append({ ...bound, handover_id: id(700), payload: { ...bound.payload, participants: held } });
   const sequence = relay.sequence();
-  assert.equal((await relay.send("transfer", relay.transfer())).status, 200);
+  // The closed handover answers no new request, so these belong to another one.
+  const transfer = (overrides: object = {}) => relay.transfer({ handover_id: id(701), ...overrides });
+  assert.equal((await relay.send("transfer", transfer())).status, 200);
   assert.deepEqual(relay.called(), ["host-a", "host-b", "host-c"]);
   for (const daemon of Object.values(relay.daemons)) daemon.calls.length = 0;
-  assertRefused(await relay.send("transfer", relay.transfer({ source: session("host-old", "predecessor") })), 403, "handover-owner-mismatch");
+  assertRefused(await relay.send("transfer", transfer({ source: session("host-old", "predecessor") })), 403, "handover-owner-mismatch");
   relay.place(1);
-  assertRefused(await relay.send("transfer", relay.transfer()), ...unavailable(AUTHORITY, "coverage-gap"), "a held participant is missing");
+  assertRefused(await relay.send("transfer", transfer()), ...unavailable(AUTHORITY, "coverage-gap"), "a held participant is missing");
   assertNoEffect(relay, sequence);
   assert.equal(relay.audit().at(-1)!.failure, "participant-removed");
 });

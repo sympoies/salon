@@ -1,7 +1,7 @@
 import { envelope as parseEnvelope } from "../coordinationRelay.ts";
 import type { HandoverContext } from "./admission.ts";
 import { Unfinished, type Clock } from "./clock.ts";
-import { HandoverError, type HandoverEvent, type Identity } from "./events.ts";
+import { HandoverError, type CloseReason, type HandoverEvent, type Identity } from "./events.ts";
 import { EvidenceUnavailable } from "./journal.ts";
 import { COPY_MISSING, endpointsOf, sameAddress, type Address, type Effect, type Ledger } from "./ledger.ts";
 import { MissingCopy, missing, Refusal, RowRefusal, stillOpen, unresolved } from "./refusal.ts";
@@ -35,25 +35,28 @@ export class RelayEffect {
   readonly #ctx: HandoverContext;
   readonly #owner: string;
   readonly #clock: Clock;
+  readonly #close: CloseReason | undefined;
   #lineage: Lineage | undefined;
 
-  constructor(ctx: HandoverContext, clock: Clock, owner: string, id: string, caller: Identity, request: ClientRequest) {
-    this.#ctx = ctx; this.#clock = clock; this.#owner = owner;
+  constructor(ctx: HandoverContext, clock: Clock, owner: string, id: string, caller: Identity, request: ClientRequest, close?: { readonly reason: CloseReason; readonly machines: readonly string[] }) {
+    this.#ctx = ctx; this.#clock = clock; this.#owner = owner; this.#close = close?.reason;
     this.id = id; this.caller = caller; this.request = request;
-    this.machines = [...new Set([caller, request.source, request.destination, ...("child" in request ? [request.child] : [])].map(({ machine }) => machine))].sort();
+    this.machines = close?.machines ?? [...new Set([caller, request.source, request.destination, ...("child" in request ? [request.child] : [])].map(({ machine }) => machine))].sort();
   }
 
-  static recorded(ctx: HandoverContext, clock: Clock, handoverId: string, ledger: Ledger, { id, opened }: Effect): RelayEffect {
+  static recorded(ctx: HandoverContext, clock: Clock, handoverId: string, ledger: Ledger, effect: Effect): RelayEffect {
+    const { id, opened } = effect;
     const { request_id, caller, direction, final } = ledger.requests.get(opened.request_id)!;
     const common = { schema_version: SCHEMA, handover_id: handoverId, request_id, direction, source: opened.source.identity, destination: opened.destination.identity } as const;
     const { target } = opened;
     return new RelayEffect(ctx, clock, ledger.bound.owner, id, caller, target.kind === "child"
-      ? { ...common, child: target.child, runtime_generation: target.runtime_generation, if_revision: target.if_revision } : { ...common, apply: true, final });
+      ? { ...common, child: target.child, runtime_generation: target.runtime_generation, if_revision: target.if_revision } : { ...common, apply: true, final },
+      target.kind === "close" ? { reason: target.reason, machines: ledger.hosts(effect) } : undefined);
   }
 
   async #call<T>(machine: string, call: Call, parse: (data: unknown) => T): Promise<T> {
     this.#clock.start();
-    return await callDaemon(this.#ctx, { owner: this.#owner }, machine, { operation: "child" in this.request ? "parent" : "transfer", caller: this.caller, request: this.request, effectId: this.id, ...call }, parse);
+    return await callDaemon(this.#ctx, { owner: this.#owner }, machine, { operation: "child" in this.request ? "parent" : "transfer", caller: this.caller, request: this.request, effectId: this.id, close: this.#close, ...call }, parse);
   }
 
   #record(event: Omit<HandoverEvent, "handover_id" | "effect_id">): void {
@@ -296,7 +299,7 @@ export class RelayEffect {
   async #settleAll(): Promise<void> {
     const { decided, settled, opened } = this.#recorded();
     const open = this.machines.filter(machine => !settled.has(machine));
-    if (decided!.result === "abort" || opened.target.kind === "pair") {
+    if (decided!.result === "abort" || opened.target.kind === "pair" || opened.target.kind === "close") {
       const results = await Promise.allSettled(open.map(machine => this.#settle(machine)));
       const failed = results.find(result => result.status === "rejected");
       if (failed) throw failed.reason;

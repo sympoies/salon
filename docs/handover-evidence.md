@@ -52,7 +52,7 @@ mount cannot start an empty history.
 | `AGENT_CONSOLE_HANDOVER_JOURNAL_DIR` | none | Absolute path of the journal directory. |
 | `AGENT_CONSOLE_HANDOVER_WITNESS_DIR` | none | Absolute path of the witness directory. |
 | `AGENT_CONSOLE_HANDOVER_AUTHORITY_KEY` | none | The name of this relay in reports of its own failures. |
-| `AGENT_CONSOLE_HANDOVER_STAGE` | none | What every host must support: `forward` or `reversible`. Only `forward` is possible for now. |
+| `AGENT_CONSOLE_HANDOVER_STAGE` | none | What every host must support: `forward` or `reversible`. Only `reversible` allows a rollback. |
 
 While the switch is off, the edge opens none of the files, has no handover route and does not check the other values.
 
@@ -60,8 +60,7 @@ While it is on, the edge refuses to start if:
 
 - a directory value is missing or relative, or both name the same directory;
 - the authority key is missing, is longer than 128 bytes or has control characters;
-- the stage is missing or unknown, or it is `reversible`. This version can return the mail and the children of a
-  handover, but it cannot close the handover, so an installation must not promise a rollback yet.
+- the stage is missing or unknown.
 
 Each host reports its own stage. A host with another stage than the edge stops the step with `stage-mismatch` and its
 name. A change of the stage leaves the journal as it is.
@@ -218,8 +217,8 @@ participants again. A host that is offline stops only this check. Messages and c
 ### Return the mail
 
 A transfer with `direction` set to `rollback` gives the unread mail back to the predecessor. It needs the stage
-`reversible`, which no installation can have yet. With the stage `forward`, the answer is
-`handover-rollback-unavailable`, before any call.
+`reversible` on the edge and on every host. With the stage `forward`, the answer is `handover-rollback-unavailable`,
+before any call.
 
 The source is now the stopped successor, and the destination is the predecessor. The predecessor must have started again
 successfully since the handover began. Use the same handover ID and a new request key.
@@ -268,18 +267,46 @@ you finish. There is no way to skip a child without proof. The rollback then sta
 `complete` is `true` when both unread counts are zero, every message is delivered, every step is confirmed and no child
 is left to return.
 
+### End the handover
+
+The applied rollback that reaches `complete: true` also ends the handover. The edge tells every host that took part to
+release both sessions, also the host of an earlier coordinator and the host of a child that has left. You send nothing
+extra. If a host cannot agree to this step, the request fails, and the handover stays open. Send the same request again.
+
+Once the edge has recorded the release, it cannot be undone, and the handover ID takes no new work:
+
+| Request with this handover ID | Answer |
+| --- | --- |
+| The same rollback request | Its recorded messages, `complete: true`, both counts 0 and no children. No host is asked. |
+| The same parent request in the direction `rollback` | The recorded change, from the host of the child. |
+| A recorded request key with other content, or from another coordinator | `handover-binding-conflict` |
+| A new request in the direction `forward` | `handover-order-invalid` |
+| A new request in the direction `rollback` | `handover-rollback-forbidden` |
+
+The repeated answer describes the moment of the release. It says nothing about later mail.
+
+If a host was offline and missed the release, the answer is still `complete: true`. Both sessions stay bound until that
+host has confirmed, so a new handover with one of them gets `handover-binding-conflict`. Send the same rollback request
+again when the host is back. The table `handover_audit_effects` has the release, with the target `close`, once all hosts
+have confirmed it.
+
+A rollback that an earlier version finished is released by the next rollback request with this handover ID.
+
+An earlier version of the edge cannot read a journal with a release. Do not go back to one after the first release.
+
 ### Not supported yet
 
-A handover stays open after it is complete, in both directions. Its two sessions stay bound, so the successor cannot be
-the predecessor of another handover yet.
+A handover in the direction `forward` stays open after it is complete, also after the predecessor was deleted. Its two
+sessions stay bound, so the successor cannot be the predecessor of another handover yet.
 
 ## Audit
 
 The edge records every attempt in the table `handover_audit` of its state database, `AGENT_CONSOLE_STATE_DB`. The record
 has the operation, the result, the code, what to correct and only those names that were verified. If the caller got
 `handover-reconcile-required` instead of the code of a host, `refused` has the original code. For a transfer that
-asked for children, `scan` has the placement revision and, if the scan failed, its `machine` and `cause`. The record has
-no message text and nothing that a daemon wrote. A refused request never adds a row to the journal.
+asked for children, `scan` has the placement revision and, if the scan failed, its `machine` and `cause`. If the journal
+alone gave the answer, because the handover was released, `from_journal` is `true`. The record has no message text and
+nothing that a daemon wrote. A refused request never adds a row to the journal.
 
 | `retention` | Records | Kept |
 | --- | --- | --- |

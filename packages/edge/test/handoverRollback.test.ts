@@ -20,6 +20,8 @@ const address = ({ machine, session_id, session_incarnation }: Identity) => ({ m
 const messages = (body: Json) => (body.data as Json).messages as Json[];
 const states = (body: Json) => messages(body).map(row => row.state);
 const payloads = (relay: Relay, kind: string) => kinds(relay, kind).map(event => event.payload as Json);
+/** What each message effect has recorded about its copy. */
+const deliveries = (relay: Relay) => payloads(relay, "effect-reserved").flatMap(({ delivery }) => delivery ? [delivery as Json] : []);
 const pairs = (relay: Relay) => payloads(relay, "effect-opened").filter(({ target }) => (target as Json).kind === "pair").map(({ direction }) => direction);
 
 /** The successor is stopped here, and it offers every unread copy and its own rows. */
@@ -69,7 +71,7 @@ for (const shared of [false, true]) test(`unread copies and the mail of the succ
   assert.deepEqual(messages(reply.body).map(row => [row.source_message_id, (row.receipt as Json).recipient]), [...copies, id(200)].map(copy => [copy, address(predecessor)]));
 
   const forwards = kinds(relay, "effect-opened").filter(({ payload }) => (payload as Json).direction === "forward" && ((payload as Json).target as Json).kind === "mail").map(event => event.effect_id);
-  const evidence = payloads(relay, "effect-reserved").slice(-3).map(({ delivery }) => delivery as Json);
+  const evidence = deliveries(relay).slice(-3);
   assert.deepEqual(evidence.map(({ kind, forward_effect_id, reply_copy_id, carries }) => [kind, forward_effect_id, reply_copy_id, carries]),
     [["return", forwards[0], null, []], ["return", forwards[1], null, []], ["ordinary", null, null, []]]);
   const delivered = relay.daemons["host-a"].calls.filter(call => call.step === "prepare" && (call.body.request as Json).direction === "rollback" && (shared ? call.body.source_message_id : call.body.delivery));
@@ -79,14 +81,24 @@ for (const shared of [false, true]) test(`unread copies and the mail of the succ
   const [, pair] = payloads(relay, "effect-opened").filter(({ target }) => (target as Json).kind === "pair");
   assert.deepEqual(pair, { request_id: id(3), direction: "rollback", ...launches, target: { kind: "pair" } });
   assert.deepEqual(payloads(relay, "endpoint-resumed").map(({ endpoint, position }) => [endpoint, position]), [["predecessor", 1]]);
-  assert.equal(relay.query("SELECT record FROM handover_audit_effects").filter(({ record }) => (JSON.parse(record as string) as Json).direction === "rollback").length, 4);
+  assert.equal(relay.query("SELECT record FROM handover_audit_effects").filter(({ record }) => (JSON.parse(record as string) as Json).direction === "rollback").length, 5);
 
   const done = relay.sequence();
   await relay.restart();
   assert.deepEqual((await rollback(relay, 3)).body, reply.body);
   assert.equal(relay.sequence(), done, "a repeat changes nothing");
-  // The source lost its row state and offers one copy again.
-  Object.assign(held.state, { messages: [mailRow(0, { source_message_id: copies[0] })], remaining: 1 });
+});
+
+test("a copy that the successor offers again after its return is not moved twice", async t => {
+  const relay = await bound(t);
+  relay.resume("predecessor");
+  offerBack(relay);
+  const held = relay.daemons["host-b"];
+  const [copy] = held.unread.keys();
+  held.state.other = 1;
+  assert.deepEqual(states((await rollback(relay, 3)).body), ["delivered"]);
+  // The source lost its row state.
+  Object.assign(held.state, { messages: [mailRow(0, { source_message_id: copy })], remaining: 1 });
   const size = relay.daemons["host-a"].inbox.size;
   assert.deepEqual(states((await rollback(relay, 4)).body), ["delivered"]);
   assert.deepEqual([relay.daemons["host-a"].inbox.size, pairs(relay)], [size, ["forward", "rollback"]], "no second copy and no second reversal");
@@ -117,7 +129,7 @@ test("a journal from before the rollback is read as it is, and its mail goes bac
   offerBack(relay);
   const reply = await rollback(relay, 3);
   assert.deepEqual([reply.status, reply.status === 200 && messages(reply.body).map(row => [row.source_message_id, row.state])], [200, [[copy, "delivered"]]], reply.text);
-  assert.deepEqual((payloads(relay, "effect-reserved").at(-1)!.delivery as Json).forward_effect_id, moved);
+  assert.deepEqual(deliveries(relay).at(-1)!.forward_effect_id, moved);
   assert.deepEqual(storedEvents(relay, earlier.handover_events.length), earlier.handover_events, "no earlier row was written again");
 });
 
@@ -242,7 +254,7 @@ test("a copy goes back through every launch that carried it", async t => {
     offerBack(relay);
     const reply = await rollback(relay, 3);
     assert.deepEqual([reply.status, reply.status === 200 && states(reply.body)], [200, ["delivered"]], reply.text);
-    const { carries } = payloads(relay, "effect-reserved").at(-1)!.delivery as { carries: Json[] };
+    const { carries } = deliveries(relay).at(-1) as { carries: Json[] };
     assert.deepEqual(carries.map(({ source_revision }) => source_revision), outcomes.filter(outcome => outcome !== "failed-record-only").map((_outcome, index) => String(index + 1)));
     assert.deepEqual([carries[0]!.from, carries.at(-1)!.to], [address(destination), address(relay.endpoints.successor.record.identity)]);
     assert.deepEqual(payloads(relay, "endpoint-resumed").map(({ endpoint, outcome }) => [endpoint, outcome]), [["predecessor", "resumed"], ...outcomes.map(outcome => ["successor", outcome])]);
@@ -259,7 +271,7 @@ test("only the launches after its delivery carried a copy", async t => {
   offerBack(relay);
   const reply = await rollback(relay, 4);
   assert.deepEqual([reply.status, reply.status === 200 && states(reply.body)], [200, ["delivered", "delivered"]], reply.text);
-  assert.deepEqual(payloads(relay, "effect-reserved").slice(-2).map(({ delivery }) => ((delivery as Json).carries as Json[]).map(({ to }) => to)), [[address(second), address(third)], [address(third)]]);
+  assert.deepEqual(deliveries(relay).slice(-2).map(({ carries }) => (carries as Json[]).map(({ to }) => to)), [[address(second), address(third)], [address(third)]]);
 });
 
 test("a session that is no launch of the successor carried nothing", () => {
@@ -296,6 +308,8 @@ test("a copy without the whole proof of its way stays at the successor", async t
   await moved(relay, 100, 101);
   for (const outcome of ["failed-record-only", "resumed", "resumed"] as const) relay.resume("successor", outcome);
   const predecessor = relay.resume("predecessor");
+  // Mail of another launch keeps the handover open.
+  relay.daemons["host-b"].state.other = 1;
   const empty = await rollback(relay, 3);
   assert.equal(empty.status, 200, "the reversal is bound first, so that a refusal is about the message");
   offerBack(relay);
@@ -379,7 +393,7 @@ test("a collected reply goes back to the predecessor", async t => {
   offerBack(relay);
   const reply = await rollback(relay, 4);
   assert.deepEqual([reply.status, reply.status === 200 && states(reply.body)], [200, ["delivered", "delivered"]], reply.text);
-  assert.deepEqual(payloads(relay, "effect-reserved").slice(-2).map(({ delivery }) => (delivery as Json).kind), ["return", "return"]);
+  assert.deepEqual(deliveries(relay).slice(-2).map(({ kind }) => kind), ["return", "return"]);
 });
 
 test("a rollback goes on after either session started again, under the same reversal", async t => {
@@ -421,7 +435,8 @@ test("an interrupted rollback continues with the same request, and each message 
     const reply = await rollback(relay, 3);
     assert.deepEqual([reply.status, reply.status === 200 && states(reply.body)], [200, ["delivered", "delivered"]], reply.text);
     assert.equal(relay.daemons["host-a"].inbox.size, 2);
-    assert.equal(payloads(relay, "effect-decided").filter(({ result }) => result === "commit").length, 5, "two pairs and three messages");
+    assert.equal(payloads(relay, "effect-decided").filter(({ result }) => result === "commit").length, 6, "two pairs, three messages and the release");
+    assert.ok(Object.entries(relay.daemons).every(([machine, { released }]) => released.size === (["host-a", "host-b", "host-c"].includes(machine) ? 1 : 0)));
     for (const { effects } of Object.values(relay.daemons)) assert.ok([...effects.values()].every(({ state }) => state !== "prepared"));
     recorded ||= relay.sequence()! - before;
     assert.ok(recorded > 20, "the whole rollback was recorded");
@@ -513,12 +528,17 @@ test("each direction has its own room for effects", async t => {
   fillJournal(relay, fill("forward", 50_000, 1279));
   await relay.restart();
   offerBack(relay);
+  relay.daemons["host-b"].state.other = 1;
   assert.deepEqual(states((await rollback(relay, 3)).body), ["delivered"]);
   await relay.stop();
   fillJournal(relay, fill("rollback", 60_000, 1279));
   await relay.restart();
   offerBack(relay, 200);
   assertRefused(await rollback(relay, 4), ...unavailable(AUTHORITY, "limit-exceeded"));
+  // The release needs no room.
+  Object.assign(relay.daemons["host-b"].state, { messages: [], remaining: 0, other: 0 });
+  assert.equal(((await rollback(relay, 5)).body.data as Json).complete, true);
+  assert.equal(kinds(relay, "handover-closed").length, 1);
 });
 
 test("a message that a host blocks stays at the successor, and the others go back", async t => {
