@@ -239,7 +239,7 @@ successfully since the handover began. Use the same handover ID and a new reques
 | --- | --- |
 | `handover-rollback-forbidden` | No handover with this ID holds the two sessions, or a copy has no complete proof of its way. In the second case, the audit has `failure` `return-invalid` and the host in `machine`. |
 | `handover-order-invalid` for a forward request | A rollback has closed the forward direction. |
-| `handover-reconcile-required` | A step of the other direction is not resolved. Send the request again. If the answer stays, the handover may not have held both sessions yet. Only a forward request can end that, so repeat the forward request first. If the rollback then answers `handover-rollback-forbidden`, nothing had moved, and nothing has to go back. A forward request that had already changed something also gets this answer after the rollback began, and keeps it. The audit then has `handover-order-invalid` in `refused`. |
+| `handover-reconcile-required` | A step of the other direction is not resolved. Send the request again. If the answer stays, the handover may not have held both sessions yet. Repeat the forward request first, because a rollback cannot end that. If the rollback then answers `handover-rollback-forbidden`, nothing had moved, and nothing has to go back. A forward request that had already changed something also gets this answer after the rollback began, and keeps it. The audit then has `handover-order-invalid` in `refused`. |
 
 A journal from before this version needs no conversion, and its mail can go back.
 
@@ -347,6 +347,46 @@ edge answers a recorded request from its journal, without a new scan:
 An earlier pass can have returned `complete: true` before the deletion, and its repeat now returns `false`. This does
 not open the handover again and does not undo that result.
 
+### Finish interrupted work without a coordinator
+
+The next request for a handover finishes what an earlier one left. While no coordinator is designated, every request is
+refused, so an operator can do it with a command. Use it before you change the participants or upgrade the relay:
+
+1. Revoke the [designation](#designation).
+2. Run the command as the user of the edge, with the same environment. The edge can keep running:
+
+   ```bash
+   agent-console-handover reconcile
+   ```
+
+3. Repeat it until `unresolved` is empty. Only then make the change, and designate a coordinator again.
+
+The command sends each recorded decision again, aborts undecided work and ends a handover whose release is recorded. It
+starts nothing new, moves no further message and shows no receipt. A handover that is still open keeps its two sessions
+bound.
+
+If work is left, the command exits 1. Each entry of `unresolved` has:
+
+- `handover_id`, `effect_id` and `target`, which is `pair`, `mail`, `child` or `close`;
+- `decision`, which is `commit`, `abort` or `null`;
+- `machines`, the hosts that have not confirmed. One of them can be waiting for another;
+- `failure`, what stopped the last attempt, with the `machine` and the `cause` or the original code in `refused`.
+
+Restore the named host and run the command again. Never delete a journal to get an empty list.
+
+| Code on stderr | Meaning |
+| --- | --- |
+| `coordinator-designated` | A coordinator is designated, perhaps since the command started. Its next request finishes the work. |
+| `coordinator-record-invalid` | The designation cannot be read, so it does not count as revoked. Correct or unlink it. |
+| `handover-evidence-unavailable` | The journal is not proved. Nothing was sent. See [Restore the journal](#restore-the-journal). |
+| `handover-not-configured`, `handover-config-invalid` | The environment is not the one of the edge, or the switch is off. |
+| `handover-command-failed` | Something else failed, for example the audit record. Run `status`, then run the command again. |
+
+A distribution whose principals hold permissions of its own extensions calls `runHandoverCli` from
+`@agent-console/edge/handover` with these extensions instead.
+
+A restart of the edge releases nothing. Every reservation stays until one of these two ways ends it.
+
 ## Audit
 
 The edge records every attempt in the table `handover_audit` of its state database, `AGENT_CONSOLE_STATE_DB`. The record
@@ -371,6 +411,9 @@ the same request marks it `interrupted`. The table `handover_audit_effects` has 
 each child that an applied rollback found changed (`diverged`) or `deleted`, with the forward effect, the revision and
 the child. A failed write of either table does not stop the recovery of a recorded decision, and a later answer adds
 what is missing.
+
+A run of `agent-console-handover reconcile` that has work to do also writes a `mutation` record, with the operation
+`reconcile` and the list `unresolved`. It stays `started` if the run was interrupted.
 
 ## How continuity is proved
 

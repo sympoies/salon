@@ -19,6 +19,9 @@ Changes in each Salon core SDK release, newest first.
   the children of a handover back to the predecessor, and then it releases both sessions. Every host must
   have the same stage. After the predecessor was deleted, a final transfer releases both sessions in either
   stage. An earlier edge cannot read a journal with a release.
+- `agent-console-handover reconcile` finishes interrupted handover work while no coordinator is designated
+  (#1637). It uses the environment of the edge. A distribution with its own permissions calls
+  `runHandoverCli` from the new export `@agent-console/edge/handover`.
 - Upgrade to `agent-session` v1.47.20 or later for readers with `grant --history` (#1318).
   Older daemons provide no authorship information, so these readers see no user text from them.
   In mixed messages, readers see only the parts the daemon attributes to a person.

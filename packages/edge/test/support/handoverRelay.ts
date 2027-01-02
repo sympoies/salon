@@ -2,6 +2,7 @@
 // daemon checks the two credentials and the binding of each call, and keeps its own call log.
 import { strict as assert } from "node:assert";
 import { createHash } from "node:crypto";
+import { rmSync } from "node:fs";
 import { createServer, request as httpRequest, type IncomingMessage, type OutgoingHttpHeaders, type ServerResponse } from "node:http";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -18,6 +19,8 @@ import { id, pairDirectories, protectedTree } from "./handoverFixture.ts";
 export const MACHINES = ["host-a", "host-b", "host-c", "host-d", "host-e"] as const;
 export type Machine = (typeof MACHINES)[number];
 export const AUTHORITY = "relay-authority";
+/** As long as the settings of an edge require. */
+const ingressToken = (machine: string): string => `ingress-${machine}-${"x".repeat(32)}`;
 export const MAX_U64 = "18446744073709551615";
 /** Text that only a daemon writes. It must never leave the relay. */
 export const PEER_TEXT = "peer-diagnostic /srv/private/session.json";
@@ -138,7 +141,7 @@ async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagemen
       assert.ok(op, `unexpected call ${req.url}`);
       assert.equal(req.method, "POST");
       for (const [name, value] of Object.entries({
-        authorization: `Bearer operator-${machine}`, "x-agent-session-relay-token": `ingress-${machine}`, "content-type": "application/json", "accept-encoding": "identity",
+        authorization: `Bearer operator-${machine}`, "x-agent-session-relay-token": ingressToken(machine), "content-type": "application/json", "accept-encoding": "identity",
       })) assert.deepEqual([req.headers[name], count(req, name)], [value, 1]);
       assert.equal(req.headers["x-agent-session-handover-caller"], undefined, "the origin header stays at the relay");
       assert.equal(count(req, "x-agent-session-handover-binding"), 1);
@@ -345,6 +348,7 @@ export async function handoverRelay(t: TestContext, options: RelayOptions = {}) 
   initializeHandoverEvidence(directories);
   const tree = protectedTree(t);
   const designate = (identity: Identity): void => tree.install("current-coordinator.json", { schema_version: "agent-session.current-coordinator.v1", coordinator: identity });
+  const revoke = (): void => rmSync(join(tree.directory, "current-coordinator.json"));
   const participants = ["host-a", "host-b", "host-c", "host-d"];
   const place = (revision: number, owner: object = {}): void => tree.install("handover-placement.json", {
     schema_version: "salon.handover-placement.v1", revision, owners: [{ owner: "owner-1", participants, excluded: [], ...owner }],
@@ -396,7 +400,7 @@ export async function handoverRelay(t: TestContext, options: RelayOptions = {}) 
     multiUser: true, openAccess: false, accessDbPath: db, handover: { journal: directories.journal, witness: directories.witness, authorityKey: AUTHORITY, stage },
     machines: MACHINES.map(name => ({ name, url: daemons[name].base, token: `operator-${name}` })),
     principals: [principal("owner-1", participants), principal("owner-2", ["host-e"])],
-    coordinationRelays: MACHINES.map(machine => ({ machine, token: `origin-${machine}`, ingress_token: `ingress-${machine}` })),
+    coordinationRelays: MACHINES.map(machine => ({ machine, token: `origin-${machine}`, ingress_token: ingressToken(machine) })),
   });
   const start = async () => {
     const edge = createEdgeServer(options.configure ? options.configure(config) : config, { handoverRecords: tree.records, handoverLimits: { ...LIMITS, ...options.limits } });
@@ -440,7 +444,7 @@ export async function handoverRelay(t: TestContext, options: RelayOptions = {}) 
     try { return reader.prepare(sql).all() as Json[]; } finally { reader.close(); }
   };
   return {
-    coordinator, daemons, endpoints, startAt, resume, remove, owned, adopt, directories, tree, db, access, claim, designate, place, participants, transfer, parent, send, query,
+    coordinator, daemons, endpoints, startAt, resume, remove, owned, adopt, directories, config, tree, db, access, claim, designate, revoke, place, participants, transfer, parent, send, query,
     stop: (): Promise<void> => edge.shutdown(),
     port: (): number => port,
     /** Starts one more edge on the same files and returns its port. */

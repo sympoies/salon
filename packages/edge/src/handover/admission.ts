@@ -7,15 +7,20 @@ import type { Identity } from "./events.ts";
 import { Refusal } from "./refusal.ts";
 import { sameIdentity, type ClientRequest } from "./wire.ts";
 
-export interface HandoverContext {
+/** What a recorded effect needs to reach its hosts. It has no ownership records, so nothing can be admitted with it. */
+export interface EffectContext {
   readonly config: EdgeConfig;
+  readonly authority: Pick<HandoverAuthority, "evidence">;
+  readonly limits: Limits;
+}
+
+export interface HandoverContext extends EffectContext {
   readonly store: AccessStore;
   readonly authority: HandoverAuthority;
   /** The configured key that names this relay in its own failures. */
   readonly authorityKey: string;
   readonly audit: HandoverAudit;
   readonly disabledMachines: (principal: PrincipalConfig) => ReadonlySet<string>;
-  readonly limits: Limits;
 }
 
 export interface Admission {
