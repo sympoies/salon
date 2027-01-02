@@ -3,7 +3,7 @@ import type { HandoverContext } from "./admission.ts";
 import { Unfinished, type Clock } from "./clock.ts";
 import { HandoverError, type HandoverEvent, type Identity } from "./events.ts";
 import { EvidenceUnavailable } from "./journal.ts";
-import { COPY_MISSING, type Address, type Effect, type Ledger } from "./ledger.ts";
+import { COPY_MISSING, sameAddress, type Address, type Effect, type Ledger } from "./ledger.ts";
 import { MissingCopy, missing, Refusal, RowRefusal, stillOpen, unresolved } from "./refusal.ts";
 import { verifyPolicy } from "./policy.ts";
 import { verifyEndpoints } from "./transfer.ts";
@@ -16,6 +16,14 @@ import {
 // One effect of an applied transfer or of a parent change, from its first call to its last confirmation. The journal has each step
 // before a daemon hears of it. A missing answer is never read as an abort: the daemon is asked what it stored.
 
+/** The checked members of an envelope, with their exact integers. */
+interface SentEnvelope {
+  readonly message_id: string; readonly body_sha256: string; readonly expires_at_epoch: bigint;
+  readonly forwarding: { readonly original_message_id: string; readonly hops: readonly {
+    readonly source_message_id: string; readonly source_revision: bigint; readonly forwarder: Address; readonly recipient: Address;
+    readonly recipient_transfers?: readonly { readonly message_id: string; readonly from: Address; readonly to: Address; readonly controller: Address; readonly source_revision: bigint; readonly transferred_at_epoch: bigint }[];
+  }[] };
+}
 type Call = Pick<Step, "step" | "members" | "row" | "copied">;
 
 /** One effect with everything that its calls need. It is rebuilt from the journal after an interruption. */
@@ -59,7 +67,7 @@ export class RelayEffect {
   }
 
   observeParent(machine: string): Promise<ParentAttestation> {
-    return this.#call(machine, { step: "observe" }, data => parseParentAttestation(data, "observed", machine === this.request.source.machine, machine === this.request.destination.machine));
+    return this.#call(machine, { step: "observe" }, data => parseParentAttestation(data, "observed", machine, this.request));
   }
 
   /** Asks a host about an effect that it can already hold, or tells it the decision. */
@@ -74,11 +82,10 @@ export class RelayEffect {
    * holds the reservation gets one more chance to attest it.
    */
   async #prepare(machine: string, members: Call["members"], copied = false): Promise<Prepared | ParentAttestation> {
-    const { source, destination } = this.request;
     const row = this.#recorded().opened.target.kind === "mail";
     const ask = (): Promise<Prepared | ParentAttestation> => this.#call(machine, { step: "prepare", members, row, copied }, data => "child" in this.request
-      ? parseParentAttestation(data, "prepared", machine === source.machine, machine === destination.machine)
-      : parsePrepared(data, machine === source.machine, machine === destination.machine, row));
+      ? parseParentAttestation(data, "prepared", machine, this.request)
+      : parsePrepared(data, machine, this.request, row));
     try { return await ask(); }
     catch (failure) {
       // Without an answer the refusal is not settled, so the caller learns that the question is still open.
@@ -121,8 +128,8 @@ export class RelayEffect {
       await reserve();
       if (target.kind === "child") await this.#repeat(() => { prepared.clear(); return reserve(); });
       const reservations = this.machines.map(machine => prepared.get(machine)!);
-      const { predecessor, successor } = verifyEndpoints(this.machines, reservations, this.caller, this.request, this.#ctx.authority.evidence.ledger(this.request.handover_id));
-      this.#verifyBound(predecessor.runtime_generation, successor.runtime_generation);
+      const versions = verifyEndpoints(this.machines, reservations, this.caller, this.request, this.#ctx.authority.evidence.ledger(this.request.handover_id));
+      this.#verifyBound(versions.source.runtime_generation, versions.destination.runtime_generation);
       const policies = target.kind === "child" ? verifyPolicy(this.machines, reservations as ParentAttestation[], target.child.machine) : null;
       recheck();
       this.#record({ kind: "effect-reserved", payload: {
@@ -154,26 +161,29 @@ export class RelayEffect {
   }
 
   /** Each restart raises the generation, also under the same identity. */
-  #verifyBound(predecessor: string, successor: string): void {
+  #verifyBound(source: string, destination: string): void {
     const { opened } = this.#recorded();
-    for (const [{ identity, runtime_generation }, current] of [[opened.source, predecessor], [opened.destination, successor]] as const) {
+    for (const [{ identity, runtime_generation }, current] of [[opened.source, source], [opened.destination, destination]] as const) {
       if (runtime_generation !== current) throw new Refusal("session-incarnation-conflict", { machine: identity.machine });
     }
   }
 
-  /** The copy must be made from exactly the selected row, for exactly this successor. */
+  /** The copy must be made from exactly the selected row, for exactly this destination. */
   #verifyDelivery({ link }: Delivery, { source_message_id, source_revision }: { source_message_id: string; source_revision: string }): void {
     const { source, destination } = this.request;
     // The checks of the ordinary relay use numbers. A value beyond their exact range is refused there.
-    const envelope = parseEnvelope(JSON.parse(encodeExact(link.envelope)), { collectedReply: link.kind === "reply", withoutBody: source.machine === destination.machine });
-    const same = (left: object, right: Identity): boolean => "session_id" in left && "session_incarnation" in left && "machine" in left
-      && left.machine === right.machine && left.session_id === right.session_id && left.session_incarnation === right.session_incarnation;
+    const returned = link.kind === "return";
+    // A copy that this handover delivered goes back with its whole way, never as a message of its own.
+    const copied = this.request.direction === "rollback" && link.kind === "ordinary" && this.#ctx.authority.evidence.ledger(this.request.handover_id)!.delivered(source_message_id);
+    const collectedReply = link.kind === "reply" || (returned && this.#forward(link)?.reserved?.delivery?.kind === "reply");
+    const envelope = parseEnvelope(JSON.parse(encodeExact(link.envelope)), { collectedReply, returned, withoutBody: source.machine === destination.machine });
+    const same = (left: object, right: Identity): boolean => "session_id" in left && sameAddress(left as Address, right);
     const hop = (link.envelope as { forwarding?: { hops: { source_message_id: string; source_revision: bigint }[] } }).forwarding?.hops.at(-1);
-    const proved = envelope?.schema_version === "agent-session.remote-transfer.v1" && same(envelope.from, source) && same(envelope.to, destination)
+    const proved = !copied && envelope?.schema_version === "agent-session.remote-transfer.v1" && same(envelope.from, source) && same(envelope.to, destination)
       && link.source_message_id === source_message_id && link.source_revision === source_revision
-      && hop?.source_message_id === source_message_id && String(hop.source_revision) === source_revision
+      && (link.kind === "return" ? this.#provedReturn(link) : hop?.source_message_id === source_message_id && String(hop.source_revision) === source_revision)
       && (link.kind !== "reply" || this.#provedReply(link));
-    if (!proved) throw missing(source.machine, "missing-evidence");
+    if (!proved) throw returned || copied ? new Refusal("handover-rollback-forbidden", { machine: source.machine, failure: "return-invalid" }) : missing(source.machine, "missing-evidence");
   }
 
   /**
@@ -185,18 +195,43 @@ export class RelayEffect {
     const ledger = this.#ctx.authority.evidence.ledger(this.request.handover_id)!;
     const { original_sender, hops } = (link.envelope as { forwarding: { original_sender: Address; hops: unknown[] } }).forwarding;
     const receipt = this.#forwardReceipt(link);
-    const holder = receipt ? ledger.launchOf(receipt.recipient) : -1;
+    const holder = receipt ? ledger.launchOf("successor", receipt.recipient) : -1;
     return "final" in this.request && this.request.final && holder >= 0
       && ledger.effects.get(link.forward_effect_id)!.reserved?.delivery?.kind === "ordinary" && hops.length === 1
-      && ledger.launchOf(original_sender) >= holder;
+      && ledger.launchOf("successor", original_sender) >= holder;
   }
 
-  /** The receipt of the committed effect that delivered the message which this reply answers. */
+  /**
+   * The copy is exactly the one that a forward effect delivered. Every launch of the successor since then has handed it
+   * on, in order, and nothing else has. The way back is no hop, so its last hop is still the one of that effect. The
+   * envelope check proved that each carry starts where the one before it ended.
+   */
+  #provedReturn(link: Delivery["link"] & { readonly kind: "return" }): boolean {
+    const { opened, reserved } = this.#forward(link) ?? {};
+    const receipt = this.#forwardReceipt(link);
+    const delivered = reserved?.delivery;
+    if (!receipt || !delivered || opened?.target.kind !== "mail") return false;
+    const { expires_at_epoch, body_sha256, forwarding } = link.envelope as unknown as SentEnvelope;
+    const { source_message_id, source_revision, forwarder, recipient, recipient_transfers = [] } = forwarding.hops.at(-1)!;
+    const carriers = this.#ctx.authority.evidence.ledger(this.request.handover_id)!.carriers(receipt.recipient);
+    return forwarding.original_message_id === delivered.original_message_id && body_sha256 === delivered.body_sha256 && Number(expires_at_epoch) === delivered.expires_at_epoch
+      && source_message_id === opened.target.source_message_id && String(source_revision) === opened.target.source_revision
+      && sameAddress(forwarder, opened.source.identity) && sameAddress(recipient, receipt.recipient)
+      && carriers?.length === recipient_transfers.length && recipient_transfers.every(({ message_id, from, to, controller }, index) =>
+        message_id === receipt.message_id && sameAddress(to, carriers[index]!) && sameAddress(controller, from))
+      && (recipient_transfers.at(-1)?.source_revision ?? 0n) < BigInt(link.source_revision);
+  }
+
+  /** The effect that a reply or a return names. Only one of the forward direction has a launch of the successor as its recipient. */
+  #forward(link: Delivery["link"]): Effect | undefined {
+    return link.kind === "ordinary" ? undefined : this.#ctx.authority.evidence.ledger(this.request.handover_id)!.effects.get(link.forward_effect_id);
+  }
+
+  /** The receipt of the committed effect that delivered the copy which goes back, or the message that a reply answers. */
   #forwardReceipt(link: Delivery["link"]): Receipt | undefined {
-    if (link.kind !== "reply") return undefined;
-    const forward = this.#ctx.authority.evidence.ledger(this.request.handover_id)!.effects.get(link.forward_effect_id);
-    const receipt = forward?.settled.get(this.request.destination.machine)?.receipt;
-    return forward?.decided?.result === "commit" && receipt?.message_id === link.reply_copy_id ? wireReceipt(receipt) : undefined;
+    const forward = this.#forward(link);
+    const receipt = forward?.settled.get(forward.opened.destination.identity.machine)?.receipt;
+    return forward?.decided?.result === "commit" && receipt?.message_id === (link.kind === "reply" ? link.reply_copy_id : link.source_message_id) ? wireReceipt(receipt) : undefined;
   }
 
   #forDestination({ sent, link }: Delivery): object {
@@ -205,11 +240,13 @@ export class RelayEffect {
   }
 
   #evidence({ link, alreadyForwarded }: Delivery) {
-    const envelope = link.envelope as { message_id: string; body_sha256: string; expires_at_epoch: bigint; forwarding: { original_message_id: string } };
+    const envelope = link.envelope as unknown as SentEnvelope;
     return {
       destination_message_id: envelope.message_id, original_message_id: envelope.forwarding.original_message_id, body_sha256: envelope.body_sha256,
       expires_at_epoch: Number(envelope.expires_at_epoch), kind: link.kind, already_forwarded: alreadyForwarded,
-      forward_effect_id: link.kind === "reply" ? link.forward_effect_id : null, reply_copy_id: link.kind === "reply" ? link.reply_copy_id : null, carries: [],
+      forward_effect_id: link.kind === "ordinary" ? null : link.forward_effect_id, reply_copy_id: link.kind === "reply" ? link.reply_copy_id : null,
+      carries: link.kind !== "return" ? [] : (envelope.forwarding.hops.at(-1)!.recipient_transfers ?? []).map(({ source_revision, transferred_at_epoch, ...carry }) =>
+        ({ ...carry, source_revision: String(source_revision), transferred_at_epoch: Number(transferred_at_epoch) })),
     };
   }
 

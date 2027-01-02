@@ -52,13 +52,19 @@ mount cannot start an empty history.
 | `AGENT_CONSOLE_HANDOVER_JOURNAL_DIR` | none | Absolute path of the journal directory. |
 | `AGENT_CONSOLE_HANDOVER_WITNESS_DIR` | none | Absolute path of the witness directory. |
 | `AGENT_CONSOLE_HANDOVER_AUTHORITY_KEY` | none | The name of this relay in reports of its own failures. |
+| `AGENT_CONSOLE_HANDOVER_STAGE` | none | What every host must support: `forward` or `reversible`. Only `forward` is possible for now. |
 
 While the switch is off, the edge opens none of the files, has no handover route and does not check the other values.
 
 While it is on, the edge refuses to start if:
 
 - a directory value is missing or relative, or both name the same directory;
-- the authority key is missing, is longer than 128 bytes or has control characters.
+- the authority key is missing, is longer than 128 bytes or has control characters;
+- the stage is missing or unknown, or it is `reversible`. This version can return the mail of a handover, but not its
+  children, so an installation must not promise a rollback yet.
+
+Each host reports its own stage. A host with another stage than the edge stops the step with `stage-mismatch` and its
+name. A change of the stage leaves the journal as it is.
 
 Choose any fixed name for the authority key. It does not have to be one of the configured machines. An operator sees it
 as the `machine` of a failure that the relay itself has to fix, for example a wrong placement file.
@@ -130,9 +136,10 @@ stopped. The other messages stay unread there.
 
 | Answer | Meaning |
 | --- | --- |
-| `session-incarnation-conflict` | The request names another launch than the running one, the last start of the successor failed, or the predecessor started again. |
+| `session-incarnation-conflict` | The request names another launch than the last one, the last start of a session failed, or the predecessor started again during the forward direction. |
 | The same, and the audit has `failure` `resume-chain-invalid` | The reported starts do not fit together, or not with the recorded ones. This is not an ordinary restart. Keep both sessions and examine the host in `machine`. |
-| The same, and the audit has `failure` `resume-failed` | Start the successor again. The message of the answer says what a rollback needs. |
+| The same, and the audit has `failure` `resume-failed` | The last start of the session on `machine` failed. Start that session again. For the successor, the message of the answer says what a rollback needs. |
+| The same, and the audit has `failure` `resume-missing` | A rollback needs a predecessor that has started again. Start it. |
 | `handover-evidence-unavailable` with `missing-evidence` | The host in `machine` cannot prove a start, or a start is still pending. |
 
 ### Move a child
@@ -208,9 +215,35 @@ request is refused. With `apply`, the answer is still 200 with the result of the
 Correct the cause, then send the same request again. It does not move a message twice, and it always asks all
 participants again. A host that is offline stops only this check. Messages and children on other hosts can still move.
 
+### Return the mail
+
+A transfer with `direction` set to `rollback` gives the unread mail back to the predecessor. It needs the stage
+`reversible`, which no installation can have yet. With the stage `forward`, the answer is
+`handover-rollback-unavailable`, before any call.
+
+The source is now the stopped successor, and the destination is the predecessor. The predecessor must have started again
+successfully since the handover began. Use the same handover ID and a new request key.
+
+- Without `apply`, the request lists the messages. It changes nothing, and the forward direction stays open.
+- The first request with `apply` closes the forward direction for good. Before that, it resolves every forward step
+  that is still open. It is refused while a host does not confirm one.
+- A copy that the successor has not read goes back once. So does unread mail that was sent to the successor itself.
+  Mail that the successor has handled stays there.
+- After either session starts again, send a new request key that names both current launches. The same rollback
+  continues.
+
+| Answer | Meaning |
+| --- | --- |
+| `handover-rollback-forbidden` | No handover with this ID holds the two sessions, or a copy has no complete proof of its way. In the second case, the audit has `failure` `return-invalid` and the host in `machine`. |
+| `handover-order-invalid` for a forward request | A rollback has closed the forward direction. |
+| `handover-reconcile-required` | A step of the other direction is not resolved. Send the request again. If the answer stays, the handover may not have held both sessions yet. Only a forward request can end that, so repeat the forward request first. If the rollback then answers `handover-rollback-forbidden`, nothing had moved, and nothing has to go back. A forward request that had already changed something also gets this answer after the rollback began, and keeps it. The audit then has `handover-order-invalid` in `refused`. |
+
+A journal from before this version needs no conversion, and its mail can go back.
+
 ### Not supported yet
 
-A request with `direction` set to `rollback` is refused with `handover-rollback-unavailable`, before any call.
+A rollback does not return children and does not check whether it is complete. A parent request with `direction` set to
+`rollback` is always refused with `handover-rollback-unavailable`, before any call.
 
 ## Audit
 

@@ -68,7 +68,7 @@ async function run(ctx: HandoverContext, operation: Operation, attempt: Attempt,
     return admission;
   };
   check();
-  if (request.direction === "rollback") throw new Refusal("handover-rollback-unavailable");
+  if (request.direction === "rollback" && (ctx.config.handover!.stage !== "reversible" || "child" in request)) throw new Refusal("handover-rollback-unavailable");
   const reading = { ctx, clock, caller, admit: check, scanned: (record: ScanRecord): void => { attempt.scan = record; } };
   if ("apply" in request && !request.apply) return await previewTransfer({ ...reading, request });
   const intend = (): void => { attempt.intent ??= ctx.audit.intend(operation, auditRecord(attempt, null)); };

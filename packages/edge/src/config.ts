@@ -13,7 +13,7 @@ import {
 import type { SpeechSynthesisCapabilities, SpeechSynthesisVoice } from "@agent-console/shared/speech";
 import { parseBoardRetention, type BoardRetention } from "./board/record.ts";
 import { parseHostReader, parseHostReaderWithPath, type HostReader } from "./hostReader.ts";
-import { requireAuthorityKey, type HandoverConfig } from "./handover/evidence.ts";
+import { requireAuthorityKey, requireStage, type HandoverConfig } from "./handover/evidence.ts";
 
 // One configured `agent-session serve` endpoint. The array keeps machine
 // selection data-driven: adding a daemon is a configuration change, not a code
@@ -753,7 +753,7 @@ function parseSuccessionStop(env: Env, reserved: readonly string[], machines: re
   return { successionStopEnabled: true, successionStopIssuerToken: token, successionStopDestinations: destinations };
 }
 
-// Opt-in. While the switch is off, the other three values are not read or validated.
+// Opt-in. While the switch is off, the other values are not read or validated.
 function parseHandover(env: Env, multiUser: boolean): HandoverConfig | null {
   if (!truthy(env.AGENT_CONSOLE_HANDOVER)) return null;
   const journal = (env.AGENT_CONSOLE_HANDOVER_JOURNAL_DIR ?? "").trim();
@@ -762,7 +762,8 @@ function parseHandover(env: Env, multiUser: boolean): HandoverConfig | null {
   if (!isAbsolute(journal) || !isAbsolute(witness)) {
     throw new Error("AGENT_CONSOLE_HANDOVER_JOURNAL_DIR and AGENT_CONSOLE_HANDOVER_WITNESS_DIR must be absolute paths");
   }
-  return { journal, witness, authorityKey: requireAuthorityKey((env.AGENT_CONSOLE_HANDOVER_AUTHORITY_KEY ?? "").trim()) };
+  return { journal, witness, authorityKey: requireAuthorityKey((env.AGENT_CONSOLE_HANDOVER_AUTHORITY_KEY ?? "").trim()),
+    stage: requireStage((env.AGENT_CONSOLE_HANDOVER_STAGE ?? "").trim()) };
 }
 
 export interface LoadConfigOptions {

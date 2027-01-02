@@ -11,6 +11,7 @@ import {
 } from "./journal.ts";
 import type { Ledger } from "./ledger.ts";
 import type { Placement } from "./placement.ts";
+import type { Stage } from "./wire.ts";
 
 // The handover journal and its decision witness. A restored journal looks valid on its own, so a second
 // database in a second directory says which row must be the last one. Every append commits the journal,
@@ -23,6 +24,15 @@ export interface HandoverDirectories { readonly journal: string; readonly witnes
 export interface HandoverConfig extends HandoverDirectories {
   /** The name of this relay in reports of its own failures. It need not be a configured machine. */
   readonly authorityKey: string;
+  /** What the operator has activated. Every host of a step must have the same stage. */
+  readonly stage: Stage;
+}
+
+/** Reads the stage of a deployment. The relay can return mail but no child yet, so none may be reversible. */
+export function requireStage(value: string): Stage {
+  if (value === "reversible") throw new Error("AGENT_CONSOLE_HANDOVER_STAGE cannot be reversible yet: this version cannot return children");
+  if (value !== "forward") throw new Error("AGENT_CONSOLE_HANDOVER_STAGE must be forward or reversible");
+  return value;
 }
 
 export function requireAuthorityKey(value: unknown): string {

@@ -1,6 +1,6 @@
 import { verifyChain } from "./chain.ts";
 import type { Identity } from "./events.ts";
-import type { Ledger, Resume } from "./ledger.ts";
+import { endpointsOf, type Direction, type Endpoint, type Ledger, type Resume } from "./ledger.ts";
 import { missing, Refusal } from "./refusal.ts";
 import { scanChildren, wireChildren, type Reading } from "./scan.ts";
 import { callDaemon, newUuidV7 } from "./transport.ts";
@@ -15,13 +15,21 @@ export function settled<T>(results: readonly PromiseSettledResult<T>[]): T[] {
   return results.map(result => (result as PromiseFulfilledResult<T>).value);
 }
 
+/** A rollback needs the handover that it reverses, and the first one closes the forward direction for good. */
+export function assertDirection(ledger: Ledger | undefined, direction: Direction): void {
+  const reversal = ledger?.pair("rollback");
+  if (direction === "forward" && reversal) throw new Refusal(reversal.decided ? "handover-order-invalid" : "handover-reconcile-required");
+  const held = ledger?.pair("forward");
+  if (direction === "rollback" && !held?.decided) throw new Refusal(held ? "handover-reconcile-required" : "handover-rollback-forbidden");
+}
+
 /**
- * What the answers must prove together: a live coordinator, a stopped predecessor and a ready successor, the whole
- * chain of resumes since the handover was bound, and the exact runtime of a child that moves.
+ * What the answers must prove together: a live coordinator, a stopped source and a ready destination, both whole
+ * chains of resumes since the handover was bound, and the exact runtime of a child that moves.
  */
 export function verifyEndpoints(machines: readonly string[], observations: readonly Pick<Observation, "runtimes" | "predecessor_resumes" | "successor_resumes">[], caller: Identity,
-  request: ClientRequest, ledger: Ledger | undefined): { readonly predecessor: Runtime; readonly successor: Runtime; readonly resumes: readonly Resume[] } {
-  const { source, destination } = request;
+  request: ClientRequest, ledger: Ledger | undefined): { readonly source: Runtime; readonly destination: Runtime; readonly resumes: Readonly<Record<Endpoint, readonly Resume[]>> } {
+  const { direction, source, destination } = request;
   const child = "child" in request ? request.child : null;
   const entry = (identity: Identity): Runtime | undefined =>
     observations[machines.indexOf(identity.machine)]!.runtimes.find(runtime => sameIdentity(runtime.identity, identity));
@@ -31,33 +39,38 @@ export function verifyEndpoints(machines: readonly string[], observations: reado
     const live = machine !== caller.machine || runtimes.some(runtime => sameIdentity(runtime.identity, caller) && !runtime.stopped && runtime.ready);
     if (!live || !expected.every(entry) || !runtimes.every(runtime => runtime.identity.machine === machine)) throw missing(machine, "missing-evidence");
   }
-  const [predecessor, successor] = [entry(source)!, entry(destination)!];
-  if (predecessor.role !== ROLE || successor.role !== ROLE) throw new Refusal("handover-role-invalid");
+  const [stopped, ready] = [entry(source)!, entry(destination)!];
+  if (stopped.role !== ROLE || ready.role !== ROLE) throw new Refusal("handover-role-invalid");
   // A start that failed also leaves its session stopped, so the chains come before what the two sessions do now.
-  verifyChain(source.machine, ledger, "predecessor", observations[machines.indexOf(source.machine)]!.predecessor_resumes!, predecessor);
-  const resumes = verifyChain(destination.machine, ledger, "successor", observations[machines.indexOf(destination.machine)]!.successor_resumes!, successor);
-  if (!predecessor.stopped || predecessor.ready) throw new Refusal("session-state-mismatch");
-  if (successor.stopped || !successor.ready) throw new Refusal("coordination-unavailable");
+  const { predecessor, successor } = endpointsOf({ direction, source: stopped, destination: ready });
+  const at = ({ identity: { machine } }: Runtime) => observations[machines.indexOf(machine)]!;
+  const resumes = {
+    predecessor: verifyChain(predecessor.identity.machine, ledger, direction, "predecessor", at(predecessor).predecessor_resumes!, predecessor),
+    successor: verifyChain(successor.identity.machine, ledger, direction, "successor", at(successor).successor_resumes!, successor),
+  };
+  if (!stopped.stopped || stopped.ready) throw new Refusal("session-state-mismatch");
+  if (ready.stopped || !ready.ready) throw new Refusal("coordination-unavailable");
   if (child && entry(child)!.runtime_generation !== (request as ParentRequest).runtime_generation) throw new Refusal("session-incarnation-conflict");
-  return { predecessor, successor, resumes };
+  return { source: stopped, destination: ready, resumes };
 }
 
-/** Exactly a delivered row carries a receipt, and it is of exactly this copy at this successor or at an earlier launch of it. */
-export function verifiedReceipt({ state, receipt, destination_message_id }: SourceRow, destination: Identity, ledger: Ledger | undefined): boolean {
+/** Exactly a delivered row carries a receipt, and it is of exactly this copy at this destination or at an earlier launch of it. */
+export function verifiedReceipt({ state, receipt, destination_message_id }: SourceRow, { direction, destination }: Pick<ClientRequest, "direction" | "destination">, ledger: Ledger | undefined): boolean {
   if (receipt === null || state !== "delivered") return receipt === null && state !== "delivered";
   const { machine, session_id, session_incarnation } = receipt.recipient;
-  return receipt.message_id === destination_message_id && ((ledger !== undefined && ledger.launchOf(receipt.recipient) >= 0)
+  return receipt.message_id === destination_message_id && ((ledger !== undefined && ledger.launchOf(direction === "forward" ? "successor" : "predecessor", receipt.recipient) >= 0)
     || (machine === destination.machine && session_id === destination.session_id && session_incarnation === destination.session_incarnation));
 }
 
 /** Reads the mail that a transfer would move. It sends only `observe` and records nothing in the journal. */
 export async function previewTransfer(reading: Reading): Promise<object> {
   const { ctx, caller, request, admit } = reading;
-  const { source, destination } = request;
+  const { source } = request;
   const { owner, machines } = admit();
   ctx.authority.checkParticipants(owner, machines);
   const ledger = ctx.authority.evidence.ledger(request.handover_id);
-  if (ledger && !ledger.joins(source, destination)) throw new Refusal("handover-binding-conflict");
+  assertDirection(ledger, request.direction);
+  if (ledger && !ledger.joins(request)) throw new Refusal("handover-binding-conflict");
   const effectId = newUuidV7();
   const results = await Promise.allSettled(machines.map(machine => callDaemon(ctx, { owner }, machine, { operation: "transfer", caller, request, step: "observe", effectId },
     data => parseTransferObservation(data, machine, request))));
@@ -67,11 +80,11 @@ export async function previewTransfer(reading: Reading): Promise<object> {
   const observations = settled(results);
   verifyEndpoints(machines, observations, caller, request, ledger);
   const { messages, remaining_unread, other_incarnation_unread } = observations[machines.indexOf(source.machine)]!;
-  if (!messages!.every(row => verifiedReceipt(row, destination, ledger))) throw missing(source.machine, "missing-evidence");
+  if (!messages!.every(row => verifiedReceipt(row, request, ledger))) throw missing(source.machine, "missing-evidence");
   const { apply, final } = request;
   const children = final ? await scanChildren(reading, admission => ctx.authority.checkParticipants(admission.owner, admission.machines)) : null;
   return {
     ...commonOf(request), applied: apply, final, complete: false, remaining_unread, other_incarnation_unread,
-    messages: messages!.map(({ source_revision: _revision, ...row }) => row), children: children && wireChildren(children), scan_error: null, rollback_available: false,
+    messages: messages!.map(({ source_revision: _revision, ...row }) => row), children: children && wireChildren(children), scan_error: null, rollback_available: ctx.config.handover!.stage === "reversible",
   };
 }

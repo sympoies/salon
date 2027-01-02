@@ -32,6 +32,28 @@ export function fillJournal(relay: Relay, added: readonly HandoverEvent[]): void
   } finally { journal.close(); witness.close(); }
 }
 
+/** The rows of each table, exactly as the two databases had them. */
+export type FrozenJournal = Readonly<Record<"handover_events" | "handover_witness" | "handover_decisions", readonly Record<string, string | number | null>[]>>;
+const filesOf = ({ directories }: Relay) => ({
+  handover_events: join(directories.journal, "handover-journal.sqlite"), handover_witness: join(directories.witness, "handover-witness.sqlite"), handover_decisions: join(directories.witness, "handover-witness.sqlite"),
+});
+/** Gives a stopped relay the journal and the witness of an earlier build. */
+export function restoreJournal(relay: Relay, frozen: FrozenJournal): void {
+  for (const [table, file] of Object.entries(filesOf(relay)) as [keyof FrozenJournal, string][]) {
+    const db = new DatabaseSync(file);
+    try {
+      db.exec(`BEGIN IMMEDIATE; DELETE FROM ${table}`);
+      for (const row of frozen[table]) db.prepare(`INSERT INTO ${table}(${Object.keys(row).join(",")}) VALUES(${Object.keys(row).map(() => "?").join(",")})`).run(...Object.values(row));
+      db.exec("COMMIT");
+    } finally { db.close(); }
+  }
+}
+/** The first rows of the journal as they are stored now. */
+export function storedEvents(relay: Relay, count: number): unknown[] {
+  const db = new DatabaseSync(filesOf(relay).handover_events, { readOnly: true });
+  try { return db.prepare("SELECT * FROM handover_events ORDER BY sequence LIMIT ?").all(count).map(row => ({ ...row })); } finally { db.close(); }
+}
+
 /** Ends the edge, as a crash would, directly after the journal has taken the given number of further records. */
 export function stopAfter(t: TestContext, relay: Relay): { left: number } {
   const records = { left: Infinity };
