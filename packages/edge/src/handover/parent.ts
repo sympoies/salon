@@ -7,7 +7,7 @@ import type { Endpoint, Ledger, Resume } from "./ledger.ts";
 import { verifyPolicy } from "./policy.ts";
 import { Refusal } from "./refusal.ts";
 import { assertReturnable } from "./returns.ts";
-import { settled, verifyEndpoints } from "./transfer.ts";
+import { assertDirection, settled, verifyEndpoints } from "./transfer.ts";
 import { newUuidV7 } from "./transport.ts";
 import { commonOf, type ParentRequest } from "./wire.ts";
 
@@ -30,6 +30,7 @@ export async function applyParent(work: Applying<ParentRequest>): Promise<object
   let effect: RelayEffect;
   if (recorded?.decided?.result === "commit") effect = RelayEffect.recorded(ctx, clock, handover_id, ledger(), recorded);
   else {
+    assertDirection(ledger(), direction);
     if (!ledger().childrenMayMove) throw new Refusal("handover-order-invalid");
     if (direction === "rollback") assertReturnable(ledger(), request, false);
     effect = new RelayEffect(ctx, clock, owner, newUuidV7(), caller, request);

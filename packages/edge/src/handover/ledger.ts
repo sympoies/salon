@@ -1,4 +1,4 @@
-import type { HandoverEvent, Identity } from "./events.ts";
+import type { DeletedClose, HandoverEvent, Identity } from "./events.ts";
 
 export type Address = Pick<Identity, "machine" | "session_id" | "session_incarnation">;
 export const sameAddress = (left: Address, right: Address): boolean =>
@@ -122,6 +122,12 @@ export class Ledger {
 
   /** The release is decided. From then on, the handover only answers what the journal has. */
   get released(): boolean { return this.#ended || this.closing?.decided?.result === "commit"; }
+
+  /** What the release after the deletion of the predecessor recorded, once it is decided. */
+  get deletion(): { readonly requestId: string; readonly target: DeletedClose } | null {
+    const opened = this.closing?.opened;
+    return this.released && opened?.target.kind === "close" && opened.target.reason === "predecessor-deleted" ? { requestId: opened.request_id, target: opened.target } : null;
+  }
 
   /** Every host has confirmed the release, so the two sessions are free. */
   get ended(): boolean { return this.#ended; }

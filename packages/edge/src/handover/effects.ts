@@ -132,6 +132,8 @@ export class RelayEffect {
       if (target.kind === "child") await this.#repeat(() => { prepared.clear(); return reserve(); });
       const reservations = this.machines.map(machine => prepared.get(machine)!);
       const versions = verifyEndpoints(this.machines, reservations, this.caller, this.request, this.#ctx.authority.evidence.ledger(this.request.handover_id));
+      // Only the release after the deletion goes without the predecessor, and that one needs the proof.
+      if (versions.deleted !== (this.#close === "predecessor-deleted")) throw missing(source.machine, "missing-evidence");
       this.#verifyBound(versions.source.runtime_generation, versions.destination.runtime_generation);
       const policies = target.kind === "child" ? verifyPolicy(this.machines, reservations as ParentAttestation[], target.child.machine) : null;
       recheck();

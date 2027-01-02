@@ -84,9 +84,16 @@ const runtime = shape({ identity, runtime_generation: positive64 });
 const participants = list(label, 1024, 1);
 export const direction = oneOf("forward", "rollback");
 
-/** Why a handover ends. This relay writes only `rollback-complete`. */
+/** Why a handover ends. */
 const closeReason = oneOf("predecessor-deleted", "rollback-complete");
 export type CloseReason = Checked<typeof closeReason>;
+
+/** The children that a final pass found, or why it could not tell. Exactly one of the two is null. */
+const childList = list(shape({ child: identity, runtime_generation: positive64, if_revision: unsigned64 }), 1024);
+const scanFailure = shape({ code, message: matching(/^[^\p{C}]{1,512}$/u), details: shape({ machine: label, cause: code }) });
+const completeClose = shape({ kind: oneOf("close"), reason: oneOf("rollback-complete") });
+const deletedClose = shape({ kind: oneOf("close"), reason: oneOf("predecessor-deleted"), children: nullable(childList), scan_error: nullable(scanFailure) });
+export type DeletedClose = Checked<typeof deletedClose>;
 
 const target = {
   /** The first effect of a handover. It holds the two endpoints and moves nothing. */
@@ -94,8 +101,15 @@ const target = {
   mail: shape({ kind: oneOf("mail"), source_message_id: uuid, source_revision: positive64 }),
   child: shape({ kind: oneOf("child"), child: identity, runtime_generation: positive64, if_revision: unsigned64 }),
   scan: shape({ kind: oneOf("scan"), placement_revision: count }),
-  /** The last effect of a handover. It releases both sessions on every host that holds something, and moves nothing. */
-  close: shape({ kind: oneOf("close"), reason: closeReason }),
+  /**
+   * The last effect of a handover. It releases both sessions on every host that holds something, and moves nothing. After
+   * the deletion of the predecessor it also keeps what the scan found, because no host is asked again.
+   */
+  close: (value: unknown): Checked<typeof completeClose> | DeletedClose => {
+    if ((value as { reason?: unknown }).reason !== "predecessor-deleted") return completeClose(value);
+    const checked = deletedClose(value);
+    return (checked.children === null) === (checked.scan_error === null) ? invalid() : checked;
+  },
 };
 const effectTarget: Check<Checked<typeof target.pair> | Checked<typeof target.mail> | Checked<typeof target.child> | Checked<typeof target.scan> | Checked<typeof target.close>> = value => {
   const kind = (value as { kind?: unknown } | null | undefined)?.kind;

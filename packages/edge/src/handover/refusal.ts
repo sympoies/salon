@@ -91,6 +91,10 @@ export class Refusal extends HandoverError {
   }
   body(admitted: boolean): object { return { ok: false, error: this.error(admitted) }; }
 }
+/** Why a repeated request has no scan result after the end of the handover. */
+export const CLOSED = "The handover is closed. The result of this check is not recorded, and repeating this request cannot change that.";
+/** The error that the answer shows when a scan lacks its evidence. */
+export const scanFailure = ({ code, text, machine, cause }: Refusal) => ({ code, message: text, details: { machine: machine!, cause: cause! } });
 /** What the caller learns from a refusal while an effect is open or after one is decided. The plain code would read as if nothing had changed. */
 export const unresolved = (failure: unknown): unknown => failure instanceof Refusal && failure.cause === null ? stillOpen(failure) : failure;
 /** The same for a failure with a cause, which then only the audit names. */

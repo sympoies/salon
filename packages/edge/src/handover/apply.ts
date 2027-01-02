@@ -6,7 +6,7 @@ import { close, continueRelease } from "./close.ts";
 import { RelayEffect, wireReceipt } from "./effects.ts";
 import type { HandoverEvent, HandoverState, Identity } from "./events.ts";
 import { COPY_MISSING, MAX_EFFECTS, type Direction, type Effect, type Ledger } from "./ledger.ts";
-import { isRowReason, MissingCopy, missing, Refusal, RowRefusal, unresolved } from "./refusal.ts";
+import { CLOSED, isRowReason, MissingCopy, missing, Refusal, RowRefusal, scanFailure, unresolved } from "./refusal.ts";
 import { scanChildren, wireChildren, type Reading } from "./scan.ts";
 import { assertDirection, settled, verifiedReceipt, verifyEndpoints } from "./transfer.ts";
 import { newUuidV7 } from "./transport.ts";
@@ -46,7 +46,8 @@ export function assertBindable({ caller, request }: Applying, ledger: Ledger | u
   const key = state.requestOwner(request_id);
   const stored = ledger?.requests.get(request_id);
   if ((key !== undefined && key !== handover_id) || (stored && stored.request_sha256 !== digestOf(caller, request))) throw new Refusal("handover-binding-conflict");
-  assertDirection(ledger, direction);
+  // After the deletion of the predecessor, a recorded request still gets its answer.
+  if (!stored || !ledger!.deletion) assertDirection(ledger, direction);
   // A released handover only answers, so its sessions can be in another one by now.
   if ((ledger && !ledger.joins(request))
     || (!ledger?.released && [...state.ledgers].some(([other, held]) => other !== handover_id && held.holds([source, destination])))) throw new Refusal("handover-binding-conflict");
@@ -126,7 +127,9 @@ export async function applyTransfer(work: Applying<TransferRequest> & Reading): 
   }
 
   const batches = ledger()!.batches.size;
-  const observed = sourceOf(await observe(effect(newUuidV7())));
+  const observations = await observe(effect(newUuidV7()));
+  const endpoints = verifyEndpoints(machines, observations, caller, request, ledger());
+  const observed = sourceOf(observations);
   if (!observed.messages!.every(row => verifiedReceipt(row, request, ledger()))) throw missing(source.machine, "missing-evidence");
   const { remaining_unread, other_incarnation_unread } = observed;
   const messages = batchRows(ledger()!, request_id, observed.messages!);
@@ -149,25 +152,32 @@ export async function applyTransfer(work: Applying<TransferRequest> & Reading): 
   }
   const complete = children?.length === 0 && remaining_unread === 0 && other_incarnation_unread === 0 && messages.every(row => row.state === "delivered")
     && [...ledger()!.effects.values()].every(effect => ledger()!.closed(effect));
-  if (complete && direction === "rollback") {
-    await close(work, batches);
-    check();
-  }
+  const scan_error = scanError && scanFailure(scanError);
+  // The deletion has ended the rollback, so nothing that the scan found can delay the end. The operator moves those children.
+  if (endpoints.deleted) await close(work, batches, { kind: "close", reason: "predecessor-deleted", children, scan_error }, endpoints);
+  else if (complete && direction === "rollback") await close(work, batches, { kind: "close", reason: "rollback-complete" });
+  check();
   return { ...commonOf(request), applied: apply, final, complete, remaining_unread, other_incarnation_unread, messages,
-    children: children && wireChildren(children), scan_error: scanError && scanError.error(true), rollback_available: ctx.config.handover!.stage === "reversible" };
+    children: children && wireChildren(children), scan_error, rollback_available: ctx.config.handover!.stage === "reversible" };
 }
 
 /**
- * Answers a recorded rollback request once the handover is released. Its hosts no longer count or scan for it, so the
- * answer has what was proved when the release began.
+ * Answers a recorded request once the handover is released. Its hosts no longer count or scan for it, so the answer has
+ * what was proved when the release began. What a scan found belongs to the request that made it, and the journal has only
+ * that of the release.
  */
 function answerReleased({ ctx, request, check, replayed }: Applying<TransferRequest>): object {
+  const { request_id, direction, final } = request;
   const ledger = ctx.authority.evidence.ledger(request.handover_id)!;
-  if (!ledger.batches.has(request.request_id)) throw new Refusal("handover-rollback-forbidden");
+  if (!ledger.batches.has(request_id)) throw new Refusal(direction === "forward" ? "handover-order-invalid" : "handover-rollback-forbidden");
   check();
   replayed();
-  return { ...commonOf(request), applied: true, final: false, complete: true, remaining_unread: 0, other_incarnation_unread: 0,
-    messages: batchRows(ledger, request.request_id, []), children: [], scan_error: null, rollback_available: ctx.config.handover!.stage === "reversible" };
+  const messages = batchRows(ledger, request_id, []);
+  const { deletion } = ledger;
+  const { children, scan_error } = !deletion ? { children: [], scan_error: null } : deletion.requestId === request_id ? deletion.target
+    : { children: null, scan_error: final ? scanFailure(missing(ctx.authorityKey, "missing-evidence", CLOSED)) : null };
+  return { ...commonOf(request), applied: true, final, complete: !deletion || (children?.length === 0 && messages.every(row => row.state === "delivered")), remaining_unread: 0, other_incarnation_unread: 0,
+    messages, children: children && wireChildren(children), scan_error, rollback_available: ctx.config.handover!.stage === "reversible" };
 }
 
 /** A refused row has one result for each request key. Only a new key asks the hosts again. */

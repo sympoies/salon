@@ -1,10 +1,10 @@
-import { verifyChain } from "./chain.ts";
+import { verifyChain, verifyDeleted } from "./chain.ts";
 import type { Identity } from "./events.ts";
-import { endpointsOf, sinceCreation, type Direction, type Endpoint, type Ledger, type Resume } from "./ledger.ts";
+import { endpointsOf, sameSession, sinceCreation, type Direction, type Endpoint, type Launch, type Ledger, type Resume } from "./ledger.ts";
 import { missing, Refusal } from "./refusal.ts";
 import { scanChildren, wireChildren, type Reading } from "./scan.ts";
 import { callDaemon, newUuidV7 } from "./transport.ts";
-import { commonOf, parseTransferObservation, ROLE, sameIdentity, type ClientRequest, type Observation, type ParentRequest, type Runtime, type SourceRow } from "./wire.ts";
+import { commonOf, parseTransferObservation, ROLE, sameIdentity, type Attested, type ClientRequest, type Observation, type ParentRequest, type Runtime, type SourceRow } from "./wire.ts";
 
 /** Throws the first evidence failure in machine order, then the first other refusal. A lost proof of the coordinator comes before both. */
 export function settled<T>(results: readonly PromiseSettledResult<T>[]): T[] {
@@ -23,35 +23,58 @@ export function assertDirection(ledger: Ledger | undefined, direction: Direction
   if (direction === "rollback" && !held?.decided) throw new Refusal(held ? "handover-reconcile-required" : "handover-rollback-forbidden");
 }
 
+/** The two sessions of a request as their hosts proved them. */
+export interface Endpoints {
+  readonly source: Launch;
+  readonly destination: Launch;
+  readonly resumes: Readonly<Record<Endpoint, readonly Resume[]>>;
+  /** The source is the predecessor, and its host proved that it was deleted. */
+  readonly deleted: boolean;
+}
+
 /**
  * What the answers must prove together: a live coordinator, a stopped source and a ready destination, both whole
- * chains of resumes since the handover was bound, and the exact runtime of a child that moves.
+ * chains of resumes since the handover was bound, and the exact runtime of a child that moves. A deleted predecessor
+ * has no runtime. The proof of its deletion takes its place once the handover holds both sessions.
  */
-export function verifyEndpoints(machines: readonly string[], observations: readonly Pick<Observation, "runtimes" | "predecessor_resumes" | "successor_resumes">[], caller: Identity,
-  request: ClientRequest, ledger: Ledger | undefined): { readonly source: Runtime; readonly destination: Runtime; readonly resumes: Readonly<Record<Endpoint, readonly Resume[]>> } {
+export function verifyEndpoints(machines: readonly string[], observations: readonly (Attested & Partial<Pick<Observation, "messages" | "remaining_unread" | "other_incarnation_unread">>)[], caller: Identity,
+  request: ClientRequest, ledger: Ledger | undefined): Endpoints {
   const { direction, source, destination } = request;
   const child = "child" in request ? request.child : null;
   const entry = (identity: Identity): Runtime | undefined =>
     observations[machines.indexOf(identity.machine)]!.runtimes.find(runtime => sameIdentity(runtime.identity, identity));
+  const at = ({ machine }: Identity) => observations[machines.indexOf(machine)]!;
+  const { predecessor_deleted: deleted, runtimes: beside, messages = [], remaining_unread = 0, other_incarnation_unread = 0 } = at(source);
+  if (deleted && (!sameSession(deleted, source) || beside.some(({ identity }) => sameSession(identity, source)) || !ledger?.done(ledger.pair("forward"))
+    || messages.length + remaining_unread + other_incarnation_unread > 0)) throw missing(source.machine, "missing-evidence");
   for (const [index, machine] of machines.entries()) {
     const { runtimes } = observations[index]!;
-    const expected = [caller, source, destination, ...(child ? [child] : [])].filter(identity => identity.machine === machine);
+    const expected = [caller, ...(deleted ? [] : [source]), destination, ...(child ? [child] : [])].filter(identity => identity.machine === machine);
     const live = machine !== caller.machine || runtimes.some(runtime => sameIdentity(runtime.identity, caller) && !runtime.stopped && runtime.ready);
     if (!live || !expected.every(entry) || !runtimes.every(runtime => runtime.identity.machine === machine)) throw missing(machine, "missing-evidence");
   }
-  const [stopped, ready] = [entry(source)!, entry(destination)!];
+  const ready = entry(destination)!;
+  const verifyReady = (): void => { if (ready.stopped || !ready.ready) throw new Refusal("coordination-unavailable"); };
+  if (deleted) {
+    if (ready.role !== ROLE) throw new Refusal("handover-role-invalid");
+    const { steps, tip } = verifyDeleted(source.machine, ledger!, at(source).predecessor_resumes!, deleted);
+    if (!sameIdentity(deleted, source)) throw new Refusal("session-incarnation-conflict", { machine: source.machine });
+    const successor = verifyChain(destination.machine, ledger, direction, "successor", at(destination).successor_resumes!, ready);
+    verifyReady();
+    return { source: tip, destination: ready, resumes: { predecessor: steps, successor }, deleted: true };
+  }
+  const stopped = entry(source)!;
   if (stopped.role !== ROLE || ready.role !== ROLE) throw new Refusal("handover-role-invalid");
   // A start that failed also leaves its session stopped, so the chains come before what the two sessions do now.
   const { predecessor, successor } = endpointsOf({ direction, source: stopped, destination: ready });
-  const at = ({ identity: { machine } }: Runtime) => observations[machines.indexOf(machine)]!;
   const resumes = {
-    predecessor: verifyChain(predecessor.identity.machine, ledger, direction, "predecessor", at(predecessor).predecessor_resumes!, predecessor),
-    successor: verifyChain(successor.identity.machine, ledger, direction, "successor", at(successor).successor_resumes!, successor),
+    predecessor: verifyChain(predecessor.identity.machine, ledger, direction, "predecessor", at(predecessor.identity).predecessor_resumes!, predecessor),
+    successor: verifyChain(successor.identity.machine, ledger, direction, "successor", at(successor.identity).successor_resumes!, successor),
   };
   if (!stopped.stopped || stopped.ready) throw new Refusal("session-state-mismatch");
-  if (ready.stopped || !ready.ready) throw new Refusal("coordination-unavailable");
+  verifyReady();
   if (child && entry(child)!.runtime_generation !== (request as ParentRequest).runtime_generation) throw new Refusal("session-incarnation-conflict");
-  return { source: stopped, destination: ready, resumes };
+  return { source: stopped, destination: ready, resumes, deleted: false };
 }
 
 /**
