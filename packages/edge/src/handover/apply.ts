@@ -164,7 +164,7 @@ async function moveRow({ ctx, request, check, intend }: Applying, effect: Transf
   });
   // The same message is already on its way for another request.
   if (!opened) throw new Refusal("handover-reconcile-required");
-  await effect.prepare(check, offered.reason === "already-forwarded");
+  await effect.prepare(check);
   await effect.settle();
   return true;
 }
@@ -192,7 +192,7 @@ function batchRows(ledger: Ledger, requestId: string, current: readonly SourceRo
     const row = { source_message_id, destination_message_id: null, state: "queued" as const, reason: null, receipt: null };
     const copy = effect?.reserved?.delivery?.destination_message_id ?? null;
     const receipt = effect && receiptOf(effect, ledger);
-    if (receipt) return [{ ...row, destination_message_id: receipt.message_id, state: "delivered", receipt: wireReceipt(receipt) }];
+    if (receipt) return [{ ...row, destination_message_id: receipt.message_id, state: "delivered", reason: effect.reserved?.delivery?.already_forwarded ? "already-forwarded" : null, receipt: wireReceipt(receipt) }];
     if (effect?.decided?.result === "commit") return [{ ...row, destination_message_id: copy, state: "delivery-unknown", reason: "delivery-unknown" }];
     const refusal = refused.get(source_message_id);
     if (refusal) return [{ ...row, state: refusal.state, reason: refusal.reason }];

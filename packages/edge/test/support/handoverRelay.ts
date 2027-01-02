@@ -137,8 +137,8 @@ async function fixtureDaemon(t: TestContext, machine: Machine) {
           if (row) assert.deepEqual([offered && offered.state, offered && offered.source_revision], ["eligible", body.source_revision]);
           const copy = `01900000-0000-7000-9000-${machine.slice(-1)}${String(state.minted += 1).padStart(11, "0")}`;
           effects.set(effect_id, { state: "prepared", row, receipt: null, delivery: isSource
-            ? offered && !isDestination ? state.delivery({ envelope: transferEnvelope(offered, request.source, request.destination, copy), source_message_id: row, source_revision: offered.source_revision, kind: "ordinary" })
-              : offered ? { envelope: { message_id: copy } } : null
+            ? offered ? state.delivery({ envelope: { ...transferEnvelope(offered, request.source, request.destination, copy), ...(isDestination ? { body: undefined } : {}) },
+              source_message_id: row, source_revision: offered.source_revision, kind: "ordinary" }) : null
             : (body.delivery ?? null) as Json | null });
         }
       } else if (step === "commit" || step === "abort" || step === "inspect") {
@@ -166,7 +166,7 @@ async function fixtureDaemon(t: TestContext, machine: Machine) {
         if (replied) answer(res, 200, { ok: true, data: replied });
         return;
       }
-      const delivery = step === "prepare" && isSource && !isDestination ? effects.get(effect_id)!.delivery : null;
+      const delivery = step === "prepare" && isSource ? effects.get(effect_id)!.delivery : null;
       const data: Json = {
         effect_id, nonce: binding.nonce, state: step === "prepare" ? "prepared" : "observed", handover_stage: "forward", children: [],
         runtimes: [

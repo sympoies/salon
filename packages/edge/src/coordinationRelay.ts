@@ -169,10 +169,11 @@ function validForwarding(value: unknown, entry: Record<string, unknown>, now: nu
   return true;
 }
 /**
- * `collectedReply` is only for a coordinator handover that has proved the link of the reply: its original sender
- * may then be the final recipient. Every other repeated participant stays refused.
+ * Both options are only for a coordinator handover. With `collectedReply` the caller has proved the link of the
+ * reply, so its original sender may be the final recipient. Every other repeated participant stays refused. With
+ * `withoutBody` the message stays on its host, and the envelope must not show it.
  */
-export function envelope(value: unknown, collectedReply = false): Envelope | null {
+export function envelope(value: unknown, { collectedReply = false, withoutBody = false } = {}): Envelope | null {
   const entry = object(value);
   if (!entry) return null;
   const service = entry.schema_version === SERVICE_MESSAGE_SCHEMA_V1 || entry.schema_version === SERVICE_MESSAGE_SCHEMA_V2;
@@ -189,8 +190,9 @@ export function envelope(value: unknown, collectedReply = false): Envelope | nul
     || !(service ? serviceOrigin(entry.from) : identity(entry.from)) || !identity(entry.to)
     || (transfer && entry.forwarding == null)
     || (service && (entry.reply_to != null || entry.reply_depth !== 0 || entry.forwarding != null))
-    || typeof entry.body !== "string" || Buffer.byteLength(entry.body) > MAX_BODY_BYTES || entry.body.length === 0
-    || typeof entry.body_sha256 !== "string" || createHash("sha256").update(entry.body).digest("hex") !== entry.body_sha256
+    || typeof entry.body_sha256 !== "string" || (withoutBody ? Object.hasOwn(entry, "body") || !/^[a-f0-9]{64}$/.test(entry.body_sha256)
+      : typeof entry.body !== "string" || Buffer.byteLength(entry.body) > MAX_BODY_BYTES || entry.body.length === 0
+        || createHash("sha256").update(entry.body).digest("hex") !== entry.body_sha256)
     || !Number.isSafeInteger(entry.created_at_epoch) || !Number.isSafeInteger(entry.expires_at_epoch)
     || (entry.created_at_epoch as number) > now + 60 || (entry.created_at_epoch as number) < 0
     || (entry.expires_at_epoch as number) <= (entry.created_at_epoch as number)

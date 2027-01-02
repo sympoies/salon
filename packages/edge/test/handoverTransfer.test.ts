@@ -8,7 +8,7 @@ import { HandoverEvidence } from "../src/handover/evidence.ts";
 import type { HandoverEvent } from "../src/handover/events.ts";
 import { insertEvent, journalHead } from "../src/handover/journal.ts";
 import { id } from "./support/handoverFixture.ts";
-import { answer, assertRefused, AUTHORITY, handoverRelay, mailRow, MACHINES, PEER_TEXT, refusal, session, source, transferEnvelope, type Machine, type Relay, type RelayOptions } from "./support/handoverRelay.ts";
+import { answer, assertRefused, AUTHORITY, handoverRelay, mailRow, MACHINES, PEER_TEXT, refusal, session, source, type Machine, type Relay, type RelayOptions } from "./support/handoverRelay.ts";
 
 type Json = Record<string, unknown>;
 const unavailable = (machine: string, cause: string) => [503, "handover-evidence-unavailable", { machine, cause }] as const;
@@ -100,6 +100,13 @@ test("both endpoints on one host need one call for each step", async t => {
   assert.deepEqual([reply.status, states(reply.body)], [200, ["delivered", "delivered"]], reply.text);
   assert.equal(relay.daemons["host-a"].inbox.size, 2);
   assert.equal(relay.daemons["host-b"].calls.length, 0);
+  const reserved = kinds(relay, "effect-reserved").map(event => (event.payload as { delivery: Json | null }).delivery?.original_message_id);
+  assert.deepEqual(reserved, [undefined, id(100), id(101)], "the journal has the evidence of each message");
+  assert.ok(relay.daemons["host-a"].calls.every(call => !("delivery" in call.body)));
+
+  relay.daemons["host-a"].state.messages = [mailRow(300)];
+  relay.daemons["host-a"].state.delivery = value => ({ ...value, envelope: { ...value.envelope as Json, body: "text" } });
+  assertRefused(await apply(relay, 3, { destination: local }), ...unavailable("host-a", "missing-evidence"), "a body that no other host needs");
 });
 
 test("a commit that answers 403 is read back and never aborted", async t => {
@@ -283,7 +290,7 @@ test("a row that cannot move is reported, and the others still move", async t =>
   relay.daemons["host-b"].state.intercept = (call, res) => {
     const row = (call.body.delivery as Json | undefined)?.source_message_id;
     if (row !== id(101)) return false;
-    answer(res, 409, { ok: false, error: { code: "quota-exceeded", message: PEER_TEXT, details: {} } });
+    answer(res, 422, { ok: false, error: { code: "quota-exceeded", message: PEER_TEXT, details: {} } });
     return true;
   };
   const reply = await apply(relay);
@@ -340,8 +347,9 @@ test("a reply of the successor to a delivered copy is collected with the receipt
   assertRefused(await apply(relay, 4), ...unavailable("host-a", "missing-evidence"), "another copy");
   state.delivery = collected({});
   assert.deepEqual(states((await apply(relay, 5)).body), ["delivered"]);
-  const sent = steps(relay, "host-b", "prepare").at(-1)!.body.delivery as Json;
-  assert.deepEqual([sent.forward_effect_id, (sent.forward_receipt as Json).message_id], [forward, copy]);
+  const sent = steps(relay, "host-b", "prepare").at(-1)!.body;
+  assert.deepEqual([(sent.delivery as Json).forward_effect_id, (sent.forward_receipt as Json).message_id], [forward, copy]);
+  assert.ok(steps(relay, "host-b", "prepare").slice(0, -1).every(call => !("forward_receipt" in call.body)), "an ordinary message has no such receipt");
 });
 
 test("the intent is stored before the first change, and the audit has every settlement", async t => {
@@ -422,10 +430,12 @@ test("the largest message fits, and an existing copy is recorded as such", async
   relay.daemons["host-a"].state.messages[0]!.reason = "already-forwarded";
   relay.daemons["host-a"].state.delivery = value => {
     const envelope = value.envelope as Json;
-    return { ...value, envelope: { ...envelope, body, body_sha256, forwarding: { ...envelope.forwarding as Json, body_sha256 } } };
+    return { ...value, already_forwarded: true, envelope: { ...envelope, body, body_sha256, forwarding: { ...envelope.forwarding as Json, body_sha256 } } };
   };
   const reply = await apply(relay);
-  assert.deepEqual(states(reply.body), ["delivered"], reply.text);
+  assert.deepEqual(((reply.body.data as Json).messages as Json[]).map(row => [row.state, row.reason]), [["delivered", "already-forwarded"]], reply.text);
+  const sent = steps(relay, "host-b", "prepare").at(-1)!.body.delivery;
+  assert.deepEqual(sent, JSON.parse(JSON.stringify([...relay.daemons["host-a"].effects.values()].at(-1)!.delivery)), "the destination gets what the source returned");
   assert.equal([...relay.daemons["host-b"].inbox.values()][0]!.body, body);
   const reserved = kinds(relay, "effect-reserved").at(-1)!.payload as { delivery: Json };
   assert.deepEqual([reserved.delivery.already_forwarded, reserved.delivery.body_sha256], [true, body_sha256]);
@@ -476,7 +486,7 @@ test("a pair that changed since the last look is given up on every host and open
 test("a reason of a message counts only for its own reservation, and the next row waits for the abort", async t => {
   const relay = await relayWith(t, 2);
   const { state } = relay.daemons["host-b"];
-  const quota = (res: import("node:http").ServerResponse) => answer(res, 409, { ok: false, error: { code: "quota-exceeded", message: PEER_TEXT, details: {} } });
+  const quota = (res: import("node:http").ServerResponse) => answer(res, 422, { ok: false, error: { code: "quota-exceeded", message: PEER_TEXT, details: {} } });
   state.intercept = (call, res) => { if (call.step !== "prepare") return false; quota(res); return true; };
   assertRefused(await apply(relay), ...unavailable("host-b", "missing-evidence"), "the pair has no message");
   state.intercept = (call, res) => {
@@ -499,20 +509,6 @@ test("an unclear host outweighs a clear refusal of another host", async t => {
   relay.daemons["host-b"].state.intercept = (call, res) => { if (call.step === "observe") return false; res.destroy(); return true; };
   assertRefused(await apply(relay), ...unavailable("host-b", "unreachable"));
   assert.equal(kinds(relay, "effect-decided").length, 0);
-});
-
-test("one host for both endpoints may return the delivery too", async t => {
-  const relay = await relayWith(t, 1);
-  const local = session("host-a", "successor");
-  relay.claim("owner-1", local);
-  relay.daemons["host-a"].state.behavior = (call, _res, data) => {
-    if (call.step !== "prepare" || !call.body.source_message_id) return data;
-    const copy = (relay.daemons["host-a"].effects.get(call.effect)!.delivery!.envelope as Json).message_id as string;
-    return { ...data, delivery: { envelope: transferEnvelope(mailRow(100), source, local, copy), source_message_id: id(100), source_revision: 1, kind: "ordinary" } };
-  };
-  const reply = await apply(relay, 2, { destination: local });
-  assert.deepEqual([reply.status, states(reply.body)], [200, ["delivered"]], reply.text);
-  assert.equal((kinds(relay, "effect-reserved").at(-1)!.payload as { delivery: Json }).delivery.original_message_id, id(100));
 });
 
 test("a changed pair is not given up against a host that has committed it, or before every host confirms", async t => {

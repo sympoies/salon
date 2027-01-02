@@ -79,7 +79,7 @@ export class TransferEffect {
    * Reserves the effect on every host and records the commit decision. `recheck` runs directly before that record.
    * A refusal that proves that nothing was decided becomes a recorded abort. An unclear answer stays open.
    */
-  async prepare(recheck: () => void, alreadyForwarded = false): Promise<void> {
+  async prepare(recheck: () => void): Promise<void> {
     const { source, destination } = this.request;
     const { target } = this.#recorded().opened;
     try {
@@ -93,7 +93,7 @@ export class TransferEffect {
       }
       const rest = this.machines.filter(machine => !prepared.has(machine));
       const results = await Promise.allSettled(rest.map(machine => this.#prepare(machine,
-        machine === destination.machine && delivery ? { delivery: this.#forDestination(delivery) } : undefined)));
+        machine === destination.machine && delivery ? this.#forDestination(delivery) : undefined)));
       // An unclear host outweighs a clear refusal, because an abort needs no open question.
       const failures = results.flatMap(result => result.status === "rejected" ? [result.reason as unknown] : []);
       const failure = failures.find(reason => reason instanceof Pending) ?? failures[0];
@@ -105,7 +105,7 @@ export class TransferEffect {
       recheck();
       this.#record({ kind: "effect-reserved", payload: {
         reservations: this.machines.map((machine, index) => ({ machine, lifecycle_enforced: null, runtimes: reservations[index]!.runtimes })),
-        delivery: delivery ? this.#evidence(delivery, alreadyForwarded) : null, parent_before: null,
+        delivery: delivery ? this.#evidence(delivery) : null, parent_before: null,
       } });
       this.#decide("commit", null);
     } catch (failure) {
@@ -124,42 +124,39 @@ export class TransferEffect {
   }
 
   /** The copy must be made from exactly the selected row, for exactly this successor. */
-  #verifyDelivery(delivery: Delivery, { source_message_id, source_revision }: { source_message_id: string; source_revision: string }): void {
+  #verifyDelivery({ link }: Delivery, { source_message_id, source_revision }: { source_message_id: string; source_revision: string }): void {
     const { source, destination } = this.request;
-    const reply = delivery.kind === "reply";
     // The checks of the ordinary relay use numbers. A value beyond their exact range is refused there.
-    const envelope = parseEnvelope(JSON.parse(encodeExact(delivery.envelope)), reply);
+    const envelope = parseEnvelope(JSON.parse(encodeExact(link.envelope)), { collectedReply: link.kind === "reply", withoutBody: source.machine === destination.machine });
     const same = (left: object, right: Identity): boolean => "session_id" in left && "session_incarnation" in left && "machine" in left
       && left.machine === right.machine && left.session_id === right.session_id && left.session_incarnation === right.session_incarnation;
-    const hops = ((delivery.envelope as { forwarding?: unknown }).forwarding as { hops: { source_message_id: string; source_revision: bigint }[] } | undefined)?.hops;
-    const hop = hops?.at(-1);
+    const hop = (link.envelope as { forwarding?: { hops: { source_message_id: string; source_revision: bigint }[] } }).forwarding?.hops.at(-1);
     const proved = envelope?.schema_version === "agent-session.remote-transfer.v1" && same(envelope.from, source) && same(envelope.to, destination)
-      && delivery.source_message_id === source_message_id && delivery.source_revision === source_revision
+      && link.source_message_id === source_message_id && link.source_revision === source_revision
       && hop?.source_message_id === source_message_id && String(hop.source_revision) === source_revision
-      && (!reply || this.#forwarded(delivery) !== undefined);
+      && (link.kind !== "reply" || this.#forwardReceipt(link) !== undefined);
     if (!proved) throw missing(source.machine, "missing-evidence");
   }
 
-  /** The committed effect that delivered the message which this reply answers, with its receipt. */
-  #forwarded(delivery: Delivery): Receipt | undefined {
-    if (delivery.kind !== "reply") return undefined;
-    const forward = this.#ctx.authority.evidence.ledger(this.request.handover_id)!.effects.get(delivery.forward_effect_id);
+  /** The receipt of the committed effect that delivered the message which this reply answers. */
+  #forwardReceipt(link: Delivery["link"]): Receipt | undefined {
+    if (link.kind !== "reply") return undefined;
+    const forward = this.#ctx.authority.evidence.ledger(this.request.handover_id)!.effects.get(link.forward_effect_id);
     const receipt = forward?.settled.get(this.request.destination.machine)?.receipt;
-    return forward?.decided?.result === "commit" && receipt?.message_id === delivery.reply_copy_id ? wireReceipt(receipt) : undefined;
+    return forward?.decided?.result === "commit" && receipt?.message_id === link.reply_copy_id ? wireReceipt(receipt) : undefined;
   }
 
-  #forDestination(delivery: Delivery): object {
-    const { source_revision, ...rest } = delivery;
-    const forward_receipt = this.#forwarded(delivery);
-    return { ...rest, source_revision: BigInt(source_revision), ...(forward_receipt ? { forward_receipt } : {}) };
+  #forDestination({ sent, link }: Delivery): object {
+    const forward_receipt = this.#forwardReceipt(link);
+    return { delivery: sent, ...(forward_receipt ? { forward_receipt } : {}) };
   }
 
-  #evidence(delivery: Delivery, already_forwarded: boolean) {
-    const envelope = delivery.envelope as { message_id: string; body_sha256: string; expires_at_epoch: bigint; forwarding: { original_message_id: string } };
+  #evidence({ link, alreadyForwarded }: Delivery) {
+    const envelope = link.envelope as { message_id: string; body_sha256: string; expires_at_epoch: bigint; forwarding: { original_message_id: string } };
     return {
       destination_message_id: envelope.message_id, original_message_id: envelope.forwarding.original_message_id, body_sha256: envelope.body_sha256,
-      expires_at_epoch: Number(envelope.expires_at_epoch), kind: delivery.kind, already_forwarded,
-      forward_effect_id: delivery.kind === "reply" ? delivery.forward_effect_id : null, reply_copy_id: delivery.kind === "reply" ? delivery.reply_copy_id : null, carries: [],
+      expires_at_epoch: Number(envelope.expires_at_epoch), kind: link.kind, already_forwarded: alreadyForwarded,
+      forward_effect_id: link.kind === "reply" ? link.forward_effect_id : null, reply_copy_id: link.kind === "reply" ? link.reply_copy_id : null, carries: [],
     };
   }
 
@@ -238,7 +235,7 @@ export class TransferEffect {
   #ownReceipt(receipt: Receipt | undefined): boolean {
     const copy = this.#recorded().reserved?.delivery?.destination_message_id;
     const { machine, session_id, session_incarnation } = this.request.destination;
-    return receipt !== undefined && (copy === undefined || receipt.message_id === copy) && receipt.recipient.machine === machine
+    return receipt !== undefined && receipt.message_id === copy && receipt.recipient.machine === machine
       && receipt.recipient.session_id === session_id && receipt.recipient.session_incarnation === session_incarnation;
   }
 }

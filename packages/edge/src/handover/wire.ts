@@ -118,20 +118,32 @@ const record: Check<Readonly<Record<string, unknown>>> = value =>
 const ordinary = { envelope: record, source_message_id: uuid, source_revision: generation, kind: oneOf("ordinary") };
 const ordinaryDelivery = shape(ordinary);
 const replyDelivery = shape({ ...ordinary, kind: oneOf("reply"), forward_effect_id: uuidV7, reply_copy_id: uuid });
-/** This stage has no rollback, so nothing can be a return. */
-const delivery: Check<ReturnType<typeof ordinaryDelivery> | ReturnType<typeof replyDelivery>> = value =>
-  record(value).kind === "reply" ? replyDelivery(value) : ordinaryDelivery(value);
-export type Delivery = ReturnType<typeof delivery>;
+/**
+ * What a source offers for one message. `sent` is exactly what it returned, for the destination. This stage has no
+ * rollback, so nothing can be a return.
+ */
+export interface Delivery {
+  readonly sent: object;
+  readonly link: ReturnType<typeof ordinaryDelivery> | ReturnType<typeof replyDelivery>;
+  /** The destination already has this copy from an earlier forward. */
+  readonly alreadyForwarded: boolean;
+}
+const delivery: Check<Delivery> = value => {
+  const { already_forwarded, ...link } = record(value);
+  const alreadyForwarded = Object.hasOwn(record(value), "already_forwarded");
+  if (alreadyForwarded && already_forwarded !== true) return invalid();
+  return { sent: record(value), link: link.kind === "reply" ? replyDelivery(link) : ordinaryDelivery(link), alreadyForwarded };
+};
 const preparedSource = shape({ ...attested, ...predecessor });
 const preparedDelivery = shape({ ...attested, ...predecessor, delivery });
 const preparedDestination = shape({ ...attested, ...successor });
 const preparedBoth = shape({ ...attested, ...predecessor, ...successor });
-const preparedLocalDelivery = shape({ ...attested, ...predecessor, ...successor, delivery });
+const preparedBothDelivery = shape({ ...attested, ...predecessor, ...successor, delivery });
 export type Prepared = ReturnType<typeof preparedCoordinator> & Partial<ReturnType<typeof preparedBoth>> & { readonly delivery?: Delivery };
 
-/** The answer to `prepare` on the transfer route. The host of a source returns the delivery. It may leave it out if it is also the destination. */
+/** The answer to `prepare` on the transfer route. For a message the host of the source returns its delivery. */
 export function parsePrepared(value: unknown, isSource: boolean, isDestination: boolean, row: boolean): Prepared {
-  if (isSource && isDestination) return (row && Object.hasOwn(record(value), "delivery") ? preparedLocalDelivery : preparedBoth)(value);
+  if (isSource && isDestination) return (row ? preparedBothDelivery : preparedBoth)(value);
   if (isSource) return (row ? preparedDelivery : preparedSource)(value);
   return (isDestination ? preparedDestination : preparedCoordinator)(value);
 }
