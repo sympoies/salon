@@ -34,10 +34,12 @@ interface ListSummary extends HttpSummary {
   readonly max_overlapping_requests: number;
 }
 
+export type ExportedClientInfo = Pick<DebugClientInfo, "version" | "build_sha" | "surface">;
+
 export interface PerformanceSummary {
   readonly kind: "agent-console.performance-summary.v1";
   readonly generated_at: string;
-  readonly app: Pick<DebugClientInfo, "version" | "build_sha" | "surface">;
+  readonly app: ExportedClientInfo;
   readonly scenario: PerformanceScenario;
   readonly window: {
     readonly started_at: string;
@@ -167,6 +169,15 @@ function maxOverlap(events: readonly DebugEvent[], windowStart: number, windowEn
   return maximum;
 }
 
+/** The client fields that an export may hold: no address, server or device. */
+export function exportedClientInfo(app: DebugClientInfo): ExportedClientInfo {
+  return {
+    version: /^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/.test(app.version) ? app.version : "unknown",
+    build_sha: app.build_sha && /^[0-9a-f]{6,40}$/.test(app.build_sha) ? app.build_sha : null,
+    surface: app.surface,
+  };
+}
+
 export function createPerformanceSummary(input: {
   readonly capture: PerformanceCapture;
   readonly endedAt?: string;
@@ -238,14 +249,10 @@ export function createPerformanceSummary(input: {
       failureEvents += 1;
     }
   }
-  const version = /^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]+)?$/.test(input.app.version)
-    ? input.app.version : "unknown";
-  const buildSha = input.app.build_sha && /^[0-9a-f]{6,40}$/.test(input.app.build_sha)
-    ? input.app.build_sha : null;
   return {
     kind: "agent-console.performance-summary.v1",
     generated_at: endedAt,
-    app: { version, build_sha: buildSha, surface: input.app.surface },
+    app: exportedClientInfo(input.app),
     scenario: input.capture.scenario,
     window: {
       started_at: input.capture.started_at, ended_at: endedAt,

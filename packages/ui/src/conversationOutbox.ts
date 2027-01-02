@@ -270,6 +270,7 @@ export class ConversationOutbox {
   private readonly queues = new Map<string, Queue>();
   private readonly listeners = new Set<() => void>();
   private version = 0;
+  private loaded = false;
   private readonly sending = new Set<string>();
   private readonly checking = new Set<string>();
   private readonly transferRetries = new Map<string, ReturnType<typeof setTimeout>>();
@@ -303,6 +304,13 @@ export class ConversationOutbox {
     return Boolean(this.queues.get(JSON.stringify([this.namespace,machine,id]))?.items
       .some(item => item.state !== "delivered"));
   }
+  /** Replies in every queue that are not proven delivered, or `null` before the first successful read. */
+  unresolvedCount(): number | null {
+    if (!this.loaded) return null;
+    let count = 0;
+    for (const queue of this.queues.values()) count += queue.items.filter(item => item.state !== "delivered").length;
+    return count;
+  }
   async verifyQueuedReplies(machine: string, id: string): Promise<boolean> {
     await this.refresh();
     return this.hasQueuedReplies(machine,id);
@@ -319,6 +327,7 @@ export class ConversationOutbox {
     const before = JSON.stringify([...this.queues]);
     this.queues.clear();
     for (const row of rows) if (row.namespace === this.namespace) this.queues.set(row.key, row);
+    this.loaded = true;
     if (JSON.stringify([...this.queues]) !== before) this.wake();
   }
   // The read, claim and write share one IDB transaction across all windows.
