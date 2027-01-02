@@ -201,6 +201,10 @@ async function fixtureDaemon(t: TestContext, machine: Machine, attestedManagemen
       if (step === "prepare") {
         if (settled && settled.state !== "prepared") { answer(res, 409, { ok: false, error: { code: "handover-binding-conflict", message: PEER_TEXT, details: {} } }); return; }
         const mine = [...effects.values()].filter(({ handover }) => handover === request.handover_id);
+        if (!settled && body.close && !isSource && !isDestination && caller.machine !== machine && !mine.some(({ state: held }) => held === "committed")) {
+          answer(res, 403, { ok: false, error: { code: "handover-owner-mismatch", message: PEER_TEXT, details: {} } });
+          return;
+        }
         if (!settled && body.close && (mine.some(({ state: held }) => held === "prepared")
           || ((isSource || isDestination) && !mine.some(({ state: held, direction }) => held === "committed" && direction === "rollback")))) {
           answer(res, 409, { ok: false, error: { code: "handover-order-invalid", message: PEER_TEXT, details: {} } });

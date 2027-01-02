@@ -91,6 +91,22 @@ test("the host of an earlier coordinator and the host of a child that left are r
   assert.deepEqual(released(relay), ["host-a", "host-b", "host-c", "host-d"]);
 });
 
+test("a host that took no part gets no release, also after an effect that it gave up", async t => {
+  const relay = await handoverRelay(t, { stage: "reversible" });
+  for (const name of ["predecessor", "successor"] as const) relay.startAt(name, "4");
+  data(await relay.send("transfer", relay.transfer({ apply: true })));
+  const [owned] = relay.daemons["host-d"].state.children;
+  relay.daemons["host-d"].state.intercept = (call, res) => call.step === "prepare" && (void refusal(403, "handover-lifecycle-denied")(call, res, {}), true);
+  assert.equal((await relay.send("parent", relay.parent({ request_id: id(10) }))).status, 403);
+  assert.deepEqual([...relay.daemons["host-d"].effects.values()].map(({ state }) => state), ["aborted"]);
+  online(relay, "host-d");
+  relay.resume("predecessor");
+  forget(relay);
+  assert.equal(data(await pass(relay, 30)).complete, true);
+  assert.deepEqual([released(relay), relay.daemons["host-d"].calls.map(({ step, body }) => [step, body.scan])], [["host-a", "host-b", "host-c"], [["observe", true]]]);
+  assert.deepEqual(owned!.moves, []);
+});
+
 test("a repeat after the release comes from the journal alone", async t => {
   const { relay, owned } = await reversed(t);
   const first = await pass(relay, 32);
