@@ -591,13 +591,18 @@ test("a retry that only finishes a decided move has its own lasting audit record
   assert.equal((await move(relay)).status, 200);
   assert.deepEqual(relay.audit().filter(({ operation }) => operation === "parent").map(({ retention, result }) => [retention, result]), [["mutation", "interrupted"], ["mutation", "applied"]]);
   assertMoved(relay, true);
+  const moves = relay.query("SELECT record FROM handover_audit_effects").map(row => JSON.parse(row.record as string) as Json).filter(({ target }) => (target as Json).kind === "child");
+  assert.deepEqual(moves.map(({ result, parent_revision }) => [result, parent_revision]), [["commit", MAX_U64]], "an effect is recorded only with its result");
 });
 
 test("a coordinator that lost its designation does not learn what the hosts answered", async t => {
-  const relay = await readyRelay(t);
-  relay.daemons["host-d"].state.enforced = true;
-  relay.daemons["host-d"].state.behavior = (call, _res, data) => { if (call.step === "observe") relay.designate(session("host-c", "someone-else")); return data; };
-  assertRefused(await move(relay), 403, "coordinator-not-current");
+  for (const enforced of [true, false]) {
+    const relay = await readyRelay(t);
+    relay.daemons["host-d"].state.enforced = enforced;
+    relay.daemons["host-d"].state.behavior = (call, _res, data) => { if (call.step === "observe") relay.designate(session("host-c", "someone-else")); return data; };
+    assertRefused(await move(relay), 403, "coordinator-not-current");
+    assert.deepEqual([relay.audit().at(-1)!.operation, relay.audit().at(-1)!.retention], ["parent", "routine"], "no change was intended");
+  }
 });
 
 test("a newer placement is recorded before the child moves", async t => {
