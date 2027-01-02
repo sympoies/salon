@@ -38,7 +38,7 @@ export async function release({ ctx, clock, request: { handover_id }, recover }:
   if (ledger.ended || closing?.opened.target.kind !== "close") return;
   const { reason } = closing.opened.target;
   recover();
-  try { if (!ledger.closed(closing)) await RelayEffect.recorded(ctx, clock, handover_id, ledger, closing).settle(); }
+  try { await RelayEffect.recorded(ctx, clock, handover_id, ledger, closing).settle(); }
   catch (failure) {
     if (failure instanceof Refusal || failure instanceof Unfinished) return;
     throw failure;

@@ -1,10 +1,12 @@
 // A complete rollback releases both sessions. From then on, the relay answers only what its journal has.
 import { strict as assert } from "node:assert";
+import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
+import { HandoverAudit } from "../src/handover/audit.ts";
 import { HandoverEvidence } from "../src/handover/evidence.ts";
 import type { HandoverEvent } from "../src/handover/events.ts";
 import { id } from "./support/handoverFixture.ts";
-import { events, fillJournal, kinds } from "./support/handoverJournal.ts";
+import { events, fillJournal, kinds, stopAfter } from "./support/handoverJournal.ts";
 import {
   assertRefused, AUTHORITY, decode, destination, encode, handoverRelay, lineage, mailRow, MACHINES, refusal, session, u64, type Call, type Child, type Machine, type Relay, type RelayOptions, type Send,
 } from "./support/handoverRelay.ts";
@@ -199,6 +201,10 @@ test("a host that misses the decision stays bound, and so do both sessions until
   forget(relay);
   assert.deepEqual((await pass(relay, 32)).body, first.body, "the answer does not wait for the host");
   assert.ok(calls(relay).length > 0 && calls(relay).every(call => /^host-d (commit|inspect)$/.test(call)), "only the host that missed it gets it again");
+  assert.deepEqual([relay.audit().at(-1)!.retention, relay.audit().at(-1)!.from_journal], ["mutation", true], "it was more than a repeat");
+  forget(relay);
+  assertRefused(await pass(relay, 40), ...FORBIDDEN, "a new request");
+  assert.deepEqual(calls(relay), [], "a refused request sends nothing");
   assertRefused(await onward(true), ...CONFLICT, "the successor is not free yet");
   relay.place(2, { participants: ["host-a", "host-b", "host-c"], excluded: ["host-d"] });
   assertRefused(await pass(relay, 32), ...unavailable(AUTHORITY, "coverage-gap"), "no participant may leave yet");
@@ -210,6 +216,105 @@ test("a host that misses the decision stays bound, and so do both sessions until
   assert.deepEqual([released(relay).length, kinds(relay, "handover-closed").length], [4, 1]);
   const moved = data(await onward(true));
   assert.deepEqual([moved.applied, moved.handover_id], [true, id(5)], "the successor hands over in its turn");
+});
+
+test("an offline endpoint does not keep the other hosts bound", async t => {
+  const { relay } = await reversed(t);
+  offline(relay, "host-a", call => closing(call) && call.step !== "prepare");
+  assert.equal(data(await pass(relay, 32)).complete, true);
+  assert.deepEqual(released(relay), ["host-b", "host-c", "host-d"]);
+});
+
+test("a release that runs out of time does not change the answer", async t => {
+  const { relay } = await reversed(t, { limits: { callMs: 8000, workMs: 3000 } });
+  relay.daemons["host-d"].state.behavior = async (call, res, value) => {
+    if (!closing(call) || call.step !== "commit") return value;
+    await new Promise(resolve => setTimeout(resolve, 3100));
+    return void res.destroy();
+  };
+  assert.equal(data(await pass(relay, 32)).complete, true);
+  assert.equal(kinds(relay, "handover-closed").length, 0);
+});
+
+test("a failure of the relay itself during the release is not hidden", async t => {
+  const { relay } = await reversed(t);
+  const { append } = HandoverEvidence.prototype;
+  const failing = t.mock.method(HandoverEvidence.prototype, "append", function (this: HandoverEvidence, event: HandoverEvent) {
+    if (event.kind === "effect-settled" && event.effect_id === closes(relay)[0]?.effect_id) throw new Error("unexpected");
+    return append.call(this, event);
+  });
+  assertRefused(await pass(relay, 32), ...unavailable(AUTHORITY, "missing-evidence"));
+  failing.mock.restore();
+  assert.equal(data(await pass(relay, 32)).complete, true);
+  assert.equal(kinds(relay, "handover-closed").length, 1);
+});
+
+test("without its audit record no release starts", async t => {
+  const { relay } = await reversed(t);
+  relay.daemons["host-b"].state.other = 1;
+  assert.equal(data(await pass(relay, 32)).complete, false);
+  relay.daemons["host-b"].state.other = 0;
+  const db = new DatabaseSync(relay.db);
+  db.exec("CREATE TRIGGER no_audit BEFORE INSERT ON handover_audit BEGIN SELECT RAISE(ABORT, 'full'); END");
+  assertRefused(await pass(relay, 32), ...unavailable(AUTHORITY, "missing-evidence"));
+  assert.equal(closes(relay).length, 0);
+  db.exec("DROP TRIGGER no_audit");
+  db.close();
+  assert.equal(data(await pass(relay, 32)).complete, true);
+});
+
+test("a request that had not recorded its batch has no answer after the release", async t => {
+  const { relay } = await reversed(t);
+  const records = stopAfter(t, relay);
+  records.left = 1;
+  await pass(relay, 32);
+  records.left = Infinity;
+  assert.equal(events(relay).at(-1)!.kind, "request-bound");
+  await relay.restart();
+  assert.equal(data(await pass(relay, 33)).complete, true);
+  forget(relay);
+  assertRefused(await pass(relay, 32), ...FORBIDDEN);
+  assert.deepEqual(calls(relay), []);
+});
+
+test("a refused return of a child that left cannot start again after the release", async t => {
+  const relay = await handoverRelay(t, { stage: "reversible" });
+  relay.daemons["host-d"].state.children.length = 0;
+  for (const name of ["predecessor", "successor"] as const) relay.startAt(name, "4");
+  data(await relay.send("transfer", relay.transfer({ apply: true })));
+  relay.claim("owner-1", child);
+  const owned = relay.adopt(child, "7");
+  data(await give(relay, 10, owned, 7));
+  relay.resume("predecessor");
+  assert.equal(data(await pass(relay, 30)).complete, false);
+  relay.daemons["host-d"].state.intercept = (call, res) => call.step === "prepare" && (void refusal(403, "handover-lifecycle-denied")(call, res, {}), true);
+  assert.equal((await back(relay, 31, owned)).status, 403);
+  online(relay, "host-d");
+  Object.assign(owned, { parent: session("host-c", "another-parent"), revision: "9" });
+  assert.equal(data(await pass(relay, 32)).complete, true);
+  forget(relay);
+  assertRefused(await back(relay, 31, owned), ...FORBIDDEN);
+  assert.deepEqual(calls(relay), []);
+});
+
+test("a release that was given up takes no room from the rollback", async t => {
+  const { relay } = await reversed(t);
+  await relay.stop();
+  const used = kinds(relay, "effect-opened").filter(({ payload }) => (payload as Json).direction === "rollback");
+  const aborted = (number: number, target: Json, machines: readonly string[]): HandoverEvent[] => {
+    const effect = { handover_id: id(1), effect_id: id(50_000 + number) };
+    return [
+      { ...effect, kind: "effect-opened", payload: { ...used[0]!.payload, target } } as HandoverEvent,
+      { ...effect, kind: "effect-decided", payload: { result: "abort", reason: null } },
+      ...machines.map((machine): HandoverEvent => ({ ...effect, kind: "effect-settled", payload: { machine, state: "aborted", receipt: null, lineage: null } })),
+    ];
+  };
+  fillJournal(relay, [
+    ...Array.from({ length: 1280 - used.length }, (_, index) => aborted(index, { kind: "mail", source_message_id: id(50_000 + index), source_revision: "1" }, ["host-a", "host-b", "host-c"])).flat(),
+    ...aborted(1280, { kind: "close", reason: "rollback-complete" }, ["host-a", "host-b", "host-c", "host-d"]),
+  ]);
+  await relay.restart();
+  assert.equal(data(await pass(relay, 32)).complete, true, "the last message still fits");
 });
 
 test("a handover with a finished rollback and no release is released by the next request", async t => {
@@ -275,6 +380,25 @@ test("the release and other work of another edge never overlap", async t => {
     const reply = await during(relay, 4, () => pass(relay, 32), () => fillJournal(relay, [...bind(relay), { ...close(relay), payload: { ...close(relay).payload, target: { kind: "mail", source_message_id: id(300), source_revision: "1" } } } as HandoverEvent]));
     assert.deepEqual([data(reply).complete, closes(relay).length], [false, 0]);
   });
+  // Nothing of this edge runs between the count and the release, but another edge can.
+  for (const [name, added, opened] of [
+    ["an effect", (relay: Relay) => [{ ...close(relay), payload: { ...close(relay).payload, target: { kind: "mail", source_message_id: id(300), source_revision: "1" } } } as HandoverEvent], 0],
+    ["a whole release", (relay: Relay): HandoverEvent[] => [close(relay), { ...common, effect_id: id(60), kind: "effect-decided", payload: { result: "commit", reason: null } },
+      ...["host-a", "host-b", "host-c", "host-d"].map((machine): HandoverEvent => ({ ...common, effect_id: id(60), kind: "effect-settled", payload: { machine, state: "committed", receipt: null, lineage: null } }))], 1],
+  ] as const) await t.test(`${name} directly before the release`, async t => {
+    const { relay } = await reversed(t);
+    relay.daemons["host-b"].state.other = 1;
+    assert.equal(data(await pass(relay, 32)).complete, false);
+    relay.daemons["host-b"].state.other = 0;
+    const { intend } = HandoverAudit.prototype;
+    const late = t.mock.method(HandoverAudit.prototype, "intend", function (this: HandoverAudit, ...values: Parameters<typeof intend>) {
+      late.mock.restore();
+      fillJournal(relay, [...bind(relay), ...added(relay)]);
+      return intend.apply(this, values);
+    });
+    assertRefused(await pass(relay, 32), ...OPEN);
+    assert.equal(closes(relay).length, opened);
+  });
   for (const [name, nth, send] of [
     ["a new batch", 1, (relay: Relay) => pass(relay, 32)], ["a message", 2, (relay: Relay) => pass(relay, 32)],
   ] as const) await t.test(`${name} during a release`, async t => {
@@ -286,7 +410,9 @@ test("the release and other work of another edge never overlap", async t => {
 });
 
 test("a handover that a later version closed after the deletion of the predecessor stays closed", async t => {
-  const { relay } = await reversed(t);
+  const relay = await handoverRelay(t, { stage: "reversible" });
+  data(await relay.send("transfer", relay.transfer({ apply: true })));
+  forget(relay);
   await relay.stop();
   const evidence = new HandoverEvidence(relay.directories);
   evidence.append({ kind: "handover-closed", handover_id: id(1), effect_id: null, payload: { reason: "predecessor-deleted" } });
