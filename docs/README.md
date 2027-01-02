@@ -13,6 +13,7 @@ Index of the documentation under `docs/`, grouped by audience.
 - [Container development](container-development.md): run the core packages in one non-root container.
 - [Operator runbooks](operator-runbooks.md): ownership repairs, account host preferences and archive fence repair.
 - [Reply maintenance pause](reply-maintenance-pause.md): refuse new replies while an edge is replaced.
+- [Handover evidence](handover-evidence.md): files, backup and placement rules for a coordinator handover.
 - [Outbox lifecycle recovery](outbox-lifecycle-recovery.md): archive, delete and stop fences on reply admission.
 
 ## SDK consumers

@@ -7,6 +7,7 @@ docs/container-development.md
 docs/coordination-resume.md
 docs/design/icon.md
 docs/outbox-lifecycle-recovery.md
+docs/handover-evidence.md
 docs/package-boundary.md
 docs/service-console-starts.md
 packages/edge/README.md

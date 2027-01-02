@@ -429,6 +429,13 @@ export class AccessStore {
     );
   }
 
+  /** Every machine with a retained ownership record or an unsettled session claim of this owner. */
+  ownershipMachines(principalId: string): string[] {
+    return (this.#db.prepare(["session_ownership", "provider_ownership", "history_ownership", "pending_session_claim"]
+      .map(table => `SELECT machine FROM ${table} WHERE principal_id = ?1`).join(" UNION ")).all(principalId) as { machine: string }[])
+      .map(row => row.machine);
+  }
+
   ownsSession(
     principalId: string,
     machine: string,

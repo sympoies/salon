@@ -8,6 +8,16 @@ export class HandoverError extends Error {
   constructor(code: string) { super(code); this.code = code; }
 }
 
+/** Why a placement does not prove the participant set. The contract reports each one as `coverage-gap`. */
+export type CoverageFailure = "placement-missing" | "placement-invalid" | "owner-not-listed" | "machine-excluded" | "machine-uncovered"
+  | "machine-unknown" | "revision-lower" | "revision-reused" | "participant-removed";
+
+export class CoverageGap extends HandoverError {
+  readonly cause = "coverage-gap";
+  readonly failure: CoverageFailure;
+  constructor(failure: CoverageFailure) { super("handover-evidence-unavailable"); this.failure = failure; }
+}
+
 type Check<T> = (value: unknown) => T;
 type Checked<C> = C extends Check<infer T> ? T : never;
 
@@ -16,17 +26,17 @@ function invalid(): never { throw new HandoverError("handover-record-invalid"); 
 function matching(pattern: RegExp): Check<string> {
   return value => typeof value === "string" && pattern.test(value) ? value : invalid();
 }
-function oneOf<const T extends string>(...values: readonly T[]): Check<T> {
+export function oneOf<const T extends string>(...values: readonly T[]): Check<T> {
   return value => values.includes(value as T) ? value as T : invalid();
 }
 function nullable<T>(check: Check<T>): Check<T | null> {
   return value => value === null ? null : check(value);
 }
-function list<T>(check: Check<T>, max: number, min = 0): Check<T[]> {
+export function list<T>(check: Check<T>, max: number, min = 0): Check<T[]> {
   return value => Array.isArray(value) && value.length >= min && value.length <= max ? value.map(check) : invalid();
 }
 /** The result has the members in declared order, so its JSON text is canonical. */
-function shape<S extends Record<string, Check<unknown>>>(members: S): Check<{ [K in keyof S]: Checked<S[K]> }> {
+export function shape<S extends Record<string, Check<unknown>>>(members: S): Check<{ [K in keyof S]: Checked<S[K]> }> {
   const keys = Object.keys(members);
   return value => {
     if (value === null || typeof value !== "object" || Array.isArray(value)) return invalid();
@@ -37,10 +47,10 @@ function shape<S extends Record<string, Check<unknown>>>(members: S): Check<{ [K
 }
 
 const flag: Check<boolean> = value => typeof value === "boolean" ? value : invalid();
-const count: Check<number> = value => Number.isSafeInteger(value) && (value as number) > 0 ? value as number : invalid();
+export const count: Check<number> = value => Number.isSafeInteger(value) && (value as number) > 0 ? value as number : invalid();
 const epoch: Check<number> = value => Number.isSafeInteger(value) && (value as number) >= 0 ? value as number : invalid();
 // Configured machine keys and principal IDs keep their exact spelling.
-const label: Check<string> = value => typeof value === "string" && value.length > 0 && Buffer.byteLength(value) <= 128
+export const label: Check<string> = value => typeof value === "string" && value.length > 0 && Buffer.byteLength(value) <= 128
   && !/[\u0000-\u001f\u007f-\u009f]/u.test(value) ? value : invalid();
 const uuid = matching(/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
 const uuidV7 = matching(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
@@ -56,7 +66,8 @@ const unsigned64: Check<string> = value => typeof value === "string" && /^(?:0|[
   && BigInt(value) < 1n << 64n ? value : invalid();
 const positive64: Check<string> = value => value === "0" ? invalid() : unsigned64(value);
 
-const identity = shape({ machine: label, session_id: safeId, session_created_at: timestamp, session_incarnation: safeId });
+export const identity = shape({ machine: label, session_id: safeId, session_created_at: timestamp, session_incarnation: safeId });
+export type Identity = Checked<typeof identity>;
 /** Mail provenance and delivery receipts name a session without its creation time. */
 const address = shape({ machine: label, session_id: safeId, session_incarnation: safeId });
 const runtime = shape({ identity, runtime_generation: positive64 });
@@ -181,6 +192,9 @@ export interface RecordedDecision {
 export class HandoverState {
   readonly #sequences = new Map<string, number>();
   readonly #handovers = new Set<string>();
+  /** The newest accepted placement, and the owner and participants of each handover that is not closed. */
+  placement: { readonly revision: number; readonly sha256: string } | null = null;
+  readonly open = new Map<string, { readonly owner: string; readonly participants: readonly string[] }>();
   readonly #requests = new Map<string, string>();
   readonly #effects = new Map<string, string>();
   readonly decisions = new Map<string, RecordedDecision>();
@@ -195,6 +209,10 @@ export class HandoverState {
     if ((event.kind === "batch-recorded" || event.kind === "effect-opened")
       && this.#requests.get(event.payload.request_id) !== event.handover_id) return invalid();
     if (event.effect_id !== null && event.kind !== "effect-opened" && this.#effects.get(event.effect_id) !== event.handover_id) return invalid();
+    if (event.kind === "participants-expanded") {
+      const kept = this.open.get(event.handover_id!)?.participants ?? [];
+      if (!kept.every(machine => event.payload.participants.includes(machine))) return invalid();
+    }
     if (event.kind === "effect-settled") {
       const decided = this.decisions.get(event.effect_id!)?.result;
       if (decided !== (event.payload.state === "committed" ? "commit" : "abort")) return invalid();
@@ -203,7 +221,18 @@ export class HandoverState {
 
   apply(event: HandoverEvent, sequence: number): void {
     this.#sequences.set(eventKey(event), sequence);
-    if (event.kind === "handover-bound") this.#handovers.add(event.handover_id!);
+    if (event.kind === "placement-accepted") {
+      this.placement = { revision: event.payload.placement_revision, sha256: event.payload.placement_sha256 };
+    }
+    if (event.kind === "handover-bound") {
+      this.#handovers.add(event.handover_id!);
+      this.open.set(event.handover_id!, { owner: event.payload.owner, participants: event.payload.participants });
+    }
+    if (event.kind === "participants-expanded") {
+      const handover = this.open.get(event.handover_id!);
+      if (handover) this.open.set(event.handover_id!, { ...handover, participants: event.payload.participants });
+    }
+    if (event.kind === "handover-closed") this.open.delete(event.handover_id!);
     if (event.kind === "request-bound") this.#requests.set(event.payload.request_id, event.handover_id!);
     if (event.kind === "effect-opened") this.#effects.set(event.effect_id!, event.handover_id!);
     if (event.kind === "effect-decided") {
