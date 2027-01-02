@@ -250,8 +250,8 @@ Send a parent request with `direction` set to `rollback` for each listed child, 
 `if_revision` from the list. As in the forward direction, one batch of the rollback must be clean first. Each child goes
 back once.
 
-`handover-rollback-forbidden` means that this handover did not move the child, has already returned it, or that the child
-was changed since then. `handover-order-invalid` means that the first rollback or its clean batch is missing.
+`handover-rollback-forbidden` means that this handover did not move the child, has already returned it, or that the
+child was changed since then. `handover-order-invalid` means that the first rollback or its clean batch is missing.
 
 The edge compares each moved child with its recorded move:
 
@@ -265,13 +265,13 @@ The edge compares each moved child with its recorded move:
 The edge records each child of the second and third row in the audit. Compare these records with your own changes before
 you finish. There is no way to skip a child without proof. The rollback then stays open until its host can answer.
 
-`complete` is `true` when both unread counts are zero, every message is delivered, every step is confirmed and no child is
-left to return.
+`complete` is `true` when both unread counts are zero, every message is delivered, every step is confirmed and no child
+is left to return.
 
 ### Not supported yet
 
-A handover stays open after it is complete, in both directions. Its two sessions stay bound, so the successor cannot be the
-predecessor of another handover yet.
+A handover stays open after it is complete, in both directions. Its two sessions stay bound, so the successor cannot be
+the predecessor of another handover yet.
 
 ## Audit
 
@@ -293,9 +293,9 @@ operation and code, with the first and last time.
 If the edge cannot write the record, it refuses the request with `handover-evidence-unavailable`. A `mutation` record is
 written as `started` before the first change and gets its result at the end. After an interruption, the next answer to
 the same request marks it `interrupted`. The table `handover_audit_effects` has each finished effect once. It also has
-each child that an applied rollback found changed (`diverged`) or `deleted`, with the forward effect, the revision and the
-child. A failed write of either table does not stop the recovery of a recorded decision, and a later answer adds what is
-missing.
+each child that an applied rollback found changed (`diverged`) or `deleted`, with the forward effect, the revision and
+the child. A failed write of either table does not stop the recovery of a recorded decision, and a later answer adds what
+is missing.
 
 ## How continuity is proved
 
