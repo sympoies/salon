@@ -31,6 +31,9 @@ export class ConversationImageCache {
     return this.entries.get(keyOf(target))?.data ?? {state:"loading"};
   }
 
+  /** Blob bytes of every ready image, each counted once however many views show it. */
+  residentBytes(): number { return this.bytes; }
+
   clear() {
     const entries = [...this.entries.values()];
     for (const entry of entries) {

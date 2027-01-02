@@ -252,6 +252,7 @@ export class SharedOutboxClient {
   private cancels = new Map<string, QueuedCancel>();
   private listeners = new Set<() => void>();
   private version = 0;
+  private loaded = false;
   private working = new Map<string, Promise<void>>();
   private watched = new Map<string, { target: SharedOutboxTarget; count: number }>();
   private timer: ReturnType<typeof setInterval> | undefined;
@@ -437,6 +438,16 @@ export class SharedOutboxClient {
       ...(row.missing ?? []).map(item => reply(item, "unknown")),
     ];
   }
+  private countRows(count: (row: SharedClientTarget) => number): number | null {
+    if (!this.loaded) return null;
+    let total = 0;
+    for (const row of this.rows.values()) total += count(row);
+    return total;
+  }
+  /** This device's replies without a confirmed result, over all targets. `null` before the first successful read. */
+  unresolvedCount(): number | null { return this.countRows(row => this.unconfirmed(row).length); }
+  /** Replies taken back for editing, over all targets. `null` before the first successful read. */
+  takenBackCount(): number | null { return this.countRows(row => row.takenBack?.length ?? 0); }
   /** This device's replies that were not confirmed before their session left the session list. */
   lostReplies(): readonly LostReply[] {
     return [...this.rows.values()].filter(row => row.listed?.removed)
@@ -503,7 +514,7 @@ export class SharedOutboxClient {
       tx.onerror = tx.onabort = () => reject(tx.error);
     });
     if (!this.active()) return;
-    this.rows = new Map(rows.map(row => [row.key, row])); this.changed();
+    this.rows = new Map(rows.map(row => [row.key, row])); this.loaded = true; this.changed();
   }
   private async update(target: SharedOutboxTarget, change: (row: SharedClientTarget) => SharedClientTarget): Promise<SharedClientTarget> {
     const value = await this.commit(target, change);
