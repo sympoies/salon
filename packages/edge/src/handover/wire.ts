@@ -1,6 +1,6 @@
 import { uniqueKeys } from "../resumeMove.ts";
 import {
-  address, direction, epoch, flag, HandoverError, identity, label, list, nullable, oneOf, positive64, reference, role, shape, unsigned64, uuid, uuidV7, type Check, type Identity,
+  address, direction, epoch, flag, HandoverError, identity, label, launchedOpener, list, nullable, oneOf, positive64, reference, role, shape, unsigned64, uuid, uuidV7, type Check, type Identity,
 } from "./events.ts";
 import { missing } from "./refusal.ts";
 
@@ -171,7 +171,7 @@ export function parsePrepared(value: unknown, isSource: boolean, isDestination: 
 
 /** The recorded parent of a moved child. `sent` is the complete lineage as its host returned it. */
 export interface Lineage { readonly sent: object; readonly parent: Identity; readonly parent_revision: string }
-const opener: Check<unknown> = value => (value !== null && typeof value === "object" && Object.hasOwn(value, "session_incarnation") ? identity : reference)(value);
+const opener: Check<unknown> = value => (value !== null && typeof value === "object" && Object.hasOwn(value, "session_incarnation") ? launchedOpener : reference)(value);
 const lineageRecord = shape({
   schema_version: oneOf("agent-session.session-lineage.v2"), machine: label, opener: nullable(opener), parent: identity, parent_revision: generation,
   starter: shape({ kind: oneOf("session", "console", "operator"), via: oneOf("cli", "console", "http") }), budget: value => value === null ? value : invalid(),

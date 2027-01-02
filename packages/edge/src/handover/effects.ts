@@ -4,7 +4,7 @@ import { Unfinished, type Clock } from "./clock.ts";
 import { HandoverError, type HandoverEvent, type Identity } from "./events.ts";
 import { EvidenceUnavailable } from "./journal.ts";
 import { COPY_MISSING, type Effect, type Ledger } from "./ledger.ts";
-import { MissingCopy, missing, Refusal, RowRefusal } from "./refusal.ts";
+import { MissingCopy, missing, Refusal, RowRefusal, unresolved } from "./refusal.ts";
 import { verifyPolicy } from "./policy.ts";
 import { verifyEndpoints } from "./transfer.ts";
 import { callDaemon, type Step } from "./transport.ts";
@@ -62,7 +62,12 @@ export class RelayEffect {
     return this.#call(machine, { step: "observe" }, data => parseParentAttestation(data, "observed", machine === this.request.source.machine, machine === this.request.destination.machine));
   }
 
-  #inspect(machine: string): Promise<Settlement> { return this.#call(machine, { step: "inspect" }, parseSettlement); }
+  /** Asks a host about an effect that it can already hold, or tells it the decision. */
+  #resolve(machine: string, step: "inspect" | "commit" | "abort", members?: Call["members"]): Promise<Settlement> {
+    return this.#call(machine, { step, members }, parseSettlement).catch(failure => { throw unresolved(failure); });
+  }
+
+  #inspect(machine: string): Promise<Settlement> { return this.#resolve(machine, "inspect"); }
 
   /**
    * Asks one host to reserve. Any other answer leaves open what the host stored, so it is asked again. A host that
@@ -76,7 +81,7 @@ export class RelayEffect {
       : parsePrepared(data, machine === source.machine, machine === destination.machine, row));
     try { return await ask(); }
     catch (failure) {
-      // Without an answer the refusal is not settled, so the caller learns which host did not answer.
+      // Without an answer the refusal is not settled, so the caller learns that the question is still open.
       const { state } = await this.#inspect(machine).catch(error => { throw new Pending(error); });
       // Only the journal decides. A host that decided on its own contradicts it.
       if (state === "committed" || state === "aborted") throw new Pending(missing(machine, "missing-evidence"));
@@ -257,9 +262,7 @@ export class RelayEffect {
     const members = commit && row && machine === source.machine && machine !== destination.machine ? { receipt: wireReceipt(stored!) }
       : writes ? { runtimes: [source, destination].map(identity => this.#attested(identity)) } : undefined;
     const wanted = commit ? "committed" : "aborted";
-    const send = (): Promise<Settlement> => this.#call(machine, { step: commit ? "commit" : "abort", members }, parseSettlement);
-    // The decision stands, so a refusal of it must not read as one that changed nothing.
-    const again = (failure: unknown): unknown => failure instanceof Refusal && failure.cause === null ? new Refusal("handover-reconcile-required") : failure;
+    const send = (): Promise<Settlement> => this.#resolve(machine, commit ? "commit" : "abort", members);
     let answer: Settlement;
     try {
       answer = await send();
@@ -267,8 +270,8 @@ export class RelayEffect {
     } catch (failure) {
       answer = await this.#inspect(machine);
       // The host still waits for the decision, or an abort has to exclude a prepare that is still under way.
-      if (answer.state === "prepared" || (!commit && answer.state === "absent")) answer = await send().catch(failure => { throw again(failure); });
-      if (answer.state !== wanted) throw answer.state === "prepared" ? again(failure) : missing(machine, "missing-evidence");
+      if (answer.state === "prepared" || (!commit && answer.state === "absent")) answer = await send();
+      if (answer.state !== wanted) throw answer.state === "prepared" ? failure : missing(machine, "missing-evidence");
     }
     const receipt = commit && row && machine === destination.machine ? answer.receipt : undefined;
     if (commit && row && machine === destination.machine && !this.#ownReceipt(receipt)) throw missing(machine, "missing-evidence");

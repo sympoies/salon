@@ -56,8 +56,9 @@ export const isPeerRefusal = (status: number, code: unknown, parts: readonly Par
 
 export class Refusal extends HandoverError {
   readonly status: number;
-  /** Both are set for missing evidence only. */
+  /** The host that the refusal is about. The caller learns it only together with a cause. */
   readonly machine: string | null;
+  /** It is set for missing evidence only. */
   readonly cause: Cause | null;
   readonly text: string;
   /** What the operator has to correct at this relay. Only the audit has it. */
@@ -80,6 +81,9 @@ export class Refusal extends HandoverError {
     return { ok: false, error: { code: this.code, message: this.text, details } };
   }
 }
+/** What the caller learns from a refusal while an effect is open or after one is decided. The plain code would read as if nothing had changed. */
+export const unresolved = (failure: unknown): unknown =>
+  failure instanceof Refusal && failure.cause === null ? new Refusal("handover-reconcile-required", { machine: failure.machine }) : failure;
 export const revisionConflict = (revision: bigint): Refusal => new Refusal(REVISION_CONFLICT, { revision });
 export const isRevisionConflict = (code: string): boolean => code === REVISION_CONFLICT;
 export const missing = (machine: string, cause: Cause, text?: string): Refusal => new Refusal(EVIDENCE, { machine, cause, text });

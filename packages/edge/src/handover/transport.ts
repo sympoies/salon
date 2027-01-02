@@ -39,9 +39,9 @@ function partsOf(machine: string, request: ClientRequest, step: Step["step"]): P
 function peerRefusal(machine: string, { caller, request, step, row, copied }: Step, status: number, error: Json): Refusal | RowRefusal {
   const { code, message } = error;
   if (step === "prepare" && row && isRowReason(code)) return new RowRefusal(code);
-  if (code === "coordination-unauthorized" && status === 401 && machine === caller.machine) return new Refusal(code);
+  if (code === "coordination-unauthorized" && status === 401 && machine === caller.machine) return new Refusal(code, { machine });
   if (isPeerRefusal(status, code, partsOf(machine, request, step))) {
-    if (!isRevisionConflict(code)) return new Refusal(code);
+    if (!isRevisionConflict(code)) return new Refusal(code, { machine });
     const current = object(error.details)?.current_revision;
     return typeof current === "bigint" && current < 1n << 64n ? revisionConflict(current) : missing(machine, "missing-evidence");
   }

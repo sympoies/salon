@@ -377,6 +377,26 @@ test("a refusal counts only once the host has said what it holds, and a retry op
   }
 });
 
+test("a host that reserved and then refuses to say what it holds leaves the question open", async t => {
+  for (const [machine, round] of [["host-d", 1], ["host-b", 2]] as const) {
+    const relay = await readyRelay(t);
+    let prepared = 0;
+    relay.daemons[machine].state.behavior = (call, res, data) => {
+      if (call.step === "observe" || (call.step === "prepare" && (prepared += 1) < round)) return data;
+      refuse(res, 403, "handover-owner-mismatch");
+      return null;
+    };
+    assertRefused(await move(relay), 409, "handover-reconcile-required", {}, machine);
+    assert.equal(relay.audit().at(-1)!.machine, machine, "the audit names the host");
+    assert.deepEqual(decisions(relay), [null], "the open question is not decided");
+    assert.equal(relay.daemons[machine].effects.get(childEffects(relay)[0]!.effect_id!)!.state, "prepared");
+    relay.daemons[machine].state.behavior = null;
+    assert.equal((await move(relay)).status, 200, machine);
+    assert.deepEqual(decisions(relay), ["abort", "commit"]);
+    assertMoved(relay, true);
+  }
+});
+
 test("a retry waits until every host has confirmed the abort of the earlier attempt", async t => {
   const relay = await readyRelay(t);
   relay.daemons["host-d"].state.intercept = (call, res) => { if (call.step !== "prepare") return false; refuse(res, 409, "lifecycle-changed"); return true; };
@@ -399,17 +419,53 @@ test("a refusal after the recorded commit never looks like a refused move", asyn
     relay.daemons[machine].state.intercept = (call, res) => { if (call.step !== "commit") return false; refuse(res, 409, "lifecycle-changed"); return true; };
   }
   assertRefused(await move(relay), 409, "handover-reconcile-required");
+  assert.equal(relay.audit().at(-1)!.machine, "host-d", "the audit names the host");
   assert.deepEqual(decisions(relay), ["commit"]);
   assert.equal(relay.owned.moves.length, 0);
   relay.daemons["host-d"].state.intercept = null;
   assertRefused(await move(relay), 409, "handover-reconcile-required");
   assert.equal(relay.owned.moves.length, 1, "the write is done, but one host still waits");
   relay.daemons["host-a"].state.intercept = null;
+  relay.daemons["host-c"].state.intercept = (call, res) => { if (call.step !== "commit") return false; refuse(res, 401, "coordination-unauthorized"); return true; };
+  assertRefused(await move(relay), 409, "handover-reconcile-required");
+  assert.equal(relay.audit().at(-1)!.machine, "host-c", "also when the capability of the coordinator is refused");
+  relay.daemons["host-c"].state.intercept = null;
   // The next operation on this handover finishes it, also under another key.
   assert.equal((await relay.send("transfer", relay.transfer({ apply: true, request_id: id(3) }))).status, 200);
   assertMoved(relay, true);
   assert.equal(MACHINES.flatMap(machine => steps(relay, machine, "abort")).length, 0);
   assert.equal((await move(relay)).status, 200);
+});
+
+test("a repeat of a finished move never looks like a refused move when its host refuses to read it back", async t => {
+  const relay = await readyRelay(t);
+  const first = await move(relay);
+  for (const [status, code] of [[403, "handover-owner-mismatch"], [403, "handover-role-invalid"], [409, "session-incarnation-conflict"]] as const) {
+    relay.daemons["host-d"].state.intercept = (_call, res) => { refuse(res, status, code); return true; };
+    assertRefused(await move(relay), 409, "handover-reconcile-required", {}, code);
+    assert.equal(relay.audit().at(-1)!.machine, "host-d", "the audit names the host");
+  }
+  relay.daemons["host-d"].state.intercept = null;
+  assert.deepEqual((await move(relay)).body, first.body);
+  assertMoved(relay, true);
+});
+
+test("the opener of a child can have any launch that the lineage contract allows", async t => {
+  const relay = await readyRelay(t);
+  const { machine, session_id, session_created_at } = source;
+  const withOpener = (opener: Json): void => {
+    relay.daemons["host-d"].state.behavior = (_call, _res, data) => data.lineage ? { ...data, lineage: { ...data.lineage as Json, opener } } : data;
+  };
+  for (const launch of ["", "x".repeat(129), "launch\n1", "launch-é", 1, null]) {
+    withOpener({ machine, session_id, session_created_at, session_incarnation: launch });
+    assertRefused(await move(relay), 409, "handover-reconcile-required", {}, String(launch));
+  }
+  for (const opener of [{ machine, session_id, session_created_at }, ...["launch/1", " ~", "x".repeat(128)].map(launch => ({ machine, session_id, session_created_at, session_incarnation: launch }))]) {
+    withOpener(opener);
+    const reply = await move(relay);
+    assert.deepEqual([reply.status, ((reply.body.data as Json)?.lineage as Json)?.opener], [200, opener], reply.text);
+  }
+  assertMoved(relay, true);
 });
 
 test("the writer must return exactly the recorded change", async t => {

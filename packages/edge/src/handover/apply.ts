@@ -4,7 +4,7 @@ import type { Clock } from "./clock.ts";
 import { RelayEffect, wireReceipt } from "./effects.ts";
 import type { HandoverEvent, HandoverState, Identity } from "./events.ts";
 import { COPY_MISSING, MAX_EFFECTS, type Effect, type Ledger } from "./ledger.ts";
-import { isRowReason, MissingCopy, missing, Refusal, RowRefusal } from "./refusal.ts";
+import { isRowReason, MissingCopy, missing, Refusal, RowRefusal, unresolved } from "./refusal.ts";
 import { settled, verifiedReceipt, verifyEndpoints } from "./transfer.ts";
 import { newUuidV7 } from "./transport.ts";
 import { commonOf, type ClientRequest, type Observation, type SourceRow, type TransferRequest } from "./wire.ts";
@@ -71,8 +71,9 @@ export async function applyTransfer(work: Applying<TransferRequest>): Promise<ob
     const current = effect(pair.id);
     try { await openPair(work, current, await observe(current), sourceOf); }
     catch (failure) {
-      if (!(failure instanceof Refusal && CHANGED.has(failure.code))) throw failure;
-      if (!ledger()!.effects.get(pair.id)!.decided) {
+      const { decided } = ledger()!.effects.get(pair.id)!;
+      if (!(failure instanceof Refusal && CHANGED.has(failure.code))) throw decided ? failure : unresolved(failure);
+      if (!decided) {
         work.intend();
         await current.giveUp(failure.code);
       }
@@ -87,6 +88,9 @@ export async function applyTransfer(work: Applying<TransferRequest>): Promise<ob
   // Another request can have decided the pair in the meantime. Every host has to confirm it before a message moves.
   if (!ledger()!.done(ledger()!.pair)) throw new Refusal("handover-reconcile-required");
 
+  // Messages of this batch can have moved, now or in an earlier attempt.
+  const open = (failure: unknown): unknown =>
+    ledger()!.batches.get(request_id)!.some(row => ledger()!.mail(row.source_message_id)?.decided?.result === "commit") ? unresolved(failure) : failure;
   let moved = false;
   let missingCopy: MissingCopy | null = null;
   for (const row of ledger()!.batches.get(request_id)!) {
@@ -101,7 +105,7 @@ export async function applyTransfer(work: Applying<TransferRequest>): Promise<ob
       // A lost admission or a spent deadline ends the request. After any other failure the caller still learns
       // about the rows that this request has moved. Without one, the caller learns the failure.
       moved ||= ledger()!.mail(row.source_message_id)?.decided?.result === "commit";
-      if (!moved || !(failure instanceof Refusal)) throw failure;
+      if (!moved || !(failure instanceof Refusal)) throw open(failure);
       break;
     }
   }
@@ -111,7 +115,7 @@ export async function applyTransfer(work: Applying<TransferRequest>): Promise<ob
     throw missingCopy;
   }
 
-  const observed = sourceOf(await observe(effect(newUuidV7())));
+  const observed = sourceOf(await observe(effect(newUuidV7())).catch(failure => { throw open(failure); }));
   if (!observed.messages!.every(row => verifiedReceipt(row, destination))) throw missing(source.machine, "missing-evidence");
   const { apply, final } = request;
   return {

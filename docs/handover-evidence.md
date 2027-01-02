@@ -95,7 +95,7 @@ continues with the recorded decisions and never makes a second copy. Mail that a
 | 200 | The batch result. A message that is `queued` or `delivery-unknown` needs the same request again. |
 | 202 | Time ran out after 100 seconds of work. Send the same request again. |
 | `handover-binding-conflict` | The key has other content, or another handover holds one of the sessions. |
-| `handover-reconcile-required` | Another request is working on the same handover. Send the request again. |
+| `handover-reconcile-required` | Another request is working on the same handover, or a host refuses a call after this request already changed something. Send the request again. |
 | A refusal that names a `machine` | That host did not confirm a step. Restore it, then send the same request again. |
 
 A message that is `blocked` or `rejected` keeps this result for its request key. Correct the reason, then use a new key.

@@ -152,6 +152,95 @@ test("an unreachable host leaves the question open, and the same request continu
   assertSettled(relay, 1);
 });
 
+const REFUSALS = [[403, "handover-owner-mismatch"], [403, "handover-role-invalid"], [409, "session-incarnation-conflict"]] as const;
+
+test("a host that refuses to say what it holds never makes an open step look like a refused one", async t => {
+  for (const [status, code] of REFUSALS) {
+    const relay = await relayWith(t, 1);
+    const { state } = relay.daemons["host-b"];
+    // The host does the step, and from then on it refuses every call about an effect.
+    const refuseFrom = (step: string): void => {
+      let reached = false;
+      state.behavior = (call, res, data) => call.step === "observe" || !(reached ||= call.step === step) ? data : refusal(status, code)(call, res, data);
+    };
+    /** The host refuses only these steps, and does none of them. */
+    const refuseSteps = (...steps: string[]): void => {
+      state.intercept = (call, res) => { if (!steps.includes(call.step)) return false; void refusal(status, code)(call, res, {}); return true; };
+    };
+    const assertOpen = async (request: number, name: string): Promise<void> => {
+      assertRefused(await apply(relay, request), 409, "handover-reconcile-required", {}, `${code}: ${name}`);
+      assert.equal(relay.audit().at(-1)!.machine, "host-b", `${name}: the audit names the host`);
+    };
+    const assertDelivered = async (request: number): Promise<void> => {
+      state.behavior = null;
+      assert.deepEqual(states((await apply(relay, request)).body), ["delivered"]);
+    };
+
+    refuseFrom("prepare");
+    for (const name of ["the reservation of the pair", "a repeat that cannot give it up"]) await assertOpen(2, name);
+    assert.deepEqual([kinds(relay, "effect-opened").length, kinds(relay, "effect-decided").length], [1, 0], "the open question is not decided");
+    state.behavior = refusal(status, code);
+    await assertOpen(2, "the look before the pair continues");
+    state.behavior = null;
+    refuseSteps("prepare");
+    assertRefused(await apply(relay, 2), status, code, {}, "a pair that is given up on every host");
+    assert.deepEqual(kinds(relay, "effect-decided").map(event => (event.payload as Json).result), ["abort"]);
+    state.intercept = null;
+    await assertDelivered(2);
+
+    relay.daemons["host-a"].state.messages = [mailRow(101)];
+    refuseFrom("prepare");
+    await assertOpen(3, "the reservation of a message");
+    await assertDelivered(3);
+
+    relay.daemons["host-a"].state.messages = [mailRow(102)];
+    refuseFrom("commit");
+    assert.deepEqual(states((await apply(relay, 4)).body), ["delivery-unknown"]);
+    await assertOpen(4, "a stored copy");
+    await assertDelivered(4);
+
+    // Here the host answers the question, but refuses the decision itself.
+    relay.daemons["host-a"].state.messages = [mailRow(103)];
+    refuseSteps("commit");
+    assert.deepEqual(states((await apply(relay, 5)).body), ["delivery-unknown"]);
+    await assertOpen(5, "a refused commit");
+    state.intercept = null;
+    await assertDelivered(5);
+
+    relay.daemons["host-a"].state.messages = [mailRow(104)];
+    refuseSteps("prepare", "abort");
+    assertRefused(await apply(relay, 6), status, code, {}, "nothing has moved");
+    await assertOpen(6, "a refused abort");
+    state.intercept = null;
+    await assertDelivered(6);
+    assertSettled(relay, 5);
+  }
+});
+
+test("a refusal after a message has moved never looks like a refused batch", async t => {
+  for (const [status, code] of REFUSALS) {
+    const relay = await relayWith(t, 2);
+    const { state, inbox } = relay.daemons["host-b"];
+    const refuseAll = refusal(status, code);
+    const assertOpen = async (name: string): Promise<void> => {
+      assertRefused(await apply(relay), 409, "handover-reconcile-required", {}, `${code}: ${name}`);
+      assert.equal(relay.audit().at(-1)!.machine, "host-b", `${name}: the audit names the host`);
+    };
+    state.behavior = (call, res, data) => inbox.size > 0 && call.step === "observe" ? refuseAll(call, res, data) : data;
+    await assertOpen("the last look");
+    assertSettled(relay, 1, 1);
+    await assertOpen("the look of a repeat");
+    state.behavior = (call, res, data) => call.step === "prepare" ? refuseAll(call, res, data) : data;
+    await assertOpen("the next reservation of a repeat");
+    state.behavior = null;
+    assert.deepEqual(states((await apply(relay)).body), ["delivered", "delivered"]);
+    state.behavior = refuseAll;
+    await assertOpen("a repeat of the finished batch");
+    assertRefused(await apply(relay, 3), status, code, {}, "a request that has moved nothing");
+    assertSettled(relay, 2);
+  }
+});
+
 test("a stop of the edge after each journal record resumes the recorded work", async t => {
   const relay = await relayWith(t, 0);
   const records = stopAfter(t, relay);

@@ -76,6 +76,8 @@ export const identity = shape({ machine: label, session_id: safeId, session_crea
 export type Identity = Checked<typeof identity>;
 /** A lineage can name a session without its launch. */
 export const reference = shape({ machine: label, session_id: safeId, session_created_at: timestamp });
+/** The relay only passes the opener of a child on, so its launch can be all that the lineage contract allows. */
+export const launchedOpener = shape({ machine: label, session_id: safeId, session_created_at: timestamp, session_incarnation: matching(/^[\x20-\x7e]{1,128}$/) });
 /** Mail provenance and delivery receipts name a session without its creation time. */
 export const address = shape({ machine: label, session_id: safeId, session_incarnation: safeId });
 const runtime = shape({ identity, runtime_generation: positive64 });
